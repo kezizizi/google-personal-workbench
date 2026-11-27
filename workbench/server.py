@@ -60,6 +60,7 @@ from config import (  # noqa: E402
     WECHAT_COLLECTOR,
     WECHAT_DIR,
     WORKBENCH_MODE,
+    channel_blocked_skills,
     cleanup_stale_tmp_files,
     ensure_proxy_env,
     get_gcalendar_bin,
@@ -79,6 +80,7 @@ from llm_service import (  # noqa: E402
     call_gemini_cli,
     call_llm_with_meta,
     prefilter_skills,
+    sanitize_prompt_for_channel,
 )
 from orca_service import get_orca_status, read_orca_dispatch, send_orca_dispatch  # noqa: E402
 from pachat_service import (  # noqa: E402
@@ -869,6 +871,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         channel = body.get("channel") or "pachat"
         objective = body.get("objective") or ""
+        blocked_skill_names = {n.lower() for n in channel_blocked_skills(channel)}
 
         doc = load_json(PROJECTS_JSON)
         project = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
@@ -878,7 +881,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         all_skills = load_local_skills()
         skill_name_set = {s["name"] for s in all_skills}
-        candidate_skills, fallback_skills = prefilter_skills(project, objective, all_skills, limit=14)
+        candidate_skills, fallback_skills = prefilter_skills(project, objective, all_skills, limit=14, channel=channel)
 
         all_atts = load_all_attachments()
         if isinstance(body.get("attachments"), list):
@@ -921,12 +924,50 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         )
         if channel == "pachat":
             channel_rule = "开头必须显式写出所有选定成员的 @ 提及：" + " ".join("@" + a for a in agents)
+            channel_constraint = (
+                "- **群聊通道约束**：提示词面向 Pachat 群聊，交接/汇总必须显式 `@对应Agent`；"
+                "不要建议 Orca 专属 Skill（`orchestration` / `orca-cli`）。"
+            )
+            collab_rule = (
+                f"多 Agent 硬规则：指定 **{lead_agent}** 为主导 Agent，负责拆分子任务、汇总验收与最终写回；"
+                f"其他成员产出须显式 @{lead_agent} 汇总，严禁互刷「收到收到」无意义确认帖，非主导成员不越权改总状态，"
+                "引用他 Agent 报告须标 `[他 Agent 报告]`。"
+                if len(agents) > 1
+                else "单 Agent 清晰交付。"
+            )
         elif channel == "orca":
-            channel_rule = "面向 Orca 本地直发执行（无需 @ 前缀，在工作区原路径启动选定的 Agent）"
+            channel_rule = (
+                f"面向 Orca 本地直发执行：Orca 将在工作区原路径拉起**主导 Agent {lead_agent}** 执行本提示词"
+                "（无需 @ 前缀，提示词即该 Agent 的初始指令）"
+            )
+            channel_constraint = (
+                f"- **Orca 通道约束（极其重要）**：本提示词由 Orca 直发给主导 Agent **{lead_agent}** 在工作区执行，"
+                "**全文不得出现群聊 @ 提及/@唤醒、跨会话交接或 Pachat 相关内容**；"
+                f"多 Agent 协作只能写成在同一工作区内调用 `orchestration` / `orca-cli` Skill 派生 worker，并由 **{lead_agent}** 汇总验收。"
+            )
+            collab_rule = (
+                f"多 Agent 硬规则：以 **{lead_agent}** 为 Orca 直发的主导 Agent，负责拆分、汇总与最终写回；"
+                "其余成员仅作能力提示，不得写成群聊 @ 唤醒流程。"
+                if len(agents) > 1
+                else "单 Agent 清晰交付。"
+            )
         elif channel == "direct_chat":
             channel_rule = "面向本机 Agent 聊天框直接发送（不需要加 @ 前缀，可直接引用工作区与本机路径）"
+            channel_constraint = "- 不得出现群聊 @ 唤醒流程。"
+            collab_rule = (
+                f"多 Agent 硬规则：指定 **{lead_agent}** 为主导 Agent，负责汇总验收与最终写回；"
+                "非主导成员不越权改总状态，引用他 Agent 报告须标 `[他 Agent 报告]`。"
+                if len(agents) > 1
+                else "单 Agent 清晰交付。"
+            )
         else:
             channel_rule = "面向网页端粘贴，结构清晰"
+            channel_constraint = "- 面向网页端，不要出现群聊 @ 唤醒流程。"
+            collab_rule = (
+                f"多 Agent 硬规则：指定 **{lead_agent}** 为主导 Agent，负责汇总验收与最终写回。"
+                if len(agents) > 1
+                else "单 Agent 清晰交付。"
+            )
 
         project_for_llm = dict(project)
         if isinstance(project_for_llm.get("linked_source"), dict):
@@ -939,11 +980,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
 编排要求（极其重要，务必逐条遵守）：
 1. **严格按下方【标准模板骨架】完整输出**：`prompt` 必须保留 `【任务派单｜...】` 标题行以及 `一、`、`二、`、`三、`、`四、`、`五、`（含权限边界与写回/回执规范）完整五段结构，结合 Boss 补充指令与事务内容逐条细化；**严禁压缩成几句话的一段摘要，严禁删减任何章节！**
-2. **精准挑选 Skills**：从「候选 Skills 目录」中按语义严格挑选 0～4 个真正相关的 Skill 名称放入 `selected_skills`（宁缺毋滥，严禁硬凑无关领域的 Skill！），并在 `四、建议关联 Skills` 中写出对应 Skill 名称与适用用途。
+2. **精准挑选 Skills**：从「候选 Skills 目录」中按语义严格挑选 0～4 个真正相关的 Skill 名称放入 `selected_skills`（宁缺毋滥，严禁硬凑无关领域的 Skill！），并在 `四、建议关联 Skills` 中写出对应 Skill 名称与适用用途。本通道候选目录已按通道过滤，**禁止挑选目录外的 Skill，禁止建议与本通道无关的 Skill**。
 3. **多 Agent 协作分工**：严格参照下面 `AGENT_ROUTING` 能力矩阵为选定 Agent（{agents}）分配各自子任务：
    - {channel_rule}
-   - {"多 Agent 硬规则：指定 **" + lead_agent + "** 为主导 Agent，负责拆分子任务、汇总验收与最终写回；其他成员产出须显式 @" + lead_agent + " 汇总，严禁互刷「收到收到」无意义确认帖，非主导成员不越权改总状态，引用他 Agent 报告须标 `[他 Agent 报告]`。" if len(agents) > 1 else "单 Agent 清晰交付。"}
-   - {"网页端限制提醒：ChatGPT 网页端与 Muse 无法读取本机文件与 Pachat 附件，图片/PPT/文档原件须由 Boss 在网页端手动上传。" if has_web else ""}
+   - {collab_rule}
+   - {channel_constraint}
+   - {"网页端限制提醒：ChatGPT 网页端与 Muse 无法读取本机文件与聊天附件，图片/PPT/文档原件须由 Boss 在网页端手动上传。" if has_web else ""}
 4. **Boss 权限边界**：明确写明「仅 **对外发送 / 付款 / 正式提交** 三件事须先由 Boss 本人确认；其余检索、分析、草稿、表格、代码与状态整理，接到指令后直接开做，无需请示确认。」
 5. **附件与写回**：{local_att_instr}{writeback_instr}
 6. **严禁编造**：不要编造未出现的路径、人名或数字。
@@ -994,7 +1036,11 @@ Boss 补充指令：{objective or "按当前目标与下一步动作推进"}
             if isinstance(obj, dict) and isinstance(obj.get("prompt"), str) and obj["prompt"].strip():
                 parsed_prompt = obj["prompt"].strip()
                 if isinstance(obj.get("selected_skills"), list):
-                    selected_skills = [str(x).strip() for x in obj["selected_skills"] if str(x).strip() in skill_name_set][:5]
+                    selected_skills = [
+                        str(x).strip()
+                        for x in obj["selected_skills"]
+                        if str(x).strip() in skill_name_set and str(x).strip().lower() not in blocked_skill_names
+                    ][:5]
 
             # 结构保底：若模型偷懒压缩成几句话，用其选中的 Skills 重建标准五段式模板
             if not ("一、" in parsed_prompt and "二、" in parsed_prompt and len(parsed_prompt) >= 200):
@@ -1003,6 +1049,15 @@ Boss 补充指令：{objective or "按当前目标与下一步动作推进"}
                 parsed_prompt = build_fallback_dispatch_prompt(
                     project, agents, lead_agent, objective, att_refs, chosen_objs, channel
                 )
+            # 通道清洗：Orca 直发剥离群聊 @ 提及与 Pachat 相关内容，并保证 Skills 与本通道一致
+            parsed_prompt = sanitize_prompt_for_channel(parsed_prompt, channel)
+            selected_skills = [n for n in selected_skills if n.lower() not in blocked_skill_names]
+            if not parsed_prompt.strip():
+                parsed_prompt = sanitize_prompt_for_channel(
+                    build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel),
+                    channel,
+                )
+                selected_skills = [s["name"] for s in fallback_skills]
             self.send_json(200, {
                 "ok": True,
                 "mode": "gemini_cli",
@@ -1018,7 +1073,7 @@ Boss 补充指令：{objective or "按当前目标与下一步动作推进"}
                 "model_used": "本地标准模板",
                 "matched_skills": [s["name"] for s in fallback_skills],
                 "matched_attachments": att_refs,
-                "prompt": fallback,
+                "prompt": sanitize_prompt_for_channel(fallback, channel),
                 "notice": f"LLM 暂未就绪（{llm_out[:120]}），已按画像与附件自动拼装标准提示词，可直接编辑发送。",
             })
 
