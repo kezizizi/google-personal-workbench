@@ -110,6 +110,8 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
         "workspace_dir": str(entry.get("workspace_dir") or "").strip(),
         "selected_skills": list(entry.get("selected_skills") or []),
         "attachments": list(entry.get("attachments") or []),
+        "selected_node_ids": list(entry.get("selected_node_ids") or []),
+        "selected_node_texts": list(entry.get("selected_node_texts") or []),
         "generated_prompt": gen_p,
         "final_prompt": fin_p,
         "user_edited": user_edited,
@@ -132,7 +134,8 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
             f"- **通道**：{rec['channel']}{(' · ' + rec['group_name']) if rec['group_name'] else ''}｜**Agent**：{', '.join(rec['agents']) or '未指定'}\n"
             f"- **工作区**：{rec['workspace_dir'] or '未设置'}｜**手改微调**：{'是（已改终稿）' if user_edited else '否（直接采用/纯手写）'}\n"
             f"- **Skills**：{', '.join(rec['selected_skills']) or '无'}\n\n"
-            f"### 发出终稿（`final_prompt`）\n```text\n{fin_p}\n```\n\n"
+            + (f"- **\u9009\u5b9a\u6b65\u9aa4**\uff1a{'; '.join(rec['selected_node_texts'])}\n" if rec["selected_node_texts"] else "")
+            + f"### 发出终稿（`final_prompt`）\n```text\n{fin_p}\n```\n\n"
         )
         with month_md.open("a", encoding="utf-8") as mf:
             mf.write(md_entry)
@@ -211,6 +214,8 @@ def send_pachat_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
             "workspace_dir": proj_meta.get("workspace_dir", ""),
             "selected_skills": body.get("selected_skills") or [],
             "attachments": body.get("attachments") or proj_meta.get("attachments", []),
+            "selected_node_ids": body.get("selected_node_ids") or [],
+            "selected_node_texts": body.get("selected_node_texts") or [],
             "generated_prompt": body.get("generated_prompt") or "",
             "final_prompt": text,
             "source": "pachat_send",

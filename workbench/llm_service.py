@@ -18,6 +18,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from action_graph import select_scoped_subgraph
+
 from config import (
     AGENT_CAPABILITY_BRIEF,
     AGENT_ROUTING_MD,
@@ -265,6 +267,7 @@ def prefilter_skills(
     all_skills: List[Dict[str, str]],
     limit: int = 14,
     channel: str = "",
+    scope_meta: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
     cat_boost = {
         "party_affairs": {"dangzhibu", "sanhuike"},
@@ -278,7 +281,11 @@ def prefilter_skills(
     preferred = {n.lower() for n in channel_preferred_skill_names(channel)}
     pool = [s for s in all_skills if s["name"].lower() not in blocked]
 
-    proj_text = f"{project.get('name', '')} {project.get('background', '')} {project.get('goal', '')} {objective}".lower()
+    if scope_meta:
+        selected_text = " ".join(str(x.get(k) or "") for x in scope_meta.get("nodes", []) for k in ("text", "blocker"))
+        proj_text = f"{project.get('name', '')} {selected_text} {objective}".lower()
+    else:
+        proj_text = f"{project.get('name', '')} {project.get('background', '')} {project.get('goal', '')} {objective}".lower()
     raw_tokens = re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9_-]{3,}", proj_text)
     tokens: List[str] = []
     for tok in raw_tokens:
@@ -304,139 +311,117 @@ def prefilter_skills(
     return for_llm, fallback
 
 
-def build_fallback_dispatch_prompt(
-    project: Dict[str, Any],
-    agents: List[str],
-    lead_agent: str,
-    objective: str,
-    matched_atts: List[Dict[str, str]],
-    matched_skills: List[Dict[str, str]],
-    channel: str,
-) -> str:
+def build_scoped_dispatch_context(
+    project: Dict[str, Any], selected_node_ids: Optional[List[str]]
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[str]]:
+    if not selected_node_ids:
+        clean = dict(project)
+        if isinstance(clean.get("linked_source"), dict):
+            clean["linked_source"] = dict(clean["linked_source"])
+            clean["linked_source"].pop("last_remote_notes", None)
+        return clean, None, None
+    nodes, edges = select_scoped_subgraph(project, selected_node_ids)
+    if not nodes:
+        return None, None, "\u672a\u627e\u5230\u6240\u9009\u753b\u5e03\u6b65\u9aa4\uff0c\u8bf7\u8fd4\u56de\u300c\u8fdb\u5ea6\u4e0e\u8d44\u6599\u300d\u91cd\u65b0\u52fe\u9009\u65b9\u6846\u540e\u518d\u6d3e\u5355"
+    keep = ("id", "name", "category", "status", "background", "completed", "workspace_dir", "local_file_path", "attachments", "deadline_at", "linked_source")
+    scoped = {key: project[key] for key in keep if key in project}
+    if isinstance(scoped.get("linked_source"), dict):
+        scoped["linked_source"] = dict(scoped["linked_source"])
+        scoped["linked_source"].pop("last_remote_notes", None)
+    id_to_text = {n["id"]: n["text"] for n in nodes}
+    selected_steps = [{"id": n["id"], "text": n["text"], "owner": n["owner"], "status": n["status"], "blocker": n["blocker"]} for n in nodes]
+    selected_relations = [{"from_text": id_to_text[e["from"]], "to_text": id_to_text[e["to"]], "style": e["style"], "label": e.get("label", "")} for e in edges]
+    scoped["next_actions"] = [n["text"] for n in nodes]
+    scoped["blockers"] = list(dict.fromkeys(n["blocker"] for n in nodes if n.get("blocker")))
+    scoped["selected_steps"] = selected_steps
+    scoped["selected_relations"] = selected_relations
+    arrows = {"arrow": "\u2192", "dashed": "\u21e2", "bi_arrow": "\u21c4", "line": "\u2014"}
+    relations_text = "; ".join("%s %s %s%s" % (e["from_text"], arrows[e["style"]], e["to_text"], "\uff08%s\uff09" % e["label"] if e.get("label") else "") for e in selected_relations)
+    meta = {"node_ids": [n["id"] for n in nodes], "nodes": selected_steps, "edges": selected_relations, "relations_text": relations_text}
+    return scoped, meta, None
+
+
+def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], lead_agent: str, objective: str,
+    matched_atts: List[Dict[str, str]], matched_skills: List[Dict[str, str]], channel: str,
+    scope_meta: Optional[Dict[str, Any]] = None, plan_mode: bool = False) -> str:
     channel = (channel or "").strip()
-    mentions = " ".join(f"@{a}" for a in agents)
-    multi = len(agents) > 1
-    has_local = any(a in LOCAL_AGENTS for a in agents)
     pid = project.get("id", "")
-
-    blocked_names = {n.lower() for n in channel_blocked_skills(channel)}
-    usable_skills = [s for s in matched_skills if s["name"].lower() not in blocked_names]
-    skill_lines = "\n".join(f"- `{s['name']}`：{s['description'][:160]}" for s in usable_skills) or "- 按事务领域自行选用本机已安装 Skill"
-
-    att_items: List[str] = []
-    for a in matched_atts:
-        path_note = f"\n  本机原件路径：`{a['local_path']}`" if a.get("local_path") else ""
-        att_items.append(f"- 《{a['filename']}》（{a['chat']} · {a['time']}）{path_note}")
-    att_lines = "\n".join(att_items) or "- 本次未勾选参考附件"
-
-    role_lines = "\n".join(f"- **{a}**：{AGENT_CAPABILITY_BRIEF.get(a, '')}" for a in agents)
-
-    if multi:
-        if channel == "pachat":
-            lead_label = f"**@{lead_agent}**"
-            collab_rule = (
-                "- **群聊协作硬规则**：交接或汇总必须显式 `@对应Agent`（不 `@` 收不到唤醒）；"
-                "严禁刷「收到收到」等无意义确认帖防死循环；非主导成员只交付各自子产出，勿越权改总状态；"
-                "引用他 Agent 结论须标 `[他 Agent 报告]`。"
-            )
-        elif channel == "orca":
-            lead_label = f"**{lead_agent}**"
-            collab_rule = (
-                f"- **本地直发协作规则**：本提示词由 Orca 在工作区原路径直发给主导 Agent **{lead_agent}** 执行，"
-                "不存在群聊唤醒环节，**全文不要写 `@` 提及、群交接或跨会话唤醒流程**；"
-                "确需拆分并行子任务时，写明在同一工作区内使用 `orchestration` / `orca-cli` Skill 派生 worker，"
-                f"由 **{lead_agent}** 汇总验收；非主导成员只交付各自子产出，引用其结论须标 `[他 Agent 报告]`。"
-            )
-        else:
-            lead_label = f"**{lead_agent}**"
-            collab_rule = (
-                f"- **协作规则**：主导 Agent **{lead_agent}** 负责拆分子任务、汇总验收与最终状态回写；"
-                "非主导成员只交付各自子产出，勿越权改总状态；引用他 Agent 结论须标 `[他 Agent 报告]`。"
-            )
-        collab_block = (
-            f"\n【多 Agent 协作与分工规则】\n"
-            f"- **主导 Agent**：{lead_label}（负责拆分子任务、汇总验收最终产出，并完成最终状态回写）。\n"
-            f"- **各成员能力边界**：\n{role_lines}\n"
-            f"{collab_rule}"
-        )
+    has_local = any(a in LOCAL_AGENTS for a in agents)
+    has_web = any(a in WEB_AGENTS for a in agents)
+    mentions = " ".join("@"+a for a in agents)
+    status_names = {"todo": "\u5f85\u529e", "in_progress": "\u8fdb\u884c\u4e2d", "done": "\u5df2\u5b8c\u6210"}
+    owner_names = {"agent": "Agent\u8d1f\u8d23", "human": "\u4eba\u8d1f\u8d23"}
+    blocked = {name.lower() for name in channel_blocked_skills(channel)}
+    skills = [x for x in matched_skills if x.get("name", "").lower() not in blocked]
+    skill_lines = "\n".join("- %s\uff1a%s" % (x.get("name", ""), x.get("description", "")[:160]) for x in skills) or "- \u6309\u4e8b\u52a1\u9886\u57df\u9009\u62e9\u5df2\u5b89\u88c5 Skill"
+    att_lines = "\n".join("- %s\uff08%s \u00b7 %s\uff09%s" % (x.get("filename", ""), x.get("chat", ""), x.get("time", ""), "\n  \u672c\u673a\u539f\u4ef6\u8def\u5f84\uff1a"+x.get("local_path", "") if x.get("local_path") else "") for x in matched_atts) or "- \u672c\u6b21\u672a\u52fe\u9009\u53c2\u8003\u9644\u4ef6"
+    role_lines = "\n".join("- **%s**\uff1a%s" % (a, AGENT_CAPABILITY_BRIEF.get(a, "")) for a in agents)
+    if len(agents) > 1:
+        rule = "- \u4e3b\u5bfc Agent **%s** \u8d1f\u8d23\u62c6\u5206\u4e0e\u6700\u7ec8\u9a8c\u6536\uff1b\u6210\u5458\u63d0\u4ea4\u5404\u81ea\u5b50\u4ea7\u51fa\uff0c\u4e0d\u8d8a\u6743\u4fee\u6539\u603b\u72b6\u6001\u3002" % lead_agent
+        if channel == "pachat": rule += " \u7fa4\u804a\u534f\u4f5c\u786c\u89c4\u5219\uff1a\u4ea4\u63a5\u6216\u6c47\u603b\u5fc5\u987b\u663e\u5f0f @ \u5bf9\u5e94 Agent\u3002"
+        if channel == "orca": rule += " Orca \u672c\u5730\u76f4\u53d1\u4e0d\u8981\u5199\u7fa4\u804a @ \u63d0\u53ca\uff1b\u5e76\u884c\u4efb\u52a1\u4f7f\u7528 orchestration / orca-cli Skill\u3002"
+        collaboration = "\n\u3010\u591a Agent \u534f\u4f5c\u4e0e\u5206\u5de5\u89c4\u5219\u3011\n- \u4e3b\u5bfc Agent\uff1a%s\n%s\n%s" % (lead_agent, role_lines, rule)
     else:
-        collab_block = f"\n【执行成员定位】\n{role_lines}"
-
+        collaboration = "\n\u3010\u6267\u884c\u6210\u5458\u5b9a\u4f4d\u3011\n" + role_lines
     if has_local:
-        writeback_block = (
-            f"\n【写回工作台规则（本机 Agent 直写）】\n"
-            f"- 完成后请使用 **`workbench-ops`** Skill（或直接 `POST http://127.0.0.1:18765/api/projects/upsert`），"
-            f"携带 `\"id\": \"{pid}\"`、`\"action\": \"update\"`、`\"actor\": \"agent\"`、`\"status\": \"needs_verification\"`（待核验）"
-            f"写回 `add_progress` / `next_actions` / `blockers`（将自动同步 Drive 与绑定日历/Tasks）。\n"
-            f"- **验收边界**：Agent 严禁直接将卡片设为 `done`（已完成）或 `archived`（已归档）；这两个结束状态仅限 Boss 验收后手动切换。"
-        )
+        writeback = "\n\u3010\u5199\u56de\u5de5\u4f5c\u53f0\u89c4\u5219\uff08\u672c\u673a Agent \u76f4\u5199\uff09\u3011\n- \u5b8c\u6210\u540e\u4f7f\u7528 workbench-ops Skill \u6216 POST /api/projects/upsert\uff0c\u5199\u56de\u8fdb\u5c55\u3001\u4e0b\u4e00\u6b65\u4e0e\u5361\u70b9\uff0c\u5e76\u8bbe\u4e3a\u5f85\u9a8c\u6536\u3002\n- Agent \u4e0d\u5f97\u5c06\u5361\u7247\u76f4\u63a5\u8bbe\u4e3a done \u6216 archived\uff0c\u7b49\u5f85 Boss \u9a8c\u6536\u3002"
+        if scope_meta: writeback += "\n- \u8303\u56f4\u5199\u56de\u7ea6\u675f\uff1a\u4ec5\u8bb0\u5f55\u672c\u6b21\u9009\u5b9a\u6b65\u9aa4\u8fdb\u5c55\uff0c\u52ff\u8bef\u6e05\u5176\u4ed6\u672a\u6d3e\u53d1\u6b65\u9aa4\u3002"
     else:
-        writeback_block = (
-            f"\n【固定格式回执模板（请按此结构输出，方便 Boss 粘贴回填工作台）】\n"
-            f"[回执｜卡片ID：{pid}｜Agent：{lead_agent}]\n"
-            f"- 本次进展：<一句话结论>\n"
-            f"- 下一步：<更新后的动作，无则填 无>\n"
-            f"- 卡点：<具体阻塞，无则填 暂无>\n"
-            f"- 产出正文：<完整交付内容>"
-        )
-
-    channel_note = (
-        "\n- 网页端交接提醒：ChatGPT 网页端与 Muse 无法读取本机文件及 Pachat 附件；若需编辑图片、PPT 或办公文档原件，请 Boss 在网页端手动上传。"
-        if channel == "web" or any(a in WEB_AGENTS for a in agents)
-        else ""
-    )
-    if channel == "orca":
-        channel_note += (
-            "\n- 本通道为 Orca 本地直发：Orca 将在工作区原路径拉起主导 Agent 执行本提示词，不要在提示词里安排群聊 @ 提及或跨会话唤醒流程；需要并行子任务时使用 `orchestration` / `orca-cli` Skill 派生 worker。"
-        )
-    elif channel == "pachat":
-        channel_note += (
-            "\n- 本通道为群聊派发：Orca 专属 Skill（`orchestration` / `orca-cli`）不在本通道建议范围内。"
-        )
-
-    ls = project.get("linked_source") or {}
-    ls_line = (
-        f"\n- 绑定日程：{ls.get('source_name', '')} · {ls.get('due_at', '无固定时间')}"
-        + (f"（地点：{ls['location']}）" if ls.get("location") else "")
-        if ls
-        else ""
-    )
-
+        writeback = "\n\u3010\u56fa\u5b9a\u683c\u5f0f\u56de\u6267\u6a21\u677f\u3011\n[\u56de\u6267\uff5c\u5361\u7247ID\uff1a%s\uff5cAgent\uff1a%s]\n- \u672c\u6b21\u8fdb\u5c55\uff1a<\u4e00\u53e5\u8bdd\u7ed3\u8bba>\n- \u4e0b\u4e00\u6b65\uff1a<\u66f4\u65b0\u540e\u7684\u52a8\u4f5c\uff0c\u65e0\u5219\u586b\u6682\u65e0>\n- \u5361\u70b9\uff1a<\u5177\u4f53\u963b\u585e\uff0c\u65e0\u5219\u586b\u6682\u65e0>\n- \u4ea7\u51fa\u6b63\u6587\uff1a<\u5b8c\u6574\u4ea4\u4ed8\u5185\u5bb9>" % (pid, lead_agent)
+    channel_note = ""
+    if channel == "web" or has_web: channel_note += "\n- \u7f51\u9875\u7aef Agent \u65e0\u6cd5\u8bfb\u53d6\u672c\u673a\u6587\u4ef6\u4e0e Pachat \u9644\u4ef6\uff1b\u9700\u8981\u7f16\u8f91\u539f\u4ef6\u65f6\u8bf7 Boss \u624b\u52a8\u4e0a\u4f20\u3002"
+    if channel == "orca": channel_note += "\n- Orca \u672c\u5730\u76f4\u53d1\u4e0d\u5b89\u6392\u7fa4\u804a @ \u63d0\u53ca\u6216\u8de8\u4f1a\u8bdd\u5524\u9192\u3002"
+    elif channel == "pachat": channel_note += "\n- Pachat \u7fa4\u804a\u6d3e\u53d1\u4e0d\u5efa\u8bae\u4f7f\u7528 Orca \u4e13\u5c5e orchestration / orca-cli \u6d41\u7a0b\u3002"
+    source = project.get("linked_source") or {}
+    calendar = ""
+    if source:
+        calendar = "\n- \u7ed1\u5b9a\u65e5\u7a0b\uff1a%s \u00b7 %s" % (source.get("source_name", ""), source.get("due_at", "\u65e0\u56fa\u5b9a\u65f6\u95f4"))
+        if source.get("location"): calendar += "\uff08\u5730\u70b9\uff1a%s\uff09" % source["location"]
     workspace_dir = (project.get("workspace_dir") or "").strip()
-    workspace_block = (
-        f"\n【工作区与产出目录】\n"
-        f"- 本任务工作区母文件夹：`{workspace_dir}`\n"
-        f"- 请直接在该目录内工作，所有新生成的文档、表格、代码产出必须直接保存于此目录，严禁写入 `02_inbox/`。\n"
-        if workspace_dir and has_local
-        else (f"\n- 参考本地工作区目录：`{workspace_dir}`" if workspace_dir else "")
+    workspace = ""
+    if workspace_dir and has_local: workspace = "\n\u3010\u5de5\u4f5c\u533a\u4e0e\u4ea7\u51fa\u76ee\u5f55\u3011\n- \u5de5\u4f5c\u533a\uff1a%s\n- \u5728\u8be5\u76ee\u5f55\u5de5\u4f5c\u5e76\u4fdd\u5b58\u4ea7\u51fa\uff0c\u52ff\u5199\u5165 02_inbox/\u3002" % workspace_dir
+    elif workspace_dir: workspace = "\n- \u53c2\u8003\u672c\u5730\u5de5\u4f5c\u533a\u76ee\u5f55\uff1a%s" % workspace_dir
+    if scope_meta:
+        nodes = scope_meta.get("nodes", [])
+        steps = []
+        for node in nodes:
+            line = "- [%s|%s] %s" % (owner_names.get(node.get("owner"), "Agent\u8d1f\u8d23"), status_names.get(node.get("status"), "\u5f85\u529e"), node.get("text", ""))
+            if node.get("blocker"): line += "\uff08\u5835\u70b9\uff1a%s\uff09" % node["blocker"]
+            steps.append(line)
+        relations = scope_meta.get("relations_text") or "\u65e0"
+        core = "\n".join(["\u672c\u6b21\u9009\u5b9a\u6b65\u9aa4\uff1a", *steps, "\u6b65\u9aa4\u95f4\u5185\u90e8\u5173\u7cfb\uff1a"+relations, "\u672c\u6b21\u8865\u5145\u6307\u4ee4\uff1a"+(objective.strip() or "\u4e25\u683c\u53ea\u56f4\u7ed5 selected_steps \u63a8\u8fdb\u5e76\u4ea4\u4ed8\u7ed3\u679c"), "> **\u4efb\u52a1\u8303\u56f4\u8fb9\u754c\uff08\u4e25\u7981\u8d8a\u754c\uff09**\uff1a\u672c\u6b21\u6d3e\u5355\u4e25\u683c\u9650\u5b9a\u4ec5\u6267\u884c\u4ee5\u4e0a\u9009\u5b9a\u7684 %d \u4e2a\u6b65\u9aa4\uff0c\u4e0d\u8981\u81ea\u884c\u63a8\u8fdb\u3001\u5ef6\u5c55\u6216\u4ee3\u529e\u8be5\u5361\u7247\u4e0b\u4efb\u4f55\u672a\u5217\u51fa\u7684\u5176\u4ed6\u6b65\u9aa4\u3002" % len(nodes)])
+        blockers = "\uff1b".join(dict.fromkeys(n.get("blocker", "") for n in nodes if n.get("blocker"))) or "\u65e0"
+        state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (project.get("status", ""), calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u5df2\u5b8c\u6210\u8fdb\u5c55\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u672c\u6b21\u9009\u5b9a\u6b65\u9aa4\uff1a%s" % "\uff1b".join(n.get("text", "") for n in nodes), "- \u9009\u5b9a\u6b65\u9aa4\u5173\u7cfb\uff1a%s" % relations, "- \u672c\u6b21\u6b65\u9aa4\u5835\u70b9\uff1a%s" % blockers]) + workspace
+    else:
+        core = objective.strip() or project.get("goal") or "\u63a8\u8fdb\u8be5\u4e8b\u52a1\u7684\u4e0b\u4e00\u6b65\u52a8\u4f5c\u5e76\u5f62\u6210\u53ef\u4ea4\u4ed8\u7ed3\u679c\u3002"
+        state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (project.get("status", ""), calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u76ee\u6807\uff1a%s" % (project.get("goal") or "\u65e0"), "- \u5df2\u5b8c\u6210\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u5f85\u63a8\u8fdb\u4e0b\u4e00\u6b65\uff1a%s" % ("\uff1b".join(project.get("next_actions") or []) or "\u65e0"), "- \u5df2\u77e5\u5361\u70b9\uff1a%s" % ("\uff1b".join(project.get("blockers") or []) or "\u65e0")]) + workspace
+    prefix = mentions + " " if channel == "pachat" else ""
+    plan_banner = (
+        "\n\n> ⚠️ **【执行约束：Plan 先行模式】**：先做 Plan，人工审批通过后再正式执行；在方案获批前严禁擅自修改文件、提交代码或调用任何产生实际副作用的操作。"
+        if plan_mode else ""
     )
+    plan_rule_item = (
+        "\n- **【Plan 先行约束】**：接单后必须先梳理并输出实施方案（Plan），明确改动范围与交付标准，等待 Boss 审批；获批前严禁直接动工。"
+        if plan_mode else ""
+    )
+    return f"""{prefix}\u3010\u4efb\u52a1\u6d3e\u5355\uff5c{pid} {project.get('name', '')}\u3011{plan_banner}
 
-    return f"""{mentions + ' ' if channel == 'pachat' else ''}【任务派单｜{pid} {project.get('name')}】
+\u4e00\u3001\u6838\u5fc3\u76ee\u6807
+{core}
 
-一、核心目标
-{objective.strip() or project.get('goal') or '推进该事务的下一步动作并形成可交付结果。'}
+\u4e8c\u3001\u4e8b\u52a1\u5f53\u524d\u72b6\u6001\u4e0e\u80cc\u666f
+{state}
 
-二、事务当前状态与背景
-- 当前状态：{project.get('status')}{ls_line}
-- 背景：{project.get('background') or '无'}
-- 目标：{project.get('goal') or '无'}
-- 已完成：{('；'.join(project.get('completed') or []) or '无')}
-- 待推进下一步：{('；'.join(project.get('next_actions') or []) or '无')}
-- 已知卡点：{('；'.join(project.get('blockers') or []) or '无')}{workspace_block}
+\u4e09\u3001\u9ad8\u6893\u51ef\uff08Boss\uff09\u5de5\u4f5c\u8981\u6c42\u4e0e\u6267\u884c\u6743\u9650
+- \u4f7f\u7528\u4e2d\u6587\u8868\u8fbe\uff0c\u7ed3\u8bba\u5148\u884c\uff0c\u8bf4\u660e\u53ef\u6838\u9a8c\u7ed3\u679c\u4e0e\u672a\u5b8c\u6210\u9879\u3002
+- \u5bf9\u5916\u53d1\u9001\u3001\u4ed8\u6b3e\u3001\u6b63\u5f0f\u63d0\u4ea4\u987b\u5148\u7ecf Boss \u786e\u8ba4\uff1b\u5176\u4ed6\u68c0\u7d22\u3001\u5206\u6790\u3001\u8349\u62df\u548c\u6574\u7406\u6309\u6307\u4ee4\u6267\u884c\u3002{plan_rule_item}
 
-三、高梓凯（Boss）工作要求与执行权限
-- 中文表达，结论先行，去 AI 味、不说套话、严禁未核验先报已完成；
-- 自然语言用中文全角引号；Word 输出统一走 `todocx`（不覆盖原文件）。
-- **授权红线**：仅「对外发送 / 付款 / 正式提交」三件事必须先由 Boss 本人确认；**除此之外的检索、分析、草稿、表格、代码与状态整理，接到指令后直接开做，无需请示确认**。
-
-四、建议关联 Skills
+\u56db\u3001\u5efa\u8bae\u5173\u8054 Skills
 {skill_lines}
 
-五、参考原件与附件路径（只读参考）
+\u4e94\u3001\u53c2\u8003\u539f\u4ef6\u4e0e\u9644\u4ef6\u8def\u5f84\uff08\u53ea\u8bfb\u53c2\u8003\uff09
 {att_lines}
-{collab_block}{writeback_block}{channel_note}
-""".strip()
-
+{collaboration}{writeback}{channel_note}""".strip()
 
 def sanitize_prompt_for_channel(prompt: str, channel: str) -> str:
     """按通道清洗提示词：Orca 本地直发时去掉群聊 @ 提及与 Pachat 相关内容。"""

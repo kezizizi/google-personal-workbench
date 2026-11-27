@@ -1,3 +1,4 @@
+import { ActionCanvas } from "/action_canvas.js";
 const STATUS_LABEL = {
   proposed: "待纳管候选",
   active: "进行中",
@@ -43,6 +44,7 @@ let STATE = {
   dragItem: null,
   wechatProposals: [],
   dispatchDrafts: loadDispatchDrafts(),
+  dispatchSelectedNodeIds: [],
   selectedSourceItem: null,
   dispatchLead: "",
   dispatchAgentSettings: {},
@@ -50,7 +52,37 @@ let STATE = {
   orcaModelsAt: 0,
 };
 
+let ACTION_CANVAS = null;
 let OVERVIEW_REQ_SEQ = 0;
+function initActionCanvas() {
+  if (ACTION_CANVAS) return ACTION_CANVAS;
+  ACTION_CANVAS = new ActionCanvas($("action-canvas-shell"), { onDispatch: () => $("btn-canvas-dispatch").click(), onChange: async (graph) => {
+    const pid = STATE.selectedProjectId;
+    if (!pid) return;
+    const res = await apiPost("/api/projects/upsert", { action: "update", id: pid, action_graph: graph });
+    if (res.project) upsertLocalProject(res.project);
+    saveLocalOverviewCache(STATE.overview);
+    renderProjects(); startSyncStatusPolling();
+  }});
+  return ACTION_CANVAS;
+}
+function renderDispatchScope() {
+  const box = $("dispatch-scope-box");
+  const ids = STATE.dispatchSelectedNodeIds || [];
+  box.classList.toggle("hidden", !ids.length);
+  const graph = ACTION_CANVAS?.getGraph();
+  const nodes = (graph?.nodes || []).filter(n => ids.includes(n.id));
+  const chips = nodes.map(n => '<span class="canvas-chip ' + (n.owner === "agent" ? "owner-agent" : "owner-human") + '">' + (n.owner === "agent" ? "Agent \u8d1f\u8d23" : "\u4eba\u8d1f\u8d23") + ": " + escapeHtml(n.text) + (n.blocker ? " \u25b2" : "") + "</span>");
+  const selected = new Set(nodes.map(n => n.id));
+  const relations = (graph?.edges || []).filter(e => selected.has(e.from) && selected.has(e.to)).map(e => {
+    const from = nodes.find(n => n.id === e.from)?.text || e.from;
+    const to = nodes.find(n => n.id === e.to)?.text || e.to;
+    const glyph = ({arrow:"\u2192",dashed:"\u21e2",bi_arrow:"\u21c4",line:"\u2014"})[e.style] || "\u2192";
+    return '<span class="canvas-relation">' + escapeHtml(from) + " " + glyph + " " + escapeHtml(to) + (e.label ? "\uff08" + escapeHtml(e.label) + "\uff09" : "") + "</span>";
+  });
+  $("dispatch-scope-steps").innerHTML = chips.concat(relations).join(" ");
+}
+
 let SYNC_POLL_TIMER = null;
 let SYNC_POLL_COUNT = 0;
 let LAST_KNOWN_REVISION = 0;
@@ -135,10 +167,13 @@ function saveCurrentDispatchDraft(pid = STATE.selectedProjectId, extra = {}) {
     orcaAgentSettings: JSON.parse(JSON.stringify(orcaAgentSettings())),
     pachatGroup: $("dispatch-pachat-group").value || "",
     objective: $("dispatch-objective").value || "",
+    planMode: $("dispatch-plan-mode") ? $("dispatch-plan-mode").checked : Boolean(prev.planMode),
     promptText: $("dispatch-prompt-text").value || "",
     meta: $("gen-prompt-meta").textContent || "",
     lastGeneratedPrompt: extra.lastGeneratedPrompt !== undefined ? extra.lastGeneratedPrompt : (prev.lastGeneratedPrompt || ""),
     lastSelectedSkills: extra.lastSelectedSkills !== undefined ? extra.lastSelectedSkills : (prev.lastSelectedSkills || []),
+    selectedNodeIds: extra.selectedNodeIds !== undefined ? extra.selectedNodeIds : (prev.selectedNodeIds || []),
+    lastGeneratedNodeIds: extra.lastGeneratedNodeIds !== undefined ? extra.lastGeneratedNodeIds : (prev.lastGeneratedNodeIds || []),
   };
   persistDispatchDrafts();
 }
@@ -724,9 +759,14 @@ function createCardElement(p) {
        </div>`
     : "";
 
-  const nextText = (p.next_actions || [])[0] || p.goal || "暂无待办";
-  const blockerHtml = (p.blockers || []).length
-    ? `<div class="card-blocker" title="${escapeHtml(p.blockers[0])}">! ${escapeHtml(p.blockers[0])}</div>`
+  const graphNodes = p.action_graph?.nodes || [];
+  const activeNodes = graphNodes.filter((n) => n.status !== "done");
+  const firstNode = activeNodes[0];
+  const nextText = firstNode ? `${firstNode.owner === "agent" ? "[Agent]" : "[人]"} ${firstNode.text}${activeNodes.length > 1 ? `（+${activeNodes.length - 1} 步）` : ""}` : (p.next_actions || [])[0] || p.goal || "暂无待办";
+  const graphBlocker = activeNodes.find((n) => n.blocker)?.blocker;
+  const blockerText = graphBlocker || (p.blockers || [])[0];
+  const blockerHtml = blockerText
+    ? `<div class="card-blocker" title="${escapeHtml(blockerText)}">▲ ${escapeHtml(blockerText)}</div>`
     : "";
 
   const catObj = (STATE.overview?.categories || []).find((c) => c.id === p.category);
@@ -811,7 +851,7 @@ function renderProjects() {
   const q = STATE.searchQuery.trim().toLowerCase();
   if (q) {
     filtered = filtered.filter((p) =>
-      `${p.name} ${p.background || ""} ${p.goal || ""} ${(p.next_actions || []).join(" ")}`.toLowerCase().includes(q)
+      `${p.name} ${p.background || ""} ${p.goal || ""} ${(p.next_actions || []).join(" ")} ${(p.action_graph?.nodes || []).map(n => `${n.text || ""} ${n.blocker || ""}`).join(" ")}`.toLowerCase().includes(q)
     );
   }
 
@@ -882,7 +922,7 @@ function autoResizeTextarea(el) {
 }
 
 function resizeDrawerTextareas() {
-  ["edit-background", "edit-goal", "edit-next", "edit-blockers", "dispatch-objective", "dispatch-prompt-text"].forEach((id) => {
+  ["edit-background", "edit-goal", "dispatch-objective", "dispatch-prompt-text"].forEach((id) => {
     autoResizeTextarea($(id));
   });
 }
@@ -895,6 +935,7 @@ function switchDrawerTab(tabName) {
   $("dtab-dispatch").classList.toggle("hidden", tabName !== "dispatch");
   resizeDrawerTextareas();
   requestAnimationFrame(resizeDrawerTextareas);
+  if (tabName === "progress") requestAnimationFrame(() => ACTION_CANVAS?.renderEdges());
 }
 
 function renderDrawerBoundChip(p) {
@@ -920,6 +961,8 @@ function openProjectDrawer(pid, defaultTab = "progress") {
 
   const p = (STATE.overview?.projects || []).find((x) => x.id === pid);
   if (!p) return;
+  initActionCanvas().setGraph(p.action_graph || {version:1,nodes:[],edges:[]}, { selectedIds: (STATE.dispatchDrafts[pid]?.selectedNodeIds || []).filter(id => (p.action_graph?.nodes || []).some(n => n.id === id)) });
+  STATE.dispatchSelectedNodeIds = (STATE.dispatchDrafts[pid]?.selectedNodeIds || []).filter(id => (p.action_graph?.nodes || []).some(n => n.id === id));
 
   $("drawer-pid").textContent = p.id;
   $("drawer-title").textContent = p.name;
@@ -962,8 +1005,6 @@ function openProjectDrawer(pid, defaultTab = "progress") {
   $("edit-goal").value = p.goal || "";
   $("edit-workspace-dir").value = p.workspace_dir || p.local_file_path || "";
   $("quick-progress-input").value = "";
-  $("edit-next").value = (p.next_actions || []).join("\n");
-  $("edit-blockers").value = (p.blockers || []).join("\n");
 
   const completed = p.completed || [];
   $("completed-count").textContent = completed.length;
@@ -1030,6 +1071,7 @@ function openProjectDrawer(pid, defaultTab = "progress") {
   STATE.selectedAgents = Array.isArray(draft.agents) ? [...draft.agents] : ["ChatGPT"];
   $("dispatch-channel").value = draft.channel || "pachat";
   $("dispatch-objective").value = draft.objective || "";
+  if ($("dispatch-plan-mode")) $("dispatch-plan-mode").checked = Boolean(draft.planMode);
   $("dispatch-prompt-text").value = draft.promptText || "";
   $("gen-prompt-meta").textContent = draft.meta || "";
 
@@ -1042,13 +1084,14 @@ function openProjectDrawer(pid, defaultTab = "progress") {
     $("dispatch-pachat-group").value = draft.pachatGroup;
   }
   renderOrcaModelRows();
+  renderDispatchScope();
   switchDrawerTab(defaultTab);
   $("project-drawer").classList.remove("hidden");
   requestAnimationFrame(resizeDrawerTextareas);
   loadProjectDispatchHistory(pid);
 }
 
-["edit-background", "edit-goal", "edit-next", "edit-blockers", "dispatch-objective", "dispatch-prompt-text"].forEach((id) => {
+["edit-background", "edit-goal", "dispatch-objective", "dispatch-prompt-text"].forEach((id) => {
   const el = $(id);
   if (el) {
     el.addEventListener("input", () => {
@@ -1060,7 +1103,7 @@ function openProjectDrawer(pid, defaultTab = "progress") {
   }
 });
 
-["dispatch-channel", "dispatch-pachat-group", "dispatch-lead"].forEach((id) => {
+["dispatch-channel", "dispatch-pachat-group", "dispatch-lead", "dispatch-plan-mode"].forEach((id) => {
   const el = $(id);
   if (el) {
     el.addEventListener("change", () => {
@@ -1313,24 +1356,7 @@ function updateDispatchChannelUI() {
   $("btn-send-pachat").classList.toggle("hidden", ch !== "pachat");
   $("btn-send-orca").classList.toggle("hidden", ch !== "orca");
   $("web-warning").classList.toggle("hidden", ch !== "web");
-  const orcaBox = $("orca-info-box");
-  orcaBox.classList.toggle("hidden", ch !== "orca");
   if (ch === "orca") {
-    const st = STATE.overview?.orca_status || {};
-    const resolved = resolveOrcaTarget();
-    const orcaAgents = resolved.orcaAgents;
-    const wsDir = ($("edit-workspace-dir")?.value || "").trim() || "默认工作台根目录";
-    const statusText = st.installed
-      ? `Orca v${escapeHtml(st.version || "?")}（${st.runtime_running ? "运行时已就绪" : "点击发送将自动唤醒桌面端"}）`
-      : "未检测到 Orca CLI，请先安装 StablyAI.Orca";
-    const leadModel = resolved.target ? selectedOrcaModelFor(resolved.target) : "";
-    const leadEffort = resolved.target ? selectedOrcaEffortFor(resolved.target) : "";
-    const modelNote = leadModel ? ` · 模型 ${escapeHtml(leadModel)}${leadEffort ? " / " + escapeHtml(leadEffort) : ""}` : "";
-    const targetLine = resolved.target
-      ? `<div style="margin-top:4px;">直发目标（主导 Agent）：<strong>${escapeHtml(resolved.target)}</strong>${modelNote}；Orca 支持：${escapeHtml(orcaAgents.join(" / "))}</div>`
-      : `<div style="margin-top:4px;">${escapeHtml(resolved.reason)}</div>`;
-    orcaBox.innerHTML =
-      `<strong>Orca 本地直发：</strong>${statusText} · <strong>原路径工作区：</strong><code>${escapeHtml(wsDir)}</code>（自动识别 Git / 普通目录，绝不执行 git init）${targetLine}`;
     renderOrcaModelRows();
     if (!STATE.orcaModelsAt) loadOrcaModels(false);
   } else {
@@ -1662,6 +1688,8 @@ async function saveProjectEdits(extraProgress = "", triggerBtn = null) {
   const wasActive = p.status !== "done" && p.status !== "archived";
   const nowCompleted = nextStatus === "done" || nextStatus === "archived";
 
+  await ACTION_CANVAS?.flush();
+  const actionGraph = ACTION_CANVAS?.getGraph() || p.action_graph || {version:1,nodes:[],edges:[]};
   const payload = {
     action: "update",
     id: pid,
@@ -1672,8 +1700,7 @@ async function saveProjectEdits(extraProgress = "", triggerBtn = null) {
     goal: $("edit-goal").value.trim(),
     workspace_dir: wsDir,
     add_progress: extraProgress,
-    next_actions: $("edit-next").value.split(/\r?\n/),
-    blockers: $("edit-blockers").value.split(/\r?\n/),
+    action_graph: actionGraph,
     attachments: checkedAtts,
   };
   if (lsKind === "event") {
@@ -1697,8 +1724,9 @@ async function saveProjectEdits(extraProgress = "", triggerBtn = null) {
   p.goal = payload.goal;
   p.workspace_dir = wsDir;
   p.local_file_path = wsDir;
-  p.next_actions = payload.next_actions.map((x) => x.trim()).filter(Boolean);
-  p.blockers = payload.blockers.map((x) => x.trim()).filter(Boolean);
+  p.action_graph = actionGraph;
+  p.next_actions = actionGraph.nodes.filter(n => n.status !== "done").map(n => n.text);
+  p.blockers = actionGraph.nodes.filter(n => n.status !== "done" && n.blocker).flatMap(n => n.blocker.split("；"));
   p.attachments = checkedAtts;
   if (extraProgress) {
     p.completed = p.completed || [];
@@ -1790,6 +1818,7 @@ document.querySelectorAll("[data-close]").forEach((el) => {
 
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") {
+    if (ACTION_CANVAS?.handleEscape()) return;
     closeProjectDrawer();
     ["brief-drawer", "chat-drawer", "new-modal", "cat-modal", "wechat-proposals-modal", "import-modal", "source-detail-modal"].forEach((id) => {
       const el = $(id);
@@ -2034,6 +2063,59 @@ $("btn-smart-import").addEventListener("click", () => {
 
 document.querySelectorAll(".dtab").forEach((btn) => {
   btn.addEventListener("click", () => switchDrawerTab(btn.dataset.dtab));
+});
+
+$("btn-canvas-add-agent").addEventListener("click", () => ACTION_CANVAS?.add("agent"));
+$("btn-canvas-add-human").addEventListener("click", () => ACTION_CANVAS?.add("human"));
+$("btn-canvas-layout").addEventListener("click", () => {
+  if (!ACTION_CANVAS) return;
+  const g = ACTION_CANVAS.graph;
+  const incoming = new Map(g.nodes.map(n => [n.id, 0]));
+  const outgoing = new Map(g.nodes.map(n => [n.id, []]));
+  for (const edge of g.edges) if (["arrow", "dashed"].includes(edge.style) && incoming.has(edge.from) && incoming.has(edge.to)) {
+    incoming.set(edge.to, incoming.get(edge.to) + 1);
+    outgoing.get(edge.from).push(edge.to);
+  }
+  const depth = new Map(g.nodes.map(n => [n.id, 0]));
+  const queue = g.nodes.filter(n => incoming.get(n.id) === 0).map(n => n.id);
+  let visited = 0;
+  while (queue.length) {
+    const id = queue.shift(); visited++;
+    for (const next of outgoing.get(id)) {
+      depth.set(next, Math.max(depth.get(next), depth.get(id) + 1));
+      incoming.set(next, incoming.get(next) - 1);
+      if (incoming.get(next) === 0) queue.push(next);
+    }
+  }
+  if (visited !== g.nodes.length) g.nodes.forEach((n, i) => depth.set(n.id, i % 3));
+  const rowAtDepth = new Map();
+  g.nodes.forEach(n => { const col = depth.get(n.id) || 0, row = rowAtDepth.get(col) || 0; n.x = 28 + col * 256; n.y = 28 + row * 128; rowAtDepth.set(col, row + 1); });
+  ACTION_CANVAS.changed();
+});
+$("btn-canvas-dispatch").addEventListener("click", async () => {
+  const ids = ACTION_CANVAS?.getSelectedIds() || [];
+  if (!ids.length) return showToast("请先在画布中勾选或框选至少 1 个方框，或直接点「智能派单」整卡派单", "warn");
+  try {
+    await ACTION_CANVAS.flush();
+    const prior = STATE.dispatchDrafts[STATE.selectedProjectId] || {};
+    if (JSON.stringify(prior.lastGeneratedNodeIds || []) !== JSON.stringify(ids)) {
+      $("dispatch-prompt-text").value = "";
+      prior.lastGeneratedPrompt = "";
+      prior.lastGeneratedNodeIds = [];
+      saveCurrentDispatchDraft(STATE.selectedProjectId, prior);
+    }
+    STATE.dispatchSelectedNodeIds = ids;
+    saveCurrentDispatchDraft(STATE.selectedProjectId, { selectedNodeIds: ids });
+    renderDispatchScope();
+    switchDrawerTab("dispatch");
+  } catch (err) { showToast(`画布保存失败：${err.message}`, "error"); }
+});
+$("btn-scope-reselect").addEventListener("click", () => switchDrawerTab("progress"));
+$("btn-scope-clear").addEventListener("click", () => {
+  STATE.dispatchSelectedNodeIds = [];
+  $("dispatch-prompt-text").value = "";
+  saveCurrentDispatchDraft(STATE.selectedProjectId, { selectedNodeIds: [], lastGeneratedPrompt: "", lastGeneratedNodeIds: [] });
+  renderDispatchScope();
 });
 
 document.querySelectorAll(".btab").forEach((btn) => {
@@ -2472,6 +2554,8 @@ $("btn-gen-prompt").addEventListener("click", async () => {
         channel: $("dispatch-channel").value,
         objective: $("dispatch-objective").value,
         attachments: checkedAtts,
+        selected_node_ids: [...(STATE.dispatchSelectedNodeIds || [])],
+        plan_mode: Boolean($("dispatch-plan-mode")?.checked),
       });
       $("dispatch-prompt-text").value = res.prompt || "";
       autoResizeTextarea($("dispatch-prompt-text"));
@@ -2479,10 +2563,11 @@ $("btn-gen-prompt").addEventListener("click", async () => {
       const meta = res.mode === "gemini_cli"
         ? `${modelLabel} 生成 · 匹配技能: ${(res.matched_skills || []).join(", ") || "无"}`
         : "已按事务画像与选定附件拼装提示词";
-      $("gen-prompt-meta").textContent = meta;
+      $("gen-prompt-meta").textContent = res.scoped ? "\u4e25\u683c\u9650\u5b9a " + (res.scoped_node_ids?.length || 0) + " \u6b65 \u00b7 " + meta : meta;
       saveCurrentDispatchDraft(STATE.selectedProjectId, {
         lastGeneratedPrompt: res.prompt || "",
         lastSelectedSkills: res.matched_skills || [],
+        lastGeneratedNodeIds: res.scoped_node_ids || [],
       });
     } catch (err) {
       showToast(`生成失败：${err.message}`, "error");
@@ -2601,6 +2686,8 @@ $("btn-send-pachat").addEventListener("click", async () => {
         attachments: checkedAtts,
         generated_prompt: draft.lastGeneratedPrompt || "",
         prompt,
+        selected_node_ids: [...(STATE.dispatchSelectedNodeIds || [])],
+        selected_node_texts: ACTION_CANVAS?.getGraph().nodes.filter(n => STATE.dispatchSelectedNodeIds.includes(n.id)).map(n => n.text) || [],
       });
       showToast(`已发送到 Pachat (seq ${res.seq})，已 @ ${(res.mentioned || []).join(", ")} 并沉淀历史`, "success");
       loadProjectDispatchHistory(pid);
@@ -2635,6 +2722,8 @@ $("btn-send-orca").addEventListener("click", async () => {
         attachments: checkedAtts,
         generated_prompt: draft.lastGeneratedPrompt || "",
         prompt,
+        selected_node_ids: [...(STATE.dispatchSelectedNodeIds || [])],
+        selected_node_texts: ACTION_CANVAS?.getGraph().nodes.filter(n => STATE.dispatchSelectedNodeIds.includes(n.id)).map(n => n.text) || [],
       });
       const modeLabel = res.workspace_mode === "git" ? "Git 仓库" : "原生普通目录";
       const modelLabel = res.model ? ` · ${res.model}${res.effort ? " / " + res.effort : ""}` : "";
@@ -2667,6 +2756,8 @@ $("btn-copy-prompt").addEventListener("click", async () => {
       generated_prompt: draft.lastGeneratedPrompt || "",
       final_prompt: text,
       source: "copy_pack",
+      selected_node_ids: [...(STATE.dispatchSelectedNodeIds || [])],
+      selected_node_texts: ACTION_CANVAS?.getGraph().nodes.filter(n => STATE.dispatchSelectedNodeIds.includes(n.id)).map(n => n.text) || [],
     });
     loadProjectDispatchHistory(pid);
     showToast("已复制到剪贴板并沉淀派单历史（同步 Drive）", "success");
@@ -2865,27 +2956,6 @@ $("btn-refresh-brief").addEventListener("click", async () => {
       showToast(res.mode === "gemini" ? "已基于最新数据刷新实时简报" : "已生成本地实时快照简报", "success");
     } catch (err) {
       showToast(`刷新简报失败：${err.message}`, "error");
-    }
-  });
-});
-
-$("btn-save-handoff").addEventListener("click", async () => {
-  const content = $("handoff-content").value.trim();
-  if (!content) return showToast("请先粘贴外部 Agent 的产出内容", "warn");
-  await withButtonBusy($("btn-save-handoff"), "归档中…", async () => {
-    try {
-      await apiPost("/api/handoff/save", {
-        project_id: STATE.selectedProjectId,
-        agent: $("handoff-agent").value,
-        content,
-        append_progress: $("handoff-append").checked,
-      });
-      $("handoff-content").value = "";
-      showToast("外部结果已归档并排队同步 Drive", "success");
-      await loadOverview(false, { localOnly: true });
-      openProjectDrawer(STATE.selectedProjectId, "dispatch");
-    } catch (err) {
-      showToast(`归档失败：${err.message}`, "error");
     }
   });
 });
