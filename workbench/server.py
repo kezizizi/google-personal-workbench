@@ -32,6 +32,7 @@ from config import (  # noqa: E402
     BRIEFS_DIR,
     CACHE_LOCK,
     CALENDARS,
+    DATA_DIR,
     DEFAULT_PORT,
     DRIVE_IDS,
     DRIVE_SYNC_STATUS,
@@ -44,6 +45,7 @@ from config import (  # noqa: E402
     MANUAL_UPLOADS_DIR,
     ORCA_SUPPORTED_AGENTS,
     PORT,
+    PORT_SOURCE,
     PROJECTS_JSON,
     PROJECTS_MD,
     PYTHON_EXE,
@@ -51,6 +53,8 @@ from config import (  # noqa: E402
     STATIC_DIR,
     SYNC_ERRORS,
     TEST_MODE,
+    TEST_PORT_RANGE_END,
+    TEST_PORT_RANGE_START,
     USER_PROFILE_MD,
     WEB_AGENTS,
     WECHAT_COLLECTOR,
@@ -291,7 +295,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/health":
-            self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "port": PORT})
+            self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "port": PORT, "port_source": PORT_SOURCE})
             return
         if parsed.path == "/api/overview":
             qs = urllib.parse.parse_qs(parsed.query)
@@ -1617,7 +1621,18 @@ def main() -> None:
     if not TEST_MODE and (BASE_DIR / ".git").is_file():
         raise SystemExit("A Git worktree must use WORKBENCH_MODE=test")
     host = "127.0.0.1"
-    with WorkbenchServer((host, PORT), WorkbenchHandler) as server:
+    try:
+        server = WorkbenchServer((host, PORT), WorkbenchHandler)
+    except OSError as exc:
+        reason = "port already in use" if exc.errno in {48, 98, 10048} else (exc.strerror or str(exc))
+        hint = (
+            f"Drop WORKBENCH_PORT to auto-pick a free test port (scans "
+            f"{TEST_PORT_RANGE_START}-{TEST_PORT_RANGE_END}), or name another port."
+            if TEST_MODE
+            else f"Port {DEFAULT_PORT} belongs to the production instance; run parallel work in a test worktree."
+        )
+        raise SystemExit(f"Cannot bind {host}:{PORT}: {reason}. {hint}") from exc
+    with server:
         setup_logging()
         cleanup_stale_tmp_files()
         if TEST_MODE and not PROJECTS_JSON.exists():
@@ -1625,7 +1640,10 @@ def main() -> None:
             atomic_write_json(PROJECTS_JSON, initial_state)
             PROJECTS_MD.write_text(render_projects_markdown(initial_state), encoding="utf-8")
         proxy_used = None if TEST_MODE else ensure_proxy_env()
-        msg = f"Personal Workbench running at http://{host}:{PORT}/ ({WORKBENCH_MODE}, proxy={proxy_used or 'direct'})"
+        msg = (
+            f"Personal Workbench running at http://{host}:{PORT}/ "
+            f"({WORKBENCH_MODE}, port={PORT_SOURCE}, data={DATA_DIR}, proxy={proxy_used or 'direct'})"
+        )
         LOGGER.info(msg)
         print(msg, flush=True)
         server.serve_forever()
