@@ -100,9 +100,10 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 
 - **四条通道**：
   - `pachat`（自动发群并 `@Agent`）
-  - `orca`（直发 Orca 本地执行底座：支持 `Codex`、`Antigravity`、`DeepSeek`，自动识别 Git 仓库与普通本地目录，不拷贝文件、不额外 `git init`）
+  - `orca`（直发 Orca 本地执行底座：支持 `Codex`、`Antigravity`、`DeepSeek`，自动识别 Git 仓库与普通本地目录，不拷贝文件、不额外 `git init`。**直发目标以界面选定的「主导 Agent」为准，主导不受支持时直接报错提示，不再默认回落到 `Codex`**）
   - `direct_chat`（复制任务包直贴本机 Agent 聊天框，直读工作区）
   - `web`（ChatGPT 网页端 / Muse 手动上传附件提示）
+- **通道级 Prompt 与 Skill 路由**：`orca` 通道生成的提示词会剥离群聊 `@` 提及与 Pachat 相关内容，候选 Skills 中排除 `pachat` 并优先注入 `orchestration` / `orca-cli`；`pachat` 通道反向排除 Orca 专属 Skill。规则由 `config.CHANNEL_BLOCKED_SKILLS` / `CHANNEL_PREFERRED_SKILLS` 统一维护，`llm_service.sanitize_prompt_for_channel` 做最终兜底清洗。
 - **Prompt 进化沉淀**：每次在 Pachat 发送、直发 Orca 或点击「复制任务包」时，调用 `POST /api/dispatch/pachat`、`POST /api/dispatch/orca` 或 `POST /api/dispatch/log` 记录 `generated_prompt`（AI 初稿）、`final_prompt`（用户微调终稿）及 `user_edited` 标志，写入 `05_dispatch_logs/dispatch_history.jsonl` 与月度 Markdown，并异步上传至 Drive `05_dispatch_logs/`。
 
 ---
