@@ -15,8 +15,10 @@ import mimetypes
 import re
 import socket
 import sys
+import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -43,12 +45,16 @@ from config import (  # noqa: E402
     LOCAL_AGENTS,
     LOGGER,
     MANUAL_UPLOADS_DIR,
+    ORCA_CACHE,
     ORCA_SUPPORTED_AGENTS,
+    PACHAT_CACHE,
     PORT,
     PORT_SOURCE,
     PROJECTS_JSON,
     PROJECTS_MD,
     PYTHON_EXE,
+    REMOTE_REFRESH_STATE,
+    SOURCE_SYNC_STATUS,
     STATE_LOCK,
     STATIC_DIR,
     SYNC_ERRORS,
@@ -60,6 +66,7 @@ from config import (  # noqa: E402
     WECHAT_COLLECTOR,
     WECHAT_DIR,
     WORKBENCH_MODE,
+    channel_blocked_skills,
     cleanup_stale_tmp_files,
     ensure_proxy_env,
     get_gcalendar_bin,
@@ -69,7 +76,14 @@ from config import (  # noqa: E402
 )
 from google_sync import (  # noqa: E402
     fetch_google_data,
+    get_cached_google_data,
+    load_remote_cache_from_disk,
+    patch_google_cache_item_add,
+    patch_google_cache_item_update,
+    patch_google_cache_task_complete,
     pull_projects_from_drive_if_newer,
+    save_remote_cache_to_disk,
+    sync_handoff_file_to_drive_async,
     sync_projects_to_drive_async,
     sync_source_back_async,
 )
@@ -79,10 +93,12 @@ from llm_service import (  # noqa: E402
     call_gemini_cli,
     call_llm_with_meta,
     prefilter_skills,
+    sanitize_prompt_for_channel,
 )
-from orca_service import get_orca_status, read_orca_dispatch, send_orca_dispatch  # noqa: E402
+from orca_service import get_cached_orca_status, get_orca_status, read_orca_dispatch, send_orca_dispatch  # noqa: E402
 from pachat_service import (  # noqa: E402
     fetch_pachat_groups,
+    get_cached_pachat_groups,
     read_dispatch_history,
     record_dispatch_history,
     send_pachat_dispatch,
@@ -116,15 +132,143 @@ __all__ = [
 ]
 
 
-def build_overview(force_refresh: bool = False) -> Dict[str, Any]:
-    warnings: List[str] = []
-    if force_refresh:
-        pull_err = pull_projects_from_drive_if_newer()
-        if pull_err:
-            warnings.append(pull_err)
+_REMOTE_REFRESH_LOCK = threading.Lock()
+_REMOTE_REFRESH_EVENT: Optional[threading.Event] = None
 
-    events, tasks_data, g_warnings = fetch_google_data(force=force_refresh)
-    warnings.extend(g_warnings)
+
+def _execute_remote_refresh_body(include_drive: bool, force: bool) -> List[str]:
+    warnings: List[str] = []
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            f_drive = pool.submit(pull_projects_from_drive_if_newer) if include_drive else None
+            f_google = pool.submit(fetch_google_data, force)
+            f_pachat = pool.submit(fetch_pachat_groups, force)
+            f_orca = pool.submit(get_orca_status, force)
+
+            if f_drive is not None:
+                try:
+                    pull_err = f_drive.result()
+                    if pull_err:
+                        warnings.append(pull_err)
+                except Exception as exc:
+                    warnings.append(f"Drive 拉取异常: {str(exc)[:100]}")
+
+            try:
+                _, _, g_warnings = f_google.result()
+                warnings.extend(g_warnings)
+            except Exception as exc:
+                warnings.append(f"Google 数据拉取异常: {str(exc)[:100]}")
+
+            try:
+                _, pachat_warn = f_pachat.result()
+                if pachat_warn:
+                    warnings.append(pachat_warn)
+            except Exception as exc:
+                warnings.append(f"Pachat 同步异常: {str(exc)[:100]}")
+
+            try:
+                f_orca.result()
+            except Exception as exc:
+                LOGGER.warning("get_orca_status failed during refresh: %s", exc)
+
+        save_remote_cache_to_disk()
+        REMOTE_REFRESH_STATE["revision"] = int(REMOTE_REFRESH_STATE.get("revision") or 0) + 1
+        REMOTE_REFRESH_STATE["last_refresh_at"] = time.time()
+        REMOTE_REFRESH_STATE["last_error"] = warnings[0] if warnings else None
+        REMOTE_REFRESH_STATE["warnings"] = list(warnings)
+        return warnings
+    except Exception as exc:
+        LOGGER.exception("run_remote_refresh failed")
+        err_msg = str(exc)[:120]
+        REMOTE_REFRESH_STATE["last_error"] = err_msg
+        REMOTE_REFRESH_STATE["warnings"] = [err_msg]
+        return [err_msg]
+    finally:
+        global _REMOTE_REFRESH_EVENT
+        REMOTE_REFRESH_STATE["refreshing"] = False
+        with _REMOTE_REFRESH_LOCK:
+            ev = _REMOTE_REFRESH_EVENT
+            _REMOTE_REFRESH_EVENT = None
+            if ev is not None:
+                ev.set()
+
+
+def run_remote_refresh(include_drive: bool = True, force: bool = True) -> List[str]:
+    global _REMOTE_REFRESH_EVENT
+    if TEST_MODE:
+        return []
+    wait_ev: Optional[threading.Event] = None
+    with _REMOTE_REFRESH_LOCK:
+        if _REMOTE_REFRESH_EVENT is not None:
+            wait_ev = _REMOTE_REFRESH_EVENT
+        else:
+            _REMOTE_REFRESH_EVENT = threading.Event()
+            REMOTE_REFRESH_STATE["refreshing"] = True
+            REMOTE_REFRESH_STATE["last_error"] = None
+
+    if wait_ev is not None:
+        wait_ev.wait(timeout=60.0)
+        return list(REMOTE_REFRESH_STATE.get("warnings") or [])
+
+    return _execute_remote_refresh_body(include_drive=include_drive, force=force)
+
+
+def trigger_remote_refresh_async(include_drive: bool = False) -> bool:
+    global _REMOTE_REFRESH_EVENT
+    if TEST_MODE:
+        return False
+    with _REMOTE_REFRESH_LOCK:
+        if _REMOTE_REFRESH_EVENT is not None:
+            return False
+        _REMOTE_REFRESH_EVENT = threading.Event()
+        REMOTE_REFRESH_STATE["refreshing"] = True
+        REMOTE_REFRESH_STATE["last_error"] = None
+
+    threading.Thread(
+        target=_execute_remote_refresh_body,
+        args=(include_drive, True),
+        daemon=True,
+    ).start()
+    return True
+
+
+def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dict[str, Any]:
+    warnings: List[str] = []
+    if TEST_MODE:
+        events: List[Dict[str, Any]] = []
+        tasks_data: Dict[str, Any] = {"items": [], "lists": []}
+        google_ts = 0.0
+        pachat_groups: List[Dict[str, Any]] = []
+        pachat_warn: Optional[str] = None
+        orca_status = get_cached_orca_status()
+    elif force_refresh:
+        warnings.extend(run_remote_refresh(include_drive=True, force=True))
+        events, tasks_data, _, google_ts = get_cached_google_data()
+        pachat_groups, _ = get_cached_pachat_groups()
+        orca_status = get_cached_orca_status()
+    else:
+        events, tasks_data, g_warnings, google_ts = get_cached_google_data()
+        warnings.extend(g_warnings)
+        pachat_groups, pachat_warn = get_cached_pachat_groups()
+        if pachat_warn:
+            warnings.append(pachat_warn)
+        orca_status = get_cached_orca_status()
+
+        if not local_only:
+            now = time.time()
+            with CACHE_LOCK:
+                pachat_ts = float(PACHAT_CACHE.get("fetched_at") or 0.0)
+                orca_ts = float(ORCA_CACHE.get("fetched_at") or 0.0)
+                orca_has = isinstance(ORCA_CACHE.get("status"), dict)
+            is_stale = (
+                google_ts == 0.0
+                or (now - google_ts) >= 180.0
+                or (now - pachat_ts) >= 300.0
+                or not orca_has
+                or (now - orca_ts) >= 180.0
+            )
+            if is_stale:
+                trigger_remote_refresh_async(include_drive=(google_ts == 0.0))
 
     ev_map = {e["id"]: e for e in events if e.get("id")}
     task_map = {t["id"]: t for t in tasks_data.get("items", []) if t.get("id")}
@@ -160,7 +304,7 @@ def build_overview(force_refresh: bool = False) -> Dict[str, Any]:
                 ls["source_name"] = remote_src_name
                 dirty = True
 
-            if (time.time() - float(ls.get("last_synced_at") or 0.0)) < 10.0:
+            if (time.time() - float(ls.get("last_synced_at") or 0.0)) < 20.0:
                 continue
 
             if remote_notes.strip() and remote_notes != ls.get("last_remote_notes", ""):
@@ -203,7 +347,7 @@ def build_overview(force_refresh: bool = False) -> Dict[str, Any]:
     for t in tasks_data.get("items", []):
         t["bound_project_id"] = bound_map.get(("task", t.get("id", "")))
 
-    tasks_fetch_ok = not TEST_MODE and not any("Google Tasks" in w for w in warnings)
+    tasks_fetch_ok = (not TEST_MODE) and (google_ts > 0.0) and (not any("Google Tasks" in w for w in warnings))
     out_projects: List[Dict[str, Any]] = []
     for p in projects:
         p_copy = dict(p)
@@ -219,9 +363,6 @@ def build_overview(force_refresh: bool = False) -> Dict[str, Any]:
             p_copy["remote_missing"] = True
         out_projects.append(p_copy)
 
-    pachat_groups, pachat_warn = ([], None) if TEST_MODE else fetch_pachat_groups(force=force_refresh)
-    if pachat_warn:
-        warnings.append(pachat_warn)
     with CACHE_LOCK:
         for msg in SYNC_ERRORS.values():
             if msg and msg not in warnings:
@@ -246,9 +387,21 @@ def build_overview(force_refresh: bool = False) -> Dict[str, Any]:
         "skills": load_local_skills(),
         "agents": ALLOWED_AGENTS,
         "orca_agents": list(ORCA_SUPPORTED_AGENTS),
-        "orca_status": get_orca_status(force=False),
+        "orca_status": orca_status,
         "pachat_groups": pachat_groups,
         "drive_sync": {"state": "disabled", "last_message": "隔离测试，Google 同步已关闭"} if TEST_MODE else dict(DRIVE_SYNC_STATUS),
+        "sync_meta": {
+            "google_synced_at": google_ts,
+            "google_stale": (not TEST_MODE) and ((time.time() - google_ts) >= 180.0),
+            "remote_refreshing": False if TEST_MODE else bool(REMOTE_REFRESH_STATE.get("refreshing")),
+            "has_remote_cache": bool(google_ts > 0.0),
+            "revision": int(REMOTE_REFRESH_STATE.get("revision") or 0),
+            "source_sync": (
+                {"pending": 0, "state": "disabled", "last_message": "隔离测试"}
+                if TEST_MODE
+                else dict(SOURCE_SYNC_STATUS)
+            ),
+        },
         "warnings": warnings,
     }
 
@@ -275,12 +428,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     def send_json(self, status: int, payload: Any) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            LOGGER.debug("Client disconnected during send_json: %s", self.path)
 
     def read_body_json(self) -> Dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0"))
@@ -292,16 +448,53 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
     def is_loopback_client(self) -> bool:
         return self.client_address[0] in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 
+    def handle_sync_status(self) -> None:
+        if TEST_MODE:
+            self.send_json(200, {
+                "ok": True,
+                "remote_refreshing": False,
+                "revision": 0,
+                "google_synced_at": 0.0,
+                "drive_sync": {"state": "disabled", "last_message": "隔离测试，Google 同步已关闭"},
+                "source_sync": {"pending": 0, "state": "disabled", "last_message": "隔离测试"},
+                "warnings": [],
+            })
+            return
+        _, _, g_warnings, google_ts = get_cached_google_data()
+        _, pachat_warn = get_cached_pachat_groups()
+        warnings: List[str] = list(g_warnings)
+        if pachat_warn:
+            warnings.append(pachat_warn)
+        with CACHE_LOCK:
+            for msg in SYNC_ERRORS.values():
+                if msg and msg not in warnings:
+                    warnings.append(msg)
+        self.send_json(200, {
+            "ok": True,
+            "remote_refreshing": bool(REMOTE_REFRESH_STATE.get("refreshing")),
+            "revision": int(REMOTE_REFRESH_STATE.get("revision") or 0),
+            "google_synced_at": google_ts,
+            "drive_sync": dict(DRIVE_SYNC_STATUS),
+            "source_sync": dict(SOURCE_SYNC_STATUS),
+            "warnings": warnings,
+        })
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/health":
             self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "port": PORT, "port_source": PORT_SOURCE})
             return
+        if parsed.path == "/api/sync/status":
+            self.handle_sync_status()
+            return
         if parsed.path == "/api/overview":
             qs = urllib.parse.parse_qs(parsed.query)
             force = qs.get("refresh", ["0"])[0] == "1"
+            local_only = qs.get("local_only", ["0"])[0] == "1"
             try:
-                self.send_json(200, build_overview(force_refresh=force))
+                self.send_json(200, build_overview(force_refresh=force, local_only=local_only))
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                LOGGER.debug("Client disconnected during /api/overview")
             except Exception as exc:
                 LOGGER.exception("build_overview failed")
                 self.send_json(500, {"error": str(exc)})
@@ -338,11 +531,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         ctype, _ = mimetypes.guess_type(str(target))
         content = target.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
-        self.send_header("Content-Length", str(len(content)))
-        self.end_headers()
-        self.wfile.write(content)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            LOGGER.debug("Client disconnected during static send: %s", self.path)
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
@@ -628,6 +824,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         actor = (body.get("actor") or "user").strip().lower()
         coerced_to_verify = False
         sync_source_target: Optional[Dict[str, Any]] = None
+        sync_due_pending = False
+        sync_time_pending = False
+        sync_location_pending = False
+        saved_project_copy: Optional[Dict[str, Any]] = None
+        deleted_id: Optional[str] = None
+        updated_at = ""
         with STATE_LOCK:
             doc = load_json(PROJECTS_JSON)
             categories = get_categories(doc)
@@ -656,7 +858,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     None,
                 )
                 if existing:
-                    self.send_json(200, {"ok": True, "id": existing["id"], "already_exists": True})
+                    self.send_json(200, {
+                        "ok": True,
+                        "id": existing["id"],
+                        "already_exists": True,
+                        "project": json.loads(json.dumps(existing, ensure_ascii=False)),
+                    })
                     return
 
                 raw_notes = (body.get("notes") or "").strip()
@@ -691,6 +898,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "provenance": f"{'Google 日历' if kind == 'event' else 'Google Tasks'}·{source_name}",
                 }
                 projects.insert(0, new_item)
+                saved_project_copy = json.loads(json.dumps(new_item, ensure_ascii=False))
             elif action == "create":
                 if not pid:
                     pid = f"TASK-{int(time.time()) % 100000}"
@@ -714,6 +922,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "provenance": body.get("provenance") or "Web 工作台新建",
                 }
                 projects.insert(0, new_item)
+                saved_project_copy = json.loads(json.dumps(new_item, ensure_ascii=False))
             else:
                 target = next((p for p in projects if p.get("id") == pid), None)
                 if not target:
@@ -721,6 +930,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return
                 if action in {"dismiss_proposed", "delete"}:
                     projects[:] = [p for p in projects if p.get("id") != pid]
+                    deleted_id = pid
                 else:
                     if "name" in body and body["name"]:
                         target["name"] = body["name"].strip()
@@ -758,8 +968,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         target["deadline_at"] = str(body.get("deadline_at") or "").strip()[:10]
                     if isinstance(target.get("linked_source"), dict):
                         ls = target["linked_source"]
-                        sync_due_pending = False
-                        sync_time_pending = False
                         if ls.get("kind") == "task":
                             if "due_at" in body:
                                 ls["due_at"] = str(body.get("due_at") or "").strip()[:10]
@@ -779,6 +987,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                                 if norm_e:
                                     ls["end_at"] = norm_e
                                     sync_time_pending = True
+                            if "location" in body and body["location"] is not None:
+                                new_loc = str(body["location"]).strip()
+                                if new_loc != ls.get("location", ""):
+                                    ls["location"] = new_loc
+                                    sync_location_pending = True
                         eff_lp = (target.get("workspace_dir") or target.get("local_file_path") or "").strip()
                         ls["last_remote_notes"] = format_structured_notes(
                             target.get("background", ""),
@@ -803,15 +1016,45 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                             sync_source_target["linked_source"]["sync_due_pending"] = True
                         if sync_time_pending:
                             sync_source_target["linked_source"]["sync_time_pending"] = True
+                        if sync_location_pending:
+                            sync_source_target["linked_source"]["sync_location_pending"] = True
+                    saved_project_copy = json.loads(json.dumps(target, ensure_ascii=False))
 
-            doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            updated_at = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            doc["updated_at"] = updated_at
             atomic_write_json(PROJECTS_JSON, doc)
             PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
 
         sync_projects_to_drive_async()
+        if not TEST_MODE and isinstance(saved_project_copy, dict):
+            ls_saved = saved_project_copy.get("linked_source")
+            if isinstance(ls_saved, dict) and ls_saved.get("item_id"):
+                if ls_saved.get("kind") == "task" and saved_project_copy.get("status") in {"done", "archived"}:
+                    patch_google_cache_task_complete(ls_saved["item_id"])
+                else:
+                    patch_google_cache_item_update(
+                        ls_saved.get("kind", ""),
+                        ls_saved["item_id"],
+                        title=saved_project_copy.get("name"),
+                        notes=ls_saved.get("last_remote_notes"),
+                        due_at=ls_saved.get("due_at") if sync_due_pending else None,
+                        start_at=ls_saved.get("due_at") if sync_time_pending else None,
+                        end_at=ls_saved.get("end_at") if sync_time_pending else None,
+                        location=ls_saved.get("location") if sync_location_pending else None,
+                    )
         if sync_source_target:
             sync_source_back_async(sync_source_target)
-        resp_payload: Dict[str, Any] = {"ok": True, "id": pid, "drive_sync": "disabled" if TEST_MODE else "syncing"}
+        resp_payload: Dict[str, Any] = {
+            "ok": True,
+            "id": pid,
+            "projects_updated_at": updated_at,
+            "drive_sync": "disabled" if TEST_MODE else "syncing",
+            "source_sync": "syncing" if sync_source_target else "idle",
+        }
+        if saved_project_copy is not None:
+            resp_payload["project"] = saved_project_copy
+        if deleted_id is not None:
+            resp_payload["deleted_id"] = deleted_id
         if coerced_to_verify:
             resp_payload["coerced_to_needs_verification"] = True
             resp_payload["notice"] = "已按验收规则自动设为待核验（done/archived 仅限 Boss 本人确认）"
@@ -829,6 +1072,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
 
         updated_cards: List[str] = []
+        updated_projects: List[Dict[str, Any]] = []
         with STATE_LOCK:
             doc = load_json(PROJECTS_JSON)
             stamp = dt.datetime.now().strftime("%m-%d %H:%M")
@@ -844,6 +1088,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     if msg not in p.setdefault("completed", []):
                         p["completed"].append(msg)
                     updated_cards.append(p["id"])
+                    updated_projects.append(json.loads(json.dumps(p, ensure_ascii=False)))
             if updated_cards:
                 doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
                 atomic_write_json(PROJECTS_JSON, doc)
@@ -852,9 +1097,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if updated_cards:
             sync_projects_to_drive_async()
 
-        with CACHE_LOCK:
-            GOOGLE_CACHE["fetched_at"] = 0.0
-        self.send_json(200, {"ok": True, "updated_cards": updated_cards})
+        patch_google_cache_task_complete(str(task_id))
+        save_remote_cache_to_disk()
+        self.send_json(200, {"ok": True, "updated_cards": updated_cards, "updated_projects": updated_projects})
 
     def handle_generate_prompt(self, body: Dict[str, Any]) -> None:
         pid = body.get("project_id")
@@ -869,6 +1114,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         channel = body.get("channel") or "pachat"
         objective = body.get("objective") or ""
+        blocked_skill_names = {n.lower() for n in channel_blocked_skills(channel)}
 
         doc = load_json(PROJECTS_JSON)
         project = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
@@ -878,7 +1124,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         all_skills = load_local_skills()
         skill_name_set = {s["name"] for s in all_skills}
-        candidate_skills, fallback_skills = prefilter_skills(project, objective, all_skills, limit=14)
+        candidate_skills, fallback_skills = prefilter_skills(project, objective, all_skills, limit=14, channel=channel)
 
         all_atts = load_all_attachments()
         if isinstance(body.get("attachments"), list):
@@ -921,12 +1167,50 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         )
         if channel == "pachat":
             channel_rule = "开头必须显式写出所有选定成员的 @ 提及：" + " ".join("@" + a for a in agents)
+            channel_constraint = (
+                "- **群聊通道约束**：提示词面向 Pachat 群聊，交接/汇总必须显式 `@对应Agent`；"
+                "不要建议 Orca 专属 Skill（`orchestration` / `orca-cli`）。"
+            )
+            collab_rule = (
+                f"多 Agent 硬规则：指定 **{lead_agent}** 为主导 Agent，负责拆分子任务、汇总验收与最终写回；"
+                f"其他成员产出须显式 @{lead_agent} 汇总，严禁互刷「收到收到」无意义确认帖，非主导成员不越权改总状态，"
+                "引用他 Agent 报告须标 `[他 Agent 报告]`。"
+                if len(agents) > 1
+                else "单 Agent 清晰交付。"
+            )
         elif channel == "orca":
-            channel_rule = "面向 Orca 本地直发执行（无需 @ 前缀，在工作区原路径启动选定的 Agent）"
+            channel_rule = (
+                f"面向 Orca 本地直发执行：Orca 将在工作区原路径拉起**主导 Agent {lead_agent}** 执行本提示词"
+                "（无需 @ 前缀，提示词即该 Agent 的初始指令）"
+            )
+            channel_constraint = (
+                f"- **Orca 通道约束（极其重要）**：本提示词由 Orca 直发给主导 Agent **{lead_agent}** 在工作区执行，"
+                "**全文不得出现群聊 @ 提及/@唤醒、跨会话交接或 Pachat 相关内容**；"
+                f"多 Agent 协作只能写成在同一工作区内调用 `orchestration` / `orca-cli` Skill 派生 worker，并由 **{lead_agent}** 汇总验收。"
+            )
+            collab_rule = (
+                f"多 Agent 硬规则：以 **{lead_agent}** 为 Orca 直发的主导 Agent，负责拆分、汇总与最终写回；"
+                "其余成员仅作能力提示，不得写成群聊 @ 唤醒流程。"
+                if len(agents) > 1
+                else "单 Agent 清晰交付。"
+            )
         elif channel == "direct_chat":
             channel_rule = "面向本机 Agent 聊天框直接发送（不需要加 @ 前缀，可直接引用工作区与本机路径）"
+            channel_constraint = "- 不得出现群聊 @ 唤醒流程。"
+            collab_rule = (
+                f"多 Agent 硬规则：指定 **{lead_agent}** 为主导 Agent，负责汇总验收与最终写回；"
+                "非主导成员不越权改总状态，引用他 Agent 报告须标 `[他 Agent 报告]`。"
+                if len(agents) > 1
+                else "单 Agent 清晰交付。"
+            )
         else:
             channel_rule = "面向网页端粘贴，结构清晰"
+            channel_constraint = "- 面向网页端，不要出现群聊 @ 唤醒流程。"
+            collab_rule = (
+                f"多 Agent 硬规则：指定 **{lead_agent}** 为主导 Agent，负责汇总验收与最终写回。"
+                if len(agents) > 1
+                else "单 Agent 清晰交付。"
+            )
 
         project_for_llm = dict(project)
         if isinstance(project_for_llm.get("linked_source"), dict):
@@ -939,11 +1223,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
 编排要求（极其重要，务必逐条遵守）：
 1. **严格按下方【标准模板骨架】完整输出**：`prompt` 必须保留 `【任务派单｜...】` 标题行以及 `一、`、`二、`、`三、`、`四、`、`五、`（含权限边界与写回/回执规范）完整五段结构，结合 Boss 补充指令与事务内容逐条细化；**严禁压缩成几句话的一段摘要，严禁删减任何章节！**
-2. **精准挑选 Skills**：从「候选 Skills 目录」中按语义严格挑选 0～4 个真正相关的 Skill 名称放入 `selected_skills`（宁缺毋滥，严禁硬凑无关领域的 Skill！），并在 `四、建议关联 Skills` 中写出对应 Skill 名称与适用用途。
+2. **精准挑选 Skills**：从「候选 Skills 目录」中按语义严格挑选 0～4 个真正相关的 Skill 名称放入 `selected_skills`（宁缺毋滥，严禁硬凑无关领域的 Skill！），并在 `四、建议关联 Skills` 中写出对应 Skill 名称与适用用途。本通道候选目录已按通道过滤，**禁止挑选目录外的 Skill，禁止建议与本通道无关的 Skill**。
 3. **多 Agent 协作分工**：严格参照下面 `AGENT_ROUTING` 能力矩阵为选定 Agent（{agents}）分配各自子任务：
    - {channel_rule}
-   - {"多 Agent 硬规则：指定 **" + lead_agent + "** 为主导 Agent，负责拆分子任务、汇总验收与最终写回；其他成员产出须显式 @" + lead_agent + " 汇总，严禁互刷「收到收到」无意义确认帖，非主导成员不越权改总状态，引用他 Agent 报告须标 `[他 Agent 报告]`。" if len(agents) > 1 else "单 Agent 清晰交付。"}
-   - {"网页端限制提醒：ChatGPT 网页端与 Muse 无法读取本机文件与 Pachat 附件，图片/PPT/文档原件须由 Boss 在网页端手动上传。" if has_web else ""}
+   - {collab_rule}
+   - {channel_constraint}
+   - {"网页端限制提醒：ChatGPT 网页端与 Muse 无法读取本机文件与聊天附件，图片/PPT/文档原件须由 Boss 在网页端手动上传。" if has_web else ""}
 4. **Boss 权限边界**：明确写明「仅 **对外发送 / 付款 / 正式提交** 三件事须先由 Boss 本人确认；其余检索、分析、草稿、表格、代码与状态整理，接到指令后直接开做，无需请示确认。」
 5. **附件与写回**：{local_att_instr}{writeback_instr}
 6. **严禁编造**：不要编造未出现的路径、人名或数字。
@@ -994,7 +1279,11 @@ Boss 补充指令：{objective or "按当前目标与下一步动作推进"}
             if isinstance(obj, dict) and isinstance(obj.get("prompt"), str) and obj["prompt"].strip():
                 parsed_prompt = obj["prompt"].strip()
                 if isinstance(obj.get("selected_skills"), list):
-                    selected_skills = [str(x).strip() for x in obj["selected_skills"] if str(x).strip() in skill_name_set][:5]
+                    selected_skills = [
+                        str(x).strip()
+                        for x in obj["selected_skills"]
+                        if str(x).strip() in skill_name_set and str(x).strip().lower() not in blocked_skill_names
+                    ][:5]
 
             # 结构保底：若模型偷懒压缩成几句话，用其选中的 Skills 重建标准五段式模板
             if not ("一、" in parsed_prompt and "二、" in parsed_prompt and len(parsed_prompt) >= 200):
@@ -1003,6 +1292,15 @@ Boss 补充指令：{objective or "按当前目标与下一步动作推进"}
                 parsed_prompt = build_fallback_dispatch_prompt(
                     project, agents, lead_agent, objective, att_refs, chosen_objs, channel
                 )
+            # 通道清洗：Orca 直发剥离群聊 @ 提及与 Pachat 相关内容，并保证 Skills 与本通道一致
+            parsed_prompt = sanitize_prompt_for_channel(parsed_prompt, channel)
+            selected_skills = [n for n in selected_skills if n.lower() not in blocked_skill_names]
+            if not parsed_prompt.strip():
+                parsed_prompt = sanitize_prompt_for_channel(
+                    build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel),
+                    channel,
+                )
+                selected_skills = [s["name"] for s in fallback_skills]
             self.send_json(200, {
                 "ok": True,
                 "mode": "gemini_cli",
@@ -1018,7 +1316,7 @@ Boss 补充指令：{objective or "按当前目标与下一步动作推进"}
                 "model_used": "本地标准模板",
                 "matched_skills": [s["name"] for s in fallback_skills],
                 "matched_attachments": att_refs,
-                "prompt": fallback,
+                "prompt": sanitize_prompt_for_channel(fallback, channel),
                 "notice": f"LLM 暂未就绪（{llm_out[:120]}），已按画像与附件自动拼装标准提示词，可直接编辑发送。",
             })
 
@@ -1162,6 +1460,7 @@ Boss 的问题：{question}"""
             return
 
         updated_cards: List[str] = []
+        updated_projects: List[Dict[str, Any]] = []
         with STATE_LOCK:
             doc = load_json(PROJECTS_JSON)
             for p in doc.get("projects", []):
@@ -1188,15 +1487,25 @@ Boss 的问题：{question}"""
                         ls["location"] = str(location)
                     ls["last_synced_at"] = time.time()
                     updated_cards.append(p["id"])
+                    updated_projects.append(json.loads(json.dumps(p, ensure_ascii=False)))
             if updated_cards:
                 doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
                 atomic_write_json(PROJECTS_JSON, doc)
                 PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
         if updated_cards:
             sync_projects_to_drive_async()
-        with CACHE_LOCK:
-            GOOGLE_CACHE["fetched_at"] = 0.0
-        self.send_json(200, {"ok": True, "updated_cards": updated_cards})
+        patch_google_cache_item_update(
+            kind,
+            item_id,
+            title=title or None,
+            notes=str(notes) if notes is not None else None,
+            due_at=due_at or None,
+            start_at=_normalize_iso_datetime(start_at) if start_at else None,
+            end_at=_normalize_iso_datetime(end_at) if end_at else None,
+            location=str(location) if location is not None else None,
+        )
+        save_remote_cache_to_disk()
+        self.send_json(200, {"ok": True, "updated_cards": updated_cards, "updated_projects": updated_projects})
 
     def handle_brief_refresh(self) -> None:
         today_str = dt.date.today().isoformat()
@@ -1284,10 +1593,9 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
         fpath.write_text(f"# 外部 Agent 回填归档｜{pid}（{agent}）\n\n> 时间：{dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n{content}\n", encoding="utf-8")
 
         upload_note = "仅本地保存"
-        gdrive_bin = get_gdrive_bin()
-        if gdrive_bin:
-            rc_u, out_u, err_u = run_cmd([gdrive_bin, "mutate", "upload", str(fpath), "--parent", DRIVE_IDS["handoff_folder"]], timeout=35)
-            upload_note = out_u.strip() if rc_u == 0 else f"Drive 上传失败: {(err_u or out_u)[:120]}"
+        if not TEST_MODE and get_gdrive_bin():
+            sync_handoff_file_to_drive_async(fpath)
+            upload_note = "已保存并排队同步 Drive"
 
         if append_progress and pid != "GENERAL":
             prog_m = re.search(r"-\s*本次进展[:：]\s*(.+)", content)
@@ -1397,17 +1705,13 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
 
         gcal_bin = get_gcalendar_bin()
         cal_by_name = {c["name"]: c["id"] for c in CALENDARS}
-        adopted: List[Dict[str, Any]] = []
-        errors: List[str] = []
-        created_cards: List[Dict[str, Any]] = []
-        appended_targets: List[Dict[str, Any]] = []
-
+        cal_color_by_name = {c["name"]: c["color"] for c in CALENDARS}
         doc_snapshot = load_json(PROJECTS_JSON)
         categories = get_categories(doc_snapshot)
 
-        for idx, item in enumerate(items):
+        def _process_one(idx: int, item: Any) -> Dict[str, Any]:
             if not isinstance(item, dict):
-                continue
+                return {"idx": idx}
             mode_val = str(item.get("mode") or "create").strip().lower()
             target_pid = str(item.get("target_project_id") or "").strip()
             summary = str(item.get("summary") or "").strip()
@@ -1419,21 +1723,21 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
             if mode_val == "append" and target_pid:
                 progress_line = goal or (str(prog[0]).strip() if prog else summary)
                 if not progress_line:
-                    errors.append(f"第 {idx + 1} 张卡缺少要追加的进展内容")
-                    continue
-                appended_targets.append({
-                    "target_pid": target_pid,
-                    "progress_line": progress_line,
-                    "blockers": [str(x).strip() for x in blks if str(x).strip()],
-                    "local_file_path": local_file_path,
-                })
-                adopted.append({"id": target_pid, "summary": summary or target_pid, "kind": "append"})
-                continue
+                    return {"idx": idx, "error": f"第 {idx + 1} 张卡缺少要追加的进展内容"}
+                return {
+                    "idx": idx,
+                    "append": {
+                        "target_pid": target_pid,
+                        "progress_line": progress_line,
+                        "blockers": [str(x).strip() for x in blks if str(x).strip()],
+                        "local_file_path": local_file_path,
+                    },
+                    "adopted": {"id": target_pid, "summary": summary or target_pid, "kind": "append"},
+                }
 
             kind = "event" if str(item.get("kind") or "").strip().lower() == "event" else "task"
             if not summary:
-                errors.append(f"第 {idx + 1} 张卡缺少标题")
-                continue
+                return {"idx": idx, "error": f"第 {idx + 1} 张卡缺少标题"}
             container_name = str(item.get("container_name") or "").strip()
             background = str(item.get("background") or "").strip()
             location = str(item.get("location") or "").strip()
@@ -1453,11 +1757,11 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
             item_id = ""
             container_id = ""
             due_for_card: Optional[str] = None
+            cache_item: Optional[Dict[str, Any]] = None
 
             if kind == "event":
                 if not gcal_bin:
-                    errors.append(f"{summary}: 未找到 gcalendar CLI")
-                    continue
+                    return {"idx": idx, "error": f"{summary}: 未找到 gcalendar CLI"}
                 if container_name not in cal_by_name:
                     container_name = "个人安排"
                 container_id = cal_by_name[container_name]
@@ -1494,8 +1798,7 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                     cmd.extend(["--location", location])
                 rc, out, err = run_cmd(cmd, timeout=25)
                 if rc != 0:
-                    errors.append(f"{summary} (日历创建失败): {(err or out).strip()[:120]}")
-                    continue
+                    return {"idx": idx, "error": f"{summary} (日历创建失败): {(err or out).strip()[:120]}"}
                 try:
                     created_obj = json.loads(out or "{}")
                     item_id = str(created_obj.get("id") or "")
@@ -1507,8 +1810,7 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                     container_name = "我的任务"
                 container_id = container_name
                 if not GTASKS_CLI.exists():
-                    errors.append(f"{summary}: 未找到 gtasks_cli.py")
-                    continue
+                    return {"idx": idx, "error": f"{summary}: 未找到 gtasks_cli.py"}
                 cmd = [
                     PYTHON_EXE, str(GTASKS_CLI), "add",
                     "--list", container_id,
@@ -1519,8 +1821,7 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                     cmd.extend(["--due", due_at[:10]])
                 rc, out, err = run_cmd(cmd, timeout=25)
                 if rc != 0:
-                    errors.append(f"{summary} (Tasks 创建失败): {(err or out).strip()[:120]}")
-                    continue
+                    return {"idx": idx, "error": f"{summary} (Tasks 创建失败): {(err or out).strip()[:120]}"}
                 try:
                     created_obj = json.loads(out or "{}")
                     item_id = str(created_obj.get("id") or "")
@@ -1529,8 +1830,7 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                 due_for_card = due_at[:10] if due_at else None
 
             if not item_id:
-                errors.append(f"{summary}: 未返回远端 ID")
-                continue
+                return {"idx": idx, "error": f"{summary}: 未返回远端 ID"}
 
             pid = f"CARD-{int(time.time() * 1000) % 1000000}-{idx + 1}"
             card = {
@@ -1558,10 +1858,65 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                 "owners": ["Boss", "Antigravity"],
                 "provenance": f"微信采集智能识别·{'Google 日历' if kind == 'event' else 'Google Tasks'}·{container_name}",
             }
-            created_cards.append(card)
-            adopted.append({"id": pid, "summary": summary, "kind": kind, "remote_id": item_id})
+            if kind == "event":
+                cache_item = {
+                    "kind": "event",
+                    "id": item_id,
+                    "cal_id": container_id,
+                    "cal_name": container_name,
+                    "color": cal_color_by_name.get(container_name, "#0284C7"),
+                    "summary": summary,
+                    "raw_start": due_for_card or "",
+                    "raw_end": e_val,
+                    "location": location,
+                    "description": notes_text,
+                    "htmlLink": "",
+                }
+            else:
+                cache_item = {
+                    "kind": "task",
+                    "id": item_id,
+                    "list_id": container_id,
+                    "list_title": container_name,
+                    "color": LIST_COLORS.get(container_name, "#475569"),
+                    "summary": summary,
+                    "due_date": due_for_card,
+                    "notes": notes_text,
+                }
+            return {
+                "idx": idx,
+                "card": card,
+                "adopted": {"id": pid, "summary": summary, "kind": kind, "remote_id": item_id},
+                "cache_pair": (kind, cache_item),
+            }
+
+        if len(items) == 1:
+            results = [_process_one(0, items[0])]
+        else:
+            with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
+                futs = [pool.submit(_process_one, idx, item) for idx, item in enumerate(items)]
+                results = [fut.result() for fut in futs]
+
+        adopted: List[Dict[str, Any]] = []
+        errors: List[str] = []
+        created_cards: List[Dict[str, Any]] = []
+        appended_targets: List[Dict[str, Any]] = []
+        created_cache_items: List[tuple] = []
+
+        for r in results:
+            if r.get("error"):
+                errors.append(r["error"])
+            if r.get("adopted"):
+                adopted.append(r["adopted"])
+            if r.get("card"):
+                created_cards.append(r["card"])
+            if r.get("append"):
+                appended_targets.append(r["append"])
+            if r.get("cache_pair"):
+                created_cache_items.append(r["cache_pair"])
 
         sync_targets: List[Dict[str, Any]] = []
+        updated_cards_objs: List[Dict[str, Any]] = []
         if created_cards or appended_targets:
             with STATE_LOCK:
                 doc = load_json(PROJECTS_JSON)
@@ -1593,16 +1948,24 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                         )
                         ls["last_synced_at"] = time.time()
                         sync_targets.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
+                    updated_cards_objs.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
                 doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
                 atomic_write_json(PROJECTS_JSON, doc)
                 PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
                 sync_projects_to_drive_async()
             for st in sync_targets:
                 sync_source_back_async(st)
-            with CACHE_LOCK:
-                GOOGLE_CACHE["fetched_at"] = 0.0
+            for kind_c, citem in created_cache_items:
+                patch_google_cache_item_add(kind_c, citem)
+            save_remote_cache_to_disk()
 
-        self.send_json(200, {"ok": len(adopted) > 0 or not errors, "adopted": adopted, "errors": errors})
+        self.send_json(200, {
+            "ok": len(adopted) > 0 or not errors,
+            "adopted": adopted,
+            "created_projects": created_cards,
+            "updated_projects": updated_cards_objs,
+            "errors": errors,
+        })
 
 
 class WorkbenchServer(ThreadingHTTPServer):
@@ -1640,6 +2003,9 @@ def main() -> None:
             atomic_write_json(PROJECTS_JSON, initial_state)
             PROJECTS_MD.write_text(render_projects_markdown(initial_state), encoding="utf-8")
         proxy_used = None if TEST_MODE else ensure_proxy_env()
+        if not TEST_MODE:
+            load_remote_cache_from_disk()
+            trigger_remote_refresh_async(include_drive=True)
         msg = (
             f"Personal Workbench running at http://{host}:{PORT}/ "
             f"({WORKBENCH_MODE}, port={PORT_SOURCE}, data={DATA_DIR}, proxy={proxy_used or 'direct'})"
