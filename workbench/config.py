@@ -12,9 +12,10 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 WORKBENCH_DIR = Path(__file__).resolve().parent
@@ -71,6 +72,7 @@ DATA_DIR = BASE_DIR / ".workbench-test" / str(PORT) if TEST_MODE else BASE_DIR
 PROJECTS_JSON = DATA_DIR / "01_state" / "ACTIVE_PROJECTS.json"
 PROJECTS_MD = DATA_DIR / "01_state" / "ACTIVE_PROJECTS.md"
 LOG_FILE = DATA_DIR / "01_state" / "workbench.log"
+REMOTE_CACHE_JSON = DATA_DIR / "01_state" / ".remote_cache.json"
 USER_PROFILE_MD = DATA_DIR / "00_profile" / "USER_PROFILE.md"
 AGENT_ROUTING_MD = DATA_DIR / "00_profile" / "AGENT_ROUTING.md"
 BRIEFS_DIR = DATA_DIR / "03_daily_briefs"
@@ -195,6 +197,19 @@ DRIVE_SYNC_STATUS: Dict[str, Any] = {
     "last_sync_at": None,
     "last_message": "就绪",
 }
+SOURCE_SYNC_STATUS: Dict[str, Any] = {
+    "pending": 0,
+    "state": "idle",
+    "last_sync_at": None,
+    "last_message": "就绪",
+    "last_error": None,
+}
+REMOTE_REFRESH_STATE: Dict[str, Any] = {
+    "refreshing": False,
+    "revision": 0,
+    "last_refresh_at": 0.0,
+    "last_error": None,
+}
 PACHAT_CACHE: Dict[str, Any] = {
     "fetched_at": 0.0,
     "groups": list(PACHAT_GROUPS),
@@ -242,6 +257,12 @@ def resolve_bin(name: str, extra_paths: List[Path]) -> Optional[str]:
 
 
 def get_gdrive_bin() -> Optional[str]:
+    direct_exes = sorted(
+        (Path.home() / ".gemini" / "antigravity" / "plugin_data" / "gdrive" / "bin").glob("gdrive-*.exe"),
+        reverse=True,
+    )
+    if direct_exes:
+        return str(direct_exes[0])
     return resolve_bin(
         "gdrive",
         [
@@ -305,7 +326,15 @@ def get_orca_bin() -> Optional[str]:
     return found
 
 
-def ensure_proxy_env() -> Optional[str]:
+_PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+_PROXY_LOCK = threading.Lock()
+_AUTO_PROXY_KEYS: Set[str] = set()
+_PROXY_LAST_CHECK: float = 0.0
+_USER_SET_PROXY: bool = False
+_PROXY_INITIALIZED: bool = False
+
+
+def _ensure_no_proxy() -> None:
     existing_no_proxy = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
     needed = ["localhost", "127.0.0.1", "::1"]
     parts = [p.strip() for p in existing_no_proxy.split(",") if p.strip()]
@@ -316,15 +345,10 @@ def ensure_proxy_env() -> Optional[str]:
     os.environ["NO_PROXY"] = merged_no_proxy
     os.environ["no_proxy"] = merged_no_proxy
 
-    proxy_url = (
-        os.environ.get("HTTPS_PROXY")
-        or os.environ.get("HTTP_PROXY")
-        or os.environ.get("https_proxy")
-        or os.environ.get("http_proxy")
-        or ""
-    ).strip()
 
-    if not proxy_url and os.name == "nt":
+def _detect_system_proxy() -> Optional[str]:
+    proxy_url = ""
+    if os.name == "nt":
         try:
             import winreg
 
@@ -341,19 +365,78 @@ def ensure_proxy_env() -> Optional[str]:
 
     if not proxy_url:
         try:
-            with socket.create_connection(("127.0.0.1", 7897), timeout=0.3):
+            with socket.create_connection(("127.0.0.1", 7897), timeout=0.15):
                 proxy_url = "http://127.0.0.1:7897"
         except OSError:
             pass
 
+    if proxy_url and "://" not in proxy_url:
+        proxy_url = f"http://{proxy_url}"
+    return proxy_url or None
+
+
+def _current_external_proxy() -> str:
+    for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY", "all_proxy"):
+        if k not in _AUTO_PROXY_KEYS:
+            val = (os.environ.get(k) or "").strip()
+            if val:
+                return val
+    return ""
+
+
+def _apply_proxy_locked() -> Optional[str]:
+    global _USER_SET_PROXY, _PROXY_INITIALIZED
+    _ensure_no_proxy()
+    if not _PROXY_INITIALIZED:
+        _USER_SET_PROXY = bool(_current_external_proxy())
+        _PROXY_INITIALIZED = True
+
+    if _USER_SET_PROXY:
+        ext_proxy = _current_external_proxy()
+        if ext_proxy:
+            if "://" not in ext_proxy:
+                ext_proxy = f"http://{ext_proxy}"
+            for k in _PROXY_ENV_KEYS:
+                if not os.environ.get(k):
+                    os.environ[k] = ext_proxy
+                    _AUTO_PROXY_KEYS.add(k)
+            return ext_proxy
+        return None
+
+    proxy_url = _detect_system_proxy()
     if proxy_url:
-        if "://" not in proxy_url:
-            proxy_url = f"http://{proxy_url}"
-        for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-            if not os.environ.get(k):
+        for k in _PROXY_ENV_KEYS:
+            if not os.environ.get(k) or k in _AUTO_PROXY_KEYS:
                 os.environ[k] = proxy_url
+                _AUTO_PROXY_KEYS.add(k)
         return proxy_url
+
+    if _AUTO_PROXY_KEYS:
+        for k in list(_AUTO_PROXY_KEYS):
+            os.environ.pop(k, None)
+        _AUTO_PROXY_KEYS.clear()
     return None
+
+
+def ensure_proxy_env() -> Optional[str]:
+    global _PROXY_LAST_CHECK
+    with _PROXY_LOCK:
+        _PROXY_LAST_CHECK = time.time()
+        return _apply_proxy_locked()
+
+
+def refresh_proxy_env_if_needed(force: bool = False) -> Optional[str]:
+    global _PROXY_LAST_CHECK
+    if TEST_MODE:
+        return None
+    with _PROXY_LOCK:
+        if _USER_SET_PROXY:
+            return _current_external_proxy() or None
+        now = time.time()
+        if not force and (now - _PROXY_LAST_CHECK) < 15.0:
+            return (os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY") or "").strip() or None
+        _PROXY_LAST_CHECK = now
+        return _apply_proxy_locked()
 
 
 def run_cmd(cmd: List[str], timeout: int = 45, stdin_text: Optional[str] = None) -> Tuple[int, str, str]:
