@@ -1,0 +1,943 @@
+#!/usr/bin/env python3
+"""
+Phase 1-B 独立微信增量采集与 Google Drive 上传脚本
+- 彻底脱离 WorkBuddy 与滴答清单
+- 严格保留原文，不做脱敏处理
+- 支持基于水位线的断电/休眠补扫（上限可配置，默认 7 天）
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "wechat_config.json"
+INBOX_DIR = BASE_DIR / "02_inbox" / "wechat"
+WATERMARK_PATH = INBOX_DIR / "_watermark.json"
+ATTACHMENTS_LEDGER_PATH = INBOX_DIR / "_attachments_ledger.json"
+LOCK_PATH = INBOX_DIR / ".collector.lock"
+
+
+def load_json(path: Path) -> Dict[str, Any]:
+    with path.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    with tmp_path.open("w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)
+
+
+def parse_dt(value: str) -> dt.datetime:
+    return dt.datetime.strptime(value.strip(), "%Y-%m-%d %H:%M:%S")
+
+
+def format_dt(value: dt.datetime) -> str:
+    return value.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def run_wechat_cli(cli_path: str, args: List[str]) -> Tuple[int, str, str]:
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    proc = subprocess.run(
+        [cli_path] + args,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def resolve_gdrive_bin(config_path_override: Optional[str] = None) -> Optional[str]:
+    if config_path_override and Path(config_path_override).exists():
+        return config_path_override
+    found = shutil.which("gdrive")
+    if found:
+        return found
+    candidates = [
+        Path.home() / ".gemini" / "antigravity" / "bin" / "gdrive.cmd",
+        Path.home() / ".gemini" / "antigravity" / "bin" / "gdrive.exe",
+        Path.home() / ".local" / "bin" / "gdrive.exe",
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    return None
+
+
+def compute_window(
+    now: dt.datetime,
+    hours: Optional[float],
+    max_backfill_days: int,
+    default_first_run_hours: float,
+    watermark_path: Path,
+) -> Tuple[dt.datetime, dt.datetime, Dict[str, Any]]:
+    end_dt = now.replace(microsecond=0)
+    lookback_hours = hours if hours is not None else default_first_run_hours
+    nominal_start = end_dt - dt.timedelta(hours=lookback_hours)
+
+    last_end_str = None
+    if watermark_path.exists():
+        try:
+            wm = load_json(watermark_path)
+            last_end_str = wm.get("last_end_time")
+        except Exception:
+            last_end_str = None
+
+    backfill_used = False
+    truncated = False
+    if last_end_str and hours is None:
+        last_end_dt = parse_dt(last_end_str)
+        actual_start = min(nominal_start, last_end_dt)
+        if last_end_dt < nominal_start:
+            backfill_used = True
+    else:
+        actual_start = nominal_start
+
+    min_allowed = end_dt - dt.timedelta(days=max_backfill_days)
+    if actual_start < min_allowed:
+        actual_start = min_allowed
+        truncated = True
+
+    if actual_start >= end_dt:
+        actual_start = end_dt - dt.timedelta(minutes=5)
+
+    meta = {
+        "nominal_start": format_dt(nominal_start),
+        "actual_start": format_dt(actual_start),
+        "end": format_dt(end_dt),
+        "last_watermark_end": last_end_str,
+        "backfill_used": backfill_used,
+        "truncated_by_max_days": truncated,
+        "window_hours": round((end_dt - actual_start).total_seconds() / 3600.0, 2),
+    }
+    return actual_start, end_dt, meta
+
+
+def fetch_recent_sessions(cli_path: str, query_limit: int) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    rc, out, err = run_wechat_cli(cli_path, ["sessions", "--limit", str(query_limit), "--format", "json"])
+    if rc != 0:
+        return [], f"wechat-cli sessions failed (rc={rc}): {err.strip() or out.strip()}"
+    try:
+        items = json.loads(out)
+        if not isinstance(items, list):
+            return [], "wechat-cli sessions returned non-list JSON"
+        return items, None
+    except json.JSONDecodeError as exc:
+        return [], f"wechat-cli sessions JSON parse error: {exc}"
+
+
+def discover_dynamic_groups(
+    items: List[Dict[str, Any]],
+    start_dt: dt.datetime,
+    end_dt: dt.datetime,
+    group_cfg: Dict[str, Any],
+    exclude_seen: set,
+) -> List[str]:
+    if not group_cfg.get("enabled", False):
+        return []
+
+    start_ts = start_dt.timestamp()
+    end_ts = end_dt.timestamp()
+    override_names = set(group_cfg.get("include_override_names", []))
+    override_usernames = set(group_cfg.get("include_override_usernames", []))
+    excl_names = set(group_cfg.get("exclude_group_names", []))
+    excl_usernames = set(group_cfg.get("exclude_group_usernames", [])) | {"@placeholder_foldgroup"}
+    excl_patterns: List[re.Pattern[str]] = []
+    for raw_pat in group_cfg.get("exclude_group_keywords", []):
+        pat = str(raw_pat or "").strip()
+        if pat:
+            try:
+                excl_patterns.append(re.compile(pat, re.IGNORECASE))
+            except re.error:
+                pass
+
+    raw_max = group_cfg.get("max_sessions")
+    max_sessions = int(raw_max) if raw_max is not None and int(raw_max) > 0 else None
+
+    picked: List[Tuple[int, str]] = []
+    seen = set(exclude_seen)
+
+    for item in items:
+        if not item.get("is_group"):
+            continue
+        ts = item.get("timestamp") or 0
+        if ts < start_ts or ts > end_ts:
+            continue
+        username = (item.get("username") or "").strip()
+        chat_name = (item.get("chat") or "").strip()
+        if not chat_name or chat_name in seen:
+            continue
+        if username == "@placeholder_foldgroup":
+            continue
+
+        is_override = (chat_name in override_names) or (username in override_usernames)
+        if not is_override:
+            if username in excl_usernames or chat_name in excl_names:
+                continue
+            if any(rx.search(chat_name) for rx in excl_patterns):
+                continue
+
+        seen.add(chat_name)
+        picked.append((ts, chat_name))
+
+    picked.sort(key=lambda x: x[0], reverse=True)
+    if max_sessions is not None:
+        picked = picked[:max_sessions]
+    return [name for _, name in picked]
+
+
+def discover_dynamic_sessions(
+    cli_path: str,
+    start_dt: dt.datetime,
+    end_dt: dt.datetime,
+    dyn_cfg: Dict[str, Any],
+    static_names: set,
+    prefetched_items: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[List[str], Optional[str]]:
+    if not dyn_cfg.get("enabled", True):
+        return [], None
+
+    if prefetched_items is not None:
+        items = prefetched_items
+    else:
+        query_limit = int(dyn_cfg.get("sessions_query_limit", 300))
+        items, fetch_err = fetch_recent_sessions(cli_path, query_limit)
+        if fetch_err:
+            return [], fetch_err
+
+    start_ts = start_dt.timestamp()
+    end_ts = end_dt.timestamp()
+    excl_prefixes = tuple(dyn_cfg.get("exclude_username_prefixes", []))
+    excl_usernames = set(dyn_cfg.get("exclude_usernames", []))
+    excl_names = set(dyn_cfg.get("exclude_names", []))
+    raw_max = dyn_cfg.get("max_sessions")
+    max_sessions = int(raw_max) if raw_max is not None and int(raw_max) > 0 else None
+
+    picked: List[Tuple[int, str]] = []
+    seen = set(static_names)
+
+    for item in items:
+        if item.get("is_group", True):
+            continue
+        ts = item.get("timestamp") or 0
+        if ts < start_ts or ts > end_ts:
+            continue
+        username = (item.get("username") or "").strip()
+        chat_name = (item.get("chat") or "").strip()
+        if not chat_name or chat_name in seen:
+            continue
+        if excl_prefixes and username.startswith(excl_prefixes):
+            continue
+        if username in excl_usernames or chat_name in excl_names:
+            continue
+        seen.add(chat_name)
+        picked.append((ts, chat_name))
+
+    picked.sort(key=lambda x: x[0], reverse=True)
+    if max_sessions is not None:
+        picked = picked[:max_sessions]
+    return [name for _, name in picked], None
+
+
+def fetch_chat_history(
+    cli_path: str,
+    chat_name: str,
+    start_str: str,
+    end_str: str,
+    limit: int,
+    with_media: bool = False,
+) -> Dict[str, Any]:
+    args = [
+        "history",
+        chat_name,
+        "--start-time",
+        start_str,
+        "--end-time",
+        end_str,
+        "--limit",
+        str(limit),
+        "--format",
+        "json",
+    ]
+    if with_media:
+        args.append("--media")
+    rc, out, err = run_wechat_cli(cli_path, args)
+    if rc != 0:
+        return {
+            "chat": chat_name,
+            "ok": False,
+            "count": 0,
+            "messages": [],
+            "error": err.strip() or out.strip() or f"exit code {rc}",
+        }
+    try:
+        payload = json.loads(out)
+        msgs = payload.get("messages") or []
+        return {
+            "chat": chat_name,
+            "ok": True,
+            "count": len(msgs),
+            "messages": msgs,
+            "error": None,
+        }
+    except json.JSONDecodeError as exc:
+        return {
+            "chat": chat_name,
+            "ok": False,
+            "count": 0,
+            "messages": [],
+            "error": f"JSON parse error: {exc}",
+        }
+
+
+def render_markdown(
+    window_meta: Dict[str, Any],
+    tiers: List[Tuple[str, List[Dict[str, Any]]]],
+    errors: List[str],
+    isolated_names: Optional[List[str]] = None,
+) -> str:
+    total_msgs = sum(r["count"] for _, results in tiers for r in results)
+    lines: List[str] = [
+        f"# 微信原始聊天增量归档（不脱敏）",
+        "",
+        f"- **实际窗口**：`{window_meta['actual_start']}` ~ `{window_meta['end']}`（跨度 {window_meta['window_hours']} 小时）",
+        f"- **标称窗口**：`{window_meta['nominal_start']}` ~ `{window_meta['end']}`",
+        f"- **补扫触发**：{'是' if window_meta['backfill_used'] else '否'}{'（已达 7 天上限截断）' if window_meta['truncated_by_max_days'] else ''}",
+        f"- **消息总数**：{total_msgs} 条",
+        f"- **检索异常数**：{len(errors)}",
+    ]
+    if isolated_names:
+        lines.append(f"- **已单独分流（不进日报主归档）**：{', '.join(isolated_names)}")
+    lines.append("")
+
+    if errors:
+        lines.append("## 检索异常")
+        for e in errors:
+            lines.append(f"- {e}")
+        lines.append("")
+
+    lines.append("## 会话扫描统计")
+    lines.append("| 层级 | 会话名 | 新消息数 | 状态 |")
+    lines.append("| :--- | :--- | ---: | :--- |")
+    for tier_label, results in tiers:
+        for r in results:
+            status = "正常" if r["ok"] else f"失败: {r['error']}"
+            lines.append(f"| {tier_label} | {r['chat']} | {r['count']} | {status} |")
+    lines.append("")
+
+    for tier_label, results in tiers:
+        non_empty = [r for r in results if r["count"] > 0]
+        if not non_empty:
+            continue
+        lines.append(f"## {tier_label}消息原文")
+        lines.append("")
+        for r in non_empty:
+            lines.append(f"### {r['chat']}（{r['count']} 条）")
+            lines.append("")
+            for m in r["messages"]:
+                lines.append(f"- {m}")
+            lines.append("")
+
+    return "\n".join(lines)
+
+
+def render_isolated_markdown(window_meta: Dict[str, Any], result: Dict[str, Any]) -> str:
+    lines: List[str] = [
+        f"# 独立会话归档（不脱敏｜不进每日简报）：{result['chat']}",
+        "",
+        f"- **实际窗口**：`{window_meta['actual_start']}` ~ `{window_meta['end']}`（跨度 {window_meta['window_hours']} 小时）",
+        f"- **消息总数**：{result['count']} 条",
+        "",
+    ]
+    if result["count"] > 0:
+        lines.append("## 消息原文")
+        lines.append("")
+        for m in result["messages"]:
+            lines.append(f"- {m}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def parse_drive_id(output: str) -> Optional[str]:
+    m = re.search(r"\(ID:\s*([A-Za-z0-9_-]+)\)", output)
+    return m.group(1) if m else None
+
+
+def upload_to_drive(gdrive_bin: str, file_path: Path, folder_id: str) -> Tuple[bool, str]:
+    proc = subprocess.run(
+        [gdrive_bin, "mutate", "upload", str(file_path), "--parent", folder_id],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    output = (proc.stdout + "\n" + proc.stderr).strip()
+    return proc.returncode == 0, output
+
+
+def ensure_drive_subfolder(
+    gdrive_bin: str,
+    parent_id: str,
+    name: str,
+    ledger: Dict[str, Any],
+) -> Optional[str]:
+    cached = ledger.setdefault("date_folders", {}).get(name)
+    if cached:
+        return cached
+    proc = subprocess.run(
+        [gdrive_bin, "readonly", "ls", parent_id, "--json"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        try:
+            for item in json.loads(proc.stdout):
+                if item.get("name") == name and item.get("mimeType") == "application/vnd.google-apps.folder":
+                    ledger["date_folders"][name] = item["id"]
+                    return item["id"]
+        except json.JSONDecodeError:
+            pass
+    mk = subprocess.run(
+        [gdrive_bin, "mutate", "mkdir", name, "--parent", parent_id],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    out = (mk.stdout + "\n" + mk.stderr).strip()
+    fid = parse_drive_id(out)
+    if mk.returncode == 0 and fid:
+        ledger["date_folders"][name] = fid
+        return fid
+    return None
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def extract_docx_text(path: Path) -> str:
+    with zipfile.ZipFile(path) as zf:
+        if "word/document.xml" not in zf.namelist():
+            return ""
+        root = ET.fromstring(zf.read("word/document.xml"))
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    paras: List[str] = []
+    for p in root.iter(f"{ns}p"):
+        texts = [t.text for t in p.iter(f"{ns}t") if t.text]
+        line = "".join(texts).strip()
+        if line:
+            paras.append(line)
+    return "\n".join(paras)
+
+
+def extract_xlsx_text(path: Path) -> str:
+    with zipfile.ZipFile(path) as zf:
+        names = set(zf.namelist())
+        shared: List[str] = []
+        if "xl/sharedStrings.xml" in names:
+            s_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in s_root:
+                shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
+        sheets = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+        out_lines: List[str] = []
+        for s_name in sheets[:5]:
+            out_lines.append(f"[Sheet: {Path(s_name).stem}]")
+            root = ET.fromstring(zf.read(s_name))
+            for row in root.iter():
+                if not row.tag.endswith("}row"):
+                    continue
+                vals: List[str] = []
+                for c in row:
+                    if not c.tag.endswith("}c"):
+                        continue
+                    ctype = c.attrib.get("t")
+                    v_el = next((ch for ch in c if ch.tag.endswith("}v")), None)
+                    is_el = next((ch for ch in c if ch.tag.endswith("}is")), None)
+                    val = ""
+                    if ctype == "s" and v_el is not None and v_el.text:
+                        idx = int(v_el.text)
+                        val = shared[idx] if 0 <= idx < len(shared) else v_el.text
+                    elif ctype == "inlineStr" and is_el is not None:
+                        val = "".join(t.text or "" for t in is_el.iter() if t.tag.endswith("}t"))
+                    elif v_el is not None and v_el.text:
+                        val = v_el.text
+                    if val.strip():
+                        vals.append(val.strip())
+                if vals:
+                    out_lines.append(" | ".join(vals))
+        return "\n".join(out_lines)
+
+
+def extract_pptx_text(path: Path) -> str:
+    with zipfile.ZipFile(path) as zf:
+        slides = sorted(
+            (n for n in zf.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)),
+            key=lambda x: int(re.search(r"(\d+)", Path(x).stem).group(1)),
+        )
+        out_lines: List[str] = []
+        for s_name in slides:
+            root = ET.fromstring(zf.read(s_name))
+            texts = [t.text.strip() for t in root.iter() if t.tag.endswith("}t") and t.text and t.text.strip()]
+            if texts:
+                out_lines.append(f"[{Path(s_name).stem}] " + " / ".join(texts))
+        return "\n".join(out_lines)
+
+
+def extract_text_preview(path: Path, max_chars: int) -> str:
+    ext = path.suffix.lower()
+    try:
+        if ext == ".docx":
+            text = extract_docx_text(path)
+        elif ext == ".xlsx":
+            text = extract_xlsx_text(path)
+        elif ext == ".pptx":
+            text = extract_pptx_text(path)
+        elif ext in {".txt", ".md", ".csv", ".json"}:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                text = path.read_text(encoding="gb18030", errors="replace")
+        elif ext == ".pdf":
+            return "(PDF 原件已随目录上传 Drive，可由 Gemini 直接读取解析)"
+        else:
+            return "(非文本后缀)"
+    except Exception as exc:
+        return f"(正文提取失败: {exc})"
+
+    text = re.sub(r"\n{3,}", "\n\n", text.strip())
+    if len(text) > max_chars:
+        return text[:max_chars] + f"\n...（已截断，原文共 {len(text)} 字）"
+    return text or "(文件内容为空)"
+
+
+def collect_attachments_for_tiers(
+    cli_path: str,
+    tiers: List[Tuple[str, List[Dict[str, Any]]]],
+    start_str: str,
+    end_str: str,
+    limit: int,
+    att_cfg: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    if not att_cfg.get("enabled", True):
+        return []
+    max_bytes = int(float(att_cfg.get("max_size_mb", 2.0)) * 1024 * 1024)
+    max_chars = int(att_cfg.get("max_preview_chars", 4000))
+    allowed_exts = {e.lower() for e in att_cfg.get("allowed_extensions", [])}
+
+    records: List[Dict[str, Any]] = []
+    seen_paths: set = set()
+    file_line_re = re.compile(r"^\[(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\]\s+([^:]+):\s+\[文件\]\s+(.+)$")
+
+    for tier_label, results in tiers:
+        for r in results:
+            if not r["ok"] or r["count"] == 0:
+                continue
+            if not any("[文件]" in m for m in r["messages"]):
+                continue
+            media_res = fetch_chat_history(cli_path, r["chat"], start_str, end_str, limit, with_media=True)
+            if not media_res["ok"]:
+                continue
+            for m in media_res["messages"]:
+                if "[文件]" not in m:
+                    continue
+                lines = [ln.strip() for ln in str(m).splitlines() if ln.strip()]
+                m_head = file_line_re.match(lines[0]) if lines else None
+                msg_time = m_head.group(1) if m_head else ""
+                sender = m_head.group(2).strip() if m_head else ""
+                filename = m_head.group(3).strip() if m_head else lines[0]
+                local_path_str = lines[1] if len(lines) > 1 and (":/" in lines[1] or ":\\" in lines[1]) else ""
+
+                item: Dict[str, Any] = {
+                    "tier": tier_label,
+                    "chat": r["chat"],
+                    "time": msg_time,
+                    "sender": sender,
+                    "filename": filename,
+                    "local_path": local_path_str,
+                    "eligible": False,
+                    "skip_reason": None,
+                    "size_bytes": None,
+                    "sha256": None,
+                    "preview": None,
+                    "drive_status": None,
+                }
+                if not local_path_str:
+                    item["skip_reason"] = "未解析到本地路径（微信端可能未下载）"
+                    records.append(item)
+                    continue
+                p = Path(local_path_str)
+                if not p.exists() or not p.is_file():
+                    item["skip_reason"] = "本地磁盘不存在（微信端未下载）"
+                    records.append(item)
+                    continue
+                key = str(p.resolve())
+                if key in seen_paths:
+                    continue
+                seen_paths.add(key)
+
+                size_bytes = p.stat().st_size
+                item["size_bytes"] = size_bytes
+                ext = p.suffix.lower()
+                if allowed_exts and ext not in allowed_exts:
+                    item["skip_reason"] = f"后缀 {ext or '无'} 不在采集白名单"
+                    records.append(item)
+                    continue
+                if size_bytes > max_bytes:
+                    item["skip_reason"] = f"文件大小 {round(size_bytes / 1048576, 2)} MB 超过上限"
+                    records.append(item)
+                    continue
+
+                item["eligible"] = True
+                item["sha256"] = sha256_file(p)
+                item["preview"] = extract_text_preview(p, max_chars=max_chars)
+                records.append(item)
+
+    return records
+
+
+def render_attachments_markdown(window_meta: Dict[str, Any], records: List[Dict[str, Any]]) -> str:
+    eligible = [r for r in records if r["eligible"]]
+    skipped = [r for r in records if not r["eligible"]]
+    lines: List[str] = [
+        "# 微信群聊与私聊文件附件索引与正文预提取（< 2MB）",
+        "",
+        f"- **实际窗口**：`{window_meta['actual_start']}` ~ `{window_meta['end']}`",
+        f"- **命中文件总数**：{len(records)} 份（已提取/待上传 {len(eligible)} 份，跳过 {len(skipped)} 份）",
+        "",
+        "## 文件清单",
+        "| 时间 | 会话 | 发送人 | 文件名 | 大小 | 状态 / Drive |",
+        "| :--- | :--- | :--- | :--- | ---: | :--- |",
+    ]
+    for r in records:
+        sz = f"{round(r['size_bytes'] / 1024, 1)} KB" if r["size_bytes"] is not None else "-"
+        st = r["drive_status"] or ("已提取" if r["eligible"] else r["skip_reason"])
+        lines.append(f"| {r['time']} | {r['chat']} | {r['sender']} | {r['filename']} | {sz} | {st} |")
+    lines.append("")
+
+    if eligible:
+        lines.append("## 合格文件正文预提取")
+        lines.append("")
+        for r in eligible:
+            lines.append(f"### {r['filename']}（来源：{r['chat']} · {r['sender']} · {r['time']}）")
+            if r.get("local_path"):
+                lines.append(f"- **本机路径**：`{r['local_path']}`")
+            if r.get("drive_status"):
+                lines.append(f"- **Drive**：{r['drive_status']}")
+            lines.append("")
+            lines.append("```text")
+            lines.append(r["preview"] or "")
+            lines.append("```")
+            lines.append("")
+
+    return "\n".join(lines)
+
+
+def acquire_collector_lock(stale_seconds: int = 600) -> bool:
+    INBOX_DIR.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(str(LOCK_PATH), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"pid": os.getpid(), "started_at": time.time()}))
+            return True
+        except FileExistsError:
+            try:
+                age = time.time() - LOCK_PATH.stat().st_mtime
+                if age > stale_seconds:
+                    LOCK_PATH.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            return False
+    return False
+
+
+def release_collector_lock() -> None:
+    try:
+        LOCK_PATH.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Phase 1-B 微信增量采集并上传 Google Drive")
+    parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="配置文件路径")
+    parser.add_argument("--hours", type=float, default=None, help="手动指定回溯小时数（忽略水位线回退）")
+    parser.add_argument("--no-upload", action="store_true", help="仅本地落盘，不上传 Google Drive")
+    parser.add_argument("--no-advance", action="store_true", help="不推进水位线 _watermark.json")
+    args = parser.parse_args()
+
+    if not acquire_collector_lock():
+        print(json.dumps({"ok": False, "locked": True, "error": "已有另一个微信采集进程正在运行，请稍候再试", "total_messages": 0}, ensure_ascii=False))
+        return 3
+
+    try:
+        return _run_collection(args)
+    finally:
+        release_collector_lock()
+
+
+def _run_collection(args: argparse.Namespace) -> int:
+
+    cfg = load_json(Path(args.config))
+    cli_path = cfg["wechat_cli"]
+    if not Path(cli_path).exists():
+        print(f"ERROR: wechat-cli not found at {cli_path}", file=sys.stderr)
+        return 2
+
+    now = dt.datetime.now()
+    start_dt, end_dt, window_meta = compute_window(
+        now=now,
+        hours=args.hours,
+        max_backfill_days=int(cfg.get("max_backfill_days", 7)),
+        default_first_run_hours=float(cfg.get("default_first_run_hours", 24)),
+        watermark_path=WATERMARK_PATH,
+    )
+    start_str = format_dt(start_dt)
+    end_str = format_dt(end_dt)
+    limit = int(cfg.get("history_limit", 500))
+
+    isolated_cfgs: List[Dict[str, Any]] = list(cfg.get("isolated_sessions", []))
+    isolated_names = [item["chat"] for item in isolated_cfgs if item.get("chat")]
+    isolated_set = set(isolated_names)
+
+    primary_names: List[str] = [n for n in cfg.get("sessions", []) if n not in isolated_set]
+    static_set = set(primary_names) | isolated_set
+
+    errors: List[str] = []
+    dyn_group_cfg = cfg.get("dynamic_groups", {})
+    dyn_dm_cfg = cfg.get("dynamic_context", {})
+
+    recent_items: List[Dict[str, Any]] = []
+    if dyn_group_cfg.get("enabled", False) or dyn_dm_cfg.get("enabled", True):
+        query_limit = max(
+            int(dyn_group_cfg.get("sessions_query_limit", 300)),
+            int(dyn_dm_cfg.get("sessions_query_limit", 300)),
+        )
+        recent_items, sess_err = fetch_recent_sessions(cli_path, query_limit)
+        if sess_err:
+            errors.append(sess_err)
+
+    dyn_group_names = discover_dynamic_groups(
+        items=recent_items,
+        start_dt=start_dt,
+        end_dt=end_dt,
+        group_cfg=dyn_group_cfg,
+        exclude_seen=static_set,
+    )
+    seen_all = static_set | set(dyn_group_names)
+    dyn_dm_names, dyn_err = discover_dynamic_sessions(
+        cli_path=cli_path,
+        start_dt=start_dt,
+        end_dt=end_dt,
+        dyn_cfg=dyn_dm_cfg,
+        static_names=seen_all,
+        prefetched_items=recent_items,
+    )
+    if dyn_err and dyn_err not in errors:
+        errors.append(dyn_err)
+
+    tier_defs: List[Tuple[str, List[str]]] = []
+    if primary_names:
+        tier_defs.append(("固定监控会话", primary_names))
+    tier_defs.append(("动态活跃群聊（黑名单排除后）", dyn_group_names))
+    tier_defs.append(("动态活跃私聊", dyn_dm_names))
+
+    tiers: List[Tuple[str, List[Dict[str, Any]]]] = []
+    for label, names in tier_defs:
+        results = [fetch_chat_history(cli_path, n, start_str, end_str, limit) for n in names]
+        for r in results:
+            if not r["ok"]:
+                errors.append(f"[{label}] {r['chat']}: {r['error']}")
+        tiers.append((label, results))
+
+    INBOX_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = end_dt.strftime("%Y-%m-%d_%H%M")
+    md_path = INBOX_DIR / f"{stamp}_wechat_raw.md"
+    json_path = INBOX_DIR / f"{stamp}_wechat_raw.json"
+
+    md_text = render_markdown(window_meta, tiers, errors, isolated_names=isolated_names)
+    md_path.write_text(md_text, encoding="utf-8")
+
+    raw_payload = {
+        "window": window_meta,
+        "errors": errors,
+        "isolated_excluded": isolated_names,
+        "tiers": {label: results for label, results in tiers},
+    }
+    atomic_write_json(json_path, raw_payload)
+
+    att_records = collect_attachments_for_tiers(
+        cli_path=cli_path,
+        tiers=tiers,
+        start_str=start_str,
+        end_str=end_str,
+        limit=limit,
+        att_cfg=cfg.get("attachments", {}),
+    )
+    att_md_path: Optional[Path] = None
+    if att_records:
+        att_md_path = INBOX_DIR / f"{stamp}_attachments.md"
+
+    isolated_outputs: List[Dict[str, Any]] = []
+    for item in isolated_cfgs:
+        chat = item["chat"]
+        sub = item["subfolder"]
+        iso_limit = int(item.get("history_limit", limit))
+        iso_res = fetch_chat_history(cli_path, chat, start_str, end_str, iso_limit)
+        if not iso_res["ok"]:
+            errors.append(f"[独立分流] {chat}: {iso_res['error']}")
+        iso_dir = INBOX_DIR / sub
+        iso_dir.mkdir(parents=True, exist_ok=True)
+        iso_md = iso_dir / f"{stamp}_{chat}.md"
+        iso_json = iso_dir / f"{stamp}_{chat}.json"
+        iso_md.write_text(render_isolated_markdown(window_meta, iso_res), encoding="utf-8")
+        atomic_write_json(iso_json, {"window": window_meta, "result": iso_res})
+        isolated_outputs.append({
+            "chat": chat,
+            "subfolder": sub,
+            "drive_folder_id": item.get("drive_folder_id"),
+            "count": iso_res["count"],
+            "md_path": str(iso_md),
+            "upload_status": "skipped (--no-upload)" if args.no_upload else "pending",
+        })
+
+    upload_status = "skipped (--no-upload)"
+    upload_ok = True
+    att_upload_folder_id: Optional[str] = None
+    if not args.no_upload:
+        gdrive_bin = resolve_gdrive_bin(cfg.get("gdrive_bin"))
+        if not gdrive_bin:
+            upload_ok = False
+            upload_status = "failed: gdrive CLI not found in PATH"
+            errors.append(upload_status)
+        else:
+            folder_id = cfg["drive_folders"]["wechat_inbox"]
+            ok, out = upload_to_drive(gdrive_bin, md_path, folder_id)
+            upload_ok = ok
+            upload_status = out if ok else f"failed: {out}"
+            if not ok:
+                errors.append(f"Drive upload failed: {out}")
+
+            for iso_out in isolated_outputs:
+                target_folder = iso_out.get("drive_folder_id")
+                if iso_out["count"] == 0:
+                    iso_out["upload_status"] = "skipped (0 messages)"
+                    continue
+                if not target_folder:
+                    iso_out["upload_status"] = "skipped (no drive_folder_id)"
+                    continue
+                iso_ok, iso_msg = upload_to_drive(gdrive_bin, Path(iso_out["md_path"]), target_folder)
+                iso_out["upload_status"] = iso_msg if iso_ok else f"failed: {iso_msg}"
+                if not iso_ok:
+                    upload_ok = False
+                    errors.append(f"Isolated Drive upload failed ({iso_out['chat']}): {iso_msg}")
+
+            att_root = cfg["drive_folders"].get("attachments_inbox")
+            if att_records and att_root:
+                ledger = load_json(ATTACHMENTS_LEDGER_PATH) if ATTACHMENTS_LEDGER_PATH.exists() else {"files": {}, "date_folders": {}}
+                date_str = end_dt.strftime("%Y-%m-%d")
+                att_upload_folder_id = ensure_drive_subfolder(gdrive_bin, att_root, date_str, ledger)
+                if not att_upload_folder_id:
+                    upload_ok = False
+                    errors.append(f"Failed to create/resolve Drive attachments subfolder: {date_str}")
+                else:
+                    uploaded_files = ledger.setdefault("files", {})
+                    for rec in att_records:
+                        if not rec["eligible"]:
+                            continue
+                        digest = rec["sha256"]
+                        if digest in uploaded_files:
+                            rec["drive_status"] = f"已去重跳过 (Drive ID: {uploaded_files[digest]['drive_id']})"
+                            continue
+                        a_ok, a_out = upload_to_drive(gdrive_bin, Path(rec["local_path"]), att_upload_folder_id)
+                        if a_ok:
+                            fid = parse_drive_id(a_out)
+                            rec["drive_status"] = f"已上传 (ID: {fid})" if fid else a_out
+                            if fid:
+                                uploaded_files[digest] = {
+                                    "filename": rec["filename"],
+                                    "drive_id": fid,
+                                    "date": date_str,
+                                    "local_path": rec.get("local_path", ""),
+                                }
+                        else:
+                            rec["drive_status"] = f"上传失败: {a_out}"
+                            upload_ok = False
+                            errors.append(f"Attachment upload failed ({rec['filename']}): {a_out}")
+                    atomic_write_json(ATTACHMENTS_LEDGER_PATH, ledger)
+
+    if att_md_path is not None:
+        att_md_path.write_text(render_attachments_markdown(window_meta, att_records), encoding="utf-8")
+        if not args.no_upload and att_upload_folder_id and gdrive_bin:
+            idx_ok, idx_out = upload_to_drive(gdrive_bin, att_md_path, att_upload_folder_id)
+            if not idx_ok:
+                upload_ok = False
+                errors.append(f"Attachments index upload failed: {idx_out}")
+
+    watermark_advanced = False
+    if not args.no_advance and not errors and upload_ok:
+        atomic_write_json(
+            WATERMARK_PATH,
+            {
+                "last_end_time": end_str,
+                "last_run_at": format_dt(dt.datetime.now()),
+                "last_file": md_path.name,
+            },
+        )
+        watermark_advanced = True
+
+    total_msgs = sum(r["count"] for _, results in tiers for r in results)
+    att_eligible = sum(1 for r in att_records if r["eligible"])
+    summary = {
+        "window": window_meta,
+        "sessions_scanned": {label: len(results) for label, results in tiers},
+        "total_messages": total_msgs,
+        "attachments_summary": {
+            "total_found": len(att_records),
+            "eligible_extracted": att_eligible,
+            "skipped": len(att_records) - att_eligible,
+            "index_md_path": str(att_md_path) if att_md_path else None,
+            "drive_folder_id": att_upload_folder_id,
+        },
+        "isolated_outputs": isolated_outputs,
+        "errors_count": len(errors),
+        "md_path": str(md_path),
+        "json_path": str(json_path),
+        "upload_status": upload_status,
+        "watermark_advanced": watermark_advanced,
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0 if not errors else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

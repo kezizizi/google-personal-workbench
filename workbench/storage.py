@@ -1,0 +1,470 @@
+"""
+状态存储、结构化备注解析/渲染、Markdown 导出、附件与本地 Skills 读取。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from config import (
+    DEFAULT_CATEGORIES,
+    MANUAL_UPLOADS_DIR,
+    SKILLS_DIR,
+    SOURCE_CATEGORY_MAP,
+    WECHAT_DIR,
+)
+
+_WRITE_LOCK = threading.Lock()
+
+
+def load_json(path: Path) -> Dict[str, Any]:
+    with path.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _WRITE_LOCK:
+        tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        with tmp_path.open("w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        for attempt in range(6):
+            try:
+                os.replace(tmp_path, path)
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+
+
+def get_categories(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    cats = doc.get("categories")
+    if isinstance(cats, list) and cats:
+        return cats
+    return [dict(c) for c in DEFAULT_CATEGORIES]
+
+
+def map_source_to_category(source_name: str, categories: List[Dict[str, Any]]) -> str:
+    mapped = SOURCE_CATEGORY_MAP.get(source_name or "")
+    valid_ids = {c.get("id") for c in categories}
+    if mapped and mapped in valid_ids:
+        return mapped
+    for c in categories:
+        if c.get("name") and c["name"] in (source_name or ""):
+            return c["id"]
+    if "workbench" in valid_ids:
+        return "workbench"
+    return categories[0]["id"] if categories else "workbench"
+
+
+def parse_structured_notes(text: str) -> Dict[str, Any]:
+    raw = (text or "").strip()
+    if not raw:
+        return {"background": "", "goal": "", "progress": [], "blockers": [], "local_file_path": ""}
+
+    tag_re = re.compile(r"^\[(?P<tag>背景|目标|进展|卡点)\]\s*(?P<rest>.*)$")
+    path_re = re.compile(r"^本地文件路径[:：]\s*(?P<rest>.*)$")
+    if not any(tag_re.match(ln.strip()) or path_re.match(ln.strip()) for ln in raw.splitlines()):
+        return {"background": raw, "goal": "", "progress": [], "blockers": [], "local_file_path": ""}
+
+    sections: Dict[str, List[str]] = {"背景": [], "目标": [], "进展": [], "卡点": []}
+    local_file_path = ""
+    current_tag: Optional[str] = None
+    for line in raw.splitlines():
+        stripped = line.strip()
+        pm = path_re.match(stripped)
+        if pm:
+            local_file_path = pm.group("rest").strip()
+            current_tag = None
+            continue
+        m = tag_re.match(stripped)
+        if m:
+            current_tag = m.group("tag")
+            rest = m.group("rest").strip()
+            if rest:
+                sections[current_tag].append(rest)
+        elif current_tag and stripped:
+            sections[current_tag].append(stripped)
+
+    def _clean_items(lines: List[str]) -> List[str]:
+        out: List[str] = []
+        for ln in lines:
+            cleaned = re.sub(r"^[-·•*]\s*", "", ln).strip()
+            if cleaned and cleaned not in {"暂无", "无", "暂无明显卡点"}:
+                out.append(cleaned)
+        return out
+
+    return {
+        "background": " ".join(sections["背景"]).strip(),
+        "goal": " ".join(sections["目标"]).strip(),
+        "progress": _clean_items(sections["进展"]),
+        "blockers": _clean_items(sections["卡点"]),
+        "local_file_path": local_file_path,
+    }
+
+
+def format_structured_notes(
+    background: str,
+    goal: str,
+    completed: List[str],
+    blockers: List[str],
+    local_file_path: str = "",
+    always_include_local_path: bool = False,
+) -> str:
+    bg = (background or "").strip() or "无补充背景"
+    gl = (goal or "").strip() or "推进完成该事项"
+    prog_lines = [f"- {str(item).strip()}" for item in (completed or []) if str(item).strip()]
+    if not prog_lines:
+        prog_lines = ["- 待启动"]
+    blk_text = "；".join(str(b).strip() for b in (blockers or []) if str(b).strip()) or "暂无"
+    lines = [
+        f"[背景] {bg}",
+        f"[目标] {gl}",
+        "[进展]",
+        *prog_lines,
+        f"[卡点] {blk_text}",
+    ]
+    lp = (local_file_path or "").strip()
+    if lp or always_include_local_path:
+        lines.append(f"本地文件路径：{lp}")
+    return "\n".join(lines)
+
+
+def render_projects_markdown(data: Dict[str, Any]) -> str:
+    status_cn = {
+        "proposed": "待纳管候选",
+        "in_progress": "进行中",
+        "needs_decision": "待拍板",
+        "needs_verification": "待核验",
+        "blocked": "卡住",
+        "pending": "待启动",
+        "done": "已完成",
+        "archived": "已归档",
+        "deprecated": "已停用",
+    }
+    categories = get_categories(data)
+    cat_name_map = {c["id"]: c["name"] for c in categories}
+    cat_name_map.update({
+        "academic_project": "学业/科研",
+        "infra": "工作台",
+    })
+
+    lines: List[str] = [
+        "# 近期正在推进事务与进度总览（ACTIVE_PROJECTS）",
+        "",
+        f"> **快照时间**：{data.get('updated_at', '')}",
+        "> **唯一事实源（SSOT）**：Google Drive `Personal_Workbench/01_state/ACTIVE_PROJECTS.md`",
+        f"> **版本**：v{data.get('version', '2.0')}",
+        "",
+    ]
+
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    archived_rows: List[Dict[str, Any]] = []
+    for p in data.get("projects", []):
+        if p.get("status") in {"archived", "deprecated"}:
+            archived_rows.append(p)
+        else:
+            cname = cat_name_map.get(p.get("category", ""), "其他")
+            grouped.setdefault(cname, []).append(p)
+
+    ordered_groups = [c["name"] for c in categories if c["name"] in grouped]
+    for k in grouped:
+        if k not in ordered_groups:
+            ordered_groups.append(k)
+
+    def _append_card(p: Dict[str, Any]) -> None:
+        st = status_cn.get(p.get("status", ""), p.get("status", ""))
+        cname = cat_name_map.get(p.get("category", ""), p.get("category", ""))
+        ls = p.get("linked_source") or {}
+        lines.append(f"### [{p.get('id')}] {p.get('name')}")
+        lines.append(f"- **状态**：{st} ｜ **分类**：{cname}")
+        if ls:
+            kind_cn = "Google 日历" if ls.get("kind") == "event" else "Google Tasks"
+            due_str = ls.get("due_at") or "无固定时间"
+            loc_str = f" ｜ 地点：{ls['location']}" if ls.get("location") else ""
+            lines.append(f"- **绑定日程**：{kind_cn}（{ls.get('source_name', '')}）· {due_str}{loc_str}")
+        if p.get("deadline_at"):
+            lines.append(f"- **工作台截止日期**：{p['deadline_at']}")
+        if p.get("workspace_dir") or p.get("local_file_path"):
+            lines.append(f"- **工作区 / 本地路径**：`{p.get('workspace_dir') or p.get('local_file_path')}`")
+        if p.get("background"):
+            lines.append(f"- **背景**：{p['background']}")
+        if p.get("goal"):
+            lines.append(f"- **目标**：{p['goal']}")
+        comp = p.get("completed") or []
+        lines.append(f"- **已完成进展**：{'；'.join(comp) if comp else '暂无'}")
+        nxt = p.get("next_actions") or []
+        lines.append(f"- **下一步动作**：{'；'.join(nxt) if nxt else '暂无'}")
+        blk = p.get("blockers") or []
+        lines.append(f"- **卡点**：{'；'.join(blk) if blk else '暂无'}")
+        atts = p.get("attachments") or []
+        if atts:
+            lines.append(f"- **关联附件**：{', '.join(atts)}")
+        if p.get("provenance"):
+            lines.append(f"- **来源**：{p['provenance']}")
+        lines.append("")
+
+    for sec in ordered_groups:
+        rows = grouped.get(sec) or []
+        if not rows:
+            continue
+        lines.append(f"## {sec}")
+        lines.append("")
+        for p in rows:
+            _append_card(p)
+
+    if archived_rows:
+        lines.append("## 已归档")
+        lines.append("")
+        for p in archived_rows:
+            _append_card(p)
+
+    return "\n".join(lines)
+
+
+def merge_projects_docs(
+    local_doc: Dict[str, Any],
+    remote_doc: Dict[str, Any],
+    remote_ts: float,
+    local_ts: float,
+) -> Dict[str, Any]:
+    remote_cats = [dict(c) for c in (remote_doc.get("categories") or []) if isinstance(c, dict) and c.get("id")]
+    local_cats = [dict(c) for c in (local_doc.get("categories") or []) if isinstance(c, dict) and c.get("id")]
+    cat_ids = {c["id"] for c in remote_cats}
+    for lc in local_cats:
+        if lc["id"] not in cat_ids:
+            remote_cats.append(lc)
+            cat_ids.add(lc["id"])
+    if not remote_cats:
+        remote_cats = [dict(c) for c in DEFAULT_CATEGORIES]
+
+    local_by_id = {
+        p["id"]: p for p in (local_doc.get("projects") or []) if isinstance(p, dict) and p.get("id")
+    }
+    merged_projects: List[Dict[str, Any]] = []
+    seen_ids = set()
+
+    for rp in remote_doc.get("projects") or []:
+        if not isinstance(rp, dict) or not rp.get("id"):
+            continue
+        pid = rp["id"]
+        seen_ids.add(pid)
+        merged = dict(rp)
+        lp = local_by_id.get(pid)
+        if lp:
+            r_comp = list(merged.get("completed") or [])
+            for item in lp.get("completed") or []:
+                if item not in r_comp:
+                    r_comp.append(item)
+            merged["completed"] = r_comp
+
+            l_ls = lp.get("linked_source")
+            r_ls = merged.get("linked_source")
+            if isinstance(l_ls, dict) and isinstance(r_ls, dict):
+                l_sync = float(l_ls.get("last_synced_at") or 0.0)
+                r_sync = float(r_ls.get("last_synced_at") or 0.0)
+                if l_sync >= r_sync:
+                    r_ls["last_remote_notes"] = l_ls.get("last_remote_notes", r_ls.get("last_remote_notes", ""))
+                    r_ls["last_synced_at"] = l_sync
+                if l_ls.get("remote_completed") or r_ls.get("remote_completed"):
+                    r_ls["remote_completed"] = True
+            if lp.get("workspace_dir") and not merged.get("workspace_dir"):
+                merged["workspace_dir"] = lp["workspace_dir"]
+            if lp.get("local_file_path") and not merged.get("local_file_path"):
+                merged["local_file_path"] = lp["local_file_path"]
+        merged_projects.append(merged)
+
+    if local_ts > (remote_ts - 60.0):
+        for lp in local_doc.get("projects") or []:
+            if isinstance(lp, dict) and lp.get("id") and lp["id"] not in seen_ids:
+                merged_projects.insert(0, lp)
+
+    out = dict(remote_doc)
+    out["categories"] = remote_cats
+    out["projects"] = merged_projects
+    return out
+
+
+def read_latest_matching(directory: Path, pattern: str) -> Optional[Dict[str, str]]:
+    if not directory.exists():
+        return None
+    files = sorted(directory.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not files:
+        return None
+    f = files[0]
+    return {"filename": f.name, "path": str(f), "content": f.read_text(encoding="utf-8", errors="replace")}
+
+
+def parse_attachments_preview(att_file: Optional[Dict[str, str]]) -> List[Dict[str, str]]:
+    if not att_file:
+        return []
+    text = att_file["content"]
+    blocks: List[Dict[str, str]] = []
+    pattern = re.compile(
+        r"###\s+(.+?)（来源：([^·]+)·([^·]+)·([^）]+)）\s*\n+"
+        r"(?P<meta>(?:-\s+\*\*[^*]+\*\*：[^\n]*\n+)*)"
+        r"```text\n([\s\S]*?)\n```"
+    )
+    for m in pattern.finditer(text):
+        meta_block = m.group("meta") or ""
+        lp_m = re.search(r"-\s+\*\*本机路径\*\*：`([^`]+)`", meta_block)
+        dr_m = re.search(r"-\s+\*\*Drive\*\*：([^\n]+)", meta_block)
+        blocks.append({
+            "filename": m.group(1).strip(),
+            "chat": m.group(2).strip(),
+            "sender": m.group(3).strip(),
+            "time": m.group(4).strip(),
+            "local_path": lp_m.group(1).strip() if lp_m else "",
+            "drive_status": dr_m.group(1).strip() if dr_m else "",
+            "preview": m.group(5).strip()[:1500],
+        })
+    return blocks
+
+
+def resolve_wechat_local_path(filename: str, time_str: str) -> str:
+    msg_file_root = Path(r"D:\xwechat_files\wxid_example8\msg\file")
+    if not msg_file_root.exists() or not filename:
+        return ""
+    ym = time_str[:7] if len(time_str) >= 7 and re.match(r"^\d{4}-\d{2}$", time_str[:7]) else ""
+    if ym:
+        cand = msg_file_root / ym / filename
+        if cand.exists() and cand.is_file():
+            return str(cand)
+    for sub in sorted(msg_file_root.iterdir(), reverse=True):
+        if sub.is_dir():
+            cand = sub / filename
+            if cand.exists() and cand.is_file():
+                return str(cand)
+    return ""
+
+
+def compute_att_id(filename: str, chat: str, time_str: str, local_path: str = "") -> str:
+    seed = (local_path or "").strip().lower() or f"{filename}|{chat}|{time_str}"
+    return hashlib.sha1(seed.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+
+def load_manual_uploads() -> List[Dict[str, str]]:
+    idx_path = MANUAL_UPLOADS_DIR / "_index.json"
+    if not idx_path.exists():
+        return []
+    try:
+        data = load_json(idx_path)
+        items = data.get("items") if isinstance(data, dict) else []
+        out: List[Dict[str, str]] = []
+        for it in items or []:
+            if not isinstance(it, dict):
+                continue
+            lp = str(it.get("local_path") or "").strip()
+            if lp and Path(lp).exists():
+                fname = str(it.get("filename") or Path(lp).name)
+                chat = str(it.get("chat") or ("本机原路径" if it.get("source") == "local_link" else "手动上传"))
+                tstr = str(it.get("time") or "")
+                aid = str(it.get("att_id") or compute_att_id(fname, chat, tstr, lp))
+                out.append({
+                    "att_id": aid,
+                    "filename": fname,
+                    "chat": chat,
+                    "sender": str(it.get("sender") or "Boss"),
+                    "time": tstr,
+                    "local_path": lp,
+                    "source": str(it.get("source") or "manual_upload"),
+                    "drive_status": "本机原路径（零拷贝）" if it.get("source") == "local_link" else "本地手动上传",
+                    "preview": "",
+                })
+        return out
+    except Exception:
+        return []
+
+
+def load_all_attachments(max_files: int = 10) -> List[Dict[str, str]]:
+    merged: List[Dict[str, str]] = []
+    seen = set()
+
+    for item in load_manual_uploads():
+        key = item.get("att_id") or (item["filename"], item["chat"], item["time"])
+        if key not in seen:
+            seen.add(key)
+            merged.append(item)
+
+    if WECHAT_DIR.exists():
+        files = sorted(WECHAT_DIR.glob("*_attachments.md"), key=lambda p: p.stat().st_mtime, reverse=True)[:max_files]
+        for f in files:
+            content = f.read_text(encoding="utf-8", errors="replace")
+            for item in parse_attachments_preview({"filename": f.name, "path": str(f), "content": content}):
+                if not item.get("local_path"):
+                    item["local_path"] = resolve_wechat_local_path(item["filename"], item["time"])
+                aid = compute_att_id(item["filename"], item["chat"], item["time"], item.get("local_path", ""))
+                item["att_id"] = aid
+                item["source"] = "wechat"
+                key = aid if item.get("local_path") else (item["filename"], item["chat"], item["time"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                merged.append(item)
+    merged.sort(key=lambda x: x.get("time", ""), reverse=True)
+    return merged
+
+
+def resolve_selected_attachments(
+    all_atts: List[Dict[str, str]],
+    selected_refs: set,
+) -> List[Dict[str, str]]:
+    matched: List[Dict[str, str]] = []
+    seen = set()
+    for a in all_atts:
+        aid = a.get("att_id", "")
+        lp = a.get("local_path", "")
+        fn = a.get("filename", "")
+        if (aid and aid in selected_refs) or (lp and lp in selected_refs) or (fn and fn in selected_refs):
+            uniq = aid or lp or fn
+            if uniq not in seen:
+                seen.add(uniq)
+                matched.append(a)
+    return matched[:10]
+
+
+def load_local_skills() -> List[Dict[str, str]]:
+    skills: List[Dict[str, str]] = []
+    if not SKILLS_DIR.exists():
+        return skills
+    for skill_md in sorted(SKILLS_DIR.glob("*/SKILL.md")):
+        try:
+            raw = skill_md.read_text(encoding="utf-8", errors="replace")[:4000]
+            fm_m = re.match(r"^---\s*\n([\s\S]*?)\n---", raw)
+            fm = fm_m.group(1) if fm_m else raw[:1200]
+            name_m = re.search(r"^name:\s*(.+)$", fm, re.MULTILINE)
+            name = name_m.group(1).strip().strip("'\"") if name_m else skill_md.parent.name
+            desc = ""
+            lines = fm.splitlines()
+            for idx, ln in enumerate(lines):
+                if re.match(r"^description:\s*", ln):
+                    first = re.sub(r"^description:\s*", "", ln).strip()
+                    if first in {"|", ">", "|-", ">-"}:
+                        buf = []
+                        for sub in lines[idx + 1 :]:
+                            if sub.startswith((" ", "\t")):
+                                buf.append(sub.strip())
+                            elif sub.strip() == "":
+                                continue
+                            else:
+                                break
+                        desc = " ".join(buf)
+                    else:
+                        desc = first.strip("'\"")
+                    break
+            skills.append({
+                "name": name,
+                "description": desc[:260],
+                "path": str(skill_md),
+            })
+        except Exception:
+            continue
+    return skills

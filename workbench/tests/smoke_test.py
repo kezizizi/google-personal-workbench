@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""
+个人工作台（v2）一键回归 Smoke Test
+验证：
+1. 全部 .py 编译与 app.js 语法、index.html/app.js DOM ID 匹配
+2. server.py 向后兼容导出与结构化备注（含 本地文件路径：）往返
+3. wechat_collector.py 跨进程文件锁
+4. 本地服务 http://127.0.0.1:18765/ 实时接口、示例7 隔离、工作区与派单历史沉淀（并彻底清理测试数据）
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import py_compile
+import re
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+WORKBENCH_DIR = BASE_DIR / "workbench"
+SCRIPTS_DIR = BASE_DIR / "scripts"
+PORT = int(os.environ.get("WORKBENCH_PORT", "18767"))
+BASE_URL = f"http://127.0.0.1:{PORT}"
+
+
+def get_json(path: str):
+    with urllib.request.urlopen(f"{BASE_URL}{path}", timeout=60) as resp:
+        return resp.status, json.loads(resp.read().decode("utf-8"))
+
+
+def post_json(path: str, payload: dict):
+    req = urllib.request.Request(
+        f"{BASE_URL}{path}",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return resp.status, json.loads(resp.read().decode("utf-8"))
+
+
+def main() -> int:
+    st, health = get_json("/api/health")
+    assert st == 200 and health.get("mode") == "test" and health.get("port") == PORT, health
+    # 1. Compile check all .py files
+    py_files = sorted(list(WORKBENCH_DIR.glob("*.py")) + [SCRIPTS_DIR / "wechat_collector.py"])
+    for pf in py_files:
+        py_compile.compile(str(pf), doraise=True)
+    print(f"1. PY_COMPILE_OK count={len(py_files)}")
+
+    # 2. JS syntax & DOM ID check
+    node_res = subprocess.run(["node", "--check", str(WORKBENCH_DIR / "static" / "app.js")], capture_output=True, text=True)
+    assert node_res.returncode == 0, node_res.stderr
+    html = (WORKBENCH_DIR / "static" / "index.html").read_text(encoding="utf-8")
+    js = (WORKBENCH_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    ids = sorted(set(re.findall(r'\$\(\s*"([a-zA-Z0-9_-]+)"\s*\)', js)))
+    missing = [i for i in ids if f'id="{i}"' not in html]
+    assert not missing, f"Missing DOM IDs: {missing}"
+    print(f"2. FRONTEND_OK ids={len(ids)}")
+
+    # 3. Module imports, backward re-exports, structured notes round-trip
+    sys.path.insert(0, str(WORKBENCH_DIR))
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    import server as srv  # noqa: WPS433
+    assert callable(srv.render_projects_markdown)
+    assert callable(srv.parse_structured_notes)
+    assert callable(srv.format_structured_notes)
+
+    notes = srv.format_structured_notes(
+        "测试背景",
+        "测试目标",
+        ["11-24 22:00 进展1"],
+        ["暂无"],
+        local_file_path=r"E:\Kezi\test_dir",
+        always_include_local_path=True,
+    )
+    parsed = srv.parse_structured_notes(notes)
+    assert parsed["background"] == "测试背景", parsed
+    assert parsed["goal"] == "测试目标", parsed
+    assert parsed["local_file_path"] == r"E:\Kezi\test_dir", parsed
+    print("3. NOTES_AND_EXPORTS_OK")
+
+    # 4. wechat_collector lock test
+    import wechat_collector as wc  # noqa: WPS433
+    wc.INBOX_DIR = BASE_DIR / ".workbench-test" / str(PORT) / "02_inbox" / "wechat"
+    wc.LOCK_PATH = wc.INBOX_DIR / ".collector.lock"
+    wc.release_collector_lock()
+    assert wc.acquire_collector_lock() is True
+    assert wc.acquire_collector_lock() is False
+    wc.release_collector_lock()
+    print("4. WECHAT_LOCK_OK")
+
+    # 5. Live HTTP checks
+    with urllib.request.urlopen(f"{BASE_URL}/", timeout=10) as resp:
+        assert resp.status == 200
+    st, logs_res = get_json("/api/wechat/recent-logs")
+    assert st == 200 and logs_res.get("ok")
+    for lg in logs_res.get("logs", []):
+        assert "示例7" not in (lg.get("md_path") or "").lower()
+
+    st, ov = get_json("/api/overview?refresh=0")
+    assert st == 200
+    assert ov.get("pachat_groups") == []
+    assert ov.get("drive_sync", {}).get("state") == "disabled"
+    assert ov.get("calendar_events") == [] and ov.get("tasks", {}).get("items") == []
+    assert isinstance(ov.get("projects"), list)
+    print(f"5. LIVE_OVERVIEW_OK pachat_groups={len(ov['pachat_groups'])} projects={len(ov['projects'])}")
+
+    # 6. Workspace card + dispatch history (generated vs final prompt) + full cleanup
+    temp_pid = "SMOKE-TEST-9991"
+    dispatch_id = None
+    try:
+        st, up = post_json("/api/projects/upsert", {
+            "action": "create",
+            "id": temp_pid,
+            "name": "__SMOKE_TEST_CARD__",
+            "category": "workbench",
+            "workspace_dir": str(BASE_DIR),
+        })
+        assert st == 200 and up.get("ok") and up.get("drive_sync") == "disabled", up
+
+        st, dlog = post_json("/api/dispatch/log", {
+            "project_id": temp_pid,
+            "channel": "direct_chat",
+            "agents": ["Antigravity"],
+            "generated_prompt": "AI_DRAFT_PROMPT",
+            "final_prompt": "USER_EDITED_FINAL_PROMPT",
+            "sync_drive": False,
+            "source": "smoke_test",
+        })
+        assert st == 200 and dlog.get("ok") and dlog["item"]["user_edited"] is True, dlog
+        dispatch_id = dlog["item"]["id"]
+
+        st, hist = get_json(f"/api/dispatch/history?project_id={temp_pid}")
+        assert st == 200 and any(it.get("id") == dispatch_id and it.get("user_edited") is True for it in hist.get("items", []))
+        print("6. WORKSPACE_AND_DISPATCH_LOG_OK")
+    finally:
+        # Clean up test card
+        try:
+            post_json("/api/projects/upsert", {"action": "delete", "id": temp_pid})
+        except Exception:
+            pass
+        # Clean up test record from 05_dispatch_logs/
+        d_dir = BASE_DIR / ".workbench-test" / str(PORT) / "05_dispatch_logs"
+        jsonl = d_dir / "dispatch_history.jsonl"
+        if jsonl.exists():
+            kept = [ln for ln in jsonl.read_text(encoding="utf-8").splitlines() if temp_pid not in ln and (not dispatch_id or dispatch_id not in ln)]
+            jsonl.write_text(("\n".join(kept) + "\n") if kept else "", encoding="utf-8")
+        month_md = d_dir / f"{dt.datetime.now().strftime('%Y-%m')}_dispatch_log.md"
+        if month_md.exists() and dispatch_id:
+            txt = month_md.read_text(encoding="utf-8")
+            cleaned = re.sub(rf"## [^\n]*{re.escape(dispatch_id)}[\s\S]*?(?=\n## |\Z)", "", txt)
+            month_md.write_text(cleaned.strip() + "\n\n", encoding="utf-8")
+
+    print("SMOKE_TEST_ALL_PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

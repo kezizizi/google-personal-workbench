@@ -1,0 +1,1631 @@
+#!/usr/bin/env python3
+"""
+谷歌个人工作台（v2）本地后端 HTTP 路由与入口
+- 纯 Python 3 标准库（零 pip / npm 前端构建依赖）
+- 默认监听 http://127.0.0.1:18765
+- 严格不读取 02_inbox/wechat/示例7/ 目录
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import json
+import mimetypes
+import re
+import socket
+import sys
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+WORKBENCH_DIR = Path(__file__).resolve().parent
+if str(WORKBENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(WORKBENCH_DIR))
+
+from config import (  # noqa: E402
+    AGENT_ROUTING_MD,
+    ALLOWED_AGENTS,
+    BASE_DIR,
+    BRIEFS_DIR,
+    CACHE_LOCK,
+    CALENDARS,
+    DEFAULT_PORT,
+    DRIVE_IDS,
+    DRIVE_SYNC_STATUS,
+    GOOGLE_CACHE,
+    GTASKS_CLI,
+    HANDOFF_DIR,
+    LIST_COLORS,
+    LOCAL_AGENTS,
+    LOGGER,
+    MANUAL_UPLOADS_DIR,
+    ORCA_SUPPORTED_AGENTS,
+    PORT,
+    PROJECTS_JSON,
+    PROJECTS_MD,
+    PYTHON_EXE,
+    STATE_LOCK,
+    STATIC_DIR,
+    SYNC_ERRORS,
+    TEST_MODE,
+    USER_PROFILE_MD,
+    WEB_AGENTS,
+    WECHAT_COLLECTOR,
+    WECHAT_DIR,
+    WORKBENCH_MODE,
+    cleanup_stale_tmp_files,
+    ensure_proxy_env,
+    get_gcalendar_bin,
+    get_gdrive_bin,
+    run_cmd,
+    setup_logging,
+)
+from google_sync import (  # noqa: E402
+    fetch_google_data,
+    pull_projects_from_drive_if_newer,
+    sync_projects_to_drive_async,
+    sync_source_back_async,
+)
+from llm_service import (  # noqa: E402
+    analyze_text_to_proposals,
+    build_fallback_dispatch_prompt,
+    call_gemini_cli,
+    call_llm_with_meta,
+    prefilter_skills,
+)
+from orca_service import get_orca_status, read_orca_dispatch, send_orca_dispatch  # noqa: E402
+from pachat_service import (  # noqa: E402
+    fetch_pachat_groups,
+    read_dispatch_history,
+    record_dispatch_history,
+    send_pachat_dispatch,
+)
+from storage import (  # noqa: E402
+    atomic_write_json,
+    compute_att_id,
+    format_structured_notes,
+    get_categories,
+    load_all_attachments,
+    load_json,
+    load_local_skills,
+    map_source_to_category,
+    parse_structured_notes,
+    read_latest_matching,
+    render_projects_markdown,
+    resolve_selected_attachments,
+)
+from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog  # noqa: E402
+
+__all__ = [
+    "atomic_write_json",
+    "build_overview",
+    "fetch_google_data",
+    "format_structured_notes",
+    "load_json",
+    "main",
+    "parse_structured_notes",
+    "render_projects_markdown",
+    "WorkbenchHandler",
+]
+
+
+def build_overview(force_refresh: bool = False) -> Dict[str, Any]:
+    warnings: List[str] = []
+    if force_refresh:
+        pull_err = pull_projects_from_drive_if_newer()
+        if pull_err:
+            warnings.append(pull_err)
+
+    events, tasks_data, g_warnings = fetch_google_data(force=force_refresh)
+    warnings.extend(g_warnings)
+
+    ev_map = {e["id"]: e for e in events if e.get("id")}
+    task_map = {t["id"]: t for t in tasks_data.get("items", []) if t.get("id")}
+
+    with STATE_LOCK:
+        proj_doc = load_json(PROJECTS_JSON)
+        categories = get_categories(proj_doc)
+        projects = proj_doc.get("projects", [])
+        dirty = False
+
+        for p in projects:
+            ls = p.get("linked_source")
+            if not isinstance(ls, dict) or p.get("status") in {"archived", "deprecated"}:
+                continue
+            kind = ls.get("kind")
+            iid = ls.get("item_id")
+            src = ev_map.get(iid) if kind == "event" else task_map.get(iid)
+            if not src:
+                continue
+
+            remote_due = src.get("sort_ts") if kind == "event" else src.get("due_date")
+            remote_notes = (src.get("description") or "") if kind == "event" else (src.get("notes") or "")
+            remote_loc = src.get("location", "") if kind == "event" else ""
+            remote_src_name = src.get("cal_name", "") if kind == "event" else src.get("list_title", "")
+
+            if (
+                remote_due != ls.get("due_at")
+                or remote_loc != ls.get("location", "")
+                or remote_src_name != ls.get("source_name", "")
+            ):
+                ls["due_at"] = remote_due
+                ls["location"] = remote_loc
+                ls["source_name"] = remote_src_name
+                dirty = True
+
+            if (time.time() - float(ls.get("last_synced_at") or 0.0)) < 10.0:
+                continue
+
+            if remote_notes.strip() and remote_notes != ls.get("last_remote_notes", ""):
+                parsed = parse_structured_notes(remote_notes)
+                if parsed["background"]:
+                    p["background"] = parsed["background"]
+                if parsed["goal"]:
+                    p["goal"] = parsed["goal"]
+                comp = p.setdefault("completed", [])
+                for item in parsed["progress"]:
+                    if item not in comp:
+                        comp.append(item)
+                if parsed["blockers"]:
+                    p["blockers"] = parsed["blockers"]
+                if parsed.get("local_file_path") and not p.get("local_file_path"):
+                    p["local_file_path"] = parsed["local_file_path"]
+                    if not p.get("workspace_dir") and Path(parsed["local_file_path"]).is_dir():
+                        p["workspace_dir"] = parsed["local_file_path"]
+                ls["last_remote_notes"] = remote_notes
+                dirty = True
+
+        if dirty:
+            proj_doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            atomic_write_json(PROJECTS_JSON, proj_doc)
+            PROJECTS_MD.write_text(render_projects_markdown(proj_doc), encoding="utf-8")
+
+    if dirty:
+        sync_projects_to_drive_async()
+
+    bound_map: Dict[tuple, str] = {}
+    for p in projects:
+        if p.get("status") in {"archived", "deprecated"}:
+            continue
+        ls = p.get("linked_source")
+        if isinstance(ls, dict) and ls.get("kind") and ls.get("item_id"):
+            bound_map[(ls["kind"], ls["item_id"])] = p["id"]
+
+    for e in events:
+        e["bound_project_id"] = bound_map.get(("event", e.get("id", "")))
+    for t in tasks_data.get("items", []):
+        t["bound_project_id"] = bound_map.get(("task", t.get("id", "")))
+
+    tasks_fetch_ok = not TEST_MODE and not any("Google Tasks" in w for w in warnings)
+    out_projects: List[Dict[str, Any]] = []
+    for p in projects:
+        p_copy = dict(p)
+        ls = p_copy.get("linked_source")
+        if (
+            tasks_fetch_ok
+            and p_copy.get("status") not in {"done", "archived", "deprecated"}
+            and isinstance(ls, dict)
+            and ls.get("kind") == "task"
+            and ls.get("item_id")
+            and ls["item_id"] not in task_map
+        ):
+            p_copy["remote_missing"] = True
+        out_projects.append(p_copy)
+
+    pachat_groups, pachat_warn = ([], None) if TEST_MODE else fetch_pachat_groups(force=force_refresh)
+    if pachat_warn:
+        warnings.append(pachat_warn)
+    with CACHE_LOCK:
+        for msg in SYNC_ERRORS.values():
+            if msg and msg not in warnings:
+                warnings.append(msg)
+
+    human_brief = read_latest_matching(BRIEFS_DIR, "*_human.md")
+    agent_brief = read_latest_matching(BRIEFS_DIR, "*_agent.md")
+    att_raw = read_latest_matching(WECHAT_DIR, "*_attachments.md")
+    attachments = load_all_attachments()
+
+    return {
+        "updated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "projects_updated_at": proj_doc.get("updated_at"),
+        "categories": categories,
+        "projects": out_projects,
+        "calendar_events": events,
+        "tasks": tasks_data,
+        "human_brief": human_brief,
+        "agent_brief": agent_brief,
+        "attachments_file": att_raw["filename"] if att_raw else None,
+        "attachments": attachments,
+        "skills": load_local_skills(),
+        "agents": ALLOWED_AGENTS,
+        "orca_agents": list(ORCA_SUPPORTED_AGENTS),
+        "orca_status": get_orca_status(force=False),
+        "pachat_groups": pachat_groups,
+        "drive_sync": {"state": "disabled", "last_message": "隔离测试，Google 同步已关闭"} if TEST_MODE else dict(DRIVE_SYNC_STATUS),
+        "warnings": warnings,
+    }
+
+
+def _normalize_iso_datetime(val: str) -> str:
+    """将日期或无时区本地时间规范化为 YYYY-MM-DD 或带 +08:00 的 RFC3339 字符串。"""
+    s = (val or "").strip()
+    if not s:
+        return ""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s
+    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?", s)
+    if m:
+        sec = m.group(3) or "00"
+        return f"{m.group(1)}T{m.group(2)}:{sec}+08:00"
+    if "+" not in s and "Z" not in s and "T" in s:
+        return f"{s}+08:00"
+    return s
+
+
+class WorkbenchHandler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def send_json(self, status: int, payload: Any) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def read_body_json(self) -> Dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8")
+        return json.loads(raw)
+
+    def is_loopback_client(self) -> bool:
+        return self.client_address[0] in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/health":
+            self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "port": PORT})
+            return
+        if parsed.path == "/api/overview":
+            qs = urllib.parse.parse_qs(parsed.query)
+            force = qs.get("refresh", ["0"])[0] == "1"
+            try:
+                self.send_json(200, build_overview(force_refresh=force))
+            except Exception as exc:
+                LOGGER.exception("build_overview failed")
+                self.send_json(500, {"error": str(exc)})
+            return
+        if parsed.path == "/api/wechat/recent-logs":
+            self.handle_wechat_recent_logs()
+            return
+        if parsed.path == "/api/dispatch/history":
+            qs = urllib.parse.parse_qs(parsed.query)
+            pid = (qs.get("project_id", [""])[0] or "").strip() or None
+            self.send_json(200, {"ok": True, "items": read_dispatch_history(project_id=pid)})
+            return
+        if parsed.path == "/api/orca/status":
+            self.send_json(200, get_orca_status(force=True))
+            return
+        if parsed.path == "/api/orca/dispatch-status":
+            qs = urllib.parse.parse_qs(parsed.query)
+            pid = qs.get("project_id", [""])[0]
+            dispatch_id = qs.get("dispatch_id", [""])[0]
+            if not pid or not dispatch_id:
+                self.send_json(400, {"error": "project_id and dispatch_id are required"})
+                return
+            status, payload = read_orca_dispatch(pid, dispatch_id)
+            self.send_json(status, payload)
+            return
+
+        rel = parsed.path.lstrip("/") or "index.html"
+        target = (STATIC_DIR / rel).resolve()
+        if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.exists() or not target.is_file():
+            self.send_response(404)
+            self.end_headers()
+            self.wfile.write(b"Not found")
+            return
+
+        ctype, _ = mimetypes.guess_type(str(target))
+        content = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        if TEST_MODE and parsed.path not in {
+            "/api/projects/upsert", "/api/categories/upsert", "/api/dispatch/log",
+            "/api/dispatch/orca", "/api/attachments/upload",
+        }:
+            self.send_json(403, {"error": "该操作在隔离测试实例中不可用。"})
+            return
+        try:
+            body = self.read_body_json()
+        except Exception as exc:
+            self.send_json(400, {"error": f"Invalid JSON: {exc}"})
+            return
+
+        if parsed.path == "/api/projects/upsert":
+            self.handle_project_upsert(body)
+        elif parsed.path == "/api/categories/upsert":
+            self.handle_category_upsert(body)
+        elif parsed.path == "/api/tasks/complete":
+            self.handle_task_complete(body)
+        elif parsed.path == "/api/llm/generate-prompt":
+            self.handle_generate_prompt(body)
+        elif parsed.path == "/api/llm/chat":
+            self.handle_llm_chat(body)
+        elif parsed.path == "/api/llm/parse-text-proposals":
+            self.handle_parse_text_proposals(body)
+        elif parsed.path == "/api/dispatch/pachat":
+            status, payload = send_pachat_dispatch(body)
+            self.send_json(status, payload)
+        elif parsed.path == "/api/dispatch/orca":
+            status, payload = send_orca_dispatch(body)
+            self.send_json(status, payload)
+        elif parsed.path == "/api/dispatch/log":
+            self.handle_dispatch_log(body)
+        elif parsed.path == "/api/source/update":
+            self.handle_source_update(body)
+        elif parsed.path == "/api/brief/refresh":
+            self.handle_brief_refresh()
+        elif parsed.path == "/api/handoff/save":
+            self.handle_handoff_save(body)
+        elif parsed.path == "/api/attachments/upload":
+            self.handle_attachment_upload(body)
+        elif parsed.path == "/api/attachments/link-local":
+            self.handle_attachment_link_local(body)
+        elif parsed.path == "/api/system/pick-folder":
+            self.handle_system_pick_folder()
+        elif parsed.path == "/api/system/pick-files":
+            self.handle_system_pick_files()
+        elif parsed.path == "/api/system/open-path":
+            self.handle_system_open_path(body)
+        elif parsed.path == "/api/collect/wechat":
+            self.handle_collect_wechat()
+        elif parsed.path == "/api/wechat/analyze-proposals":
+            self.handle_wechat_analyze_proposals(body)
+        elif parsed.path == "/api/wechat/adopt-proposals":
+            self.handle_wechat_adopt_proposals(body)
+        else:
+            self.send_json(404, {"error": "Unknown API endpoint"})
+
+    def handle_wechat_recent_logs(self) -> None:
+        logs: List[Dict[str, Any]] = []
+        if WECHAT_DIR.exists():
+            files = sorted(
+                [p for p in WECHAT_DIR.glob("*_wechat_raw.md") if p.is_file() and "示例7" not in str(p).lower()],
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )[:5]
+            for f in files:
+                st = f.stat()
+                logs.append({
+                    "filename": f.name,
+                    "md_path": str(f),
+                    "size_bytes": st.st_size,
+                    "mtime": dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
+                })
+        self.send_json(200, {"ok": True, "logs": logs})
+
+    def handle_system_pick_folder(self) -> None:
+        if not self.is_loopback_client():
+            self.send_json(403, {"error": "Loopback only"})
+            return
+        self.send_json(200, pick_folder_dialog())
+
+    def handle_system_pick_files(self) -> None:
+        if not self.is_loopback_client():
+            self.send_json(403, {"error": "Loopback only"})
+            return
+        self.send_json(200, pick_files_dialog())
+
+    def handle_system_open_path(self, body: Dict[str, Any]) -> None:
+        if not self.is_loopback_client():
+            self.send_json(403, {"error": "Loopback only"})
+            return
+        raw_path = (body.get("path") or "").strip()
+        if not raw_path:
+            self.send_json(400, {"error": "path is required"})
+            return
+        res = open_in_explorer(raw_path)
+        self.send_json(res.pop("status", 200), res)
+
+    def handle_attachment_link_local(self, body: Dict[str, Any]) -> None:
+        pid = (body.get("project_id") or "COMMON").strip()
+        files = body.get("files")
+        if not isinstance(files, list) or not files:
+            self.send_json(400, {"error": "files list is required"})
+            return
+
+        now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        idx_path = MANUAL_UPLOADS_DIR / "_index.json"
+        added: List[Dict[str, Any]] = []
+        suggested_workspace = ""
+
+        with STATE_LOCK:
+            idx_doc = load_json(idx_path) if idx_path.exists() else {"items": []}
+            items = list(idx_doc.get("items") or [])
+            for fobj in files:
+                if not isinstance(fobj, dict):
+                    continue
+                lp = str(fobj.get("local_path") or "").strip()
+                if not lp or not Path(lp).exists():
+                    continue
+                fname = str(fobj.get("filename") or Path(lp).name)
+                if not suggested_workspace:
+                    suggested_workspace = str(Path(lp).parent)
+                aid = compute_att_id(fname, "本机原路径", now_str, lp)
+                entry = {
+                    "att_id": aid,
+                    "filename": fname,
+                    "chat": "本机原路径",
+                    "sender": "Boss",
+                    "time": now_str,
+                    "local_path": lp,
+                    "size_bytes": Path(lp).stat().st_size if Path(lp).is_file() else 0,
+                    "project_id": pid,
+                    "source": "local_link",
+                }
+                items = [it for it in items if str(it.get("local_path") or "").strip().lower() != lp.lower()]
+                items.insert(0, entry)
+                added.append(entry)
+
+            if not added:
+                self.send_json(400, {"error": "没有有效存在的本地文件"})
+                return
+
+            idx_doc["items"] = items
+            atomic_write_json(idx_path, idx_doc)
+
+            if pid and pid != "COMMON":
+                doc = load_json(PROJECTS_JSON)
+                target = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
+                if target:
+                    atts = target.setdefault("attachments", [])
+                    for entry in added:
+                        lp = entry["local_path"]
+                        if lp not in atts and entry["att_id"] not in atts:
+                            atts.append(lp)
+                    if not (target.get("workspace_dir") or "").strip() and suggested_workspace:
+                        target["workspace_dir"] = suggested_workspace
+                        if not (target.get("local_file_path") or "").strip():
+                            target["local_file_path"] = suggested_workspace
+                    else:
+                        suggested_workspace = ""
+                    doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                    atomic_write_json(PROJECTS_JSON, doc)
+                    PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                    sync_projects_to_drive_async()
+
+        self.send_json(200, {"ok": True, "added": added, "suggested_workspace_dir": suggested_workspace})
+
+    def handle_attachment_upload(self, body: Dict[str, Any]) -> None:
+        raw_name = (body.get("filename") or "").strip()
+        b64_data = (body.get("content_base64") or "").strip()
+        pid = (body.get("project_id") or "COMMON").strip()
+        if not raw_name or not b64_data:
+            self.send_json(400, {"error": "filename and content_base64 are required"})
+            return
+        if "," in b64_data and b64_data.startswith("data:"):
+            b64_data = b64_data.split(",", 1)[1]
+        try:
+            raw_bytes = base64.b64decode(b64_data)
+        except Exception as exc:
+            self.send_json(400, {"error": f"Base64 解码失败: {exc}"})
+            return
+
+        safe_pid = re.sub(r"[^A-Za-z0-9_-]", "", pid) or "COMMON"
+        safe_name = Path(raw_name).name.replace("\x00", "")
+        dest_dir = MANUAL_UPLOADS_DIR / safe_pid
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = dest_dir / safe_name
+        dest_path.write_bytes(raw_bytes)
+
+        now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        aid = compute_att_id(safe_name, "手动上传", now_str, str(dest_path))
+        entry = {
+            "att_id": aid,
+            "filename": safe_name,
+            "chat": "手动上传",
+            "sender": "Boss",
+            "time": now_str,
+            "local_path": str(dest_path),
+            "size_bytes": len(raw_bytes),
+            "project_id": pid,
+        }
+
+        with STATE_LOCK:
+            idx_path = MANUAL_UPLOADS_DIR / "_index.json"
+            idx_doc = load_json(idx_path) if idx_path.exists() else {"items": []}
+            items = [
+                it for it in (idx_doc.get("items") or [])
+                if not (it.get("filename") == safe_name and it.get("local_path") == str(dest_path))
+            ]
+            items.insert(0, entry)
+            idx_doc["items"] = items
+            atomic_write_json(idx_path, idx_doc)
+
+            if pid and pid != "COMMON":
+                doc = load_json(PROJECTS_JSON)
+                target = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
+                if target:
+                    atts = target.setdefault("attachments", [])
+                    if str(dest_path) not in atts and safe_name not in atts:
+                        atts.append(str(dest_path))
+                        doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                        atomic_write_json(PROJECTS_JSON, doc)
+                        PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                        sync_projects_to_drive_async()
+
+        self.send_json(200, {"ok": True, "attachment": entry})
+
+    def handle_category_upsert(self, body: Dict[str, Any]) -> None:
+        action = body.get("action", "create")
+        with STATE_LOCK:
+            doc = load_json(PROJECTS_JSON)
+            cats = [dict(c) for c in get_categories(doc)]
+            cid = (body.get("id") or "").strip()
+
+            if action == "create":
+                name = (body.get("name") or "").strip()
+                if not name:
+                    self.send_json(400, {"error": "分类名称不能为空"})
+                    return
+                if not cid:
+                    cid = f"cat_{int(time.time()) % 100000}"
+                if any(c["id"] == cid or c["name"] == name for c in cats):
+                    self.send_json(400, {"error": "分类已存在"})
+                    return
+                cats.append({
+                    "id": cid,
+                    "name": name,
+                    "color": (body.get("color") or "#475569").strip(),
+                })
+            elif action == "rename":
+                name = (body.get("name") or "").strip()
+                target = next((c for c in cats if c["id"] == cid), None)
+                if not target or not name:
+                    self.send_json(400, {"error": "找不到分类或名称为空"})
+                    return
+                target["name"] = name
+            elif action == "delete":
+                if len(cats) <= 1:
+                    self.send_json(400, {"error": "至少保留一个分类"})
+                    return
+                cats = [c for c in cats if c["id"] != cid]
+                fallback_cid = "workbench" if any(c["id"] == "workbench" for c in cats) else cats[0]["id"]
+                for p in doc.get("projects", []):
+                    if p.get("category") == cid:
+                        p["category"] = fallback_cid
+            else:
+                self.send_json(400, {"error": f"Unsupported action: {action}"})
+                return
+
+            doc["categories"] = cats
+            doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            atomic_write_json(PROJECTS_JSON, doc)
+            PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+
+        sync_projects_to_drive_async()
+        self.send_json(200, {"ok": True, "categories": cats})
+
+    def handle_project_upsert(self, body: Dict[str, Any]) -> None:
+        action = body.get("action", "update")
+        actor = (body.get("actor") or "user").strip().lower()
+        coerced_to_verify = False
+        sync_source_target: Optional[Dict[str, Any]] = None
+        with STATE_LOCK:
+            doc = load_json(PROJECTS_JSON)
+            categories = get_categories(doc)
+            doc["categories"] = categories
+            projects = doc.setdefault("projects", [])
+            pid = (body.get("id") or "").strip()
+
+            if action == "create_from_source":
+                kind = (body.get("kind") or "").strip()
+                item_id = (body.get("item_id") or "").strip()
+                container_id = (body.get("container_id") or "").strip()
+                source_name = (body.get("source_name") or "").strip()
+                summary = (body.get("summary") or "").strip()
+                if not kind or not item_id or not summary:
+                    self.send_json(400, {"error": "kind, item_id and summary are required"})
+                    return
+
+                existing = next(
+                    (
+                        p for p in projects
+                        if p.get("status") not in {"archived", "deprecated"}
+                        and isinstance(p.get("linked_source"), dict)
+                        and p["linked_source"].get("kind") == kind
+                        and p["linked_source"].get("item_id") == item_id
+                    ),
+                    None,
+                )
+                if existing:
+                    self.send_json(200, {"ok": True, "id": existing["id"], "already_exists": True})
+                    return
+
+                raw_notes = (body.get("notes") or "").strip()
+                parsed = parse_structured_notes(raw_notes)
+                pid = f"CARD-{int(time.time()) % 100000}"
+                due_at = (body.get("due_at") or "").strip() or None
+                location = (body.get("location") or "").strip()
+                lp_val = (body.get("workspace_dir") or body.get("local_file_path") or parsed.get("local_file_path") or "").strip()
+                new_item = {
+                    "id": pid,
+                    "category": map_source_to_category(source_name, categories),
+                    "name": summary,
+                    "status": "in_progress",
+                    "background": parsed["background"],
+                    "goal": parsed["goal"],
+                    "completed": parsed["progress"],
+                    "next_actions": [parsed["goal"]] if parsed["goal"] else [],
+                    "blockers": parsed["blockers"],
+                    "workspace_dir": (body.get("workspace_dir") or (lp_val if lp_val and Path(lp_val).is_dir() else "")).strip(),
+                    "local_file_path": lp_val,
+                    "linked_source": {
+                        "kind": kind,
+                        "item_id": item_id,
+                        "container_id": container_id,
+                        "source_name": source_name,
+                        "due_at": due_at,
+                        "location": location,
+                        "last_remote_notes": raw_notes,
+                    },
+                    "attachments": [],
+                    "owners": ["Boss", "Antigravity"],
+                    "provenance": f"{'Google 日历' if kind == 'event' else 'Google Tasks'}·{source_name}",
+                }
+                projects.insert(0, new_item)
+            elif action == "create":
+                if not pid:
+                    pid = f"TASK-{int(time.time()) % 100000}"
+                ws_dir = str(body.get("workspace_dir") or "").strip()
+                lp_val = str(body.get("local_file_path") or ws_dir).strip()
+                new_item = {
+                    "id": pid,
+                    "category": body.get("category") or "workbench",
+                    "name": (body.get("name") or "未命名事务").strip(),
+                    "status": body.get("status") or "in_progress",
+                    "background": (body.get("background") or "").strip(),
+                    "goal": (body.get("goal") or "").strip(),
+                    "completed": [str(x).strip() for x in body.get("completed", []) if str(x).strip()],
+                    "next_actions": [str(x).strip() for x in body.get("next_actions", []) if str(x).strip()],
+                    "blockers": [str(x).strip() for x in body.get("blockers", []) if str(x).strip()],
+                    "workspace_dir": ws_dir,
+                    "local_file_path": lp_val,
+                    "linked_source": None,
+                    "attachments": [str(x).strip() for x in body.get("attachments", []) if str(x).strip()],
+                    "owners": body.get("owners") or ["Boss", "Antigravity"],
+                    "provenance": body.get("provenance") or "Web 工作台新建",
+                }
+                projects.insert(0, new_item)
+            else:
+                target = next((p for p in projects if p.get("id") == pid), None)
+                if not target:
+                    self.send_json(404, {"error": f"Project not found: {pid}"})
+                    return
+                if action in {"dismiss_proposed", "delete"}:
+                    projects[:] = [p for p in projects if p.get("id") != pid]
+                else:
+                    if "name" in body and body["name"]:
+                        target["name"] = body["name"].strip()
+                    if "status" in body and body["status"]:
+                        req_status = str(body["status"]).strip()
+                        if actor == "agent" and req_status in {"done", "archived"}:
+                            req_status = "needs_verification"
+                            coerced_to_verify = True
+                        target["status"] = req_status
+                    if "category" in body and body["category"]:
+                        target["category"] = body["category"]
+                    if "background" in body and body["background"] is not None:
+                        target["background"] = str(body["background"]).strip()
+                    if "goal" in body and body["goal"] is not None:
+                        target["goal"] = str(body["goal"]).strip()
+                    if "workspace_dir" in body and body["workspace_dir"] is not None:
+                        ws_val = str(body["workspace_dir"]).strip()
+                        target["workspace_dir"] = ws_val
+                        if "local_file_path" not in body:
+                            target["local_file_path"] = ws_val
+                    if "local_file_path" in body and body["local_file_path"] is not None:
+                        target["local_file_path"] = str(body["local_file_path"]).strip()
+                    if "completed" in body and isinstance(body["completed"], list):
+                        target["completed"] = [str(x).strip() for x in body["completed"] if str(x).strip()]
+                    if "next_actions" in body and isinstance(body["next_actions"], list):
+                        target["next_actions"] = [str(x).strip() for x in body["next_actions"] if str(x).strip()]
+                    if "blockers" in body and isinstance(body["blockers"], list):
+                        target["blockers"] = [str(x).strip() for x in body["blockers"] if str(x).strip()]
+                    if "attachments" in body and isinstance(body["attachments"], list):
+                        target["attachments"] = [str(x).strip() for x in body["attachments"] if str(x).strip()]
+                    if "add_progress" in body and body.get("add_progress"):
+                        stamp = dt.datetime.now().strftime("%m-%d %H:%M")
+                        target.setdefault("completed", []).append(f"{stamp} {body['add_progress'].strip()}")
+                    if "deadline_at" in body:
+                        target["deadline_at"] = str(body.get("deadline_at") or "").strip()[:10]
+                    if isinstance(target.get("linked_source"), dict):
+                        ls = target["linked_source"]
+                        sync_due_pending = False
+                        sync_time_pending = False
+                        if ls.get("kind") == "task":
+                            if "due_at" in body:
+                                ls["due_at"] = str(body.get("due_at") or "").strip()[:10]
+                                sync_due_pending = True
+                            if "deadline_at" in body:
+                                ls["deadline_at"] = target.get("deadline_at", "")
+                        elif ls.get("kind") == "event":
+                            if "start_at" in body or "due_at" in body:
+                                raw_s = str(body.get("start_at") if "start_at" in body else body.get("due_at") or "").strip()
+                                norm_s = _normalize_iso_datetime(raw_s)
+                                if norm_s:
+                                    ls["due_at"] = norm_s
+                                    sync_time_pending = True
+                            if "end_at" in body:
+                                raw_e = str(body.get("end_at") or "").strip()
+                                norm_e = _normalize_iso_datetime(raw_e)
+                                if norm_e:
+                                    ls["end_at"] = norm_e
+                                    sync_time_pending = True
+                        eff_lp = (target.get("workspace_dir") or target.get("local_file_path") or "").strip()
+                        ls["last_remote_notes"] = format_structured_notes(
+                            target.get("background", ""),
+                            target.get("goal", ""),
+                            target.get("completed") or [],
+                            target.get("blockers") or [],
+                            local_file_path=eff_lp,
+                            always_include_local_path=bool(eff_lp or "local_file_path" in target or "workspace_dir" in target),
+                        )
+                        ls["last_synced_at"] = time.time()
+                        complete_pending = (
+                            ls.get("kind") == "task"
+                            and target.get("status") in {"done", "archived"}
+                            and not ls.get("remote_completed")
+                        )
+                        if complete_pending:
+                            ls["remote_completed"] = True
+                        sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
+                        if complete_pending:
+                            sync_source_target["linked_source"]["complete_remote_pending"] = True
+                        if sync_due_pending:
+                            sync_source_target["linked_source"]["sync_due_pending"] = True
+                        if sync_time_pending:
+                            sync_source_target["linked_source"]["sync_time_pending"] = True
+
+            doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            atomic_write_json(PROJECTS_JSON, doc)
+            PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+
+        sync_projects_to_drive_async()
+        if sync_source_target:
+            sync_source_back_async(sync_source_target)
+        resp_payload: Dict[str, Any] = {"ok": True, "id": pid, "drive_sync": "disabled" if TEST_MODE else "syncing"}
+        if coerced_to_verify:
+            resp_payload["coerced_to_needs_verification"] = True
+            resp_payload["notice"] = "已按验收规则自动设为待核验（done/archived 仅限 Boss 本人确认）"
+        self.send_json(200, resp_payload)
+
+    def handle_task_complete(self, body: Dict[str, Any]) -> None:
+        list_id = body.get("list_id")
+        task_id = body.get("task_id")
+        if not list_id or not task_id:
+            self.send_json(400, {"error": "list_id and task_id are required"})
+            return
+        rc, out, err = run_cmd([PYTHON_EXE, str(GTASKS_CLI), "complete", "--list", list_id, "--task-id", task_id], timeout=25)
+        if rc != 0:
+            self.send_json(500, {"error": (err or out).strip()})
+            return
+
+        updated_cards: List[str] = []
+        with STATE_LOCK:
+            doc = load_json(PROJECTS_JSON)
+            stamp = dt.datetime.now().strftime("%m-%d %H:%M")
+            for p in doc.get("projects", []):
+                if p.get("status") in {"archived", "deprecated"}:
+                    continue
+                ls = p.get("linked_source")
+                if isinstance(ls, dict) and ls.get("kind") == "task" and ls.get("item_id") == task_id:
+                    p["status"] = "done"
+                    ls["remote_completed"] = True
+                    ls["last_synced_at"] = time.time()
+                    msg = f"{stamp} 已在左栏勾选完成 Google Task"
+                    if msg not in p.setdefault("completed", []):
+                        p["completed"].append(msg)
+                    updated_cards.append(p["id"])
+            if updated_cards:
+                doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                atomic_write_json(PROJECTS_JSON, doc)
+                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+
+        if updated_cards:
+            sync_projects_to_drive_async()
+
+        with CACHE_LOCK:
+            GOOGLE_CACHE["fetched_at"] = 0.0
+        self.send_json(200, {"ok": True, "updated_cards": updated_cards})
+
+    def handle_generate_prompt(self, body: Dict[str, Any]) -> None:
+        pid = body.get("project_id")
+        agents = [a for a in (body.get("agents") or []) if a in ALLOWED_AGENTS]
+        if not agents:
+            self.send_json(400, {"error": "请至少选择一个 Agent"})
+            return
+        lead_agent = body.get("lead_agent") or agents[0]
+        if len(agents) > 1 and lead_agent not in agents:
+            self.send_json(400, {"error": "多 Agent 协作必须指定其中一位作为主导 Agent"})
+            return
+
+        channel = body.get("channel") or "pachat"
+        objective = body.get("objective") or ""
+
+        doc = load_json(PROJECTS_JSON)
+        project = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
+        if not project:
+            self.send_json(404, {"error": f"Project not found: {pid}"})
+            return
+
+        all_skills = load_local_skills()
+        skill_name_set = {s["name"] for s in all_skills}
+        candidate_skills, fallback_skills = prefilter_skills(project, objective, all_skills, limit=14)
+
+        all_atts = load_all_attachments()
+        if isinstance(body.get("attachments"), list):
+            selected_refs = {str(x).strip() for x in body["attachments"] if str(x).strip()}
+        else:
+            selected_refs = set(project.get("attachments") or [])
+        matched_atts = resolve_selected_attachments(all_atts, selected_refs)
+
+        profile_snip = USER_PROFILE_MD.read_text(encoding="utf-8", errors="replace")[:2200] if USER_PROFILE_MD.exists() else ""
+        routing_snip = AGENT_ROUTING_MD.read_text(encoding="utf-8", errors="replace")[:3200] if AGENT_ROUTING_MD.exists() else ""
+        skill_catalog = [{"name": s["name"], "desc": s["description"][:180]} for s in candidate_skills]
+        att_refs = [
+            {
+                "filename": a["filename"],
+                "chat": a["chat"],
+                "time": a["time"],
+                "local_path": a.get("local_path", ""),
+            }
+            for a in matched_atts
+        ]
+        fallback = build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel)
+
+        has_local = any(a in LOCAL_AGENTS for a in agents)
+        has_web = any(a in WEB_AGENTS for a in agents)
+        ws_dir = (project.get("workspace_dir") or "").strip()
+        ws_instr = (
+            f"6. **工作区与产出落盘规则**：本任务指定工作区目录为 `{ws_dir}`，必须在提示词中要求本机 Agent 直接在此目录内工作，所有新生成的产出直接保存到该目录，严禁将产出写入 `02_inbox/`。\n"
+            if ws_dir and has_local
+            else ""
+        )
+        writeback_instr = (
+            f"本任务包含本机 Agent，必须在提示词末尾要求其完成后调用 `workbench-ops` Skill（或直接 POST `http://127.0.0.1:18765/api/projects/upsert`，带入 `\"id\": \"{pid}\"`、`\"action\": \"update\"`、`\"actor\": \"agent\"`、`\"status\": \"needs_verification\"`）写回 `add_progress` / `next_actions` / `blockers`；严禁 Agent 擅自改为 `done`（已完成）或 `archived`（已归档），这两个结束状态必须留给 Boss 验收。"
+            if has_local
+            else f"本任务仅含网页端 Agent，必须在提示词末尾附上固定回执模板 `[回执｜卡片ID：{pid}｜Agent：{lead_agent}]`（含 `- 本次进展：`、`- 下一步：`、`- 卡点：`、`- 产出正文：`），方便 Boss 粘贴回填。"
+        )
+        local_att_instr = (
+            "若「已勾选参考附件」列表非空，**必须在提示词正文中明确列出每一份已勾选附件的文件名、来源会话与 `local_path` 本机绝对路径**（提示本机 Agent 直接读取原件，**不需要输出附件摘要**）；"
+            if has_local
+            else "若「已勾选参考附件」列表非空，**必须在提示词正文中列出每一份已勾选附件的文件名、来源会话与 `local_path`（供 Boss 手动上传网页端用，不需要输出附件摘要）**；"
+        )
+        if channel == "pachat":
+            channel_rule = "开头必须显式写出所有选定成员的 @ 提及：" + " ".join("@" + a for a in agents)
+        elif channel == "orca":
+            channel_rule = "面向 Orca 本地直发执行（无需 @ 前缀，在工作区原路径启动选定的 Agent）"
+        elif channel == "direct_chat":
+            channel_rule = "面向本机 Agent 聊天框直接发送（不需要加 @ 前缀，可直接引用工作区与本机路径）"
+        else:
+            channel_rule = "面向网页端粘贴，结构清晰"
+
+        project_for_llm = dict(project)
+        if isinstance(project_for_llm.get("linked_source"), dict):
+            ls_clean = dict(project_for_llm["linked_source"])
+            ls_clean.pop("last_remote_notes", None)
+            project_for_llm["linked_source"] = ls_clean
+
+        meta_prompt = f"""你是示例17（Boss）的个人工作台任务编排助手。请根据下方真实数据，**只输出一个合法 JSON 对象**，结构严格为：
+{{"selected_skills": ["skill1", "skill2"], "prompt": "最终可直接发送的中文任务提示词"}}
+
+编排要求（极其重要，务必逐条遵守）：
+1. **严格按下方【标准模板骨架】完整输出**：`prompt` 必须保留 `【任务派单｜...】` 标题行以及 `一、`、`二、`、`三、`、`四、`、`五、`（含权限边界与写回/回执规范）完整五段结构，结合 Boss 补充指令与事务内容逐条细化；**严禁压缩成几句话的一段摘要，严禁删减任何章节！**
+2. **精准挑选 Skills**：从「候选 Skills 目录」中按语义严格挑选 0～4 个真正相关的 Skill 名称放入 `selected_skills`（宁缺毋滥，严禁硬凑无关领域的 Skill！），并在 `四、建议关联 Skills` 中写出对应 Skill 名称与适用用途。
+3. **多 Agent 协作分工**：严格参照下面 `AGENT_ROUTING` 能力矩阵为选定 Agent（{agents}）分配各自子任务：
+   - {channel_rule}
+   - {"多 Agent 硬规则：指定 **" + lead_agent + "** 为主导 Agent，负责拆分子任务、汇总验收与最终写回；其他成员产出须显式 @" + lead_agent + " 汇总，严禁互刷「收到收到」无意义确认帖，非主导成员不越权改总状态，引用他 Agent 报告须标 `[他 Agent 报告]`。" if len(agents) > 1 else "单 Agent 清晰交付。"}
+   - {"网页端限制提醒：ChatGPT 网页端与 Muse 无法读取本机文件与 Pachat 附件，图片/PPT/文档原件须由 Boss 在网页端手动上传。" if has_web else ""}
+4. **Boss 权限边界**：明确写明「仅 **对外发送 / 付款 / 正式提交** 三件事须先由 Boss 本人确认；其余检索、分析、草稿、表格、代码与状态整理，接到指令后直接开做，无需请示确认。」
+5. **附件与写回**：{local_att_instr}{writeback_instr}
+6. **严禁编造**：不要编造未出现的路径、人名或数字。
+{ws_instr}
+【标准模板骨架（`prompt` 必须以此结构展开，不可省略章节）】：
+---
+{fallback}
+---
+
+事务 JSON：
+{json.dumps(project_for_llm, ensure_ascii=False, indent=2)}
+
+Boss 补充指令：{objective or "按当前目标与下一步动作推进"}
+目标通道：{channel}
+选定 Agent：{agents}（主导：{lead_agent}）
+
+已勾选参考附件（含本机路径）：
+{json.dumps(att_refs, ensure_ascii=False)}
+
+候选 Skills 目录（已初筛 Top {len(skill_catalog)}）：
+{json.dumps(skill_catalog, ensure_ascii=False)}
+
+多 Agent 路由规范（AGENT_ROUTING）：
+{routing_snip}
+
+用户画像核心摘录：
+{profile_snip}"""
+
+        ok, llm_out, model_used = call_llm_with_meta(
+            meta_prompt,
+            timeout=110,
+            prefer_model="deepseek-v4.1-flash-1017",
+        )
+        if ok:
+            parsed_prompt = llm_out
+            selected_skills = [s["name"] for s in fallback_skills]
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", llm_out.strip(), flags=re.MULTILINE).strip()
+            obj = None
+            try:
+                obj = json.loads(cleaned)
+            except Exception:
+                m = re.search(r"\{[\s\S]*\}", cleaned)
+                if m:
+                    try:
+                        obj = json.loads(m.group(0))
+                    except Exception:
+                        obj = None
+            if isinstance(obj, dict) and isinstance(obj.get("prompt"), str) and obj["prompt"].strip():
+                parsed_prompt = obj["prompt"].strip()
+                if isinstance(obj.get("selected_skills"), list):
+                    selected_skills = [str(x).strip() for x in obj["selected_skills"] if str(x).strip() in skill_name_set][:5]
+
+            # 结构保底：若模型偷懒压缩成几句话，用其选中的 Skills 重建标准五段式模板
+            if not ("一、" in parsed_prompt and "二、" in parsed_prompt and len(parsed_prompt) >= 200):
+                skill_by_name = {s["name"]: s for s in all_skills}
+                chosen_objs = [skill_by_name[n] for n in selected_skills if n in skill_by_name] or fallback_skills
+                parsed_prompt = build_fallback_dispatch_prompt(
+                    project, agents, lead_agent, objective, att_refs, chosen_objs, channel
+                )
+            self.send_json(200, {
+                "ok": True,
+                "mode": "gemini_cli",
+                "model_used": model_used or "LLM",
+                "matched_skills": selected_skills,
+                "matched_attachments": att_refs,
+                "prompt": parsed_prompt,
+            })
+        else:
+            self.send_json(200, {
+                "ok": True,
+                "mode": "fallback",
+                "model_used": "本地标准模板",
+                "matched_skills": [s["name"] for s in fallback_skills],
+                "matched_attachments": att_refs,
+                "prompt": fallback,
+                "notice": f"LLM 暂未就绪（{llm_out[:120]}），已按画像与附件自动拼装标准提示词，可直接编辑发送。",
+            })
+
+    def handle_llm_chat(self, body: Dict[str, Any]) -> None:
+        question = (body.get("message") or "").strip()
+        if not question:
+            self.send_json(400, {"error": "message is required"})
+            return
+
+        overview = build_overview(force_refresh=False)
+        compact_projects = [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "status": p["status"],
+                "goal": p.get("goal", ""),
+                "due_at": (p.get("linked_source") or {}).get("due_at"),
+                "next_actions": p.get("next_actions", []),
+            }
+            for p in overview["projects"]
+            if p.get("status") not in {"archived", "deprecated"}
+        ]
+        compact_tasks = [
+            {"bucket": t["bucket"], "list": t["list_title"], "title": t["summary"], "due": t.get("due_date")}
+            for t in overview["tasks"].get("items", [])[:25]
+        ]
+        compact_events = [
+            {"date": e["date"], "time": e["time_label"], "cal": e["cal_name"], "summary": e["summary"]}
+            for e in overview["calendar_events"][:20]
+        ]
+        compact_atts = [
+            {"filename": a["filename"], "chat": a["chat"], "preview": a["preview"][:500]}
+            for a in overview["attachments"][:6]
+        ]
+        prompt = f"""你是示例17个人工作台的内置 AI 助手，请用简短、直接、无套话的中文回答问题（严格依据下面真实数据，不编造）。
+
+当前在推事务：{json.dumps(compact_projects, ensure_ascii=False)}
+近期日程：{json.dumps(compact_events, ensure_ascii=False)}
+Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
+最新微信附件预提取：{json.dumps(compact_atts, ensure_ascii=False)}
+
+Boss 的问题：{question}"""
+
+        ok, reply = call_gemini_cli(prompt, timeout=75)
+        if ok:
+            self.send_json(200, {"ok": True, "mode": "gemini_cli", "reply": reply})
+        else:
+            self.send_json(200, {
+                "ok": False,
+                "mode": "unavailable",
+                "reply": f"Gemini CLI 当前未能直接响应（{reply[:180]}）。",
+            })
+
+    def handle_dispatch_log(self, body: Dict[str, Any]) -> None:
+        final_prompt = (body.get("final_prompt") or body.get("prompt") or "").strip()
+        if not final_prompt:
+            self.send_json(400, {"error": "final_prompt is required"})
+            return
+        pid = (body.get("project_id") or "").strip()
+        proj_meta: Dict[str, Any] = {}
+        if pid:
+            try:
+                doc = load_json(PROJECTS_JSON)
+                proj_meta = next((p for p in doc.get("projects", []) if p.get("id") == pid), {}) or {}
+            except Exception:
+                proj_meta = {}
+        rec = record_dispatch_history(
+            {
+                "project_id": pid,
+                "project_name": body.get("project_name") or proj_meta.get("name", ""),
+                "category": body.get("category") or proj_meta.get("category", ""),
+                "channel": body.get("channel") or "direct_chat",
+                "group_id": body.get("group_id") or "",
+                "group_name": body.get("group_name") or "",
+                "agents": body.get("agents") or [],
+                "lead_agent": body.get("lead_agent") or "",
+                "workspace_dir": body.get("workspace_dir") or proj_meta.get("workspace_dir", ""),
+                "selected_skills": body.get("selected_skills") or [],
+                "attachments": body.get("attachments") or proj_meta.get("attachments", []),
+                "generated_prompt": body.get("generated_prompt") or "",
+                "final_prompt": final_prompt,
+                "source": body.get("source") or "copy_pack",
+            },
+            sync_drive=bool(body.get("sync_drive", True)),
+        )
+        self.send_json(200, {"ok": True, "item": rec})
+
+    def handle_source_update(self, body: Dict[str, Any]) -> None:
+        kind = (body.get("kind") or "").strip()
+        item_id = (body.get("item_id") or "").strip()
+        container_id = (body.get("container_id") or "").strip()
+        if not kind or not item_id or not container_id:
+            self.send_json(400, {"error": "kind, item_id and container_id are required"})
+            return
+        title = (body.get("title") or body.get("summary") or "").strip()
+        notes = body.get("notes") if body.get("notes") is not None else body.get("description")
+        due_at = (body.get("due_at") or "").strip()
+        start_at = (body.get("start_at") or "").strip()
+        end_at = (body.get("end_at") or "").strip()
+        location = body.get("location")
+
+        if kind == "task":
+            if not GTASKS_CLI.exists():
+                self.send_json(500, {"error": "gtasks_cli.py not found"})
+                return
+            cmd = [PYTHON_EXE, str(GTASKS_CLI), "update", "--list", container_id, "--task-id", item_id]
+            if title:
+                cmd.extend(["--title", title])
+            if due_at:
+                cmd.extend(["--due", due_at[:10]])
+            if notes is not None:
+                cmd.extend(["--notes", str(notes)])
+            rc, out, err = run_cmd(cmd, timeout=25)
+            if rc != 0:
+                self.send_json(500, {"error": (err or out).strip()[:240]})
+                return
+        elif kind == "event":
+            gcal_bin = get_gcalendar_bin()
+            if not gcal_bin:
+                self.send_json(500, {"error": "gcalendar CLI not found"})
+                return
+            cmd = [gcal_bin, "mutate", "update", item_id, "--cal", container_id]
+            if title:
+                cmd.extend(["--summary", title])
+            if notes is not None:
+                cmd.extend(["--description", str(notes)])
+            if location is not None:
+                cmd.extend(["--location", str(location)])
+            if start_at:
+                s_val = _normalize_iso_datetime(start_at)
+                cmd.extend(["--start", s_val])
+            if end_at:
+                e_val = _normalize_iso_datetime(end_at)
+                cmd.extend(["--end", e_val])
+            rc, out, err = run_cmd(cmd, timeout=25)
+            if rc != 0:
+                self.send_json(500, {"error": (err or out).strip()[:240]})
+                return
+        else:
+            self.send_json(400, {"error": f"Unsupported kind: {kind}"})
+            return
+
+        updated_cards: List[str] = []
+        with STATE_LOCK:
+            doc = load_json(PROJECTS_JSON)
+            for p in doc.get("projects", []):
+                ls = p.get("linked_source")
+                if isinstance(ls, dict) and ls.get("kind") == kind and ls.get("item_id") == item_id:
+                    if title:
+                        p["name"] = title
+                    if notes is not None:
+                        parsed = parse_structured_notes(str(notes))
+                        if parsed["background"]:
+                            p["background"] = parsed["background"]
+                        if parsed["goal"]:
+                            p["goal"] = parsed["goal"]
+                        if parsed["progress"]:
+                            p["completed"] = parsed["progress"]
+                        if parsed["blockers"]:
+                            p["blockers"] = parsed["blockers"]
+                        if parsed.get("local_file_path"):
+                            p["local_file_path"] = parsed["local_file_path"]
+                        ls["last_remote_notes"] = str(notes)
+                    if due_at or start_at:
+                        ls["due_at"] = start_at or due_at
+                    if location is not None:
+                        ls["location"] = str(location)
+                    ls["last_synced_at"] = time.time()
+                    updated_cards.append(p["id"])
+            if updated_cards:
+                doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                atomic_write_json(PROJECTS_JSON, doc)
+                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+        if updated_cards:
+            sync_projects_to_drive_async()
+        with CACHE_LOCK:
+            GOOGLE_CACHE["fetched_at"] = 0.0
+        self.send_json(200, {"ok": True, "updated_cards": updated_cards})
+
+    def handle_brief_refresh(self) -> None:
+        today_str = dt.date.today().isoformat()
+        now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        doc = load_json(PROJECTS_JSON)
+        active_cards = [
+            {
+                "id": p.get("id"),
+                "name": p.get("name"),
+                "status": p.get("status"),
+                "goal": p.get("goal", ""),
+                "next": p.get("next_actions", [])[:2],
+                "blockers": p.get("blockers", [])[:2],
+            }
+            for p in doc.get("projects", [])
+            if p.get("status") not in {"done", "archived", "deprecated"}
+        ][:25]
+        events, tasks_data, _ = fetch_google_data(force=True)
+        cal_snip = [f"{e.get('date')} {e.get('time_label')} [{e.get('cal_name')}] {e.get('summary')}" for e in events[:20]]
+        task_snip = [f"[{t.get('bucket')}] {t.get('list_title')}: {t.get('summary')} (due={t.get('due_date') or '无'})" for t in tasks_data.get("items", [])[:25]]
+
+        latest_wx_snip = ""
+        if WECHAT_DIR.exists():
+            wx_files = sorted(
+                [p for p in WECHAT_DIR.glob("*_wechat_raw.md") if p.is_file() and "示例7" not in str(p).lower()],
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if wx_files:
+                latest_wx_snip = wx_files[0].read_text(encoding="utf-8", errors="ignore")[-5000:]
+
+        prompt = f"""你是示例17（Boss）的个人工作台简报官。现在时间是 {now_str} (+08:00)。
+请基于以下最新实时数据源，生成一份【1 屏精简人看版实时简报】（Markdown 格式，结论先行，不要套话，不要编造）：
+包含 4 个小节：
+1. **今日硬窗口与紧急截止**（今日日程 + 逾期/今日/48h Google Tasks）
+2. **在推卡片待核验 / 待拍板提醒**（列出状态为 needs_verification / needs_decision / blocked 的卡片）
+3. **微信最新增量动向**（若最新微信有需要留意的点，简短列出；无则一行略过）
+4. **当前最建议先做的 2 件事**
+
+当前在推卡片：{json.dumps(active_cards, ensure_ascii=False)}
+未来 14 天日程：{json.dumps(cal_snip, ensure_ascii=False)}
+Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
+最新微信记录片段：
+{latest_wx_snip or '暂无'}"""
+
+        ok, llm_out = call_gemini_cli(prompt, timeout=75)
+        if ok and llm_out.strip():
+            content = f"# 个人工作台实时简报（{now_str} 刷新）\n\n{llm_out.strip()}\n"
+        else:
+            urg = [t for t in tasks_data.get("items", []) if t.get("bucket") in {"overdue", "today", "next_48h"}][:10]
+            content = "\n".join([
+                f"# 个人工作台实时简报（{now_str} 本地快照）",
+                "",
+                f"> 注：Gemini LLM 暂未响应（{(llm_out or '')[:80]}），以下为实时数据本地汇总。",
+                "",
+                "## 一、紧急截止 Tasks（逾期 / 今日 / 48h）",
+                *([f"- [{t.get('list_title')}] {t.get('summary')}（{t.get('due_date') or '无日期'}）" for t in urg] or ["- 暂无紧急截止任务"]),
+                "",
+                "## 二、活跃在推卡片",
+                *([f"- `{c['id']}` **{c['name']}**（{c['status']}）：{c['goal'] or '无目标描述'}" for c in active_cards[:12]] or ["- 暂无活跃卡片"]),
+            ]) + "\n"
+
+        BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = BRIEFS_DIR / f"{today_str}_human.md"
+        out_path.write_text(content, encoding="utf-8")
+        self.send_json(200, {
+            "ok": True,
+            "mode": "gemini" if ok else "local_fallback",
+            "human_brief": {"filename": out_path.name, "path": str(out_path), "content": content},
+        })
+
+    def handle_handoff_save(self, body: Dict[str, Any]) -> None:
+        pid = (body.get("project_id") or "GENERAL").strip()
+        agent = (body.get("agent") or "External").strip()
+        content = (body.get("content") or "").strip()
+        append_progress = bool(body.get("append_progress", True))
+        if not content:
+            self.send_json(400, {"error": "content is required"})
+            return
+
+        HANDOFF_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now().strftime("%Y-%m-%d_%H%M")
+        safe_agent = re.sub(r"[^A-Za-z0-9_-]", "", agent) or "Agent"
+        fpath = HANDOFF_DIR / f"{stamp}_{pid}_{safe_agent}.md"
+        fpath.write_text(f"# 外部 Agent 回填归档｜{pid}（{agent}）\n\n> 时间：{dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n{content}\n", encoding="utf-8")
+
+        upload_note = "仅本地保存"
+        gdrive_bin = get_gdrive_bin()
+        if gdrive_bin:
+            rc_u, out_u, err_u = run_cmd([gdrive_bin, "mutate", "upload", str(fpath), "--parent", DRIVE_IDS["handoff_folder"]], timeout=35)
+            upload_note = out_u.strip() if rc_u == 0 else f"Drive 上传失败: {(err_u or out_u)[:120]}"
+
+        if append_progress and pid != "GENERAL":
+            prog_m = re.search(r"-\s*本次进展[:：]\s*(.+)", content)
+            next_m = re.search(r"-\s*下一步[:：]\s*(.+)", content)
+            blk_m = re.search(r"-\s*卡点[:：]\s*(.+)", content)
+            progress_text = (
+                prog_m.group(1).strip()
+                if prog_m
+                else next((ln.strip("# >-").strip() for ln in content.splitlines() if ln.strip()), content[:80])
+            )
+            next_val = next_m.group(1).strip() if next_m else None
+            blk_val = blk_m.group(1).strip() if blk_m else None
+            self.handle_project_upsert_silent(
+                pid,
+                f"[{agent} 回填] {progress_text[:120]}",
+                next_action=next_val,
+                blocker=blk_val,
+            )
+
+        self.send_json(200, {"ok": True, "file": str(fpath), "drive": upload_note})
+
+    def handle_project_upsert_silent(
+        self,
+        pid: str,
+        progress_line: str,
+        next_action: Optional[str] = None,
+        blocker: Optional[str] = None,
+    ) -> None:
+        sync_source_target: Optional[Dict[str, Any]] = None
+        with STATE_LOCK:
+            doc = load_json(PROJECTS_JSON)
+            target = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
+            if target:
+                stamp = dt.datetime.now().strftime("%m-%d %H:%M")
+                target.setdefault("completed", []).append(f"{stamp} {progress_line}")
+                if target.get("status") in {"in_progress", "pending", "blocked", "needs_decision"}:
+                    target["status"] = "needs_verification"
+                if next_action and next_action not in {"无", "暂无"}:
+                    target["next_actions"] = [next_action]
+                if blocker:
+                    target["blockers"] = [] if blocker in {"无", "暂无"} else [blocker]
+                if isinstance(target.get("linked_source"), dict):
+                    ls = target["linked_source"]
+                    eff_lp = (target.get("workspace_dir") or target.get("local_file_path") or "").strip()
+                    ls["last_remote_notes"] = format_structured_notes(
+                        target.get("background", ""),
+                        target.get("goal", ""),
+                        target.get("completed") or [],
+                        target.get("blockers") or [],
+                        local_file_path=eff_lp,
+                        always_include_local_path=bool(eff_lp),
+                    )
+                    ls["last_synced_at"] = time.time()
+                    sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
+                doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                atomic_write_json(PROJECTS_JSON, doc)
+                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                sync_projects_to_drive_async()
+        if sync_source_target:
+            sync_source_back_async(sync_source_target)
+
+    def handle_collect_wechat(self) -> None:
+        if not WECHAT_COLLECTOR.exists():
+            self.send_json(404, {"error": "wechat_collector.py not found"})
+            return
+        rc, out, err = run_cmd([PYTHON_EXE, str(WECHAT_COLLECTOR)], timeout=180)
+        try:
+            data = json.loads(out)
+            self.send_json(200 if rc == 0 else 500, data)
+        except Exception:
+            self.send_json(500, {"error": (err or out).strip()[:400]})
+
+    def handle_wechat_analyze_proposals(self, body: Dict[str, Any]) -> None:
+        raw_path = (body.get("md_path") or "").strip()
+        if not raw_path:
+            self.send_json(400, {"error": "md_path is required"})
+            return
+        md_path = Path(raw_path).resolve()
+        wechat_root = (BASE_DIR / "02_inbox" / "wechat").resolve()
+        try:
+            rel_parts = md_path.relative_to(wechat_root).parts
+        except ValueError:
+            self.send_json(400, {"error": "md_path must be inside 02_inbox/wechat"})
+            return
+        if "示例7" in [p.lower() for p in rel_parts] or not md_path.exists():
+            self.send_json(404, {"error": "wechat log not found or restricted"})
+            return
+
+        log_text = md_path.read_text(encoding="utf-8", errors="ignore")
+        res = analyze_text_to_proposals(log_text, "微信增量采集记录")
+        res["md_path"] = str(md_path)
+        self.send_json(200, res)
+
+    def handle_parse_text_proposals(self, body: Dict[str, Any]) -> None:
+        raw_text = (body.get("text") or "").strip()
+        if not raw_text:
+            self.send_json(400, {"error": "text is required"})
+            return
+        res = analyze_text_to_proposals(raw_text, "手动粘贴文本")
+        self.send_json(200, res)
+
+    def handle_wechat_adopt_proposals(self, body: Dict[str, Any]) -> None:
+        items = body.get("proposals")
+        if not isinstance(items, list) or not items:
+            self.send_json(400, {"error": "proposals list is required"})
+            return
+
+        gcal_bin = get_gcalendar_bin()
+        cal_by_name = {c["name"]: c["id"] for c in CALENDARS}
+        adopted: List[Dict[str, Any]] = []
+        errors: List[str] = []
+        created_cards: List[Dict[str, Any]] = []
+        appended_targets: List[Dict[str, Any]] = []
+
+        doc_snapshot = load_json(PROJECTS_JSON)
+        categories = get_categories(doc_snapshot)
+
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            mode_val = str(item.get("mode") or "create").strip().lower()
+            target_pid = str(item.get("target_project_id") or "").strip()
+            summary = str(item.get("summary") or "").strip()
+            goal = str(item.get("goal") or "").strip()
+            prog = item.get("progress") if isinstance(item.get("progress"), list) else []
+            blks = item.get("blockers") if isinstance(item.get("blockers"), list) else []
+            local_file_path = str(item.get("local_file_path") or "").strip()
+
+            if mode_val == "append" and target_pid:
+                progress_line = goal or (str(prog[0]).strip() if prog else summary)
+                if not progress_line:
+                    errors.append(f"第 {idx + 1} 张卡缺少要追加的进展内容")
+                    continue
+                appended_targets.append({
+                    "target_pid": target_pid,
+                    "progress_line": progress_line,
+                    "blockers": [str(x).strip() for x in blks if str(x).strip()],
+                    "local_file_path": local_file_path,
+                })
+                adopted.append({"id": target_pid, "summary": summary or target_pid, "kind": "append"})
+                continue
+
+            kind = "event" if str(item.get("kind") or "").strip().lower() == "event" else "task"
+            if not summary:
+                errors.append(f"第 {idx + 1} 张卡缺少标题")
+                continue
+            container_name = str(item.get("container_name") or "").strip()
+            background = str(item.get("background") or "").strip()
+            location = str(item.get("location") or "").strip()
+            due_at = str(item.get("due_at") or "").strip()
+            start_at = str(item.get("start_at") or "").strip()
+            end_at = str(item.get("end_at") or "").strip()
+
+            notes_text = format_structured_notes(
+                background,
+                goal,
+                prog,
+                blks,
+                local_file_path=local_file_path,
+                always_include_local_path=True,
+            )
+
+            item_id = ""
+            container_id = ""
+            due_for_card: Optional[str] = None
+
+            if kind == "event":
+                if not gcal_bin:
+                    errors.append(f"{summary}: 未找到 gcalendar CLI")
+                    continue
+                if container_name not in cal_by_name:
+                    container_name = "个人安排"
+                container_id = cal_by_name[container_name]
+                today_str = dt.date.today().isoformat()
+                s_val = _normalize_iso_datetime(start_at) or f"{due_at[:10] if due_at else today_str}T09:00:00+08:00"
+                is_all_day = len(s_val) == 10
+                if is_all_day:
+                    e_val = end_at[:10] if len(end_at) >= 10 else s_val
+                    if e_val <= s_val:
+                        e_val = (dt.date.fromisoformat(s_val) + dt.timedelta(days=1)).isoformat()
+                else:
+                    if end_at:
+                        e_val = _normalize_iso_datetime(end_at)
+                        if len(e_val) == 10:
+                            e_val = f"{e_val}T10:00:00+08:00"
+                    else:
+                        try:
+                            sdt = dt.datetime.fromisoformat(s_val)
+                            e_val = (sdt + dt.timedelta(hours=1)).isoformat()
+                        except Exception:
+                            e_val = s_val
+                cmd = [
+                    gcal_bin, "mutate", "create",
+                    "--cal", container_id,
+                    "--summary", summary,
+                    "--start", s_val,
+                    "--end", e_val,
+                    "--description", notes_text,
+                    "--json",
+                ]
+                if is_all_day:
+                    cmd.append("--all-day")
+                if location:
+                    cmd.extend(["--location", location])
+                rc, out, err = run_cmd(cmd, timeout=25)
+                if rc != 0:
+                    errors.append(f"{summary} (日历创建失败): {(err or out).strip()[:120]}")
+                    continue
+                try:
+                    created_obj = json.loads(out or "{}")
+                    item_id = str(created_obj.get("id") or "")
+                except Exception:
+                    item_id = ""
+                due_for_card = s_val
+            else:
+                if container_name not in LIST_COLORS:
+                    container_name = "我的任务"
+                container_id = container_name
+                if not GTASKS_CLI.exists():
+                    errors.append(f"{summary}: 未找到 gtasks_cli.py")
+                    continue
+                cmd = [
+                    PYTHON_EXE, str(GTASKS_CLI), "add",
+                    "--list", container_id,
+                    "--title", summary,
+                    "--notes", notes_text,
+                ]
+                if due_at:
+                    cmd.extend(["--due", due_at[:10]])
+                rc, out, err = run_cmd(cmd, timeout=25)
+                if rc != 0:
+                    errors.append(f"{summary} (Tasks 创建失败): {(err or out).strip()[:120]}")
+                    continue
+                try:
+                    created_obj = json.loads(out or "{}")
+                    item_id = str(created_obj.get("id") or "")
+                except Exception:
+                    item_id = ""
+                due_for_card = due_at[:10] if due_at else None
+
+            if not item_id:
+                errors.append(f"{summary}: 未返回远端 ID")
+                continue
+
+            pid = f"CARD-{int(time.time() * 1000) % 1000000}-{idx + 1}"
+            card = {
+                "id": pid,
+                "category": map_source_to_category(container_name, categories),
+                "name": summary,
+                "status": "in_progress",
+                "background": background,
+                "goal": goal,
+                "completed": [str(x).strip() for x in prog if str(x).strip()],
+                "next_actions": [goal] if goal else [],
+                "blockers": [str(x).strip() for x in blks if str(x).strip()],
+                "workspace_dir": local_file_path if (local_file_path and Path(local_file_path).is_dir()) else "",
+                "local_file_path": local_file_path,
+                "attachments": [local_file_path] if local_file_path else [],
+                "linked_source": {
+                    "kind": kind,
+                    "item_id": item_id,
+                    "container_id": container_id,
+                    "source_name": container_name,
+                    "due_at": due_for_card,
+                    "location": location,
+                    "last_remote_notes": notes_text,
+                },
+                "owners": ["Boss", "Antigravity"],
+                "provenance": f"微信采集智能识别·{'Google 日历' if kind == 'event' else 'Google Tasks'}·{container_name}",
+            }
+            created_cards.append(card)
+            adopted.append({"id": pid, "summary": summary, "kind": kind, "remote_id": item_id})
+
+        sync_targets: List[Dict[str, Any]] = []
+        if created_cards or appended_targets:
+            with STATE_LOCK:
+                doc = load_json(PROJECTS_JSON)
+                doc["categories"] = get_categories(doc)
+                projects = doc.setdefault("projects", [])
+                for c in reversed(created_cards):
+                    projects.insert(0, c)
+                stamp = dt.datetime.now().strftime("%m-%d %H:%M")
+                for app in appended_targets:
+                    tcard = next((p for p in projects if p.get("id") == app["target_pid"]), None)
+                    if not tcard:
+                        errors.append(f"找不到要追加进展的卡片：{app['target_pid']}")
+                        continue
+                    tcard.setdefault("completed", []).append(f"{stamp} {app['progress_line']}")
+                    if app.get("blockers"):
+                        tcard["blockers"] = app["blockers"]
+                    if app.get("local_file_path") and not tcard.get("local_file_path"):
+                        tcard["local_file_path"] = app["local_file_path"]
+                    if isinstance(tcard.get("linked_source"), dict):
+                        ls = tcard["linked_source"]
+                        eff_lp = (tcard.get("workspace_dir") or tcard.get("local_file_path") or "").strip()
+                        ls["last_remote_notes"] = format_structured_notes(
+                            tcard.get("background", ""),
+                            tcard.get("goal", ""),
+                            tcard.get("completed") or [],
+                            tcard.get("blockers") or [],
+                            local_file_path=eff_lp,
+                            always_include_local_path=bool(eff_lp),
+                        )
+                        ls["last_synced_at"] = time.time()
+                        sync_targets.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
+                doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                atomic_write_json(PROJECTS_JSON, doc)
+                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                sync_projects_to_drive_async()
+            for st in sync_targets:
+                sync_source_back_async(st)
+            with CACHE_LOCK:
+                GOOGLE_CACHE["fetched_at"] = 0.0
+
+        self.send_json(200, {"ok": len(adopted) > 0 or not errors, "adopted": adopted, "errors": errors})
+
+
+class WorkbenchServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        if sys.platform == "win32":
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def main() -> None:
+    if WORKBENCH_MODE not in {"production", "test"}:
+        raise SystemExit("WORKBENCH_MODE must be production or test")
+    if TEST_MODE == (PORT == DEFAULT_PORT):
+        raise SystemExit(f"Port {DEFAULT_PORT} is reserved for production. Test instances require a different port.")
+    if not TEST_MODE and (BASE_DIR / ".git").is_file():
+        raise SystemExit("A Git worktree must use WORKBENCH_MODE=test")
+    host = "127.0.0.1"
+    with WorkbenchServer((host, PORT), WorkbenchHandler) as server:
+        setup_logging()
+        cleanup_stale_tmp_files()
+        proxy_used = None if TEST_MODE else ensure_proxy_env()
+        msg = f"Personal Workbench running at http://{host}:{PORT}/ ({WORKBENCH_MODE}, proxy={proxy_used or 'direct'})"
+        LOGGER.info(msg)
+        print(msg, flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

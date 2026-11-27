@@ -1,0 +1,365 @@
+"""
+Orca 本地执行底座状态探测与直发派单（支持 Git 仓库与普通本地目录双模式）。
+严格遵循本机文件零拷贝原则：普通目录使用 --kind folder 注册，不执行 git init 或拷贝。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from config import (
+    BASE_DIR,
+    CACHE_LOCK,
+    LOGGER,
+    ORCA_AGENT_ID_MAP,
+    ORCA_CACHE,
+    ORCA_SUPPORTED_AGENTS,
+    PROJECTS_JSON,
+    get_orca_bin,
+    run_cmd,
+)
+from pachat_service import read_dispatch_history, record_dispatch_history
+from storage import load_json
+
+
+def _parse_orca_json(raw: str) -> Dict[str, Any]:
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end == -1 or end < start:
+        return {}
+    try:
+        parsed = json.loads(text[start : end + 1])
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def detect_workspace_mode(workspace_dir: str) -> str:
+    """只读检测目录是否为 Git 仓库；绝不创建 .git 或修改目录。"""
+    p = Path(workspace_dir).resolve()
+    for cur in [p, *p.parents]:
+        if (cur / ".git").exists():
+            return "git"
+    return "directory"
+
+
+def _norm_path(path_str: str) -> str:
+    return os.path.normcase(os.path.normpath(str(Path(path_str).resolve())))
+
+
+def get_orca_status(force: bool = False) -> Dict[str, Any]:
+    now = time.time()
+    with CACHE_LOCK:
+        cached = ORCA_CACHE.get("status")
+        if not force and cached and (now - float(ORCA_CACHE.get("fetched_at") or 0.0)) < 60.0:
+            return dict(cached)
+
+    orca_bin = get_orca_bin()
+    if not orca_bin:
+        res = {
+            "installed": False,
+            "bin_path": "",
+            "version": "",
+            "runtime_running": False,
+            "runtime_state": "not_installed",
+            "supported_agents": list(ORCA_SUPPORTED_AGENTS),
+            "installed_cli_agents": [],
+            "warning": "未检测到 Orca CLI，请先安装 StablyAI.Orca。",
+        }
+        with CACHE_LOCK:
+            ORCA_CACHE["fetched_at"] = time.time()
+            ORCA_CACHE["status"] = res
+        return dict(res)
+
+    rc_v, out_v, _ = run_cmd([orca_bin, "--version"], timeout=8)
+    version = out_v.strip().splitlines()[0] if rc_v == 0 and out_v.strip() else ""
+
+    rc_s, out_s, _ = run_cmd([orca_bin, "status", "--json"], timeout=8)
+    st_json = _parse_orca_json(out_s)
+    st_result = st_json.get("result") if isinstance(st_json.get("result"), dict) else {}
+    runtime_info = st_result.get("runtime") if isinstance(st_result.get("runtime"), dict) else {}
+    app_info = st_result.get("app") if isinstance(st_result.get("app"), dict) else {}
+    runtime_running = bool(runtime_info.get("reachable")) or bool(app_info.get("running"))
+    runtime_state = str(runtime_info.get("state") or ("ready" if runtime_running else "not_running"))
+
+    installed_cli_agents: List[str] = []
+    if runtime_running:
+        rc_a, out_a, _ = run_cmd([orca_bin, "agent", "installed", "--json"], timeout=8)
+        a_json = _parse_orca_json(out_a)
+        if rc_a == 0 and a_json.get("ok"):
+            for item in (a_json.get("result") or {}).get("agents") or []:
+                if isinstance(item, dict) and item.get("id"):
+                    installed_cli_agents.append(str(item["id"]))
+
+    warning = None
+    if rc_s != 0 or not runtime_running:
+        warning = "Orca 已安装但桌面运行时暂未唤醒；点击「发送到 Orca」时将自动尝试启动 Orca。"
+
+    res = {
+        "installed": True,
+        "bin_path": orca_bin,
+        "version": version,
+        "runtime_running": runtime_running,
+        "runtime_state": runtime_state,
+        "supported_agents": list(ORCA_SUPPORTED_AGENTS),
+        "installed_cli_agents": installed_cli_agents,
+        "warning": warning,
+    }
+    with CACHE_LOCK:
+        ORCA_CACHE["fetched_at"] = time.time()
+        ORCA_CACHE["status"] = res
+    return dict(res)
+
+
+def _ensure_orca_runtime(orca_bin: str) -> Optional[str]:
+    """确认 Orca 运行时可达；未启动时自动调用 `orca open --json`（最多等待 35s）。"""
+    for attempt in range(2):
+        rc_s, out_s, _ = run_cmd([orca_bin, "status", "--json"], timeout=10)
+        st = _parse_orca_json(out_s)
+        res = st.get("result") if isinstance(st.get("result"), dict) else {}
+        rt = res.get("runtime") if isinstance(res.get("runtime"), dict) else {}
+        if rc_s == 0 and st.get("ok") and rt.get("reachable"):
+            return None
+        if attempt == 0:
+            rc_o, out_o, err_o = run_cmd([orca_bin, "open", "--json"], timeout=35)
+            open_obj = _parse_orca_json(out_o)
+            if rc_o != 0 and not open_obj.get("ok"):
+                LOGGER.info("orca open returned rc=%s: %s", rc_o, (err_o or out_o)[:200])
+            # 额外轮询等待图谱就绪
+            for _ in range(10):
+                rc_p, out_p, _ = run_cmd([orca_bin, "status", "--json"], timeout=8)
+                st_p = _parse_orca_json(out_p)
+                rt_p = ((st_p.get("result") or {}).get("runtime") or {}) if isinstance(st_p.get("result"), dict) else {}
+                if rc_p == 0 and st_p.get("ok") and rt_p.get("reachable"):
+                    return None
+                time.sleep(1.0)
+
+    return "Orca 运行时暂未就绪，请先手动双击打开桌面端 Orca 一次完成初始化后再试。"
+
+
+def _find_matching_worktree(orca_bin: str, norm_ws: str) -> Optional[Dict[str, Any]]:
+    rc, out, _ = run_cmd([orca_bin, "worktree", "list", "--json"], timeout=15)
+    parsed = _parse_orca_json(out)
+    if rc != 0 or not parsed.get("ok"):
+        return None
+    for wt in (parsed.get("result") or {}).get("worktrees") or []:
+        if not isinstance(wt, dict) or not wt.get("path"):
+            continue
+        try:
+            if _norm_path(str(wt["path"])) == norm_ws:
+                return wt
+        except Exception:
+            continue
+    return None
+
+
+def _ensure_workspace_registered(orca_bin: str, ws_dir: str, ws_mode: str) -> Tuple[Optional[str], Optional[str]]:
+    """确保工作区已在 Orca 中注册，返回 (worktree_selector, error_msg)。"""
+    norm_ws = _norm_path(ws_dir)
+    existing = _find_matching_worktree(orca_bin, norm_ws)
+    if existing and existing.get("id"):
+        return f"id:{existing['id']}", None
+
+    kind_flag = "git" if ws_mode == "git" else "folder"
+    rc_add, out_add, err_add = run_cmd(
+        [orca_bin, "repo", "add", "--path", ws_dir, "--kind", kind_flag, "--json"],
+        timeout=20,
+    )
+    add_json = _parse_orca_json(out_add)
+    if rc_add == 0 and add_json.get("ok"):
+        wt_after = _find_matching_worktree(orca_bin, norm_ws)
+        if wt_after and wt_after.get("id"):
+            return f"id:{wt_after['id']}", None
+        return f"path:{ws_dir}", None
+
+    # 若失败但实际上已作为路径存在，再查一次
+    wt_retry = _find_matching_worktree(orca_bin, norm_ws)
+    if wt_retry and wt_retry.get("id"):
+        return f"id:{wt_retry['id']}", None
+
+    err_msg = (
+        ((add_json.get("error") or {}).get("message") if isinstance(add_json.get("error"), dict) else None)
+        or err_add
+        or out_add
+        or f"exit code {rc_add}"
+    )
+    return None, f"Orca 注册工作区失败：{str(err_msg).strip()[:200]}"
+
+
+def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    prompt = (body.get("prompt") or "").strip()
+    if not prompt:
+        return 400, {"error": "prompt is required"}
+    if len(prompt) > 25000:
+        return 400, {"error": "提示词过长（超过 25,000 字符），请精简后再通过 Orca 派发。"}
+
+    orca_bin = get_orca_bin()
+    if not orca_bin:
+        return 500, {"error": "未找到 Orca CLI，请确认 StablyAI.Orca 已安装。"}
+
+    pid = (body.get("project_id") or "").strip()
+    proj_meta: Dict[str, Any] = {}
+    if pid:
+        try:
+            doc = load_json(PROJECTS_JSON)
+            proj_meta = next((p for p in doc.get("projects", []) if p.get("id") == pid), {}) or {}
+        except Exception:
+            proj_meta = {}
+
+    raw_ws = (body.get("workspace_dir") or proj_meta.get("workspace_dir") or "").strip()
+    if not raw_ws:
+        raw_ws = str(BASE_DIR)
+
+    ws_path = Path(raw_ws)
+    if not ws_path.exists() or not ws_path.is_dir():
+        return 400, {"error": f"工作区目录不存在或不可访问：{raw_ws}"}
+    ws_dir = str(ws_path.resolve())
+    ws_mode = detect_workspace_mode(ws_dir)
+
+    requested_agents = [str(a).strip() for a in (body.get("agents") or []) if str(a).strip()]
+    matched_supported = [a for a in requested_agents if a in ORCA_SUPPORTED_AGENTS]
+    if requested_agents and not matched_supported:
+        return 400, {
+            "error": (
+                f"当前选定 Agent（{', '.join(requested_agents)}）暂不由 Orca 通道托管；"
+                f"Orca 通道当前支持：{', '.join(ORCA_SUPPORTED_AGENTS)}。请选择受支持的 Agent，或切回 Pachat / 本机聊天框。"
+            )
+        }
+    target_agent = matched_supported[0] if matched_supported else ORCA_SUPPORTED_AGENTS[0]
+    orca_agent_id = ORCA_AGENT_ID_MAP[target_agent]
+
+    rt_err = _ensure_orca_runtime(orca_bin)
+    if rt_err:
+        return 503, {"error": rt_err}
+
+    wt_selector, reg_err = _ensure_workspace_registered(orca_bin, ws_dir, ws_mode)
+    if reg_err or not wt_selector:
+        return 500, {"error": reg_err or "无法定位 Orca 工作区"}
+
+    launch_cmd = [
+        orca_bin,
+        "agent",
+        "launch",
+        "--agent",
+        orca_agent_id,
+        "--worktree",
+        wt_selector,
+        *(["--surface", "terminal"] if orca_agent_id == "dsh" else []),
+        *(["--surface", "chat"] if orca_agent_id == "antigravity" else []),
+        "--prompt",
+        prompt,
+        "--focus",
+        "--json",
+    ]
+    if os.name == "nt":
+        command_units = len(subprocess.list2cmdline(launch_cmd).encode("utf-16-le")) // 2
+        if command_units >= 32767:
+            return 400, {"error": "Orca 命令超过 Windows 命令行长度上限，请缩短提示词。"}
+    rc, out, err = run_cmd(launch_cmd, timeout=40)
+    parsed = _parse_orca_json(out)
+
+    if rc == 0 and parsed.get("ok"):
+        result = parsed.get("result") if isinstance(parsed.get("result"), dict) else {}
+        outcome = result.get("outcome") if isinstance(result.get("outcome"), dict) else {}
+        session_handle = str(
+            outcome.get("handle")
+            or result.get("agentTerminalHandle")
+            or result.get("sessionId")
+            or ""
+        )
+        outcome_kind = str(outcome.get("kind") or "session")
+        rec = record_dispatch_history(
+            {
+                "project_id": pid,
+                "project_name": body.get("project_name") or proj_meta.get("name", ""),
+                "category": body.get("category") or proj_meta.get("category", ""),
+                "channel": "orca",
+                "group_id": session_handle,
+                "orca_outcome_kind": outcome_kind,
+                "orca_session_id": result.get("orcaSessionId") or outcome.get("orcaSessionId") or "",
+                "orca_prompt_outcome": (result.get("prompt") or {}).get("outcome", ""),
+                "group_name": f"Orca · {'Git' if ws_mode == 'git' else '普通目录'}",
+                "agents": [target_agent],
+                "lead_agent": target_agent,
+                "workspace_dir": ws_dir,
+                "selected_skills": body.get("selected_skills") or [],
+                "attachments": body.get("attachments") or proj_meta.get("attachments", []),
+                "generated_prompt": body.get("generated_prompt") or "",
+                "final_prompt": prompt,
+                "source": "orca_send",
+            }
+        )
+        with CACHE_LOCK:
+            ORCA_CACHE["fetched_at"] = 0.0
+        return 200, {
+            "ok": True,
+            "dispatch_id": rec["id"],
+            "agent": target_agent,
+            "orca_agent_id": orca_agent_id,
+            "workspace_mode": ws_mode,
+            "workspace_dir": ws_dir,
+            "session_handle": session_handle,
+            "outcome_kind": outcome_kind,
+            "prompt_delivery": result.get("prompt"),
+            "launch_receipt": result.get("receipt"),
+        }
+
+    err_detail = (
+        ((parsed.get("error") or {}).get("message") if isinstance(parsed.get("error"), dict) else None)
+        or err
+        or out
+        or f"exit code {rc}"
+    )
+    return 500, {"error": f"Orca 拉起 {target_agent} 失败：{str(err_detail).strip()[:280]}"}
+
+
+def read_orca_dispatch(project_id: str, dispatch_id: str) -> Tuple[int, Dict[str, Any]]:
+    rec = next(
+        (row for row in read_dispatch_history(project_id=project_id)
+         if row.get("id") == dispatch_id and row.get("channel") == "orca"),
+        None,
+    )
+    if not rec or not rec.get("group_id"):
+        return 404, {"error": "找不到该卡片对应的 Orca 会话记录。"}
+    orca_bin = get_orca_bin()
+    if not orca_bin:
+        return 503, {"error": "未找到 Orca CLI。"}
+
+    handle = rec["group_id"]
+    kind = rec.get("orca_outcome_kind") or ("terminal" if handle.startswith("term_") else "structured")
+    rc, out, _ = run_cmd([orca_bin, "agent", "list", "--json"], timeout=12)
+    listed = _parse_orca_json(out)
+    session_id = (rec.get("orca_session_id") or handle.removeprefix("structured-agent-session-")).removeprefix("orca_session_id:")
+    agent = next(
+        (item for item in (listed.get("result") or {}).get("agents", [])
+         if item.get("orcaSessionId") == session_id or item.get("paneKey") == handle),
+        {},
+    )
+    data = {
+        "ok": True, "kind": kind, "state": agent.get("state") or "unknown",
+        "prompt_outcome": rec.get("orca_prompt_outcome", ""),
+        "output": agent.get("lastAssistantMessage") or "",
+        "warning": "读取 Orca 会话列表失败。" if rc or not listed.get("ok") else "",
+    }
+    if kind == "terminal":
+        rc, out, _ = run_cmd(
+            [orca_bin, "terminal", "read", "--terminal", handle, "--screen", "--limit", "35", "--json"],
+            timeout=12,
+        )
+        parsed = _parse_orca_json(out)
+        terminal = (parsed.get("result") or {}).get("terminal") or {}
+        if rc or not parsed.get("ok"):
+            data["warning"] = (parsed.get("error") or {}).get("message") or "读取终端失败。"
+        else:
+            data["terminal_status"] = terminal.get("status") or "unknown"
+            tail = terminal.get("tail") or []
+            data["output"] = "\n".join(tail) if isinstance(tail, list) else str(tail)
+    return 200, data
