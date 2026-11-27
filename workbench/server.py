@@ -91,6 +91,7 @@ from google_sync import (  # noqa: E402
 )
 from llm_service import (  # noqa: E402
     analyze_text_to_proposals,
+    build_scoped_dispatch_context,
     build_fallback_dispatch_prompt,
     call_gemini_cli,
     call_llm_with_meta,
@@ -124,6 +125,13 @@ from storage import (  # noqa: E402
     read_latest_matching,
     render_projects_markdown,
     resolve_selected_attachments,
+)
+from action_graph import (
+    format_graph_summary,
+    materialize_graph_from_legacy,
+    normalize_action_graph,
+    project_graph_to_legacy_fields,
+    reconcile_legacy_updates_into_graph,
 )
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog  # noqa: E402
 
@@ -325,8 +333,10 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
                 for item in parsed["progress"]:
                     if item not in comp:
                         comp.append(item)
-                if parsed["blockers"]:
-                    p["blockers"] = parsed["blockers"]
+                if parsed["blockers"] and parsed["blockers"] != (p.get("blockers") or []):
+                    graph = reconcile_legacy_updates_into_graph(p.get("action_graph"), blockers=parsed["blockers"], replace_blockers=True, fallback_next=p.get("next_actions"), fallback_blockers=p.get("blockers"))
+                    p["action_graph"] = graph
+                    p["next_actions"], p["blockers"] = project_graph_to_legacy_fields(graph)
                 if parsed.get("local_file_path") and not p.get("local_file_path"):
                     p["local_file_path"] = parsed["local_file_path"]
                     if not p.get("workspace_dir") and Path(parsed["local_file_path"]).is_dir():
@@ -359,6 +369,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
     out_projects: List[Dict[str, Any]] = []
     for p in projects:
         p_copy = dict(p)
+        p_copy["action_graph"] = normalize_action_graph(p_copy.get("action_graph"), p_copy.get("next_actions"), p_copy.get("blockers"))
         ls = p_copy.get("linked_source")
         if (
             tasks_fetch_ok
@@ -920,6 +931,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "owners": ["Boss", "Antigravity"],
                     "provenance": f"{'Google 日历' if kind == 'event' else 'Google Tasks'}·{source_name}",
                 }
+                new_item["action_graph"] = materialize_graph_from_legacy(new_item["next_actions"], new_item["blockers"])
+                new_item["next_actions"], new_item["blockers"] = project_graph_to_legacy_fields(new_item["action_graph"])
                 projects.insert(0, new_item)
                 saved_project_copy = json.loads(json.dumps(new_item, ensure_ascii=False))
             elif action == "create":
@@ -944,6 +957,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "owners": body.get("owners") or ["Boss", "Antigravity"],
                     "provenance": body.get("provenance") or "Web 工作台新建",
                 }
+                if isinstance(body.get("action_graph"), dict):
+                    new_item["action_graph"] = normalize_action_graph(body["action_graph"])
+                else:
+                    new_item["action_graph"] = materialize_graph_from_legacy(new_item["next_actions"], new_item["blockers"])
+                new_item["next_actions"], new_item["blockers"] = project_graph_to_legacy_fields(new_item["action_graph"])
                 projects.insert(0, new_item)
                 saved_project_copy = json.loads(json.dumps(new_item, ensure_ascii=False))
             else:
@@ -978,10 +996,21 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         target["local_file_path"] = str(body["local_file_path"]).strip()
                     if "completed" in body and isinstance(body["completed"], list):
                         target["completed"] = [str(x).strip() for x in body["completed"] if str(x).strip()]
-                    if "next_actions" in body and isinstance(body["next_actions"], list):
-                        target["next_actions"] = [str(x).strip() for x in body["next_actions"] if str(x).strip()]
-                    if "blockers" in body and isinstance(body["blockers"], list):
-                        target["blockers"] = [str(x).strip() for x in body["blockers"] if str(x).strip()]
+                    if "action_graph" in body and isinstance(body["action_graph"], dict):
+                        target["action_graph"] = normalize_action_graph(body["action_graph"])
+                        target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(target["action_graph"])
+                    elif (("next_actions" in body and isinstance(body["next_actions"], list)) or
+                          ("blockers" in body and isinstance(body["blockers"], list))):
+                        graph = reconcile_legacy_updates_into_graph(
+                            target.get("action_graph"),
+                            next_actions=body.get("next_actions") if isinstance(body.get("next_actions"), list) else None,
+                            blockers=body.get("blockers") if isinstance(body.get("blockers"), list) else None,
+                            replace_next=isinstance(body.get("next_actions"), list),
+                            replace_blockers=isinstance(body.get("blockers"), list),
+                            fallback_next=target.get("next_actions"), fallback_blockers=target.get("blockers"),
+                        )
+                        target["action_graph"] = graph
+                        target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(graph)
                     if "attachments" in body and isinstance(body["attachments"], list):
                         target["attachments"] = [str(x).strip() for x in body["attachments"] if str(x).strip()]
                     if "add_progress" in body and body.get("add_progress"):
@@ -1145,9 +1174,21 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(404, {"error": f"Project not found: {pid}"})
             return
 
+        raw_selected_ids = body.get("selected_node_ids")
+        if raw_selected_ids is not None and not isinstance(raw_selected_ids, list):
+            self.send_json(400, {"error": "selected_node_ids must be a list"})
+            return
+        selected_ids = [str(x).strip() for x in (raw_selected_ids or []) if str(x).strip()]
+        plan_mode = bool(body.get("plan_mode"))
+        project, scope_meta, scope_error = build_scoped_dispatch_context(project, selected_ids)
+        if scope_error:
+            self.send_json(400, {"error": scope_error})
+            return
+        assert project is not None
+
         all_skills = load_local_skills()
         skill_name_set = {s["name"] for s in all_skills}
-        candidate_skills, fallback_skills = prefilter_skills(project, objective, all_skills, limit=14, channel=channel)
+        candidate_skills, fallback_skills = prefilter_skills(project, objective, all_skills, limit=14, channel=channel, scope_meta=scope_meta)
 
         all_atts = load_all_attachments()
         if isinstance(body.get("attachments"), list):
@@ -1168,7 +1209,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             }
             for a in matched_atts
         ]
-        fallback = build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel)
+        fallback = build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel, scope_meta=scope_meta, plan_mode=plan_mode)
 
         has_local = any(a in LOCAL_AGENTS for a in agents)
         has_web = any(a in WEB_AGENTS for a in agents)
@@ -1183,6 +1224,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if has_local
             else f"本任务仅含网页端 Agent，必须在提示词末尾附上固定回执模板 `[回执｜卡片ID：{pid}｜Agent：{lead_agent}]`（含 `- 本次进展：`、`- 下一步：`、`- 卡点：`、`- 产出正文：`），方便 Boss 粘贴回填。"
         )
+        if scope_meta and has_local:
+            writeback_instr += "\n- **范围写回约束**：写回进展时仅记录本次选定步骤的完成情况，切勿覆盖或清空卡片上其他未派发步骤。"
         local_att_instr = (
             "若「已勾选参考附件」列表非空，**必须在提示词正文中明确列出每一份已勾选附件的文件名、来源会话与 `local_path` 本机绝对路径**（提示本机 Agent 直接读取原件，**不需要输出附件摘要**）；"
             if has_local
@@ -1240,12 +1283,29 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             ls_clean = dict(project_for_llm["linked_source"])
             ls_clean.pop("last_remote_notes", None)
             project_for_llm["linked_source"] = ls_clean
+        if not scope_meta:
+            graph = project_for_llm.pop("action_graph", None)
+            if isinstance(graph, dict):
+                project_for_llm["action_summary"] = format_graph_summary(graph)
+
+        scope_rule = (
+            "0. **\u4e25\u683c\u9650\u5b9a\u8303\u56f4\uff08\u6700\u9ad8\u4f18\u5148\u7ea7\u7ea2\u7ebf\uff09**\uff1a\u672c\u6b21\u4ec5\u6d3e\u53d1\u753b\u5e03\u4e2d\u52fe\u9009\u7684\u300cselected_steps\u300d\u3002\u4f60\u5fc5\u987b\u4e25\u683c\u53ea\u56f4\u7ed5 selected_steps\u3001selected_relations \u4e0e\u5bf9\u5e94\u5835\u70b9\u751f\u6210\u4efb\u52a1\u76ee\u6807\u3001\u6267\u884c\u6b65\u9aa4\u4e0e\u4ea4\u4ed8\u7269\uff0c\u4e25\u7981\u865a\u6784\u3001\u6269\u5c55\u6216\u5939\u5e26\u5361\u7247\u4e0b\u4efb\u4f55\u672a\u9009\u4e2d\u7684\u5176\u4ed6\u6b65\u9aa4\uff1b\u5e76\u5728\u8f93\u51fa\u63d0\u793a\u8bcd\u4e2d\u4fdd\u7559\u660e\u786e\u7684\u300c\u4ec5\u5b8c\u6210\u9009\u5b9a\u6b65\u9aa4\uff0c\u4e25\u7981\u8d8a\u754c\u5904\u7406\u5176\u4ed6\u672a\u6d3e\u53d1\u6b65\u9aa4\u300d\u8fb9\u754c\u58f0\u660e\u3002\n"
+            if scope_meta else ""
+        )
+        scope_objective = objective or ("\u4e25\u683c\u53ea\u56f4\u7ed5 selected_steps \u63a8\u8fdb\u5e76\u4ea4\u4ed8\u7ed3\u679c" if scope_meta else "\u6309\u5f53\u524d\u76ee\u6807\u4e0e\u4e0b\u4e00\u6b65\u52a8\u4f5c\u63a8\u8fdb")
+
+        plan_rule = (
+            "0b. **Plan 先行模式（核心约束）**：当前已开启 Plan 模式。在提示词标题行之后、正文最开头，必须输出严格声明：\n"
+            "> ⚠️ **【执行约束：Plan 先行模式】**：先做 Plan，人工审批通过后再正式执行；在方案获批前严禁擅自修改文件、提交代码或调用任何产生实际副作用的操作。\n"
+            "并在各章节中要求 Agent 首先输出完整分析与实施方案供 Boss 审批确认。\n"
+            if plan_mode else ""
+        )
 
         meta_prompt = f"""你是示例17（Boss）的个人工作台任务编排助手。请根据下方真实数据，**只输出一个合法 JSON 对象**，结构严格为：
 {{"selected_skills": ["skill1", "skill2"], "prompt": "最终可直接发送的中文任务提示词"}}
 
 编排要求（极其重要，务必逐条遵守）：
-1. **严格按下方【标准模板骨架】完整输出**：`prompt` 必须保留 `【任务派单｜...】` 标题行以及 `一、`、`二、`、`三、`、`四、`、`五、`（含权限边界与写回/回执规范）完整五段结构，结合 Boss 补充指令与事务内容逐条细化；**严禁压缩成几句话的一段摘要，严禁删减任何章节！**
+{scope_rule}{plan_rule}1. **严格按下方【标准模板骨架】完整输出**：`prompt` 必须保留 `【任务派单｜...】` 标题行以及 `一、`、`二、`、`三、`、`四、`、`五、`（含权限边界与写回/回执规范）完整五段结构，结合 Boss 补充指令与事务内容逐条细化；**严禁压缩成几句话的一段摘要，严禁删减任何章节！**
 2. **精准挑选 Skills**：从「候选 Skills 目录」中按语义严格挑选 0～4 个真正相关的 Skill 名称放入 `selected_skills`（宁缺毋滥，严禁硬凑无关领域的 Skill！），并在 `四、建议关联 Skills` 中写出对应 Skill 名称与适用用途。本通道候选目录已按通道过滤，**禁止挑选目录外的 Skill，禁止建议与本通道无关的 Skill**。
 3. **多 Agent 协作分工**：严格参照下面 `AGENT_ROUTING` 能力矩阵为选定 Agent（{agents}）分配各自子任务：
    - {channel_rule}
@@ -1264,7 +1324,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 事务 JSON：
 {json.dumps(project_for_llm, ensure_ascii=False, indent=2)}
 
-Boss 补充指令：{objective or "按当前目标与下一步动作推进"}
+Boss 补充指令：{scope_objective}
 目标通道：{channel}
 选定 Agent：{agents}（主导：{lead_agent}）
 
@@ -1313,17 +1373,25 @@ Boss 补充指令：{objective or "按当前目标与下一步动作推进"}
                 skill_by_name = {s["name"]: s for s in all_skills}
                 chosen_objs = [skill_by_name[n] for n in selected_skills if n in skill_by_name] or fallback_skills
                 parsed_prompt = build_fallback_dispatch_prompt(
-                    project, agents, lead_agent, objective, att_refs, chosen_objs, channel
+                    project, agents, lead_agent, objective, att_refs, chosen_objs, channel, scope_meta=scope_meta, plan_mode=plan_mode
                 )
             # 通道清洗：Orca 直发剥离群聊 @ 提及与 Pachat 相关内容，并保证 Skills 与本通道一致
             parsed_prompt = sanitize_prompt_for_channel(parsed_prompt, channel)
             selected_skills = [n for n in selected_skills if n.lower() not in blocked_skill_names]
             if not parsed_prompt.strip():
                 parsed_prompt = sanitize_prompt_for_channel(
-                    build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel),
+                    build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel, scope_meta=scope_meta, plan_mode=plan_mode),
                     channel,
                 )
                 selected_skills = [s["name"] for s in fallback_skills]
+            if plan_mode and ("先做 Plan" not in parsed_prompt and "人工审批通过后再正式执行" not in parsed_prompt):
+                plan_banner = "> ⚠️ **【执行约束：Plan 先行模式】**：先做 Plan，人工审批通过后再正式执行；在方案获批前严禁擅自修改文件、提交代码或调用任何产生实际副作用的操作。"
+                lines = parsed_prompt.splitlines()
+                if lines and lines[0].startswith("【任务派单"):
+                    lines.insert(1, "\n" + plan_banner + "\n")
+                    parsed_prompt = "\n".join(lines)
+                else:
+                    parsed_prompt = plan_banner + "\n\n" + parsed_prompt
             self.send_json(200, {
                 "ok": True,
                 "mode": "gemini_cli",
@@ -1331,6 +1399,10 @@ Boss 补充指令：{objective or "按当前目标与下一步动作推进"}
                 "matched_skills": selected_skills,
                 "matched_attachments": att_refs,
                 "prompt": parsed_prompt,
+                "plan_mode": plan_mode,
+                "scoped": bool(scope_meta),
+                "scoped_node_ids": scope_meta.get("node_ids", []) if scope_meta else [],
+                "scoped_node_texts": [n.get("text", "") for n in scope_meta.get("nodes", [])] if scope_meta else [],
             })
         else:
             self.send_json(200, {
@@ -1340,6 +1412,10 @@ Boss 补充指令：{objective or "按当前目标与下一步动作推进"}
                 "matched_skills": [s["name"] for s in fallback_skills],
                 "matched_attachments": att_refs,
                 "prompt": sanitize_prompt_for_channel(fallback, channel),
+                "plan_mode": plan_mode,
+                "scoped": bool(scope_meta),
+                "scoped_node_ids": scope_meta.get("node_ids", []) if scope_meta else [],
+                "scoped_node_texts": [n.get("text", "") for n in scope_meta.get("nodes", [])] if scope_meta else [],
                 "notice": f"LLM 暂未就绪（{llm_out[:120]}），已按画像与附件自动拼装标准提示词，可直接编辑发送。",
             })
 
@@ -1358,6 +1434,9 @@ Boss 补充指令：{objective or "按当前目标与下一步动作推进"}
                 "goal": p.get("goal", ""),
                 "due_at": (p.get("linked_source") or {}).get("due_at"),
                 "next_actions": p.get("next_actions", []),
+                "steps": format_graph_summary(normalize_action_graph(p.get("action_graph"), p.get("next_actions"), p.get("blockers")))["steps_text"],
+                "relations": format_graph_summary(normalize_action_graph(p.get("action_graph"), p.get("next_actions"), p.get("blockers")))["relations_text"],
+                "blockers": p.get("blockers", []),
             }
             for p in overview["projects"]
             if p.get("status") not in {"archived", "deprecated"}
@@ -1419,6 +1498,8 @@ Boss 的问题：{question}"""
                 "workspace_dir": body.get("workspace_dir") or proj_meta.get("workspace_dir", ""),
                 "selected_skills": body.get("selected_skills") or [],
                 "attachments": body.get("attachments") or proj_meta.get("attachments", []),
+                "selected_node_ids": body.get("selected_node_ids") or [],
+                "selected_node_texts": body.get("selected_node_texts") or [],
                 "generated_prompt": body.get("generated_prompt") or "",
                 "final_prompt": final_prompt,
                 "source": body.get("source") or "copy_pack",
@@ -1499,8 +1580,10 @@ Boss 的问题：{question}"""
                             p["goal"] = parsed["goal"]
                         if parsed["progress"]:
                             p["completed"] = parsed["progress"]
-                        if parsed["blockers"]:
-                            p["blockers"] = parsed["blockers"]
+                        if parsed["blockers"] and parsed["blockers"] != (p.get("blockers") or []):
+                            graph = reconcile_legacy_updates_into_graph(p.get("action_graph"), blockers=parsed["blockers"], replace_blockers=True, fallback_next=p.get("next_actions"), fallback_blockers=p.get("blockers"))
+                            p["action_graph"] = graph
+                            p["next_actions"], p["blockers"] = project_graph_to_legacy_fields(graph)
                         if parsed.get("local_file_path"):
                             p["local_file_path"] = parsed["local_file_path"]
                         ls["last_remote_notes"] = str(notes)
@@ -1542,6 +1625,8 @@ Boss 的问题：{question}"""
                 "goal": p.get("goal", ""),
                 "next": p.get("next_actions", [])[:2],
                 "blockers": p.get("blockers", [])[:2],
+                "steps": format_graph_summary(normalize_action_graph(p.get("action_graph"), p.get("next_actions"), p.get("blockers")))["steps_text"],
+                "relations": format_graph_summary(normalize_action_graph(p.get("action_graph"), p.get("next_actions"), p.get("blockers")))["relations_text"],
             }
             for p in doc.get("projects", [])
             if p.get("status") not in {"done", "archived", "deprecated"}
@@ -1576,7 +1661,7 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
 
         ok, llm_out = call_gemini_cli(prompt, timeout=75)
         if ok and llm_out.strip():
-            content = f"# 个人工作台实时简报（{now_str} 刷新）\n\n{llm_out.strip()}\n"
+            content = f"# \u4e2a\u4eba\u5de5\u4f5c\u53f0\u5b9e\u65f6\u7b80\u62a5\uff08{now_str} \u5237\u65b0\uff09\n\n{llm_out.strip()}\n"
         else:
             urg = [t for t in tasks_data.get("items", []) if t.get("bucket") in {"overdue", "today", "next_48h"}][:10]
             content = "\n".join([
@@ -1613,7 +1698,7 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
         stamp = dt.datetime.now().strftime("%Y-%m-%d_%H%M")
         safe_agent = re.sub(r"[^A-Za-z0-9_-]", "", agent) or "Agent"
         fpath = HANDOFF_DIR / f"{stamp}_{pid}_{safe_agent}.md"
-        fpath.write_text(f"# 外部 Agent 回填归档｜{pid}（{agent}）\n\n> 时间：{dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n{content}\n", encoding="utf-8")
+        fpath.write_text(f"# \u5916\u90e8 Agent \u56de\u586b\u5f52\u6863\uff5c{pid}\uff08{agent}\uff09\n\n> \u65f6\u95f4\uff1a{dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n{content}\n", encoding="utf-8")
 
         upload_note = "仅本地保存"
         if not TEST_MODE and get_gdrive_bin():
@@ -1656,10 +1741,17 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                 target.setdefault("completed", []).append(f"{stamp} {progress_line}")
                 if target.get("status") in {"in_progress", "pending", "blocked", "needs_decision"}:
                     target["status"] = "needs_verification"
-                if next_action and next_action not in {"无", "暂无"}:
-                    target["next_actions"] = [next_action]
-                if blocker:
-                    target["blockers"] = [] if blocker in {"无", "暂无"} else [blocker]
+                if next_action is not None or blocker is not None:
+                    graph = reconcile_legacy_updates_into_graph(
+                        target.get("action_graph"),
+                        next_actions=[next_action] if next_action and next_action not in {"无", "暂无"} else None,
+                        blockers=[blocker] if blocker and blocker not in {"无", "暂无"} else ([] if blocker is not None else None),
+                        replace_next=bool(next_action and next_action not in {"无", "暂无"}),
+                        replace_blockers=blocker is not None,
+                        fallback_next=target.get("next_actions"), fallback_blockers=target.get("blockers"),
+                    )
+                    target["action_graph"] = graph
+                    target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(graph)
                 if isinstance(target.get("linked_source"), dict):
                     ls = target["linked_source"]
                     eff_lp = (target.get("workspace_dir") or target.get("local_file_path") or "").strip()
@@ -1881,6 +1973,8 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                 "owners": ["Boss", "Antigravity"],
                 "provenance": f"微信采集智能识别·{'Google 日历' if kind == 'event' else 'Google Tasks'}·{container_name}",
             }
+            card["action_graph"] = materialize_graph_from_legacy(card["next_actions"], card["blockers"])
+            card["next_actions"], card["blockers"] = project_graph_to_legacy_fields(card["action_graph"])
             if kind == "event":
                 cache_item = {
                     "kind": "event",
@@ -1954,8 +2048,10 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                         errors.append(f"找不到要追加进展的卡片：{app['target_pid']}")
                         continue
                     tcard.setdefault("completed", []).append(f"{stamp} {app['progress_line']}")
-                    if app.get("blockers"):
-                        tcard["blockers"] = app["blockers"]
+                    if app.get("blockers") is not None:
+                        graph = reconcile_legacy_updates_into_graph(tcard.get("action_graph"), blockers=app["blockers"], replace_blockers=True, fallback_next=tcard.get("next_actions"), fallback_blockers=tcard.get("blockers"))
+                        tcard["action_graph"] = graph
+                        tcard["next_actions"], tcard["blockers"] = project_graph_to_legacy_fields(graph)
                     if app.get("local_file_path") and not tcard.get("local_file_path"):
                         tcard["local_file_path"] = app["local_file_path"]
                     if isinstance(tcard.get("linked_source"), dict):
