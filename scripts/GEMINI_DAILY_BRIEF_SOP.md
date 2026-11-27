@@ -108,3 +108,11 @@
 1. **统一四段式备注**：每日自动化在 Google 日历或 Google Tasks 新建/更新任何条目时，必须严格写入 `[背景] / [目标] / [进展] / [卡点]` 四段式结构，便于 Boss 拖入工作台时直接拆解成独立卡片并支持后续双向同步。
 2. **禁止新建旧式总卡 & 禁止关键词字段**：严禁新建合并多件事的大杂烩总卡，严禁写入 `linked_keywords`。
 3. **不在日历内的事务推荐**：对于确实不在 Google 日历中的长期重要事务，才以 `"status": "proposed"` 推荐进工作台，等待 Boss 点「纳管」；已有日历/Task 的具体事项交由 Boss 自己在左栏 14 天时间轴拖入工作台。
+
+### Action graph synchronization
+
+When a card has `action_graph`, keep it as the authoritative step model and submit canvas edits through `POST /api/projects/upsert` with `action: "update"`, the card `id`, and the complete `action_graph`. The API projects active nodes and blockers to `next_actions` and `blockers` before writing `ACTIVE_PROJECTS.json` / `ACTIVE_PROJECTS.md` and syncing bound Calendar or Tasks notes.
+
+Legacy integrations may continue to submit `next_actions` and/or `blockers` without `action_graph`. The workbench reconciles those changes into the graph, preserving node positions, ownership, and relations while marking removed steps done and adding new steps. For direct JSON/Markdown edits in Drive, retain `action_graph` when possible; if an older script omits it, the Drive merge compares the legacy projection and reconciles detected changes into the local graph. A valid `nodes: []` is an intentional empty canvas and must not be replaced by legacy fields.
+
+For a step-scoped dispatch, send `selected_node_ids` to `/api/llm/generate-prompt`. The server excludes the card goal, unselected steps, blockers, and all edges that touch unselected nodes from the LLM context.

@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -40,7 +41,7 @@ def post_json(path: str, payload: dict):
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with urllib.request.urlopen(req, timeout=120) as resp:
         return resp.status, json.loads(resp.read().decode("utf-8"))
 
 
@@ -56,9 +57,16 @@ def main() -> int:
     # 2. JS syntax & DOM ID check
     node_res = subprocess.run(["node", "--check", str(WORKBENCH_DIR / "static" / "app.js")], capture_output=True, text=True)
     assert node_res.returncode == 0, node_res.stderr
+    canvas_res = subprocess.run(["node", "--check", str(WORKBENCH_DIR / "static" / "action_canvas.js")], capture_output=True, text=True)
+    assert canvas_res.returncode == 0, canvas_res.stderr
     html = (WORKBENCH_DIR / "static" / "index.html").read_text(encoding="utf-8")
     js = (WORKBENCH_DIR / "static" / "app.js").read_text(encoding="utf-8")
-    ids = sorted(set(re.findall(r'\$\(\s*"([a-zA-Z0-9_-]+)"\s*\)', js)))
+    canvas_js = (WORKBENCH_DIR / "static" / "action_canvas.js").read_text(encoding="utf-8")
+    app_ids = re.findall(r'\$\(\s*"([a-zA-Z0-9_-]+)"\s*\)', js)
+    canvas_ids = re.findall(r'querySelector\("#((?:action-canvas|canvas|btn-canvas)-[\w-]+)"\)', canvas_js)
+    ids = sorted(set(app_ids + canvas_ids))
+    assert "btn-canvas-select-agent" in canvas_ids
+    assert 'id="btn-canvas-connect"' not in html
     missing = [i for i in ids if f'id="{i}"' not in html]
     assert not missing, f"Missing DOM IDs: {missing}"
     print(f"2. FRONTEND_OK ids={len(ids)}")
@@ -70,6 +78,38 @@ def main() -> int:
     assert callable(srv.render_projects_markdown)
     assert callable(srv.parse_structured_notes)
     assert callable(srv.format_structured_notes)
+
+    from action_graph import (
+        materialize_graph_from_legacy, project_graph_to_legacy_fields,
+        reconcile_legacy_updates_into_graph, merge_action_graphs,
+    )
+    from llm_service import build_scoped_dispatch_context, build_fallback_dispatch_prompt
+    migrated = materialize_graph_from_legacy(["prepare alpha", "review beta"], ["missing alpha data"])
+    assert len(migrated["nodes"]) == 2 and migrated["edges"][0]["to"] == "n_2"
+    assert migrated["nodes"][0]["blocker"] == "missing alpha data"
+    blocker_only = materialize_graph_from_legacy([], ["approval required"])
+    assert blocker_only["nodes"][0]["text"] == "approval required" and blocker_only["nodes"][0]["owner"] == "human"
+    done_graph = {"nodes": [dict(migrated["nodes"][0], status="done"), migrated["nodes"][1]], "edges": migrated["edges"]}
+    assert project_graph_to_legacy_fields(done_graph)[0] == ["review beta"]
+    reconciled = reconcile_legacy_updates_into_graph(migrated, next_actions=["prepare alpha", "new gamma"], replace_next=True, fallback_next=["prepare alpha", "review beta"])
+    assert reconciled["nodes"][0]["x"] == migrated["nodes"][0]["x"] and any(n["text"] == "new gamma" for n in reconciled["nodes"])
+    drive_graph, drive_next, _ = merge_action_graphs({"action_graph": migrated, "next_actions": ["prepare alpha", "review beta"], "blockers": ["missing alpha data"]}, {"next_actions": ["prepare alpha", "remote gamma"], "blockers": ["missing alpha data", "remote approval"]}, 2, 1)
+    assert drive_graph and drive_graph["nodes"][0]["x"] == migrated["nodes"][0]["x"] and "remote gamma" in drive_next
+    scope_project = {"id": "SCOPE", "name": "scope", "goal": "WHOLE_GOAL_SENTINEL", "action_graph": {"nodes": [
+        {"id": "N1", "text": "prepare alpha file", "owner": "agent", "status": "todo", "blocker": "missing alpha data", "x": 30, "y": 30},
+        {"id": "N2", "text": "write beta report", "owner": "human", "status": "todo", "blocker": "pending beta review", "x": 300, "y": 30},
+        {"id": "N3", "text": "send final to Alex", "owner": "human", "status": "todo", "blocker": "", "x": 570, "y": 30}], "edges": [
+        {"id": "E12", "from": "N1", "to": "N2", "style": "arrow", "label": "\u524d\u7f6e"}, {"id": "E23", "from": "N2", "to": "N3", "style": "dashed"}]}}
+    scoped, scope_meta, scope_error = build_scoped_dispatch_context(scope_project, ["N1"])
+    assert not scope_error and "goal" not in scoped and "write beta report" not in json.dumps(scoped)
+    fallback_scoped = build_fallback_dispatch_prompt(scoped, ["Antigravity"], "Antigravity", "", [], [], "direct_chat", scope_meta)
+    for forbidden in ("write beta report", "pending beta review", "send final to Alex", "WHOLE_GOAL_SENTINEL", "E12"):
+        assert forbidden not in json.dumps(scoped, ensure_ascii=False) + fallback_scoped, forbidden
+    assert "prepare alpha file" in fallback_scoped and "missing alpha data" in fallback_scoped
+    _, two_meta, _ = build_scoped_dispatch_context(scope_project, ["N1", "N2"])
+    assert len(two_meta["edges"]) == 1 and two_meta["edges"][0]["from_text"] == "prepare alpha file"
+    assert "\uff08\u524d\u7f6e\uff09" in two_meta["relations_text"]
+    print("3a. ACTION_GRAPH_AND_SCOPED_CONTEXT_OK")
 
     notes = srv.format_structured_notes(
         "测试背景",
@@ -209,9 +249,59 @@ def main() -> int:
             "name": "__SMOKE_TEST_CARD__",
             "category": "workbench",
             "workspace_dir": str(BASE_DIR),
+            "goal": "WHOLE_GOAL_SENTINEL",
+            "action_graph": scope_project["action_graph"],
         })
         assert st == 200 and up.get("ok") and up.get("drive_sync") == "disabled", up
         assert isinstance(up.get("project"), dict) and up["project"].get("id") == temp_pid, up
+        state_dir = BASE_DIR / ".workbench-test" / str(PORT) / "01_state"
+        markdown = (state_dir / "ACTIVE_PROJECTS.md").read_text(encoding="utf-8")
+        assert "[Agent|" in markdown and "[\u4eba|" in markdown, markdown
+        assert "- **\u6b65\u9aa4\u5173\u7cfb**\uff1a" in markdown and "- **\u5361\u70b9**\uff1a" in markdown, markdown
+
+        original_n1 = next(n for n in up["project"]["action_graph"]["nodes"] if n["id"] == "N1")
+        st, legacy_update = post_json("/api/projects/upsert", {
+            "action": "update", "id": temp_pid,
+            "next_actions": ["prepare alpha file", "new delta task"],
+            "blockers": ["missing alpha data", "new delta blocker"],
+        })
+        assert st == 200 and legacy_update.get("ok"), legacy_update
+        updated_graph = legacy_update["project"]["action_graph"]
+        updated_n1 = next(n for n in updated_graph["nodes"] if n["id"] == "N1")
+        assert (updated_n1["x"], updated_n1["y"], updated_n1["owner"]) == (original_n1["x"], original_n1["y"], original_n1["owner"]), updated_n1
+        assert next(n for n in updated_graph["nodes"] if n["id"] == "N2")["status"] == "done", updated_graph
+        assert any(n["text"] == "new delta task" for n in updated_graph["nodes"]), updated_graph
+
+        st, scoped_prompt = post_json("/api/llm/generate-prompt", {
+            "project_id": temp_pid, "agents": ["Antigravity"], "lead_agent": "Antigravity",
+            "channel": "direct_chat", "objective": "", "selected_node_ids": ["N1"],
+        })
+        assert st == 200 and scoped_prompt.get("scoped") is True, scoped_prompt
+        assert scoped_prompt.get("scoped_node_ids") == ["N1"], scoped_prompt
+        prompt = scoped_prompt.get("prompt", "")
+        for required in ("prepare alpha file", "missing alpha data", "\u4e00\u3001\u6838\u5fc3\u76ee\u6807", "\u4e8c\u3001\u4e8b\u52a1\u5f53\u524d\u72b6\u6001\u4e0e\u80cc\u666f", "\u4e09\u3001", "\u56db\u3001", "\u4e94\u3001"):
+            assert required in prompt, required
+        for forbidden in ("write beta report", "pending beta review", "send final to Alex", "WHOLE_GOAL_SENTINEL"):
+            assert forbidden not in prompt, forbidden
+        invalid_req = urllib.request.Request(
+            f"{BASE_URL}/api/llm/generate-prompt",
+            data=json.dumps({"project_id": temp_pid, "agents": ["Antigravity"], "channel": "direct_chat", "selected_node_ids": ["NOT_EXIST"]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        try:
+            urllib.request.urlopen(invalid_req, timeout=20)
+            raise AssertionError("invalid selected node ID must return HTTP 400")
+        except urllib.error.HTTPError as err:
+            assert err.code == 400, err.code
+
+        st, plan_prompt = post_json("/api/llm/generate-prompt", {
+            "project_id": temp_pid, "agents": ["Antigravity"], "lead_agent": "Antigravity",
+            "channel": "direct_chat", "objective": "", "selected_node_ids": ["N1"],
+            "plan_mode": True,
+        })
+        assert st == 200 and plan_prompt.get("plan_mode") is True, plan_prompt
+        assert "先做 Plan" in plan_prompt.get("prompt", "") and "人工审批通过后再正式执行" in plan_prompt.get("prompt", "")
+        print(f"6a. HTTP_SCOPE_AND_RECONCILE_OK mode={scoped_prompt.get('mode')} plan_mode_verified=True")
 
         st, up2 = post_json("/api/projects/upsert", {
             "action": "update",
