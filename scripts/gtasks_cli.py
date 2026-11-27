@@ -15,6 +15,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import secrets
 import socket
 import ssl
@@ -23,8 +24,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
 DEFAULT_DATA_DIR = Path.home() / ".gtasks"
@@ -395,6 +397,37 @@ def cmd_lists(data_dir: Path, as_json: bool) -> int:
     return 0
 
 
+def _looks_like_list_id(ref: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]{12,}", (ref or "").strip()))
+
+
+def _call_with_list_id(token: str, list_ref: str, fn: Callable[[str], Any]) -> Any:
+    if _looks_like_list_id(list_ref):
+        try:
+            return fn(list_ref.strip())
+        except RuntimeError as exc:
+            msg = str(exc)
+            if "HTTP 400" not in msg and "HTTP 404" not in msg:
+                raise
+    lid, _ = resolve_list_id(token, list_ref)
+    return fn(lid)
+
+
+def _fetch_lists_tasks_parallel(
+    token: str,
+    lists: List[Dict[str, Any]],
+    include_completed: bool,
+) -> List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
+    if not lists:
+        return []
+    if len(lists) == 1:
+        return [(lists[0], fetch_tasks(token, lists[0]["id"], include_completed=include_completed))]
+    max_workers = min(6, len(lists))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futs = [pool.submit(fetch_tasks, token, lst["id"], include_completed) for lst in lists]
+        return [(lst, fut.result()) for lst, fut in zip(lists, futs)]
+
+
 def cmd_tasks(data_dir: Path, list_ref: Optional[str], include_completed: bool, as_json: bool) -> int:
     token = get_valid_access_token(data_dir)
     if list_ref:
@@ -404,8 +437,7 @@ def cmd_tasks(data_dir: Path, list_ref: Optional[str], include_completed: bool, 
         target_lists = fetch_tasklists(token)
 
     all_rows: List[Dict[str, Any]] = []
-    for lst in target_lists:
-        tasks = fetch_tasks(token, lst["id"], include_completed=include_completed)
+    for lst, tasks in _fetch_lists_tasks_parallel(token, target_lists, include_completed=include_completed):
         for t in tasks:
             all_rows.append({
                 "list_id": lst["id"],
@@ -439,8 +471,7 @@ def cmd_upcoming(data_dir: Path, days: int, include_no_due: bool, as_json: bool)
         f"within_{days}d": [],
         "no_due": [],
     }
-    for lst in lists:
-        tasks = fetch_tasks(token, lst["id"], include_completed=False)
+    for lst, tasks in _fetch_lists_tasks_parallel(token, lists, include_completed=False):
         for t in tasks:
             bucket, due_date = classify_due(t.get("due"), today, days)
             if bucket == "later":
@@ -479,25 +510,31 @@ def cmd_upcoming(data_dir: Path, days: int, include_no_due: bool, as_json: bool)
 
 def cmd_add(data_dir: Path, list_ref: str, title: str, due: Optional[str], notes: Optional[str]) -> int:
     token = get_valid_access_token(data_dir)
-    lid, _ = resolve_list_id(token, list_ref)
     body: Dict[str, Any] = {"title": title}
     if due:
         body["due"] = f"{due[:10]}T00:00:00.000Z"
     if notes:
         body["notes"] = notes
-    created = http_api("POST", f"{TASKS_API_BASE}/lists/{urllib.parse.quote(lid)}/tasks", token, body)
+    created = _call_with_list_id(
+        token,
+        list_ref,
+        lambda lid: http_api("POST", f"{TASKS_API_BASE}/lists/{urllib.parse.quote(lid)}/tasks", token, body),
+    )
     print(json.dumps(created, ensure_ascii=False, indent=2))
     return 0
 
 
 def cmd_complete(data_dir: Path, list_ref: str, task_id: str) -> int:
     token = get_valid_access_token(data_dir)
-    lid, _ = resolve_list_id(token, list_ref)
-    updated = http_api(
-        "PATCH",
-        f"{TASKS_API_BASE}/lists/{urllib.parse.quote(lid)}/tasks/{urllib.parse.quote(task_id)}",
+    updated = _call_with_list_id(
         token,
-        {"status": "completed"},
+        list_ref,
+        lambda lid: http_api(
+            "PATCH",
+            f"{TASKS_API_BASE}/lists/{urllib.parse.quote(lid)}/tasks/{urllib.parse.quote(task_id)}",
+            token,
+            {"status": "completed"},
+        ),
     )
     print(json.dumps(updated, ensure_ascii=False, indent=2))
     return 0
@@ -512,7 +549,6 @@ def cmd_update(
     notes: Optional[str],
 ) -> int:
     token = get_valid_access_token(data_dir)
-    lid, _ = resolve_list_id(token, list_ref)
     body: Dict[str, Any] = {}
     if title is not None:
         body["title"] = title
@@ -520,11 +556,15 @@ def cmd_update(
         body["due"] = f"{due[:10]}T00:00:00.000Z" if due else None
     if notes is not None:
         body["notes"] = notes
-    updated = http_api(
-        "PATCH",
-        f"{TASKS_API_BASE}/lists/{urllib.parse.quote(lid)}/tasks/{urllib.parse.quote(task_id)}",
+    updated = _call_with_list_id(
         token,
-        body,
+        list_ref,
+        lambda lid: http_api(
+            "PATCH",
+            f"{TASKS_API_BASE}/lists/{urllib.parse.quote(lid)}/tasks/{urllib.parse.quote(task_id)}",
+            token,
+            body,
+        ),
     )
     print(json.dumps(updated, ensure_ascii=False, indent=2))
     return 0
@@ -532,14 +572,20 @@ def cmd_update(
 
 def cmd_delete(data_dir: Path, list_ref: str, task_id: str) -> int:
     token = get_valid_access_token(data_dir)
-    lid, _ = resolve_list_id(token, list_ref)
-    http_api(
-        "DELETE",
-        f"{TASKS_API_BASE}/lists/{urllib.parse.quote(lid)}/tasks/{urllib.parse.quote(task_id)}",
+    resolved_lid = _call_with_list_id(
         token,
-        None,
+        list_ref,
+        lambda lid: (
+            http_api(
+                "DELETE",
+                f"{TASKS_API_BASE}/lists/{urllib.parse.quote(lid)}/tasks/{urllib.parse.quote(task_id)}",
+                token,
+                None,
+            ),
+            lid,
+        )[1],
     )
-    print(json.dumps({"deleted": True, "list_id": lid, "task_id": task_id}, ensure_ascii=False))
+    print(json.dumps({"deleted": True, "list_id": resolved_lid, "task_id": task_id}, ensure_ascii=False))
     return 0
 
 
