@@ -17,6 +17,7 @@ import py_compile
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -47,7 +48,7 @@ def main() -> int:
     st, health = get_json("/api/health")
     assert st == 200 and health.get("mode") == "test" and health.get("port") == PORT, health
     # 1. Compile check all .py files
-    py_files = sorted(list(WORKBENCH_DIR.glob("*.py")) + [SCRIPTS_DIR / "wechat_collector.py"])
+    py_files = sorted(list(WORKBENCH_DIR.glob("*.py")) + [SCRIPTS_DIR / "wechat_collector.py", SCRIPTS_DIR / "gtasks_cli.py"])
     for pf in py_files:
         py_compile.compile(str(pf), doraise=True)
     print(f"1. PY_COMPILE_OK count={len(py_files)}")
@@ -136,13 +137,22 @@ def main() -> int:
     for lg in logs_res.get("logs", []):
         assert "示例7" not in (lg.get("md_path") or "").lower()
 
+    st, sync_st = get_json("/api/sync/status")
+    assert st == 200 and sync_st.get("ok") is True, sync_st
+    for req_key in ("remote_refreshing", "revision", "drive_sync", "source_sync"):
+        assert req_key in sync_st, f"Missing {req_key} in /api/sync/status: {sync_st}"
+
+    t0 = time.perf_counter()
     st, ov = get_json("/api/overview?refresh=0")
+    ov_elapsed = time.perf_counter() - t0
     assert st == 200
+    assert ov_elapsed < 2.0, f"/api/overview?refresh=0 took too long: {ov_elapsed:.3f}s"
+    assert isinstance(ov.get("sync_meta"), dict), ov.get("sync_meta")
     assert ov.get("pachat_groups") == []
     assert ov.get("drive_sync", {}).get("state") == "disabled"
     assert ov.get("calendar_events") == [] and ov.get("tasks", {}).get("items") == []
     assert isinstance(ov.get("projects"), list)
-    print(f"5. LIVE_OVERVIEW_OK pachat_groups={len(ov['pachat_groups'])} projects={len(ov['projects'])}")
+    print(f"5. LIVE_OVERVIEW_OK elapsed={ov_elapsed:.3f}s pachat_groups={len(ov['pachat_groups'])} projects={len(ov['projects'])}")
 
     # 6. Workspace card + dispatch history (generated vs final prompt) + full cleanup
     temp_pid = "SMOKE-TEST-9991"
@@ -156,6 +166,15 @@ def main() -> int:
             "workspace_dir": str(BASE_DIR),
         })
         assert st == 200 and up.get("ok") and up.get("drive_sync") == "disabled", up
+        assert isinstance(up.get("project"), dict) and up["project"].get("id") == temp_pid, up
+
+        st, up2 = post_json("/api/projects/upsert", {
+            "action": "update",
+            "id": temp_pid,
+            "status": "done",
+        })
+        assert st == 200 and up2.get("ok") and isinstance(up2.get("project"), dict), up2
+        assert up2["project"].get("status") == "done", up2
 
         st, dlog = post_json("/api/dispatch/log", {
             "project_id": temp_pid,
@@ -171,6 +190,9 @@ def main() -> int:
 
         st, hist = get_json(f"/api/dispatch/history?project_id={temp_pid}")
         assert st == 200 and any(it.get("id") == dispatch_id and it.get("user_edited") is True for it in hist.get("items", []))
+
+        st, del_res = post_json("/api/projects/upsert", {"action": "delete", "id": temp_pid})
+        assert st == 200 and del_res.get("ok") and del_res.get("deleted_id") == temp_pid, del_res
         print("6. WORKSPACE_AND_DISPATCH_LOG_OK")
     finally:
         # Clean up test card

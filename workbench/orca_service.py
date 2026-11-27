@@ -55,11 +55,43 @@ def _norm_path(path_str: str) -> str:
     return os.path.normcase(os.path.normpath(str(Path(path_str).resolve())))
 
 
+_ORCA_VERSION_CACHE: Dict[str, str] = {}
+
+
+def get_cached_orca_status() -> Dict[str, Any]:
+    with CACHE_LOCK:
+        cached = ORCA_CACHE.get("status")
+        if isinstance(cached, dict) and cached:
+            return dict(cached)
+    orca_bin = get_orca_bin()
+    if not orca_bin:
+        return {
+            "installed": False,
+            "bin_path": "",
+            "version": "",
+            "runtime_running": False,
+            "runtime_state": "not_installed",
+            "supported_agents": list(ORCA_SUPPORTED_AGENTS),
+            "installed_cli_agents": [],
+            "warning": "未检测到 Orca CLI，请先安装 StablyAI.Orca。",
+        }
+    return {
+        "installed": True,
+        "bin_path": orca_bin,
+        "version": _ORCA_VERSION_CACHE.get(orca_bin, ""),
+        "runtime_running": False,
+        "runtime_state": "unknown",
+        "supported_agents": list(ORCA_SUPPORTED_AGENTS),
+        "installed_cli_agents": [],
+        "warning": None,
+    }
+
+
 def get_orca_status(force: bool = False) -> Dict[str, Any]:
     now = time.time()
     with CACHE_LOCK:
         cached = ORCA_CACHE.get("status")
-        if not force and cached and (now - float(ORCA_CACHE.get("fetched_at") or 0.0)) < 60.0:
+        if not force and cached and (now - float(ORCA_CACHE.get("fetched_at") or 0.0)) < 180.0:
             return dict(cached)
 
     orca_bin = get_orca_bin()
@@ -79,8 +111,12 @@ def get_orca_status(force: bool = False) -> Dict[str, Any]:
             ORCA_CACHE["status"] = res
         return dict(res)
 
-    rc_v, out_v, _ = run_cmd([orca_bin, "--version"], timeout=8)
-    version = out_v.strip().splitlines()[0] if rc_v == 0 and out_v.strip() else ""
+    version = _ORCA_VERSION_CACHE.get(orca_bin, "")
+    if not version:
+        rc_v, out_v, _ = run_cmd([orca_bin, "--version"], timeout=8)
+        version = out_v.strip().splitlines()[0] if rc_v == 0 and out_v.strip() else ""
+        if version:
+            _ORCA_VERSION_CACHE[orca_bin] = version
 
     rc_s, out_s, _ = run_cmd([orca_bin, "status", "--json"], timeout=8)
     st_json = _parse_orca_json(out_s)
