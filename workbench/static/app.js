@@ -44,6 +44,7 @@ let STATE = {
   dispatchDrafts: loadDispatchDrafts(),
   selectedSourceItem: null,
   dispatchLead: "",
+  dispatchAgentSettings: {},
   orcaModels: null,
   orcaModelsAt: 0,
 };
@@ -130,9 +131,7 @@ function saveCurrentDispatchDraft(pid = STATE.selectedProjectId, extra = {}) {
     agents: [...STATE.selectedAgents],
     lead: STATE.dispatchLead || $("dispatch-lead").value || "",
     channel: $("dispatch-channel").value || "pachat",
-    orcaModel: selectedOrcaModel(),
-    orcaEffort: selectedOrcaEffort(),
-    orcaModelCustom: ($("orca-model-custom")?.value || "").trim(),
+    orcaAgentSettings: JSON.parse(JSON.stringify(orcaAgentSettings())),
     pachatGroup: $("dispatch-pachat-group").value || "",
     objective: $("dispatch-objective").value || "",
     promptText: $("dispatch-prompt-text").value || "",
@@ -1035,11 +1034,14 @@ function openProjectDrawer(pid, defaultTab = "progress") {
   $("gen-prompt-meta").textContent = draft.meta || "";
 
   STATE.dispatchLead = draft.lead || "";
+  STATE.dispatchAgentSettings = (draft.orcaAgentSettings && typeof draft.orcaAgentSettings === "object")
+    ? JSON.parse(JSON.stringify(draft.orcaAgentSettings))
+    : {};
   renderDispatchTab();
   if (draft.pachatGroup && Array.from($("dispatch-pachat-group").options).some((o) => o.value === draft.pachatGroup)) {
     $("dispatch-pachat-group").value = draft.pachatGroup;
   }
-  renderOrcaModelControls();
+  renderOrcaModelRows();
   switchDrawerTab(defaultTab);
   $("project-drawer").classList.remove("hidden");
   requestAnimationFrame(resizeDrawerTextareas);
@@ -1088,16 +1090,25 @@ function openProjectDrawer(pid, defaultTab = "progress") {
 });
 
 
-["orca-model", "orca-effort"].forEach((id) => {
-  const el = $(id);
-  if (!el) return;
-  el.addEventListener("change", () => {
-    if (id === "orca-model") renderOrcaModelControls();
-    saveCurrentDispatchDraft();
-  });
+$("orca-model-rows")?.addEventListener("change", (ev) => {
+  const row = ev.target.closest(".orca-agent-row");
+  const role = ev.target.dataset.role;
+  if (!row || !role) return;
+  if (role === "model") {
+    updateAgentSetting(row.dataset.agent, { model: ev.target.value });
+    renderOrcaModelRows();
+  } else if (role === "effort") {
+    updateAgentSetting(row.dataset.agent, { effort: ev.target.value });
+  }
+  saveCurrentDispatchDraft();
 });
 
-$("orca-model-custom")?.addEventListener("input", () => saveCurrentDispatchDraft());
+$("orca-model-rows")?.addEventListener("input", (ev) => {
+  const row = ev.target.closest(".orca-agent-row");
+  if (!row || ev.target.dataset.role !== "custom") return;
+  updateAgentSetting(row.dataset.agent, { custom: ev.target.value });
+  saveCurrentDispatchDraft();
+});
 
 $("btn-refresh-orca-models")?.addEventListener("click", async () => {
   const btn = $("btn-refresh-orca-models");
@@ -1187,16 +1198,43 @@ function orcaAgentKey(agentName) {
   return map[agentName] || String(agentName || "").toLowerCase();
 }
 
+function orcaAgentSettings() {
+  if (!STATE.dispatchAgentSettings || typeof STATE.dispatchAgentSettings !== "object") {
+    STATE.dispatchAgentSettings = {};
+  }
+  return STATE.dispatchAgentSettings;
+}
+
+function agentSetting(key) {
+  const store = orcaAgentSettings();
+  if (!store[key] || typeof store[key] !== "object") {
+    store[key] = { model: "", effort: "", custom: "" };
+  }
+  return store[key];
+}
+
+function selectedOrcaModelFor(agentName) {
+  const s = agentSetting(orcaAgentKey(agentName));
+  if (s.model === "__custom__") return (s.custom || "").trim();
+  return s.model || "";
+}
+
+function selectedOrcaEffortFor(agentName) {
+  if (!selectedOrcaModelFor(agentName)) return "";
+  return agentSetting(orcaAgentKey(agentName)).effort || "";
+}
+
+// 兼容旧调用：不指定 Agent 时取主导 Agent 的设置（实际直发的就是它）
 function selectedOrcaModel() {
-  const sel = $("orca-model");
-  if (!sel) return "";
-  if (sel.value === "__custom__") return ($("orca-model-custom")?.value || "").trim();
-  return sel.value || "";
+  return selectedOrcaModelFor(resolveOrcaTarget().target);
 }
 
 function selectedOrcaEffort() {
-  if (!selectedOrcaModel()) return "";
-  return $("orca-effort")?.value || "";
+  return selectedOrcaEffortFor(resolveOrcaTarget().target);
+}
+
+function updateAgentSetting(agentName, patch) {
+  Object.assign(agentSetting(orcaAgentKey(agentName)), patch || {});
 }
 
 async function loadOrcaModels(force = false) {
@@ -1213,52 +1251,48 @@ async function loadOrcaModels(force = false) {
   } catch (err) {
     if (meta) meta.textContent = `模型目录加载失败：${err.message}`;
   }
-  renderOrcaModelControls();
+  renderOrcaModelRows();
 }
 
-function renderOrcaModelControls() {
+function renderOrcaModelRows() {
   const ch = $("dispatch-channel")?.value;
   const show = ch === "orca";
   $("orca-model-wrap")?.classList.toggle("hidden", !show);
   $("orca-model-actions")?.classList.toggle("hidden", !show);
+  const rowsEl = $("orca-model-rows");
+  if (!rowsEl) return;
   if (!show) {
-    $("orca-model-custom-wrap")?.classList.add("hidden");
+    rowsEl.innerHTML = "";
     return;
   }
-  const resolved = resolveOrcaTarget();
-  const key = orcaAgentKey(resolved.target);
   const cat = STATE.orcaModels || STATE.overview?.orca_models || {};
-  const agentCat = (cat.agents || {})[key] || { models: [], default_model: "", default_effort: "" };
-  const models = agentCat.models || [];
   const globalEfforts = cat.efforts || [];
-  const draft = STATE.dispatchDrafts[STATE.selectedProjectId] || {};
-  const modelSel = $("orca-model");
-  if (!modelSel) return;
-  const prev = draft.orcaModel !== undefined ? draft.orcaModel : modelSel.value;
-  modelSel.innerHTML = [`<option value="">默认（不指定模型）</option>`]
-    .concat(models.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`))
-    .concat([`<option value="__custom__">自定义模型 ID…</option>`])
-    .join("");
-  const known = models.some((m) => m.id === prev);
-  if (prev && (prev === "__custom__" || !known)) modelSel.value = "__custom__";
-  else if (prev) modelSel.value = prev;
-  else modelSel.value = "";
-  const isCustom = modelSel.value === "__custom__";
-  $("orca-model-custom-wrap")?.classList.toggle("hidden", !isCustom);
-  if (isCustom && draft.orcaModelCustom && !$("orca-model-custom")?.value) {
-    $("orca-model-custom").value = draft.orcaModelCustom;
-  }
-  const chosen = models.find((m) => m.id === modelSel.value);
-  const effList = (chosen && chosen.efforts && chosen.efforts.length) ? chosen.efforts : globalEfforts;
-  const effSel = $("orca-effort");
-  if (effSel) {
-    const prevEff = draft.orcaEffort || "";
-    effSel.innerHTML = [`<option value="">默认（不指定）</option>`]
-      .concat(effList.map((e) => `<option value="${escapeHtml(e)}">${escapeHtml(e)}</option>`))
+  const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
+  const targets = STATE.selectedAgents.filter((a) => orcaAgents.includes(a));
+  const lead = resolveOrcaTarget().target;
+  rowsEl.innerHTML = targets.map((agent) => {
+    const key = orcaAgentKey(agent);
+    const agentCat = (cat.agents || {})[key] || { models: [] };
+    const models = agentCat.models || [];
+    const s = agentSetting(key);
+    const isCustom = s.model === "__custom__";
+    const chosen = models.find((m) => m.id === s.model);
+    const effList = (chosen && chosen.efforts && chosen.efforts.length) ? chosen.efforts : globalEfforts;
+    const modelOpts = [`<option value="">默认（不指定）</option>`]
+      .concat(models.map((m) => `<option value="${escapeHtml(m.id)}"${s.model === m.id ? " selected" : ""}>${escapeHtml(m.label || m.id)}</option>`))
+      .concat([`<option value="__custom__"${isCustom ? " selected" : ""}>自定义模型 ID…</option>`])
       .join("");
-    effSel.value = effList.includes(prevEff) ? prevEff : "";
-    effSel.disabled = !(modelSel.value);
-  }
+    const effOpts = [`<option value="">默认（不指定）</option>`]
+      .concat(effList.map((e) => `<option value="${escapeHtml(e)}"${s.effort === e ? " selected" : ""}>${escapeHtml(e)}</option>`))
+      .join("");
+    const badge = agent === lead ? `<span class="orca-model-lead">将直发</span>` : "";
+    return `<div class="orca-agent-row" data-agent="${escapeHtml(agent)}">`
+      + `<span class="orca-agent-name">${escapeHtml(agent)}${badge}</span>`
+      + `<select data-role="model">${modelOpts}</select>`
+      + `<select data-role="effort"${s.model ? "" : " disabled"}>${effOpts}</select>`
+      + `<input data-role="custom" class="${isCustom ? "" : "hidden"}" type="text" value="${escapeHtml(s.custom || "")}" placeholder="自定义模型 ID" />`
+      + `</div>`;
+  }).join("");
 }
 
 function updateDispatchChannelUI() {
@@ -1277,15 +1311,18 @@ function updateDispatchChannelUI() {
     const statusText = st.installed
       ? `Orca v${escapeHtml(st.version || "?")}（${st.runtime_running ? "运行时已就绪" : "点击发送将自动唤醒桌面端"}）`
       : "未检测到 Orca CLI，请先安装 StablyAI.Orca";
+    const leadModel = resolved.target ? selectedOrcaModelFor(resolved.target) : "";
+    const leadEffort = resolved.target ? selectedOrcaEffortFor(resolved.target) : "";
+    const modelNote = leadModel ? ` · 模型 ${escapeHtml(leadModel)}${leadEffort ? " / " + escapeHtml(leadEffort) : ""}` : "";
     const targetLine = resolved.target
-      ? `<div style="margin-top:4px;">直发目标（主导 Agent）：<strong>${escapeHtml(resolved.target)}</strong>；Orca 支持：${escapeHtml(orcaAgents.join(" / "))}</div>`
+      ? `<div style="margin-top:4px;">直发目标（主导 Agent）：<strong>${escapeHtml(resolved.target)}</strong>${modelNote}；Orca 支持：${escapeHtml(orcaAgents.join(" / "))}</div>`
       : `<div style="margin-top:4px;">${escapeHtml(resolved.reason)}</div>`;
     orcaBox.innerHTML =
       `<strong>Orca 本地直发：</strong>${statusText} · <strong>原路径工作区：</strong><code>${escapeHtml(wsDir)}</code>（自动识别 Git / 普通目录，绝不执行 git init）${targetLine}`;
-    renderOrcaModelControls();
+    renderOrcaModelRows();
     if (!STATE.orcaModelsAt) loadOrcaModels(false);
   } else {
-    renderOrcaModelControls();
+    renderOrcaModelRows();
   }
   $("btn-copy-prompt").textContent = (ch === "pachat" || ch === "orca") ? "复制任务包" : "复制并记入派单历史";
 }
@@ -2580,8 +2617,8 @@ $("btn-send-orca").addEventListener("click", async () => {
         workspace_dir: wsDir,
         agents: [resolved.target],
         lead_agent: resolved.target,
-        model: selectedOrcaModel(),
-        effort: selectedOrcaEffort(),
+        model: selectedOrcaModelFor(resolved.target),
+        effort: selectedOrcaEffortFor(resolved.target),
         selected_skills: draft.lastSelectedSkills || [],
         attachments: checkedAtts,
         generated_prompt: draft.lastGeneratedPrompt || "",
