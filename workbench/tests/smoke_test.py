@@ -17,6 +17,7 @@ import py_compile
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -47,7 +48,7 @@ def main() -> int:
     st, health = get_json("/api/health")
     assert st == 200 and health.get("mode") == "test" and health.get("port") == PORT, health
     # 1. Compile check all .py files
-    py_files = sorted(list(WORKBENCH_DIR.glob("*.py")) + [SCRIPTS_DIR / "wechat_collector.py"])
+    py_files = sorted(list(WORKBENCH_DIR.glob("*.py")) + [SCRIPTS_DIR / "wechat_collector.py", SCRIPTS_DIR / "gtasks_cli.py"])
     for pf in py_files:
         py_compile.compile(str(pf), doraise=True)
     print(f"1. PY_COMPILE_OK count={len(py_files)}")
@@ -83,6 +84,40 @@ def main() -> int:
     assert parsed["goal"] == "测试目标", parsed
     assert parsed["local_file_path"] == r"E:\Kezi\test_dir", parsed
     print("3. NOTES_AND_EXPORTS_OK")
+    # 3b. 通道感知：Orca 直发以主导 Agent 为准且不含 Pachat 内容；Pachat 反向不带 Orca Skill
+    from llm_service import (  # noqa: WPS433
+        build_fallback_dispatch_prompt,
+        prefilter_skills,
+        sanitize_prompt_for_channel,
+    )
+    from orca_service import resolve_orca_target_agent  # noqa: WPS433
+
+    assert resolve_orca_target_agent("Antigravity", ["Codex", "Antigravity", "DeepSeek"])[0] == "Antigravity"
+    assert resolve_orca_target_agent("", ["Codex", "Antigravity"])[0] == "Codex"
+    bad_target, bad_err = resolve_orca_target_agent("ChatGPT", ["Antigravity"])
+    assert bad_target == "" and "Orca" in bad_err, (bad_target, bad_err)
+
+    ch_proj = {"id": "SMOKE-CH", "name": "通道测试", "status": "in_progress"}
+    ch_skills = [
+        {"name": "orchestration", "description": "Orca worker 编排与 supervision"},
+        {"name": "pachat", "description": "Pachat 群聊轮询与收发"},
+        {"name": "todocx", "description": "markdown 转 Word"},
+    ]
+    p_orca = build_fallback_dispatch_prompt(ch_proj, ["Antigravity", "Codex"], "Antigravity", "做 A", [], ch_skills, "orca")
+    assert "pachat" not in p_orca.lower() and "@Antigravity" not in p_orca and "orchestration" in p_orca, p_orca
+    p_pachat = build_fallback_dispatch_prompt(ch_proj, ["Antigravity", "Codex"], "Antigravity", "做 A", [], ch_skills, "pachat")
+    assert p_pachat.startswith("@Antigravity") and "群聊协作硬规则" in p_pachat, p_pachat
+
+    dirty = "【任务派单】\n- **Pachat 协作硬规则**：@某人\n正文 /pachat 残留\n@Codex 开会"
+    clean = sanitize_prompt_for_channel(dirty, "orca")
+    assert "pachat" not in clean.lower() and "@Codex" not in clean and "开会" in clean, clean
+    assert sanitize_prompt_for_channel(dirty, "pachat") == dirty
+
+    orca_pool, _ = prefilter_skills(ch_proj, "编排多 Agent", ch_skills, channel="orca")
+    assert all(s["name"] != "pachat" for s in orca_pool), [s["name"] for s in orca_pool]
+    pachat_pool, _ = prefilter_skills(ch_proj, "群聊收发", ch_skills, channel="pachat")
+    assert all(s["name"] != "orchestration" for s in pachat_pool), [s["name"] for s in pachat_pool]
+    print("3b. CHANNEL_ROUTING_OK")
 
     # 4. wechat_collector lock test
     import wechat_collector as wc  # noqa: WPS433
@@ -102,13 +137,22 @@ def main() -> int:
     for lg in logs_res.get("logs", []):
         assert "zhaoqing" not in (lg.get("md_path") or "").lower()
 
+    st, sync_st = get_json("/api/sync/status")
+    assert st == 200 and sync_st.get("ok") is True, sync_st
+    for req_key in ("remote_refreshing", "revision", "drive_sync", "source_sync"):
+        assert req_key in sync_st, f"Missing {req_key} in /api/sync/status: {sync_st}"
+
+    t0 = time.perf_counter()
     st, ov = get_json("/api/overview?refresh=0")
+    ov_elapsed = time.perf_counter() - t0
     assert st == 200
+    assert ov_elapsed < 2.0, f"/api/overview?refresh=0 took too long: {ov_elapsed:.3f}s"
+    assert isinstance(ov.get("sync_meta"), dict), ov.get("sync_meta")
     assert ov.get("pachat_groups") == []
     assert ov.get("drive_sync", {}).get("state") == "disabled"
     assert ov.get("calendar_events") == [] and ov.get("tasks", {}).get("items") == []
     assert isinstance(ov.get("projects"), list)
-    print(f"5. LIVE_OVERVIEW_OK pachat_groups={len(ov['pachat_groups'])} projects={len(ov['projects'])}")
+    print(f"5. LIVE_OVERVIEW_OK elapsed={ov_elapsed:.3f}s pachat_groups={len(ov['pachat_groups'])} projects={len(ov['projects'])}")
 
     # 6. Workspace card + dispatch history (generated vs final prompt) + full cleanup
     temp_pid = "SMOKE-TEST-9991"
@@ -122,6 +166,15 @@ def main() -> int:
             "workspace_dir": str(BASE_DIR),
         })
         assert st == 200 and up.get("ok") and up.get("drive_sync") == "disabled", up
+        assert isinstance(up.get("project"), dict) and up["project"].get("id") == temp_pid, up
+
+        st, up2 = post_json("/api/projects/upsert", {
+            "action": "update",
+            "id": temp_pid,
+            "status": "done",
+        })
+        assert st == 200 and up2.get("ok") and isinstance(up2.get("project"), dict), up2
+        assert up2["project"].get("status") == "done", up2
 
         st, dlog = post_json("/api/dispatch/log", {
             "project_id": temp_pid,
@@ -137,6 +190,9 @@ def main() -> int:
 
         st, hist = get_json(f"/api/dispatch/history?project_id={temp_pid}")
         assert st == 200 and any(it.get("id") == dispatch_id and it.get("user_edited") is True for it in hist.get("items", []))
+
+        st, del_res = post_json("/api/projects/upsert", {"action": "delete", "id": temp_pid})
+        assert st == 200 and del_res.get("ok") and del_res.get("deleted_id") == temp_pid, del_res
         print("6. WORKSPACE_AND_DISPATCH_LOG_OK")
     finally:
         # Clean up test card
