@@ -1620,6 +1620,10 @@ def main() -> None:
     with WorkbenchServer((host, PORT), WorkbenchHandler) as server:
         setup_logging()
         cleanup_stale_tmp_files()
+        if TEST_MODE and not PROJECTS_JSON.exists():
+            initial_state = {"version": "2.0", "categories": get_categories({}), "projects": []}
+            atomic_write_json(PROJECTS_JSON, initial_state)
+            PROJECTS_MD.write_text(render_projects_markdown(initial_state), encoding="utf-8")
         proxy_used = None if TEST_MODE else ensure_proxy_env()
         msg = f"Personal Workbench running at http://{host}:{PORT}/ ({WORKBENCH_MODE}, proxy={proxy_used or 'direct'})"
         LOGGER.info(msg)
