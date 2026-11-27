@@ -1,6 +1,6 @@
 {
-  "_comment": "Orca 直发模型与思考强度目录。改完保存，在页面点「刷新模型目录」即时生效，不需要改代码或重启。models 可自由增删；efforts 留空表示沿用全局 or 不指定。discover.command 用于自动拉取新模型（当前 Antigravity 用 agy models）。",
-  "version": 2,
+  "_comment": "Orca 直发模型与思考强度目录。改完保存，在页面点「刷新模型目录」即时生效，不需要改代码或重启。每个 Agent 一套模型与强度，按 agent id 分块。discover 可自动发现：type=file_json 读本地缓存文件，type=command 调 Agent 命令。",
+  "version": 3,
   "updated_at": "2026-11-27",
   "efforts": [
     "minimal",
@@ -13,9 +13,9 @@
   "agents": {
     "antigravity": {
       "label": "Antigravity",
-      "default_model": "",
-      "default_effort": "",
+      "models": [],
       "discover": {
+        "type": "command",
         "command": [
           "agy",
           "models"
@@ -23,13 +23,10 @@
         "format": "tsv",
         "ttl_seconds": 21600,
         "timeout": 40
-      },
-      "models": []
+      }
     },
     "codex": {
       "label": "Codex",
-      "default_model": "",
-      "default_effort": "",
       "models": [
         {
           "id": "gpt-6-luna",
@@ -60,12 +57,22 @@
             "high"
           ]
         }
-      ]
+      ],
+      "discover": {
+        "type": "file_json",
+        "path": [
+          "~/.codex/models_cache.json",
+          "~/.codex/models_cache.codex_work_desktop.json"
+        ],
+        "list_key": "models",
+        "id_key": "slug",
+        "label_key": "display_name",
+        "efforts_key": "supported_reasoning_levels",
+        "ttl_seconds": 3600
+      }
     },
     "dsh": {
       "label": "DeepSeek Harness",
-      "default_model": "",
-      "default_effort": "",
       "models": [
         {
           "id": "deepseek-v4.1-flash-1017",

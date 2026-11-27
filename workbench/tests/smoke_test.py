@@ -136,6 +136,28 @@ def main() -> int:
     for agent_key in ("codex", "antigravity", "dsh"):
         assert agent_key in catalog["agents"], list(catalog["agents"])
     print(f"3c. ORCA_MODELS_OK agents={len(catalog['agents'])} efforts={len(catalog['efforts'])}")
+    # 3d. 文件型自动发现（Codex 读 ~/.codex/models_cache.json 的同一套解析）
+    import tempfile  # noqa: WPS433
+    from orca_service import _discover_from_file  # noqa: WPS433
+
+    sample = {
+        "models": [
+            {
+                "slug": "gpt-test-1",
+                "display_name": "GPT Test 1",
+                "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}],
+            }
+        ]
+    }
+    tmp_json = Path(tempfile.gettempdir()) / "wb_smoke_models.json"
+    tmp_json.write_text(json.dumps(sample), encoding="utf-8")
+    try:
+        found, ferr = _discover_from_file("codex", {"type": "file_json", "path": str(tmp_json)})
+        assert not ferr and found[0]["id"] == "gpt-test-1", (ferr, found)
+        assert found[0]["efforts"] == ["low", "high"], found
+    finally:
+        tmp_json.unlink(missing_ok=True)
+    print("3d. FILE_DISCOVERY_OK")
 
     # 4. wechat_collector lock test
     import wechat_collector as wc  # noqa: WPS433
