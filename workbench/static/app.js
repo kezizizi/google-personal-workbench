@@ -6,7 +6,7 @@ const STATUS_LABEL = {
   blocked: "卡住",
   pending: "待启动",
   done: "已完成",
-  archived: "已归档",
+  archived: "已完成",
   deprecated: "已停用",
 };
 
@@ -29,6 +29,8 @@ const BUCKET_META = [
   { key: "no_due", label: "无截止日期 Tasks", cls: "" },
 ];
 
+const OVERVIEW_CACHE_KEY = "workbench_overview_cache_v1";
+
 let STATE = {
   overview: null,
   activeCat: "all",
@@ -40,9 +42,13 @@ let STATE = {
   dragItem: null,
   wechatProposals: [],
   dispatchDrafts: loadDispatchDrafts(),
-  archiveFilter: "all",
   selectedSourceItem: null,
 };
+
+let OVERVIEW_REQ_SEQ = 0;
+let SYNC_POLL_TIMER = null;
+let SYNC_POLL_COUNT = 0;
+let LAST_KNOWN_REVISION = 0;
 
 function pad2(n) {
   return String(n).padStart(2, "0");
@@ -141,12 +147,33 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
-function showToast(msg) {
+function showToast(msg, type = "info", durationMs = null) {
   const el = $("toast");
   el.textContent = msg;
-  el.classList.remove("hidden");
+  el.className = "toast";
+  if (type === "success" || type === "warn" || type === "error") {
+    el.classList.add(`toast-${type}`);
+  }
   clearTimeout(window.__toastTimer);
-  window.__toastTimer = setTimeout(() => el.classList.add("hidden"), 3000);
+  const dur = durationMs ?? (type === "error" ? 4500 : type === "warn" ? 3800 : 2800);
+  window.__toastTimer = setTimeout(() => el.classList.add("hidden"), dur);
+}
+
+async function withButtonBusy(btn, busyText, fn) {
+  if (!btn) return fn();
+  if (btn.dataset.busy === "1") return;
+  const prevHtml = btn.innerHTML;
+  const prevDisabled = btn.disabled;
+  btn.dataset.busy = "1";
+  btn.disabled = true;
+  btn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>${escapeHtml(busyText)}`;
+  try {
+    return await fn();
+  } finally {
+    delete btn.dataset.busy;
+    btn.innerHTML = prevHtml;
+    btn.disabled = prevDisabled;
+  }
 }
 
 async function apiGet(url) {
@@ -168,8 +195,12 @@ async function apiPost(url, body) {
 
 function getTodayStr() {
   const d = new Date();
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function formatNowStamp() {
+  const d = new Date();
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 function bucketForDate(dateStr) {
@@ -181,6 +212,137 @@ function bucketForDate(dateStr) {
   if (diff <= 2) return "next_48h";
   if (diff <= 7) return "within_7d";
   return "within_14d";
+}
+
+function saveLocalOverviewCache(ov) {
+  if (!ov) return;
+  const compact = {
+    ...ov,
+    human_brief: ov.human_brief ? { ...ov.human_brief, content: (ov.human_brief.content || "").slice(0, 12000) } : null,
+    agent_brief: null,
+    attachments: (ov.attachments || []).slice(0, 40).map((a) => ({ ...a, preview: "" })),
+    skills: [],
+  };
+  try {
+    localStorage.setItem(OVERVIEW_CACHE_KEY, JSON.stringify(compact));
+  } catch {
+    try {
+      localStorage.setItem(OVERVIEW_CACHE_KEY, JSON.stringify({
+        ...compact,
+        human_brief: null,
+        attachments: [],
+      }));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+}
+
+function hydrateFromLocalCache() {
+  try {
+    const raw = localStorage.getItem(OVERVIEW_CACHE_KEY);
+    if (!raw) return false;
+    const cached = JSON.parse(raw);
+    if (!cached || !Array.isArray(cached.projects)) return false;
+    cached.sync_meta = { ...(cached.sync_meta || {}), remote_refreshing: false };
+    STATE.overview = cached;
+    renderSyncBadge();
+    renderTimeline();
+    renderProposed();
+    renderProjects();
+    renderBrief();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function renderInitialSkeletons() {
+  $("timeline-summary").textContent = "加载中…";
+  $("timeline-container").innerHTML = Array.from({ length: 5 }, () =>
+    `<div class="skeleton-line" style="height:36px;margin-bottom:8px;"></div>`
+  ).join("");
+  $("projects-grid").innerHTML = `<div class="cards-subgrid">${Array.from({ length: 6 }, () =>
+    `<div class="skeleton-card"><div class="skeleton-line" style="width:65%;height:16px;"></div><div class="skeleton-line" style="width:90%;height:12px;"></div><div class="skeleton-line" style="width:45%;height:12px;"></div></div>`
+  ).join("")}</div>`;
+}
+
+function cloneJson(val) {
+  return JSON.parse(JSON.stringify(val));
+}
+
+function syncTimelineBindings() {
+  if (!STATE.overview) return;
+  const boundMap = new Map();
+  for (const p of STATE.overview.projects || []) {
+    if (p.status === "archived" || p.status === "deprecated") continue;
+    const ls = p.linked_source;
+    if (ls && ls.kind && ls.item_id) {
+      boundMap.set(`${ls.kind}:${ls.item_id}`, p.id);
+    }
+  }
+  for (const e of STATE.overview.calendar_events || []) {
+    e.bound_project_id = boundMap.get(`event:${e.id || ""}`) || null;
+  }
+  for (const t of STATE.overview.tasks?.items || []) {
+    t.bound_project_id = boundMap.get(`task:${t.id || ""}`) || null;
+  }
+}
+
+function upsertLocalProject(proj, { prepend = false } = {}) {
+  if (!STATE.overview || !proj || !proj.id) return;
+  const list = STATE.overview.projects || (STATE.overview.projects = []);
+  const idx = list.findIndex((p) => p.id === proj.id);
+  if (idx >= 0) {
+    list[idx] = proj;
+  } else if (prepend) {
+    list.unshift(proj);
+  } else {
+    list.push(proj);
+  }
+}
+
+function removeLocalProject(pid) {
+  if (!STATE.overview || !pid) return;
+  STATE.overview.projects = (STATE.overview.projects || []).filter((p) => p.id !== pid);
+}
+
+function markLocalSyncing({ drive = true, source = false, message = "正在同步…" } = {}) {
+  if (!STATE.overview) return;
+  if (drive && STATE.overview.drive_sync && STATE.overview.drive_sync.state !== "disabled") {
+    STATE.overview.drive_sync = {
+      ...STATE.overview.drive_sync,
+      state: "syncing",
+      last_message: message,
+    };
+  }
+  if (source && STATE.overview.drive_sync?.state !== "disabled") {
+    const meta = STATE.overview.sync_meta || (STATE.overview.sync_meta = {});
+    const src = meta.source_sync || (meta.source_sync = { pending: 0, state: "idle", last_message: "就绪" });
+    src.pending = Math.max(1, Number(src.pending || 0));
+    src.state = "syncing";
+    src.last_message = message;
+  }
+}
+
+function rerenderBoardAndTimeline() {
+  if (!STATE.overview) return;
+  syncTimelineBindings();
+  renderSyncBadge();
+  renderTimeline();
+  renderProposed();
+  renderProjects();
+  saveLocalOverviewCache(STATE.overview);
+}
+
+function closeProjectDrawer() {
+  if (STATE.selectedProjectId) {
+    saveCurrentDispatchDraft(STATE.selectedProjectId);
+    STATE.selectedProjectId = null;
+  }
+  $("project-drawer").classList.add("hidden");
+  document.querySelectorAll(".card.highlighted").forEach((el) => el.classList.remove("highlighted"));
+  document.querySelectorAll(".tl-item.linked-active").forEach((el) => el.classList.remove("linked-active"));
 }
 
 function buildSourcePayload(item) {
@@ -210,21 +372,102 @@ function buildSourcePayload(item) {
   };
 }
 
-async function sendSourceToBoard(item) {
-  try {
-    const res = await apiPost("/api/projects/upsert", buildSourcePayload(item));
-    if (res.already_exists) {
-      showToast("该事项已在工作台，已为你高亮定位");
-    } else {
-      showToast(`已生成卡片：${item.summary}`);
+async function sendSourceToBoard(item, triggerBtn = null) {
+  return withButtonBusy(triggerBtn, "上板中…", async () => {
+    try {
+      const res = await apiPost("/api/projects/upsert", buildSourcePayload(item));
+      if (res.project) {
+        upsertLocalProject(res.project, { prepend: !res.already_exists });
+      }
+      STATE.selectedProjectId = res.id;
+      markLocalSyncing({ drive: true });
+      rerenderBoardAndTimeline();
+      startSyncStatusPolling();
+      if (res.already_exists) {
+        showToast("该事项已在工作台，已为你高亮定位");
+      } else {
+        showToast(`已生成卡片：${item.summary}`, "success");
+      }
+      const cardEl = document.querySelector(`[data-pid="${res.id}"]`);
+      if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch (err) {
+      showToast(`上板失败：${err.message}`, "error");
     }
-    STATE.selectedProjectId = res.id;
-    await loadOverview(false);
-    const cardEl = document.querySelector(`[data-pid="${res.id}"]`);
-    if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
-  } catch (err) {
-    showToast(`上板失败：${err.message}`);
+  });
+}
+
+async function completeTaskOptimistic(item, rowEl = null) {
+  if (!STATE.overview || !item || item.kind !== "task") return;
+  const prevTasks = cloneJson(STATE.overview.tasks || { counts: {}, items: [] });
+  const prevProjects = cloneJson(STATE.overview.projects || []);
+  const stamp = formatNowStamp();
+
+  if (rowEl) rowEl.classList.add("completing");
+
+  STATE.overview.tasks = STATE.overview.tasks || { counts: {}, items: [] };
+  STATE.overview.tasks.items = (STATE.overview.tasks.items || []).filter((t) => t.id !== item.id);
+  for (const p of STATE.overview.projects || []) {
+    if (p.linked_source?.kind === "task" && p.linked_source?.item_id === item.id) {
+      p.status = "done";
+      p.linked_source.remote_completed = true;
+      const msg = `${stamp} 已在左栏勾选完成 Google Task`;
+      p.completed = p.completed || [];
+      if (!p.completed.includes(msg)) p.completed.push(msg);
+      if (STATE.selectedProjectId === p.id) closeProjectDrawer();
+    }
   }
+  markLocalSyncing({ drive: true });
+  rerenderBoardAndTimeline();
+
+  try {
+    const res = await apiPost("/api/tasks/complete", { list_id: item.list_id, task_id: item.id });
+    for (const up of res.updated_projects || []) {
+      upsertLocalProject(up);
+    }
+    rerenderBoardAndTimeline();
+    startSyncStatusPolling();
+    showToast(`已完成：${item.summary}`, "success");
+  } catch (err) {
+    STATE.overview.tasks = prevTasks;
+    STATE.overview.projects = prevProjects;
+    rerenderBoardAndTimeline();
+    showToast(`完成失败：${err.message}`, "error");
+  }
+}
+
+async function changeCardStatusOptimistic(pid, newStatus, successMsg, triggerBtn = null) {
+  if (!STATE.overview || !pid) return;
+  const prevProjects = cloneJson(STATE.overview.projects || []);
+  const prevTasks = cloneJson(STATE.overview.tasks || { counts: {}, items: [] });
+  const target = (STATE.overview.projects || []).find((x) => x.id === pid);
+  if (!target) return;
+
+  const isCompleting = newStatus === "done" || newStatus === "archived";
+  target.status = newStatus;
+  if (isCompleting && target.linked_source?.kind === "task" && target.linked_source?.item_id) {
+    const tid = target.linked_source.item_id;
+    STATE.overview.tasks.items = (STATE.overview.tasks?.items || []).filter((t) => t.id !== tid);
+  }
+  if (isCompleting && STATE.selectedProjectId === pid) {
+    closeProjectDrawer();
+  }
+  markLocalSyncing({ drive: true, source: Boolean(target.linked_source) });
+  rerenderBoardAndTimeline();
+
+  return withButtonBusy(triggerBtn, "更新中…", async () => {
+    try {
+      const res = await apiPost("/api/projects/upsert", { action: "update", id: pid, status: newStatus });
+      if (res.project) upsertLocalProject(res.project);
+      rerenderBoardAndTimeline();
+      startSyncStatusPolling();
+      showToast(successMsg, "success");
+    } catch (err) {
+      STATE.overview.projects = prevProjects;
+      STATE.overview.tasks = prevTasks;
+      rerenderBoardAndTimeline();
+      showToast(`状态更新失败：${err.message}`, "error");
+    }
+  });
 }
 
 function buildTimelineRow(item) {
@@ -252,18 +495,10 @@ function buildTimelineRow(item) {
     chk.type = "checkbox";
     chk.className = "tl-check";
     chk.title = "勾选完成该 Google Task";
-    chk.addEventListener("click", async (ev) => {
+    chk.addEventListener("click", (ev) => {
       ev.stopPropagation();
       chk.disabled = true;
-      try {
-        await apiPost("/api/tasks/complete", { list_id: item.list_id, task_id: item.id });
-        showToast(`已完成：${item.summary}`);
-        await loadOverview(true);
-      } catch (err) {
-        chk.checked = false;
-        chk.disabled = false;
-        showToast(`完成失败：${err.message}`);
-      }
+      completeTaskOptimistic(item, row);
     });
     row.appendChild(chk);
   } else {
@@ -300,7 +535,7 @@ function buildTimelineRow(item) {
     btn.textContent = "+ 上板";
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      sendSourceToBoard(item);
+      sendSourceToBoard(item, btn);
     });
     act.appendChild(btn);
   }
@@ -308,13 +543,12 @@ function buildTimelineRow(item) {
 
   row.addEventListener("click", () => {
     if (item.bound_project_id) {
-      STATE.selectedProjectId = item.bound_project_id;
-      renderTimeline();
-      renderProjects();
+      openProjectDrawer(item.bound_project_id, "progress");
       const cardEl = document.querySelector(`[data-pid="${item.bound_project_id}"]`);
       if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else {
+      openSourceDetailModal(item);
     }
-    openSourceDetailModal(item);
   });
 
   row.addEventListener("dblclick", () => {
@@ -338,7 +572,6 @@ function renderTimeline() {
   for (const t of tasks) groups[t.bucket || "no_due"].push(t);
 
   $("timeline-summary").textContent = `今日 ${groups.today.length}`;
-  $("btn-clear-filter").classList.toggle("hidden", !STATE.selectedProjectId);
 
   container.innerHTML = "";
   let totalRendered = 0;
@@ -394,15 +627,25 @@ function renderProposed() {
         <button class="btn btn-ghost btn-sm" data-dismiss="${p.id}">忽略</button>
       </div>
     `;
-    row.querySelector(`[data-accept]`).addEventListener("click", async () => {
-      await apiPost("/api/projects/upsert", { action: "update", id: p.id, status: "in_progress" });
-      showToast(`已纳管：${p.name}`);
-      await loadOverview(false);
+    row.querySelector(`[data-accept]`).addEventListener("click", (ev) => {
+      changeCardStatusOptimistic(p.id, "in_progress", `已纳管：${p.name}`, ev.currentTarget);
     });
-    row.querySelector(`[data-dismiss]`).addEventListener("click", async () => {
-      await apiPost("/api/projects/upsert", { action: "delete", id: p.id });
-      showToast(`已忽略：${p.name}`);
-      await loadOverview(false);
+    row.querySelector(`[data-dismiss]`).addEventListener("click", async (ev) => {
+      const prevProjects = cloneJson(STATE.overview.projects || []);
+      removeLocalProject(p.id);
+      markLocalSyncing({ drive: true });
+      rerenderBoardAndTimeline();
+      await withButtonBusy(ev.currentTarget, "忽略中…", async () => {
+        try {
+          await apiPost("/api/projects/upsert", { action: "delete", id: p.id });
+          startSyncStatusPolling();
+          showToast(`已忽略：${p.name}`);
+        } catch (err) {
+          STATE.overview.projects = prevProjects;
+          rerenderBoardAndTimeline();
+          showToast(`操作失败：${err.message}`, "error");
+        }
+      });
     });
     banner.appendChild(row);
   }
@@ -440,7 +683,7 @@ function renderCategoryTabs() {
 
   makeTab("all", "全部");
   for (const c of categories) makeTab(c.id, c.name);
-  makeTab("archived", "已归档");
+  makeTab("archived", "已完成");
 
   const catOptions = categories.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
   $("edit-category").innerHTML = catOptions;
@@ -483,12 +726,13 @@ function createCardElement(p) {
   const catObj = (STATE.overview?.categories || []).find((c) => c.id === p.category);
   const catLabel = catObj ? catObj.name : (p.category || "");
   const orphanHtml = p.remote_missing
-    ? `<div><button class="remote-missing-badge" type="button" data-archive-orphan>远端已完成/已删 · 点此归档</button></div>`
+    ? `<div><button class="remote-missing-badge" type="button" data-archive-orphan>远端已完成/已删 · 点此标记完成</button></div>`
     : "";
   const isArchivedView = p.status === "archived" || p.status === "done";
-  const rightActionBtn = isArchivedView
+  const doneOrRestoreBtn = isArchivedView
     ? `<button class="card-hover-btn" data-restore type="button">恢复进行中</button>`
-    : `<button class="card-hover-btn" data-disp type="button">派单 →</button>`;
+    : `<button class="card-hover-btn done-btn" data-done type="button">✓ 完成</button>
+       <button class="card-hover-btn" data-disp type="button">派单 →</button>`;
 
   card.innerHTML = `
     <div class="card-top">
@@ -503,30 +747,33 @@ function createCardElement(p) {
       <span>${escapeHtml(catLabel)}</span>
       <div class="card-footer-actions">
         <button class="card-hover-btn danger" data-del type="button">删除</button>
-        ${rightActionBtn}
+        ${doneOrRestoreBtn}
       </div>
     </div>
   `;
 
   if (p.remote_missing) {
-    card.querySelector("[data-archive-orphan]").addEventListener("click", async (ev) => {
+    card.querySelector("[data-archive-orphan]").addEventListener("click", (ev) => {
       ev.stopPropagation();
-      await apiPost("/api/projects/upsert", { action: "update", id: p.id, status: "archived" });
-      showToast(`已归档「${p.name}」`);
-      await loadOverview(false);
+      changeCardStatusOptimistic(p.id, "done", `已完成「${p.name}」`, ev.currentTarget);
     });
   }
   card.querySelector("[data-del]").addEventListener("click", async (ev) => {
     ev.stopPropagation();
     await deleteProjectCard(p.id, p.name);
   });
+  const doneBtn = card.querySelector("[data-done]");
+  if (doneBtn) {
+    doneBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      changeCardStatusOptimistic(p.id, "done", `已完成「${p.name}」`, doneBtn);
+    });
+  }
   const restoreBtn = card.querySelector("[data-restore]");
   if (restoreBtn) {
-    restoreBtn.addEventListener("click", async (ev) => {
+    restoreBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      await apiPost("/api/projects/upsert", { action: "update", id: p.id, status: "in_progress" });
-      showToast(`已恢复「${p.name}」为进行中`);
-      await loadOverview(false);
+      changeCardStatusOptimistic(p.id, "in_progress", `已恢复「${p.name}」为进行中`, restoreBtn);
     });
   }
   const dispBtn = card.querySelector("[data-disp]");
@@ -548,8 +795,6 @@ function renderProjects() {
 
   if (STATE.activeCat === "archived") {
     filtered = filtered.filter((p) => p.status === "archived" || p.status === "done");
-    if (STATE.archiveFilter === "done") filtered = filtered.filter((p) => p.status === "done");
-    else if (STATE.archiveFilter === "archived") filtered = filtered.filter((p) => p.status === "archived");
   } else {
     filtered = filtered.filter((p) => p.status !== "archived" && p.status !== "done");
     if (STATE.activeCat !== "all") {
@@ -565,22 +810,6 @@ function renderProjects() {
   }
 
   grid.innerHTML = "";
-  if (STATE.activeCat === "archived") {
-    const subBar = document.createElement("div");
-    subBar.className = "archive-subbar";
-    subBar.innerHTML = [
-      { id: "all", label: "全部归档" },
-      { id: "done", label: "已完成" },
-      { id: "archived", label: "已手动归档" },
-    ].map((f) => `<button type="button" class="tab-btn ${STATE.archiveFilter === f.id ? "active" : ""}" data-af="${f.id}">${f.label}</button>`).join("");
-    subBar.querySelectorAll("[data-af]").forEach((b) => {
-      b.addEventListener("click", () => {
-        STATE.archiveFilter = b.dataset.af;
-        renderProjects();
-      });
-    });
-    grid.appendChild(subBar);
-  }
 
   if (!filtered.length) {
     const emptyEl = document.createElement("p");
@@ -620,16 +849,21 @@ function renderProjects() {
 
 async function deleteProjectCard(pid, name) {
   if (!confirm(`确认从工作台删除卡片「${name}」？（不会删除 Google 日历或 Tasks 原日程）`)) return;
+  const prevProjects = cloneJson(STATE.overview?.projects || []);
+  if (STATE.selectedProjectId === pid) {
+    closeProjectDrawer();
+  }
+  removeLocalProject(pid);
+  markLocalSyncing({ drive: true });
+  rerenderBoardAndTimeline();
   try {
     await apiPost("/api/projects/upsert", { action: "delete", id: pid });
-    if (STATE.selectedProjectId === pid) {
-      STATE.selectedProjectId = null;
-      $("project-drawer").classList.add("hidden");
-    }
-    showToast(`已删除卡片：${name}`);
-    await loadOverview(false);
+    startSyncStatusPolling();
+    showToast(`已删除卡片：${name}`, "success");
   } catch (err) {
-    showToast(`删除失败：${err.message}`);
+    if (STATE.overview) STATE.overview.projects = prevProjects;
+    rerenderBoardAndTimeline();
+    showToast(`删除失败：${err.message}`, "error");
   }
 }
 
@@ -658,6 +892,19 @@ function switchDrawerTab(tabName) {
   requestAnimationFrame(resizeDrawerTextareas);
 }
 
+function renderDrawerBoundChip(p) {
+  const chip = $("drawer-bound-chip");
+  if (p.linked_source) {
+    const ls = p.linked_source;
+    const kindName = ls.kind === "event" ? "Google 日历" : "Google Tasks";
+    const badge = formatDueBadge(ls.due_at);
+    chip.textContent = `已绑定 ${kindName}（${ls.source_name || ""}）${badge ? " · " + badge.label : ""}${ls.location ? " · " + ls.location : ""} ｜ 进展双向同步`;
+    chip.classList.remove("hidden");
+  } else {
+    chip.classList.add("hidden");
+  }
+}
+
 function openProjectDrawer(pid, defaultTab = "progress") {
   if (STATE.selectedProjectId && STATE.selectedProjectId !== pid) {
     saveCurrentDispatchDraft(STATE.selectedProjectId);
@@ -675,22 +922,17 @@ function openProjectDrawer(pid, defaultTab = "progress") {
   $("drawer-title-input").classList.add("hidden");
   $("drawer-title-input").value = p.name || "";
 
-  const chip = $("drawer-bound-chip");
-  if (p.linked_source) {
-    const ls = p.linked_source;
-    const kindName = ls.kind === "event" ? "Google 日历" : "Google Tasks";
-    const badge = formatDueBadge(ls.due_at);
-    chip.textContent = `已绑定 ${kindName}（${ls.source_name || ""}）${badge ? " · " + badge.label : ""}${ls.location ? " · " + ls.location : ""} ｜ 进展双向同步`;
-    chip.classList.remove("hidden");
-  } else {
-    chip.classList.add("hidden");
-  }
+  renderDrawerBoundChip(p);
 
-  $("edit-status").value = p.status || "in_progress";
+  $("edit-status").value = (p.status === "archived" ? "done" : p.status) || "in_progress";
   $("edit-category").value = p.category || (STATE.overview?.categories?.[0]?.id || "workbench");
+  const isDoneOrArchived = p.status === "done" || p.status === "archived";
+  $("btn-toggle-done-project").textContent = isDoneOrArchived ? "恢复进行中" : "✓ 标记完成";
+
   const lsKind = p.linked_source?.kind || "";
   if (lsKind === "event") {
     $("edit-time-event-row").classList.remove("hidden");
+    $("edit-event-loc-wrap").classList.remove("hidden");
     $("edit-time-task-row").classList.add("hidden");
     const rawS = String(p.linked_source?.due_at || "").trim();
     const rawE = String(p.linked_source?.end_at || "").trim();
@@ -702,8 +944,10 @@ function openProjectDrawer(pid, defaultTab = "progress") {
     };
     $("edit-start-time").value = toLocalInput(rawS);
     $("edit-end-time").value = toLocalInput(rawE);
+    $("edit-event-location").value = p.linked_source?.location || "";
   } else {
     $("edit-time-event-row").classList.add("hidden");
+    $("edit-event-loc-wrap").classList.add("hidden");
     $("edit-time-task-row").classList.remove("hidden");
     $("edit-task-due-wrap").classList.toggle("hidden", lsKind !== "task");
     $("edit-task-due").value = lsKind === "task" ? String(p.linked_source?.due_at || "").slice(0, 10) : "";
@@ -757,15 +1001,20 @@ function openProjectDrawer(pid, defaultTab = "progress") {
           .filter(Boolean);
         $("att-count").textContent = `${checkedList.length}/${allAtts.length}`;
         p.attachments = checkedList;
+        saveLocalOverviewCache(STATE.overview);
         try {
-          await apiPost("/api/projects/upsert", {
+          const res = await apiPost("/api/projects/upsert", {
             action: "update",
             id: pid,
             attachments: checkedList,
           });
-          showToast(`已保存参考原件（${checkedList.length} 份）`);
+          if (res.project) upsertLocalProject(res.project);
+          markLocalSyncing({ drive: true, source: Boolean(p.linked_source) });
+          renderSyncBadge();
+          startSyncStatusPolling();
+          showToast(`已保存参考原件（${checkedList.length} 份）`, "success");
         } catch (err) {
-          showToast(`附件保存失败：${err.message}`);
+          showToast(`附件保存失败：${err.message}`, "error");
         }
       });
       attWrap.appendChild(box);
@@ -813,7 +1062,9 @@ function openProjectDrawer(pid, defaultTab = "progress") {
           const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
           const hasOrcaAgent = STATE.selectedAgents.some((a) => orcaAgents.includes(a));
           if (!hasOrcaAgent) {
-            STATE.selectedAgents = [orcaAgents[0] || "Codex"];
+            const leadPref = ($("dispatch-lead").value || "").trim();
+            const pick = orcaAgents.includes(leadPref) ? leadPref : (orcaAgents[0] || "Codex");
+            STATE.selectedAgents = [pick];
             renderDispatchTab();
           } else {
             updateDispatchChannelUI();
@@ -868,6 +1119,37 @@ function renderDispatchTab() {
   updateDispatchChannelUI();
 }
 
+function resolveOrcaTarget() {
+  // Orca 直发目标以「主导 Agent」为准，绝不静默改拉其他已勾选 Agent。
+  const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
+  const lead = (STATE.selectedAgents.length > 1
+    ? ($("dispatch-lead").value || "")
+    : (STATE.selectedAgents[0] || "")).trim();
+  const supported = STATE.selectedAgents.filter((a) => orcaAgents.includes(a));
+  if (lead && orcaAgents.includes(lead)) {
+    return { target: lead, lead, orcaAgents, supported, reason: "" };
+  }
+  if (lead) {
+    return {
+      target: "",
+      lead,
+      orcaAgents,
+      supported,
+      reason: `主导 Agent「${lead}」不在 Orca 支持列表（${orcaAgents.join(" / ")}），请改选主导 Agent 或改用其他通道`,
+    };
+  }
+  if (supported.length) {
+    return { target: supported[0], lead, orcaAgents, supported, reason: "" };
+  }
+  return {
+    target: "",
+    lead,
+    orcaAgents,
+    supported,
+    reason: `请先勾选 Orca 支持的 Agent：${orcaAgents.join(" / ")}`,
+  };
+}
+
 function updateDispatchChannelUI() {
   const ch = $("dispatch-channel").value;
   $("pachat-group-wrap").classList.toggle("hidden", ch !== "pachat");
@@ -878,18 +1160,17 @@ function updateDispatchChannelUI() {
   orcaBox.classList.toggle("hidden", ch !== "orca");
   if (ch === "orca") {
     const st = STATE.overview?.orca_status || {};
-    const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
+    const resolved = resolveOrcaTarget();
+    const orcaAgents = resolved.orcaAgents;
     const wsDir = ($("edit-workspace-dir")?.value || "").trim() || "默认工作台根目录";
     const statusText = st.installed
       ? `Orca v${escapeHtml(st.version || "?")}（${st.runtime_running ? "运行时已就绪" : "点击发送将自动唤醒桌面端"}）`
       : "未检测到 Orca CLI，请先安装 StablyAI.Orca";
-    const unsupported = STATE.selectedAgents.filter((a) => !orcaAgents.includes(a));
-    const hasSupported = STATE.selectedAgents.some((a) => orcaAgents.includes(a));
-    const warnLine = unsupported.length
-      ? `<div style="margin-top:4px;">注意：已选中的 <strong>${escapeHtml(unsupported.join("、"))}</strong> 不走 Orca 托管，将仅向 <strong>${escapeHtml(orcaAgents.join(" / "))}</strong> 直发。</div>`
-      : (!hasSupported ? `<div style="margin-top:4px;">请至少勾选 <strong>${escapeHtml(orcaAgents.join(" / "))}</strong> 再发送到 Orca。</div>` : "");
+    const targetLine = resolved.target
+      ? `<div style="margin-top:4px;">直发目标（主导 Agent）：<strong>${escapeHtml(resolved.target)}</strong>；Orca 支持：${escapeHtml(orcaAgents.join(" / "))}</div>`
+      : `<div style="margin-top:4px;">${escapeHtml(resolved.reason)}</div>`;
     orcaBox.innerHTML =
-      `<strong>Orca 本地直发：</strong>${statusText} · <strong>原路径工作区：</strong><code>${escapeHtml(wsDir)}</code>（自动识别 Git / 普通目录，绝不执行 git init）${warnLine}`;
+      `<strong>Orca 本地直发：</strong>${statusText} · <strong>原路径工作区：</strong><code>${escapeHtml(wsDir)}</code>（自动识别 Git / 普通目录，绝不执行 git init）${targetLine}`;
   }
   $("btn-copy-prompt").textContent = (ch === "pachat" || ch === "orca") ? "复制任务包" : "复制并记入派单历史";
 }
@@ -940,16 +1221,64 @@ function renderBrief() {
     : `<p class="meta-text">今日尚未生成简报。</p>`;
 }
 
-function renderSyncBadge() {
-  const sync = STATE.overview?.drive_sync || {};
-  const dot = $("sync-dot");
-  dot.className = "sync-dot" + (sync.state === "syncing" ? " syncing" : sync.state === "error" ? " error" : "");
-  const updated = STATE.overview?.updated_at || "";
-  const shortTime = updated.length >= 16 ? updated.slice(11, 16) : (updated || "--:--");
-  $("last-updated").textContent = shortTime;
-  $("sync-status").title = `${sync.last_message || "就绪"} · 更新于 ${updated || "-"}`;
+function formatShortTime(tsStrOrEpoch) {
+  if (!tsStrOrEpoch) return "--:--";
+  if (typeof tsStrOrEpoch === "number" && tsStrOrEpoch > 0) {
+    const d = new Date(tsStrOrEpoch * 1000);
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+  const s = String(tsStrOrEpoch);
+  return s.length >= 16 ? s.slice(11, 16) : s;
+}
 
-  const warnings = STATE.overview?.warnings || [];
+function renderSyncBadge() {
+  const ov = STATE.overview || {};
+  const drive = ov.drive_sync || {};
+  const meta = ov.sync_meta || {};
+  const src = meta.source_sync || {};
+  const warnings = ov.warnings || [];
+  const pill = $("btn-sync-pill");
+  const dot = $("sync-dot");
+  const label = $("sync-label");
+
+  const isRemoteRefreshing = Boolean(meta.remote_refreshing);
+  const isDriveSyncing = drive.state === "syncing";
+  const isSourceSyncing = Number(src.pending || 0) > 0 || src.state === "syncing";
+  const hasError = drive.state === "error" || src.state === "error" || warnings.length > 0;
+
+  pill.classList.remove("is-syncing", "is-error");
+  dot.className = "sync-dot";
+
+  if (isRemoteRefreshing) {
+    pill.classList.add("is-syncing");
+    dot.classList.add("syncing");
+    label.textContent = "同步 Google 中…";
+  } else if (isSourceSyncing) {
+    pill.classList.add("is-syncing");
+    dot.classList.add("syncing");
+    label.textContent = "回写日程中…";
+  } else if (isDriveSyncing) {
+    pill.classList.add("is-syncing");
+    dot.classList.add("syncing");
+    label.textContent = "同步 Drive 中…";
+  } else if (hasError) {
+    pill.classList.add("is-error");
+    dot.classList.add("error");
+    label.textContent = "同步异常 · 重试";
+  } else {
+    const tLabel = meta.google_synced_at
+      ? formatShortTime(meta.google_synced_at)
+      : formatShortTime(ov.updated_at);
+    label.textContent = drive.state === "disabled" ? `测试模式 ${tLabel}` : `已同步 ${tLabel}`;
+  }
+
+  const tipParts = [
+    drive.last_message || "Drive 就绪",
+    src.last_message && src.last_message !== "就绪" ? src.last_message : "",
+    ov.updated_at ? `更新于 ${ov.updated_at}` : "",
+  ].filter(Boolean);
+  pill.title = `${tipParts.join(" · ")}（点击立即强制刷新）`;
+
   const bar = $("warnings-bar");
   if (warnings.length && !STATE.warningsDismissed) {
     const briefWarn = warnings.map((w) => w.split(":")[0]).join(" · ");
@@ -959,6 +1288,74 @@ function renderSyncBadge() {
   } else {
     bar.classList.add("hidden");
   }
+}
+
+function shouldPollSyncStatus(ov) {
+  if (!ov) return false;
+  const drive = ov.drive_sync || {};
+  const meta = ov.sync_meta || {};
+  const src = meta.source_sync || {};
+  if (drive.state === "disabled") return false;
+  return Boolean(
+    meta.remote_refreshing ||
+    drive.state === "syncing" ||
+    Number(src.pending || 0) > 0 ||
+    src.state === "syncing"
+  );
+}
+
+function startSyncStatusPolling() {
+  if (!STATE.overview || !shouldPollSyncStatus(STATE.overview)) return;
+  if (SYNC_POLL_TIMER) return;
+  SYNC_POLL_COUNT = 0;
+
+  const tick = async () => {
+    SYNC_POLL_TIMER = null;
+    SYNC_POLL_COUNT += 1;
+    if (SYNC_POLL_COUNT > 40) return;
+    try {
+      const st = await apiGet("/api/sync/status");
+      if (!STATE.overview) return;
+      const prevMeta = STATE.overview.sync_meta || {};
+      const prevDrive = STATE.overview.drive_sync || {};
+      const prevSource = prevMeta.source_sync || {};
+
+      STATE.overview.drive_sync = st.drive_sync || prevDrive;
+      STATE.overview.warnings = Array.isArray(st.warnings) ? st.warnings : (STATE.overview.warnings || []);
+      STATE.overview.sync_meta = {
+        ...prevMeta,
+        remote_refreshing: Boolean(st.remote_refreshing),
+        google_synced_at: st.google_synced_at ?? prevMeta.google_synced_at,
+        revision: st.revision ?? prevMeta.revision,
+        source_sync: st.source_sync || prevSource,
+      };
+
+      const driveJustFailed = prevDrive.state === "syncing" && st.drive_sync?.state === "error";
+      const sourceJustFailed =
+        (Number(prevSource.pending || 0) > 0 || prevSource.state === "syncing") &&
+        st.source_sync?.state === "error";
+      if (driveJustFailed || sourceJustFailed) {
+        STATE.warningsDismissed = false;
+        showToast(st.source_sync?.last_error || st.drive_sync?.last_message || "后台同步异常，可点击重试", "error");
+      }
+
+      renderSyncBadge();
+
+      const newRev = Number(st.revision || 0);
+      if (newRev > LAST_KNOWN_REVISION) {
+        LAST_KNOWN_REVISION = newRev;
+        await loadOverview(false, { localOnly: true, silent: true });
+      }
+
+      if (shouldPollSyncStatus(STATE.overview)) {
+        SYNC_POLL_TIMER = setTimeout(tick, 1200);
+      }
+    } catch {
+      // stop quietly on polling error
+    }
+  };
+
+  SYNC_POLL_TIMER = setTimeout(tick, 1000);
 }
 
 function renderCategoryModalList() {
@@ -975,61 +1372,136 @@ function renderCategoryModalList() {
         <button class="btn btn-ghost btn-sm" style="color:var(--danger)" data-delcat="${escapeHtml(c.id)}">删除</button>
       </div>
     `;
-    row.querySelector("[data-rename]").addEventListener("click", async () => {
+    row.querySelector("[data-rename]").addEventListener("click", async (ev) => {
       const nn = prompt(`重命名分类「${c.name}」为：`, c.name);
       if (!nn || !nn.trim()) return;
-      await apiPost("/api/categories/upsert", { action: "rename", id: c.id, name: nn.trim() });
-      showToast(`已重命名为：${nn.trim()}`);
-      await loadOverview(false);
-      renderCategoryModalList();
+      await withButtonBusy(ev.currentTarget, "保存中…", async () => {
+        try {
+          const res = await apiPost("/api/categories/upsert", { action: "rename", id: c.id, name: nn.trim() });
+          if (STATE.overview && res.categories) STATE.overview.categories = res.categories;
+          markLocalSyncing({ drive: true });
+          rerenderBoardAndTimeline();
+          renderCategoryModalList();
+          startSyncStatusPolling();
+          showToast(`已重命名为：${nn.trim()}`, "success");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
     });
-    row.querySelector("[data-delcat]").addEventListener("click", async () => {
+    row.querySelector("[data-delcat]").addEventListener("click", async (ev) => {
       if (!confirm(`删除分类「${c.name}」？其下卡片将保留并移至默认分类。`)) return;
-      try {
-        await apiPost("/api/categories/upsert", { action: "delete", id: c.id });
-        if (STATE.activeCat === c.id) STATE.activeCat = "all";
-        showToast(`已删除分类：${c.name}`);
-        await loadOverview(false);
-        renderCategoryModalList();
-      } catch (err) {
-        showToast(err.message);
-      }
+      await withButtonBusy(ev.currentTarget, "删除中…", async () => {
+        try {
+          const res = await apiPost("/api/categories/upsert", { action: "delete", id: c.id });
+          if (STATE.activeCat === c.id) STATE.activeCat = "all";
+          if (STATE.overview && res.categories) {
+            STATE.overview.categories = res.categories;
+            const fallbackCid = res.categories.some((x) => x.id === "workbench") ? "workbench" : res.categories[0]?.id;
+            for (const p of STATE.overview.projects || []) {
+              if (p.category === c.id && fallbackCid) p.category = fallbackCid;
+            }
+          }
+          markLocalSyncing({ drive: true });
+          rerenderBoardAndTimeline();
+          renderCategoryModalList();
+          startSyncStatusPolling();
+          showToast(`已删除分类：${c.name}`, "success");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
     });
     listEl.appendChild(row);
   }
 }
 
-async function loadOverview(force = false) {
-  $("sync-dot").className = "sync-dot syncing";
+async function loadOverview(force = false, opts = {}) {
+  const { localOnly = false, silent = false } = opts;
+  const reqSeq = ++OVERVIEW_REQ_SEQ;
+  if (!silent && force) {
+    $("btn-sync-pill").classList.add("is-syncing");
+    $("sync-dot").className = "sync-dot syncing";
+    $("sync-label").textContent = "同步中…";
+  }
   try {
-    STATE.overview = await apiGet(`/api/overview?refresh=${force ? "1" : "0"}`);
+    const qs = `refresh=${force ? "1" : "0"}${localOnly ? "&local_only=1" : ""}`;
+    const data = await apiGet(`/api/overview?${qs}`);
+    if (reqSeq !== OVERVIEW_REQ_SEQ) return data;
+    STATE.overview = data;
+    LAST_KNOWN_REVISION = Math.max(LAST_KNOWN_REVISION, Number(data.sync_meta?.revision || 0));
     if (force) STATE.warningsDismissed = false;
+    saveLocalOverviewCache(data);
     renderSyncBadge();
     renderTimeline();
     renderProposed();
     renderProjects();
     renderBrief();
+    startSyncStatusPolling();
+    return data;
   } catch (err) {
-    $("sync-dot").className = "sync-dot error";
-    showToast(`加载失败：${err.message}`);
+    if (!silent) {
+      $("btn-sync-pill").classList.add("is-error");
+      $("sync-dot").className = "sync-dot error";
+      $("sync-label").textContent = "同步异常 · 重试";
+      showToast(`加载失败：${err.message}`, "error");
+    }
+    throw err;
   }
 }
 
-async function saveProjectEdits(extraProgress = "") {
+async function triggerManualRefresh(btn = null) {
+  const pill = $("btn-sync-pill");
+  pill.disabled = true;
+  try {
+    const run = async () => {
+      try {
+        const ov = await loadOverview(true);
+        const evCnt = (ov?.calendar_events || []).length;
+        const tkCnt = (ov?.tasks?.items || []).length;
+        const warnCnt = (ov?.warnings || []).length;
+        if (warnCnt > 0) {
+          showToast(`同步完成，${warnCnt} 项数据源有告警`, "warn");
+        } else {
+          showToast(`已同步最新数据（日程 ${evCnt} 条 · 待办 ${tkCnt} 条）`, "success");
+        }
+      } catch {
+        // loadOverview already notified
+      }
+    };
+    if (btn && btn !== pill) {
+      await withButtonBusy(btn, "重试中…", run);
+    } else {
+      await run();
+    }
+  } finally {
+    pill.disabled = false;
+  }
+}
+
+async function saveProjectEdits(extraProgress = "", triggerBtn = null) {
   const pid = STATE.selectedProjectId;
-  if (!pid) return;
-  const p = (STATE.overview?.projects || []).find((x) => x.id === pid);
-  const lsKind = p?.linked_source?.kind || "";
+  if (!pid || !STATE.overview) return;
+  const p = (STATE.overview.projects || []).find((x) => x.id === pid);
+  if (!p) return;
+
+  const prevProjects = cloneJson(STATE.overview.projects || []);
+  const prevTasks = cloneJson(STATE.overview.tasks || { counts: {}, items: [] });
+
+  const lsKind = p.linked_source?.kind || "";
   const checkedAtts = Array.from(document.querySelectorAll("#detail-attachments input[type='checkbox']:checked"))
     .map((el) => el.dataset.attRef)
     .filter(Boolean);
   const wsDir = $("edit-workspace-dir").value.trim();
+  const nextStatus = $("edit-status").value;
+  const wasActive = p.status !== "done" && p.status !== "archived";
+  const nowCompleted = nextStatus === "done" || nextStatus === "archived";
 
   const payload = {
     action: "update",
     id: pid,
     name: $("drawer-title").textContent.trim(),
-    status: $("edit-status").value,
+    status: nextStatus,
     category: $("edit-category").value,
     background: $("edit-background").value.trim(),
     goal: $("edit-goal").value.trim(),
@@ -1044,6 +1516,7 @@ async function saveProjectEdits(extraProgress = "") {
     const eVal = $("edit-end-time").value.trim();
     if (sVal) payload.start_at = sVal.length === 16 ? `${sVal}:00+08:00` : sVal;
     if (eVal) payload.end_at = eVal.length === 16 ? `${eVal}:00+08:00` : eVal;
+    payload.location = $("edit-event-location").value.trim();
   } else {
     if (lsKind === "task") {
       payload.due_at = $("edit-task-due").value.trim();
@@ -1051,10 +1524,68 @@ async function saveProjectEdits(extraProgress = "") {
     payload.deadline_at = $("edit-deadline-date").value.trim();
   }
 
-  await apiPost("/api/projects/upsert", payload);
-  showToast("已保存并同步 Drive（含绑定日程与时间）");
-  await loadOverview(false);
-  openProjectDrawer(pid, "progress");
+  // Optimistic local state update
+  p.name = payload.name;
+  p.status = nextStatus;
+  p.category = payload.category;
+  p.background = payload.background;
+  p.goal = payload.goal;
+  p.workspace_dir = wsDir;
+  p.local_file_path = wsDir;
+  p.next_actions = payload.next_actions.map((x) => x.trim()).filter(Boolean);
+  p.blockers = payload.blockers.map((x) => x.trim()).filter(Boolean);
+  p.attachments = checkedAtts;
+  if (extraProgress) {
+    p.completed = p.completed || [];
+    p.completed.push(`${formatNowStamp()} ${extraProgress}`);
+  }
+  if (lsKind === "event" && p.linked_source) {
+    if (payload.start_at) p.linked_source.due_at = payload.start_at;
+    if (payload.end_at) p.linked_source.end_at = payload.end_at;
+    p.linked_source.location = payload.location;
+  } else if (lsKind === "task" && p.linked_source) {
+    p.linked_source.due_at = payload.due_at;
+    p.deadline_at = payload.deadline_at;
+  } else {
+    p.deadline_at = payload.deadline_at;
+  }
+
+  if (nowCompleted && lsKind === "task" && p.linked_source?.item_id) {
+    const tid = p.linked_source.item_id;
+    STATE.overview.tasks.items = (STATE.overview.tasks?.items || []).filter((t) => t.id !== tid);
+  }
+  if (wasActive && nowCompleted) {
+    closeProjectDrawer();
+  }
+  markLocalSyncing({ drive: true, source: Boolean(p.linked_source) });
+  rerenderBoardAndTimeline();
+
+  return withButtonBusy(triggerBtn, "保存中…", async () => {
+    try {
+      const res = await apiPost("/api/projects/upsert", payload);
+      if (res.project) {
+        upsertLocalProject(res.project);
+      }
+      if (extraProgress) $("quick-progress-input").value = "";
+      rerenderBoardAndTimeline();
+      if (STATE.selectedProjectId === pid && res.project) {
+        renderDrawerBoundChip(res.project);
+        $("btn-toggle-done-project").textContent =
+          (res.project.status === "done" || res.project.status === "archived") ? "恢复进行中" : "✓ 标记完成";
+        const comp = res.project.completed || [];
+        $("completed-count").textContent = comp.length;
+        $("detail-completed").innerHTML = comp.map((c) => `<li>${escapeHtml(c)}</li>`).join("") || "<li>暂无记录</li>";
+      }
+      startSyncStatusPolling();
+      showToast("已保存并同步 Drive（含绑定日程与时间）", "success");
+    } catch (err) {
+      STATE.overview.projects = prevProjects;
+      STATE.overview.tasks = prevTasks;
+      rerenderBoardAndTimeline();
+      showToast(`保存失败：${err.message}`, "error");
+      throw err;
+    }
+  });
 }
 
 // Drag & drop onto main board
@@ -1083,12 +1614,19 @@ dropZone.addEventListener("drop", async (ev) => {
 
 // Event bindings
 document.querySelectorAll("[data-close]").forEach((el) => {
-  el.addEventListener("click", () => $(el.dataset.close).classList.add("hidden"));
+  el.addEventListener("click", () => {
+    if (el.dataset.close === "project-drawer") {
+      closeProjectDrawer();
+    } else {
+      $(el.dataset.close).classList.add("hidden");
+    }
+  });
 });
 
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") {
-    ["project-drawer", "brief-drawer", "chat-drawer", "new-modal", "cat-modal", "wechat-proposals-modal", "wechat-logs-modal", "source-detail-modal", "paste-text-modal"].forEach((id) => {
+    closeProjectDrawer();
+    ["brief-drawer", "chat-drawer", "new-modal", "cat-modal", "wechat-proposals-modal", "import-modal", "source-detail-modal"].forEach((id) => {
       const el = $(id);
       if (el) el.classList.add("hidden");
     });
@@ -1131,16 +1669,26 @@ async function commitInlineRename() {
   titleEl.classList.remove("hidden");
   if (!newName || newName === oldName) return;
   const pid = STATE.selectedProjectId;
-  if (!pid) return;
+  if (!pid || !STATE.overview) return;
+
+  const prevProjects = cloneJson(STATE.overview.projects || []);
   titleEl.textContent = newName;
+  const card = (STATE.overview.projects || []).find((x) => x.id === pid);
+  if (card) card.name = newName;
+  markLocalSyncing({ drive: true, source: Boolean(card?.linked_source) });
+  rerenderBoardAndTimeline();
+
   try {
-    await apiPost("/api/projects/upsert", { action: "update", id: pid, name: newName });
-    showToast("已重命名并同步 Drive（含绑定日程）");
-    await loadOverview(false);
-    openProjectDrawer(pid, "progress");
+    const res = await apiPost("/api/projects/upsert", { action: "update", id: pid, name: newName });
+    if (res.project) upsertLocalProject(res.project);
+    rerenderBoardAndTimeline();
+    startSyncStatusPolling();
+    showToast("已重命名并同步 Drive（含绑定日程）", "success");
   } catch (err) {
+    STATE.overview.projects = prevProjects;
     titleEl.textContent = oldName;
-    showToast(`重命名失败：${err.message}`);
+    rerenderBoardAndTimeline();
+    showToast(`重命名失败：${err.message}`, "error");
   }
 }
 
@@ -1159,29 +1707,26 @@ $("drawer-title-input").addEventListener("blur", commitInlineRename);
 // Workspace directory actions
 $("btn-pick-workspace").addEventListener("click", async () => {
   const btn = $("btn-pick-workspace");
-  btn.disabled = true;
-  btn.textContent = "选择中…";
-  try {
-    const res = await apiPost("/api/system/pick-folder", {});
-    if (res.ok && res.path) {
-      $("edit-workspace-dir").value = res.path;
-      await saveProjectEdits("");
-    } else if (res.error) {
-      showToast(res.error);
+  await withButtonBusy(btn, "选择中…", async () => {
+    try {
+      const res = await apiPost("/api/system/pick-folder", {});
+      if (res.ok && res.path) {
+        $("edit-workspace-dir").value = res.path;
+        await saveProjectEdits("");
+      } else if (res.error) {
+        showToast(res.error, "warn");
+      }
+    } catch (err) {
+      showToast(`选文件夹失败：${err.message}`, "error");
     }
-  } catch (err) {
-    showToast(`选文件夹失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "选文件夹";
-  }
+  });
 });
 
 $("btn-copy-workspace").addEventListener("click", async () => {
   const path = $("edit-workspace-dir").value.trim();
   if (!path) return showToast("工作区目录为空");
   await navigator.clipboard.writeText(path);
-  showToast("已复制工作区路径");
+  showToast("已复制工作区路径", "success");
 });
 
 $("btn-open-workspace").addEventListener("click", async () => {
@@ -1190,7 +1735,7 @@ $("btn-open-workspace").addEventListener("click", async () => {
   try {
     await apiPost("/api/system/open-path", { path });
   } catch (err) {
-    showToast(`打开失败：${err.message}`);
+    showToast(`打开失败：${err.message}`, "error");
   }
 });
 
@@ -1199,43 +1744,54 @@ $("btn-link-local-att").addEventListener("click", async () => {
   const pid = STATE.selectedProjectId;
   if (!pid) return;
   const btn = $("btn-link-local-att");
-  btn.disabled = true;
-  btn.textContent = "选择中…";
-  try {
-    const pick = await apiPost("/api/system/pick-files", {});
-    if (!pick.ok) {
-      if (pick.error) showToast(pick.error);
-      return;
+  await withButtonBusy(btn, "选择中…", async () => {
+    try {
+      const pick = await apiPost("/api/system/pick-files", {});
+      if (!pick.ok) {
+        if (pick.error) showToast(pick.error, "warn");
+        return;
+      }
+      if (!pick.files?.length) return;
+      const res = await apiPost("/api/attachments/link-local", {
+        project_id: pid,
+        files: pick.files,
+      });
+      if (res.suggested_workspace_dir) {
+        showToast(`已关联 ${res.added.length} 份原路径文件，并自动设置工作区为母文件夹`, "success");
+      } else {
+        showToast(`已关联 ${res.added.length} 份原路径参考文件（零拷贝）`, "success");
+      }
+      await loadOverview(false, { localOnly: true });
+      openProjectDrawer(pid, "progress");
+    } catch (err) {
+      showToast(`关联失败：${err.message}`, "error");
     }
-    if (!pick.files?.length) return;
-    const res = await apiPost("/api/attachments/link-local", {
-      project_id: pid,
-      files: pick.files,
-    });
-    if (res.suggested_workspace_dir) {
-      showToast(`已关联 ${res.added.length} 份原路径文件，并自动设置工作区为母文件夹`);
-    } else {
-      showToast(`已关联 ${res.added.length} 份原路径参考文件（零拷贝）`);
-    }
-    await loadOverview(false);
-    openProjectDrawer(pid, "progress");
-  } catch (err) {
-    showToast(`关联失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "+ 添加本机文件（原路径）";
-  }
+  });
 });
 
-$("btn-reanalyze-wechat").addEventListener("click", async () => {
+// Smart Import modal (unified Paste + WeChat)
+function setWechatCollectStatus(msg, type = "info") {
+  const box = $("wechat-collect-status");
+  if (!box) return;
+  if (!msg) {
+    box.textContent = "";
+    box.className = "import-status-banner hidden";
+    return;
+  }
+  box.textContent = msg;
+  box.className = "import-status-banner";
+  if (type === "error") box.classList.add("is-error");
+  else if (type === "success") box.classList.add("is-success");
+}
+
+async function loadWechatLogsIntoImportModal() {
   const listEl = $("wechat-logs-list");
   listEl.innerHTML = `<div class="meta-text">正在读取最近增量微信记录…</div>`;
-  $("wechat-logs-modal").classList.remove("hidden");
   try {
     const res = await apiGet("/api/wechat/recent-logs");
     const logs = res.logs || [];
     if (!logs.length) {
-      listEl.innerHTML = `<div class="meta-text">暂无增量微信记录，请先点击「采集微信」。</div>`;
+      listEl.innerHTML = `<div class="meta-text">暂无增量微信记录，请点击上方按钮采集微信。</div>`;
       return;
     }
     listEl.innerHTML = "";
@@ -1247,43 +1803,68 @@ $("btn-reanalyze-wechat").addEventListener("click", async () => {
           <strong>${escapeHtml(lg.filename)}</strong>
           <div class="meta-text">${escapeHtml(lg.mtime)} · ${Math.max(1, Math.round((lg.size_bytes || 0) / 1024))} KB</div>
         </div>
-        <button class="btn btn-primary btn-sm">AI 识别</button>
+        <button class="btn btn-subtle btn-sm" type="button">AI 识别</button>
       `;
       row.querySelector("button").addEventListener("click", async (ev) => {
         const b = ev.currentTarget;
-        b.disabled = true;
-        b.textContent = "分析中…";
-        try {
-          const aiRes = await apiPost("/api/wechat/analyze-proposals", { md_path: lg.md_path });
-          $("wechat-logs-modal").classList.add("hidden");
-          if (aiRes.ok && Array.isArray(aiRes.proposals) && aiRes.proposals.length > 0) {
-            STATE.wechatProposals = aiRes.proposals;
-            $("wechat-proposals-sub").textContent = `已从 ${lg.filename} 识别出 ${aiRes.proposals.length} 张候选卡片，可修改/删除并补充「本地文件路径：」后采纳。`;
-            renderWechatProposals();
-            $("wechat-proposals-modal").classList.remove("hidden");
-          } else if (aiRes.ok) {
-            showToast(`${lg.filename} 中无新增待办或日程`);
-          } else {
-            showToast(`AI 识别失败：${aiRes.error || "LLM 暂不可用"}`);
+        await withButtonBusy(b, "分析中…", async () => {
+          setWechatCollectStatus(`正在 AI 分析 ${lg.filename}…`, "info");
+          try {
+            const aiRes = await apiPost("/api/wechat/analyze-proposals", { md_path: lg.md_path });
+            if (aiRes.ok && Array.isArray(aiRes.proposals) && aiRes.proposals.length > 0) {
+              $("import-modal").classList.add("hidden");
+              setWechatCollectStatus("");
+              STATE.wechatProposals = aiRes.proposals;
+              $("wechat-proposals-sub").textContent = `已从 ${lg.filename} 识别出 ${aiRes.proposals.length} 张候选卡片，可修改/删除并补充「本地文件路径：」后采纳。`;
+              renderWechatProposals();
+              $("wechat-proposals-modal").classList.remove("hidden");
+            } else if (aiRes.ok) {
+              setWechatCollectStatus(`${lg.filename} 中无新增待办或日程。`, "success");
+              showToast(`${lg.filename} 中无新增待办或日程`);
+            } else {
+              setWechatCollectStatus(`AI 识别失败：${aiRes.error || "LLM 暂不可用"}`, "error");
+              showToast(`AI 识别失败：${aiRes.error || "LLM 暂不可用"}`, "error");
+            }
+          } catch (err) {
+            setWechatCollectStatus(`AI 识别出错：${err.message}`, "error");
+            showToast(`AI 识别出错：${err.message}`, "error");
           }
-        } catch (err) {
-          showToast(`AI 识别出错：${err.message}`);
-        } finally {
-          b.disabled = false;
-          b.textContent = "AI 识别";
-        }
+        });
       });
       listEl.appendChild(row);
     }
   } catch (err) {
     listEl.innerHTML = `<div class="meta-text">读取失败：${escapeHtml(err.message)}</div>`;
   }
+}
+
+function switchImportTab(tabName) {
+  document.querySelectorAll(".itab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.itab === tabName);
+  });
+  $("itab-paste").classList.toggle("hidden", tabName !== "paste");
+  $("itab-wechat").classList.toggle("hidden", tabName !== "wechat");
+  if (tabName === "paste") {
+    $("paste-source-text").focus();
+  } else {
+    loadWechatLogsIntoImportModal();
+  }
+}
+
+document.querySelectorAll(".itab").forEach((btn) => {
+  btn.addEventListener("click", () => switchImportTab(btn.dataset.itab));
 });
 
-$("btn-clear-filter").addEventListener("click", () => {
-  STATE.selectedProjectId = null;
-  renderTimeline();
-  renderProjects();
+$("btn-smart-import").addEventListener("click", () => {
+  $("paste-source-text").value = "";
+  const errBox = $("paste-error-msg");
+  if (errBox) {
+    errBox.textContent = "";
+    errBox.classList.add("hidden");
+  }
+  setWechatCollectStatus("");
+  $("import-modal").classList.remove("hidden");
+  switchImportTab("paste");
 });
 
 document.querySelectorAll(".dtab").forEach((btn) => {
@@ -1299,9 +1880,8 @@ document.querySelectorAll(".btab").forEach((btn) => {
   });
 });
 
-$("dispatch-channel").addEventListener("change", updateDispatchChannelUI);
-$("btn-refresh").addEventListener("click", () => loadOverview(true));
-$("btn-retry-warnings").addEventListener("click", () => loadOverview(true));
+$("btn-sync-pill").addEventListener("click", () => triggerManualRefresh($("btn-sync-pill")));
+$("btn-retry-warnings").addEventListener("click", () => triggerManualRefresh($("btn-retry-warnings")));
 $("btn-dismiss-warnings").addEventListener("click", () => {
   STATE.warningsDismissed = true;
   $("warnings-bar").classList.add("hidden");
@@ -1427,7 +2007,7 @@ function renderWechatProposals() {
           <input type="text" class="prop-goal" value="${escapeHtml(p.goal || "")}" />
         </label>
         <div class="proposal-grid-2">
-          <label class="proposal-field">
+          <label class="proposal-field ${isAppend ? "hidden" : ""}">
             <span>[进展]（每行一条）</span>
             <textarea class="prop-progress" rows="2">${escapeHtml((p.progress || []).join("\n"))}</textarea>
           </label>
@@ -1483,27 +2063,26 @@ function renderWechatProposals() {
       const idx = Number(btn.closest(".proposal-card").dataset.idx);
       const item = STATE.wechatProposals[idx];
       if (!item) return;
-      btn.disabled = true;
-      btn.textContent = "同步中…";
-      try {
-        const res = await apiPost("/api/wechat/adopt-proposals", { proposals: [item] });
-        if (res.adopted && res.adopted.length) {
-          STATE.wechatProposals.splice(idx, 1);
-          renderWechatProposals();
-          await loadOverview(true);
-          showToast(`已采纳「${item.summary}」并同步至左栏与 Google`);
-          if (!STATE.wechatProposals.length) {
-            $("wechat-proposals-modal").classList.add("hidden");
+      await withButtonBusy(btn, "同步中…", async () => {
+        try {
+          const res = await apiPost("/api/wechat/adopt-proposals", { proposals: [item] });
+          if (res.adopted && res.adopted.length) {
+            STATE.wechatProposals.splice(idx, 1);
+            renderWechatProposals();
+            for (const c of res.created_projects || []) upsertLocalProject(c, { prepend: true });
+            for (const u of res.updated_projects || []) upsertLocalProject(u);
+            await loadOverview(false, { localOnly: true });
+            showToast(`已采纳「${item.summary}」并同步至左栏与 Google`, "success");
+            if (!STATE.wechatProposals.length) {
+              $("wechat-proposals-modal").classList.add("hidden");
+            }
+          } else {
+            showToast(`采纳失败：${(res.errors || []).join("；") || "未知错误"}`, "error");
           }
-        } else {
-          showToast(`采纳失败：${(res.errors || []).join("；") || "未知错误"}`);
+        } catch (err) {
+          showToast(`采纳失败：${err.message}`, "error");
         }
-      } catch (err) {
-        showToast(`采纳失败：${err.message}`);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "采纳此卡";
-      }
+      });
     });
   });
 }
@@ -1512,61 +2091,68 @@ $("btn-adopt-all-proposals").addEventListener("click", async () => {
   syncProposalInputsToState();
   if (!STATE.wechatProposals.length) return;
   const btn = $("btn-adopt-all-proposals");
-  btn.disabled = true;
-  btn.textContent = "同步到 Google 中…";
-  try {
-    const res = await apiPost("/api/wechat/adopt-proposals", { proposals: STATE.wechatProposals });
-    const okCount = (res.adopted || []).length;
-    const errList = res.errors || [];
-    if (okCount > 0) {
-      await loadOverview(true);
+  const totalCount = STATE.wechatProposals.length;
+  await withButtonBusy(btn, `同步 ${totalCount} 张到 Google 中…`, async () => {
+    try {
+      const res = await apiPost("/api/wechat/adopt-proposals", { proposals: STATE.wechatProposals });
+      const okCount = (res.adopted || []).length;
+      const errList = res.errors || [];
+      if (okCount > 0) {
+        for (const c of res.created_projects || []) upsertLocalProject(c, { prepend: true });
+        for (const u of res.updated_projects || []) upsertLocalProject(u);
+        await loadOverview(false, { localOnly: true });
+      }
+      if (!errList.length) {
+        STATE.wechatProposals = [];
+        $("wechat-proposals-modal").classList.add("hidden");
+        showToast(`已全部采纳 ${okCount} 张卡片，并同步至左栏与 Google 日历/Tasks`, "success");
+      } else {
+        const adoptedSummaries = new Set((res.adopted || []).map((a) => a.summary));
+        STATE.wechatProposals = STATE.wechatProposals.filter((p) => !adoptedSummaries.has(p.summary));
+        renderWechatProposals();
+        showToast(`成功 ${okCount} 张，失败 ${errList.length} 张：${errList[0]}`, "warn");
+      }
+    } catch (err) {
+      showToast(`批量采纳失败：${err.message}`, "error");
     }
-    if (!errList.length) {
-      STATE.wechatProposals = [];
-      $("wechat-proposals-modal").classList.add("hidden");
-      showToast(`已全部采纳 ${okCount} 张卡片，并同步至左栏与 Google 日历/Tasks`);
-    } else {
-      const adoptedSummaries = new Set((res.adopted || []).map((a) => a.summary));
-      STATE.wechatProposals = STATE.wechatProposals.filter((p) => !adoptedSummaries.has(p.summary));
-      renderWechatProposals();
-      showToast(`成功 ${okCount} 张，失败 ${errList.length} 张：${errList[0]}`);
-    }
-  } catch (err) {
-    showToast(`批量采纳失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "全部采纳并同步 Google";
-  }
+  });
 });
 
 $("btn-collect").addEventListener("click", async () => {
   const btn = $("btn-collect");
-  btn.disabled = true;
-  btn.textContent = "采集中…";
-  try {
-    const res = await apiPost("/api/collect/wechat", {});
-    showToast(`采集完成：主归档 ${res.total_messages} 条，附件 ${res.attachments_summary?.eligible_extracted || 0} 份`);
-    await loadOverview(false);
-    if (res.total_messages > 0 && res.md_path) {
-      btn.textContent = "AI 分析中…";
-      const aiRes = await apiPost("/api/wechat/analyze-proposals", { md_path: res.md_path });
-      if (aiRes.ok && Array.isArray(aiRes.proposals) && aiRes.proposals.length > 0) {
-        STATE.wechatProposals = aiRes.proposals;
-        $("wechat-proposals-sub").textContent = `本次从增量微信记录识别出 ${aiRes.proposals.length} 张候选卡片，可修改/删除并补充「本地文件路径：」后采纳。`;
-        renderWechatProposals();
-        $("wechat-proposals-modal").classList.remove("hidden");
-      } else if (aiRes.ok) {
-        showToast("AI 分析完成：本次增量记录无新增待办或日程");
+  await withButtonBusy(btn, "采集中…", async () => {
+    setWechatCollectStatus("1/2 正在增量采集微信消息与附件…", "info");
+    try {
+      const res = await apiPost("/api/collect/wechat", {});
+      showToast(`采集完成：主归档 ${res.total_messages} 条，附件 ${res.attachments_summary?.eligible_extracted || 0} 份`, "success");
+      await loadOverview(false, { localOnly: true });
+      await loadWechatLogsIntoImportModal();
+      if (res.total_messages > 0 && res.md_path) {
+        setWechatCollectStatus(`2/2 已采集 ${res.total_messages} 条消息，正在 AI 识别候选卡…`, "info");
+        btn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>AI 分析中…`;
+        const aiRes = await apiPost("/api/wechat/analyze-proposals", { md_path: res.md_path });
+        if (aiRes.ok && Array.isArray(aiRes.proposals) && aiRes.proposals.length > 0) {
+          $("import-modal").classList.add("hidden");
+          setWechatCollectStatus("");
+          STATE.wechatProposals = aiRes.proposals;
+          $("wechat-proposals-sub").textContent = `本次从增量微信记录识别出 ${aiRes.proposals.length} 张候选卡片，可修改/删除并补充「本地文件路径：」后采纳。`;
+          renderWechatProposals();
+          $("wechat-proposals-modal").classList.remove("hidden");
+        } else if (aiRes.ok) {
+          setWechatCollectStatus("采集并分析完成：本次增量记录无新增待办或日程。", "success");
+          showToast("AI 分析完成：本次增量记录无新增待办或日程");
+        } else {
+          setWechatCollectStatus(`采集已完成，但 AI 识别跳过：${aiRes.error || "LLM 暂不可用"}`, "error");
+          showToast(`AI 识别跳过：${aiRes.error || "LLM 暂不可用"}`, "warn");
+        }
       } else {
-        showToast(`AI 识别跳过：${aiRes.error || "LLM 暂不可用"}`);
+        setWechatCollectStatus("采集完成：暂无新的增量微信消息。", "success");
       }
+    } catch (err) {
+      setWechatCollectStatus(`采集出错：${err.message}`, "error");
+      showToast(`采集出错：${err.message}`, "error");
     }
-  } catch (err) {
-    showToast(`采集出错：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "采集微信";
-  }
+  });
 });
 
 $("btn-brief").addEventListener("click", () => $("brief-drawer").classList.remove("hidden"));
@@ -1579,29 +2165,71 @@ $("btn-manage-cats").addEventListener("click", () => {
 
 $("btn-add-cat").addEventListener("click", async () => {
   const name = $("new-cat-name").value.trim();
-  if (!name) return showToast("请输入分类名称");
-  try {
-    await apiPost("/api/categories/upsert", { action: "create", name });
-    $("new-cat-name").value = "";
-    showToast(`已新增分类：${name}`);
-    await loadOverview(false);
-    renderCategoryModalList();
-  } catch (err) {
-    showToast(err.message);
-  }
+  if (!name) return showToast("请输入分类名称", "warn");
+  await withButtonBusy($("btn-add-cat"), "创建中…", async () => {
+    try {
+      const res = await apiPost("/api/categories/upsert", { action: "create", name });
+      $("new-cat-name").value = "";
+      if (STATE.overview && res.categories) STATE.overview.categories = res.categories;
+      markLocalSyncing({ drive: true });
+      rerenderBoardAndTimeline();
+      renderCategoryModalList();
+      startSyncStatusPolling();
+      showToast(`已新增分类：${name}`, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
 });
 
 $("btn-quick-progress").addEventListener("click", async () => {
+  const pid = STATE.selectedProjectId;
   const text = $("quick-progress-input").value.trim();
-  if (!text) return showToast("请输入进展内容");
-  try {
-    await saveProjectEdits(text);
-  } catch (err) {
-    showToast(`记录失败：${err.message}`);
-  }
+  if (!text) return showToast("请输入进展内容", "warn");
+  if (!pid || !STATE.overview) return;
+  const p = (STATE.overview.projects || []).find((x) => x.id === pid);
+  if (!p) return;
+
+  const prevProjects = cloneJson(STATE.overview.projects || []);
+  const optimisticLine = `${formatNowStamp()} ${text}`;
+  p.completed = p.completed || [];
+  p.completed.push(optimisticLine);
+  $("quick-progress-input").value = "";
+  $("completed-count").textContent = p.completed.length;
+  $("detail-completed").innerHTML = p.completed.map((c) => `<li>${escapeHtml(c)}</li>`).join("") || "<li>暂无记录</li>";
+  markLocalSyncing({ drive: true, source: Boolean(p.linked_source) });
+  rerenderBoardAndTimeline();
+
+  await withButtonBusy($("btn-quick-progress"), "记录中…", async () => {
+    try {
+      const res = await apiPost("/api/projects/upsert", {
+        action: "update",
+        id: pid,
+        add_progress: text,
+      });
+      if (res.project) {
+        upsertLocalProject(res.project);
+        const comp = res.project.completed || [];
+        $("completed-count").textContent = comp.length;
+        $("detail-completed").innerHTML = comp.map((c) => `<li>${escapeHtml(c)}</li>`).join("") || "<li>暂无记录</li>";
+      }
+      rerenderBoardAndTimeline();
+      startSyncStatusPolling();
+      showToast("已记录进展并同步", "success");
+    } catch (err) {
+      STATE.overview.projects = prevProjects;
+      $("quick-progress-input").value = text;
+      const oldCard = STATE.overview.projects.find((x) => x.id === pid);
+      const comp = oldCard?.completed || [];
+      $("completed-count").textContent = comp.length;
+      $("detail-completed").innerHTML = comp.map((c) => `<li>${escapeHtml(c)}</li>`).join("") || "<li>暂无记录</li>";
+      rerenderBoardAndTimeline();
+      showToast(`记录失败：${err.message}`, "error");
+    }
+  });
 });
 
-$("quick-progress-input").addEventListener("keydown", async (ev) => {
+$("quick-progress-input").addEventListener("keydown", (ev) => {
   if (ev.key === "Enter") {
     ev.preventDefault();
     $("btn-quick-progress").click();
@@ -1610,19 +2238,21 @@ $("quick-progress-input").addEventListener("keydown", async (ev) => {
 
 $("btn-save-project").addEventListener("click", async () => {
   try {
-    await saveProjectEdits($("quick-progress-input").value.trim());
-  } catch (err) {
-    showToast(`保存失败：${err.message}`);
+    await saveProjectEdits($("quick-progress-input").value.trim(), $("btn-save-project"));
+  } catch {
+    // toast shown inside saveProjectEdits
   }
 });
 
-$("btn-archive-project").addEventListener("click", async () => {
+$("btn-toggle-done-project").addEventListener("click", () => {
   const pid = STATE.selectedProjectId;
-  if (!pid) return;
-  await apiPost("/api/projects/upsert", { action: "update", id: pid, status: "archived" });
-  $("project-drawer").classList.add("hidden");
-  showToast("已归档结项并同步 Drive");
-  await loadOverview(false);
+  if (!pid || !STATE.overview) return;
+  const p = (STATE.overview.projects || []).find((x) => x.id === pid);
+  if (!p) return;
+  const isDoneOrArchived = p.status === "done" || p.status === "archived";
+  const nextStatus = isDoneOrArchived ? "in_progress" : "done";
+  const msg = isDoneOrArchived ? `已恢复「${p.name}」为进行中` : `已完成「${p.name}」`;
+  changeCardStatusOptimistic(pid, nextStatus, msg, $("btn-toggle-done-project"));
 });
 
 $("btn-delete-project").addEventListener("click", async () => {
@@ -1634,59 +2264,65 @@ $("btn-delete-project").addEventListener("click", async () => {
 
 $("btn-create-project").addEventListener("click", async () => {
   const name = $("new-name").value.trim();
-  if (!name) return showToast("请输入事务名称");
-  await apiPost("/api/projects/upsert", {
-    action: "create",
-    name,
-    category: $("new-category").value,
-    status: $("new-status").value,
-    background: $("new-background").value.trim(),
-    goal: $("new-goal").value.trim(),
-    next_actions: $("new-next").value.split(/\r?\n/),
+  if (!name) return showToast("请输入事务名称", "warn");
+  await withButtonBusy($("btn-create-project"), "创建中…", async () => {
+    try {
+      const res = await apiPost("/api/projects/upsert", {
+        action: "create",
+        name,
+        category: $("new-category").value,
+        status: $("new-status").value,
+        background: $("new-background").value.trim(),
+        goal: $("new-goal").value.trim(),
+        next_actions: $("new-next").value.split(/\r?\n/),
+      });
+      if (res.project) upsertLocalProject(res.project, { prepend: true });
+      $("new-modal").classList.add("hidden");
+      $("new-name").value = "";
+      $("new-background").value = "";
+      $("new-goal").value = "";
+      $("new-next").value = "";
+      markLocalSyncing({ drive: true });
+      rerenderBoardAndTimeline();
+      startSyncStatusPolling();
+      showToast("已创建新事务并同步 Drive", "success");
+    } catch (err) {
+      showToast(`创建失败：${err.message}`, "error");
+    }
   });
-  $("new-modal").classList.add("hidden");
-  $("new-name").value = "";
-  $("new-background").value = "";
-  $("new-goal").value = "";
-  $("new-next").value = "";
-  showToast("已创建新事务并同步 Drive");
-  await loadOverview(false);
 });
 
 $("btn-gen-prompt").addEventListener("click", async () => {
-  if (!STATE.selectedAgents.length) return showToast("请先勾选至少 1 个 Agent");
+  if (!STATE.selectedAgents.length) return showToast("请先勾选至少 1 个 Agent", "warn");
   const btn = $("btn-gen-prompt");
-  btn.disabled = true;
-  btn.textContent = "生成中…";
-  try {
-    const checkedAtts = Array.from(document.querySelectorAll("#detail-attachments input[type='checkbox']:checked"))
-      .map((el) => el.dataset.attRef)
-      .filter(Boolean);
-    const res = await apiPost("/api/llm/generate-prompt", {
-      project_id: STATE.selectedProjectId,
-      agents: STATE.selectedAgents,
-      lead_agent: STATE.selectedAgents.length > 1 ? $("dispatch-lead").value : STATE.selectedAgents[0],
-      channel: $("dispatch-channel").value,
-      objective: $("dispatch-objective").value,
-      attachments: checkedAtts,
-    });
-    $("dispatch-prompt-text").value = res.prompt || "";
-    autoResizeTextarea($("dispatch-prompt-text"));
-    const modelLabel = res.model_used || (res.mode === "gemini_cli" ? "Gemini" : "本地标准模板");
-    const meta = res.mode === "gemini_cli"
-      ? `${modelLabel} 生成 · 匹配技能: ${(res.matched_skills || []).join(", ") || "无"}`
-      : "已按事务画像与选定附件拼装提示词";
-    $("gen-prompt-meta").textContent = meta;
-    saveCurrentDispatchDraft(STATE.selectedProjectId, {
-      lastGeneratedPrompt: res.prompt || "",
-      lastSelectedSkills: res.matched_skills || [],
-    });
-  } catch (err) {
-    showToast(`生成失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "生成派单提示词";
-  }
+  await withButtonBusy(btn, "生成中…", async () => {
+    try {
+      const checkedAtts = Array.from(document.querySelectorAll("#detail-attachments input[type='checkbox']:checked"))
+        .map((el) => el.dataset.attRef)
+        .filter(Boolean);
+      const res = await apiPost("/api/llm/generate-prompt", {
+        project_id: STATE.selectedProjectId,
+        agents: STATE.selectedAgents,
+        lead_agent: STATE.selectedAgents.length > 1 ? $("dispatch-lead").value : STATE.selectedAgents[0],
+        channel: $("dispatch-channel").value,
+        objective: $("dispatch-objective").value,
+        attachments: checkedAtts,
+      });
+      $("dispatch-prompt-text").value = res.prompt || "";
+      autoResizeTextarea($("dispatch-prompt-text"));
+      const modelLabel = res.model_used || (res.mode === "gemini_cli" ? "Gemini" : "本地标准模板");
+      const meta = res.mode === "gemini_cli"
+        ? `${modelLabel} 生成 · 匹配技能: ${(res.matched_skills || []).join(", ") || "无"}`
+        : "已按事务画像与选定附件拼装提示词";
+      $("gen-prompt-meta").textContent = meta;
+      saveCurrentDispatchDraft(STATE.selectedProjectId, {
+        lastGeneratedPrompt: res.prompt || "",
+        lastSelectedSkills: res.matched_skills || [],
+      });
+    } catch (err) {
+      showToast(`生成失败：${err.message}`, "error");
+    }
+  });
 });
 
 async function loadProjectDispatchHistory(pid) {
@@ -1729,95 +2365,91 @@ async function loadProjectDispatchHistory(pid) {
 
 async function loadOrcaDispatchResult(pid, btn) {
   const box = btn.nextElementSibling;
-  const query = new URLSearchParams({project_id: pid, dispatch_id: btn.dataset.orcaDispatch});
-  btn.disabled = true;
-  try {
-    const res = await apiGet(`/api/orca/dispatch-status?${query}`);
-    const states = {working: "运行中", blocked: "受阻", waiting: "等待输入", done: "本轮结束", unknown: "未知"};
-    const terminals = {running: "终端运行中", exited: "终端已退出", unknown: "终端状态未知"};
-    const info = [states[res.state] || res.state, terminals[res.terminal_status], res.warning].filter(Boolean);
-    box.innerHTML = `
-      <p class="meta-text">${escapeHtml(info.join(" · "))}</p>
-      ${res.output ? `<pre tabindex="0" aria-label="Orca 会话输出">${escapeHtml(res.output)}</pre>` : ""}
-      <form>
-        <label>回填进展<textarea rows="3" placeholder="核对会话输出后填写本次进展" required></textarea></label>
-        <button class="btn" type="submit">追加到卡片</button>
-      </form>`;
-    const form = box.querySelector("form");
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const field = form.querySelector("textarea");
-      const progress = field.value.trim();
-      if (!progress) return;
-      const submit = form.querySelector("button");
-      submit.disabled = true;
-      try {
-        await apiPost("/api/projects/upsert", {
-          action: "update", actor: "agent", id: pid,
-          add_progress: `Orca ${btn.dataset.orcaDispatch}：${progress}`,
+  const query = new URLSearchParams({ project_id: pid, dispatch_id: btn.dataset.orcaDispatch });
+  await withButtonBusy(btn, "读取中…", async () => {
+    try {
+      const res = await apiGet(`/api/orca/dispatch-status?${query}`);
+      const states = { working: "运行中", blocked: "受阻", waiting: "等待输入", done: "本轮结束", unknown: "未知" };
+      const terminals = { running: "终端运行中", exited: "终端已退出", unknown: "终端状态未知" };
+      const info = [states[res.state] || res.state, terminals[res.terminal_status], res.warning].filter(Boolean);
+      box.innerHTML = `
+        <p class="meta-text">${escapeHtml(info.join(" · "))}</p>
+        ${res.output ? `<pre tabindex="0" aria-label="Orca 会话输出">${escapeHtml(res.output)}</pre>` : ""}
+        <form>
+          <label>回填进展<textarea rows="3" placeholder="核对会话输出后填写本次进展" required></textarea></label>
+          <button class="btn" type="submit">追加到卡片</button>
+        </form>`;
+      const form = box.querySelector("form");
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const field = form.querySelector("textarea");
+        const progress = field.value.trim();
+        if (!progress) return;
+        const submit = form.querySelector("button");
+        await withButtonBusy(submit, "追加中…", async () => {
+          try {
+            const up = await apiPost("/api/projects/upsert", {
+              action: "update",
+              actor: "agent",
+              id: pid,
+              add_progress: `Orca ${btn.dataset.orcaDispatch}：${progress}`,
+            });
+            field.value = "";
+            if (up.project) upsertLocalProject(up.project);
+            rerenderBoardAndTimeline();
+            startSyncStatusPolling();
+            showToast("已追加到卡片进展", "success");
+            if (STATE.selectedProjectId === pid) {
+              const items = STATE.overview?.projects.find((project) => project.id === pid)?.completed || [];
+              $("completed-count").textContent = items.length;
+              $("detail-completed").innerHTML = items.map((item) => `<li>${escapeHtml(item)}</li>`).join("") || "<li>暂无记录</li>";
+            }
+          } catch (err) {
+            showToast(`回填失败：${err.message}`, "error");
+          }
         });
-        field.value = "";
-        showToast("已追加到卡片进展");
-        await loadOverview(false);
-        if (STATE.selectedProjectId === pid) {
-          const items = STATE.overview?.projects.find((project) => project.id === pid)?.completed || [];
-          $("completed-count").textContent = items.length;
-          $("detail-completed").innerHTML = items.map((item) => `<li>${escapeHtml(item)}</li>`).join("") || "<li>暂无记录</li>";
-        }
-      } catch (err) {
-        showToast(`回填失败：${err.message}`);
-      } finally {
-        submit.disabled = false;
-      }
-    });
-  } catch (err) {
-    box.textContent = `读取 Orca 会话失败：${err.message}`;
-  } finally {
-    btn.disabled = false;
-  }
+      });
+    } catch (err) {
+      box.textContent = `读取 Orca 会话失败：${err.message}`;
+    }
+  });
 }
 
 $("btn-send-pachat").addEventListener("click", async () => {
   const prompt = $("dispatch-prompt-text").value.trim();
-  if (!prompt) return showToast("请先生成或填写提示词");
-  if (!STATE.selectedAgents.length) return showToast("请至少勾选 1 个目标 Agent");
+  if (!prompt) return showToast("请先生成或填写提示词", "warn");
+  if (!STATE.selectedAgents.length) return showToast("请至少勾选 1 个目标 Agent", "warn");
   const pid = STATE.selectedProjectId;
   const draft = STATE.dispatchDrafts[pid] || {};
   const checkedAtts = Array.from(document.querySelectorAll("#detail-attachments input[type='checkbox']:checked"))
     .map((el) => el.dataset.attRef)
     .filter(Boolean);
   const btn = $("btn-send-pachat");
-  btn.disabled = true;
-  btn.textContent = "发送中…";
-  try {
-    const res = await apiPost("/api/dispatch/pachat", {
-      project_id: pid,
-      group_id: $("dispatch-pachat-group").value,
-      agents: STATE.selectedAgents,
-      lead_agent: STATE.selectedAgents.length > 1 ? $("dispatch-lead").value : STATE.selectedAgents[0],
-      selected_skills: draft.lastSelectedSkills || [],
-      attachments: checkedAtts,
-      generated_prompt: draft.lastGeneratedPrompt || "",
-      prompt,
-    });
-    showToast(`已发送到 Pachat (seq ${res.seq})，已 @ ${(res.mentioned || []).join(", ")} 并沉淀历史`);
-    loadProjectDispatchHistory(pid);
-  } catch (err) {
-    showToast(`发送失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "发送到 Pachat";
-  }
+  await withButtonBusy(btn, "发送中…", async () => {
+    try {
+      const res = await apiPost("/api/dispatch/pachat", {
+        project_id: pid,
+        group_id: $("dispatch-pachat-group").value,
+        agents: STATE.selectedAgents,
+        lead_agent: STATE.selectedAgents.length > 1 ? $("dispatch-lead").value : STATE.selectedAgents[0],
+        selected_skills: draft.lastSelectedSkills || [],
+        attachments: checkedAtts,
+        generated_prompt: draft.lastGeneratedPrompt || "",
+        prompt,
+      });
+      showToast(`已发送到 Pachat (seq ${res.seq})，已 @ ${(res.mentioned || []).join(", ")} 并沉淀历史`, "success");
+      loadProjectDispatchHistory(pid);
+    } catch (err) {
+      showToast(`发送失败：${err.message}`, "error");
+    }
+  });
 });
 
 $("btn-send-orca").addEventListener("click", async () => {
   const prompt = $("dispatch-prompt-text").value.trim();
-  if (!prompt) return showToast("请先生成或填写提示词");
-  const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
-  const targetAgents = STATE.selectedAgents.filter((a) => orcaAgents.includes(a));
-  if (!targetAgents.length) {
-    return showToast(`Orca 通道当前仅支持：${orcaAgents.join(", ")}，请先勾选`);
-  }
+  if (!prompt) return showToast("请先生成或填写提示词", "warn");
+  const resolved = resolveOrcaTarget();
+  if (!resolved.target) return showToast(resolved.reason || "无法确定 Orca 直发目标 Agent", "warn");
   const pid = STATE.selectedProjectId;
   const draft = STATE.dispatchDrafts[pid] || {};
   const checkedAtts = Array.from(document.querySelectorAll("#detail-attachments input[type='checkbox']:checked"))
@@ -1825,34 +2457,30 @@ $("btn-send-orca").addEventListener("click", async () => {
     .filter(Boolean);
   const wsDir = ($("edit-workspace-dir")?.value || "").trim();
   const btn = $("btn-send-orca");
-  btn.disabled = true;
-  btn.textContent = "正在拉起 Orca…";
-  try {
-    const res = await apiPost("/api/dispatch/orca", {
-      project_id: pid,
-      workspace_dir: wsDir,
-      agents: targetAgents,
-      lead_agent: targetAgents[0],
-      selected_skills: draft.lastSelectedSkills || [],
-      attachments: checkedAtts,
-      generated_prompt: draft.lastGeneratedPrompt || "",
-      prompt,
-    });
-    const modeLabel = res.workspace_mode === "git" ? "Git 仓库" : "原生普通目录";
-    showToast(`已通过 Orca 拉起 ${res.agent}（${modeLabel} · ${res.dispatch_id}）`);
-    loadProjectDispatchHistory(pid);
-    await loadOverview(false);
-  } catch (err) {
-    showToast(`Orca 派单失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "发送到 Orca";
-  }
+  await withButtonBusy(btn, "正在拉起 Orca…", async () => {
+    try {
+      const res = await apiPost("/api/dispatch/orca", {
+        project_id: pid,
+        workspace_dir: wsDir,
+        agents: [resolved.target],
+        lead_agent: resolved.target,
+        selected_skills: draft.lastSelectedSkills || [],
+        attachments: checkedAtts,
+        generated_prompt: draft.lastGeneratedPrompt || "",
+        prompt,
+      });
+      const modeLabel = res.workspace_mode === "git" ? "Git 仓库" : "原生普通目录";
+      showToast(`已通过 Orca 拉起 ${res.agent}（${modeLabel} · ${res.dispatch_id}）`, "success");
+      loadProjectDispatchHistory(pid);
+    } catch (err) {
+      showToast(`Orca 派单失败：${err.message}`, "error");
+    }
+  });
 });
 
 $("btn-copy-prompt").addEventListener("click", async () => {
   const text = $("dispatch-prompt-text").value;
-  if (!text) return showToast("提示词为空");
+  if (!text) return showToast("提示词为空", "warn");
   await navigator.clipboard.writeText(text);
   const pid = STATE.selectedProjectId;
   const draft = STATE.dispatchDrafts[pid] || {};
@@ -1873,13 +2501,13 @@ $("btn-copy-prompt").addEventListener("click", async () => {
       source: "copy_pack",
     });
     loadProjectDispatchHistory(pid);
-    showToast("已复制到剪贴板并沉淀派单历史（同步 Drive）");
+    showToast("已复制到剪贴板并沉淀派单历史（同步 Drive）", "success");
   } catch {
-    showToast("已复制到剪贴板");
+    showToast("已复制到剪贴板", "success");
   }
 });
 
-// Left timeline source detail modal
+// Left timeline source detail modal (for unbound items)
 function updateSourceTimeRows(isAllDay) {
   $("src-allday-row").classList.toggle("hidden", !isAllDay);
   $("src-timed-row").classList.toggle("hidden", isAllDay);
@@ -1939,7 +2567,7 @@ function openSourceDetailModal(item) {
   $("src-edit-location").value = item.location || "";
   $("src-edit-notes").value = (isEvent ? item.description : item.notes) || "";
   $("btn-src-complete").classList.toggle("hidden", isEvent);
-  $("btn-src-board").textContent = item.bound_project_id ? "打开已绑定卡片" : "上板生成卡片";
+  $("btn-src-board").textContent = item.bound_project_id ? "打开已绑定卡片" : "上板";
   $("source-detail-modal").classList.remove("hidden");
 }
 
@@ -1947,62 +2575,56 @@ $("btn-src-save").addEventListener("click", async () => {
   const item = STATE.selectedSourceItem;
   if (!item) return;
   const btn = $("btn-src-save");
-  btn.disabled = true;
-  btn.textContent = "保存中…";
-  try {
-    const payload = {
-      kind: item.kind,
-      item_id: item.id,
-      container_id: item.kind === "event" ? item.cal_id : item.list_id,
-      title: $("src-edit-title").value.trim(),
-      notes: $("src-edit-notes").value,
-    };
-    if (item.kind === "event") {
-      if ($("src-edit-allday").checked) {
-        const dayStr = $("src-edit-allday-date").value.trim();
-        if (dayStr) {
-          payload.start_at = dayStr;
-          payload.end_at = nextDateStr(dayStr);
-        }
-      } else {
-        const startLocal = $("src-edit-start-dt").value.trim();
-        let endLocal = $("src-edit-end-dt").value.trim();
-        if (startLocal) {
-          payload.start_at = localDatetimeInputToIso(startLocal);
-          if (!endLocal || endLocal <= startLocal) {
-            endLocal = addHoursToLocalDatetimeInput(startLocal, 1);
+  await withButtonBusy(btn, "保存中…", async () => {
+    try {
+      const payload = {
+        kind: item.kind,
+        item_id: item.id,
+        container_id: item.kind === "event" ? item.cal_id : item.list_id,
+        title: $("src-edit-title").value.trim(),
+        notes: $("src-edit-notes").value,
+      };
+      if (item.kind === "event") {
+        if ($("src-edit-allday").checked) {
+          const dayStr = $("src-edit-allday-date").value.trim();
+          if (dayStr) {
+            payload.start_at = dayStr;
+            payload.end_at = nextDateStr(dayStr);
           }
-          payload.end_at = localDatetimeInputToIso(endLocal);
+        } else {
+          const startLocal = $("src-edit-start-dt").value.trim();
+          let endLocal = $("src-edit-end-dt").value.trim();
+          if (startLocal) {
+            payload.start_at = localDatetimeInputToIso(startLocal);
+            if (!endLocal || endLocal <= startLocal) {
+              endLocal = addHoursToLocalDatetimeInput(startLocal, 1);
+            }
+            payload.end_at = localDatetimeInputToIso(endLocal);
+          }
         }
+        payload.location = $("src-edit-location").value.trim();
+      } else {
+        const dueStr = $("src-edit-due-date").value.trim();
+        if (dueStr) payload.due_at = dueStr;
       }
-      payload.location = $("src-edit-location").value.trim();
-    } else {
-      const dueStr = $("src-edit-due-date").value.trim();
-      if (dueStr) payload.due_at = dueStr;
+      const res = await apiPost("/api/source/update", payload);
+      for (const up of res.updated_projects || []) upsertLocalProject(up);
+      $("source-detail-modal").classList.add("hidden");
+      showToast("已同步修改到 Google 与绑定卡片", "success");
+      await loadOverview(false, { localOnly: true });
+    } catch (err) {
+      showToast(`保存失败：${err.message}`, "error");
     }
-    await apiPost("/api/source/update", payload);
-    $("source-detail-modal").classList.add("hidden");
-    showToast("已同步修改到 Google 与绑定卡片");
-    await loadOverview(true);
-  } catch (err) {
-    showToast(`保存失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "保存修改到 Google";
-  }
+  });
 });
 
 $("btn-src-complete").addEventListener("click", async () => {
   const item = STATE.selectedSourceItem;
   if (!item || item.kind !== "task") return;
-  try {
-    await apiPost("/api/tasks/complete", { list_id: item.list_id, task_id: item.id });
+  await withButtonBusy($("btn-src-complete"), "完成中…", async () => {
     $("source-detail-modal").classList.add("hidden");
-    showToast(`已完成：${item.summary}`);
-    await loadOverview(true);
-  } catch (err) {
-    showToast(`完成失败：${err.message}`);
-  }
+    await completeTaskOptimistic(item);
+  });
 });
 
 $("btn-src-board").addEventListener("click", async () => {
@@ -2014,18 +2636,6 @@ $("btn-src-board").addEventListener("click", async () => {
   } else {
     await sendSourceToBoard(item);
   }
-});
-
-// Paste text AI card creation
-$("btn-paste-create").addEventListener("click", () => {
-  $("paste-source-text").value = "";
-  const errBox = $("paste-error-msg");
-  if (errBox) {
-    errBox.textContent = "";
-    errBox.classList.add("hidden");
-  }
-  $("paste-text-modal").classList.remove("hidden");
-  $("paste-source-text").focus();
 });
 
 $("paste-source-text").addEventListener("keydown", (ev) => {
@@ -2043,7 +2653,7 @@ $("btn-run-paste-parse").addEventListener("click", async () => {
       errBox.textContent = msg;
       errBox.classList.remove("hidden");
     }
-    showToast(msg);
+    showToast(msg, "error");
   };
   if (errBox) {
     errBox.textContent = "";
@@ -2051,68 +2661,65 @@ $("btn-run-paste-parse").addEventListener("click", async () => {
   }
   if (!text) return showPasteErr("请先粘贴或输入文字内容");
   const btn = $("btn-run-paste-parse");
-  btn.disabled = true;
-  btn.textContent = "AI 识别中…";
-  try {
-    const res = await apiPost("/api/llm/parse-text-proposals", { text });
-    if (res.ok && Array.isArray(res.proposals) && res.proposals.length > 0) {
-      $("paste-text-modal").classList.add("hidden");
-      STATE.wechatProposals = res.proposals;
-      $("wechat-proposals-sub").textContent = `从粘贴文本识别出 ${res.proposals.length} 张候选卡片，可修改/追加或删除后采纳。`;
-      renderWechatProposals();
-      $("wechat-proposals-modal").classList.remove("hidden");
-    } else if (res.ok) {
-      showPasteErr("未从粘贴内容中识别出可建立的任务或活动，请补充时间或动作描述后重试。");
-    } else {
-      showPasteErr(`识别失败：${res.error || "LLM 暂不可用"}`);
+  await withButtonBusy(btn, "AI 识别中…", async () => {
+    try {
+      const res = await apiPost("/api/llm/parse-text-proposals", { text });
+      if (res.ok && Array.isArray(res.proposals) && res.proposals.length > 0) {
+        $("import-modal").classList.add("hidden");
+        STATE.wechatProposals = res.proposals;
+        $("wechat-proposals-sub").textContent = `从粘贴文本识别出 ${res.proposals.length} 张候选卡片，可修改/追加或删除后采纳。`;
+        renderWechatProposals();
+        $("wechat-proposals-modal").classList.remove("hidden");
+      } else if (res.ok) {
+        showPasteErr("未从粘贴内容中识别出可建立的任务或活动，请补充时间或动作描述后重试。");
+      } else {
+        showPasteErr(`识别失败：${res.error || "LLM 暂不可用"}`);
+      }
+    } catch (err) {
+      showPasteErr(`识别出错：${err.message}`);
     }
-  } catch (err) {
-    showPasteErr(`识别出错：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "AI 识别候选卡";
-  }
+  });
 });
 
 // Brief manual refresh
 $("btn-refresh-brief").addEventListener("click", async () => {
   const btn = $("btn-refresh-brief");
-  btn.disabled = true;
-  btn.textContent = "刷新简报中…";
-  try {
-    const res = await apiPost("/api/brief/refresh", {});
-    if (STATE.overview && res.human_brief) {
-      STATE.overview.human_brief = res.human_brief;
+  await withButtonBusy(btn, "刷新简报中…", async () => {
+    try {
+      const res = await apiPost("/api/brief/refresh", {});
+      if (STATE.overview && res.human_brief) {
+        STATE.overview.human_brief = res.human_brief;
+      }
+      STATE.briefMode = "human";
+      document.querySelectorAll(".btab").forEach((b) => b.classList.toggle("active", b.dataset.btab === "human"));
+      renderBrief();
+      saveLocalOverviewCache(STATE.overview);
+      showToast(res.mode === "gemini" ? "已基于最新数据刷新实时简报" : "已生成本地实时快照简报", "success");
+    } catch (err) {
+      showToast(`刷新简报失败：${err.message}`, "error");
     }
-    STATE.briefMode = "human";
-    document.querySelectorAll(".btab").forEach((b) => b.classList.toggle("active", b.dataset.btab === "human"));
-    renderBrief();
-    showToast(res.mode === "gemini" ? "已基于最新数据刷新实时简报" : "已生成本地实时快照简报");
-  } catch (err) {
-    showToast(`刷新简报失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "立即刷新简报";
-  }
+  });
 });
 
 $("btn-save-handoff").addEventListener("click", async () => {
   const content = $("handoff-content").value.trim();
-  if (!content) return showToast("请先粘贴外部 Agent 的产出内容");
-  try {
-    await apiPost("/api/handoff/save", {
-      project_id: STATE.selectedProjectId,
-      agent: $("handoff-agent").value,
-      content,
-      append_progress: $("handoff-append").checked,
-    });
-    $("handoff-content").value = "";
-    showToast("外部结果已归档并同步 Drive");
-    await loadOverview(false);
-    openProjectDrawer(STATE.selectedProjectId, "dispatch");
-  } catch (err) {
-    showToast(`归档失败：${err.message}`);
-  }
+  if (!content) return showToast("请先粘贴外部 Agent 的产出内容", "warn");
+  await withButtonBusy($("btn-save-handoff"), "归档中…", async () => {
+    try {
+      await apiPost("/api/handoff/save", {
+        project_id: STATE.selectedProjectId,
+        agent: $("handoff-agent").value,
+        content,
+        append_progress: $("handoff-append").checked,
+      });
+      $("handoff-content").value = "";
+      showToast("外部结果已归档并排队同步 Drive", "success");
+      await loadOverview(false, { localOnly: true });
+      openProjectDrawer(STATE.selectedProjectId, "dispatch");
+    } catch (err) {
+      showToast(`归档失败：${err.message}`, "error");
+    }
+  });
 });
 
 async function sendChatMessage() {
@@ -2127,12 +2734,14 @@ async function sendChatMessage() {
   thinking.textContent = "思考中…";
   hist.appendChild(thinking);
   hist.scrollTop = hist.scrollHeight;
-  try {
-    const res = await apiPost("/api/llm/chat", { message: msg });
-    thinking.textContent = res.reply || "无响应";
-  } catch (err) {
-    thinking.textContent = `出错：${err.message}`;
-  }
+  await withButtonBusy($("btn-send-chat"), "发送中…", async () => {
+    try {
+      const res = await apiPost("/api/llm/chat", { message: msg });
+      thinking.textContent = res.reply || "无响应";
+    } catch (err) {
+      thinking.textContent = `出错：${err.message}`;
+    }
+  });
   hist.scrollTop = hist.scrollHeight;
 }
 
@@ -2144,4 +2753,8 @@ $("chat-input").addEventListener("keydown", (ev) => {
   }
 });
 
+// Boot: instant local cache paint -> background-safe server hydration
+if (!hydrateFromLocalCache()) {
+  renderInitialSkeletons();
+}
 loadOverview(false);
