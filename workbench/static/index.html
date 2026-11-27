@@ -224,6 +224,29 @@
             </label>
           </div>
 
+          <div id="orca-model-wrap" class="form-row-2 hidden">
+            <label>
+              <span>启动模型（不选＝用该 Agent 默认）</span>
+              <select id="orca-model"></select>
+            </label>
+            <label>
+              <span>思考强度（需先选模型）</span>
+              <select id="orca-effort"></select>
+            </label>
+          </div>
+
+          <div id="orca-model-custom-wrap" class="hidden">
+            <label>
+              <span>自定义模型 ID（可直接填新模型，无需改代码）</span>
+              <input id="orca-model-custom" type="text" placeholder="例如 gemini-4-neon-high" />
+            </label>
+          </div>
+
+          <div id="orca-model-actions" class="inline-actions hidden">
+            <button id="btn-refresh-orca-models" class="btn btn-subtle">刷新模型目录</button>
+            <span id="orca-model-meta" class="meta-text"></span>
+          </div>
+
           <div id="web-warning" class="notice-warn hidden">
             <strong>网页端交接提醒：</strong>ChatGPT 网页端与 Muse 无法读取本机文件及 Pachat 附件。纯文字可直接粘贴下方提示词；若涉及<strong>图片、PPT 或办公文件原件</strong>，请在网页界面手动上传文件，勿通过 Pachat 发附件。
           </div>
