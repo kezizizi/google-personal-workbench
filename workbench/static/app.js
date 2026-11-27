@@ -43,6 +43,9 @@ let STATE = {
   wechatProposals: [],
   dispatchDrafts: loadDispatchDrafts(),
   selectedSourceItem: null,
+  dispatchLead: "",
+  orcaModels: null,
+  orcaModelsAt: 0,
 };
 
 let OVERVIEW_REQ_SEQ = 0;
@@ -125,8 +128,11 @@ function saveCurrentDispatchDraft(pid = STATE.selectedProjectId, extra = {}) {
   const prev = STATE.dispatchDrafts[pid] || {};
   STATE.dispatchDrafts[pid] = {
     agents: [...STATE.selectedAgents],
-    lead: $("dispatch-lead").value || "",
+    lead: STATE.dispatchLead || $("dispatch-lead").value || "",
     channel: $("dispatch-channel").value || "pachat",
+    orcaModel: selectedOrcaModel(),
+    orcaEffort: selectedOrcaEffort(),
+    orcaModelCustom: ($("orca-model-custom")?.value || "").trim(),
     pachatGroup: $("dispatch-pachat-group").value || "",
     objective: $("dispatch-objective").value || "",
     promptText: $("dispatch-prompt-text").value || "",
@@ -1028,13 +1034,12 @@ function openProjectDrawer(pid, defaultTab = "progress") {
   $("dispatch-prompt-text").value = draft.promptText || "";
   $("gen-prompt-meta").textContent = draft.meta || "";
 
+  STATE.dispatchLead = draft.lead || "";
   renderDispatchTab();
   if (draft.pachatGroup && Array.from($("dispatch-pachat-group").options).some((o) => o.value === draft.pachatGroup)) {
     $("dispatch-pachat-group").value = draft.pachatGroup;
   }
-  if (draft.lead && Array.from($("dispatch-lead").options).some((o) => o.value === draft.lead)) {
-    $("dispatch-lead").value = draft.lead;
-  }
+  renderOrcaModelControls();
   switchDrawerTab(defaultTab);
   $("project-drawer").classList.remove("hidden");
   requestAnimationFrame(resizeDrawerTextareas);
@@ -1073,9 +1078,30 @@ function openProjectDrawer(pid, defaultTab = "progress") {
           updateDispatchChannelUI();
         }
       }
+      if (id === "dispatch-lead") {
+        STATE.dispatchLead = el.value || "";
+        updateDispatchChannelUI();
+      }
       saveCurrentDispatchDraft();
     });
   }
+});
+
+
+["orca-model", "orca-effort"].forEach((id) => {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener("change", () => {
+    if (id === "orca-model") renderOrcaModelControls();
+    saveCurrentDispatchDraft();
+  });
+});
+
+$("orca-model-custom")?.addEventListener("input", () => saveCurrentDispatchDraft());
+
+$("btn-refresh-orca-models")?.addEventListener("click", async () => {
+  const btn = $("btn-refresh-orca-models");
+  await withButtonBusy(btn, "刷新中…", () => loadOrcaModels(true));
 });
 
 function renderDispatchTab() {
@@ -1094,6 +1120,9 @@ function renderDispatchTab() {
       } else {
         STATE.selectedAgents = [...STATE.selectedAgents, a];
       }
+      if (!STATE.selectedAgents.includes(STATE.dispatchLead)) {
+        STATE.dispatchLead = STATE.selectedAgents[0] || "";
+      }
       renderDispatchTab();
       saveCurrentDispatchDraft();
     });
@@ -1104,11 +1133,14 @@ function renderDispatchTab() {
   const leadSel = $("dispatch-lead");
   if (STATE.selectedAgents.length > 1) {
     leadWrap.classList.remove("hidden");
-    const prev = leadSel.value;
+    const prev = STATE.dispatchLead || leadSel.value || "";
     leadSel.innerHTML = STATE.selectedAgents.map((a) => `<option value="${a}">${a}（主导并回写 Google Drive）</option>`).join("");
-    if (STATE.selectedAgents.includes(prev)) leadSel.value = prev;
+    const chosen = STATE.selectedAgents.includes(prev) ? prev : STATE.selectedAgents[0];
+    leadSel.value = chosen;
+    STATE.dispatchLead = chosen;
   } else {
     leadWrap.classList.add("hidden");
+    STATE.dispatchLead = STATE.selectedAgents[0] || "";
   }
 
   const grpSel = $("dispatch-pachat-group");
@@ -1123,7 +1155,7 @@ function resolveOrcaTarget() {
   // Orca 直发目标以「主导 Agent」为准，绝不静默改拉其他已勾选 Agent。
   const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
   const lead = (STATE.selectedAgents.length > 1
-    ? ($("dispatch-lead").value || "")
+    ? (STATE.dispatchLead || "")
     : (STATE.selectedAgents[0] || "")).trim();
   const supported = STATE.selectedAgents.filter((a) => orcaAgents.includes(a));
   if (lead && orcaAgents.includes(lead)) {
@@ -1150,6 +1182,85 @@ function resolveOrcaTarget() {
   };
 }
 
+function orcaAgentKey(agentName) {
+  const map = STATE.overview?.orca_agent_id_map || {};
+  return map[agentName] || String(agentName || "").toLowerCase();
+}
+
+function selectedOrcaModel() {
+  const sel = $("orca-model");
+  if (!sel) return "";
+  if (sel.value === "__custom__") return ($("orca-model-custom")?.value || "").trim();
+  return sel.value || "";
+}
+
+function selectedOrcaEffort() {
+  if (!selectedOrcaModel()) return "";
+  return $("orca-effort")?.value || "";
+}
+
+async function loadOrcaModels(force = false) {
+  const meta = $("orca-model-meta");
+  STATE.orcaModelsAt = Date.now();
+  try {
+    if (meta) meta.textContent = force ? "正在重新拉取模型目录…" : "模型目录加载中…";
+    const res = await apiGet(`/api/orca/models${force ? "?refresh=1" : ""}`);
+    STATE.orcaModels = res;
+    STATE.orcaModelsAt = Date.now();
+    const total = Object.values(res.agents || {}).reduce((n, a) => n + ((a.models || []).length), 0);
+    const warn = (res.warnings || [])[0];
+    if (meta) meta.textContent = warn ? `目录已加载（${total} 个模型）；${warn}` : `目录已加载：${total} 个模型，可在 workbench/orca_models.json 里随时增删`;
+  } catch (err) {
+    if (meta) meta.textContent = `模型目录加载失败：${err.message}`;
+  }
+  renderOrcaModelControls();
+}
+
+function renderOrcaModelControls() {
+  const ch = $("dispatch-channel")?.value;
+  const show = ch === "orca";
+  $("orca-model-wrap")?.classList.toggle("hidden", !show);
+  $("orca-model-actions")?.classList.toggle("hidden", !show);
+  if (!show) {
+    $("orca-model-custom-wrap")?.classList.add("hidden");
+    return;
+  }
+  const resolved = resolveOrcaTarget();
+  const key = orcaAgentKey(resolved.target);
+  const cat = STATE.orcaModels || STATE.overview?.orca_models || {};
+  const agentCat = (cat.agents || {})[key] || { models: [], default_model: "", default_effort: "" };
+  const models = agentCat.models || [];
+  const globalEfforts = cat.efforts || [];
+  const draft = STATE.dispatchDrafts[STATE.selectedProjectId] || {};
+  const modelSel = $("orca-model");
+  if (!modelSel) return;
+  const prev = draft.orcaModel !== undefined ? draft.orcaModel : modelSel.value;
+  modelSel.innerHTML = [`<option value="">默认（不指定模型）</option>`]
+    .concat(models.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`))
+    .concat([`<option value="__custom__">自定义模型 ID…</option>`])
+    .join("");
+  const known = models.some((m) => m.id === prev);
+  if (prev && (prev === "__custom__" || !known)) modelSel.value = "__custom__";
+  else if (prev) modelSel.value = prev;
+  else modelSel.value = "";
+  const isCustom = modelSel.value === "__custom__";
+  $("orca-model-custom-wrap")?.classList.toggle("hidden", !isCustom);
+  if (isCustom && draft.orcaModelCustom && !$("orca-model-custom")?.value) {
+    $("orca-model-custom").value = draft.orcaModelCustom;
+  }
+  const chosen = models.find((m) => m.id === modelSel.value);
+  const effList = (chosen && chosen.efforts && chosen.efforts.length) ? chosen.efforts : globalEfforts;
+  const effSel = $("orca-effort");
+  if (effSel) {
+    const prevEff = draft.orcaEffort || "";
+    effSel.innerHTML = [`<option value="">默认（不指定）</option>`]
+      .concat(effList.map((e) => `<option value="${escapeHtml(e)}">${escapeHtml(e)}</option>`))
+      .join("");
+    effSel.value = effList.includes(prevEff) ? prevEff : "";
+    effSel.disabled = !(modelSel.value);
+  }
+}
+
 function updateDispatchChannelUI() {
   const ch = $("dispatch-channel").value;
   $("pachat-group-wrap").classList.toggle("hidden", ch !== "pachat");
@@ -1171,6 +1282,10 @@ function updateDispatchChannelUI() {
       : `<div style="margin-top:4px;">${escapeHtml(resolved.reason)}</div>`;
     orcaBox.innerHTML =
       `<strong>Orca 本地直发：</strong>${statusText} · <strong>原路径工作区：</strong><code>${escapeHtml(wsDir)}</code>（自动识别 Git / 普通目录，绝不执行 git init）${targetLine}`;
+    renderOrcaModelControls();
+    if (!STATE.orcaModelsAt) loadOrcaModels(false);
+  } else {
+    renderOrcaModelControls();
   }
   $("btn-copy-prompt").textContent = (ch === "pachat" || ch === "orca") ? "复制任务包" : "复制并记入派单历史";
 }
@@ -1429,6 +1544,7 @@ async function loadOverview(force = false, opts = {}) {
     const data = await apiGet(`/api/overview?${qs}`);
     if (reqSeq !== OVERVIEW_REQ_SEQ) return data;
     STATE.overview = data;
+    if (data.orca_models) STATE.orcaModels = data.orca_models;
     LAST_KNOWN_REVISION = Math.max(LAST_KNOWN_REVISION, Number(data.sync_meta?.revision || 0));
     if (force) STATE.warningsDismissed = false;
     saveLocalOverviewCache(data);
@@ -2464,13 +2580,16 @@ $("btn-send-orca").addEventListener("click", async () => {
         workspace_dir: wsDir,
         agents: [resolved.target],
         lead_agent: resolved.target,
+        model: selectedOrcaModel(),
+        effort: selectedOrcaEffort(),
         selected_skills: draft.lastSelectedSkills || [],
         attachments: checkedAtts,
         generated_prompt: draft.lastGeneratedPrompt || "",
         prompt,
       });
       const modeLabel = res.workspace_mode === "git" ? "Git 仓库" : "原生普通目录";
-      showToast(`已通过 Orca 拉起 ${res.agent}（${modeLabel} · ${res.dispatch_id}）`, "success");
+      const modelLabel = res.model ? ` · ${res.model}${res.effort ? " / " + res.effort : ""}` : "";
+      showToast(`已通过 Orca 拉起 ${res.agent}（${modeLabel}${modelLabel} · ${res.dispatch_id}）`, "success");
       loadProjectDispatchHistory(pid);
     } catch (err) {
       showToast(`Orca 派单失败：${err.message}`, "error");
