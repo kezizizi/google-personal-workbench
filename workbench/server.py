@@ -12,6 +12,7 @@ import base64
 import datetime as dt
 import json
 import mimetypes
+import os
 import re
 import socket
 import sys
@@ -560,10 +561,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
-        if TEST_MODE and parsed.path not in {
+        test_allowed = {
             "/api/projects/upsert", "/api/categories/upsert", "/api/dispatch/log",
             "/api/dispatch/orca", "/api/attachments/upload",
-        }:
+        }
+        # 本地预览调试时允许直接生成提示词（不写 Drive、不发外部消息）
+        if os.environ.get("WORKBENCH_TEST_ALLOW_LLM", "").strip() == "1":
+            test_allowed.add("/api/llm/generate-prompt")
+        if TEST_MODE and parsed.path not in test_allowed:
             self.send_json(403, {"error": "该操作在隔离测试实例中不可用。"})
             return
         try:

@@ -198,7 +198,8 @@ def get_orca_model_catalog(force: bool = False, allow_discovery: bool = True) ->
         file_models = _normalize_models(cfg.get("models"))
         discovered: List[Dict[str, Any]] = []
         spec = cfg.get("discover") if isinstance(cfg.get("discover"), dict) else None
-        if allow_discovery and not TEST_MODE and spec:
+        preview_discovery = os.environ.get("WORKBENCH_ALLOW_MODEL_DISCOVERY", "").strip() == "1"
+        if allow_discovery and (preview_discovery or not TEST_MODE) and spec:
             ttl = max(60, int(spec.get("ttl_seconds") or 21600))
             cache = _MODELS_DISCOVERY.get(key)
             if force or not cache or (now - float(cache.get("at") or 0.0)) > ttl:
@@ -209,9 +210,17 @@ def get_orca_model_catalog(force: bool = False, allow_discovery: bool = True) ->
                     warnings.append(err)
             discovered = list((cache or {}).get("models") or [])
         merged = _normalize_models([*discovered, *file_models])
+        configured_mode = str(cfg.get("effort_mode") or "").strip().lower()
+        if configured_mode in {"model", "separate"}:
+            effort_mode = configured_mode
+        else:
+            # 自动判断：模型自带强度（如 agy 的 gemini-4-argon-medium）就不该再给第二个下拉
+            has_efforts = any(m.get("efforts") for m in merged)
+            effort_mode = "separate" if (has_efforts or not merged) else "model"
         out_agents[key] = {
             "label": str(cfg.get("label") or name),
             "models": merged,
+            "effort_mode": effort_mode,
             "default_model": str(cfg.get("default_model") or ""),
             "default_effort": str(cfg.get("default_effort") or ""),
         }
