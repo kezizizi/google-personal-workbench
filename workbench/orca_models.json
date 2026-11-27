@@ -75,6 +75,10 @@
     },
     "dsh": {
       "label": "DeepSeek Harness",
+      "model_providers": {
+        "deepseek-v4.1-flash-1017": "bohrium",
+        "deepseek-v4.1-flash": "bohrium"
+      },
       "models": [
         {
           "id": "deepseek-v4.1-flash-1017",
@@ -82,8 +86,8 @@
           "efforts": []
         },
         {
-          "id": "deepseek-v4.1",
-          "label": "DeepSeek V4.1",
+          "id": "deepseek-v4.1-flash",
+          "label": "DeepSeek V4.1 Flash",
           "efforts": []
         }
       ],
