@@ -1,5 +1,6 @@
 const STATUS_LABEL = {
   proposed: "待纳管候选",
+  active: "进行中",
   in_progress: "进行中",
   needs_decision: "待拍板",
   needs_verification: "待核验",
@@ -605,7 +606,7 @@ function renderTimeline() {
   }
 
   if (!totalRendered) {
-    container.innerHTML = `<p class="meta-text" style="padding:8px 6px;">未来 14 天暂无日程或待办。</p>`;
+    container.innerHTML = `<p class="empty-state">未来 14 天暂无日程或待办。</p>`;
   }
 }
 
@@ -818,8 +819,7 @@ function renderProjects() {
 
   if (!filtered.length) {
     const emptyEl = document.createElement("p");
-    emptyEl.className = "meta-text";
-    emptyEl.style.padding = "8px 4px";
+    emptyEl.className = "empty-state";
     emptyEl.textContent = "当前筛选下暂无卡片，可从左栏拖入日程/待办或点击右上角「+ 新建事务」。";
     grid.appendChild(emptyEl);
     return;
