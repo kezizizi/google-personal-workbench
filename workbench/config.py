@@ -10,6 +10,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -20,9 +21,51 @@ WORKBENCH_DIR = Path(__file__).resolve().parent
 BASE_DIR = WORKBENCH_DIR.parent
 STATIC_DIR = WORKBENCH_DIR / "static"
 DEFAULT_PORT = 18765
+TEST_PORT_RANGE_START = DEFAULT_PORT + 1
+TEST_PORT_RANGE_END = DEFAULT_PORT + 200
 WORKBENCH_MODE = os.environ.get("WORKBENCH_MODE", "production")
-PORT = int(os.environ.get("WORKBENCH_PORT", str(DEFAULT_PORT)))
 TEST_MODE = WORKBENCH_MODE == "test"
+
+
+def _is_port_free(port: int, host: str = "127.0.0.1") -> bool:
+    """Return True when nothing on this machine holds the port.
+
+    Mirrors the server socket: on Windows SO_EXCLUSIVEADDRUSE is set, so a busy
+    port cannot be bound silently and a stale probe never looks free.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if sys.platform == "win32":
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            probe.bind((host, port))
+        except OSError:
+            return False
+    return True
+
+
+def _resolve_port() -> Tuple[int, str]:
+    """Pick the listening port before any path constant depends on it.
+
+    - WORKBENCH_PORT set: honoured as-is (production or test).
+    - unset + production: DEFAULT_PORT, the single canonical port.
+    - unset + test: first free port above DEFAULT_PORT, so parallel test
+      instances never collide and never touch production.
+    """
+    requested = os.environ.get("WORKBENCH_PORT", "").strip()
+    if requested:
+        return int(requested), "env"
+    if not TEST_MODE:
+        return DEFAULT_PORT, "default"
+    for candidate in range(TEST_PORT_RANGE_START, TEST_PORT_RANGE_END + 1):
+        if _is_port_free(candidate):
+            return candidate, "auto"
+    raise SystemExit(
+        f"No free test port in {TEST_PORT_RANGE_START}-{TEST_PORT_RANGE_END}. "
+        "Stop an idle test instance or set WORKBENCH_PORT explicitly."
+    )
+
+
+PORT, PORT_SOURCE = _resolve_port()
 DATA_DIR = BASE_DIR / ".workbench-test" / str(PORT) if TEST_MODE else BASE_DIR
 
 PROJECTS_JSON = DATA_DIR / "01_state" / "ACTIVE_PROJECTS.json"
