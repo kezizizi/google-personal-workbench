@@ -105,6 +105,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
   - `web`（ChatGPT 网页端 / Muse 手动上传附件提示）
 - **通道级 Prompt 与 Skill 路由**：`orca` 通道生成的提示词会剥离群聊 `@` 提及与 Pachat 相关内容，候选 Skills 中排除 `pachat` 并优先注入 `orchestration` / `orca-cli`；`pachat` 通道反向排除 Orca 专属 Skill。规则由 `config.CHANNEL_BLOCKED_SKILLS` / `CHANNEL_PREFERRED_SKILLS` 统一维护，`llm_service.sanitize_prompt_for_channel` 做最终兜底清洗。
 - **Orca 启动模型与思考强度（逐 Agent）**：Orca 通道给每个已勾选且受支持的 Agent 各一行「启动模型 + 思考强度」，各自记住、切换主导不丢；直发时取主导 Agent 的设置拼成 `--model` / `--effort`（`--effort` 依赖 `--model`，未选模型时不传）。模型目录来自 `workbench/orca_models.json`，按 mtime 热加载，改完点「刷新模型目录」即时生效。
+- **强度归属按 Agent 区分**：`effort_mode=model` 表示强度已含在模型名里（Antigravity 的 `gemini-4-argon-medium`、DeepSeek），页面只给模型下拉、不再多一个强度框，也不传 `--effort`；`effort_mode=separate` 才会单独选强度（Codex 的 `supported_reasoning_levels`）。未配置时自动判断：模型都带 efforts 就分开选，否则随模型。
 - **模型自动发现**：`discover.type=command` 调 Agent 命令（Antigravity 走 `agy models`，默认缓存 6 小时）；`discover.type=file_json` 读本地模型缓存（Codex 读 `~/.codex/models_cache.json`，取 `slug` / `display_name` / `supported_reasoning_levels`）。都支持「自定义模型 ID」直接填新模型，不需要改代码或重启。目录见 `GET /api/orca/models?refresh=1`。
 - **Prompt 进化沉淀**：每次在 Pachat 发送、直发 Orca 或点击「复制任务包」时，调用 `POST /api/dispatch/pachat`、`POST /api/dispatch/orca` 或 `POST /api/dispatch/log` 记录 `generated_prompt`（AI 初稿）、`final_prompt`（用户微调终稿）及 `user_edited` 标志，写入 `05_dispatch_logs/dispatch_history.jsonl` 与月度 Markdown，并异步上传至 Drive `05_dispatch_logs/`。
 
