@@ -45,6 +45,7 @@ from config import (  # noqa: E402
     LOCAL_AGENTS,
     LOGGER,
     MANUAL_UPLOADS_DIR,
+    ORCA_AGENT_ID_MAP,
     ORCA_CACHE,
     ORCA_SUPPORTED_AGENTS,
     PACHAT_CACHE,
@@ -95,7 +96,13 @@ from llm_service import (  # noqa: E402
     prefilter_skills,
     sanitize_prompt_for_channel,
 )
-from orca_service import get_cached_orca_status, get_orca_status, read_orca_dispatch, send_orca_dispatch  # noqa: E402
+from orca_service import (  # noqa: E402
+    get_cached_orca_status,
+    get_orca_model_catalog,
+    get_orca_status,
+    read_orca_dispatch,
+    send_orca_dispatch,
+)
 from pachat_service import (  # noqa: E402
     fetch_pachat_groups,
     get_cached_pachat_groups,
@@ -387,6 +394,8 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "skills": load_local_skills(),
         "agents": ALLOWED_AGENTS,
         "orca_agents": list(ORCA_SUPPORTED_AGENTS),
+        "orca_agent_id_map": dict(ORCA_AGENT_ID_MAP),
+        "orca_models": get_orca_model_catalog(allow_discovery=False),
         "orca_status": orca_status,
         "pachat_groups": pachat_groups,
         "drive_sync": {"state": "disabled", "last_message": "隔离测试，Google 同步已关闭"} if TEST_MODE else dict(DRIVE_SYNC_STATUS),
@@ -509,6 +518,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/orca/status":
             self.send_json(200, get_orca_status(force=True))
+            return
+        if parsed.path == "/api/orca/models":
+            qs = urllib.parse.parse_qs(parsed.query)
+            force = qs.get("refresh", ["0"])[0] == "1"
+            try:
+                self.send_json(200, get_orca_model_catalog(force=force))
+            except Exception as exc:
+                LOGGER.exception("get_orca_model_catalog failed")
+                self.send_json(500, {"error": f"读取模型目录失败：{exc}"})
             return
         if parsed.path == "/api/orca/dispatch-status":
             qs = urllib.parse.parse_qs(parsed.query)

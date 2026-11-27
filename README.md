@@ -104,6 +104,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
   - `direct_chat`（复制任务包直贴本机 Agent 聊天框，直读工作区）
   - `web`（ChatGPT 网页端 / Muse 手动上传附件提示）
 - **通道级 Prompt 与 Skill 路由**：`orca` 通道生成的提示词会剥离群聊 `@` 提及与 Pachat 相关内容，候选 Skills 中排除 `pachat` 并优先注入 `orchestration` / `orca-cli`；`pachat` 通道反向排除 Orca 专属 Skill。规则由 `config.CHANNEL_BLOCKED_SKILLS` / `CHANNEL_PREFERRED_SKILLS` 统一维护，`llm_service.sanitize_prompt_for_channel` 做最终兜底清洗。
+- **Orca 启动模型与思考强度**：Orca 通道可选「启动模型 + 思考强度」，直发时拼成 `--model` / `--effort`（`--effort` 依赖 `--model`，未选模型时不传）。模型目录来自 `workbench/orca_models.json`，按 mtime 热加载，改完点页面「刷新模型目录」即时生效；也支持 `discover.command` 自动发现（当前 Antigravity 走 `agy models`，默认缓存 6 小时）与「自定义模型 ID」直接填新模型，都不需要改代码或重启。目录见 `GET /api/orca/models?refresh=1`。
 - **Prompt 进化沉淀**：每次在 Pachat 发送、直发 Orca 或点击「复制任务包」时，调用 `POST /api/dispatch/pachat`、`POST /api/dispatch/orca` 或 `POST /api/dispatch/log` 记录 `generated_prompt`（AI 初稿）、`final_prompt`（用户微调终稿）及 `user_edited` 标志，写入 `05_dispatch_logs/dispatch_history.jsonl` 与月度 Markdown，并异步上传至 Drive `05_dispatch_logs/`。
 
 ---
@@ -115,6 +116,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | :--- | :--- |
 | `/api/overview?refresh=0\|1` | 聚合日历、Tasks、卡片、分类、附件、Skills、Orca 状态、Pachat 群列表、双轨简报与同步告警 |
 | `/api/orca/status` | 强制刷新并探测 Orca CLI、桌面运行时及本机已安装 Agent 状态 |
+| `/api/orca/models?refresh=0\|1` | 返回各 Orca Agent 的启动模型与思考强度目录（`refresh=1` 强制重新自动发现） |
 | `/api/wechat/recent-logs` | 获取最近 5 份非隔离区微信增量日志路径 |
 | `/api/dispatch/history?project_id=...` | 查询全局或指定卡片的派单历史 |
 

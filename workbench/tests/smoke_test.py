@@ -119,6 +119,24 @@ def main() -> int:
     assert all(s["name"] != "orchestration" for s in pachat_pool), [s["name"] for s in pachat_pool]
     print("3b. CHANNEL_ROUTING_OK")
 
+    # 3c. Orca 模型 / 思考强度目录与启动命令拼装（新增模型只需改 orca_models.json）
+    from orca_service import build_orca_launch_cmd, get_orca_model_catalog  # noqa: WPS433
+
+    plain_cmd = build_orca_launch_cmd("orca.exe", "antigravity", "id:wt", "PROMPT")
+    assert "--model" not in plain_cmd and "--effort" not in plain_cmd, plain_cmd
+    assert plain_cmd[-1] == "--json" and "PROMPT" in plain_cmd, plain_cmd
+    tuned_cmd = build_orca_launch_cmd("orca.exe", "codex", "id:wt", "PROMPT", model="gpt-6-luna", effort="high")
+    assert tuned_cmd[tuned_cmd.index("--model") + 1] == "gpt-6-luna", tuned_cmd
+    assert tuned_cmd[tuned_cmd.index("--effort") + 1] == "high", tuned_cmd
+    effort_only = build_orca_launch_cmd("orca.exe", "codex", "id:wt", "PROMPT", effort="high")
+    assert "--effort" not in effort_only, effort_only
+
+    catalog = get_orca_model_catalog(allow_discovery=False)
+    assert catalog["ok"] and catalog["efforts"], catalog
+    for agent_key in ("codex", "antigravity", "dsh"):
+        assert agent_key in catalog["agents"], list(catalog["agents"])
+    print(f"3c. ORCA_MODELS_OK agents={len(catalog['agents'])} efforts={len(catalog['efforts'])}")
+
     # 4. wechat_collector lock test
     import wechat_collector as wc  # noqa: WPS433
     wc.INBOX_DIR = BASE_DIR / ".workbench-test" / str(PORT) / "02_inbox" / "wechat"
@@ -141,6 +159,9 @@ def main() -> int:
     assert st == 200 and sync_st.get("ok") is True, sync_st
     for req_key in ("remote_refreshing", "revision", "drive_sync", "source_sync"):
         assert req_key in sync_st, f"Missing {req_key} in /api/sync/status: {sync_st}"
+
+    st, models_res = get_json("/api/orca/models")
+    assert st == 200 and models_res.get("ok") and models_res.get("agents"), models_res
 
     t0 = time.perf_counter()
     st, ov = get_json("/api/overview?refresh=0")
