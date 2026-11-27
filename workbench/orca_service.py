@@ -89,9 +89,71 @@ def _normalize_models(raw: Any) -> List[Dict[str, Any]]:
     return out
 
 
+def _pick_effort_values(raw: Any) -> List[str]:
+    """把 supported_reasoning_levels 这类结构统一成 [low, medium, ...]。"""
+    out: List[str] = []
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, dict):
+            val = item.get("effort") or item.get("id") or item.get("name")
+        else:
+            val = item
+        text = str(val or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def _discover_from_file(agent_id: str, spec: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """从 Agent 自己的模型缓存文件读取清单（如 Codex 的 ~/.codex/models_cache.json）。"""
+    raw_path = spec.get("path")
+    candidates = raw_path if isinstance(raw_path, list) else [raw_path]
+    last_err = f"{agent_id} 模型文件未配置"
+    doc = None
+    for item in candidates:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        path = Path(os.path.expandvars(text)).expanduser()
+        if not path.exists():
+            last_err = f"{agent_id} 模型文件不存在：{path}"
+            continue
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            break
+        except Exception as exc:
+            last_err = f"{agent_id} 模型文件解析失败：{exc}"
+    if doc is None:
+        return [], last_err
+    items: Any = doc
+    if isinstance(doc, dict):
+        list_key = str(spec.get("list_key") or "models")
+        items = doc.get(list_key) or doc.get("models") or doc.get("result")
+    id_key = str(spec.get("id_key") or "slug")
+    label_key = str(spec.get("label_key") or "display_name")
+    efforts_key = str(spec.get("efforts_key") or "supported_reasoning_levels")
+    found: List[Dict[str, Any]] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get(id_key) or item.get("id") or item.get("slug") or "").strip()
+        if not mid:
+            continue
+        found.append({
+            "id": mid,
+            "label": str(item.get(label_key) or item.get("label") or mid).strip(),
+            "efforts": _pick_effort_values(item.get(efforts_key)),
+        })
+    return _normalize_models(found), None
+
+
 def _discover_agent_models(agent_id: str, spec: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
-    """调用 Agent 自带命令拉取模型清单（如 `agy models`），失败只告警不阻塞。"""
-    cmd = spec.get("command") if isinstance(spec, dict) else None
+    """按 spec.type 自动发现模型：file_json 读本地缓存，command 调用 Agent 命令。"""
+    if not isinstance(spec, dict):
+        return [], None
+    kind = str(spec.get("type") or "command").lower()
+    if kind == "file_json":
+        return _discover_from_file(agent_id, spec)
+    cmd = spec.get("command")
     if not isinstance(cmd, list) or not cmd:
         return [], None
     names = [str(x) for x in cmd]
@@ -146,7 +208,7 @@ def get_orca_model_catalog(force: bool = False, allow_discovery: bool = True) ->
                 if err:
                     warnings.append(err)
             discovered = list((cache or {}).get("models") or [])
-        merged = _normalize_models([*file_models, *discovered])
+        merged = _normalize_models([*discovered, *file_models])
         out_agents[key] = {
             "label": str(cfg.get("label") or name),
             "models": merged,
