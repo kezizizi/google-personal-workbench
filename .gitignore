@@ -1,0 +1,19 @@
+
+# Track application source only. Keep personal data and local experiments on disk.
+/*
+!/.gitignore
+!/README.md
+!/PLAN.md
+!/启动工作台.bat
+!/workbench/
+!/scripts/
+
+/scripts/wechat_config.json
+__pycache__/
+*.py[cod]
+*.log
+.env
+.env.*
+client_secret*.json
+credentials*.json
+*token*.json
