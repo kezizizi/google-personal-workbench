@@ -158,11 +158,13 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 
 正式实例由主目录的 `main` 分支提供，固定使用 `http://127.0.0.1:18765/`。这个实例负责真实卡片、微信资料和 Google 同步。登录启动入口沿用 `workbench/start_workbench.vbs`，手动启动使用根目录的批处理。
 
+正式实例永远持有 18765；测试实例自动从 18766 起挑空闲端口，两者不会互相覆盖。
+
 每个接到代码任务的 Agent 使用独立分支和 Git worktree。派单时把卡片的「工作区目录」设为该 worktree。若多个 Agent 需要改同一个文件，先约定修改范围，由合并人处理冲突。Agent 完成后提交代码，并提供测试结果与提交 ID。合并人复核后把改动合入 `main`，再重启正式实例。
 
 版本库跟踪应用、脚本和开发文档。个人资料、真实卡片与派单记录、微信配置和收件箱、凭据、测试样例数据都留在本机。
 
-### 创建独立 worktree 并验证
+### 创建独立 worktree 并自动分配端口
 
 从主目录创建 worktree（将 `TASK-example` 替换为卡片编号）：
 
@@ -170,16 +172,29 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 git worktree add -b task/TASK-example "..\workbench-TASK-example" main
 Set-Location "..\workbench-TASK-example"
 $env:WORKBENCH_MODE = "test"
-$env:WORKBENCH_PORT = "18767"
 python workbench/server.py
 ```
 
-并行验证时给每个实例分配不同的空闲端口。测试实例的数据目录为当前 worktree 下的 `.workbench-test/<端口>/`，可在网页创建样例卡。Google 读取与回写、Pachat 发送、微信采集等操作在测试模式关闭。Orca 直发可用于主动发起的本地验收。主目录的真实状态文件和附件不复制到测试目录。
+测试模式**不设 `WORKBENCH_PORT` 时自动占用第一个空闲端口**（从 18766 起向后扫描 200 个）。启动行会打印实际地址与数据目录：
 
-在另一终端进入同一个 worktree 运行：
+```text
+Personal Workbench running at http://127.0.0.1:18766/ (test, port=auto, data=...\.workbench-test\18766, proxy=direct)
+```
+
+于是多个 worktree 可以同时直接 `python workbench/server.py`，各拿各的端口，不会互抢，也不会碰到正式实例的 18765。只有需要固定端口时才显式指定（该端口被占用时启动会直接报错退出，不会静默退化）：
 
 ```powershell
 $env:WORKBENCH_PORT = "18767"
+```
+
+`/api/health` 返回 `{ok, mode, port, port_source}`，`port_source` 取值 `auto`（自动分配）、`env`（显式指定）或 `default`（正式实例）。
+
+测试实例的数据目录为当前 worktree 下的 `.workbench-test/<端口>/`，每个端口一份，互不干扰，可在网页创建样例卡。Google 读取与回写、Pachat 发送、微信采集等操作在测试模式关闭。Orca 直发可用于主动发起的本地验收。主目录的真实状态文件和附件不复制到测试目录。
+
+在另一终端进入同一个 worktree 运行 smoke test，端口与上一步启动的实例保持一致：
+
+```powershell
+$env:WORKBENCH_PORT = "18766"
 python workbench/tests/smoke_test.py
 ```
 
