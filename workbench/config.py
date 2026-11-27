@@ -86,6 +86,8 @@ GTASKS_CLI = SCRIPTS_DIR / "gtasks_cli.py"
 WECHAT_COLLECTOR = SCRIPTS_DIR / "wechat_collector.py"
 PYTHON_EXE = "C:/Users/gzk16/.workbuddy/binaries/python/envs/wechat/Scripts/python.exe"
 SKILLS_DIR = Path.home() / ".gemini" / "config" / "skills"
+# Orca 直发模型/思考强度目录：纯 JSON，页面「刷新模型目录」即时热加载，新增模型无需改代码。
+ORCA_MODELS_JSON = WORKBENCH_DIR / "orca_models.json"
 
 DRIVE_IDS = {
     "workbench_root": "1mHySCWQQks7zSQCG1NIcP9g0t3Pi11wl",

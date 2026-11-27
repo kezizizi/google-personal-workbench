@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -18,8 +19,10 @@ from config import (
     LOGGER,
     ORCA_AGENT_ID_MAP,
     ORCA_CACHE,
+    ORCA_MODELS_JSON,
     ORCA_SUPPORTED_AGENTS,
     PROJECTS_JSON,
+    TEST_MODE,
     get_orca_bin,
     run_cmd,
 )
@@ -40,6 +43,125 @@ def _parse_orca_json(raw: str) -> Dict[str, Any]:
         return parsed if isinstance(parsed, dict) else {}
     except json.JSONDecodeError:
         return {}
+
+
+DEFAULT_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"]
+_MODELS_FILE_CACHE: Dict[str, Any] = {"mtime": 0.0, "doc": {}}
+_MODELS_DISCOVERY: Dict[str, Dict[str, Any]] = {}
+
+
+def _read_models_file() -> Dict[str, Any]:
+    """按 mtime 热加载 orca_models.json，改文件即生效，无需重启。"""
+    try:
+        mtime = ORCA_MODELS_JSON.stat().st_mtime
+    except OSError:
+        return {}
+    if _MODELS_FILE_CACHE["mtime"] != mtime:
+        try:
+            doc = json.loads(ORCA_MODELS_JSON.read_text(encoding="utf-8"))
+            if not isinstance(doc, dict):
+                doc = {}
+        except Exception as exc:
+            LOGGER.warning("orca_models.json 解析失败，沿用上一版目录: %s", exc)
+            return _MODELS_FILE_CACHE.get("doc") or {}
+        _MODELS_FILE_CACHE["mtime"] = mtime
+        _MODELS_FILE_CACHE["doc"] = doc
+    return _MODELS_FILE_CACHE.get("doc") or {}
+
+
+def _normalize_models(raw: Any) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, str):
+            mid, label, efforts = item.strip(), item.strip(), []
+        elif isinstance(item, dict):
+            mid = str(item.get("id") or "").strip()
+            label = str(item.get("label") or mid).strip()
+            eff = item.get("efforts")
+            efforts = [str(x).strip() for x in eff if str(x).strip()] if isinstance(eff, list) else []
+        else:
+            continue
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        out.append({"id": mid, "label": label or mid, "efforts": efforts})
+    return out
+
+
+def _discover_agent_models(agent_id: str, spec: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """调用 Agent 自带命令拉取模型清单（如 `agy models`），失败只告警不阻塞。"""
+    cmd = spec.get("command") if isinstance(spec, dict) else None
+    if not isinstance(cmd, list) or not cmd:
+        return [], None
+    names = [str(x) for x in cmd]
+    names[0] = shutil.which(names[0]) or names[0]
+    fmt = str(spec.get("format") or "tsv").lower()
+    timeout = int(spec.get("timeout") or 30)
+    rc, out, err = run_cmd(names, timeout=timeout)
+    if rc != 0 and not (out or "").strip():
+        return [], f"{agent_id} 模型自动发现失败：{((err or f'exit {rc}')).strip()[:160]}"
+    found: List[Dict[str, Any]] = []
+    if fmt == "json":
+        try:
+            data = json.loads(out)
+        except Exception:
+            data = []
+        if isinstance(data, dict):
+            data = data.get("models") or data.get("result") or []
+        found = _normalize_models(data)
+    else:
+        for line in (out or "").splitlines():
+            row = line.strip()
+            if not row or "\t" not in row:
+                continue
+            mid, _, label = row.partition("\t")
+            found.append({"id": mid.strip(), "label": label.strip() or mid.strip(), "efforts": []})
+    return _normalize_models(found), None
+
+
+def get_orca_model_catalog(force: bool = False, allow_discovery: bool = True) -> Dict[str, Any]:
+    """返回各 Orca Agent 的模型与思考强度目录；文件优先，自动发现兜底。"""
+    doc = _read_models_file()
+    raw_efforts = doc.get("efforts") if isinstance(doc.get("efforts"), list) else DEFAULT_EFFORTS
+    global_efforts = [str(x).strip() for x in raw_efforts if str(x).strip()] or list(DEFAULT_EFFORTS)
+    agents_cfg = doc.get("agents") if isinstance(doc.get("agents"), dict) else {}
+    warnings: List[str] = []
+    out_agents: Dict[str, Any] = {}
+    now = time.time()
+
+    for name in ORCA_SUPPORTED_AGENTS:
+        key = ORCA_AGENT_ID_MAP.get(name, name.lower())
+        cfg = agents_cfg.get(key) if isinstance(agents_cfg.get(key), dict) else {}
+        file_models = _normalize_models(cfg.get("models"))
+        discovered: List[Dict[str, Any]] = []
+        spec = cfg.get("discover") if isinstance(cfg.get("discover"), dict) else None
+        if allow_discovery and not TEST_MODE and spec:
+            ttl = max(60, int(spec.get("ttl_seconds") or 21600))
+            cache = _MODELS_DISCOVERY.get(key)
+            if force or not cache or (now - float(cache.get("at") or 0.0)) > ttl:
+                models, err = _discover_agent_models(key, spec)
+                cache = {"at": now, "models": models}
+                _MODELS_DISCOVERY[key] = cache
+                if err:
+                    warnings.append(err)
+            discovered = list((cache or {}).get("models") or [])
+        merged = _normalize_models([*file_models, *discovered])
+        out_agents[key] = {
+            "label": str(cfg.get("label") or name),
+            "models": merged,
+            "default_model": str(cfg.get("default_model") or ""),
+            "default_effort": str(cfg.get("default_effort") or ""),
+        }
+
+    return {
+        "ok": True,
+        "updated_at": str(doc.get("updated_at") or ""),
+        "path": str(ORCA_MODELS_JSON),
+        "efforts": global_efforts,
+        "agents": out_agents,
+        "warnings": warnings,
+    }
 
 
 def detect_workspace_mode(workspace_dir: str) -> str:
@@ -256,6 +378,30 @@ def resolve_orca_target_agent(lead_agent: str, requested_agents: List[str]) -> T
     return ORCA_SUPPORTED_AGENTS[0], None
 
 
+def build_orca_launch_cmd(
+    orca_bin: str,
+    orca_agent_id: str,
+    wt_selector: str,
+    prompt: str,
+    model: str = "",
+    effort: str = "",
+) -> List[str]:
+    """拼装 orca agent launch 命令；仅在有模型时才追加 --effort（Orca 的约束）。"""
+    cmd = [orca_bin, "agent", "launch", "--agent", orca_agent_id, "--worktree", wt_selector]
+    if orca_agent_id == "dsh":
+        cmd += ["--surface", "terminal"]
+    if orca_agent_id == "antigravity":
+        cmd += ["--surface", "chat"]
+    model = (model or "").strip()
+    effort = (effort or "").strip()
+    if model:
+        cmd += ["--model", model]
+    if model and effort:
+        cmd += ["--effort", effort]
+    cmd += ["--prompt", prompt, "--focus", "--json"]
+    return cmd
+
+
 def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     prompt = (body.get("prompt") or "").strip()
     if not prompt:
@@ -292,6 +438,13 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         return 400, {"error": target_err or "无法确定 Orca 直发目标 Agent"}
     orca_agent_id = ORCA_AGENT_ID_MAP[target_agent]
 
+    model = str(body.get("model") or "").strip()
+    effort = str(body.get("effort") or "").strip()
+    if effort and not model:
+        return 400, {"error": "思考强度需要同时指定模型（Orca 的 --effort 依赖 --model）；请先选模型，或清空思考强度。"}
+    if len(model) > 160 or len(effort) > 40:
+        return 400, {"error": "模型或思考强度参数过长。"}
+
     rt_err = _ensure_orca_runtime(orca_bin)
     if rt_err:
         return 503, {"error": rt_err}
@@ -300,21 +453,7 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     if reg_err or not wt_selector:
         return 500, {"error": reg_err or "无法定位 Orca 工作区"}
 
-    launch_cmd = [
-        orca_bin,
-        "agent",
-        "launch",
-        "--agent",
-        orca_agent_id,
-        "--worktree",
-        wt_selector,
-        *(["--surface", "terminal"] if orca_agent_id == "dsh" else []),
-        *(["--surface", "chat"] if orca_agent_id == "antigravity" else []),
-        "--prompt",
-        prompt,
-        "--focus",
-        "--json",
-    ]
+    launch_cmd = build_orca_launch_cmd(orca_bin, orca_agent_id, wt_selector, prompt, model=model, effort=effort)
     if os.name == "nt":
         command_units = len(subprocess.list2cmdline(launch_cmd).encode("utf-16-le")) // 2
         if command_units >= 32767:
@@ -345,6 +484,8 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
                 "group_name": f"Orca · {'Git' if ws_mode == 'git' else '普通目录'}",
                 "agents": [target_agent],
                 "lead_agent": target_agent,
+                "orca_model": model,
+                "orca_effort": effort,
                 "workspace_dir": ws_dir,
                 "selected_skills": body.get("selected_skills") or [],
                 "attachments": body.get("attachments") or proj_meta.get("attachments", []),
@@ -360,6 +501,8 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
             "dispatch_id": rec["id"],
             "agent": target_agent,
             "orca_agent_id": orca_agent_id,
+            "model": model,
+            "effort": effort if model else "",
             "workspace_mode": ws_mode,
             "workspace_dir": ws_dir,
             "session_handle": session_handle,
