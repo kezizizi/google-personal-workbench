@@ -602,6 +602,8 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
                 "workspace_dir": ws_dir,
                 "selected_skills": body.get("selected_skills") or [],
                 "attachments": body.get("attachments") or proj_meta.get("attachments", []),
+                "selected_node_ids": body.get("selected_node_ids") or [],
+                "selected_node_texts": body.get("selected_node_texts") or [],
                 "generated_prompt": body.get("generated_prompt") or "",
                 "final_prompt": prompt,
                 "source": "orca_send",

@@ -1,0 +1,261 @@
+"""Action graph normalization and legacy-field reconciliation (stdlib only)."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+VALID_OWNERS = ("agent", "human")
+VALID_NODE_STATUSES = ("todo", "in_progress", "done")
+VALID_EDGE_STYLES = ("arrow", "dashed", "bi_arrow", "line")
+
+
+def _clean_list(items: Optional[List[str]]) -> List[str]:
+    return list(dict.fromkeys(str(x).strip() for x in (items or []) if str(x).strip() and str(x).strip() not in {"暂无", "无"}))
+
+
+def infer_node_owner(text: str) -> str:
+    words = ("boss", "本人", "确认", "拍板", "点头", "提交", "发送", "发给", "联系", "索取", "沟通", "审阅", "签字", "付款", "报送", "send", "email", "contact", "submit", "approve", "sign", "pay")
+    return "human" if any(word in (text or "").lower() for word in words) else "agent"
+
+
+def _tokens(text: str) -> set:
+    s = re.sub(r"\s+", "", (text or "").lower())
+    cjk = set(s[i:i + 2] for i in range(max(0, len(s) - 1)) if "\u4e00" <= s[i] <= "\u9fff")
+    return cjk | set(re.findall(r"[a-z0-9]+", s))
+
+
+def _similarity(a: str, b: str) -> int:
+    return len(_tokens(a) & _tokens(b))
+
+
+def materialize_graph_from_legacy(next_actions: List[str], blockers: List[str], updated_at: str = "") -> Dict[str, Any]:
+    actions = _clean_list(next_actions)
+    blks = _clean_list(blockers)
+    nodes: List[Dict[str, Any]] = []
+    if actions:
+        for i, text in enumerate(actions):
+            nodes.append({"id": "n_%d" % (i + 1), "text": text, "owner": infer_node_owner(text), "status": "todo", "blocker": "", "x": 28 + (i % 3) * 256, "y": 28 + (i // 3) * 128, "w": 216, "updated_at": updated_at})
+    elif blks:
+        for i, blocker in enumerate(blks):
+            nodes.append({"id": "n_%d" % (i + 1), "text": blocker, "owner": "human", "status": "todo", "blocker": blocker, "x": 28 + (i % 3) * 256, "y": 28 + (i // 3) * 128, "w": 216, "updated_at": updated_at})
+        blks = []
+    for blocker in blks:
+        if not nodes:
+            break
+        best = max(nodes, key=lambda node: _similarity(blocker, node["text"]))
+        prior = [x for x in best["blocker"].split("；") if x]
+        if blocker not in prior:
+            best["blocker"] = "；".join(prior + [blocker])
+    edges = [{"id": "e_%d" % (i + 1), "from": nodes[i]["id"], "to": nodes[i + 1]["id"], "style": "arrow", "label": ""} for i in range(len(nodes) - 1)]
+    return {"version": 1, "updated_at": updated_at, "nodes": nodes, "edges": edges}
+
+
+def normalize_action_graph(raw_graph: Any, fallback_next_actions: Optional[List[str]] = None, fallback_blockers: Optional[List[str]] = None) -> Dict[str, Any]:
+    if not isinstance(raw_graph, dict) or not isinstance(raw_graph.get("nodes"), list):
+        return materialize_graph_from_legacy(fallback_next_actions or [], fallback_blockers or [])
+    stamp = str(raw_graph.get("updated_at") or "")
+    nodes: List[Dict[str, Any]] = []
+    ids = set()
+    for i, raw in enumerate(raw_graph["nodes"]):
+        if not isinstance(raw, dict):
+            continue
+        text = str(raw.get("text") or "").strip()
+        if not text:
+            continue
+        nid = str(raw.get("id") or "").strip() or "n_%d" % (i + 1)
+        base, suffix = nid, 2
+        while nid in ids:
+            nid = "%s_%d" % (base, suffix)
+            suffix += 1
+        ids.add(nid)
+        blocker = str(raw.get("blocker") or "").strip()
+        if blocker in {"暂无", "无"}:
+            blocker = ""
+        try:
+            x = max(12, int(round(float(raw.get("x", 28)))))
+            y = max(12, int(round(float(raw.get("y", 28)))))
+            w = max(160, min(360, int(round(float(raw.get("w") or 216)))))
+        except (TypeError, ValueError, OverflowError):
+            x, y, w = 28, 28, 216
+        owner = raw.get("owner") if raw.get("owner") in VALID_OWNERS else infer_node_owner(text)
+        status = raw.get("status") if raw.get("status") in VALID_NODE_STATUSES else "todo"
+        nodes.append({"id": nid, "text": text, "owner": owner, "status": status, "blocker": blocker, "x": x, "y": y, "w": w, "updated_at": str(raw.get("updated_at") or stamp)})
+    edges: List[Dict[str, Any]] = []
+    edge_ids, pairs = set(), set()
+    for i, raw in enumerate(raw_graph.get("edges") or []):
+        if not isinstance(raw, dict):
+            continue
+        src, dst = str(raw.get("from") or ""), str(raw.get("to") or "")
+        style = raw.get("style") if raw.get("style") in VALID_EDGE_STYLES else "arrow"
+        pair = (src, dst, style)
+        if src not in ids or dst not in ids or src == dst or pair in pairs:
+            continue
+        pairs.add(pair)
+        eid = str(raw.get("id") or "").strip() or "e_%d" % (i + 1)
+        base, suffix = eid, 2
+        while eid in edge_ids:
+            eid = "%s_%d" % (base, suffix)
+            suffix += 1
+        edge_ids.add(eid)
+        edges.append({"id": eid, "from": src, "to": dst, "style": style, "label": str(raw.get("label") or "")[:32]})
+    return {"version": 1, "updated_at": stamp, "nodes": nodes, "edges": edges}
+
+
+def _ordered_nodes(graph: Dict[str, Any]) -> List[Dict[str, Any]]:
+    nodes = list(graph.get("nodes") or [])
+    index = {n["id"]: i for i, n in enumerate(nodes)}
+    incoming = {n["id"]: 0 for n in nodes}
+    outgoing = {n["id"]: [] for n in nodes}
+    for edge in graph.get("edges") or []:
+        if edge.get("style") in {"arrow", "dashed"} and edge.get("from") in incoming and edge.get("to") in incoming:
+            outgoing[edge["from"]].append(edge["to"])
+            incoming[edge["to"]] += 1
+    key = lambda n: (int(n.get("y", 0)) // 60, int(n.get("x", 0)), index[n["id"]])
+    ready = sorted((n for n in nodes if incoming[n["id"]] == 0), key=key)
+    result = []
+    while ready:
+        node = ready.pop(0)
+        result.append(node)
+        for target in outgoing[node["id"]]:
+            incoming[target] -= 1
+            if incoming[target] == 0:
+                ready.append(next(n for n in nodes if n["id"] == target))
+                ready.sort(key=key)
+    if len(result) != len(nodes):
+        return sorted(nodes, key=key)
+    return result
+
+
+def project_graph_to_legacy_fields(graph: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    ordered = _ordered_nodes(graph)
+    actions = list(dict.fromkeys(n["text"] for n in ordered if n.get("status") != "done" and n.get("text")))
+    blockers: List[str] = []
+    for node in ordered:
+        if node.get("status") == "done":
+            continue
+        for blocker in str(node.get("blocker") or "").split("；"):
+            blocker = blocker.strip()
+            if blocker and blocker not in blockers:
+                blockers.append(blocker)
+    return actions, blockers
+
+
+def _norm_text(text: str) -> str:
+    return re.sub(r"[\W_]+", "", (text or "").lower(), flags=re.UNICODE)
+
+
+def _next_position(nodes: List[Dict[str, Any]]) -> Tuple[int, int]:
+    occupied = [(int(n.get("x", 0)), int(n.get("y", 0)), int(n.get("w", 216))) for n in nodes]
+    row = 0
+    while row < 10000:
+        for col in range(3):
+            x, y = 28 + col * 256, 28 + row * 128
+            if all(x + 216 <= ox or ox + ow <= x or y + 112 <= oy or oy + 112 <= y for ox, oy, ow in occupied):
+                return x, y
+        row += 1
+    return 28, 28 + row * 128
+
+
+def reconcile_legacy_updates_into_graph(existing_graph: Any, *, next_actions: Optional[List[str]] = None, blockers: Optional[List[str]] = None, replace_next: bool = False, replace_blockers: bool = False, fallback_next: Optional[List[str]] = None, fallback_blockers: Optional[List[str]] = None) -> Dict[str, Any]:
+    graph = normalize_action_graph(existing_graph, fallback_next, fallback_blockers)
+    nodes = graph["nodes"]
+    if replace_next and next_actions is not None:
+        desired = _clean_list(next_actions)
+        by_norm = {_norm_text(n["text"]): n for n in nodes if _norm_text(n["text"])}
+        active = [n for n in nodes if n["status"] != "done"]
+        wanted = {_norm_text(x) for x in desired}
+        for node in active:
+            if _norm_text(node["text"]) not in wanted:
+                node["status"] = "done"
+        for text in desired:
+            norm = _norm_text(text)
+            match = next((n for n in nodes if n["status"] != "done" and _norm_text(n["text"]) == norm), None)
+            if match is None and norm in by_norm:
+                match = by_norm[norm]
+                match["status"] = "todo"
+            if match is None:
+                idx = len(nodes)
+                x, y = _next_position(nodes)
+                match = {"id": "n_%d" % (idx + 1), "text": text, "owner": infer_node_owner(text), "status": "todo", "blocker": "", "x": x, "y": y, "w": 216, "updated_at": ""}
+                nodes.append(match)
+                tails = [n for n in nodes[:-1] if n["status"] != "done"]
+                if tails:
+                    graph["edges"].append({"id": "e_%d" % (len(graph["edges"]) + 1), "from": tails[-1]["id"], "to": match["id"], "style": "arrow", "label": ""})
+    if replace_blockers and blockers is not None:
+        desired = _clean_list(blockers)
+        active = [n for n in nodes if n["status"] != "done"]
+        remaining = set(desired)
+        for node in active:
+            old = [x.strip() for x in str(node.get("blocker") or "").split("；") if x.strip()]
+            kept = [x for x in old if any(x == b or x in b or b in x for b in desired)]
+            node["blocker"] = "；".join(kept)
+            remaining.difference_update(kept)
+        for blocker in desired:
+            if blocker not in remaining:
+                continue
+            if active:
+                best = max(active, key=lambda n: _similarity(blocker, n["text"]))
+                old = [x for x in best["blocker"].split("；") if x]
+                if blocker not in old:
+                    best["blocker"] = "；".join(old + [blocker])
+            else:
+                idx = len(nodes)
+                x, y = _next_position(nodes)
+                nodes.append({"id": "n_%d" % (idx + 1), "text": blocker, "owner": "human", "status": "todo", "blocker": blocker, "x": x, "y": y, "w": 216, "updated_at": ""})
+    graph["updated_at"] = __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds")
+    return normalize_action_graph(graph)
+
+
+def _parse_ts(value: Any, fallback: float) -> float:
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError, OverflowError):
+        return fallback
+
+
+def merge_action_graphs(local_proj: Dict[str, Any], remote_proj: Dict[str, Any], local_ts: float, remote_ts: float) -> Tuple[Optional[Dict[str, Any]], List[str], List[str]]:
+    lg, rg = local_proj.get("action_graph"), remote_proj.get("action_graph")
+    nexts = _clean_list(remote_proj.get("next_actions") or local_proj.get("next_actions") or [])
+    blks = _clean_list(remote_proj.get("blockers") or local_proj.get("blockers") or [])
+    if not isinstance(lg, dict) and not isinstance(rg, dict):
+        return None, nexts, blks
+    if isinstance(lg, dict) and not isinstance(rg, dict):
+        graph = normalize_action_graph(lg)
+        proj_n, proj_b = project_graph_to_legacy_fields(graph)
+        remote_n = _clean_list(remote_proj.get("next_actions") or []) if "next_actions" in remote_proj else proj_n
+        remote_b = _clean_list(remote_proj.get("blockers") or []) if "blockers" in remote_proj else proj_b
+        if remote_n != proj_n or remote_b != proj_b:
+            graph = reconcile_legacy_updates_into_graph(graph, next_actions=remote_n if remote_n != proj_n else None, blockers=remote_b if remote_b != proj_b else None, replace_next=remote_n != proj_n, replace_blockers=remote_b != proj_b)
+    else:
+        chosen = rg if not isinstance(lg, dict) else (lg if _parse_ts(lg.get("updated_at"), local_ts) >= _parse_ts(rg.get("updated_at"), remote_ts) else rg)
+        graph = normalize_action_graph(chosen)
+        if isinstance(lg, dict) and isinstance(rg, dict):
+            rg_n, rg_b = project_graph_to_legacy_fields(normalize_action_graph(rg))
+            remote_n = _clean_list(remote_proj.get("next_actions") or []) if "next_actions" in remote_proj else rg_n
+            remote_b = _clean_list(remote_proj.get("blockers") or []) if "blockers" in remote_proj else rg_b
+            if remote_n != rg_n or remote_b != rg_b:
+                graph = reconcile_legacy_updates_into_graph(graph, next_actions=remote_n if remote_n != rg_n else None, blockers=remote_b if remote_b != rg_b else None, replace_next=remote_n != rg_n, replace_blockers=remote_b != rg_b)
+    projected_n, projected_b = project_graph_to_legacy_fields(graph)
+    return graph, projected_n, projected_b
+
+
+def select_scoped_subgraph(project: Dict[str, Any], selected_node_ids: List[str]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    graph = normalize_action_graph(project.get("action_graph"), project.get("next_actions"), project.get("blockers"))
+    selected = set(str(x) for x in selected_node_ids)
+    nodes = [n for n in _ordered_nodes(graph) if n["id"] in selected]
+    ids = {n["id"] for n in nodes}
+    edges = [e for e in graph["edges"] if e["from"] in ids and e["to"] in ids]
+    return nodes, edges
+
+
+def format_graph_summary(graph: Dict[str, Any]) -> Dict[str, Any]:
+    ordered = _ordered_nodes(graph)
+    status = {"todo": "待办", "in_progress": "进行中", "done": "已完成"}
+    steps = ["[%s|%s] %s%s" % ("Agent" if n["owner"] == "agent" else "人", status[n["status"]], n["text"], "（堵点：%s）" % n["blocker"] if n["blocker"] else "") for n in ordered]
+    by_id = {n["id"]: n["text"] for n in ordered}
+    arrows = {"arrow": "→", "dashed": "⇢", "bi_arrow": "⇄", "line": "—"}
+    relations = ["%s %s %s%s" % (by_id[e["from"]], arrows[e["style"]], by_id[e["to"]], "（%s）" % e["label"] if e.get("label") else "") for e in graph.get("edges", []) if e["from"] in by_id and e["to"] in by_id]
+    return {"steps_text": steps, "relations_text": relations, "summary_for_llm": json.dumps({"steps": steps, "relations": relations}, ensure_ascii=False, separators=(",", ":"))}
