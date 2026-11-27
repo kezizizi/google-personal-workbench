@@ -157,6 +157,29 @@ AGENT_CAPABILITY_BRIEF = {
     "Muse": "云端跨源信息汇总与个人生活侧跟进（无法读取本机文件与 Pachat 附件）：负责清单核对、待拍板事项梳理与生活侧推进。",
 }
 
+# 通道专属 Skill 路由：Orca 本地直发不出现 Pachat 相关内容，改推 Orca 编排 Skills；
+# Pachat 群聊通道反向排除只对 Orca 有意义的 Skill。键与派单通道（channel）取值一致。
+CHANNEL_BLOCKED_SKILLS: Dict[str, set] = {
+    "orca": {"pachat"},
+    "pachat": {"orchestration", "orca-cli", "orca-computer-use"},
+    "direct_chat": set(),
+    "web": set(),
+}
+CHANNEL_PREFERRED_SKILLS: Dict[str, List[str]] = {
+    "orca": ["orchestration", "orca-cli", "orca-computer-use"],
+    "pachat": ["pachat", "workbench-ops"],
+    "direct_chat": [],
+    "web": [],
+}
+
+
+def channel_blocked_skills(channel: str) -> set:
+    return set(CHANNEL_BLOCKED_SKILLS.get((channel or "").strip(), set()))
+
+
+def channel_preferred_skill_names(channel: str) -> List[str]:
+    return list(CHANNEL_PREFERRED_SKILLS.get((channel or "").strip(), []))
+
 STATE_LOCK = threading.Lock()
 CACHE_LOCK = threading.Lock()
 DRIVE_SYNC_LOCK = threading.Lock()

@@ -83,6 +83,40 @@ def main() -> int:
     assert parsed["goal"] == "测试目标", parsed
     assert parsed["local_file_path"] == r"E:\Kezi\test_dir", parsed
     print("3. NOTES_AND_EXPORTS_OK")
+    # 3b. 通道感知：Orca 直发以主导 Agent 为准且不含 Pachat 内容；Pachat 反向不带 Orca Skill
+    from llm_service import (  # noqa: WPS433
+        build_fallback_dispatch_prompt,
+        prefilter_skills,
+        sanitize_prompt_for_channel,
+    )
+    from orca_service import resolve_orca_target_agent  # noqa: WPS433
+
+    assert resolve_orca_target_agent("Antigravity", ["Codex", "Antigravity", "DeepSeek"])[0] == "Antigravity"
+    assert resolve_orca_target_agent("", ["Codex", "Antigravity"])[0] == "Codex"
+    bad_target, bad_err = resolve_orca_target_agent("ChatGPT", ["Antigravity"])
+    assert bad_target == "" and "Orca" in bad_err, (bad_target, bad_err)
+
+    ch_proj = {"id": "SMOKE-CH", "name": "通道测试", "status": "in_progress"}
+    ch_skills = [
+        {"name": "orchestration", "description": "Orca worker 编排与 supervision"},
+        {"name": "pachat", "description": "Pachat 群聊轮询与收发"},
+        {"name": "todocx", "description": "markdown 转 Word"},
+    ]
+    p_orca = build_fallback_dispatch_prompt(ch_proj, ["Antigravity", "Codex"], "Antigravity", "做 A", [], ch_skills, "orca")
+    assert "pachat" not in p_orca.lower() and "@Antigravity" not in p_orca and "orchestration" in p_orca, p_orca
+    p_pachat = build_fallback_dispatch_prompt(ch_proj, ["Antigravity", "Codex"], "Antigravity", "做 A", [], ch_skills, "pachat")
+    assert p_pachat.startswith("@Antigravity") and "群聊协作硬规则" in p_pachat, p_pachat
+
+    dirty = "【任务派单】\n- **Pachat 协作硬规则**：@某人\n正文 /pachat 残留\n@Codex 开会"
+    clean = sanitize_prompt_for_channel(dirty, "orca")
+    assert "pachat" not in clean.lower() and "@Codex" not in clean and "开会" in clean, clean
+    assert sanitize_prompt_for_channel(dirty, "pachat") == dirty
+
+    orca_pool, _ = prefilter_skills(ch_proj, "编排多 Agent", ch_skills, channel="orca")
+    assert all(s["name"] != "pachat" for s in orca_pool), [s["name"] for s in orca_pool]
+    pachat_pool, _ = prefilter_skills(ch_proj, "群聊收发", ch_skills, channel="pachat")
+    assert all(s["name"] != "orchestration" for s in pachat_pool), [s["name"] for s in pachat_pool]
+    print("3b. CHANNEL_ROUTING_OK")
 
     # 4. wechat_collector lock test
     import wechat_collector as wc  # noqa: WPS433
