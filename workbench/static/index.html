@@ -13,18 +13,16 @@
         <span class="brand-dot"></span>
         <h1>个人工作台</h1>
       </div>
-      <div class="sync-status" id="sync-status" title="就绪">
+      <button id="btn-sync-pill" class="sync-pill" type="button" title="点击立即同步最新日程、Tasks 与 Drive">
         <span id="sync-dot" class="sync-dot"></span>
-        <span id="last-updated" class="meta-text">--:--</span>
-      </div>
+        <span id="sync-label">准备中…</span>
+        <span class="sync-refresh-icon" aria-hidden="true">↻</span>
+      </button>
     </div>
     <div class="topbar-actions">
       <button id="btn-brief" class="btn btn-ghost">简报</button>
       <button id="btn-ai-chat" class="btn btn-ghost">AI 助手</button>
-      <button id="btn-refresh" class="btn btn-ghost">刷新</button>
-      <button id="btn-paste-create" class="btn btn-ghost" title="粘贴任意文字由 AI 识别建卡">粘贴建卡</button>
-      <button id="btn-reanalyze-wechat" class="btn btn-ghost" title="重跑最近增量微信记录的 AI 识别">AI 识别微信</button>
-      <button id="btn-collect" class="btn btn-subtle">采集微信</button>
+      <button id="btn-smart-import" class="btn btn-subtle" title="从粘贴文本或微信增量记录识别待办/日程">智能导入</button>
     </div>
   </header>
 
@@ -44,7 +42,6 @@
           <h2>未来 14 天日程与待办</h2>
           <span id="timeline-summary" class="meta-text">加载中…</span>
         </div>
-        <button id="btn-clear-filter" class="btn-link hidden">清除选中</button>
       </div>
       <div id="timeline-container" class="timeline-scroll"></div>
     </section>
@@ -113,7 +110,6 @@
                 <option value="blocked">卡住</option>
                 <option value="pending">待启动</option>
                 <option value="done">已完成</option>
-                <option value="archived">已归档</option>
               </select>
             </label>
             <label>
@@ -131,6 +127,10 @@
               <input id="edit-end-time" type="datetime-local" />
             </label>
           </div>
+          <label id="edit-event-loc-wrap" class="hidden">
+            <span>地点（同步 Google 日历）</span>
+            <input id="edit-event-location" type="text" placeholder="会议室或线上链接（可选）" />
+          </label>
           <div id="edit-time-task-row" class="form-row-2 hidden">
             <label id="edit-task-due-wrap">
               <span>开始/排期日（同步 Google Tasks）</span>
@@ -170,7 +170,7 @@
 
         <div class="drawer-actions">
           <button id="btn-save-project" class="btn btn-primary">保存修改</button>
-          <button id="btn-archive-project" class="btn btn-ghost">归档</button>
+          <button id="btn-toggle-done-project" class="btn btn-ghost">✓ 标记完成</button>
           <button id="btn-delete-project" class="btn btn-danger-ghost" style="margin-left:auto;">删除卡片</button>
         </div>
 
@@ -412,19 +412,39 @@
     </div>
   </div>
 
-  <!-- 选择最近微信增量日志重新识别弹窗 -->
-  <div id="wechat-logs-modal" class="modal hidden">
-    <div class="drawer-backdrop" data-close="wechat-logs-modal"></div>
-    <div class="modal-card">
+  <!-- 统一智能导入弹窗（粘贴文本拆卡 / 微信采集与识别） -->
+  <div id="import-modal" class="modal hidden">
+    <div class="drawer-backdrop" data-close="import-modal"></div>
+    <div class="modal-card modal-card-wide">
       <div class="drawer-header">
         <div>
-          <span class="code-tag">重跑 AI 识别</span>
-          <h3>选择最近增量微信记录</h3>
+          <span class="code-tag">智能导入</span>
+          <h3>从粘贴文本或微信记录识别待办与日程</h3>
         </div>
-        <button class="btn-icon" data-close="wechat-logs-modal" title="关闭 (Esc)">✕</button>
+        <button class="btn-icon" data-close="import-modal" title="关闭 (Esc)">✕</button>
       </div>
-      <p class="panel-sub" style="margin-top:8px;">点击任意一份非隔离区增量记录，即可由工作台 LLM 重新提取待办/日程候选卡。</p>
-      <div id="wechat-logs-list" class="cat-manage-list" style="margin-top:10px;"></div>
+      <div class="drawer-tabs" style="margin-bottom: 10px;">
+        <button class="itab active" type="button" data-itab="paste">粘贴文本拆卡</button>
+        <button class="itab" type="button" data-itab="wechat">微信采集与识别</button>
+      </div>
+      <div id="itab-paste" class="itab-body">
+        <div class="form-grid">
+          <textarea id="paste-source-text" rows="7" placeholder="粘贴任意微信群通知、老师要求、邮件正文或待办清单，LLM 将自动拆出候选卡片供你修改后采纳…（Ctrl/Cmd + Enter 识别）"></textarea>
+          <div id="paste-error-msg" class="notice-warn hidden"></div>
+        </div>
+        <div class="drawer-actions proposals-footer">
+          <button class="btn btn-ghost" type="button" data-close="import-modal">取消</button>
+          <button id="btn-run-paste-parse" class="btn btn-primary" type="button">AI 识别候选卡</button>
+        </div>
+      </div>
+      <div id="itab-wechat" class="itab-body hidden">
+        <div class="import-wechat-bar">
+          <button id="btn-collect" class="btn btn-primary" type="button">一键采集最新微信并识别</button>
+          <span class="meta-text">增量采集非隔离区群聊并自动 AI 拆卡，或重跑下方最近增量记录。</span>
+        </div>
+        <div id="wechat-collect-status" class="import-status-banner hidden"></div>
+        <div id="wechat-logs-list" class="cat-manage-list" style="margin-top:10px;"></div>
+      </div>
     </div>
   </div>
 
@@ -488,30 +508,8 @@
       </div>
       <div class="drawer-actions proposals-footer">
         <button id="btn-src-complete" class="btn btn-ghost hidden">标记 Task 已完成</button>
-        <button id="btn-src-board" class="btn btn-subtle">上板 / 打开绑定卡片</button>
+        <button id="btn-src-board" class="btn btn-subtle">上板</button>
         <button id="btn-src-save" class="btn btn-primary">保存修改到 Google</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- 粘贴任意文字 AI 建卡弹窗 -->
-  <div id="paste-text-modal" class="modal hidden">
-    <div class="drawer-backdrop" data-close="paste-text-modal"></div>
-    <div class="modal-card modal-card-wide">
-      <div class="drawer-header">
-        <div>
-          <span class="code-tag">粘贴文本智能拆卡</span>
-          <h3>粘贴通知 / 聊天内容生成活动或 Task 卡</h3>
-        </div>
-        <button class="btn-icon" data-close="paste-text-modal" title="关闭 (Esc)">✕</button>
-      </div>
-      <div class="form-grid" style="margin-top: 12px;">
-        <textarea id="paste-source-text" rows="7" placeholder="粘贴任意微信群通知、老师要求、邮件正文或待办清单，LLM 将自动拆出候选卡片供你修改后采纳…（Ctrl/Cmd + Enter 识别）"></textarea>
-        <div id="paste-error-msg" class="notice-warn hidden"></div>
-      </div>
-      <div class="drawer-actions proposals-footer">
-        <button class="btn btn-ghost" data-close="paste-text-modal">取消</button>
-        <button id="btn-run-paste-parse" class="btn btn-primary">AI 识别候选卡</button>
       </div>
     </div>
   </div>
