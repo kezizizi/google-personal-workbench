@@ -1,0 +1,83 @@
+{
+  "_comment": "Orca 直发模型与思考强度目录。改完保存，在页面点「刷新模型目录」即时生效，不需要改代码或重启。models 可自由增删；efforts 留空表示沿用全局 or 不指定。discover.command 用于自动拉取新模型（当前 Antigravity 用 agy models）。",
+  "version": 2,
+  "updated_at": "2026-11-27",
+  "efforts": [
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "agents": {
+    "antigravity": {
+      "label": "Antigravity",
+      "default_model": "",
+      "default_effort": "",
+      "discover": {
+        "command": [
+          "agy",
+          "models"
+        ],
+        "format": "tsv",
+        "ttl_seconds": 21600,
+        "timeout": 40
+      },
+      "models": []
+    },
+    "codex": {
+      "label": "Codex",
+      "default_model": "",
+      "default_effort": "",
+      "models": [
+        {
+          "id": "gpt-6-luna",
+          "label": "GPT-6 Luna",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ]
+        },
+        {
+          "id": "gpt-6-astra",
+          "label": "GPT-6 Astra",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ]
+        },
+        {
+          "id": "gpt-5.2-codex",
+          "label": "GPT-5.2 Codex",
+          "efforts": [
+            "low",
+            "medium",
+            "high"
+          ]
+        }
+      ]
+    },
+    "dsh": {
+      "label": "DeepSeek Harness",
+      "default_model": "",
+      "default_effort": "",
+      "models": [
+        {
+          "id": "deepseek-v4.1-flash-1017",
+          "label": "DeepSeek V4.1 Flash 1017",
+          "efforts": []
+        },
+        {
+          "id": "deepseek-v4.1",
+          "label": "DeepSeek V4.1",
+          "efforts": []
+        }
+      ]
+    }
+  }
+}
