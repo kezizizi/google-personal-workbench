@@ -1219,7 +1219,15 @@ function selectedOrcaModelFor(agentName) {
   return s.model || "";
 }
 
+function orcaEffortModeFor(agentName) {
+  const cat = STATE.orcaModels || STATE.overview?.orca_models || {};
+  const agentCat = (cat.agents || {})[orcaAgentKey(agentName)] || {};
+  return agentCat.effort_mode || "separate";
+}
+
 function selectedOrcaEffortFor(agentName) {
+  // 强度已含在模型名里的 Agent（如 Antigravity）不单独传 --effort
+  if (orcaEffortModeFor(agentName) !== "separate") return "";
   if (!selectedOrcaModelFor(agentName)) return "";
   return agentSetting(orcaAgentKey(agentName)).effort || "";
 }
@@ -1277,6 +1285,7 @@ function renderOrcaModelRows() {
     const s = agentSetting(key);
     const isCustom = s.model === "__custom__";
     const chosen = models.find((m) => m.id === s.model);
+    const effortMode = agentCat.effort_mode || "separate";
     const effList = (chosen && chosen.efforts && chosen.efforts.length) ? chosen.efforts : globalEfforts;
     const modelOpts = [`<option value="">默认（不指定）</option>`]
       .concat(models.map((m) => `<option value="${escapeHtml(m.id)}"${s.model === m.id ? " selected" : ""}>${escapeHtml(m.label || m.id)}</option>`))
@@ -1286,10 +1295,13 @@ function renderOrcaModelRows() {
       .concat(effList.map((e) => `<option value="${escapeHtml(e)}"${s.effort === e ? " selected" : ""}>${escapeHtml(e)}</option>`))
       .join("");
     const badge = agent === lead ? `<span class="orca-model-lead">将直发</span>` : "";
-    return `<div class="orca-agent-row" data-agent="${escapeHtml(agent)}">`
+    const effortCell = effortMode === "separate"
+      ? `<select data-role="effort"${s.model ? "" : " disabled"}>${effOpts}</select>`
+      : `<span class="orca-effort-note">强度随模型</span>`;
+    return `<div class="orca-agent-row${effortMode === "model" ? " no-effort" : ""}" data-agent="${escapeHtml(agent)}">`
       + `<span class="orca-agent-name">${escapeHtml(agent)}${badge}</span>`
       + `<select data-role="model">${modelOpts}</select>`
-      + `<select data-role="effort"${s.model ? "" : " disabled"}>${effOpts}</select>`
+      + effortCell
       + `<input data-role="custom" class="${isCustom ? "" : "hidden"}" type="text" value="${escapeHtml(s.custom || "")}" placeholder="自定义模型 ID" />`
       + `</div>`;
   }).join("");

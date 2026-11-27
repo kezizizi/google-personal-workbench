@@ -1,5 +1,5 @@
 {
-  "_comment": "Orca 直发模型与思考强度目录。改完保存，在页面点「刷新模型目录」即时生效，不需要改代码或重启。每个 Agent 一套模型与强度，按 agent id 分块。discover 可自动发现：type=file_json 读本地缓存文件，type=command 调 Agent 命令。",
+  "_comment": "Orca 直发模型目录。每个 Agent 可设 effort_mode：model=强度已含在模型名里（如 agy），不再单独选；separate=模型与强度分开（如 Codex）。改完保存，页面「刷新模型目录」即时生效。",
   "version": 3,
   "updated_at": "2026-11-27",
   "efforts": [
@@ -23,7 +23,8 @@
         "format": "tsv",
         "ttl_seconds": 21600,
         "timeout": 40
-      }
+      },
+      "effort_mode": "model"
     },
     "codex": {
       "label": "Codex",
@@ -69,7 +70,8 @@
         "label_key": "display_name",
         "efforts_key": "supported_reasoning_levels",
         "ttl_seconds": 3600
-      }
+      },
+      "effort_mode": "separate"
     },
     "dsh": {
       "label": "DeepSeek Harness",
@@ -84,7 +86,8 @@
           "label": "DeepSeek V4.1",
           "efforts": []
         }
-      ]
+      ],
+      "effort_mode": "model"
     }
   }
 }
