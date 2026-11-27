@@ -194,6 +194,32 @@ def _ensure_workspace_registered(orca_bin: str, ws_dir: str, ws_mode: str) -> Tu
     return None, f"Orca 注册工作区失败：{str(err_msg).strip()[:200]}"
 
 
+def resolve_orca_target_agent(lead_agent: str, requested_agents: List[str]) -> Tuple[str, Optional[str]]:
+    """确定 Orca 直发目标：主导 Agent 优先；其次按已选受支持 Agent 顺序；最后回退到首个受支持 Agent。
+
+    返回 (target_agent, error)。主导 Agent 明确指定但不受 Orca 托管时直接报错，避免静默改拉其他 Agent。
+    """
+    lead = (lead_agent or "").strip()
+    requested = [str(a).strip() for a in (requested_agents or []) if str(a).strip()]
+    matched = [a for a in requested if a in ORCA_SUPPORTED_AGENTS]
+    supported_txt = "、".join(ORCA_SUPPORTED_AGENTS)
+    if lead:
+        if lead in ORCA_SUPPORTED_AGENTS:
+            return lead, None
+        return "", (
+            f"主导 Agent「{lead}」暂不由 Orca 通道托管；Orca 通道当前支持：{supported_txt}。"
+            "请在「主导 Agent」中改选受支持 Agent，或改用 Pachat / 本机聊天框通道。"
+        )
+    if matched:
+        return matched[0], None
+    if requested:
+        return "", (
+            f"当前选定 Agent（{'、'.join(requested)}）暂不由 Orca 通道托管；"
+            f"Orca 通道当前支持：{supported_txt}。请选择受支持的 Agent，或切回 Pachat / 本机聊天框。"
+        )
+    return ORCA_SUPPORTED_AGENTS[0], None
+
+
 def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     prompt = (body.get("prompt") or "").strip()
     if not prompt:
@@ -225,15 +251,9 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     ws_mode = detect_workspace_mode(ws_dir)
 
     requested_agents = [str(a).strip() for a in (body.get("agents") or []) if str(a).strip()]
-    matched_supported = [a for a in requested_agents if a in ORCA_SUPPORTED_AGENTS]
-    if requested_agents and not matched_supported:
-        return 400, {
-            "error": (
-                f"当前选定 Agent（{', '.join(requested_agents)}）暂不由 Orca 通道托管；"
-                f"Orca 通道当前支持：{', '.join(ORCA_SUPPORTED_AGENTS)}。请选择受支持的 Agent，或切回 Pachat / 本机聊天框。"
-            )
-        }
-    target_agent = matched_supported[0] if matched_supported else ORCA_SUPPORTED_AGENTS[0]
+    target_agent, target_err = resolve_orca_target_agent(body.get("lead_agent") or "", requested_agents)
+    if target_err or not target_agent:
+        return 400, {"error": target_err or "无法确定 Orca 直发目标 Agent"}
     orca_agent_id = ORCA_AGENT_ID_MAP[target_agent]
 
     rt_err = _ensure_orca_runtime(orca_bin)

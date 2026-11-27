@@ -28,6 +28,8 @@ from config import (
     PROJECTS_JSON,
     USER_PROFILE_MD,
     WEB_AGENTS,
+    channel_blocked_skills,
+    channel_preferred_skill_names,
     get_gemini_bin,
     get_node22_bin,
     run_cmd,
@@ -262,6 +264,7 @@ def prefilter_skills(
     objective: str,
     all_skills: List[Dict[str, str]],
     limit: int = 14,
+    channel: str = "",
 ) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
     cat_boost = {
         "party_affairs": {"dangzhibu", "sanhuike"},
@@ -269,6 +272,11 @@ def prefilter_skills(
         "academic": {"academic", "cba-analyzer", "export-word", "zotero", "literature-review", "islam"},
         "workbench": {"workbench-ops"},
     }.get(project.get("category", ""), set())
+
+    # 通道级 Skill 路由：Orca 直发排除 Pachat 系 Skill 并抬升 Orca 编排 Skill；Pachat 反向排除 Orca 专属 Skill。
+    blocked = {n.lower() for n in channel_blocked_skills(channel)}
+    preferred = {n.lower() for n in channel_preferred_skill_names(channel)}
+    pool = [s for s in all_skills if s["name"].lower() not in blocked]
 
     proj_text = f"{project.get('name', '')} {project.get('background', '')} {project.get('goal', '')} {objective}".lower()
     raw_tokens = re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9_-]{3,}", proj_text)
@@ -281,16 +289,18 @@ def prefilter_skills(
     tokens = list(dict.fromkeys(tokens))
 
     scored: List[Tuple[int, Dict[str, str]]] = []
-    for s in all_skills:
+    for s in pool:
         hay = f"{s['name']} {s['description']}".lower()
         score = sum(1 for tok in tokens if tok in hay)
         if any(b in s["name"].lower() for b in cat_boost):
             score += 3
+        if s["name"].lower() in preferred:
+            score += 8
         scored.append((score, s))
     scored.sort(key=lambda x: x[0], reverse=True)
     positive = [s for sc, s in scored if sc > 0]
-    for_llm = [s for _, s in scored[:limit]] if positive else [s for _, s in scored[:limit]]
-    fallback = positive[:5]
+    for_llm = [s for _, s in scored[:limit]]
+    fallback = positive[:5] if positive else [s for _, s in scored[:5]]
     return for_llm, fallback
 
 
@@ -303,12 +313,15 @@ def build_fallback_dispatch_prompt(
     matched_skills: List[Dict[str, str]],
     channel: str,
 ) -> str:
+    channel = (channel or "").strip()
     mentions = " ".join(f"@{a}" for a in agents)
     multi = len(agents) > 1
     has_local = any(a in LOCAL_AGENTS for a in agents)
     pid = project.get("id", "")
 
-    skill_lines = "\n".join(f"- `{s['name']}`：{s['description'][:160]}" for s in matched_skills) or "- 按事务领域自行选用本机已安装 Skill"
+    blocked_names = {n.lower() for n in channel_blocked_skills(channel)}
+    usable_skills = [s for s in matched_skills if s["name"].lower() not in blocked_names]
+    skill_lines = "\n".join(f"- `{s['name']}`：{s['description'][:160]}" for s in usable_skills) or "- 按事务领域自行选用本机已安装 Skill"
 
     att_items: List[str] = []
     for a in matched_atts:
@@ -319,11 +332,32 @@ def build_fallback_dispatch_prompt(
     role_lines = "\n".join(f"- **{a}**：{AGENT_CAPABILITY_BRIEF.get(a, '')}" for a in agents)
 
     if multi:
+        if channel == "pachat":
+            lead_label = f"**@{lead_agent}**"
+            collab_rule = (
+                "- **群聊协作硬规则**：交接或汇总必须显式 `@对应Agent`（不 `@` 收不到唤醒）；"
+                "严禁刷「收到收到」等无意义确认帖防死循环；非主导成员只交付各自子产出，勿越权改总状态；"
+                "引用他 Agent 结论须标 `[他 Agent 报告]`。"
+            )
+        elif channel == "orca":
+            lead_label = f"**{lead_agent}**"
+            collab_rule = (
+                f"- **本地直发协作规则**：本提示词由 Orca 在工作区原路径直发给主导 Agent **{lead_agent}** 执行，"
+                "不存在群聊唤醒环节，**全文不要写 `@` 提及、群交接或跨会话唤醒流程**；"
+                "确需拆分并行子任务时，写明在同一工作区内使用 `orchestration` / `orca-cli` Skill 派生 worker，"
+                f"由 **{lead_agent}** 汇总验收；非主导成员只交付各自子产出，引用其结论须标 `[他 Agent 报告]`。"
+            )
+        else:
+            lead_label = f"**{lead_agent}**"
+            collab_rule = (
+                f"- **协作规则**：主导 Agent **{lead_agent}** 负责拆分子任务、汇总验收与最终状态回写；"
+                "非主导成员只交付各自子产出，勿越权改总状态；引用他 Agent 结论须标 `[他 Agent 报告]`。"
+            )
         collab_block = (
             f"\n【多 Agent 协作与分工规则】\n"
-            f"- **主导 Agent**：**@{lead_agent}**（负责拆分子任务、汇总验收最终产出，并完成最终状态回写）。\n"
+            f"- **主导 Agent**：{lead_label}（负责拆分子任务、汇总验收最终产出，并完成最终状态回写）。\n"
             f"- **各成员能力边界**：\n{role_lines}\n"
-            f"- **Pachat 协作硬规则**：交接或汇总必须显式 `@对应Agent`（不 `@` 收不到唤醒）；严禁刷「收到收到」等无意义确认帖防死循环；非主导成员只交付各自子产出，勿越权改总状态；引用他 Agent 结论须标 `[他 Agent 报告]`。"
+            f"{collab_rule}"
         )
     else:
         collab_block = f"\n【执行成员定位】\n{role_lines}"
@@ -351,6 +385,14 @@ def build_fallback_dispatch_prompt(
         if channel == "web" or any(a in WEB_AGENTS for a in agents)
         else ""
     )
+    if channel == "orca":
+        channel_note += (
+            "\n- 本通道为 Orca 本地直发：Orca 将在工作区原路径拉起主导 Agent 执行本提示词，不要在提示词里安排群聊 @ 提及或跨会话唤醒流程；需要并行子任务时使用 `orchestration` / `orca-cli` Skill 派生 worker。"
+        )
+    elif channel == "pachat":
+        channel_note += (
+            "\n- 本通道为群聊派发：Orca 专属 Skill（`orchestration` / `orca-cli`）不在本通道建议范围内。"
+        )
 
     ls = project.get("linked_source") or {}
     ls_line = (
@@ -394,6 +436,24 @@ def build_fallback_dispatch_prompt(
 {att_lines}
 {collab_block}{writeback_block}{channel_note}
 """.strip()
+
+
+def sanitize_prompt_for_channel(prompt: str, channel: str) -> str:
+    """按通道清洗提示词：Orca 本地直发时去掉群聊 @ 提及与 Pachat 相关内容。"""
+    text = prompt or ""
+    if (channel or "").strip() != "orca":
+        return text
+    kept: List[str] = []
+    for line in text.splitlines():
+        if "pachat" in line.lower():
+            continue
+        if re.match(r"^\s*@", line):
+            line = re.sub(r"^\s*(?:@\S+\s*)+", "", line)
+            if not line.strip():
+                continue
+        kept.append(line)
+    cleaned = "\n".join(kept)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
 def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, Any]:

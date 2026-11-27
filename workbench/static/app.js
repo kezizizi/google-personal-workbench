@@ -813,7 +813,9 @@ function openProjectDrawer(pid, defaultTab = "progress") {
           const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
           const hasOrcaAgent = STATE.selectedAgents.some((a) => orcaAgents.includes(a));
           if (!hasOrcaAgent) {
-            STATE.selectedAgents = [orcaAgents[0] || "Codex"];
+            const leadPref = ($("dispatch-lead").value || "").trim();
+            const pick = orcaAgents.includes(leadPref) ? leadPref : (orcaAgents[0] || "Codex");
+            STATE.selectedAgents = [pick];
             renderDispatchTab();
           } else {
             updateDispatchChannelUI();
@@ -868,6 +870,37 @@ function renderDispatchTab() {
   updateDispatchChannelUI();
 }
 
+function resolveOrcaTarget() {
+  // Orca 直发目标以「主导 Agent」为准，绝不静默改拉其他已勾选 Agent。
+  const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
+  const lead = (STATE.selectedAgents.length > 1
+    ? ($("dispatch-lead").value || "")
+    : (STATE.selectedAgents[0] || "")).trim();
+  const supported = STATE.selectedAgents.filter((a) => orcaAgents.includes(a));
+  if (lead && orcaAgents.includes(lead)) {
+    return { target: lead, lead, orcaAgents, supported, reason: "" };
+  }
+  if (lead) {
+    return {
+      target: "",
+      lead,
+      orcaAgents,
+      supported,
+      reason: `主导 Agent「${lead}」不在 Orca 支持列表（${orcaAgents.join(" / ")}），请改选主导 Agent 或改用其他通道`,
+    };
+  }
+  if (supported.length) {
+    return { target: supported[0], lead, orcaAgents, supported, reason: "" };
+  }
+  return {
+    target: "",
+    lead,
+    orcaAgents,
+    supported,
+    reason: `请先勾选 Orca 支持的 Agent：${orcaAgents.join(" / ")}`,
+  };
+}
+
 function updateDispatchChannelUI() {
   const ch = $("dispatch-channel").value;
   $("pachat-group-wrap").classList.toggle("hidden", ch !== "pachat");
@@ -878,18 +911,17 @@ function updateDispatchChannelUI() {
   orcaBox.classList.toggle("hidden", ch !== "orca");
   if (ch === "orca") {
     const st = STATE.overview?.orca_status || {};
-    const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
+    const resolved = resolveOrcaTarget();
+    const orcaAgents = resolved.orcaAgents;
     const wsDir = ($("edit-workspace-dir")?.value || "").trim() || "默认工作台根目录";
     const statusText = st.installed
       ? `Orca v${escapeHtml(st.version || "?")}（${st.runtime_running ? "运行时已就绪" : "点击发送将自动唤醒桌面端"}）`
       : "未检测到 Orca CLI，请先安装 StablyAI.Orca";
-    const unsupported = STATE.selectedAgents.filter((a) => !orcaAgents.includes(a));
-    const hasSupported = STATE.selectedAgents.some((a) => orcaAgents.includes(a));
-    const warnLine = unsupported.length
-      ? `<div style="margin-top:4px;">注意：已选中的 <strong>${escapeHtml(unsupported.join("、"))}</strong> 不走 Orca 托管，将仅向 <strong>${escapeHtml(orcaAgents.join(" / "))}</strong> 直发。</div>`
-      : (!hasSupported ? `<div style="margin-top:4px;">请至少勾选 <strong>${escapeHtml(orcaAgents.join(" / "))}</strong> 再发送到 Orca。</div>` : "");
+    const targetLine = resolved.target
+      ? `<div style="margin-top:4px;">直发目标（主导 Agent）：<strong>${escapeHtml(resolved.target)}</strong>；Orca 支持：${escapeHtml(orcaAgents.join(" / "))}</div>`
+      : `<div style="margin-top:4px;">${escapeHtml(resolved.reason)}</div>`;
     orcaBox.innerHTML =
-      `<strong>Orca 本地直发：</strong>${statusText} · <strong>原路径工作区：</strong><code>${escapeHtml(wsDir)}</code>（自动识别 Git / 普通目录，绝不执行 git init）${warnLine}`;
+      `<strong>Orca 本地直发：</strong>${statusText} · <strong>原路径工作区：</strong><code>${escapeHtml(wsDir)}</code>（自动识别 Git / 普通目录，绝不执行 git init）${targetLine}`;
   }
   $("btn-copy-prompt").textContent = (ch === "pachat" || ch === "orca") ? "复制任务包" : "复制并记入派单历史";
 }
@@ -1813,11 +1845,8 @@ $("btn-send-pachat").addEventListener("click", async () => {
 $("btn-send-orca").addEventListener("click", async () => {
   const prompt = $("dispatch-prompt-text").value.trim();
   if (!prompt) return showToast("请先生成或填写提示词");
-  const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
-  const targetAgents = STATE.selectedAgents.filter((a) => orcaAgents.includes(a));
-  if (!targetAgents.length) {
-    return showToast(`Orca 通道当前仅支持：${orcaAgents.join(", ")}，请先勾选`);
-  }
+  const resolved = resolveOrcaTarget();
+  if (!resolved.target) return showToast(resolved.reason || "无法确定 Orca 直发目标 Agent");
   const pid = STATE.selectedProjectId;
   const draft = STATE.dispatchDrafts[pid] || {};
   const checkedAtts = Array.from(document.querySelectorAll("#detail-attachments input[type='checkbox']:checked"))
@@ -1831,8 +1860,8 @@ $("btn-send-orca").addEventListener("click", async () => {
     const res = await apiPost("/api/dispatch/orca", {
       project_id: pid,
       workspace_dir: wsDir,
-      agents: targetAgents,
-      lead_agent: targetAgents[0],
+      agents: [resolved.target],
+      lead_agent: resolved.target,
       selected_skills: draft.lastSelectedSkills || [],
       attachments: checkedAtts,
       generated_prompt: draft.lastGeneratedPrompt || "",
