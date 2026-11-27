@@ -431,7 +431,17 @@ def resolve_selected_attachments(
     return matched[:10]
 
 
-def load_local_skills() -> List[Dict[str, str]]:
+_SKILLS_CACHE_LOCK = threading.Lock()
+_SKILLS_CACHE: Dict[str, Any] = {"loaded_at": 0.0, "items": []}
+
+
+def load_local_skills(force: bool = False) -> List[Dict[str, str]]:
+    now = time.time()
+    with _SKILLS_CACHE_LOCK:
+        cached = _SKILLS_CACHE.get("items") or []
+        if not force and cached and (now - float(_SKILLS_CACHE.get("loaded_at") or 0.0)) < 30.0:
+            return [dict(s) for s in cached]
+
     skills: List[Dict[str, str]] = []
     if not SKILLS_DIR.exists():
         return skills
@@ -467,4 +477,7 @@ def load_local_skills() -> List[Dict[str, str]]:
             })
         except Exception:
             continue
+    with _SKILLS_CACHE_LOCK:
+        _SKILLS_CACHE["loaded_at"] = time.time()
+        _SKILLS_CACHE["items"] = [dict(s) for s in skills]
     return skills

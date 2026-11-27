@@ -5,6 +5,7 @@ Google 日历 / Google Tasks / Google Drive 双向同步与缓存聚合服务。
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import tempfile
 import threading
@@ -24,15 +25,20 @@ from config import (
     GTASKS_CLI,
     LIST_COLORS,
     LOGGER,
+    ORCA_CACHE,
+    PACHAT_CACHE,
     PROJECTS_JSON,
     PROJECTS_MD,
     PYTHON_EXE,
+    REMOTE_CACHE_JSON,
     SOURCE_SYNC_LOCK,
+    SOURCE_SYNC_STATUS,
     STATE_LOCK,
     SYNC_ERRORS,
     TEST_MODE,
     get_gcalendar_bin,
     get_gdrive_bin,
+    refresh_proxy_env_if_needed,
     run_cmd,
 )
 from storage import (
@@ -47,6 +53,257 @@ from storage import (
 _DRIVE_DEBOUNCE_LOCK = threading.Lock()
 _DRIVE_SYNC_PENDING = False
 _DRIVE_SYNC_GEN = 0
+_LAST_UPLOADED_HASHES: Dict[str, str] = {}
+
+_GOOGLE_FETCH_LOCK = threading.Lock()
+_GOOGLE_FETCH_EVENT: Optional[threading.Event] = None
+
+_RETRYABLE_PATTERNS = (
+    "quota", "403", "429", "500", "502", "503", "504",
+    "timeout", "timed out", "tls", "eof", "connection", "reset", "network",
+)
+
+
+def _is_retryable_output(out: str, err: str) -> bool:
+    combined = f"{err} {out}".lower()
+    return any(k in combined for k in _RETRYABLE_PATTERNS)
+
+
+def _file_sha256(path: Path) -> str:
+    if not path.exists():
+        return ""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_remote_cache_from_disk() -> None:
+    if TEST_MODE or not REMOTE_CACHE_JSON.exists():
+        return
+    try:
+        data = load_json(REMOTE_CACHE_JSON)
+    except Exception as exc:
+        LOGGER.warning("读取磁盘远端缓存失败: %s", exc)
+        return
+    if not isinstance(data, dict):
+        return
+    with CACHE_LOCK:
+        g = data.get("google")
+        if isinstance(g, dict):
+            GOOGLE_CACHE["fetched_at"] = float(g.get("fetched_at") or 0.0)
+            GOOGLE_CACHE["calendar_events"] = list(g.get("calendar_events") or [])
+            td = g.get("tasks_data")
+            if isinstance(td, dict):
+                GOOGLE_CACHE["tasks_data"] = {
+                    "counts": dict(td.get("counts") or {}),
+                    "items": list(td.get("items") or []),
+                }
+            GOOGLE_CACHE["warnings"] = list(g.get("warnings") or [])
+        p = data.get("pachat")
+        if isinstance(p, dict) and p.get("groups"):
+            PACHAT_CACHE["fetched_at"] = float(p.get("fetched_at") or 0.0)
+            PACHAT_CACHE["groups"] = list(p.get("groups") or [])
+            PACHAT_CACHE["warning"] = p.get("warning")
+        o = data.get("orca")
+        if isinstance(o, dict) and isinstance(o.get("status"), dict):
+            ORCA_CACHE["fetched_at"] = float(o.get("fetched_at") or 0.0)
+            ORCA_CACHE["status"] = dict(o["status"])
+
+
+def save_remote_cache_to_disk() -> None:
+    if TEST_MODE:
+        return
+    with CACHE_LOCK:
+        snap = {
+            "version": 1,
+            "saved_at": time.time(),
+            "google": {
+                "fetched_at": float(GOOGLE_CACHE.get("fetched_at") or 0.0),
+                "calendar_events": [dict(e) for e in (GOOGLE_CACHE.get("calendar_events") or [])],
+                "tasks_data": {
+                    "counts": dict((GOOGLE_CACHE.get("tasks_data") or {}).get("counts") or {}),
+                    "items": [dict(t) for t in ((GOOGLE_CACHE.get("tasks_data") or {}).get("items") or [])],
+                },
+                "warnings": list(GOOGLE_CACHE.get("warnings") or []),
+            },
+            "pachat": {
+                "fetched_at": float(PACHAT_CACHE.get("fetched_at") or 0.0),
+                "groups": [dict(g) for g in (PACHAT_CACHE.get("groups") or [])],
+                "warning": PACHAT_CACHE.get("warning"),
+            },
+            "orca": {
+                "fetched_at": float(ORCA_CACHE.get("fetched_at") or 0.0),
+                "status": dict(ORCA_CACHE["status"]) if isinstance(ORCA_CACHE.get("status"), dict) else None,
+            },
+        }
+    try:
+        atomic_write_json(REMOTE_CACHE_JSON, snap)
+    except Exception as exc:
+        LOGGER.warning("写入磁盘远端缓存失败: %s", exc)
+
+
+def get_cached_google_data() -> Tuple[List[Dict[str, Any]], Dict[str, Any], List[str], float]:
+    with CACHE_LOCK:
+        events = [dict(e) for e in (GOOGLE_CACHE.get("calendar_events") or [])]
+        raw_td = GOOGLE_CACHE.get("tasks_data") or {}
+        tasks_data = {
+            "counts": dict(raw_td.get("counts") or {}),
+            "items": [dict(t) for t in (raw_td.get("items") or [])],
+        }
+        warnings = list(GOOGLE_CACHE.get("warnings") or [])
+        fetched_at = float(GOOGLE_CACHE.get("fetched_at") or 0.0)
+    return events, tasks_data, warnings, fetched_at
+
+
+def _recompute_task_counts(items: List[Dict[str, Any]]) -> Dict[str, int]:
+    counts: Dict[str, int] = {
+        "overdue": 0,
+        "today": 0,
+        "next_48h": 0,
+        "within_7d": 0,
+        "within_14d": 0,
+        "no_due": 0,
+    }
+    for t in items:
+        b = str(t.get("bucket") or "no_due")
+        counts[b] = counts.get(b, 0) + 1
+    return counts
+
+
+def _bucket_for_due_date(due_str: Optional[str]) -> Tuple[str, Optional[str]]:
+    raw = (due_str or "").strip()
+    if not raw:
+        return "no_due", None
+    date_part = raw[:10]
+    try:
+        due_date = dt.date.fromisoformat(date_part)
+    except ValueError:
+        return "no_due", None
+    today = dt.date.today()
+    delta = (due_date - today).days
+    if delta < 0:
+        return "overdue", date_part
+    if delta == 0:
+        return "today", date_part
+    if delta <= 2:
+        return "next_48h", date_part
+    if delta <= 7:
+        return "within_7d", date_part
+    return "within_14d", date_part
+
+
+def _compute_event_time_fields(raw_start: str) -> Tuple[str, str, str]:
+    s = (raw_start or "").strip()
+    if not s:
+        return "", "全天", ""
+    if len(s) == 10:
+        return s, "全天", f"{s}T00:00:00+08:00"
+    date_key = s[:10]
+    local_time_label = "全天"
+    sort_ts = f"{date_key}T00:00:00+08:00"
+    try:
+        parsed = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        local_dt = parsed.astimezone(dt.timezone(dt.timedelta(hours=8)))
+        date_key = local_dt.strftime("%Y-%m-%d")
+        local_time_label = local_dt.strftime("%H:%M")
+        sort_ts = local_dt.isoformat()
+    except Exception:
+        pass
+    return date_key, local_time_label, sort_ts
+
+
+def patch_google_cache_task_complete(task_id: str) -> None:
+    if TEST_MODE or not task_id:
+        return
+    with CACHE_LOCK:
+        td = GOOGLE_CACHE.get("tasks_data") or {"counts": {}, "items": []}
+        items = [t for t in (td.get("items") or []) if t.get("id") != task_id]
+        td["items"] = items
+        td["counts"] = _recompute_task_counts(items)
+        GOOGLE_CACHE["tasks_data"] = td
+
+
+def patch_google_cache_item_update(
+    kind: str,
+    item_id: str,
+    title: Optional[str] = None,
+    notes: Optional[str] = None,
+    due_at: Optional[str] = None,
+    start_at: Optional[str] = None,
+    end_at: Optional[str] = None,
+    location: Optional[str] = None,
+) -> None:
+    if TEST_MODE or not item_id:
+        return
+    with CACHE_LOCK:
+        if kind == "event":
+            events = GOOGLE_CACHE.get("calendar_events") or []
+            changed = False
+            for e in events:
+                if e.get("id") == item_id:
+                    if title:
+                        e["summary"] = title
+                    if notes is not None:
+                        e["description"] = str(notes)
+                    if location is not None:
+                        e["location"] = str(location)
+                    eff_start = (start_at or due_at or "").strip()
+                    if eff_start:
+                        date_key, time_label, sort_ts = _compute_event_time_fields(eff_start)
+                        e["raw_start"] = eff_start
+                        e["date"] = date_key
+                        e["time_label"] = time_label
+                        e["sort_ts"] = sort_ts
+                    if end_at:
+                        e["raw_end"] = end_at.strip()
+                    changed = True
+            if changed:
+                events.sort(key=lambda x: x.get("sort_ts") or "")
+        elif kind == "task":
+            td = GOOGLE_CACHE.get("tasks_data") or {"counts": {}, "items": []}
+            items = td.get("items") or []
+            changed = False
+            for t in items:
+                if t.get("id") == item_id:
+                    if title:
+                        t["summary"] = title
+                    if notes is not None:
+                        t["notes"] = str(notes)
+                    if due_at is not None:
+                        bucket, due_d = _bucket_for_due_date(due_at)
+                        t["due_date"] = due_d
+                        t["bucket"] = bucket
+                    changed = True
+            if changed:
+                td["counts"] = _recompute_task_counts(items)
+
+
+def patch_google_cache_item_add(kind: str, item: Dict[str, Any]) -> None:
+    if TEST_MODE or not isinstance(item, dict) or not item.get("id"):
+        return
+    with CACHE_LOCK:
+        if kind == "event":
+            events = GOOGLE_CACHE.setdefault("calendar_events", [])
+            if any(e.get("id") == item.get("id") for e in events):
+                return
+            row = dict(item)
+            if row.get("raw_start") and not row.get("time_label"):
+                dk, tl, st = _compute_event_time_fields(str(row["raw_start"]))
+                row["date"] = row.get("date") or dk
+                row["time_label"] = tl
+                row["sort_ts"] = row.get("sort_ts") or st
+            events.append(row)
+            events.sort(key=lambda x: x.get("sort_ts") or "")
+        elif kind == "task":
+            td = GOOGLE_CACHE.setdefault("tasks_data", {"counts": {}, "items": []})
+            items = td.setdefault("items", [])
+            if any(t.get("id") == item.get("id") for t in items):
+                return
+            row = dict(item)
+            bucket, due_d = _bucket_for_due_date(row.get("due_date"))
+            row["bucket"] = row.get("bucket") or bucket
+            if due_d is not None:
+                row["due_date"] = due_d
+            items.append(row)
+            td["counts"] = _recompute_task_counts(items)
 
 
 def _update_drive_file_with_retry(gdrive_bin: str, file_id: str, local_path: Path, retries: int = 2) -> Tuple[int, str, str]:
@@ -56,22 +313,21 @@ def _update_drive_file_with_retry(gdrive_bin: str, file_id: str, local_path: Pat
         if rc == 0:
             return rc, out, err
         last_rc, last_out, last_err = rc, out, err
-        combined = f"{err} {out}".lower()
-        retryable = any(k in combined for k in ("quota", "403", "429", "500", "502", "503", "timeout", "tls", "eof", "connection"))
-        if attempt < retries and retryable:
+        if attempt < retries and _is_retryable_output(out, err):
+            refresh_proxy_env_if_needed(force=True)
             time.sleep(3 * (attempt + 1))
             continue
         break
     return last_rc, last_out, last_err
 
 
-def sync_projects_to_drive_async(debounce_sec: float = 1.5) -> None:
+def sync_projects_to_drive_async(debounce_sec: float = 2.5) -> None:
     global _DRIVE_SYNC_PENDING, _DRIVE_SYNC_GEN
     if TEST_MODE:
         return
+    DRIVE_SYNC_STATUS.update({"state": "syncing", "last_message": "等待防抖同步至 Google Drive..."})
     with _DRIVE_DEBOUNCE_LOCK:
         _DRIVE_SYNC_GEN += 1
-        my_gen = _DRIVE_SYNC_GEN
         if _DRIVE_SYNC_PENDING:
             return
         _DRIVE_SYNC_PENDING = True
@@ -91,10 +347,13 @@ def sync_projects_to_drive_async(debounce_sec: float = 1.5) -> None:
                             "last_message": "未找到 gdrive CLI",
                         })
                         return
-                    DRIVE_SYNC_STATUS.update({"state": "syncing", "last_message": "正在同步到 Google Drive..."})
-                    rc1, out1, err1 = _update_drive_file_with_retry(gdrive_bin, DRIVE_IDS["ACTIVE_PROJECTS.json"], PROJECTS_JSON)
-                    rc2, out2, err2 = _update_drive_file_with_retry(gdrive_bin, DRIVE_IDS["ACTIVE_PROJECTS.md"], PROJECTS_MD)
-                    if rc1 == 0 and rc2 == 0:
+
+                    json_hash = _file_sha256(PROJECTS_JSON)
+                    md_hash = _file_sha256(PROJECTS_MD)
+                    need_json = bool(json_hash and _LAST_UPLOADED_HASHES.get("ACTIVE_PROJECTS.json") != json_hash)
+                    need_md = bool(md_hash and _LAST_UPLOADED_HASHES.get("ACTIVE_PROJECTS.md") != md_hash)
+
+                    if not need_json and not need_md:
                         DRIVE_SYNC_STATUS.update({
                             "state": "synced",
                             "last_sync_at": dt.datetime.now().strftime("%H:%M:%S"),
@@ -103,19 +362,44 @@ def sync_projects_to_drive_async(debounce_sec: float = 1.5) -> None:
                         with CACHE_LOCK:
                             SYNC_ERRORS.pop("drive", None)
                     else:
-                        err_parts = []
-                        if rc1 != 0:
-                            err_parts.append(f"JSON: {(err1 or out1).strip()[:90]}")
-                        if rc2 != 0:
-                            err_parts.append(f"MD: {(err2 or out2).strip()[:90]}")
-                        msg = f"Drive 同步失败: {' | '.join(err_parts)}"
-                        DRIVE_SYNC_STATUS.update({
-                            "state": "error",
-                            "last_message": msg,
-                        })
-                        LOGGER.error(msg)
-                        with CACHE_LOCK:
-                            SYNC_ERRORS["drive"] = msg
+                        DRIVE_SYNC_STATUS.update({"state": "syncing", "last_message": "正在同步到 Google Drive..."})
+                        rc1, out1, err1 = (0, "", "")
+                        rc2, out2, err2 = (0, "", "")
+                        if need_json:
+                            rc1, out1, err1 = _update_drive_file_with_retry(
+                                gdrive_bin, DRIVE_IDS["ACTIVE_PROJECTS.json"], PROJECTS_JSON
+                            )
+                            if rc1 == 0:
+                                _LAST_UPLOADED_HASHES["ACTIVE_PROJECTS.json"] = json_hash
+                        if need_md:
+                            rc2, out2, err2 = _update_drive_file_with_retry(
+                                gdrive_bin, DRIVE_IDS["ACTIVE_PROJECTS.md"], PROJECTS_MD
+                            )
+                            if rc2 == 0:
+                                _LAST_UPLOADED_HASHES["ACTIVE_PROJECTS.md"] = md_hash
+
+                        if rc1 == 0 and rc2 == 0:
+                            DRIVE_SYNC_STATUS.update({
+                                "state": "synced",
+                                "last_sync_at": dt.datetime.now().strftime("%H:%M:%S"),
+                                "last_message": "已原位同步至 Drive",
+                            })
+                            with CACHE_LOCK:
+                                SYNC_ERRORS.pop("drive", None)
+                        else:
+                            err_parts = []
+                            if rc1 != 0:
+                                err_parts.append(f"JSON: {(err1 or out1).strip()[:90]}")
+                            if rc2 != 0:
+                                err_parts.append(f"MD: {(err2 or out2).strip()[:90]}")
+                            msg = f"Drive 同步失败: {' | '.join(err_parts)}"
+                            DRIVE_SYNC_STATUS.update({
+                                "state": "error",
+                                "last_message": msg,
+                            })
+                            LOGGER.error(msg)
+                            with CACHE_LOCK:
+                                SYNC_ERRORS["drive"] = msg
                 with _DRIVE_DEBOUNCE_LOCK:
                     if _DRIVE_SYNC_GEN == cur_gen:
                         _DRIVE_SYNC_PENDING = False
@@ -124,6 +408,37 @@ def sync_projects_to_drive_async(debounce_sec: float = 1.5) -> None:
             with _DRIVE_DEBOUNCE_LOCK:
                 _DRIVE_SYNC_PENDING = False
             raise
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def sync_handoff_file_to_drive_async(fpath: Path) -> None:
+    if TEST_MODE or not fpath.exists():
+        return
+
+    def _worker() -> None:
+        gdrive_bin = get_gdrive_bin()
+        if not gdrive_bin:
+            return
+        with DRIVE_SYNC_LOCK:
+            last_msg = ""
+            for attempt in range(2):
+                if attempt > 0:
+                    refresh_proxy_env_if_needed(force=True)
+                    time.sleep(1.5)
+                rc_u, out_u, err_u = run_cmd(
+                    [gdrive_bin, "mutate", "upload", str(fpath), "--parent", DRIVE_IDS["handoff_folder"]],
+                    timeout=35,
+                )
+                if rc_u == 0:
+                    with CACHE_LOCK:
+                        SYNC_ERRORS.pop("handoff", None)
+                    return
+                last_msg = (err_u or out_u).strip()[:120]
+            msg = f"回填归档 Drive 上传失败: {last_msg}"
+            LOGGER.warning(msg)
+            with CACHE_LOCK:
+                SYNC_ERRORS["handoff"] = msg
 
     threading.Thread(target=_worker, daemon=True).start()
 
@@ -200,10 +515,21 @@ def sync_dispatch_logs_to_drive_async(files_to_sync: List[Path]) -> None:
 def pull_projects_from_drive_if_newer() -> Optional[str]:
     if TEST_MODE:
         return None
+    with _DRIVE_DEBOUNCE_LOCK:
+        if _DRIVE_SYNC_PENDING:
+            return None
     gdrive_bin = get_gdrive_bin()
     if not gdrive_bin or not PROJECTS_JSON.exists():
         return None
-    rc, out, err_i = run_cmd([gdrive_bin, "readonly", "info", DRIVE_IDS["ACTIVE_PROJECTS.json"], "--json"], timeout=15)
+
+    rc, out, err_i = 1, "", ""
+    for attempt in range(2):
+        if attempt > 0:
+            refresh_proxy_env_if_needed(force=True)
+            time.sleep(1.5)
+        rc, out, err_i = run_cmd([gdrive_bin, "readonly", "info", DRIVE_IDS["ACTIVE_PROJECTS.json"], "--json"], timeout=15)
+        if rc == 0 and out.strip():
+            break
     if rc != 0 or not out.strip():
         msg = f"Drive 元信息获取失败: {(err_i or out).strip()[:120]}"
         LOGGER.warning(msg)
@@ -221,16 +547,26 @@ def pull_projects_from_drive_if_newer() -> Optional[str]:
         with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
             tmp_path = Path(tf.name)
         try:
-            rc_d, out_d, err_d = run_cmd(
-                [gdrive_bin, "readonly", "download", DRIVE_IDS["ACTIVE_PROJECTS.json"], "--out", str(tmp_path)],
-                timeout=30,
-            )
+            rc_d, out_d, err_d = 1, "", ""
+            for attempt in range(2):
+                if attempt > 0:
+                    refresh_proxy_env_if_needed(force=True)
+                    time.sleep(1.5)
+                rc_d, out_d, err_d = run_cmd(
+                    [gdrive_bin, "readonly", "download", DRIVE_IDS["ACTIVE_PROJECTS.json"], "--out", str(tmp_path)],
+                    timeout=30,
+                )
+                if rc_d == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
+                    break
             if rc_d != 0 or not tmp_path.exists():
                 msg = f"Drive 拉取失败: {(err_d or out_d or '下载文件不存在').strip()[:120]}"
                 LOGGER.warning(msg)
                 DRIVE_SYNC_STATUS.update({"state": "error", "last_message": msg})
                 return msg
             remote_doc = load_json(tmp_path)
+            with _DRIVE_DEBOUNCE_LOCK:
+                if _DRIVE_SYNC_PENDING:
+                    return None
             with STATE_LOCK:
                 local_doc = load_json(PROJECTS_JSON)
                 merged_doc = merge_projects_docs(local_doc, remote_doc, remote_ts, local_ts)
@@ -250,6 +586,21 @@ def pull_projects_from_drive_if_newer() -> Optional[str]:
         DRIVE_SYNC_STATUS.update({"state": "error", "last_message": msg})
         return msg
     return None
+
+
+def _run_source_cmd_with_retry(cmd: List[str], timeout: int = 25, retries: int = 2) -> Tuple[int, str, str]:
+    last_rc, last_out, last_err = 1, "", ""
+    for attempt in range(retries + 1):
+        rc, out, err = run_cmd(cmd, timeout=timeout)
+        if rc == 0:
+            return rc, out, err
+        last_rc, last_out, last_err = rc, out, err
+        if attempt < retries and _is_retryable_output(out, err):
+            refresh_proxy_env_if_needed(force=True)
+            time.sleep(1.5 * (attempt + 1))
+            continue
+        break
+    return last_rc, last_out, last_err
 
 
 def sync_source_back_async(project: Dict[str, Any]) -> None:
@@ -276,209 +627,275 @@ def sync_source_back_async(project: Dict[str, Any]) -> None:
     )
     complete_remote = bool(ls.get("complete_remote_pending"))
 
+    with CACHE_LOCK:
+        SOURCE_SYNC_STATUS["pending"] = int(SOURCE_SYNC_STATUS.get("pending") or 0) + 1
+        SOURCE_SYNC_STATUS["state"] = "syncing"
+        SOURCE_SYNC_STATUS["last_message"] = f"正在同步「{title or item_id}」至 Google..."
+        SOURCE_SYNC_STATUS["last_error"] = None
+
     def _worker() -> None:
-        with SOURCE_SYNC_LOCK:
-            sync_err: Optional[str] = None
-            if kind == "event":
-                gcal_bin = get_gcalendar_bin()
-                if gcal_bin:
-                    cmd = [gcal_bin, "mutate", "update", item_id, "--cal", container_id, "--description", notes_text]
+        sync_err: Optional[str] = None
+        try:
+            with SOURCE_SYNC_LOCK:
+                if kind == "event":
+                    gcal_bin = get_gcalendar_bin()
+                    if gcal_bin:
+                        cmd = [gcal_bin, "mutate", "update", item_id, "--cal", container_id, "--description", notes_text]
+                        if title:
+                            cmd.extend(["--summary", title])
+                        if ls.get("sync_location_pending"):
+                            cmd.extend(["--location", str(ls.get("location") or "")])
+                        if ls.get("sync_time_pending"):
+                            s_val = str(ls.get("due_at") or "").strip()
+                            e_val = str(ls.get("end_at") or "").strip()
+                            if s_val:
+                                cmd.extend(["--start", s_val])
+                            if e_val:
+                                cmd.extend(["--end", e_val])
+                            if s_val and len(s_val) == 10:
+                                cmd.append("--all-day")
+                        rc, out, err = _run_source_cmd_with_retry(cmd, timeout=25, retries=2)
+                        if rc != 0:
+                            sync_err = f"日历回写失败（{title}）：{(err or out).strip()[:100]}"
+                        else:
+                            patch_google_cache_item_update(
+                                "event",
+                                item_id,
+                                title=title or None,
+                                notes=notes_text,
+                                start_at=str(ls.get("due_at") or "") if ls.get("sync_time_pending") else None,
+                                end_at=str(ls.get("end_at") or "") if ls.get("sync_time_pending") else None,
+                                location=str(ls.get("location") or "") if ls.get("sync_location_pending") else None,
+                            )
+                elif kind == "task" and GTASKS_CLI.exists():
+                    cmd = [PYTHON_EXE, str(GTASKS_CLI), "update", "--list", container_id, "--task-id", item_id, "--notes", notes_text]
                     if title:
-                        cmd.extend(["--summary", title])
-                    if ls.get("sync_time_pending"):
-                        s_val = str(ls.get("due_at") or "").strip()
-                        e_val = str(ls.get("end_at") or "").strip()
-                        if s_val:
-                            cmd.extend(["--start", s_val])
-                        if e_val:
-                            cmd.extend(["--end", e_val])
-                        if s_val and len(s_val) == 10:
-                            cmd.append("--all-day")
-                    rc, out, err = run_cmd(cmd, timeout=25)
+                        cmd.extend(["--title", title])
+                    if ls.get("sync_due_pending"):
+                        cmd.extend(["--due", str(ls.get("due_at") or "").strip()[:10]])
+                    rc, out, err = _run_source_cmd_with_retry(cmd, timeout=25, retries=2)
                     if rc != 0:
-                        sync_err = f"日历回写失败（{title}）：{(err or out).strip()[:100]}"
-            elif kind == "task" and GTASKS_CLI.exists():
-                cmd = [PYTHON_EXE, str(GTASKS_CLI), "update", "--list", container_id, "--task-id", item_id, "--notes", notes_text]
-                if title:
-                    cmd.extend(["--title", title])
-                if ls.get("sync_due_pending"):
-                    cmd.extend(["--due", str(ls.get("due_at") or "").strip()[:10]])
-                rc, out, err = run_cmd(cmd, timeout=25)
-                if rc != 0:
-                    sync_err = f"Google Tasks 回写失败（{title}）：{(err or out).strip()[:100]}"
-                if complete_remote:
-                    rc2, out2, err2 = run_cmd(
-                        [PYTHON_EXE, str(GTASKS_CLI), "complete", "--list", container_id, "--task-id", item_id],
-                        timeout=25,
-                    )
-                    if rc2 != 0:
-                        sync_err = f"Google Tasks 完成标记同步失败（{title}）：{(err2 or out2).strip()[:100]}"
+                        sync_err = f"Google Tasks 回写失败（{title}）：{(err or out).strip()[:100]}"
+                    else:
+                        patch_google_cache_item_update(
+                            "task",
+                            item_id,
+                            title=title or None,
+                            notes=notes_text,
+                            due_at=str(ls.get("due_at") or "") if ls.get("sync_due_pending") else None,
+                        )
+                    if complete_remote:
+                        rc2, out2, err2 = _run_source_cmd_with_retry(
+                            [PYTHON_EXE, str(GTASKS_CLI), "complete", "--list", container_id, "--task-id", item_id],
+                            timeout=25,
+                            retries=2,
+                        )
+                        if rc2 != 0:
+                            sync_err = f"Google Tasks 完成标记同步失败（{title}）：{(err2 or out2).strip()[:100]}"
+                        else:
+                            patch_google_cache_task_complete(item_id)
+        finally:
             with CACHE_LOCK:
-                GOOGLE_CACHE["fetched_at"] = 0.0
+                remaining = max(0, int(SOURCE_SYNC_STATUS.get("pending") or 1) - 1)
+                SOURCE_SYNC_STATUS["pending"] = remaining
                 if sync_err:
                     LOGGER.error(sync_err)
                     SYNC_ERRORS[f"source_{item_id}"] = sync_err
+                    SOURCE_SYNC_STATUS["last_error"] = sync_err
+                    SOURCE_SYNC_STATUS["last_message"] = sync_err
+                    SOURCE_SYNC_STATUS["state"] = "error" if remaining == 0 else "syncing"
                 else:
                     SYNC_ERRORS.pop(f"source_{item_id}", None)
+                    if remaining == 0:
+                        SOURCE_SYNC_STATUS["state"] = "synced"
+                        SOURCE_SYNC_STATUS["last_sync_at"] = dt.datetime.now().strftime("%H:%M:%S")
+                        SOURCE_SYNC_STATUS["last_message"] = f"已同步「{title or item_id}」至 Google"
+                        SOURCE_SYNC_STATUS["last_error"] = None
+            if not sync_err:
+                save_remote_cache_to_disk()
 
     threading.Thread(target=_worker, daemon=True).start()
 
 
 def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[str, Any], List[str]]:
+    global _GOOGLE_FETCH_EVENT
     if TEST_MODE:
         return [], {"items": [], "lists": []}, []
     now = time.time()
     with CACHE_LOCK:
-        prev_events = list(GOOGLE_CACHE["calendar_events"])
-        prev_tasks = dict(GOOGLE_CACHE["tasks_data"])
-        if not force and (now - GOOGLE_CACHE["fetched_at"]) < 60.0:
+        prev_events = [dict(e) for e in GOOGLE_CACHE["calendar_events"]]
+        prev_tasks = {
+            "counts": dict(GOOGLE_CACHE["tasks_data"].get("counts") or {}),
+            "items": [dict(t) for t in GOOGLE_CACHE["tasks_data"].get("items") or []],
+        }
+        if not force and (now - float(GOOGLE_CACHE["fetched_at"] or 0.0)) < 180.0:
             return prev_events, prev_tasks, list(GOOGLE_CACHE["warnings"])
 
-    warnings: List[str] = []
-    events: List[Dict[str, Any]] = []
-    gcal_bin = get_gcalendar_bin()
+    wait_ev: Optional[threading.Event] = None
+    with _GOOGLE_FETCH_LOCK:
+        if _GOOGLE_FETCH_EVENT is not None:
+            wait_ev = _GOOGLE_FETCH_EVENT
+        else:
+            _GOOGLE_FETCH_EVENT = threading.Event()
 
-    today = dt.date.today()
-    start_rfc = f"{today.isoformat()}T00:00:00+08:00"
-    end_rfc = f"{(today + dt.timedelta(days=14)).isoformat()}T23:59:59+08:00"
+    if wait_ev is not None:
+        wait_ev.wait(timeout=45.0)
+        events_snap, tasks_snap, warnings_snap, _ = get_cached_google_data()
+        return events_snap, tasks_snap, warnings_snap
 
-    def _fetch_one_cal(cal: Dict[str, str]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    try:
+        refresh_proxy_env_if_needed(force=False)
+        with CACHE_LOCK:
+            prev_events = [dict(e) for e in GOOGLE_CACHE["calendar_events"]]
+            prev_tasks = {
+                "counts": dict(GOOGLE_CACHE["tasks_data"].get("counts") or {}),
+                "items": [dict(t) for t in GOOGLE_CACHE["tasks_data"].get("items") or []],
+            }
+
+        warnings: List[str] = []
+        events: List[Dict[str, Any]] = []
+        gcal_bin = get_gcalendar_bin()
+
+        today = dt.date.today()
+        start_rfc = f"{today.isoformat()}T00:00:00+08:00"
+        end_rfc = f"{(today + dt.timedelta(days=14)).isoformat()}T23:59:59+08:00"
+
+        def _fetch_one_cal(cal: Dict[str, str]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+            if not gcal_bin:
+                return [], None
+            last_err = ""
+            for attempt in range(3):
+                if attempt > 0:
+                    refresh_proxy_env_if_needed(force=True)
+                    time.sleep(0.5 * attempt)
+                rc, out, err = run_cmd(
+                    [
+                        gcal_bin,
+                        "readonly",
+                        "events",
+                        "--cal",
+                        cal["id"],
+                        "--start",
+                        start_rfc,
+                        "--end",
+                        end_rfc,
+                        "--max",
+                        "50",
+                        "--json",
+                    ],
+                    timeout=25,
+                )
+                if rc == 0:
+                    try:
+                        rows = json.loads(out or "[]")
+                    except json.JSONDecodeError:
+                        rows = []
+                    parsed_rows: List[Dict[str, Any]] = []
+                    for e in rows:
+                        s_obj = e.get("start") or {}
+                        e_obj = e.get("end") or {}
+                        raw_start = s_obj.get("dateTime") or s_obj.get("date") or ""
+                        raw_end = e_obj.get("dateTime") or e_obj.get("date") or ""
+                        date_key, local_time_label, sort_ts = _compute_event_time_fields(raw_start)
+                        parsed_rows.append({
+                            "kind": "event",
+                            "id": e.get("id"),
+                            "cal_id": cal["id"],
+                            "cal_name": cal["name"],
+                            "color": cal["color"],
+                            "summary": e.get("summary") or "(无标题)",
+                            "date": date_key,
+                            "time_label": local_time_label,
+                            "sort_ts": sort_ts,
+                            "raw_start": raw_start,
+                            "raw_end": raw_end,
+                            "location": e.get("location") or "",
+                            "description": e.get("description") or "",
+                            "htmlLink": e.get("htmlLink") or "",
+                        })
+                    return parsed_rows, None
+                last_err = (err or out).strip()[:80]
+
+            cached_for_cal = [e for e in prev_events if e.get("cal_id") == cal["id"]]
+            suffix = "（已沿用缓存）" if cached_for_cal else ""
+            return cached_for_cal, f"日历 {cal['name']} 读取失败{suffix}: {last_err}"
+
+        def _fetch_tasks() -> Tuple[Dict[str, Any], Optional[str]]:
+            if not GTASKS_CLI.exists():
+                return {"counts": {}, "items": []}, None
+            last_err = ""
+            for attempt in range(2):
+                if attempt > 0:
+                    refresh_proxy_env_if_needed(force=True)
+                    time.sleep(0.5)
+                rc, out, err = run_cmd(
+                    [PYTHON_EXE, str(GTASKS_CLI), "upcoming", "--days", "14", "--include-no-due", "--json"],
+                    timeout=35,
+                )
+                if rc == 0 and out.strip():
+                    try:
+                        raw_t = json.loads(out)
+                        flat_items: List[Dict[str, Any]] = []
+                        for raw_bucket in ["overdue", "today", "next_48h", "within_14d", "within_7d", "no_due"]:
+                            for t in raw_t.get("buckets", {}).get(raw_bucket, []):
+                                ltitle = t.get("list_title") or "我的任务"
+                                due_d = t.get("due_date")
+                                bucket = raw_bucket
+                                if raw_bucket == "within_14d" and due_d:
+                                    try:
+                                        delta = (dt.date.fromisoformat(due_d[:10]) - today).days
+                                        bucket = "within_7d" if delta <= 7 else "within_14d"
+                                    except Exception:
+                                        pass
+                                flat_items.append({
+                                    "kind": "task",
+                                    "bucket": bucket,
+                                    "id": t.get("id"),
+                                    "list_id": t.get("list_id"),
+                                    "list_title": ltitle,
+                                    "color": LIST_COLORS.get(ltitle, "#475569"),
+                                    "summary": t.get("title") or "(无标题)",
+                                    "due_date": due_d,
+                                    "notes": t.get("notes") or "",
+                                })
+                        return {"counts": raw_t.get("counts", {}), "items": flat_items}, None
+                    except json.JSONDecodeError as exc:
+                        last_err = f"Tasks JSON 解析失败: {exc}"
+                else:
+                    last_err = (err or out).strip()[:120]
+            if prev_tasks.get("items"):
+                return prev_tasks, f"Google Tasks 读取失败（已沿用缓存）: {last_err}"
+            return {"counts": {}, "items": []}, f"Google Tasks 读取失败: {last_err}"
+
         if not gcal_bin:
-            return [], None
-        last_err = ""
-        for attempt in range(3):
-            rc, out, err = run_cmd(
-                [
-                    gcal_bin,
-                    "readonly",
-                    "events",
-                    "--cal",
-                    cal["id"],
-                    "--start",
-                    start_rfc,
-                    "--end",
-                    end_rfc,
-                    "--max",
-                    "50",
-                    "--json",
-                ],
-                timeout=25,
-            )
-            if rc == 0:
-                try:
-                    rows = json.loads(out or "[]")
-                except json.JSONDecodeError:
-                    rows = []
-                parsed_rows: List[Dict[str, Any]] = []
-                for e in rows:
-                    s_obj = e.get("start") or {}
-                    e_obj = e.get("end") or {}
-                    raw_start = s_obj.get("dateTime") or s_obj.get("date") or ""
-                    raw_end = e_obj.get("dateTime") or e_obj.get("date") or ""
-                    is_all_day = "date" in s_obj and "dateTime" not in s_obj
-                    date_key = raw_start[:10]
-                    local_time_label = "全天"
-                    sort_ts = f"{date_key}T00:00:00+08:00"
-                    if not is_all_day and raw_start:
-                        try:
-                            parsed = dt.datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
-                            local_dt = parsed.astimezone(dt.timezone(dt.timedelta(hours=8)))
-                            date_key = local_dt.strftime("%Y-%m-%d")
-                            local_time_label = local_dt.strftime("%H:%M")
-                            sort_ts = local_dt.isoformat()
-                        except Exception:
-                            pass
-                    parsed_rows.append({
-                        "kind": "event",
-                        "id": e.get("id"),
-                        "cal_id": cal["id"],
-                        "cal_name": cal["name"],
-                        "color": cal["color"],
-                        "summary": e.get("summary") or "(无标题)",
-                        "date": date_key,
-                        "time_label": local_time_label,
-                        "sort_ts": sort_ts,
-                        "raw_start": raw_start,
-                        "raw_end": raw_end,
-                        "location": e.get("location") or "",
-                        "description": e.get("description") or "",
-                        "htmlLink": e.get("htmlLink") or "",
-                    })
-                return parsed_rows, None
-            last_err = (err or out).strip()[:80]
-            if attempt < 2:
-                time.sleep(0.5 * (attempt + 1))
+            warnings.append("未找到 gcalendar CLI")
 
-        cached_for_cal = [e for e in prev_events if e.get("cal_id") == cal["id"]]
-        suffix = "（已沿用缓存）" if cached_for_cal else ""
-        return cached_for_cal, f"日历 {cal['name']} 读取失败{suffix}: {last_err}"
+        with ThreadPoolExecutor(max_workers=9) as pool:
+            cal_futures = [pool.submit(_fetch_one_cal, cal) for cal in CALENDARS] if gcal_bin else []
+            tasks_future = pool.submit(_fetch_tasks)
 
-    def _fetch_tasks() -> Tuple[Dict[str, Any], Optional[str]]:
-        if not GTASKS_CLI.exists():
-            return {"counts": {}, "items": []}, None
-        last_err = ""
-        for attempt in range(2):
-            rc, out, err = run_cmd([PYTHON_EXE, str(GTASKS_CLI), "upcoming", "--days", "14", "--include-no-due", "--json"], timeout=35)
-            if rc == 0 and out.strip():
-                try:
-                    raw_t = json.loads(out)
-                    flat_items: List[Dict[str, Any]] = []
-                    for raw_bucket in ["overdue", "today", "next_48h", "within_14d", "within_7d", "no_due"]:
-                        for t in raw_t.get("buckets", {}).get(raw_bucket, []):
-                            ltitle = t.get("list_title") or "我的任务"
-                            due_d = t.get("due_date")
-                            bucket = raw_bucket
-                            if raw_bucket == "within_14d" and due_d:
-                                try:
-                                    delta = (dt.date.fromisoformat(due_d[:10]) - today).days
-                                    bucket = "within_7d" if delta <= 7 else "within_14d"
-                                except Exception:
-                                    pass
-                            flat_items.append({
-                                "kind": "task",
-                                "bucket": bucket,
-                                "id": t.get("id"),
-                                "list_id": t.get("list_id"),
-                                "list_title": ltitle,
-                                "color": LIST_COLORS.get(ltitle, "#475569"),
-                                "summary": t.get("title") or "(无标题)",
-                                "due_date": due_d,
-                                "notes": t.get("notes") or "",
-                            })
-                    return {"counts": raw_t.get("counts", {}), "items": flat_items}, None
-                except json.JSONDecodeError as exc:
-                    last_err = f"Tasks JSON 解析失败: {exc}"
-            else:
-                last_err = (err or out).strip()[:120]
-            if attempt == 0:
-                time.sleep(0.5)
-        if prev_tasks.get("items"):
-            return prev_tasks, f"Google Tasks 读取失败（已沿用缓存）: {last_err}"
-        return {"counts": {}, "items": []}, f"Google Tasks 读取失败: {last_err}"
+            for fut in cal_futures:
+                cal_rows, warn = fut.result()
+                events.extend(cal_rows)
+                if warn:
+                    warnings.append(warn)
 
-    if not gcal_bin:
-        warnings.append("未找到 gcalendar CLI")
+            tasks_data, t_warn = tasks_future.result()
+            if t_warn:
+                warnings.append(t_warn)
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        cal_futures = [pool.submit(_fetch_one_cal, cal) for cal in CALENDARS] if gcal_bin else []
-        tasks_future = pool.submit(_fetch_tasks)
+        events.sort(key=lambda x: x["sort_ts"])
 
-        for fut in cal_futures:
-            cal_rows, warn = fut.result()
-            events.extend(cal_rows)
-            if warn:
-                warnings.append(warn)
+        with CACHE_LOCK:
+            GOOGLE_CACHE["fetched_at"] = time.time()
+            GOOGLE_CACHE["calendar_events"] = events
+            GOOGLE_CACHE["tasks_data"] = tasks_data
+            GOOGLE_CACHE["warnings"] = warnings
 
-        tasks_data, t_warn = tasks_future.result()
-        if t_warn:
-            warnings.append(t_warn)
-
-    events.sort(key=lambda x: x["sort_ts"])
-
-    with CACHE_LOCK:
-        GOOGLE_CACHE["fetched_at"] = time.time()
-        GOOGLE_CACHE["calendar_events"] = events
-        GOOGLE_CACHE["tasks_data"] = tasks_data
-        GOOGLE_CACHE["warnings"] = warnings
-
-    return events, tasks_data, warnings
+        return events, tasks_data, warnings
+    finally:
+        with _GOOGLE_FETCH_LOCK:
+            ev = _GOOGLE_FETCH_EVENT
+            _GOOGLE_FETCH_EVENT = None
+            if ev is not None:
+                ev.set()

@@ -20,16 +20,24 @@ from config import (
     PROJECTS_JSON,
     STATE_LOCK,
     get_node22_bin,
+    refresh_proxy_env_if_needed,
     run_cmd,
 )
 from google_sync import sync_dispatch_logs_to_drive_async
 from storage import load_json
 
 
+def get_cached_pachat_groups() -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    with CACHE_LOCK:
+        groups = list(PACHAT_CACHE.get("groups") or []) or list(PACHAT_GROUPS)
+        warn = PACHAT_CACHE.get("warning")
+    return groups, warn
+
+
 def fetch_pachat_groups(force: bool = False) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     now = time.time()
     with CACHE_LOCK:
-        if not force and (now - float(PACHAT_CACHE["fetched_at"])) < 120.0 and PACHAT_CACHE["groups"]:
+        if not force and (now - float(PACHAT_CACHE["fetched_at"])) < 300.0 and PACHAT_CACHE["groups"]:
             return list(PACHAT_CACHE["groups"]), PACHAT_CACHE.get("warning")
 
     node_bin = get_node22_bin()
@@ -38,34 +46,42 @@ def fetch_pachat_groups(force: bool = False) -> Tuple[List[Dict[str, Any]], Opti
     if not node_bin or not pachat_mjs.exists() or not token_file.exists():
         return list(PACHAT_GROUPS), None
 
-    rc, out, err = run_cmd(
-        [node_bin, str(pachat_mjs), "--token-file", str(token_file), "groups", "--json"],
-        timeout=15,
-    )
-    if rc == 0 and out.strip():
-        try:
-            json_end = out.rfind("}")
-            parsed = json.loads(out[: json_end + 1]) if json_end != -1 else {}
-            raw_groups = parsed.get("groups") or []
-            groups: List[Dict[str, Any]] = []
-            for g in raw_groups:
-                if not isinstance(g, dict) or g.get("oneOnOne") or not g.get("id"):
-                    continue
-                groups.append({
-                    "id": str(g["id"]),
-                    "name": str(g.get("name") or g["id"]),
-                    "memberCount": int(g.get("memberCount") or 0),
-                })
-            if groups:
-                with CACHE_LOCK:
-                    PACHAT_CACHE["fetched_at"] = time.time()
-                    PACHAT_CACHE["groups"] = groups
-                    PACHAT_CACHE["warning"] = None
-                return groups, None
-        except Exception as exc:
-            LOGGER.warning("Pachat groups parse error: %s", exc)
+    last_err = ""
+    for attempt in range(2):
+        if attempt > 0:
+            refresh_proxy_env_if_needed(force=True)
+            time.sleep(0.8)
+        rc, out, err = run_cmd(
+            [node_bin, str(pachat_mjs), "--token-file", str(token_file), "groups", "--json"],
+            timeout=15,
+        )
+        if rc == 0 and out.strip():
+            try:
+                json_end = out.rfind("}")
+                parsed = json.loads(out[: json_end + 1]) if json_end != -1 else {}
+                raw_groups = parsed.get("groups") or []
+                groups: List[Dict[str, Any]] = []
+                for g in raw_groups:
+                    if not isinstance(g, dict) or g.get("oneOnOne") or not g.get("id"):
+                        continue
+                    groups.append({
+                        "id": str(g["id"]),
+                        "name": str(g.get("name") or g["id"]),
+                        "memberCount": int(g.get("memberCount") or 0),
+                    })
+                if groups:
+                    with CACHE_LOCK:
+                        PACHAT_CACHE["fetched_at"] = time.time()
+                        PACHAT_CACHE["groups"] = groups
+                        PACHAT_CACHE["warning"] = None
+                    return groups, None
+            except Exception as exc:
+                last_err = str(exc)
+                LOGGER.warning("Pachat groups parse error: %s", exc)
+        else:
+            last_err = (err or out).strip()[:80]
 
-    warn = f"Pachat 群列表同步失败，已用缓存: {(err or out).strip()[:80]}"
+    warn = f"Pachat 群列表同步失败，已用缓存: {last_err[:80]}"
     LOGGER.warning(warn)
     with CACHE_LOCK:
         prev = list(PACHAT_CACHE["groups"]) or list(PACHAT_GROUPS)
