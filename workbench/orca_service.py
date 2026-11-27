@@ -7,8 +7,11 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -459,8 +462,6 @@ def build_orca_launch_cmd(
 ) -> List[str]:
     """拼装 orca agent launch 命令；仅在有模型时才追加 --effort（Orca 的约束）。"""
     cmd = [orca_bin, "agent", "launch", "--agent", orca_agent_id, "--worktree", wt_selector]
-    if orca_agent_id == "dsh":
-        cmd += ["--surface", "terminal"]
     if orca_agent_id == "antigravity":
         cmd += ["--surface", "chat"]
     model = (model or "").strip()
@@ -471,6 +472,33 @@ def build_orca_launch_cmd(
         cmd += ["--effort", effort]
     cmd += ["--prompt", prompt, "--focus", "--json"]
     return cmd
+
+
+def _launch_dsh(
+    orca_bin: str, selector: str, prompt: str, model: str, provider: str,
+) -> Tuple[int, Dict[str, Any], str]:
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", prefix="workbench-dsh-", suffix=".json", delete=False,
+    ) as request:
+        json.dump({"model": model, "provider": provider, "prompt": prompt}, request)
+    argv = [sys.executable, str(Path(__file__).with_name("dsh_dispatch.py")), request.name]
+    cmd = [orca_bin, "terminal", "create", "--worktree", selector, "--title", "DeepSeek", "--focus", "--json"]
+    if os.name == "nt":
+        cmd += ["--shell", "powershell.exe"]
+        command = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
+    else:
+        command = shlex.join(argv)
+    rc, out, err = run_cmd([*cmd, "--command", command], timeout=40)
+    parsed = _parse_orca_json(out)
+    terminal = (parsed.get("result") or {}).get("terminal") or {}
+    if parsed.get("ok") and terminal.get("handle"):
+        parsed["result"]["outcome"] = {"kind": "terminal", "handle": terminal["handle"]}
+        parsed["result"]["prompt"] = {"delivery": "submit", "outcome": "queued-for-startup"}
+    elif parsed.get("error"):
+        Path(request.name).unlink(missing_ok=True)
+    elif parsed.get("ok"):
+        return 1, {}, "Orca did not return a terminal handle."
+    return rc, parsed, err or out
 
 
 def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -516,6 +544,16 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     if len(model) > 160 or len(effort) > 40:
         return 400, {"error": "模型或思考强度参数过长。"}
 
+    provider = ""
+    if orca_agent_id == "dsh":
+        if effort:
+            return 400, {"error": "DeepSeek Harness uses the reasoning settings from its profile."}
+        if model:
+            dsh_catalog = _read_models_file().get("agents", {}).get("dsh", {})
+            provider = str((dsh_catalog.get("model_providers") or {}).get(model) or "")
+            if not provider:
+                return 400, {"error": f"No DeepSeek Harness provider configured for model {model}."}
+
     rt_err = _ensure_orca_runtime(orca_bin)
     if rt_err:
         return 503, {"error": rt_err}
@@ -524,13 +562,17 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     if reg_err or not wt_selector:
         return 500, {"error": reg_err or "无法定位 Orca 工作区"}
 
-    launch_cmd = build_orca_launch_cmd(orca_bin, orca_agent_id, wt_selector, prompt, model=model, effort=effort)
-    if os.name == "nt":
-        command_units = len(subprocess.list2cmdline(launch_cmd).encode("utf-16-le")) // 2
-        if command_units >= 32767:
-            return 400, {"error": "Orca 命令超过 Windows 命令行长度上限，请缩短提示词。"}
-    rc, out, err = run_cmd(launch_cmd, timeout=40)
-    parsed = _parse_orca_json(out)
+    if orca_agent_id == "dsh":
+        rc, parsed, err = _launch_dsh(orca_bin, wt_selector, prompt, model, provider)
+        out = ""
+    else:
+        launch_cmd = build_orca_launch_cmd(orca_bin, orca_agent_id, wt_selector, prompt, model=model, effort=effort)
+        if os.name == "nt":
+            command_units = len(subprocess.list2cmdline(launch_cmd).encode("utf-16-le")) // 2
+            if command_units >= 32767:
+                return 400, {"error": "Orca 命令超过 Windows 命令行长度上限，请缩短提示词。"}
+        rc, out, err = run_cmd(launch_cmd, timeout=40)
+        parsed = _parse_orca_json(out)
 
     if rc == 0 and parsed.get("ok"):
         result = parsed.get("result") if isinstance(parsed.get("result"), dict) else {}
