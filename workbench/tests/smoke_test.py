@@ -135,6 +135,8 @@ def main() -> int:
     assert catalog["ok"] and catalog["efforts"], catalog
     for agent_key in ("codex", "antigravity", "dsh"):
         assert agent_key in catalog["agents"], list(catalog["agents"])
+    assert catalog["agents"]["antigravity"]["effort_mode"] == "model", catalog["agents"]["antigravity"]
+    assert catalog["agents"]["codex"]["effort_mode"] == "separate", catalog["agents"]["codex"]
     print(f"3c. ORCA_MODELS_OK agents={len(catalog['agents'])} efforts={len(catalog['efforts'])}")
     # 3d. 文件型自动发现（Codex 读 ~/.codex/models_cache.json 的同一套解析）
     import tempfile  # noqa: WPS433
