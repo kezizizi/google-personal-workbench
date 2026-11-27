@@ -216,3 +216,9 @@ Invoke-RestMethod http://127.0.0.1:18765/api/health
 ```powershell
 Get-Content "e:\Kezi\9-vibecoding\谷歌个人工作台\01_state\workbench.log" -Tail 50
 ```
+
+## Action graph canvas and scoped dispatch
+
+Cards use `project.action_graph` as the editable source of truth for steps, owners, status, blockers, positions, and relations. `workbench/action_graph.py` normalizes the schema and projects active steps and blockers back to legacy `next_actions` and `blockers` fields. Drive merges and legacy API updates reconcile into the graph to preserve layout and relations.
+
+The detail drawer includes a native ESM canvas in `workbench/static/action_canvas.js`. Select one or more steps and choose “对此派单” to save the canvas and move to Smart Dispatch. `POST /api/llm/generate-prompt` accepts `selected_node_ids`; the server passes only those nodes and edges internal to the selection to prompt construction. Missing IDs return HTTP 400 instead of falling back to whole-card dispatch.
