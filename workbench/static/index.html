@@ -158,14 +158,12 @@
               <button id="btn-open-workspace" class="btn btn-ghost btn-sm" type="button">打开</button>
             </div>
           </label>
-          <label>
-            <span>下一步动作（每行一条）</span>
-            <textarea id="edit-next" rows="2"></textarea>
-          </label>
-          <label>
-            <span>[卡点] 当前阻塞或待反馈事项（每行一条）</span>
-            <textarea id="edit-blockers" rows="2"></textarea>
-          </label>
+          <section id="action-canvas-shell" class="action-canvas-shell">
+            <header class="canvas-toolbar"><div><strong>步骤关系画布</strong><span id="canvas-stats" class="canvas-chip"></span><span id="canvas-save-state" class="meta-text">已保存</span></div><div><button id="btn-canvas-add-agent" type="button"> + Agent 步</button><button id="btn-canvas-add-human" type="button">+ 人负责步</button><button id="btn-canvas-select-agent" type="button">选定 Agent 步骤</button><button id="btn-canvas-layout" type="button">自动排版</button><button id="btn-canvas-expand" type="button">放大画布</button></div></header>
+            <div class="canvas-selection"><span id="canvas-selection-info"></span><button id="btn-canvas-clear-sel" type="button" >清空选择</button><button id="btn-canvas-dispatch" class="btn btn-primary" type="button" >对此派单</button></div>
+            <div id="action-canvas-viewport"><div id="action-canvas-stage"><svg id="action-canvas-svg"></svg><div id="action-canvas-nodes"></div><div id="action-canvas-marquee" class="canvas-marquee hidden"></div></div></div>
+            <div id="action-canvas-inspector" class="canvas-inspector"></div>
+          </section>
         </div>
 
         <div class="drawer-actions">
@@ -195,15 +193,16 @@
 
       <!-- Tab 2: 智能派单 -->
       <div id="dtab-dispatch" class="dtab-body hidden">
+        <div id="dispatch-scope-box" class="dispatch-scope-box hidden"><div><strong>画布派单范围</strong><div id="dispatch-scope-steps"></div><small>生成的派单提示词仅针对以上选中步骤，不涉及卡片其他步骤。</small></div><div><button id="btn-scope-reselect" type="button" >返回画布重选</button><button id="btn-scope-clear" type="button" >改为整卡派单</button></div></div>
         <div class="form-grid">
           <div>
-            <span class="field-label">1. 选择执行 Agent（可多选）</span>
+            <span class="field-label">选择执行 Agent（可多选）</span>
             <div id="dispatch-agents" class="agent-pills"></div>
           </div>
 
           <div id="lead-agent-wrap" class="hidden">
             <label>
-              <span>2. 主导 Agent（负责汇总验收并回写 Google Drive）</span>
+              <span>主导 Agent（负责汇总验收并回写 Google Drive）</span>
               <select id="dispatch-lead"></select>
             </label>
           </div>
@@ -238,8 +237,6 @@
             <strong>网页端交接提醒：</strong>ChatGPT 网页端与 Muse 无法读取本机文件及 Pachat 附件。纯文字可直接粘贴下方提示词；若涉及<strong>图片、PPT 或办公文件原件</strong>，请在网页界面手动上传文件，勿通过 Pachat 发附件。
           </div>
 
-          <div id="orca-info-box" class="notice-warn hidden"></div>
-
           <label>
             <span>补充任务目标 / 交付要求</span>
             <textarea id="dispatch-objective" rows="2" placeholder="例如：按新版规范审阅并产出修改建议"></textarea>
@@ -247,6 +244,10 @@
 
           <div class="inline-actions">
             <button id="btn-gen-prompt" class="btn btn-subtle">生成派单提示词</button>
+            <label class="checkbox-inline" style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; font-size: 13px; font-weight: 500; margin-left: 8px;">
+              <input id="dispatch-plan-mode" type="checkbox" />
+              <span>Plan 模式</span>
+            </label>
             <span id="gen-prompt-meta" class="meta-text"></span>
           </div>
 
@@ -261,32 +262,6 @@
             <button id="btn-copy-prompt" class="btn btn-ghost">复制任务包</button>
           </div>
         </div>
-
-        <details class="collapse-box" style="margin-top: 14px;">
-          <summary>回填外部 Agent 产出（归档至 Drive 04_handoff/）</summary>
-          <div class="collapse-body form-grid">
-            <div class="form-row-2">
-              <label>
-                <span>产出方 Agent</span>
-                <select id="handoff-agent">
-                  <option value="ChatGPT">ChatGPT 网页端</option>
-                  <option value="Muse">Muse</option>
-                  <option value="Codex">Codex (Orca)</option>
-                  <option value="WorkBuddy">WorkBuddy</option>
-                  <option value="DeepSeek">DeepSeek</option>
-                </select>
-              </label>
-              <label class="checkbox-inline">
-                <input id="handoff-append" type="checkbox" checked />
-                <span>同时写入已完成进展</span>
-              </label>
-            </div>
-            <textarea id="handoff-content" rows="4" placeholder="把外部 Agent 返回的结果正文粘贴到这里…"></textarea>
-            <div class="drawer-actions" style="margin: 0;">
-              <button id="btn-save-handoff" class="btn btn-subtle">保存回填并同步 Drive</button>
-            </div>
-          </div>
-        </details>
 
         <details id="dispatch-history-box" class="collapse-box" style="margin-top: 10px;">
           <summary>本卡派单历史 (<span id="dispatch-history-count">0</span>)</summary>
