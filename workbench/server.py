@@ -112,6 +112,10 @@ from pachat_service import (  # noqa: E402
     record_dispatch_history,
     send_pachat_dispatch,
 )
+from attachment_binder import (  # noqa: E402
+    apply_manual_binding,
+    list_binding_entries,
+)
 from storage import (  # noqa: E402
     atomic_write_json,
     compute_att_id,
@@ -523,6 +527,18 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/wechat/recent-logs":
             self.handle_wechat_recent_logs()
             return
+        if parsed.path == "/api/attachments/bindings":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_status = (qs.get("status", [""])[0] or "").strip()
+            statuses = [s for s in re.split(r"[,\s]+", raw_status) if s]
+            try:
+                limit = int(qs.get("limit", ["200"])[0] or 200)
+            except ValueError:
+                limit = 200
+            payload = list_binding_entries(statuses=statuses or None, limit=limit)
+            payload["ok"] = True
+            self.send_json(200, payload)
+            return
         if parsed.path == "/api/dispatch/history":
             qs = urllib.parse.parse_qs(parsed.query)
             pid = (qs.get("project_id", [""])[0] or "").strip() or None
@@ -575,6 +591,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         test_allowed = {
             "/api/projects/upsert", "/api/categories/upsert", "/api/dispatch/log",
             "/api/dispatch/orca", "/api/attachments/upload",
+            "/api/attachments/bindings/apply",
         }
         # 本地预览调试时允许直接生成提示词（不写 Drive、不发外部消息）
         if os.environ.get("WORKBENCH_TEST_ALLOW_LLM", "").strip() == "1":
@@ -618,6 +635,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.handle_attachment_upload(body)
         elif parsed.path == "/api/attachments/link-local":
             self.handle_attachment_link_local(body)
+        elif parsed.path == "/api/attachments/bindings/apply":
+            self.handle_attachment_binding_apply(body)
         elif parsed.path == "/api/system/pick-folder":
             self.handle_system_pick_folder()
         elif parsed.path == "/api/system/pick-files":
@@ -673,6 +692,22 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         res = open_in_explorer(raw_path)
         self.send_json(res.pop("status", 200), res)
+
+    def handle_attachment_binding_apply(self, body: Dict[str, Any]) -> None:
+        pid = (body.get("project_id") or "").strip()
+        sha = (body.get("sha256") or "").strip()
+        local_path = (body.get("local_path") or "").strip()
+        if not pid or not (sha or local_path):
+            self.send_json(400, {"error": "project_id 与 sha256/local_path 至少各填一项"})
+            return
+        with STATE_LOCK:
+            res = apply_manual_binding(
+                project_id=pid,
+                sha256=sha,
+                local_path=local_path,
+                sync_callback=sync_projects_to_drive_async,
+            )
+        self.send_json(200 if res.get("ok") else 400, res)
 
     def handle_attachment_link_local(self, body: Dict[str, Any]) -> None:
         pid = (body.get("project_id") or "COMMON").strip()

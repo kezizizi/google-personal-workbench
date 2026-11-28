@@ -82,6 +82,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | [storage.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/storage.py) | `atomic_write_json`, `parse_structured_notes`, `format_structured_notes`, `merge_projects_docs`, `load_all_attachments`, `load_local_skills` | 线程安全 JSON 写盘、四段备注解析与拼装、本地 Skills 扫描、微信/原路径附件索引 |
 | [google_sync.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/google_sync.py) | `fetch_google_data`, `sync_projects_to_drive_async`, `sync_dispatch_logs_to_drive_async`, `sync_source_back_async` | 聚合 14 天日程与 Tasks、双向写回、Drive 同步与 `05_dispatch_logs` 自动建目录同步 |
 | [llm_service.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/llm_service.py) | `call_gemini_cli`, `call_gemini_rest_api`, `call_coding_plan_api`, `prefilter_skills`, `analyze_text_to_proposals` | 统一 LLM 入口（Gemini REST 失败自动切换 Bohrium Coding Plan）、Skills 两阶段初筛（最多 14 个）、微信/粘贴文本拆卡 |
+| [attachment_binder.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/attachment_binder.py) | `run_binding`, `decide`, `parse_binding_response`, `list_binding_entries`, `apply_manual_binding` | 采集文件 → 事务卡 LLM 自动绑定：置信度判定、幂等台账、人工补绑 |
 | [pachat_service.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/pachat_service.py) | `fetch_pachat_groups`, `send_pachat_dispatch`, `record_dispatch_history`, `read_dispatch_history` | 通过 Node 22 调用 `~/.pachat/pachat.mjs` 拉取群聊与发单，同时落盘 `generated_prompt` 与 `final_prompt` |
 | [orca_service.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/orca_service.py) | `get_orca_status`, `send_orca_dispatch`, `detect_workspace_mode` | 探测 Orca 运行时与已安装 CLI Agent，按 Git / 普通目录双模式注册工作区并直发拉起 `Codex` / `Antigravity` / `DeepSeek` |
 | [system_picker.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/system_picker.py) | `pick_folder_dialog`, `pick_files_dialog`, `open_in_explorer` | Loopback 限定的 Windows 原生文件夹/多文件选择框及资源管理器定位 |
@@ -96,7 +97,17 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 3. 若 Gemini REST 返回 403 / 429 / 超时，自动切换至 Bohrium Coding Plan（默认模型 `deepseek-v4.1-flash-1017`，可通过 `CODING_PLAN_KEY` 覆盖；已彻底移除 SiliconFlow）。
 4. 若本地存在 `~/.gemini/oauth_creds.json`，才作为最后手段尝试 `gemini` CLI（避免无 OAuth 凭据时交互阻塞）。
 
-### 3.4 多 Agent 派单与历史沉淀
+### 3.4 采集文件 → 事务卡自动绑定
+
+- **触发**：`scripts/wechat_collector.py` 写完 `*_attachments.md` 后自动调用 `attachment_binder.run_binding()`；9:00 定时链路与网页「采集微信」按钮走同一脚本，因此都会生效。`--no-bind` 可关闭；`WORKBENCH_MODE=test` 下自动跳过。
+- **输入**：仅本轮有本机路径的合格文件（白名单后缀、<2MB）；隔离会话（`isolated_sessions`）永不参与。卡片侧只取非 `done/archived/deprecated` 的在推卡。
+- **判定**：每个候选卡独立计算置信度，`≥0.80` 自动绑定，单文件最多 3 张卡，多余的记 `overflow` 待审；有候选但不达标记 `pending`；无候选记 `unmatched`。一个文件可同时绑多张卡。
+- **写入范围**：只把本机路径追加进 `project["attachments"]`（去重），不改 `workspace_dir`、不写进展。改完立即渲染 `ACTIVE_PROJECTS.md` 并推一次 Drive，失败仅记日志。
+- **幂等**：以文件 sha256 为键记 `02_inbox/wechat/_bindings.json`，已处理即跳过；仅当原目标卡全部归档/删除时才允许重新判定。
+- **失败隔离**：LLM 超时、无 Key、JSON 解析失败都不进采集 `errors`、不阻塞水位线推进，只在台账 run 记录与采集 summary 的 `binding_summary` 中留痕。
+- **台账清理**：滚动保留最近 20 次采集或 30 天（先到者为准），不上传 Drive。
+
+### 3.5 多 Agent 派单与历史沉淀
 
 - **四条通道**：
   - `pachat`（自动发群并 `@Agent`）
@@ -120,6 +131,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | `/api/orca/status` | 强制刷新并探测 Orca CLI、桌面运行时及本机已安装 Agent 状态 |
 | `/api/orca/models?refresh=0\|1` | 返回各 Orca Agent 的启动模型与思考强度目录（`refresh=1` 强制重新自动发现） |
 | `/api/wechat/recent-logs` | 获取最近 5 份非隔离区微信增量日志路径 |
+| `/api/attachments/bindings?status=pending,unmatched|all` | 读取文件→事务卡绑定台账（含状态计数、最近 run 记录与卡片名映射），供后续拖拽面板使用 |
 | `/api/dispatch/history?project_id=...` | 查询全局或指定卡片的派单历史 |
 
 ### POST 接口
@@ -138,6 +150,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | `/api/dispatch/pachat` / `/api/dispatch/orca` / `/api/dispatch/log` | 发送 Pachat 派单、直发 Orca 执行或记录直聊/网页端任务包（沉淀初稿与终稿） |
 | `/api/handoff/save` | 将外部 Agent 结果落盘至 `04_handoff/` 与 Drive，并可选写入进展 |
 | `/api/attachments/link-local` | 按原路径零拷贝绑定本机文件到卡片与工作台附件索引 |
+| `/api/attachments/bindings/apply` | 人工绑定：按 `sha256` 或 `local_path` 把台账文件挂到指定卡片，状态置 `manual` |
 | `/api/system/pick-folder` / `pick-files` / `open-path` | 仅限 Loopback：弹出原生系统选择框或在资源管理器打开目录 |
 | `/api/brief/refresh` | 立即重生成当日双轨简报 |
 
@@ -154,6 +167,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
   - DeepSeek Harness 在 Orca 中仅支持终端模式（启动 `dsh-tui .`）：全局使用 `@deepseek-harness-tui/dsh-tui@0.20.2` 配合 `@deepseek-ai/dsh@0.2.1-rc.2`，`dsh-tui` profile 默认路由为 Bohrium（`deepseek-v4.1-flash-1017`）。
 - **Google 配额隔离**：`scripts/gtasks_cli.py` 使用用户个人 OAuth 凭据（50,000 次/天独立额度），不与外部云端连接器共享额度。
 - **微信采集并发锁**：`scripts/wechat_collector.py` 通过 `02_inbox/wechat/.collector.lock` 防重入（600s 超时自动清理死锁）。
+- **自动绑定台账**：`02_inbox/wechat/_bindings.json` 是本地工作队列（含 `auto/pending/unmatched/manual` 四态），不是归档证据；原始 `*_attachments.md` 才是归档，台账不上 Drive。
 
 ---
 

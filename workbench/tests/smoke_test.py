@@ -211,6 +211,72 @@ def main() -> int:
     wc.release_collector_lock()
     print("4. WECHAT_LOCK_OK")
 
+    # 4b. 采集文件 → 事务卡绑定：阈值判定、幂等、重新判定、LLM 失败不阻塞
+    import attachment_binder as ab  # noqa: WPS433
+
+    d_auto = ab.decide([{"project_id": "A", "confidence": 0.92}, {"project_id": "B", "confidence": 0.81}, {"project_id": "C", "confidence": 0.62}])
+    assert d_auto["status"] == "auto" and len(d_auto["accepted"]) == 2 and len(d_auto["below"]) == 1, d_auto
+    assert ab.decide([{"project_id": "A", "confidence": 0.71}])["status"] == "pending"
+    assert ab.decide([])["status"] == "unmatched"
+    d_cap = ab.decide([{"project_id": "K%d" % i, "confidence": 0.9} for i in range(4)])
+    assert len(d_cap["accepted"]) == 3 and len(d_cap["overflow"]) == 1, d_cap
+
+    bind_root = Path(tempfile.mkdtemp(prefix="wb_bind_"))
+    bind_proj = bind_root / "ACTIVE_PROJECTS.json"
+    bind_md = bind_root / "ACTIVE_PROJECTS.md"
+    bind_ledger = bind_root / "inbox" / "_bindings.json"
+    bind_ledger.parent.mkdir(parents=True, exist_ok=True)
+    bind_proj.write_text(json.dumps({"version": "2.0", "projects": [
+        {"id": "BIND-A", "name": "A 卡", "status": "in_progress", "attachments": []},
+        {"id": "BIND-B", "name": "B 卡", "status": "in_progress", "attachments": []},
+        {"id": "BIND-OLD", "name": "归档卡", "status": "archived"},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    bind_f1 = bind_root / "f1.xlsx"
+    bind_f2 = bind_root / "f2.xlsx"
+    bind_f1.write_text("x", encoding="utf-8")
+    bind_f2.write_text("x", encoding="utf-8")
+    bind_recs = [
+        {"chat": "C", "time": "t", "sender": "s", "filename": "f1.xlsx", "local_path": str(bind_f1), "eligible": True, "sha256": "1" * 64, "preview": "p"},
+        {"chat": "C", "time": "t", "sender": "s", "filename": "f2.xlsx", "local_path": str(bind_f2), "eligible": True, "sha256": "2" * 64, "preview": "p"},
+    ]
+    bind_calls: list = []
+
+    def _fake_bind_llm(_prompt: str):
+        bind_calls.append(_prompt)
+        return True, json.dumps({"bindings": [
+            {"file_ref": "F1", "candidates": [
+                {"project_id": "BIND-OLD", "confidence": 0.95, "reason": "归档卡应被丢弃"},
+                {"project_id": "BIND-A", "confidence": 0.90, "reason": "命中 A 卡"}]},
+            {"file_ref": "F2", "candidates": [{"project_id": "BIND-B", "confidence": 0.50, "reason": "只算主题相近"}]},
+        ]}, ensure_ascii=False)
+
+    bind_kw = dict(projects_json=bind_proj, projects_md=bind_md, ledger_path=bind_ledger, llm_call=_fake_bind_llm, run_id="R1")
+    s_bind = ab.run_binding(bind_recs, [], **bind_kw)
+    assert s_bind["auto_bound"] == 1 and s_bind["pending"] == 1 and s_bind["failed"] == 0, s_bind
+    bind_doc = json.loads(bind_proj.read_text(encoding="utf-8"))
+    bind_by_id = {p["id"]: p for p in bind_doc["projects"]}
+    assert str(bind_f1) in bind_by_id["BIND-A"]["attachments"], bind_by_id["BIND-A"]
+    assert not bind_by_id["BIND-OLD"].get("attachments"), bind_by_id["BIND-OLD"]
+    assert "workspace_dir" not in bind_by_id["BIND-A"]
+    bind_ledger_doc = json.loads(bind_ledger.read_text(encoding="utf-8"))
+    assert bind_ledger_doc["files"]["2" * 64]["status"] == "pending", bind_ledger_doc["files"]
+
+    calls_before = len(bind_calls)
+    s_bind2 = ab.run_binding(bind_recs, [], **bind_kw)
+    assert s_bind2["attempted"] == 0 and s_bind2["skipped"] == 2 and len(bind_calls) == calls_before, s_bind2
+
+    bind_doc["projects"][0]["status"] = "archived"
+    bind_proj.write_text(json.dumps(bind_doc, ensure_ascii=False), encoding="utf-8")
+    s_bind3 = ab.run_binding([bind_recs[0]], [], **bind_kw)
+    assert s_bind3["attempted"] == 1, s_bind3
+
+    bind_ledger.unlink()
+    s_bind4 = ab.run_binding(bind_recs, [], projects_json=bind_proj, projects_md=bind_md, ledger_path=bind_ledger,
+                             llm_call=lambda _p: (False, "timeout"), run_id="R4")
+    assert s_bind4["failed"] == 2 and s_bind4["llm_ok"] is False, s_bind4
+    assert not json.loads(bind_ledger.read_text(encoding="utf-8"))["files"]
+    print("4b. ATTACHMENT_BINDING_ENGINE_OK")
+
     # 5. Live HTTP checks
     with urllib.request.urlopen(f"{BASE_URL}/", timeout=10) as resp:
         assert resp.status == 200
@@ -346,6 +412,48 @@ def main() -> int:
             txt = month_md.read_text(encoding="utf-8")
             cleaned = re.sub(rf"## [^\n]*{re.escape(dispatch_id)}[\s\S]*?(?=\n## |\Z)", "", txt)
             month_md.write_text(cleaned.strip() + "\n\n", encoding="utf-8")
+
+    # 7. 绑定台账 HTTP 接口（GET 列表 + POST 人工绑定），含清理
+    live_pid = "SMOKE-BIND-9992"
+    live_dir = srv.DATA_DIR / "02_inbox" / "wechat"
+    live_dir.mkdir(parents=True, exist_ok=True)
+    live_ledger = live_dir / "_bindings.json"
+    live_file = Path(tempfile.mkdtemp(prefix="wb_bind_live_")) / "live.docx"
+    live_file.write_text("x", encoding="utf-8")
+    live_ledger.write_text(json.dumps({
+        "version": "1.0", "runs": [], "files": {"3" * 64: {
+            "sha256": "3" * 64, "filename": "live.docx", "chat": "C", "sender": "s", "time": "t",
+            "local_path": str(live_file), "status": "pending", "bindings": [], "candidates": [],
+            "last_run": "smoke", "last_run_at": dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        }},
+    }, ensure_ascii=False), encoding="utf-8")
+    try:
+        st, bind_list = get_json("/api/attachments/bindings?status=pending")
+        assert st == 200 and bind_list.get("ok"), bind_list
+        assert any(it.get("filename") == "live.docx" for it in bind_list.get("items", [])), bind_list
+        st, up_bind = post_json("/api/projects/upsert", {
+            "action": "create", "id": live_pid, "name": "__SMOKE_BIND_CARD__", "category": "workbench",
+        })
+        assert st == 200 and up_bind.get("ok"), up_bind
+        st, applied = post_json("/api/attachments/bindings/apply", {"sha256": "3" * 64, "project_id": live_pid})
+        assert st == 200 and applied.get("ok") and applied.get("applied") == [live_pid], applied
+        st, ov_bind = get_json("/api/overview?refresh=0")
+        bind_card = next((p for p in ov_bind.get("projects", []) if p.get("id") == live_pid), None)
+        assert bind_card and str(live_file) in (bind_card.get("attachments") or []), bind_card
+        st, manual_list = get_json("/api/attachments/bindings?status=manual")
+        assert any(it.get("status") == "manual" for it in manual_list.get("items", [])), manual_list
+        try:
+            post_json("/api/attachments/bindings/apply", {"sha256": "9" * 64, "project_id": live_pid})
+            raise AssertionError("台账缺失的文件绑定必须返回 HTTP 400")
+        except urllib.error.HTTPError as err:
+            assert err.code == 400, err.code
+        print("7. ATTACHMENT_BINDING_API_OK")
+    finally:
+        try:
+            post_json("/api/projects/upsert", {"action": "delete", "id": live_pid})
+        except Exception:
+            pass
+        live_ledger.unlink(missing_ok=True)
 
     print("SMOKE_TEST_ALL_PASSED")
     return 0

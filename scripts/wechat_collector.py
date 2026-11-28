@@ -660,6 +660,43 @@ def render_attachments_markdown(window_meta: Dict[str, Any], records: List[Dict[
     return "\n".join(lines)
 
 
+def run_auto_binding(
+    att_records: List[Dict[str, Any]],
+    tiers: List[Tuple[str, List[Dict[str, Any]]]],
+    stamp: str,
+    isolated_names: List[str],
+    allow_sync: bool,
+) -> Dict[str, Any]:
+    """采集收尾：让 LLM 把本轮文件绑到对应事务卡。
+
+    任何异常都只记录、不抛出，避免绑定环节拖垮采集与水位线推进。
+    """
+    if os.environ.get("WORKBENCH_MODE", "").strip().lower() == "test":
+        return {"enabled": False, "skip_reason": "test mode"}
+    if not any(r.get("eligible") for r in att_records):
+        return {"enabled": True, "attempted": 0, "auto_bound": 0, "pending": 0,
+                "unmatched": 0, "skipped": 0, "failed": 0, "llm_ok": False, "errors": []}
+
+    workbench_dir = BASE_DIR / "workbench"
+    if str(workbench_dir) not in sys.path:
+        sys.path.insert(0, str(workbench_dir))
+    from attachment_binder import default_sync_callback, run_binding  # noqa: WPS433
+
+    state_dir = BASE_DIR / "01_state"
+    summary = run_binding(
+        att_records,
+        tiers,
+        inbox_dir=INBOX_DIR,
+        projects_json=state_dir / "ACTIVE_PROJECTS.json",
+        projects_md=state_dir / "ACTIVE_PROJECTS.md",
+        run_id=stamp,
+        excluded_chats=isolated_names,
+        sync_callback=default_sync_callback if allow_sync else None,
+    )
+    summary["enabled"] = True
+    return summary
+
+
 def acquire_collector_lock(stale_seconds: int = 600) -> bool:
     INBOX_DIR.mkdir(parents=True, exist_ok=True)
     for _ in range(2):
@@ -693,6 +730,7 @@ def main() -> int:
     parser.add_argument("--hours", type=float, default=None, help="手动指定回溯小时数（忽略水位线回退）")
     parser.add_argument("--no-upload", action="store_true", help="仅本地落盘，不上传 Google Drive")
     parser.add_argument("--no-advance", action="store_true", help="不推进水位线 _watermark.json")
+    parser.add_argument("--no-bind", action="store_true", help="跳过文件→事务卡 LLM 自动绑定")
     args = parser.parse_args()
 
     if not acquire_collector_lock():
@@ -903,6 +941,20 @@ def _run_collection(args: argparse.Namespace) -> int:
                 upload_ok = False
                 errors.append(f"Attachments index upload failed: {idx_out}")
 
+    binding_summary: Dict[str, Any] = {"enabled": False}
+    if not args.no_bind and att_records:
+        try:
+            binding_summary = run_auto_binding(
+                att_records=att_records,
+                tiers=tiers,
+                stamp=stamp,
+                isolated_names=isolated_names,
+                allow_sync=not args.no_upload,
+            )
+        except Exception as exc:  # noqa: BLE001 - 绑定失败绝不阻塞采集
+            binding_summary = {"enabled": True, "ok": False, "error": str(exc)[:240]}
+            print(f"WARN: 附件自动绑定失败（不影响采集）: {exc}", file=sys.stderr)
+
     watermark_advanced = False
     if not args.no_advance and not errors and upload_ok:
         atomic_write_json(
@@ -929,6 +981,7 @@ def _run_collection(args: argparse.Namespace) -> int:
             "drive_folder_id": att_upload_folder_id,
         },
         "isolated_outputs": isolated_outputs,
+        "binding_summary": binding_summary,
         "errors_count": len(errors),
         "md_path": str(md_path),
         "json_path": str(json_path),
