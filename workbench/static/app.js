@@ -57,7 +57,7 @@ let ACTION_CANVAS = null;
 let OVERVIEW_REQ_SEQ = 0;
 function initActionCanvas() {
   if (ACTION_CANVAS) return ACTION_CANVAS;
-  ACTION_CANVAS = new ActionCanvas($("action-canvas-shell"), { onDispatch: () => $("btn-canvas-dispatch").click(), onChange: async (graph) => {
+  ACTION_CANVAS = new ActionCanvas($("action-canvas-shell"), { onDispatch: () => { syncDispatchScopeFromCanvas(); switchDrawerTab("dispatch"); }, onChange: async (graph) => {
     const pid = STATE.selectedProjectId;
     if (!pid) return;
     const res = await apiPost("/api/projects/upsert", { action: "update", id: pid, action_graph: graph });
@@ -791,9 +791,28 @@ function createCardElement(p) {
     : "";
 
   const graphNodes = p.action_graph?.nodes || [];
+  const graphEdges = p.action_graph?.edges || [];
   const activeNodes = graphNodes.filter((n) => n.status !== "done");
-  const firstNode = activeNodes[0];
-  const nextText = firstNode ? `${firstNode.owner === "agent" ? "[Agent]" : "[人]"} ${firstNode.text}${activeNodes.length > 1 ? `（+${activeNodes.length - 1} 步）` : ""}` : (p.next_actions || [])[0] || p.goal || "暂无待办";
+  // 起点 = 没有被其他未完成步骤指向的步骤；改起点或删连线后自动跟着变
+  const activeIds = new Set(activeNodes.map((n) => n.id));
+  const pointedIds = new Set(
+    graphEdges.filter((e) => activeIds.has(e.from) && activeIds.has(e.to)).map((e) => e.to)
+  );
+  const rootNodes = activeNodes.filter((n) => !pointedIds.has(n.id));
+  const startNodes = rootNodes.length ? rootNodes : activeNodes;
+  const SHOW_LIMIT = 3;
+  const shownNodes = startNodes.slice(0, SHOW_LIMIT);
+  const nextHtml = shownNodes.length
+    ? shownNodes
+        .map(
+          (n) =>
+            `<span class="card-next-item"><span class="owner-tag ${n.owner === "agent" ? "agent" : "human"}">${n.owner === "agent" ? "Agent" : "人"}</span><span class="card-next-text">${escapeHtml(n.text || "")}</span></span>`
+        )
+        .join("") +
+      (startNodes.length > shownNodes.length
+        ? `<span class="card-next-more">另有 ${startNodes.length - shownNodes.length} 个起点</span>`
+        : "")
+    : `<span class="card-next-item"><span class="card-next-text">${escapeHtml((p.next_actions || [])[0] || p.goal || "暂无待办")}</span></span>`;
   const graphBlocker = activeNodes.find((n) => n.blocker)?.blocker;
   const blockerText = graphBlocker || (p.blockers || [])[0];
   const blockerHtml = blockerText
@@ -818,7 +837,7 @@ function createCardElement(p) {
     </div>
     ${dueHtml}
     ${orphanHtml}
-    <div class="card-next">→ ${escapeHtml(nextText)}</div>
+    <div class="card-next" title="起点步骤：没有任何其他步骤指向它">${nextHtml}</div>
     ${blockerHtml}
     <div class="card-footer">
       <span class="card-cat">${WB_ICON(WB_CAT_ICON[p.category] || "layers", "icon-sm")}${escapeHtml(catLabel)}</span>
@@ -967,6 +986,7 @@ function switchDrawerTab(tabName) {
   resizeDrawerTextareas();
   requestAnimationFrame(resizeDrawerTextareas);
   if (tabName === "progress") requestAnimationFrame(() => ACTION_CANVAS?.renderEdges());
+  if (tabName === "dispatch") syncDispatchScopeFromCanvas();
 }
 
 function renderDrawerBoundChip(p) {
@@ -1874,6 +1894,64 @@ $("att-search").addEventListener("input", (ev) => {
   });
 });
 
+// 双击卡号复制到剪贴板
+const writeClipboard = async (text) => {
+  // 先试异步剪贴板；被权限策略拒绝时退回 execCommand；再不行就把文字选中，让用户直接 Ctrl+C
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (err) {
+    /* 落到下面的兜底 */
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-1000px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    if (ok) return true;
+  } catch (err) {
+    /* 继续兜底 */
+  }
+  return false;
+};
+
+const copyCardId = async () => {
+  const el = $("drawer-pid");
+  const raw = (el.textContent || "").trim();
+  if (!raw) return;
+  const ok = await writeClipboard(raw);
+  if (ok) {
+    showToast(`已复制卡号：${raw}`, "success");
+    return;
+  }
+  // 系统不让写剪贴板时，至少把卡号选中，用户按下 Ctrl+C 即可
+  try {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } catch (err) {
+    /* 忽略选中失败 */
+  }
+  showToast("浏览器未授权剪贴板，卡号已选中，按 Ctrl+C 复制", "warn");
+};
+$("drawer-pid").addEventListener("dblclick", copyCardId);
+$("drawer-pid").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" || ev.key === " ") {
+    ev.preventDefault();
+    copyCardId();
+  }
+});
+
 // Double-click drawer title to rename inline
 $("drawer-title").addEventListener("dblclick", () => {
   const pid = STATE.selectedProjectId;
@@ -2126,24 +2204,22 @@ $("btn-canvas-layout").addEventListener("click", () => {
   g.nodes.forEach(n => { const col = depth.get(n.id) || 0, row = rowAtDepth.get(col) || 0; n.x = 28 + col * 256; n.y = 28 + row * 128; rowAtDepth.set(col, row + 1); });
   ACTION_CANVAS.changed();
 });
-$("btn-canvas-dispatch").addEventListener("click", async () => {
+// 画布上选中的步骤直接成为派单范围（原先靠「对此派单」按钮，按钮已合并进「智能派单」页）
+function syncDispatchScopeFromCanvas() {
   const ids = ACTION_CANVAS?.getSelectedIds() || [];
-  if (!ids.length) return showToast("请先在画布中勾选或框选至少 1 个方框，或直接点「智能派单」整卡派单", "warn");
-  try {
-    await ACTION_CANVAS.flush();
-    const prior = STATE.dispatchDrafts[STATE.selectedProjectId] || {};
-    if (JSON.stringify(prior.lastGeneratedNodeIds || []) !== JSON.stringify(ids)) {
-      $("dispatch-prompt-text").value = "";
-      prior.lastGeneratedPrompt = "";
-      prior.lastGeneratedNodeIds = [];
-      saveCurrentDispatchDraft(STATE.selectedProjectId, prior);
-    }
-    STATE.dispatchSelectedNodeIds = ids;
-    saveCurrentDispatchDraft(STATE.selectedProjectId, { selectedNodeIds: ids });
-    renderDispatchScope();
-    switchDrawerTab("dispatch");
-  } catch (err) { showToast(`画布保存失败：${err.message}`, "error"); }
-});
+  if (!STATE.selectedProjectId) return;
+  if (JSON.stringify(STATE.dispatchSelectedNodeIds || []) === JSON.stringify(ids)) return;
+  const prior = STATE.dispatchDrafts[STATE.selectedProjectId] || {};
+  if (JSON.stringify(prior.lastGeneratedNodeIds || []) !== JSON.stringify(ids)) {
+    $("dispatch-prompt-text").value = "";
+    prior.lastGeneratedPrompt = "";
+    prior.lastGeneratedNodeIds = [];
+    saveCurrentDispatchDraft(STATE.selectedProjectId, prior);
+  }
+  STATE.dispatchSelectedNodeIds = ids;
+  saveCurrentDispatchDraft(STATE.selectedProjectId, { selectedNodeIds: ids });
+  renderDispatchScope();
+}
 $("btn-scope-reselect").addEventListener("click", () => switchDrawerTab("progress"));
 $("btn-scope-clear").addEventListener("click", () => {
   STATE.dispatchSelectedNodeIds = [];

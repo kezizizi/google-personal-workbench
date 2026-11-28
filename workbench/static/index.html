@@ -79,7 +79,7 @@
     <div class="drawer-panel">
       <div class="drawer-header">
         <div style="flex:1;min-width:0;padding-right:10px;">
-          <span id="drawer-pid" class="code-tag"></span>
+          <span id="drawer-pid" class="code-tag" title="双击复制卡号" role="button" tabindex="0"></span>
           <h3 id="drawer-title" class="drawer-title-editable" title="双击重命名">事务详情</h3>
           <input id="drawer-title-input" class="drawer-title-input hidden" type="text" />
           <div id="drawer-bound-chip" class="bound-chip hidden"></div>
@@ -95,7 +95,7 @@
       <!-- Tab 1: 进度与资料 -->
       <div id="dtab-progress" class="dtab-body">
         <div class="quick-bar">
-          <svg class="icon icon-sm quick-bar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h3.6L9 5.8l4 12.4 2.4-6.2H21"/></svg>
+          <svg class="icon icon-sm quick-bar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l.9-4.2L15.6 5.1a2.2 2.2 0 0 1 3.1 0l.2.2a2.2 2.2 0 0 1 0 3.1L8.2 19.1z"/><path d="M14.2 6.6l3.2 3.2"/></svg>
           <input id="quick-progress-input" type="text" placeholder="快速记一条进展，回车保存并同步 Drive 与绑定日程…" />
           <button id="btn-quick-progress" class="btn btn-primary btn-sm">记录</button>
         </div>
@@ -103,7 +103,7 @@
         <div class="drawer-grid">
           <section class="drawer-section">
             <header class="drawer-section-head">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h3.6L9 5.8l4 12.4 2.4-6.2H21"/></svg>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3"/><path d="M4 17h4M12 17h8"/><circle cx="15" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>
               <h4>状态与归类</h4>
             </header>
             <div class="form-row-2">
@@ -129,7 +129,6 @@
             <header class="drawer-section-head">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><path d="M12 7.4V12l3.2 2"/></svg>
               <h4>时间与同步</h4>
-              <span class="drawer-section-hint">改动会写回 Google</span>
             </header>
             <div id="edit-time-event-row" class="form-row-2 hidden">
               <label>
@@ -161,7 +160,6 @@
             <header class="drawer-section-head">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h9.5L19 9v10.5H5z"/><path d="M14 4.5V9h4.5"/><path d="M8.5 13h7M8.5 16.5h4.5"/></svg>
               <h4>内容</h4>
-              <span class="drawer-section-hint">背景与目标决定 Agent 派单时能拿到多少上下文</span>
             </header>
             <div class="form-row-2">
               <label>
@@ -179,10 +177,8 @@
             <header class="drawer-section-head">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h3l2 2.2h7A2.5 2.5 0 0 1 21 9.7v8A2.5 2.5 0 0 1 18.5 20h-12A2.5 2.5 0 0 1 4 17.5z"/></svg>
               <h4>工作区</h4>
-              <span class="drawer-section-hint">Agent 直接在此目录内读写与落盘</span>
             </header>
             <label>
-              <span>本地母文件夹</span>
               <div class="ws-dir-row">
                 <input id="edit-workspace-dir" type="text" placeholder="例如：E:\Kezi\2-6-大三下\伊斯兰教导论" />
                 <button id="btn-pick-workspace" class="btn btn-subtle btn-sm" type="button">选文件夹</button>
@@ -196,11 +192,10 @@
             <header class="drawer-section-head">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.4"/><circle cx="12" cy="12" r="1"/></svg>
               <h4>步骤关系画布</h4>
-              <span class="drawer-section-hint">连边表达先后与依赖，可框选后只对部分步骤派单</span>
             </header>
             <section id="action-canvas-shell" class="action-canvas-shell">
               <header class="canvas-toolbar"><div><span id="canvas-stats" class="canvas-chip"></span><span id="canvas-save-state" class="meta-text">已保存</span></div><div><button id="btn-canvas-add-agent" type="button"> + Agent 步</button><button id="btn-canvas-add-human" type="button">+ 人负责步</button><button id="btn-canvas-select-agent" type="button">选定 Agent 步骤</button><button id="btn-canvas-layout" type="button">自动排版</button><button id="btn-canvas-expand" type="button">放大画布</button></div></header>
-              <div class="canvas-selection"><span id="canvas-selection-info"></span><button id="btn-canvas-clear-sel" type="button" >清空选择</button><button id="btn-canvas-dispatch" class="btn btn-primary" type="button" >对此派单</button></div>
+              <div class="canvas-selection"><span id="canvas-selection-info"></span><button id="btn-canvas-clear-sel" type="button" >清空选择</button></div>
               <div id="action-canvas-viewport"><div id="action-canvas-stage"><svg id="action-canvas-svg"></svg><div id="action-canvas-nodes"></div><div id="action-canvas-marquee" class="canvas-marquee hidden"></div></div></div>
               <div id="action-canvas-inspector" class="canvas-inspector"></div>
             </section>
