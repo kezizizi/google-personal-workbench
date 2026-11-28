@@ -280,14 +280,6 @@
               <span>目标群聊</span>
               <select id="dispatch-pachat-group"></select>
             </label>
-            <div id="orca-model-wrap" class="hidden">
-              <span class="field-label">启动模型与思考强度</span>
-              <div id="orca-model-rows" class="orca-model-rows"></div>
-              <div id="orca-model-actions" class="inline-actions hidden">
-                <button id="btn-refresh-orca-models" class="btn btn-subtle btn-sm" type="button">刷新模型目录</button>
-                <span id="orca-model-meta" class="meta-text"></span>
-              </div>
-            </div>
             <div id="web-warning" class="notice-warn hidden">
               <strong>网页端交接提醒：</strong>ChatGPT 网页端与 Muse 无法读取本机文件及 Pachat 附件。纯文字可直接粘贴下方提示词；若涉及<strong>图片、PPT 或办公文件原件</strong>，请在网页界面手动上传文件，勿通过 Pachat 发附件。
             </div>
@@ -302,13 +294,17 @@
               <span>任务目标 / 交付要求</span>
               <textarea id="dispatch-objective" rows="3" placeholder="例如：按新版规范审阅并产出修改建议"></textarea>
             </label>
-            <div class="inline-actions">
-              <button id="btn-gen-prompt" class="btn btn-subtle">生成派单提示词</button>
-              <label class="checkbox-inline">
-                <input id="dispatch-plan-mode" type="checkbox" />
-                <span>Plan 模式</span>
-              </label>
-              <span id="gen-prompt-meta" class="meta-text"></span>
+          </section>
+
+          <section id="orca-model-wrap" class="drawer-section drawer-section-wide hidden">
+            <header class="drawer-section-head">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3"/><path d="M4 17h4M12 17h8"/><circle cx="15" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>
+              <h4>模型与思考强度</h4>
+            </header>
+            <div id="orca-model-rows" class="orca-model-rows"></div>
+            <div id="orca-model-actions" class="inline-actions hidden">
+              <button id="btn-refresh-orca-models" class="btn btn-subtle btn-sm" type="button">刷新模型目录</button>
+              <span id="orca-model-meta" class="meta-text"></span>
             </div>
           </section>
 
@@ -317,6 +313,14 @@
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h7.5L18.5 8v12.5h-12.5z"/><path d="M13.5 3.5V8h5"/><path d="M9 13h6M9 16.5h4.5"/></svg>
               <h4>提示词</h4>
             </header>
+            <div class="inline-actions">
+              <button id="btn-gen-prompt" class="btn btn-subtle">生成派单提示词</button>
+              <label class="checkbox-inline">
+                <input id="dispatch-plan-mode" type="checkbox" />
+                <span>Plan 模式</span>
+              </label>
+              <span id="gen-prompt-meta" class="meta-text"></span>
+            </div>
             <textarea id="dispatch-prompt-text" rows="12" placeholder="点击上方生成提示词，或直接在此编写…"></textarea>
           </section>
 
