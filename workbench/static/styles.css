@@ -794,6 +794,11 @@ body {
   gap: var(--space-1);
 }
 #project-drawer .dtab-body { padding: var(--space-7) var(--space-8) 0; overflow-y: auto; }
+#project-drawer .drawer-section label { gap: 5px; }
+#project-drawer .drawer-section .field-label { margin-bottom: 2px; }
+#project-drawer .drawer-section .inline-actions { margin: 0; }
+#project-drawer .drawer-section textarea { min-height: 64px; }
+#dispatch-prompt-text { field-sizing: fixed; min-height: 220px; max-height: 360px; }
 .drawer-header {
   display: flex; justify-content: space-between; align-items: flex-start;
   padding-bottom: 10px; border-bottom: 1px solid var(--border);
@@ -1498,9 +1503,35 @@ textarea { resize: vertical; }
   accent-color: var(--accent);
   cursor: pointer;
 }
-.dispatch-scope-box { display: flex; justify-content: space-between; gap: 12px; padding: 12px; margin-bottom: 12px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; }
-.dispatch-scope-box > div:last-child { display: flex; gap: 6px; flex-shrink: 0; align-items: flex-start; }
-.dispatch-scope-box button { padding: 6px 9px; border: 1px solid #93c5fd; border-radius: 7px; background: #fff; cursor: pointer; white-space: nowrap; }
+/* 派单范围：与"进度与资料"的分区同构，只是描边用品牌蓝提示这是范围限定 */
+.dispatch-scope-box {
+  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+  margin-bottom: var(--space-6);
+}
+.dispatch-scope-box .drawer-section-head { border-bottom-color: var(--accent-border); }
+.dispatch-scope-box .drawer-section-head h4 { color: var(--accent-hover); }
+.dispatch-scope-box .drawer-section-head .icon { color: var(--accent); }
+.scope-steps { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.scope-steps .canvas-chip {
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--shadow-xs);
+  color: var(--text);
+}
+.scope-steps .canvas-chip.owner-agent { color: var(--accent-hover); }
+.scope-steps .canvas-relation {
+  background: var(--surface);
+  border: 1px dashed var(--accent-border);
+}
+#gen-prompt-meta { flex: 1 1 100%; margin-top: 2px; }
+#gen-prompt-meta:empty { display: none; }
+.scope-steps:empty::after {
+  content: "未选择步骤";
+  font-size: var(--fs-12);
+  color: var(--text-faint);
+}
 .canvas-relation {
   display: inline-block;
   margin: 3px;
