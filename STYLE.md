@@ -83,6 +83,7 @@
 | violet | `#5B34C9` | `#F4F0FF` | — | 待核验 |
 
 规则：**soft 打底 + 主色写字**是默认组合；需要更强辨识时再补 1px border。不要用主色做整条背景。
+
 ---
 
 ## 3. 文字
@@ -214,6 +215,7 @@ WB_CAT_ICON.academic           // 分类 → 图标名映射（"book"）
 - **选中态** `.is-selected`：`accent` 描边 + `accent-soft` 底 + 3px 焦点环，标题转 `accent-hover` 加粗
 - 点击先给选中反馈，再开面板；关闭 / Esc / 切条目都会清掉
 - 可键盘操作：`Tab` 聚焦、`Enter` / `Space` 等同点击
+
 ---
 
 ## 9. 图与画布（步骤关系图）
