@@ -168,7 +168,7 @@ def render_projects_markdown(data: Dict[str, Any]) -> str:
         "# 近期正在推进事务与进度总览（ACTIVE_PROJECTS）",
         "",
         f"> **快照时间**：{data.get('updated_at', '')}",
-        "> **唯一事实源（SSOT）**：Google Drive `Personal_Workbench/01_state/ACTIVE_PROJECTS.md`",
+        "> 此快照由卡片状态自动生成。",
         f"> **版本**：v{data.get('version', '2.0')}",
         "",
     ]

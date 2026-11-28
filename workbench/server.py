@@ -37,7 +37,6 @@ from config import (  # noqa: E402
     CALENDARS,
     DATA_DIR,
     DEFAULT_PORT,
-    DRIVE_IDS,
     DRIVE_SYNC_STATUS,
     GOOGLE_CACHE,
     GTASKS_CLI,
@@ -53,6 +52,7 @@ from config import (  # noqa: E402
     PORT,
     PORT_SOURCE,
     PROJECTS_JSON,
+    PROJECTS_SAMPLE_JSON,
     PROJECTS_MD,
     PYTHON_EXE,
     REMOTE_REFRESH_STATE,
@@ -73,6 +73,8 @@ from config import (  # noqa: E402
     ensure_proxy_env,
     get_gcalendar_bin,
     get_gdrive_bin,
+    google_available,
+    google_tasks_available,
     run_cmd,
     setup_logging,
 )
@@ -255,6 +257,7 @@ def trigger_remote_refresh_async(include_drive: bool = False) -> bool:
 
 def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dict[str, Any]:
     warnings: List[str] = []
+    has_google = google_available()
     if TEST_MODE:
         events: List[Dict[str, Any]] = []
         tasks_data: Dict[str, Any] = {"items": [], "lists": []}
@@ -282,8 +285,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
                 orca_ts = float(ORCA_CACHE.get("fetched_at") or 0.0)
                 orca_has = isinstance(ORCA_CACHE.get("status"), dict)
             is_stale = (
-                google_ts == 0.0
-                or (now - google_ts) >= 180.0
+                (has_google and (now - google_ts) >= 180.0)
                 or (now - pachat_ts) >= 300.0
                 or not orca_has
                 or (now - orca_ts) >= 180.0
@@ -370,7 +372,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
     for t in tasks_data.get("items", []):
         t["bound_project_id"] = bound_map.get(("task", t.get("id", "")))
 
-    tasks_fetch_ok = (not TEST_MODE) and (google_ts > 0.0) and (not any("Google Tasks" in w for w in warnings))
+    tasks_fetch_ok = google_tasks_available() and (google_ts > 0.0) and (not any("Google Tasks" in w for w in warnings))
     out_projects: List[Dict[str, Any]] = []
     for p in projects:
         p_copy = dict(p)
@@ -418,7 +420,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "drive_sync": {"state": "disabled", "last_message": "隔离测试，Google 同步已关闭"} if TEST_MODE else dict(DRIVE_SYNC_STATUS),
         "sync_meta": {
             "google_synced_at": google_ts,
-            "google_stale": (not TEST_MODE) and ((time.time() - google_ts) >= 180.0),
+            "google_stale": has_google and ((time.time() - google_ts) >= 180.0),
             "remote_refreshing": False if TEST_MODE else bool(REMOTE_REFRESH_STATE.get("refreshing")),
             "has_remote_cache": bool(google_ts > 0.0),
             "revision": int(REMOTE_REFRESH_STATE.get("revision") or 0),
@@ -1149,7 +1151,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             "ok": True,
             "id": pid,
             "projects_updated_at": updated_at,
-            "drive_sync": "disabled" if TEST_MODE else "syncing",
+            "drive_sync": "syncing" if get_gdrive_bin() else "disabled",
             "source_sync": "syncing" if sync_source_target else "idle",
         }
         if saved_project_copy is not None:
@@ -1162,6 +1164,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         self.send_json(200, resp_payload)
 
     def handle_task_complete(self, body: Dict[str, Any]) -> None:
+        if not google_tasks_available():
+            self.send_json(409, {"error": "Google Tasks 未连接"})
+            return
         list_id = body.get("list_id")
         task_id = body.get("task_id")
         if not list_id or not task_id:
@@ -1572,8 +1577,8 @@ Boss 的问题：{question}"""
         location = body.get("location")
 
         if kind == "task":
-            if not GTASKS_CLI.exists():
-                self.send_json(500, {"error": "gtasks_cli.py not found"})
+            if not google_tasks_available():
+                self.send_json(409, {"error": "Google Tasks 未连接"})
                 return
             cmd = [PYTHON_EXE, str(GTASKS_CLI), "update", "--list", container_id, "--task-id", item_id]
             if title:
@@ -1979,8 +1984,8 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                 if container_name not in LIST_COLORS:
                     container_name = "我的任务"
                 container_id = container_name
-                if not GTASKS_CLI.exists():
-                    return {"idx": idx, "error": f"{summary}: 未找到 gtasks_cli.py"}
+                if not google_tasks_available():
+                    return {"idx": idx, "error": f"{summary}: Google Tasks 未连接"}
                 cmd = [
                     PYTHON_EXE, str(GTASKS_CLI), "add",
                     "--list", container_id,
@@ -2153,10 +2158,8 @@ class WorkbenchServer(ThreadingHTTPServer):
 def main() -> None:
     if WORKBENCH_MODE not in {"production", "test"}:
         raise SystemExit("WORKBENCH_MODE must be production or test")
-    if TEST_MODE == (PORT == DEFAULT_PORT):
+    if TEST_MODE and PORT == DEFAULT_PORT:
         raise SystemExit(f"Port {DEFAULT_PORT} is reserved for production. Test instances require a different port.")
-    if not TEST_MODE and (BASE_DIR / ".git").is_file():
-        raise SystemExit("A Git worktree must use WORKBENCH_MODE=test")
     host = "127.0.0.1"
     try:
         server = WorkbenchServer((host, PORT), WorkbenchHandler)
@@ -2172,13 +2175,20 @@ def main() -> None:
     with server:
         setup_logging()
         cleanup_stale_tmp_files()
-        if TEST_MODE and not PROJECTS_JSON.exists():
+        if not PROJECTS_JSON.exists():
             initial_state = {"version": "2.0", "categories": get_categories({}), "projects": []}
+            if not TEST_MODE and PROJECTS_SAMPLE_JSON.is_file():
+                initial_state = load_json(PROJECTS_SAMPLE_JSON)
             atomic_write_json(PROJECTS_JSON, initial_state)
             PROJECTS_MD.write_text(render_projects_markdown(initial_state), encoding="utf-8")
         proxy_used = None if TEST_MODE else ensure_proxy_env()
         if not TEST_MODE:
-            load_remote_cache_from_disk()
+            if google_available():
+                load_remote_cache_from_disk()
+            if not (get_gcalendar_bin() or google_tasks_available()):
+                SOURCE_SYNC_STATUS.update({"state": "disabled", "last_message": "本地保存"})
+            if not get_gdrive_bin():
+                DRIVE_SYNC_STATUS.update({"state": "disabled", "last_message": "本地保存"})
             trigger_remote_refresh_async(include_drive=True)
         msg = (
             f"Personal Workbench running at http://{host}:{PORT}/ "

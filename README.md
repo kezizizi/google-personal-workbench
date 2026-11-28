@@ -1,5 +1,8 @@
 # 个人工作台 · Personal Workbench v2
 
+Windows 发行包启动与 Google 配置见 [发行版使用说明](RELEASE_README.md)。运行 build_release.ps1 生成 dist/personal-workbench.zip。
+
+
 > 面向个人多线事务（学业科研、党务、兼职辅导员、求职实习、工作台基建）的**本地枢纽与多 Agent 协作调度台**。  
 > 默认运行地址：`http://127.0.0.1:18765/`｜技术栈：纯 Python 3 标准库后端 + 原生 HTML / CSS / ESM 前端（零构建依赖）。
 
@@ -80,15 +83,15 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 
 | 模块 | 关键符号 | 职责 |
 | :--- | :--- | :--- |
-| [config.py](file:///e:/Kezi/9-vibecoding/谷歌个人工作台/workbench/config.py) | `CALENDARS`, `LIST_COLORS`, `DRIVE_IDS`, `setup_logging`, `ensure_proxy_env`, `run_cmd` | 路径/常量配置、`RotatingFileHandler` 日志、注入代理（`http://127.0.0.1:7897`）、解析 CLI 二进制路径 |
-| [storage.py](file:///e:/Kezi/9-vibecoding/谷歌个人工作台/workbench/storage.py) | `atomic_write_json`, `parse_structured_notes`, `format_structured_notes`, `merge_projects_docs`, `load_all_attachments`, `load_local_skills` | 线程安全 JSON 写盘、四段备注解析与拼装、本地 Skills 扫描、微信/原路径附件索引 |
-| [google_sync.py](file:///e:/Kezi/9-vibecoding/谷歌个人工作台/workbench/google_sync.py) | `fetch_google_data`, `sync_projects_to_drive_async`, `sync_dispatch_logs_to_drive_async`, `sync_source_back_async` | 聚合 14 天日程与 Tasks、双向写回、Drive 同步与 `05_dispatch_logs` 自动建目录同步 |
-| [llm_service.py](file:///e:/Kezi/9-vibecoding/谷歌个人工作台/workbench/llm_service.py) | `call_gemini_cli`, `call_gemini_rest_api`, `call_coding_plan_api`, `prefilter_skills`, `analyze_text_to_proposals` | 统一 LLM 入口（Gemini REST 失败自动切换 Bohrium Coding Plan）、Skills 两阶段初筛（最多 14 个）、微信/粘贴文本拆卡 |
-| [attachment_binder.py](file:///e:/Kezi/9-vibecoding/谷歌个人工作台/workbench/attachment_binder.py) | `run_binding`, `decide`, `parse_binding_response`, `list_binding_entries`, `apply_manual_binding` | 采集文件 → 事务卡 LLM 自动绑定：置信度判定、幂等台账、人工补绑 |
-| [pachat_service.py](file:///e:/Kezi/9-vibecoding/谷歌个人工作台/workbench/pachat_service.py) | `fetch_pachat_groups`, `send_pachat_dispatch`, `record_dispatch_history`, `read_dispatch_history` | 通过 Node 22 调用 `~/.pachat/pachat.mjs` 拉取群聊与发单，同时落盘 `generated_prompt` 与 `final_prompt` |
-| [orca_service.py](file:///e:/Kezi/9-vibecoding/谷歌个人工作台/workbench/orca_service.py) | `get_orca_status`, `send_orca_dispatch`, `detect_workspace_mode` | 探测 Orca 运行时与已安装 CLI Agent，按 Git / 普通目录双模式注册工作区并直发拉起 `Codex` / `Antigravity` / `DeepSeek` |
-| [system_picker.py](file:///e:/Kezi/9-vibecoding/谷歌个人工作台/workbench/system_picker.py) | `pick_folder_dialog`, `pick_files_dialog`, `open_in_explorer` | Loopback 限定的 Windows 原生文件夹/多文件选择框及资源管理器定位 |
-| [server.py](file:///e:/Kezi/9-vibecoding/谷歌个人工作台/workbench/server.py) | `WorkbenchHandler`, `build_overview`, `_normalize_iso_datetime` | HTTP 静态资源托管与全部 REST API 路由 |
+| [config.py](workbench/config.py) | `CALENDARS`, `LIST_COLORS`, `DRIVE_IDS`, `setup_logging`, `ensure_proxy_env`, `run_cmd` | 路径/常量配置、`RotatingFileHandler` 日志、注入代理（`http://127.0.0.1:7897`）、解析 CLI 二进制路径 |
+| [storage.py](workbench/storage.py) | `atomic_write_json`, `parse_structured_notes`, `format_structured_notes`, `merge_projects_docs`, `load_all_attachments`, `load_local_skills` | 线程安全 JSON 写盘、四段备注解析与拼装、本地 Skills 扫描、微信/原路径附件索引 |
+| [google_sync.py](workbench/google_sync.py) | `fetch_google_data`, `sync_projects_to_drive_async`, `sync_dispatch_logs_to_drive_async`, `sync_source_back_async` | 聚合 14 天日程与 Tasks、双向写回、Drive 同步与 `05_dispatch_logs` 自动建目录同步 |
+| [llm_service.py](workbench/llm_service.py) | `call_gemini_cli`, `call_gemini_rest_api`, `call_coding_plan_api`, `prefilter_skills`, `analyze_text_to_proposals` | 统一 LLM 入口（Gemini REST 失败自动切换 Bohrium Coding Plan）、Skills 两阶段初筛（最多 14 个）、微信/粘贴文本拆卡 |
+| [attachment_binder.py](workbench/attachment_binder.py) | `run_binding`, `decide`, `parse_binding_response`, `list_binding_entries`, `apply_manual_binding` | 采集文件 → 事务卡 LLM 自动绑定：置信度判定、幂等台账、人工补绑 |
+| [pachat_service.py](workbench/pachat_service.py) | `fetch_pachat_groups`, `send_pachat_dispatch`, `record_dispatch_history`, `read_dispatch_history` | 通过 Node 22 调用 `~/.pachat/pachat.mjs` 拉取群聊与发单，同时落盘 `generated_prompt` 与 `final_prompt` |
+| [orca_service.py](workbench/orca_service.py) | `get_orca_status`, `send_orca_dispatch`, `detect_workspace_mode` | 探测 Orca 运行时与已安装 CLI Agent，按 Git / 普通目录双模式注册工作区并直发拉起 `Codex` / `Antigravity` / `DeepSeek` |
+| [system_picker.py](workbench/system_picker.py) | `pick_folder_dialog`, `pick_files_dialog`, `open_in_explorer` | Loopback 限定的 Windows 原生文件夹/多文件选择框及资源管理器定位 |
+| [server.py](workbench/server.py) | `WorkbenchHandler`, `build_overview`, `_normalize_iso_datetime` | HTTP 静态资源托管与全部 REST API 路由 |
 
 ### 3.3 多模型 LLM 路由与容错
 
@@ -162,9 +165,9 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 
 ## 5. 本机运行环境与坑点提示
 
-- **Python 解释器**：`C:/Users/gzk16/.workbuddy/binaries/python/envs/wechat/Scripts/python.exe`  
+- **Python 解释器**：启动器探测 Python 3.9+，支持 PATH 和 runtime/python/。子进程使用同一解释器。
   *(注意：该虚拟环境不含 `tkinter`，因此 `system_picker.py` 使用 PowerShell `-NoProfile -STA` 调用 `System.Windows.Forms`)*
-- **Node 22 运行时**：`C:\Users\gzk16\.workbuddy\binaries\node\versions\22.22.2-6\node.exe`  
+- **Node 运行时**：从 PATH 或 runtime/ 解析。
   *(注意：Pachat CLI `~/.pachat/pachat.mjs` 必须使用 Node 22，Windows 上 Node 24 会触发 libuv 断言崩溃)*
 - **Orca 与本机 CLI Agent 底座**：
   - `ORCA_SUPPORTED_AGENTS` 当前支持 `Codex`（`codex`）、`Antigravity`（`antigravity` / `agy v1.5.18`）与 `DeepSeek`（`dsh`）。
@@ -232,7 +235,7 @@ Invoke-RestMethod http://127.0.0.1:18765/api/health
 
 ### 查看运行日志
 ```powershell
-Get-Content "e:\Kezi\9-vibecoding\谷歌个人工作台\01_state\workbench.log" -Tail 50
+Get-Content ".\01_state\workbench.log" -Tail 50
 ```
 
 ## Action graph canvas and scoped dispatch
