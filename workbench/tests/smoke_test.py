@@ -209,6 +209,9 @@ def main() -> int:
     assert wc.acquire_collector_lock() is True
     assert wc.acquire_collector_lock() is False
     wc.release_collector_lock()
+    # wechat-cli 启动失败必须降级为错误元组，不能抛异常打断采集
+    bad_rc, bad_out, bad_err = wc.run_wechat_cli(str(BASE_DIR / "no-such-wechat-cli.exe"), ["sessions"])
+    assert bad_rc != 0 and bad_err and "启动失败" in bad_err, (bad_rc, bad_out, bad_err)
     print("4. WECHAT_LOCK_OK")
 
     # 4b. 采集文件 → 事务卡绑定：阈值判定、幂等、重新判定、LLM 失败不阻塞
