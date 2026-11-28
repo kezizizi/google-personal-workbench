@@ -235,7 +235,7 @@
 
       <!-- Tab 2: 智能派单 -->
       <div id="dtab-dispatch" class="dtab-body hidden">
-        <div id="dispatch-scope-box" class="dispatch-scope-box hidden"><div><strong>画布派单范围</strong><div id="dispatch-scope-steps"></div><small>生成的派单提示词仅针对以上选中步骤，不涉及卡片其他步骤。</small></div><div><button id="btn-scope-reselect" type="button" >返回画布重选</button><button id="btn-scope-clear" type="button" >改为整卡派单</button></div></div>
+        <div id="dispatch-scope-box" class="dispatch-scope-box hidden"><div><strong>画布派单范围</strong><div id="dispatch-scope-steps"></div></div><div><button id="btn-scope-reselect" type="button" >返回画布重选</button><button id="btn-scope-clear" type="button" >改为整卡派单</button></div></div>
         <div class="form-grid">
           <div>
             <span class="field-label">选择执行 Agent（可多选）</span>
@@ -252,11 +252,11 @@
           <div class="form-row-2">
             <label>
               <span>派单通道</span>
-              <select id="dispatch-channel">
-                <option value="pachat">自动发送到 Pachat 群（@Agent）</option>
-                <option value="orca">直发 Orca 本地执行（以主导 Agent 为准 · Codex / Antigravity / DeepSeek · 双目录模式）</option>
-                <option value="direct_chat">直接发给本机 Agent 聊天框（直读本机文件）</option>
-                <option value="web">网页端任务包（ChatGPT 网页端 / Muse）</option>
+              <select id="dispatch-channel" title="Pachat 群：@Agent 发到群里｜Orca 本地直发：在本地工作区直接跑｜本机聊天框：贴进本机 Agent 会话｜网页端任务包：给 ChatGPT / Muse 的网页任务">
+                <option value="pachat">Pachat 群</option>
+                <option value="orca">Orca 本地直发</option>
+                <option value="direct_chat">本机 Agent 聊天框</option>
+                <option value="web">网页端任务包</option>
               </select>
             </label>
             <label id="pachat-group-wrap">

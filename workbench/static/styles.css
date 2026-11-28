@@ -1273,6 +1273,20 @@ textarea { resize: vertical; }
 .node-status { margin-left: auto; background: #e2e8f0; color: #475569; }
 .status-in_progress .node-status { background: #fef3c7; color: #92400e; }
 .node-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.node-agents {
+  margin: 0 0 6px;
+  font-size: var(--fs-11);
+  font-weight: var(--fw-medium);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--radius-xs);
+  padding: 1px 6px;
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .node-blocker-tri { position: absolute; top: -11px; right: -11px; width: 28px; height: 26px; padding: 0; border: 0; background: transparent; filter: drop-shadow(0 1px 2px #7f1d1d70); transform: rotate(28deg); cursor: pointer; z-index: 3; }
 .node-blocker-tri svg { display: block; }
 .node-port { position: absolute; z-index: 4; width: 12px; height: 12px; padding: 0; border: 2px solid #1f5eff; border-radius: 50%; background: #fff; opacity: .55; cursor: crosshair; transition: opacity .15s, transform .15s; }
