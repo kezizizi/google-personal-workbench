@@ -30,8 +30,8 @@
 
   /* —— 卡片之外的那层"桌面"（不在卡片里的地方都由它决定）—— */
   --canvas-bg:
-    radial-gradient(820px 400px at 4% -16%, rgba(255, 255, 255, 0.92), transparent 66%),
-    linear-gradient(168deg, #FAFBFD 0%, #F5F7FB 60%, #F1F4FA 100%);
+    radial-gradient(820px 400px at 4% -16%, rgba(255, 255, 255, 0.55), transparent 66%),
+    linear-gradient(168deg, #F7F4ED 0%, #F1EDE3 100%);
 
   /* —— 文本（三档，全部达到 AA）—— */
   --text:        var(--gray-900);
@@ -271,7 +271,7 @@ body {
 }
 
 .panel {
-  background: rgba(255, 255, 255, 0.97);
+  background: linear-gradient(180deg, #FEFDFA 0%, #FBF8F1 100%);
   backdrop-filter: blur(14px) saturate(1.05);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -328,7 +328,7 @@ body {
   background: var(--gray-25);
 }
 
-.main-toolbar { padding: 11px 16px; background: var(--surface); }
+.main-toolbar { padding: 11px 16px; background: linear-gradient(180deg, #FFFFFF 0%, #FDFBF6 100%); }
 .main-toolbar-top {
   width: 100%;
   display: flex;
