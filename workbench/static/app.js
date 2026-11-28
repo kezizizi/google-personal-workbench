@@ -65,6 +65,8 @@ function initActionCanvas() {
     saveLocalOverviewCache(STATE.overview);
     renderProjects(); startSyncStatusPolling();
   }});
+  // 画布节点的"负责 Agent"可选项来自后端清单
+  ACTION_CANVAS.getAgents = () => STATE.overview?.agents || [];
   return ACTION_CANVAS;
 }
 function renderDispatchScope() {
@@ -73,7 +75,7 @@ function renderDispatchScope() {
   box.classList.toggle("hidden", !ids.length);
   const graph = ACTION_CANVAS?.getGraph();
   const nodes = (graph?.nodes || []).filter(n => ids.includes(n.id));
-  const chips = nodes.map(n => '<span class="canvas-chip ' + (n.owner === "agent" ? "owner-agent" : "owner-human") + '">' + (n.owner === "agent" ? "Agent \u8d1f\u8d23" : "\u4eba\u8d1f\u8d23") + ": " + escapeHtml(n.text) + (n.blocker ? " \u25b2" : "") + "</span>");
+  const chips = nodes.map(n => '<span class="canvas-chip ' + (n.owner === "agent" ? "owner-agent" : "owner-human") + '">' + (n.owner === "agent" ? "Agent" + (Array.isArray(n.agents) && n.agents.length ? "[" + n.agents.join("、") + "]" : "") + " \u8d1f\u8d23" : "\u4eba\u8d1f\u8d23") + ": " + escapeHtml(n.text) + (n.blocker ? " \u25b2" : "") + "</span>");
   const selected = new Set(nodes.map(n => n.id));
   const relations = (graph?.edges || []).filter(e => selected.has(e.from) && selected.has(e.to)).map(e => {
     const from = nodes.find(n => n.id === e.from)?.text || e.from;
@@ -806,7 +808,7 @@ function createCardElement(p) {
     ? shownNodes
         .map(
           (n) =>
-            `<span class="card-next-item"><span class="owner-tag ${n.owner === "agent" ? "agent" : "human"}">${n.owner === "agent" ? "Agent" : "人"}</span><span class="card-next-text">${escapeHtml(n.text || "")}</span></span>`
+            `<span class="card-next-item"><span class="owner-tag ${n.owner === "agent" ? "agent" : "human"}">${n.owner === "agent" ? "Agent" : "人"}</span>${n.owner === "agent" && Array.isArray(n.agents) && n.agents.length ? `<span class="owner-agents">${escapeHtml(n.agents.slice(0, 2).join("、"))}${n.agents.length > 2 ? `+${n.agents.length - 2}` : ""}</span>` : ""}<span class="card-next-text">${escapeHtml(n.text || "")}</span></span>`
         )
         .join("") +
       (startNodes.length > shownNodes.length
