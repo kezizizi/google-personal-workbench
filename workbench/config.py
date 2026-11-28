@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -21,6 +22,17 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 WORKBENCH_DIR = Path(__file__).resolve().parent
 BASE_DIR = WORKBENCH_DIR.parent
 STATIC_DIR = WORKBENCH_DIR / "static"
+RUNTIME_DIR = BASE_DIR / "runtime"
+GOOGLE_CONFIG_PATH = BASE_DIR / "config" / "google_config.json"
+
+# Process variables take precedence over the optional installation-local .env.
+env_path = BASE_DIR / ".env"
+if env_path.is_file():
+    for line in env_path.read_text(encoding="utf-8-sig").splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key.strip().isidentifier():
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
 DEFAULT_PORT = 18765
 TEST_PORT_RANGE_START = DEFAULT_PORT + 1
 TEST_PORT_RANGE_END = DEFAULT_PORT + 200
@@ -70,6 +82,7 @@ PORT, PORT_SOURCE = _resolve_port()
 DATA_DIR = BASE_DIR / ".workbench-test" / str(PORT) if TEST_MODE else BASE_DIR
 
 PROJECTS_JSON = DATA_DIR / "01_state" / "ACTIVE_PROJECTS.json"
+PROJECTS_SAMPLE_JSON = BASE_DIR / "1_state" / "ACTIVE_PROJECTS.sample.json"
 PROJECTS_MD = DATA_DIR / "01_state" / "ACTIVE_PROJECTS.md"
 LOG_FILE = DATA_DIR / "01_state" / "workbench.log"
 REMOTE_CACHE_JSON = DATA_DIR / "01_state" / ".remote_cache.json"
@@ -84,28 +97,33 @@ DISPATCH_LOGS_DIR = DATA_DIR / "05_dispatch_logs"
 SCRIPTS_DIR = BASE_DIR / "scripts"
 GTASKS_CLI = SCRIPTS_DIR / "gtasks_cli.py"
 WECHAT_COLLECTOR = SCRIPTS_DIR / "wechat_collector.py"
-PYTHON_EXE = "C:/Users/example/.workbuddy/binaries/python/envs/wechat/Scripts/python.exe"
-SKILLS_DIR = Path.home() / ".gemini" / "config" / "skills"
-# Orca 直发模型/思考强度目录：纯 JSON，页面「刷新模型目录」即时热加载，新增模型无需改代码。
+PYTHON_EXE = sys.executable
 ORCA_MODELS_JSON = WORKBENCH_DIR / "orca_models.json"
 
-DRIVE_IDS = {
-    "workbench_root": "1mHySCWQQks7zSQCG1NIcP9g0t3Pi11wl",
-    "ACTIVE_PROJECTS.md": "1MF3TUkJz8cjCPFdfWEY8QRBPCr6birpz",
-    "ACTIVE_PROJECTS.json": "1Zo9TCkGTQIR7Bzr4Ei5KpMGmhCjhgv-y",
-    "handoff_folder": "1-myY95HYz-TOkHk2l3g3oiJWR65aV3yi",
-}
+GOOGLE_CONFIG = (
+    json.loads(GOOGLE_CONFIG_PATH.read_text(encoding="utf-8-sig"))
+    if GOOGLE_CONFIG_PATH.is_file()
+    else {}
+)
+GOOGLE_ENABLED = not TEST_MODE and os.environ.get(
+    "WORKBENCH_GOOGLE", "1" if GOOGLE_CONFIG_PATH.is_file() else "0"
+).strip() == "1"
+DRIVE_IDS = dict(GOOGLE_CONFIG.get("drive_ids", {}))
+DRIVE_ROOT_NAME = GOOGLE_CONFIG.get("drive_root_name", "Personal_Workbench")
+CALENDARS = list(GOOGLE_CONFIG.get("calendars", []))
+PACHAT_GROUPS = list(GOOGLE_CONFIG.get("pachat_groups", []))
+SKILLS_DIR = BASE_DIR / Path(os.path.expandvars(
+    GOOGLE_CONFIG.get("skills_dir") or "runtime/skills"
+)).expanduser()
+GOOGLE_PLUGIN_DIR = Path.home() / ".gemini" / "antigravity" / "plugin_data"
+GTASKS_DATA_DIR = Path.home() / ".gtasks"
 
-CALENDARS = [
-    {"name": "党支部工作", "id": "calendar-7@group.calendar.google.com", "color": "#DC2626"},
-    {"name": "科研工作", "id": "calendar-2@group.calendar.google.com", "color": "#16A34A"},
-    {"name": "学习备忘", "id": "calendar-6@group.calendar.google.com", "color": "#92400E"},
-    {"name": "兼职辅导员工作", "id": "calendar-5@group.calendar.google.com", "color": "#2563EB"},
-    {"name": "新生辅导员工作", "id": "calendar-4@group.calendar.google.com", "color": "#9333EA"},
-    {"name": "实习工作", "id": "calendar-3@group.calendar.google.com", "color": "#C026D3"},
-    {"name": "个人安排", "id": "calendar-8@group.calendar.google.com", "color": "#65A30D"},
-    {"name": "主日历", "id": "示例1", "color": "#0284C7"},
-]
+
+def google_tasks_available() -> bool:
+    return GOOGLE_ENABLED and GTASKS_CLI.is_file() and all(
+        (GTASKS_DATA_DIR / name).is_file() for name in ("client_secret.json", "token.json")
+    )
+
 
 LIST_COLORS = {
     "党支部工作": "#DC2626",
@@ -136,11 +154,6 @@ SOURCE_CATEGORY_MAP = {
     "实习工作": "career",
     "个人安排": "life",
 }
-
-PACHAT_GROUPS = [
-    {"id": "27M_2z8U016qVOlf", "name": "谷歌个人工作台搭建"},
-    {"id": "VYZenFXItu4D5Hzj", "name": "日常事务处理群"},
-]
 
 ALLOWED_AGENTS = ["Antigravity", "Codex", "ChatGPT", "Muse", "WorkBuddy", "DeepSeek"]
 LOCAL_AGENTS = {"Antigravity", "Codex", "WorkBuddy", "DeepSeek"}
@@ -252,42 +265,38 @@ def resolve_bin(name: str, extra_paths: List[Path]) -> Optional[str]:
     found = shutil.which(name)
     if found:
         return found
-    for p in extra_paths:
-        if p.exists():
+    portable = [
+        RUNTIME_DIR / folder / filename
+        for folder in ("", "bin", name, f"{name}/bin")
+        for filename in (f"{name}.exe", f"{name}.cmd", name)
+    ]
+    for p in [*extra_paths, *portable]:
+        if p.is_file():
             return str(p)
     return None
 
 
-def get_gdrive_bin() -> Optional[str]:
-    direct_exes = sorted(
-        (Path.home() / ".gemini" / "antigravity" / "plugin_data" / "gdrive" / "bin").glob("gdrive-*.exe"),
-        reverse=True,
-    )
+def _get_google_bin(name: str) -> Optional[str]:
+    plugin_dir = GOOGLE_PLUGIN_DIR / name
+    if not GOOGLE_ENABLED or not (plugin_dir / "token.json").is_file():
+        return None
+    direct_exes = sorted((plugin_dir / "bin").glob(f"{name}-*.exe"), reverse=True)
     if direct_exes:
         return str(direct_exes[0])
-    return resolve_bin(
-        "gdrive",
-        [
-            Path.home() / ".gemini" / "antigravity" / "bin" / "gdrive.cmd",
-            Path.home() / ".gemini" / "antigravity" / "bin" / "gdrive.exe",
-        ],
-    )
+    bin_dir = GOOGLE_PLUGIN_DIR.parent / "bin"
+    return resolve_bin(name, [bin_dir / f"{name}.cmd", bin_dir / f"{name}.exe"])
+
+
+def get_gdrive_bin() -> Optional[str]:
+    return _get_google_bin("gdrive")
 
 
 def get_gcalendar_bin() -> Optional[str]:
-    direct_exes = sorted(
-        (Path.home() / ".gemini" / "antigravity" / "plugin_data" / "gcalendar" / "bin").glob("gcalendar-*.exe"),
-        reverse=True,
-    )
-    if direct_exes:
-        return str(direct_exes[0])
-    return resolve_bin(
-        "gcalendar",
-        [
-            Path.home() / ".gemini" / "antigravity" / "bin" / "gcalendar.cmd",
-            Path.home() / ".gemini" / "antigravity" / "bin" / "gcalendar.exe",
-        ],
-    )
+    return _get_google_bin("gcalendar")
+
+
+def google_available() -> bool:
+    return bool(get_gdrive_bin() or get_gcalendar_bin() or google_tasks_available())
 
 
 def get_gemini_bin() -> Optional[str]:
@@ -302,10 +311,7 @@ def get_gemini_bin() -> Optional[str]:
 
 
 def get_node22_bin() -> Optional[str]:
-    n22 = Path("C:/Users/example/.workbuddy/binaries/node/versions/22.22.2-6/node.exe")
-    if n22.exists():
-        return str(n22)
-    return shutil.which("node")
+    return resolve_bin("node", [])
 
 
 def get_orca_bin() -> Optional[str]:
@@ -315,12 +321,12 @@ def get_orca_bin() -> Optional[str]:
         local_appdata / "Programs" / "orca" / "resources" / "bin" / "orca.exe",
         local_appdata / "orca" / "resources" / "bin" / "orca.exe",
         Path.home() / ".orca" / "bin" / "orca.exe",
-        Path("C:/Program Files/Orca/resources/bin/orca.exe"),
+        Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Orca" / "resources" / "bin" / "orca.exe",
     ]
     for p in candidates:
         if p.exists():
             return str(p)
-    found = shutil.which("orca.exe") or shutil.which("orca")
+    found = shutil.which("orca.exe") or resolve_bin("orca", [])
     if found and found.lower().endswith(".cmd"):
         sibling = Path(found).with_suffix(".exe")
         if sibling.exists():
