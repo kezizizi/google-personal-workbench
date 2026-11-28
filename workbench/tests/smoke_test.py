@@ -277,6 +277,61 @@ def main() -> int:
     assert not json.loads(bind_ledger.read_text(encoding="utf-8"))["files"]
     print("4b. ATTACHMENT_BINDING_ENGINE_OK")
 
+    # 4c. 回退本期自动绑定：只撤 auto，保留 manual；重复回退幂等
+    rb_root = Path(tempfile.mkdtemp(prefix="wb_rb_"))
+    rb_proj = rb_root / "ACTIVE_PROJECTS.json"
+    rb_md = rb_root / "ACTIVE_PROJECTS.md"
+    rb_ledger = rb_root / "inbox" / "_bindings.json"
+    rb_ledger.parent.mkdir(parents=True, exist_ok=True)
+    rb_file = rb_root / "rb.docx"
+    rb_file.write_text("x", encoding="utf-8")
+    rb_proj.write_text(json.dumps({"projects": [
+        {"id": "RB-A", "name": "A", "status": "in_progress", "attachments": [str(rb_file)]},
+        {"id": "RB-B", "name": "B", "status": "in_progress", "attachments": [str(rb_file)]},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    rb_sha = "a" * 64
+    rb_ledger.write_text(json.dumps({
+        "version": "1.0",
+        "runs": [{"run_id": "RB-RUN-1", "at": "t1"}, {"run_id": "RB-RUN-2", "at": "t2"}],
+        "files": {rb_sha: {
+            "sha256": rb_sha, "filename": "rb.docx", "chat": "C", "sender": "s", "time": "t",
+            "local_path": str(rb_file), "status": "auto", "last_run": "RB-RUN-2",
+            "candidates": [{"project_id": "RB-A", "confidence": 0.9}],
+            "bindings": [
+                {"project_id": "RB-A", "source": "auto", "confidence": 0.9, "run_id": "RB-RUN-2"},
+                {"project_id": "RB-B", "source": "manual", "confidence": 1.0, "run_id": ""},
+            ],
+        }},
+    }, ensure_ascii=False), encoding="utf-8")
+    rb_kw = dict(projects_json=rb_proj, projects_md=rb_md, ledger_path=rb_ledger)
+    rb_prev = ab.rollback_run(preview=True, **rb_kw)
+    assert rb_prev["ok"] and rb_prev["files"] == 1 and rb_prev["bindings"] == 1, rb_prev
+    rb_preview_doc = json.loads(rb_proj.read_text(encoding="utf-8"))
+    assert str(rb_file) in {p["id"]: p for p in rb_preview_doc["projects"]}["RB-A"]["attachments"], rb_preview_doc
+
+    rb_res = ab.rollback_run(**rb_kw)
+    assert rb_res["files"] == 1 and rb_res["cards"] == 1 and rb_res["bindings"] == 1, rb_res
+    rb_doc = json.loads(rb_proj.read_text(encoding="utf-8"))
+    rb_by_id = {p["id"]: p for p in rb_doc["projects"]}
+    assert rb_by_id["RB-A"]["attachments"] == [], rb_by_id["RB-A"]
+    assert str(rb_file) in rb_by_id["RB-B"]["attachments"], rb_by_id["RB-B"]
+    rb_led = json.loads(rb_ledger.read_text(encoding="utf-8"))
+    rb_entry = rb_led["files"][rb_sha]
+    assert rb_entry["status"] == "manual", rb_entry
+    assert [b["project_id"] for b in rb_entry["bindings"]] == ["RB-B"], rb_entry["bindings"]
+    assert rb_led["runs"][-1].get("rolled_back_at"), rb_led["runs"]
+    assert ab.rollback_run(**rb_kw).get("already") is True
+    rb_rejudge = ab.run_binding([{
+        "chat": "C", "time": "t", "sender": "s", "filename": "rb.docx",
+        "local_path": str(rb_file), "eligible": True, "sha256": rb_sha, "preview": "p",
+    }], [], llm_call=lambda _p: (True, json.dumps({"bindings": [
+        {"file_ref": "F1", "candidates": [{"project_id": "RB-B", "confidence": 0.9, "reason": "回退后重判"}]}
+    ]}, ensure_ascii=False)), run_id="RB-RUN-3", **rb_kw)
+    assert rb_rejudge["attempted"] == 1, rb_rejudge
+    rb_led2 = json.loads(rb_ledger.read_text(encoding="utf-8"))
+    assert rb_led2["files"][rb_sha]["last_run"] == "RB-RUN-3" and not rb_led2["files"][rb_sha].get("rolled_back_at"), rb_led2["files"][rb_sha]
+    print("4c. ATTACHMENT_BINDING_ROLLBACK_OK")
+
     # 5. Live HTTP checks
     with urllib.request.urlopen(f"{BASE_URL}/", timeout=10) as resp:
         assert resp.status == 200
@@ -448,6 +503,44 @@ def main() -> int:
         except urllib.error.HTTPError as err:
             assert err.code == 400, err.code
         print("7. ATTACHMENT_BINDING_API_OK")
+
+        # 7b. 回退本期自动绑定（preview 不写盘；二次调用幂等）
+        rb_pid = "SMOKE-BIND-RB"
+        rb_live = Path(tempfile.mkdtemp(prefix="wb_rb_live_")) / "rb_live.docx"
+        rb_live.write_text("x", encoding="utf-8")
+        try:
+            st, up_rb = post_json("/api/projects/upsert", {
+                "action": "create", "id": rb_pid, "name": "__SMOKE_RB_CARD__", "category": "workbench",
+                "attachments": [str(rb_live)],
+            })
+            assert st == 200 and up_rb.get("ok"), up_rb
+            live_ledger.write_text(json.dumps({
+                "version": "1.0", "runs": [{"run_id": "SMOKE-RUN-RB", "at": "t"}],
+                "files": {"4" * 64: {
+                    "sha256": "4" * 64, "filename": "rb_live.docx", "chat": "C", "sender": "s", "time": "t",
+                    "local_path": str(rb_live), "status": "auto", "last_run": "SMOKE-RUN-RB",
+                    "candidates": [{"project_id": rb_pid, "confidence": 0.9}],
+                    "bindings": [{"project_id": rb_pid, "source": "auto", "confidence": 0.9, "run_id": "SMOKE-RUN-RB"}],
+                }},
+            }, ensure_ascii=False), encoding="utf-8")
+            st, rb_prev = post_json("/api/attachments/bindings/rollback", {"preview": True})
+            assert st == 200 and rb_prev["files"] == 1 and rb_prev["bindings"] == 1, rb_prev
+            st, ov_pre = get_json("/api/overview?refresh=0")
+            pre_card = next((p for p in ov_pre.get("projects", []) if p.get("id") == rb_pid), None)
+            assert pre_card and str(rb_live) in (pre_card.get("attachments") or []), pre_card
+            st, rb_res = post_json("/api/attachments/bindings/rollback", {})
+            assert st == 200 and rb_res["files"] == 1 and rb_res["cards"] == 1, rb_res
+            st, ov_rb = get_json("/api/overview?refresh=0")
+            post_card = next((p for p in ov_rb.get("projects", []) if p.get("id") == rb_pid), None)
+            assert post_card and str(rb_live) not in (post_card.get("attachments") or []), post_card
+            st, rb_again = post_json("/api/attachments/bindings/rollback", {})
+            assert rb_again.get("already") is True, rb_again
+            print("7b. ATTACHMENT_BINDING_ROLLBACK_API_OK")
+        finally:
+            try:
+                post_json("/api/projects/upsert", {"action": "delete", "id": rb_pid})
+            except Exception:
+                pass
     finally:
         try:
             post_json("/api/projects/upsert", {"action": "delete", "id": live_pid})
