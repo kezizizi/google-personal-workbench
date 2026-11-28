@@ -697,16 +697,69 @@ body {
   border-radius: var(--radius-xs);
 }
 
+/* 绑定信息条：类型 / 名称 / 时间 / 位置 / 同步状态，按信息层级分层 */
 .bound-chip {
-  margin-top: 6px;
+  margin-top: var(--space-2);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--info);
-  background: var(--info-soft);
-  padding: 3px 9px;
-  border-radius: 6px;
+  gap: var(--space-2);
+  max-width: 100%;
+  font-size: var(--fs-12);
+  color: var(--text-muted);
+  background: var(--gray-50);
+  border: 1px solid var(--border);
+  padding: 3px var(--space-3) 3px var(--space-2);
+  border-radius: var(--radius-sm);
+}
+.bound-chip-icon { display: inline-flex; color: var(--accent); }
+.bound-kind { font-weight: var(--fw-medium); color: var(--text-muted); flex: none; }
+.bound-kind::after {
+  content: "";
+  display: inline-block;
+  width: 1px;
+  height: 10px;
+  margin-left: var(--space-2);
+  background: var(--border-strong);
+  vertical-align: -1px;
+}
+.bound-name {
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bound-due {
+  flex: none;
+  font-size: var(--fs-11);
+  font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums;
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-xs);
+  background: var(--surface-alt);
+  color: var(--text-muted);
+}
+.bound-due.overdue { background: var(--danger-soft); color: var(--danger); }
+.bound-due.soon { background: var(--info-soft); color: var(--info); }
+.bound-loc {
+  font-size: var(--fs-11);
+  color: var(--text-faint);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bound-sync {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  margin-left: var(--space-1);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border);
+  font-size: var(--fs-11);
+  color: var(--text-faint);
 }
 
 /* Buttons & Forms */
@@ -794,6 +847,11 @@ body {
   gap: var(--space-1);
 }
 #project-drawer .dtab-body { padding: var(--space-7) var(--space-8) 0; overflow-y: auto; }
+#project-drawer .drawer-section label { gap: 5px; }
+#project-drawer .drawer-section .field-label { margin-bottom: 2px; }
+#project-drawer .drawer-section .inline-actions { margin: 0; }
+#project-drawer .drawer-section textarea { min-height: 64px; }
+#dispatch-prompt-text { field-sizing: fixed; min-height: 220px; max-height: 360px; }
 .drawer-header {
   display: flex; justify-content: space-between; align-items: flex-start;
   padding-bottom: 10px; border-bottom: 1px solid var(--border);
@@ -889,26 +947,46 @@ body {
 
 
 /* Orca 每 Agent 独立模型/思考强度行 */
-.orca-model-rows { display: flex; flex-direction: column; gap: 8px; }
+.orca-model-rows { display: flex; flex-direction: column; gap: var(--space-3); }
+/* 每个 Agent 一条竖排长条：名称 → 模型 → 思考强度 → 自定义 */
 .orca-agent-row {
-  display: grid;
-  grid-template-columns: 118px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
+  border-radius: var(--radius);
+  background: var(--gray-25);
 }
-.orca-agent-name { font-size: 13px; font-weight: 500; color: var(--text); display: flex; flex-direction: column; gap: 2px; }
-.orca-model-lead { font-size: 10.5px; font-weight: 500; color: var(--accent); }
+.orca-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: var(--fs-11);
+  color: var(--text-faint);
+}
+.orca-field select,
+.orca-agent-row > input[type="text"] { width: 100%; }
+.orca-agent-name {
+  font-size: var(--fs-13);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+}
+.orca-model-lead {
+  font-size: var(--fs-11);
+  font-weight: var(--fw-medium);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--radius-full);
+  padding: 0 7px;
+}
 .orca-agent-row input[data-role="custom"] { min-width: 0; }
 .orca-agent-row.no-effort { grid-template-columns: 118px minmax(0, 1.6fr) minmax(0, 1fr); }
-.orca-effort-note { font-size: 12px; color: var(--text-muted); }
-@media (max-width: 720px) {
-  .orca-agent-row, .orca-agent-row.no-effort { grid-template-columns: 1fr 1fr; }
-  .orca-agent-name { grid-column: 1 / -1; }
-}
+.orca-effort-note { font-size: var(--fs-12); color: var(--text-muted); }
 
 .form-grid { display: flex; flex-direction: column; gap: var(--space-5); }
 .form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }
@@ -1019,6 +1097,18 @@ textarea { resize: vertical; }
 .collapse-body { padding: 10px 12px 12px; border-top: 1px solid var(--border); }
 
 .agent-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.inspector-hint { font-size: var(--fs-11); color: var(--text-faint); line-height: 1.5; }
+#action-canvas-inspector .agent-pills .agent-chip { font-size: var(--fs-11); padding: 3px 9px; }
+.owner-agents {
+  margin-left: 2px;
+  font-size: var(--fs-11);
+  font-weight: var(--fw-medium);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  padding: 0 4px;
+  flex: none;
+}
 .agent-chip {
   border: 1px solid var(--border); background: var(--bg);
   padding: 4px 11px; border-radius: 999px; font-size: 12px; cursor: pointer;
@@ -1261,6 +1351,20 @@ textarea { resize: vertical; }
 .node-status { margin-left: auto; background: #e2e8f0; color: #475569; }
 .status-in_progress .node-status { background: #fef3c7; color: #92400e; }
 .node-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.node-agents {
+  margin: 0 0 6px;
+  font-size: var(--fs-11);
+  font-weight: var(--fw-medium);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--radius-xs);
+  padding: 1px 6px;
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .node-blocker-tri { position: absolute; top: -11px; right: -11px; width: 28px; height: 26px; padding: 0; border: 0; background: transparent; filter: drop-shadow(0 1px 2px #7f1d1d70); transform: rotate(28deg); cursor: pointer; z-index: 3; }
 .node-blocker-tri svg { display: block; }
 .node-port { position: absolute; z-index: 4; width: 12px; height: 12px; padding: 0; border: 2px solid #1f5eff; border-radius: 50%; background: #fff; opacity: .55; cursor: crosshair; transition: opacity .15s, transform .15s; }
@@ -1472,9 +1576,35 @@ textarea { resize: vertical; }
   accent-color: var(--accent);
   cursor: pointer;
 }
-.dispatch-scope-box { display: flex; justify-content: space-between; gap: 12px; padding: 12px; margin-bottom: 12px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; }
-.dispatch-scope-box > div:last-child { display: flex; gap: 6px; flex-shrink: 0; align-items: flex-start; }
-.dispatch-scope-box button { padding: 6px 9px; border: 1px solid #93c5fd; border-radius: 7px; background: #fff; cursor: pointer; white-space: nowrap; }
+/* 派单范围：与"进度与资料"的分区同构，只是描边用品牌蓝提示这是范围限定 */
+.dispatch-scope-box {
+  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+  margin-bottom: var(--space-6);
+}
+.dispatch-scope-box .drawer-section-head { border-bottom-color: var(--accent-border); }
+.dispatch-scope-box .drawer-section-head h4 { color: var(--accent-hover); }
+.dispatch-scope-box .drawer-section-head .icon { color: var(--accent); }
+.scope-steps { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.scope-steps .canvas-chip {
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--shadow-xs);
+  color: var(--text);
+}
+.scope-steps .canvas-chip.owner-agent { color: var(--accent-hover); }
+.scope-steps .canvas-relation {
+  background: var(--surface);
+  border: 1px dashed var(--accent-border);
+}
+#gen-prompt-meta { flex: 1 1 100%; margin-top: 2px; }
+#gen-prompt-meta:empty { display: none; }
+.scope-steps:empty::after {
+  content: "未选择步骤";
+  font-size: var(--fs-12);
+  color: var(--text-faint);
+}
 .canvas-relation {
   display: inline-block;
   margin: 3px;
