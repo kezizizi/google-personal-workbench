@@ -5,6 +5,8 @@
 
 本文档面向所有在本仓库工作的 AI Agent（Antigravity / WorkBuddy / DeepSeek / Claude Code / Codex 等），用于在 1 分钟内看清系统边界、数据真相源、模块分工、接口与日常运维红线。
 
+> **改前端先读 [`STYLE.md`](STYLE.md)**：颜色、圆角、字号、图标、组件结构与反模式都在里面，新组件照抄 token，不要重新发明。
+
 ---
 
 ## 1. Agent 必读硬性红线
