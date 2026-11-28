@@ -395,6 +395,8 @@ def _batch(files: List[Dict[str, Any]], size: int = MAX_FILES_PER_BATCH) -> List
 
 
 def _entry_needs_rejudge(entry: Dict[str, Any], status_by_id: Dict[str, Optional[str]]) -> bool:
+    if entry.get("rolled_back_at"):
+        return True
     ids = {str(b.get("project_id")) for b in entry.get("bindings") or []}
     ids |= {str(c.get("project_id")) for c in entry.get("candidates") or []}
     ids.discard("")
@@ -603,6 +605,7 @@ def _record_entry(
                 "reason": cand.get("reason", ""),
                 "source": "auto",
                 "applied_at": now,
+                "run_id": run_id,
             })
     accepted_ids = {str(c["project_id"]) for c in outcome.get("accepted") or []}
     overflow_ids = {str(c["project_id"]) for c in outcome.get("overflow") or []}
@@ -627,6 +630,7 @@ def _record_entry(
         "last_run": run_id,
         "last_run_at": now,
         "first_run_at": existing.get("first_run_at") or now,
+        "rolled_back_at": None,
     }
 
 
@@ -645,6 +649,119 @@ def _append_run(ledger: Dict[str, Any], summary: Dict[str, Any]) -> None:
         "changed_cards": summary.get("changed_cards"),
         "errors": list(summary.get("errors") or [])[:5],
     })
+
+
+def _norm_path(value: Any) -> str:
+    return str(value or "").strip().lower().replace("/", "\\")
+
+
+def rollback_run(
+    run_id: str = "",
+    *,
+    inbox_dir: Optional[Path] = None,
+    projects_json: Optional[Path] = None,
+    projects_md: Optional[Path] = None,
+    ledger_path: Optional[Path] = None,
+    sync_callback: Optional[Callable[[], Any]] = None,
+    preview: bool = False,
+) -> Dict[str, Any]:
+    """回退某一次采集自动写入的附件绑定。
+
+    只撤销 source=auto 的绑定；人工绑定、其他批次仍引用的路径保持不动。
+    被回退的文件回到 pending（仍有候选）或 unmatched（无候选），下次采集可重新判定。
+    """
+    target_ledger = Path(ledger_path) if ledger_path else ledger_path_for(inbox_dir)
+    ledger = load_ledger(target_ledger)
+    runs = ledger.get("runs") or []
+    if not runs:
+        return {"ok": False, "error": "绑定台账里还没有任何采集记录"}
+
+    if run_id:
+        target = next((r for r in runs if str(r.get("run_id")) == str(run_id)), None)
+        if target is None:
+            return {"ok": False, "error": f"台账里没有 run_id={run_id} 的采集记录"}
+    else:
+        target = runs[-1]
+    rid = str(target.get("run_id") or "")
+    if target.get("rolled_back_at"):
+        return {"ok": True, "already": True, "run_id": rid, "files": 0, "bindings": 0, "cards": 0, "kept": 0, "preview": preview}
+
+    files = ledger.get("files") or {}
+    entries = {sha: entry for sha, entry in files.items() if str(entry.get("last_run") or "") == rid}
+    if not entries:
+        return {"ok": True, "run_id": rid, "files": 0, "bindings": 0, "cards": 0, "kept": 0, "preview": preview}
+
+    # 必须保留的（卡, 路径）：人工绑定，以及不属于本批次的其他文件绑定
+    keep: set = set()
+    for sha, entry in files.items():
+        path = _norm_path(entry.get("local_path"))
+        for binding in entry.get("bindings") or []:
+            is_manual = str(binding.get("source")) != "auto"
+            if is_manual or sha not in entries:
+                keep.add((str(binding.get("project_id")), path))
+
+    target_json = Path(projects_json) if projects_json else PROJECTS_JSON
+    target_md = Path(projects_md) if projects_md else PROJECTS_MD
+    doc = load_json(target_json)
+    by_id = {str(p.get("id")): p for p in (doc.get("projects") or []) if isinstance(p, dict) and p.get("id")}
+
+    changed_cards: set = set()
+    bindings_removed = 0
+    kept_bindings = 0
+    now = _now_iso()
+
+    for sha, entry in entries.items():
+        path = _norm_path(entry.get("local_path"))
+        remaining: List[Dict[str, Any]] = []
+        for binding in entry.get("bindings") or []:
+            if str(binding.get("source")) != "auto":
+                remaining.append(binding)
+                continue
+            bindings_removed += 1
+            pid = str(binding.get("project_id"))
+            if (pid, path) in keep:
+                kept_bindings += 1
+                continue
+            proj = by_id.get(pid)
+            atts = proj.get("attachments") if proj else None
+            if not isinstance(atts, list):
+                continue
+            kept_atts = [a for a in atts if _norm_path(a) != path]
+            if len(kept_atts) != len(atts):
+                proj["attachments"] = kept_atts
+                changed_cards.add(pid)
+        entry["bindings"] = remaining
+        entry["multi"] = len(remaining) > 1
+        entry["status"] = "manual" if remaining else ("pending" if entry.get("candidates") else "unmatched")
+        entry["rolled_back_at"] = now
+
+    result = {
+        "ok": True,
+        "run_id": rid,
+        "files": len(entries),
+        "bindings": bindings_removed,
+        "cards": len(changed_cards),
+        "kept": kept_bindings,
+        "preview": preview,
+    }
+    if preview:
+        return result
+
+    if changed_cards:
+        doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+        atomic_write_json(target_json, doc)
+        target_md.write_text(render_projects_markdown(doc), encoding="utf-8")
+        if sync_callback is not None:
+            try:
+                sync_callback()
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.warning("回退绑定后 Drive 同步失败：%s", exc)
+
+    target["rolled_back_at"] = now
+    target["rollback"] = {"files": len(entries), "bindings": bindings_removed, "cards": len(changed_cards)}
+    ledger["files"] = files
+    save_ledger(target_ledger, ledger)
+    return result
 
 
 # ---------------------------------------------------------------- 供服务端使用
@@ -751,6 +868,7 @@ def apply_manual_binding(
             "reason": "人工绑定",
             "source": "manual",
             "applied_at": _now_iso(),
+            "run_id": "",
         })
     entry["bindings"] = bindings
     entry["status"] = "manual"
