@@ -1019,6 +1019,18 @@ textarea { resize: vertical; }
 .collapse-body { padding: 10px 12px 12px; border-top: 1px solid var(--border); }
 
 .agent-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.inspector-hint { font-size: var(--fs-11); color: var(--text-faint); line-height: 1.5; }
+#action-canvas-inspector .agent-pills .agent-chip { font-size: var(--fs-11); padding: 3px 9px; }
+.owner-agents {
+  margin-left: 2px;
+  font-size: var(--fs-11);
+  font-weight: var(--fw-medium);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  padding: 0 4px;
+  flex: none;
+}
 .agent-chip {
   border: 1px solid var(--border); background: var(--bg);
   padding: 4px 11px; border-radius: 999px; font-size: 12px; cursor: pointer;
