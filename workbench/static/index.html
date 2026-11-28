@@ -163,11 +163,11 @@
             </header>
             <div class="form-row-2">
               <label>
-                <span>[背景] 一句话说明背景与来源</span>
+                <span>背景<span class="label-hint">一句话说明来源</span></span>
                 <textarea id="edit-background" rows="2"></textarea>
               </label>
               <label>
-                <span>[目标] 具体动作或交付物</span>
+                <span>目标<span class="label-hint">具体动作或交付物</span></span>
                 <textarea id="edit-goal" rows="2"></textarea>
               </label>
             </div>
@@ -194,7 +194,7 @@
               <h4>步骤关系画布</h4>
             </header>
             <section id="action-canvas-shell" class="action-canvas-shell">
-              <header class="canvas-toolbar"><div><span id="canvas-stats" class="canvas-chip"></span><span id="canvas-save-state" class="meta-text">已保存</span></div><div><button id="btn-canvas-add-agent" type="button"> + Agent 步</button><button id="btn-canvas-add-human" type="button">+ 人负责步</button><button id="btn-canvas-select-agent" type="button">选定 Agent 步骤</button><button id="btn-canvas-layout" type="button">自动排版</button><button id="btn-canvas-expand" type="button">放大画布</button></div></header>
+              <header class="canvas-toolbar"><div><span id="canvas-stats" class="canvas-chip"></span><span id="canvas-save-state" class="meta-text">已保存</span></div><div><button id="btn-canvas-add-agent" type="button"> + Agent 步</button><button id="btn-canvas-add-human" type="button">+ 人负责步</button><button id="btn-canvas-select-agent" type="button">选定 Agent 步骤</button><button id="btn-canvas-layout" type="button">自动排版</button><button id="btn-canvas-expand" type="button">放大画布</button><button id="btn-canvas-dispatch" class="btn btn-primary btn-sm" type="button" disabled>对此派单</button></div></header>
               <div class="canvas-selection"><span id="canvas-selection-info"></span><button id="btn-canvas-clear-sel" type="button" >清空选择</button></div>
               <div id="action-canvas-viewport"><div id="action-canvas-stage"><svg id="action-canvas-svg"></svg><div id="action-canvas-nodes"></div><div id="action-canvas-marquee" class="canvas-marquee hidden"></div></div></div>
               <div id="action-canvas-inspector" class="canvas-inspector"></div>
@@ -207,14 +207,14 @@
               <h4>记录与原件</h4>
             </header>
             <details class="collapse-box">
-              <summary>[进展] 已完成进展记录 (<span id="completed-count">0</span>)</summary>
+              <summary>进展记录<span class="collapse-count" id="completed-count">0</span></summary>
               <div class="collapse-body">
                 <ul id="detail-completed" class="plain-list"></ul>
               </div>
             </details>
 
             <details class="collapse-box">
-              <summary>选择参考原件 · 微信 / 本机原路径 (<span id="att-count">0</span>)</summary>
+              <summary>参考原件 · 微信 / 本机路径<span class="collapse-count" id="att-count">0</span></summary>
               <div class="collapse-body">
                 <div class="att-toolbar">
                   <input id="att-search" class="att-search-input" type="search" placeholder="搜索附件文件名、群聊或关键词…" />
@@ -385,11 +385,11 @@
           </label>
         </div>
         <label>
-          <span>[背景] 背景说明</span>
+          <span>背景<span class="label-hint">说明来源</span></span>
           <input id="new-background" type="text" placeholder="例如：不在日历里的持续推进事项" />
         </label>
         <label>
-          <span>[目标] 期望产出</span>
+          <span>目标<span class="label-hint">期望产出</span></span>
           <input id="new-goal" type="text" placeholder="例如：完成目标公司清单与投递" />
         </label>
         <label>
