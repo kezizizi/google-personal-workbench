@@ -1825,12 +1825,18 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
         if not WECHAT_COLLECTOR.exists():
             self.send_json(404, {"error": "wechat_collector.py not found"})
             return
-        rc, out, err = run_cmd([PYTHON_EXE, str(WECHAT_COLLECTOR)], timeout=180)
+        try:
+            rc, out, err = run_cmd([PYTHON_EXE, str(WECHAT_COLLECTOR)], timeout=600)
+        except Exception as exc:  # noqa: BLE001 - 超时/启动失败也要回结构化错误
+            self.send_json(500, {"ok": False, "error": f"采集进程启动或执行异常：{exc}"})
+            return
         try:
             data = json.loads(out)
-            self.send_json(200 if rc == 0 else 500, data)
         except Exception:
-            self.send_json(500, {"error": (err or out).strip()[:400]})
+            detail = (err or out).strip()
+            self.send_json(500, {"ok": False, "error": detail[-2000:] or "采集进程没有输出，请查看 01_state/workbench.log"})
+            return
+        self.send_json(200 if rc == 0 else 500, data)
 
     def handle_wechat_analyze_proposals(self, body: Dict[str, Any]) -> None:
         raw_path = (body.get("md_path") or "").strip()

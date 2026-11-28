@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -53,19 +54,38 @@ def format_dt(value: dt.datetime) -> str:
     return value.strftime("%Y-%m-%d %H:%M:%S")
 
 
+CLI_TIMEOUT_SECONDS = 120
+
+
 def run_wechat_cli(cli_path: str, args: List[str]) -> Tuple[int, str, str]:
+    """调用 wechat-cli。任何启动/超时/系统异常都转成 (非 0, "", 错误) ，绝不把采集整条链路打崩。"""
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
-    proc = subprocess.run(
-        [cli_path] + args,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-    )
-    return proc.returncode, proc.stdout, proc.stderr
+    last_err = "unknown"
+    for attempt in range(2):
+        try:
+            proc = subprocess.run(
+                [cli_path] + args,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                timeout=CLI_TIMEOUT_SECONDS,
+            )
+            return proc.returncode, proc.stdout or "", proc.stderr or ""
+        except subprocess.TimeoutExpired:
+            return -1, "", f"wechat-cli 调用超时（>{CLI_TIMEOUT_SECONDS}s）：{' '.join(args[:2])}"
+        except OSError as exc:
+            last_err = f"wechat-cli 启动失败（{' '.join(args[:2])}）：{exc}"
+            if attempt == 0:
+                time.sleep(1.0)
+                continue
+            return -1, "", last_err
+        except Exception as exc:  # noqa: BLE001 - 采集链路不允许被 CLI 意外异常打断
+            return -1, "", f"wechat-cli 调用异常（{' '.join(args[:2])}）：{exc}"
+    return -1, "", last_err
 
 
 def resolve_gdrive_bin(config_path_override: Optional[str] = None) -> Optional[str]:
@@ -135,16 +155,18 @@ def compute_window(
 
 
 def fetch_recent_sessions(cli_path: str, query_limit: int) -> Tuple[List[Dict[str, Any]], Optional[str]]:
-    rc, out, err = run_wechat_cli(cli_path, ["sessions", "--limit", str(query_limit), "--format", "json"])
-    if rc != 0:
-        return [], f"wechat-cli sessions failed (rc={rc}): {err.strip() or out.strip()}"
     try:
+        rc, out, err = run_wechat_cli(cli_path, ["sessions", "--limit", str(query_limit), "--format", "json"])
+        if rc != 0:
+            return [], f"wechat-cli sessions failed (rc={rc}): {err.strip() or out.strip()}"
         items = json.loads(out)
         if not isinstance(items, list):
             return [], "wechat-cli sessions returned non-list JSON"
         return items, None
     except json.JSONDecodeError as exc:
         return [], f"wechat-cli sessions JSON parse error: {exc}"
+    except Exception as exc:  # noqa: BLE001
+        return [], f"wechat-cli sessions 异常: {type(exc).__name__}: {exc}"
 
 
 def discover_dynamic_groups(
@@ -308,6 +330,14 @@ def fetch_chat_history(
             "count": 0,
             "messages": [],
             "error": f"JSON parse error: {exc}",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "chat": chat_name,
+            "ok": False,
+            "count": 0,
+            "messages": [],
+            "error": f"{type(exc).__name__}: {exc}",
         }
 
 
@@ -738,7 +768,18 @@ def main() -> int:
         return 3
 
     try:
-        return _run_collection(args)
+        try:
+            return _run_collection(args)
+        except Exception as exc:  # noqa: BLE001 - 兜底：以结构化错误返回，避免前端只看到被截断的 traceback
+            tb = traceback.format_exc()
+            print(tb, file=sys.stderr)
+            print(json.dumps({
+                "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+                "traceback_tail": tb.strip().splitlines()[-8:],
+                "total_messages": 0,
+            }, ensure_ascii=False))
+            return 1
     finally:
         release_collector_lock()
 
