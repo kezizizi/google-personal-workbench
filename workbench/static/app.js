@@ -2204,7 +2204,18 @@ $("btn-canvas-layout").addEventListener("click", () => {
   g.nodes.forEach(n => { const col = depth.get(n.id) || 0, row = rowAtDepth.get(col) || 0; n.x = 28 + col * 256; n.y = 28 + row * 128; rowAtDepth.set(col, row + 1); });
   ACTION_CANVAS.changed();
 });
-// 画布上选中的步骤直接成为派单范围（原先靠「对此派单」按钮，按钮已合并进「智能派单」页）
+// 画布上方的「对此派单」：把选中步骤带进智能派单页
+$("btn-canvas-dispatch").addEventListener("click", () => {
+  const ids = ACTION_CANVAS?.getSelectedIds() || [];
+  if (!ids.length) {
+    showToast("先在画布上选中至少一个步骤", "warn");
+    return;
+  }
+  syncDispatchScopeFromCanvas();
+  switchDrawerTab("dispatch");
+});
+
+// 画布上选中的步骤同时成为派单范围（切页时自动同步）
 function syncDispatchScopeFromCanvas() {
   const ids = ACTION_CANVAS?.getSelectedIds() || [];
   if (!STATE.selectedProjectId) return;
@@ -2351,7 +2362,7 @@ function renderWechatProposals() {
         </div>
         <div class="proposal-grid-2 prop-create-only ${isAppend ? "hidden" : ""}">
           <label class="proposal-field">
-            <span>[背景]</span>
+            <span>背景</span>
             <input type="text" class="prop-bg" value="${escapeHtml(p.background || "")}" />
           </label>
           <label class="proposal-field">
@@ -2360,16 +2371,16 @@ function renderWechatProposals() {
           </label>
         </div>
         <label class="proposal-field">
-          <span>${isAppend ? "要追加的进展内容" : "[目标]"}</span>
+          <span>${isAppend ? "要追加的进展内容" : "目标"}</span>
           <input type="text" class="prop-goal" value="${escapeHtml(p.goal || "")}" />
         </label>
         <div class="proposal-grid-2">
           <label class="proposal-field ${isAppend ? "hidden" : ""}">
-            <span>[进展]（每行一条）</span>
+            <span>进展<span class="label-hint">每行一条</span></span>
             <textarea class="prop-progress" rows="2">${escapeHtml((p.progress || []).join("\n"))}</textarea>
           </label>
           <label class="proposal-field">
-            <span>[卡点]</span>
+            <span>卡点</span>
             <textarea class="prop-blockers" rows="2">${escapeHtml((p.blockers || []).join("；") || "暂无")}</textarea>
           </label>
         </div>
