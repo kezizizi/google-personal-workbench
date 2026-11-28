@@ -6,7 +6,31 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+try:  # 允许单独复用本模块（无 config 时退化为不过滤）
+    from config import ALLOWED_AGENTS
+except Exception:  # pragma: no cover
+    ALLOWED_AGENTS = []
+
 VALID_OWNERS = ("agent", "human")
+MAX_NODE_AGENTS = 5
+_AGENT_CANON = {name.lower(): name for name in ALLOWED_AGENTS}
+
+
+def _clean_agents(raw: Any) -> List[str]:
+    """清洗每个步骤指定的 Agent 名单：去空、去重、限长，并只保留清单内的 Agent。"""
+    out: List[str] = []
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        name = str(item or "").strip()
+        if not name:
+            continue
+        canonical = _AGENT_CANON.get(name.lower()) if _AGENT_CANON else name
+        if canonical is None:  # 不在可选清单里，直接丢弃
+            continue
+        if canonical not in out:
+            out.append(canonical)
+    return out[:MAX_NODE_AGENTS]
 VALID_NODE_STATUSES = ("todo", "in_progress", "done")
 VALID_EDGE_STYLES = ("arrow", "dashed", "bi_arrow", "line")
 
@@ -81,7 +105,8 @@ def normalize_action_graph(raw_graph: Any, fallback_next_actions: Optional[List[
             x, y, w = 28, 28, 216
         owner = raw.get("owner") if raw.get("owner") in VALID_OWNERS else infer_node_owner(text)
         status = raw.get("status") if raw.get("status") in VALID_NODE_STATUSES else "todo"
-        nodes.append({"id": nid, "text": text, "owner": owner, "status": status, "blocker": blocker, "x": x, "y": y, "w": w, "updated_at": str(raw.get("updated_at") or stamp)})
+        agents = _clean_agents(raw.get("agents")) if owner == "agent" else []
+        nodes.append({"id": nid, "text": text, "owner": owner, "status": status, "blocker": blocker, "agents": agents, "x": x, "y": y, "w": w, "updated_at": str(raw.get("updated_at") or stamp)})
     edges: List[Dict[str, Any]] = []
     edge_ids, pairs = set(), set()
     for i, raw in enumerate(raw_graph.get("edges") or []):
@@ -254,7 +279,12 @@ def select_scoped_subgraph(project: Dict[str, Any], selected_node_ids: List[str]
 def format_graph_summary(graph: Dict[str, Any]) -> Dict[str, Any]:
     ordered = _ordered_nodes(graph)
     status = {"todo": "待办", "in_progress": "进行中", "done": "已完成"}
-    steps = ["[%s|%s] %s%s" % ("Agent" if n["owner"] == "agent" else "人", status[n["status"]], n["text"], "（堵点：%s）" % n["blocker"] if n["blocker"] else "") for n in ordered]
+    def _agent_tag(n: Dict[str, Any]) -> str:
+        agents = n.get("agents") or []
+        if n["owner"] != "agent":
+            return "人"
+        return "Agent[%s]" % "、".join(agents) if agents else "Agent"
+    steps = ["[%s|%s] %s%s" % (_agent_tag(n), status[n["status"]], n["text"], "（堵点：%s）" % n["blocker"] if n["blocker"] else "") for n in ordered]
     by_id = {n["id"]: n["text"] for n in ordered}
     arrows = {"arrow": "→", "dashed": "⇢", "bi_arrow": "⇄", "line": "—"}
     relations = ["%s %s %s%s" % (by_id[e["from"]], arrows[e["style"]], by_id[e["to"]], "（%s）" % e["label"] if e.get("label") else "") for e in graph.get("edges", []) if e["from"] in by_id and e["to"] in by_id]

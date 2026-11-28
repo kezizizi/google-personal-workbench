@@ -103,3 +103,12 @@ WB_CAT_ICON.academic           // "book"，分类 → 图标的映射
 
 要换整体色调，只改 `--canvas-bg`（页面底）与 `.panel` 的 background 两处。
 不要再给面板加暖灰渐变——上一版就是渐变末尾落到 `#F5F3EC`，在大片空白处看着像"灰"。
+
+## 十二、节点「负责 Agent」
+
+- 字段：`node.agents: string[]`，只对 `owner === "agent"` 生效，切到 human 时清空
+- 画布侧：`action_canvas.js` 的 `agentPickerHtml()` 渲染芯片，`getAgents()` 由 `app.js` 注入（取 `STATE.overview.agents`）
+- 服务端：`action_graph._clean_agents()` 清洗（去空、去重、上限 5、只保留 ALLOWED_AGENTS 内的）
+- 派单：`llm_service` 在 scoped 与整卡两条路径都会拼【步骤负责人约束（硬性）】
+- 节点内展示：`.node-agents`（11px，accent-soft 底），随选择即时重绘
+- 清单一律以 `config.ALLOWED_AGENTS` 为准，未知名字在归一化时丢弃，不做静默保留
