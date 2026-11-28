@@ -64,7 +64,10 @@ function initActionCanvas() {
     if (res.project) upsertLocalProject(res.project);
     saveLocalOverviewCache(STATE.overview);
     renderProjects(); startSyncStatusPolling();
+    renderDispatchScope();
   }});
+  // 画布节点的"负责 Agent"可选项来自后端清单
+  ACTION_CANVAS.getAgents = () => STATE.overview?.agents || [];
   return ACTION_CANVAS;
 }
 function renderDispatchScope() {
@@ -73,7 +76,7 @@ function renderDispatchScope() {
   box.classList.toggle("hidden", !ids.length);
   const graph = ACTION_CANVAS?.getGraph();
   const nodes = (graph?.nodes || []).filter(n => ids.includes(n.id));
-  const chips = nodes.map(n => '<span class="canvas-chip ' + (n.owner === "agent" ? "owner-agent" : "owner-human") + '">' + (n.owner === "agent" ? "Agent \u8d1f\u8d23" : "\u4eba\u8d1f\u8d23") + ": " + escapeHtml(n.text) + (n.blocker ? " \u25b2" : "") + "</span>");
+  const chips = nodes.map(n => '<span class="canvas-chip ' + (n.owner === "agent" ? "owner-agent" : "owner-human") + '">' + (n.owner === "agent" ? "Agent" + (Array.isArray(n.agents) && n.agents.length ? "[" + n.agents.join("、") + "]" : "") + " \u8d1f\u8d23" : "\u4eba\u8d1f\u8d23") + ": " + escapeHtml(n.text) + (n.blocker ? " \u25b2" : "") + "</span>");
   const selected = new Set(nodes.map(n => n.id));
   const relations = (graph?.edges || []).filter(e => selected.has(e.from) && selected.has(e.to)).map(e => {
     const from = nodes.find(n => n.id === e.from)?.text || e.from;
@@ -806,7 +809,7 @@ function createCardElement(p) {
     ? shownNodes
         .map(
           (n) =>
-            `<span class="card-next-item"><span class="owner-tag ${n.owner === "agent" ? "agent" : "human"}">${n.owner === "agent" ? "Agent" : "人"}</span><span class="card-next-text">${escapeHtml(n.text || "")}</span></span>`
+            `<span class="card-next-item"><span class="owner-tag ${n.owner === "agent" ? "agent" : "human"}">${n.owner === "agent" ? "Agent" : "人"}</span>${n.owner === "agent" && Array.isArray(n.agents) && n.agents.length ? `<span class="owner-agents">${escapeHtml(n.agents.slice(0, 2).join("、"))}${n.agents.length > 2 ? `+${n.agents.length - 2}` : ""}</span>` : ""}<span class="card-next-text">${escapeHtml(n.text || "")}</span></span>`
         )
         .join("") +
       (startNodes.length > shownNodes.length
@@ -991,15 +994,26 @@ function switchDrawerTab(tabName) {
 
 function renderDrawerBoundChip(p) {
   const chip = $("drawer-bound-chip");
-  if (p.linked_source) {
-    const ls = p.linked_source;
-    const kindName = ls.kind === "event" ? "Google 日历" : "Google Tasks";
-    const badge = formatDueBadge(ls.due_at);
-    chip.textContent = `已绑定 ${kindName}（${ls.source_name || ""}）${badge ? " · " + badge.label : ""}${ls.location ? " · " + ls.location : ""} ｜ 进展双向同步`;
-    chip.classList.remove("hidden");
-  } else {
+  if (!p.linked_source) {
     chip.classList.add("hidden");
+    chip.innerHTML = "";
+    return;
   }
+  const ls = p.linked_source;
+  const kindName = ls.kind === "event" ? "Google 日历" : "Google Tasks";
+  const badge = formatDueBadge(ls.due_at);
+  const icon = ls.kind === "event"
+    ? WB_ICON("calendar", "icon-sm")
+    : WB_ICON("check", "icon-sm");
+  chip.innerHTML = [
+    `<span class="bound-chip-icon">${icon}</span>`,
+    `<span class="bound-kind">${escapeHtml(kindName)}</span>`,
+    `<span class="bound-name" title="${escapeHtml(ls.source_name || "")}">${escapeHtml(ls.source_name || "未命名条目")}</span>`,
+    badge ? `<span class="bound-due ${badge.cls}">${escapeHtml(badge.label)}</span>` : "",
+    ls.location ? `<span class="bound-loc" title="${escapeHtml(ls.location)}">${escapeHtml(ls.location)}</span>` : "",
+    `<span class="bound-sync">${WB_ICON("refresh", "icon-sm")}双向同步</span>`,
+  ].filter(Boolean).join("");
+  chip.classList.remove("hidden");
 }
 
 function openProjectDrawer(pid, defaultTab = "progress") {
@@ -1350,7 +1364,7 @@ async function loadOrcaModels(force = false) {
     STATE.orcaModelsAt = Date.now();
     const total = Object.values(res.agents || {}).reduce((n, a) => n + ((a.models || []).length), 0);
     const warn = (res.warnings || [])[0];
-    if (meta) meta.textContent = warn ? `目录已加载（${total} 个模型）；${warn}` : `目录已加载：${total} 个模型，可在 workbench/orca_models.json 里随时增删`;
+    if (meta) meta.textContent = warn ? `目录已加载（${total} 个模型）；${warn}` : `目录已加载：${total} 个模型`;
   } catch (err) {
     if (meta) meta.textContent = `模型目录加载失败：${err.message}`;
   }
@@ -1391,11 +1405,11 @@ function renderOrcaModelRows() {
       .join("");
     const badge = agent === lead ? `<span class="orca-model-lead">将直发</span>` : "";
     const effortCell = effortMode === "separate"
-      ? `<select data-role="effort"${s.model ? "" : " disabled"}>${effOpts}</select>`
-      : `<span class="orca-effort-note">强度随模型</span>`;
+      ? `<label class="orca-field"><span>思考强度</span><select data-role="effort"${s.model ? "" : " disabled"}>${effOpts}</select></label>`
+      : `<span class="orca-effort-note">思考强度随模型切换</span>`;
     return `<div class="orca-agent-row${effortMode === "model" ? " no-effort" : ""}" data-agent="${escapeHtml(agent)}">`
       + `<span class="orca-agent-name">${escapeHtml(agent)}${badge}</span>`
-      + `<select data-role="model">${modelOpts}</select>`
+      + `<label class="orca-field"><span>模型</span><select data-role="model">${modelOpts}</select></label>`
       + effortCell
       + `<input data-role="custom" class="${isCustom ? "" : "hidden"}" type="text" value="${escapeHtml(s.custom || "")}" placeholder="自定义模型 ID" />`
       + `</div>`;

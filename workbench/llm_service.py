@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from action_graph import select_scoped_subgraph
+from action_graph import normalize_action_graph, select_scoped_subgraph
 
 from config import (
     AGENT_CAPABILITY_BRIEF,
@@ -329,7 +329,7 @@ def build_scoped_dispatch_context(
         scoped["linked_source"] = dict(scoped["linked_source"])
         scoped["linked_source"].pop("last_remote_notes", None)
     id_to_text = {n["id"]: n["text"] for n in nodes}
-    selected_steps = [{"id": n["id"], "text": n["text"], "owner": n["owner"], "status": n["status"], "blocker": n["blocker"]} for n in nodes]
+    selected_steps = [{"id": n["id"], "text": n["text"], "owner": n["owner"], "status": n["status"], "blocker": n["blocker"], "agents": n.get("agents") or []} for n in nodes]
     selected_relations = [{"from_text": id_to_text[e["from"]], "to_text": id_to_text[e["to"]], "style": e["style"], "label": e.get("label", "")} for e in edges]
     scoped["next_actions"] = [n["text"] for n in nodes]
     scoped["blockers"] = list(dict.fromkeys(n["blocker"] for n in nodes if n.get("blocker")))
@@ -384,16 +384,39 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
     if scope_meta:
         nodes = scope_meta.get("nodes", [])
         steps = []
+        assign_lines = []
         for node in nodes:
-            line = "- [%s|%s] %s" % (owner_names.get(node.get("owner"), "Agent\u8d1f\u8d23"), status_names.get(node.get("status"), "\u5f85\u529e"), node.get("text", ""))
+            owner_txt = owner_names.get(node.get("owner"), "Agent\u8d1f\u8d23")
+            agents = node.get("agents") or []
+            if node.get("owner") == "agent" and agents:
+                owner_txt += "[%s]" % "\u3001".join(agents)
+                assign_lines.append("- %s \u2192 %s" % (node.get("text", ""), "\u3001".join(agents)))
+            line = "- [%s|%s] %s" % (owner_txt, status_names.get(node.get("status"), "\u5f85\u529e"), node.get("text", ""))
             if node.get("blocker"): line += "\uff08\u5835\u70b9\uff1a%s\uff09" % node["blocker"]
             steps.append(line)
         relations = scope_meta.get("relations_text") or "\u65e0"
-        core = "\n".join(["\u672c\u6b21\u9009\u5b9a\u6b65\u9aa4\uff1a", *steps, "\u6b65\u9aa4\u95f4\u5185\u90e8\u5173\u7cfb\uff1a"+relations, "\u672c\u6b21\u8865\u5145\u6307\u4ee4\uff1a"+(objective.strip() or "\u4e25\u683c\u53ea\u56f4\u7ed5 selected_steps \u63a8\u8fdb\u5e76\u4ea4\u4ed8\u7ed3\u679c"), "> **\u4efb\u52a1\u8303\u56f4\u8fb9\u754c\uff08\u4e25\u7981\u8d8a\u754c\uff09**\uff1a\u672c\u6b21\u6d3e\u5355\u4e25\u683c\u9650\u5b9a\u4ec5\u6267\u884c\u4ee5\u4e0a\u9009\u5b9a\u7684 %d \u4e2a\u6b65\u9aa4\uff0c\u4e0d\u8981\u81ea\u884c\u63a8\u8fdb\u3001\u5ef6\u5c55\u6216\u4ee3\u529e\u8be5\u5361\u7247\u4e0b\u4efb\u4f55\u672a\u5217\u51fa\u7684\u5176\u4ed6\u6b65\u9aa4\u3002" % len(nodes)])
+        assign_block = ""
+        if assign_lines:
+            assign_block = "\n".join([
+                "",
+                "\u3010\u6b65\u9aa4\u8d1f\u8d23\u4eba\u7ea6\u675f\uff08\u786c\u6027\uff09\u3011",
+                *assign_lines,
+                "- \u4e0a\u8ff0\u6bcf\u4e00\u6b65\u53ea\u80fd\u7531\u8be5\u6b65\u5217\u51fa\u7684 Agent \u6267\u884c\uff1b\u672a\u88ab\u5217\u51fa\u7684 Agent \u4e0d\u5f97\u4ee3\u505a\u3001\u4e0d\u5f97\u6539\u5199\u8be5\u6b65\u4ea7\u7269\u3002",
+                "- \u540c\u4e00 Agent \u88ab\u6307\u6d3e\u591a\u6b65\u65f6\u6309\u4f9d\u8d56\u987a\u5e8f\u4e32\u884c\uff1b\u8de8 Agent \u4ea4\u63a5\u9700\u5728\u56de\u6267\u91cc\u5199\u660e\u4ea4\u63a5\u70b9\u3002",
+            ])
+        core = "\n".join(["\u672c\u6b21\u9009\u5b9a\u6b65\u9aa4\uff1a", *steps, "\u6b65\u9aa4\u95f4\u5185\u90e8\u5173\u7cfb\uff1a"+relations, "\u672c\u6b21\u8865\u5145\u6307\u4ee4\uff1a"+(objective.strip() or "\u4e25\u683c\u53ea\u56f4\u7ed5 selected_steps \u63a8\u8fdb\u5e76\u4ea4\u4ed8\u7ed3\u679c"), "> **\u4efb\u52a1\u8303\u56f4\u8fb9\u754c\uff08\u4e25\u7981\u8d8a\u754c\uff09**\uff1a\u672c\u6b21\u6d3e\u5355\u4e25\u683c\u9650\u5b9a\u4ec5\u6267\u884c\u4ee5\u4e0a\u9009\u5b9a\u7684 %d \u4e2a\u6b65\u9aa4\uff0c\u4e0d\u8981\u81ea\u884c\u63a8\u8fdb\u3001\u5ef6\u5c55\u6216\u4ee3\u529e\u8be5\u5361\u7247\u4e0b\u4efb\u4f55\u672a\u5217\u51fa\u7684\u5176\u4ed6\u6b65\u9aa4\u3002" % len(nodes), assign_block])
         blockers = "\uff1b".join(dict.fromkeys(n.get("blocker", "") for n in nodes if n.get("blocker"))) or "\u65e0"
         state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (project.get("status", ""), calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u5df2\u5b8c\u6210\u8fdb\u5c55\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u672c\u6b21\u9009\u5b9a\u6b65\u9aa4\uff1a%s" % "\uff1b".join(n.get("text", "") for n in nodes), "- \u9009\u5b9a\u6b65\u9aa4\u5173\u7cfb\uff1a%s" % relations, "- \u672c\u6b21\u6b65\u9aa4\u5835\u70b9\uff1a%s" % blockers]) + workspace
     else:
         core = objective.strip() or project.get("goal") or "\u63a8\u8fdb\u8be5\u4e8b\u52a1\u7684\u4e0b\u4e00\u6b65\u52a8\u4f5c\u5e76\u5f62\u6210\u53ef\u4ea4\u4ed8\u7ed3\u679c\u3002"
+        graph = normalize_action_graph(project.get("action_graph"), project.get("next_actions"), project.get("blockers"))
+        assign_lines = ["- %s \u2192 %s" % (n.get("text", ""), "\u3001".join(n.get("agents") or [])) for n in graph.get("nodes", []) if n.get("owner") == "agent" and (n.get("agents") or [])]
+        if assign_lines:
+            core += "\n\n" + "\n".join([
+                "\u3010\u6b65\u9aa4\u8d1f\u8d23\u4eba\u7ea6\u675f\uff08\u786c\u6027\uff09\u3011",
+                *assign_lines,
+                "- \u4e0a\u8ff0\u6bcf\u4e00\u6b65\u53ea\u80fd\u7531\u8be5\u6b65\u5217\u51fa\u7684 Agent \u6267\u884c\uff1b\u672a\u88ab\u5217\u51fa\u7684 Agent \u4e0d\u5f97\u4ee3\u505a\u3002",
+            ])
         state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (project.get("status", ""), calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u76ee\u6807\uff1a%s" % (project.get("goal") or "\u65e0"), "- \u5df2\u5b8c\u6210\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u5f85\u63a8\u8fdb\u4e0b\u4e00\u6b65\uff1a%s" % ("\uff1b".join(project.get("next_actions") or []) or "\u65e0"), "- \u5df2\u77e5\u5361\u70b9\uff1a%s" % ("\uff1b".join(project.get("blockers") or []) or "\u65e0")]) + workspace
     prefix = mentions + " " if channel == "pachat" else ""
     plan_banner = (
