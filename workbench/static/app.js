@@ -1,4 +1,5 @@
 import { ActionCanvas } from "/action_canvas.js";
+import { WB_ICON, WB_CAT_ICON } from "/icons.js";
 const STATUS_LABEL = {
   proposed: "待纳管候选",
   active: "进行中",
@@ -384,6 +385,21 @@ function closeProjectDrawer() {
   $("project-drawer").classList.add("hidden");
   document.querySelectorAll(".card.highlighted").forEach((el) => el.classList.remove("highlighted"));
   document.querySelectorAll(".tl-item.linked-active").forEach((el) => el.classList.remove("linked-active"));
+  clearTimelineSelection();
+}
+
+/* 左栏条目点击后的选中反馈：蓝框 + 淡蓝底，与右侧详情联动 */
+function selectTimelineRow(item) {
+  STATE.selectedTimelineId = item?.id || null;
+  document.querySelectorAll(".tl-item.is-selected").forEach((el) => el.classList.remove("is-selected"));
+  if (!STATE.selectedTimelineId) return;
+  const el = document.querySelector(`.tl-item[data-tl-id="${CSS.escape(STATE.selectedTimelineId)}"]`);
+  if (el) el.classList.add("is-selected");
+}
+
+function clearTimelineSelection() {
+  STATE.selectedTimelineId = null;
+  document.querySelectorAll(".tl-item.is-selected").forEach((el) => el.classList.remove("is-selected"));
 }
 
 function buildSourcePayload(item) {
@@ -515,8 +531,13 @@ function buildTimelineRow(item) {
   const row = document.createElement("div");
   row.className = "tl-item";
   row.draggable = true;
+  row.tabIndex = 0;
+  if (item.id) row.dataset.tlId = item.id;
   if (STATE.selectedProjectId && item.bound_project_id === STATE.selectedProjectId) {
     row.classList.add("linked-active");
+  }
+  if (STATE.selectedTimelineId && item.id === STATE.selectedTimelineId) {
+    row.classList.add("is-selected");
   }
 
   row.addEventListener("dragstart", (ev) => {
@@ -583,12 +604,21 @@ function buildTimelineRow(item) {
   row.appendChild(act);
 
   row.addEventListener("click", () => {
+    selectTimelineRow(item);
     if (item.bound_project_id) {
       openProjectDrawer(item.bound_project_id, "progress");
       const cardEl = document.querySelector(`[data-pid="${item.bound_project_id}"]`);
       if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
     } else {
       openSourceDetailModal(item);
+    }
+  });
+
+  // 键盘也能选中，回车等同点击
+  row.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      row.click();
     }
   });
 
@@ -713,7 +743,8 @@ function renderCategoryTabs() {
   const makeTab = (id, label) => {
     const btn = document.createElement("button");
     btn.className = `tab-btn ${STATE.activeCat === id ? "active" : ""}`;
-    btn.textContent = counts[id] ? `${label} ${counts[id]}` : label;
+    const countHtml = counts[id] ? `<span class="tab-count">${counts[id]}</span>` : "";
+    btn.innerHTML = `${WB_ICON(WB_CAT_ICON[id] || "layers", "icon-sm")}<span>${escapeHtml(label)}</span>${countHtml}`;
     btn.addEventListener("click", () => {
       STATE.activeCat = id;
       renderCategoryTabs();
@@ -777,8 +808,8 @@ function createCardElement(p) {
   const isArchivedView = p.status === "archived" || p.status === "done";
   const doneOrRestoreBtn = isArchivedView
     ? `<button class="card-hover-btn" data-restore type="button">恢复进行中</button>`
-    : `<button class="card-hover-btn done-btn" data-done type="button">✓ 完成</button>
-       <button class="card-hover-btn" data-disp type="button">派单 →</button>`;
+    : `<button class="card-hover-btn done-btn" data-done type="button">${WB_ICON("check", "icon-sm")}完成</button>
+       <button class="card-hover-btn" data-disp type="button">${WB_ICON("send", "icon-sm")}派单</button>`;
 
   card.innerHTML = `
     <div class="card-top">
@@ -790,9 +821,9 @@ function createCardElement(p) {
     <div class="card-next">→ ${escapeHtml(nextText)}</div>
     ${blockerHtml}
     <div class="card-footer">
-      <span>${escapeHtml(catLabel)}</span>
+      <span class="card-cat">${WB_ICON(WB_CAT_ICON[p.category] || "layers", "icon-sm")}${escapeHtml(catLabel)}</span>
       <div class="card-footer-actions">
-        <button class="card-hover-btn danger" data-del type="button">删除</button>
+        <button class="card-hover-btn danger" data-del type="button">${WB_ICON("trash", "icon-sm")}删除</button>
         ${doneOrRestoreBtn}
       </div>
     </div>
@@ -972,7 +1003,8 @@ function openProjectDrawer(pid, defaultTab = "progress") {
 
   renderDrawerBoundChip(p);
 
-  $("edit-status").value = (p.status === "archived" ? "done" : p.status) || "in_progress";
+  const statusForSelect = p.status === "archived" ? "done" : (p.status === "active" ? "in_progress" : p.status);
+  $("edit-status").value = statusForSelect || "in_progress";
   $("edit-category").value = p.category || (STATE.overview?.categories?.[0]?.id || "workbench");
   const isDoneOrArchived = p.status === "done" || p.status === "archived";
   $("btn-toggle-done-project").textContent = isDoneOrArchived ? "恢复进行中" : "✓ 标记完成";
@@ -1812,6 +1844,7 @@ document.querySelectorAll("[data-close]").forEach((el) => {
       closeProjectDrawer();
     } else {
       $(el.dataset.close).classList.add("hidden");
+      clearTimelineSelection();
     }
   });
 });
@@ -1824,6 +1857,7 @@ document.addEventListener("keydown", (ev) => {
       const el = $(id);
       if (el) el.classList.add("hidden");
     });
+    clearTimelineSelection();
   }
 });
 

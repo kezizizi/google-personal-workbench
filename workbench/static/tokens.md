@@ -47,3 +47,31 @@
 
 - 暗色模式：token 层已经就位，只差加一段 `:root[data-theme="dark"]` 覆盖（约 20 行），本次未做。
 - 窄屏（<900px）：`.workspace` 仍是固定两列 `minmax(310px,355px) 1fr`，卡片会横向溢出，属既有问题。
+
+## 六、图标（icons.js）
+
+`icons.js` 是一个 ES module，导出手写线条 SVG：24 网格、stroke 1.6、圆头圆角、颜色吃 `currentColor`。
+
+```js
+import { WB_ICON, WB_CAT_ICON } from "/icons.js";
+WB_ICON("calendar")            // 16px
+WB_ICON("check", "icon-sm")    // 14px
+WB_CAT_ICON.academic           // "book"，分类 → 图标的映射
+```
+
+- 静态标记（顶栏、面板标题、抽屉标签页）直接内联同样的 SVG，不走 JS。
+- 只有三档尺寸：`.icon` 16 / `.icon-sm` 14 / `.icon-lg` 18，不要自己写 width。
+- 想加新图标：往 `icons.js` 的 `P` 里加一个路径字符串即可，键名就是图标名。
+- 核对全部图标：打开 `/_icon-sheet.html`（开发用页面，34px 放大显示，不参与业务）。
+
+## 七、抽屉（Drawer）
+
+- 事务详情：`#project-drawer .drawer-panel` 占 **2/3 屏宽**（`66.66vw`，下限 720px、上限 1160px），从右侧滑入（`wbSlideIn` 200ms），`prefers-reduced-motion` 下自动关掉动画。
+- 其他抽屉（简报 / AI 助手）仍是 720–740px，只继承了外壳与动效，不受详情页宽度影响。
+- 内部用 `.drawer-grid` 两列分区：窄的字段区并排，长的区（内容 / 工作区 / 画布 / 记录）加 `.drawer-section-wide` 整行铺开；窗口窄于 1180px 自动回单列。
+- 每个分区是 `.drawer-section`：头部 `图标 + 标题 + 右侧提示`，正文放字段，卡片式描边，自带圆角。
+- 底部操作栏 sticky 贴底、实心白底 + 上边框，滚动时始终能保存。
+
+## 八、左栏条目的选中反馈
+
+点击左栏「未来 14 天」的任一条目，会先给该行加 `.is-selected`（蓝描边 + 淡蓝底 + 3px 焦点环 + 标题加粗变蓝），再打开右侧详情或日程详情弹窗；关闭面板 / 按 Esc / 切换条目都会清掉上一行的选中态。逻辑在 `app.js` 的 `selectTimelineRow()` 与 `clearTimelineSelection()`。
