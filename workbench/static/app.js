@@ -64,6 +64,7 @@ function initActionCanvas() {
     if (res.project) upsertLocalProject(res.project);
     saveLocalOverviewCache(STATE.overview);
     renderProjects(); startSyncStatusPolling();
+    renderDispatchScope();
   }});
   // 画布节点的"负责 Agent"可选项来自后端清单
   ACTION_CANVAS.getAgents = () => STATE.overview?.agents || [];

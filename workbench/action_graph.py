@@ -6,19 +6,30 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+try:  # 允许单独复用本模块（无 config 时退化为不过滤）
+    from config import ALLOWED_AGENTS
+except Exception:  # pragma: no cover
+    ALLOWED_AGENTS = []
+
 VALID_OWNERS = ("agent", "human")
 MAX_NODE_AGENTS = 5
+_AGENT_CANON = {name.lower(): name for name in ALLOWED_AGENTS}
 
 
 def _clean_agents(raw: Any) -> List[str]:
-    """清洗每个步骤指定的 Agent 名单：去空、去重、限长。"""
+    """清洗每个步骤指定的 Agent 名单：去空、去重、限长，并只保留清单内的 Agent。"""
     out: List[str] = []
     if not isinstance(raw, list):
         return out
     for item in raw:
         name = str(item or "").strip()
-        if name and name not in out:
-            out.append(name)
+        if not name:
+            continue
+        canonical = _AGENT_CANON.get(name.lower()) if _AGENT_CANON else name
+        if canonical is None:  # 不在可选清单里，直接丢弃
+            continue
+        if canonical not in out:
+            out.append(canonical)
     return out[:MAX_NODE_AGENTS]
 VALID_NODE_STATUSES = ("todo", "in_progress", "done")
 VALID_EDGE_STYLES = ("arrow", "dashed", "bi_arrow", "line")

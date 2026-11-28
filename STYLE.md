@@ -242,6 +242,9 @@ WB_CAT_ICON.academic           // 分类 → 图标名映射（"book"）
 
 - 节点 owner 选 **Agent 负责** 后，inspector 出现「负责 Agent（可多选）」芯片组，列表来自 `/api/overview` 的 `agents`
 - 数据结构：`node.agents: string[]`（最多 5 个，去重）；切回「人负责」时自动清空
+- 节点方框内直接显示已选 Agent（`node-agents` 小标签），点选即时刷新
+- 只允许可选清单内的 Agent：服务端 `_clean_agents()` 按 `config.ALLOWED_AGENTS` 过滤，大小写归一，未知名字直接丢弃
+- 画布任何改动都会同时刷新：节点、卡片、派单范围条（`onChange` 里调 `renderDispatchScope()`）
 - 卡片「下一步」在 Agent 标签后追加 `owner-agents` 小胶囊，显示前两个名字，超出显示 `+N`
 - 派单范围条显示 `Agent[Codex、Muse] 负责`，一眼看清这一步交给谁
 - **派单提示词会生成【步骤负责人约束（硬性）】**：逐条列出「步骤 → Agent」，并写明未列出的 Agent 不得代做、不得改写该步产物；跨 Agent 交接要写交接点
