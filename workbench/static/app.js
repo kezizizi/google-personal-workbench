@@ -2523,6 +2523,35 @@ $("btn-collect").addEventListener("click", async () => {
   });
 });
 
+$("btn-rollback-bindings").addEventListener("click", async () => {
+  const btn = $("btn-rollback-bindings");
+  await withButtonBusy(btn, "回退中…", async () => {
+    try {
+      const prev = await apiPost("/api/attachments/bindings/rollback", { preview: true });
+      if (!prev.ok) throw new Error(prev.error || "没有可回退的采集记录");
+      if (prev.already) {
+        showToast("本期自动绑定已经回退过（或本期没有自动绑定）", "info");
+        return;
+      }
+      if (!prev.files) {
+        showToast("本期没有自动绑定的文件，无需回退", "info");
+        return;
+      }
+      const keepNote = prev.kept ? `，其中 ${prev.kept} 条因人工/其他批次仍引用而保留` : "";
+      if (!window.confirm(`将回退 ${prev.run_id} 这批采集：${prev.files} 份文件、从 ${prev.cards} 张卡上移除 ${prev.bindings} 条自动绑定${keepNote}。人工绑定不受影响，确定继续？`)) {
+        return;
+      }
+      const res = await apiPost("/api/attachments/bindings/rollback", {});
+      if (!res.ok) throw new Error(res.error || "回退失败");
+      showToast(`已回退 ${res.files} 份文件、${res.bindings} 条自动绑定（涉及 ${res.cards} 张卡）`, "success");
+      setWechatCollectStatus(`已回退本期自动绑定：${res.files} 份文件恢复为待审状态`, "success");
+      await loadOverview(false, { localOnly: true });
+    } catch (err) {
+      showToast(`回退失败：${err.message}`, "error");
+    }
+  });
+});
+
 $("btn-brief").addEventListener("click", () => $("brief-drawer").classList.remove("hidden"));
 $("btn-ai-chat").addEventListener("click", () => $("chat-drawer").classList.remove("hidden"));
 $("btn-new-project").addEventListener("click", () => $("new-modal").classList.remove("hidden"));
