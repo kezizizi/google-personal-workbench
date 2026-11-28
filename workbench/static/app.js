@@ -1353,7 +1353,7 @@ async function loadOrcaModels(force = false) {
     STATE.orcaModelsAt = Date.now();
     const total = Object.values(res.agents || {}).reduce((n, a) => n + ((a.models || []).length), 0);
     const warn = (res.warnings || [])[0];
-    if (meta) meta.textContent = warn ? `目录已加载（${total} 个模型）；${warn}` : `目录已加载：${total} 个模型，可在 workbench/orca_models.json 里随时增删`;
+    if (meta) meta.textContent = warn ? `目录已加载（${total} 个模型）；${warn}` : `目录已加载：${total} 个模型`;
   } catch (err) {
     if (meta) meta.textContent = `模型目录加载失败：${err.message}`;
   }
