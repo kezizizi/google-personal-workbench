@@ -106,6 +106,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 - **幂等**：以文件 sha256 为键记 `02_inbox/wechat/_bindings.json`，已处理即跳过；仅当原目标卡全部归档/删除时才允许重新判定。
 - **失败隔离**：LLM 超时、无 Key、JSON 解析失败都不进采集 `errors`、不阻塞水位线推进，只在台账 run 记录与采集 summary 的 `binding_summary` 中留痕。
 - **台账清理**：滚动保留最近 20 次采集或 30 天（先到者为准），不上传 Drive。
+- **手动回退**：智能导入弹窗「回退本期自动绑定」按钮先调 `preview` 展示影响面，确认后撤销本批 `source=auto` 的绑定：从对应卡片 `attachments` 移除路径、台账回到 `pending`（有候选）或 `unmatched`（无候选），台账与 run 记录标记 `rolled_back_at`，因此**下次采集会重新判定**这批文件。人工绑定、别批仍引用的路径不动；同批再点一次返回 `already`。
 
 ### 3.5 多 Agent 派单与历史沉淀
 
@@ -151,6 +152,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | `/api/handoff/save` | 将外部 Agent 结果落盘至 `04_handoff/` 与 Drive，并可选写入进展 |
 | `/api/attachments/link-local` | 按原路径零拷贝绑定本机文件到卡片与工作台附件索引 |
 | `/api/attachments/bindings/apply` | 人工绑定：按 `sha256` 或 `local_path` 把台账文件挂到指定卡片，状态置 `manual` |
+| `/api/attachments/bindings/rollback` | 手动回退：默认撤销最近一次采集的**自动**绑定（`{preview: true}` 只预览不写盘；可传 `run_id` 指定批次），人工绑定与其他批次仍引用的路径保留 |
 | `/api/system/pick-folder` / `pick-files` / `open-path` | 仅限 Loopback：弹出原生系统选择框或在资源管理器打开目录 |
 | `/api/brief/refresh` | 立即重生成当日双轨简报 |
 
