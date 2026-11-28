@@ -994,15 +994,26 @@ function switchDrawerTab(tabName) {
 
 function renderDrawerBoundChip(p) {
   const chip = $("drawer-bound-chip");
-  if (p.linked_source) {
-    const ls = p.linked_source;
-    const kindName = ls.kind === "event" ? "Google 日历" : "Google Tasks";
-    const badge = formatDueBadge(ls.due_at);
-    chip.textContent = `已绑定 ${kindName}（${ls.source_name || ""}）${badge ? " · " + badge.label : ""}${ls.location ? " · " + ls.location : ""} ｜ 进展双向同步`;
-    chip.classList.remove("hidden");
-  } else {
+  if (!p.linked_source) {
     chip.classList.add("hidden");
+    chip.innerHTML = "";
+    return;
   }
+  const ls = p.linked_source;
+  const kindName = ls.kind === "event" ? "Google 日历" : "Google Tasks";
+  const badge = formatDueBadge(ls.due_at);
+  const icon = ls.kind === "event"
+    ? WB_ICON("calendar", "icon-sm")
+    : WB_ICON("check", "icon-sm");
+  chip.innerHTML = [
+    `<span class="bound-chip-icon">${icon}</span>`,
+    `<span class="bound-kind">${escapeHtml(kindName)}</span>`,
+    `<span class="bound-name" title="${escapeHtml(ls.source_name || "")}">${escapeHtml(ls.source_name || "未命名条目")}</span>`,
+    badge ? `<span class="bound-due ${badge.cls}">${escapeHtml(badge.label)}</span>` : "",
+    ls.location ? `<span class="bound-loc" title="${escapeHtml(ls.location)}">${escapeHtml(ls.location)}</span>` : "",
+    `<span class="bound-sync">${WB_ICON("refresh", "icon-sm")}双向同步</span>`,
+  ].filter(Boolean).join("");
+  chip.classList.remove("hidden");
 }
 
 function openProjectDrawer(pid, defaultTab = "progress") {
@@ -1394,11 +1405,11 @@ function renderOrcaModelRows() {
       .join("");
     const badge = agent === lead ? `<span class="orca-model-lead">将直发</span>` : "";
     const effortCell = effortMode === "separate"
-      ? `<select data-role="effort"${s.model ? "" : " disabled"}>${effOpts}</select>`
-      : `<span class="orca-effort-note">强度随模型</span>`;
+      ? `<label class="orca-field"><span>思考强度</span><select data-role="effort"${s.model ? "" : " disabled"}>${effOpts}</select></label>`
+      : `<span class="orca-effort-note">思考强度随模型切换</span>`;
     return `<div class="orca-agent-row${effortMode === "model" ? " no-effort" : ""}" data-agent="${escapeHtml(agent)}">`
       + `<span class="orca-agent-name">${escapeHtml(agent)}${badge}</span>`
-      + `<select data-role="model">${modelOpts}</select>`
+      + `<label class="orca-field"><span>模型</span><select data-role="model">${modelOpts}</select></label>`
       + effortCell
       + `<input data-role="custom" class="${isCustom ? "" : "hidden"}" type="text" value="${escapeHtml(s.custom || "")}" placeholder="自定义模型 ID" />`
       + `</div>`;
