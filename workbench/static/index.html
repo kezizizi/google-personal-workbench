@@ -20,9 +20,9 @@
       </button>
     </div>
     <div class="topbar-actions">
-      <button id="btn-brief" class="btn btn-ghost">简报</button>
-      <button id="btn-ai-chat" class="btn btn-ghost">AI 助手</button>
-      <button id="btn-smart-import" class="btn btn-subtle" title="从粘贴文本或微信增量记录识别待办/日程">智能导入</button>
+      <button id="btn-brief" class="btn btn-ghost"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h7.5L18.5 8v12.5h-12.5z"/><path d="M13.5 3.5V8h5"/><path d="M9 13h6M9 16.5h4.5"/></svg>简报</button>
+      <button id="btn-ai-chat" class="btn btn-ghost"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11.5 3.5l1.7 4.6 4.6 1.7-4.6 1.7-1.7 4.6-1.7-4.6L5.2 9.8l4.6-1.7z"/><path d="M18 14.5l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9z"/></svg>AI 助手</button>
+      <button id="btn-smart-import" class="btn btn-subtle" title="从粘贴文本或微信增量记录识别待办/日程"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v9.5"/><path d="M8.2 10l3.8 3.8L15.8 10"/><path d="M4.5 16v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2"/></svg>智能导入</button>
     </div>
   </header>
 
@@ -39,7 +39,7 @@
     <section class="col-left panel">
       <div class="panel-header">
         <div class="panel-title-row">
-          <h2>未来 14 天日程与待办</h2>
+          <h2><svg class="icon panel-title-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17"/></svg>未来 14 天日程与待办</h2>
           <span id="timeline-summary" class="meta-text">加载中…</span>
         </div>
       </div>
@@ -52,11 +52,11 @@
         <div class="main-toolbar-top">
           <div class="tabs-bar-wrap">
             <div id="category-tabs" class="tabs-inline"></div>
-            <button id="btn-manage-cats" class="btn-add-cat" type="button" title="新增或管理所属分类">+ 分类</button>
+            <button id="btn-manage-cats" class="btn-add-cat" type="button" title="新增或管理所属分类"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>分类</button>
           </div>
           <div class="main-toolbar-right">
             <input id="project-search" class="search-input" type="search" placeholder="搜索事务…" />
-            <button id="btn-new-project" class="btn btn-primary">+ 新建事务</button>
+            <button id="btn-new-project" class="btn btn-primary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建事务</button>
           </div>
         </div>
       </div>
@@ -79,116 +79,158 @@
     <div class="drawer-panel">
       <div class="drawer-header">
         <div style="flex:1;min-width:0;padding-right:10px;">
-          <span id="drawer-pid" class="code-tag"></span>
+          <span id="drawer-pid" class="code-tag" title="双击复制卡号" role="button" tabindex="0"></span>
           <h3 id="drawer-title" class="drawer-title-editable" title="双击重命名">事务详情</h3>
           <input id="drawer-title-input" class="drawer-title-input hidden" type="text" />
           <div id="drawer-bound-chip" class="bound-chip hidden"></div>
         </div>
-        <button class="btn-icon" data-close="project-drawer" title="关闭 (Esc)">✕</button>
+        <button class="btn-icon" data-close="project-drawer" title="关闭 (Esc)" aria-label="关闭"><svg class="icon icon-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
 
       <div class="drawer-tabs">
-        <button class="dtab active" data-dtab="progress">进度与资料</button>
-        <button class="dtab" data-dtab="dispatch">智能派单</button>
+        <button class="dtab active" data-dtab="progress"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h3.6L9 5.8l4 12.4 2.4-6.2H21"/></svg>进度与资料</button>
+        <button class="dtab" data-dtab="dispatch"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="8" width="15" height="11" rx="3"/><path d="M12 8V5"/><circle cx="12" cy="3.6" r="1.2"/><path d="M9.3 13h.01M14.7 13h.01"/><path d="M9.5 16.2h5"/></svg>智能派单</button>
       </div>
 
       <!-- Tab 1: 进度与资料 -->
       <div id="dtab-progress" class="dtab-body">
         <div class="quick-bar">
+          <svg class="icon icon-sm quick-bar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l.9-4.2L15.6 5.1a2.2 2.2 0 0 1 3.1 0l.2.2a2.2 2.2 0 0 1 0 3.1L8.2 19.1z"/><path d="M14.2 6.6l3.2 3.2"/></svg>
           <input id="quick-progress-input" type="text" placeholder="快速记一条进展，回车保存并同步 Drive 与绑定日程…" />
           <button id="btn-quick-progress" class="btn btn-primary btn-sm">记录</button>
         </div>
 
-        <div class="form-grid">
-          <div class="form-row-2">
-            <label>
-              <span>状态</span>
-              <select id="edit-status">
-                <option value="in_progress">进行中</option>
-                <option value="needs_decision">待拍板</option>
-                <option value="needs_verification">待核验</option>
-                <option value="blocked">卡住</option>
-                <option value="pending">待启动</option>
-                <option value="done">已完成</option>
-              </select>
-            </label>
-            <label>
-              <span>所属分类</span>
-              <select id="edit-category"></select>
-            </label>
-          </div>
-          <div id="edit-time-event-row" class="form-row-2 hidden">
-            <label>
-              <span>开始时间（同步 Google 日历）</span>
-              <input id="edit-start-time" type="datetime-local" />
-            </label>
-            <label>
-              <span>结束时间（同步 Google 日历）</span>
-              <input id="edit-end-time" type="datetime-local" />
-            </label>
-          </div>
-          <label id="edit-event-loc-wrap" class="hidden">
-            <span>地点（同步 Google 日历）</span>
-            <input id="edit-event-location" type="text" placeholder="会议室或线上链接（可选）" />
-          </label>
-          <div id="edit-time-task-row" class="form-row-2 hidden">
-            <label id="edit-task-due-wrap">
-              <span>开始/排期日（同步 Google Tasks）</span>
-              <input id="edit-task-due" type="date" />
-            </label>
-            <label>
-              <span>工作台截止日期</span>
-              <input id="edit-deadline-date" type="date" />
-            </label>
-          </div>
-          <label>
-            <span>[背景] 一句话说明背景与来源</span>
-            <textarea id="edit-background" rows="2"></textarea>
-          </label>
-          <label>
-            <span>[目标] 具体动作或交付物</span>
-            <textarea id="edit-goal" rows="2"></textarea>
-          </label>
-          <label>
-            <span>工作区目录（本地母文件夹，Agent 将直接在此目录内工作与落盘产出）</span>
-            <div class="ws-dir-row">
-              <input id="edit-workspace-dir" type="text" placeholder="例如：E:\Kezi\2-6-大三下\伊斯兰教导论" />
-              <button id="btn-pick-workspace" class="btn btn-subtle btn-sm" type="button">选文件夹</button>
-              <button id="btn-copy-workspace" class="btn btn-ghost btn-sm" type="button">复制</button>
-              <button id="btn-open-workspace" class="btn btn-ghost btn-sm" type="button">打开</button>
+        <div class="drawer-grid">
+          <section class="drawer-section">
+            <header class="drawer-section-head">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3"/><path d="M4 17h4M12 17h8"/><circle cx="15" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>
+              <h4>状态与归类</h4>
+            </header>
+            <div class="form-row-2">
+              <label>
+                <span>状态</span>
+                <select id="edit-status">
+                  <option value="in_progress">进行中</option>
+                  <option value="needs_decision">待拍板</option>
+                  <option value="needs_verification">待核验</option>
+                  <option value="blocked">卡住</option>
+                  <option value="pending">待启动</option>
+                  <option value="done">已完成</option>
+                </select>
+              </label>
+              <label>
+                <span>所属分类</span>
+                <select id="edit-category"></select>
+              </label>
             </div>
-          </label>
-          <section id="action-canvas-shell" class="action-canvas-shell">
-            <header class="canvas-toolbar"><div><strong>步骤关系画布</strong><span id="canvas-stats" class="canvas-chip"></span><span id="canvas-save-state" class="meta-text">已保存</span></div><div><button id="btn-canvas-add-agent" type="button"> + Agent 步</button><button id="btn-canvas-add-human" type="button">+ 人负责步</button><button id="btn-canvas-select-agent" type="button">选定 Agent 步骤</button><button id="btn-canvas-layout" type="button">自动排版</button><button id="btn-canvas-expand" type="button">放大画布</button></div></header>
-            <div class="canvas-selection"><span id="canvas-selection-info"></span><button id="btn-canvas-clear-sel" type="button" >清空选择</button><button id="btn-canvas-dispatch" class="btn btn-primary" type="button" >对此派单</button></div>
-            <div id="action-canvas-viewport"><div id="action-canvas-stage"><svg id="action-canvas-svg"></svg><div id="action-canvas-nodes"></div><div id="action-canvas-marquee" class="canvas-marquee hidden"></div></div></div>
-            <div id="action-canvas-inspector" class="canvas-inspector"></div>
+          </section>
+
+          <section class="drawer-section">
+            <header class="drawer-section-head">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><path d="M12 7.4V12l3.2 2"/></svg>
+              <h4>时间与同步</h4>
+            </header>
+            <div id="edit-time-event-row" class="form-row-2 hidden">
+              <label>
+                <span>开始时间</span>
+                <input id="edit-start-time" type="datetime-local" />
+              </label>
+              <label>
+                <span>结束时间</span>
+                <input id="edit-end-time" type="datetime-local" />
+              </label>
+            </div>
+            <label id="edit-event-loc-wrap" class="hidden">
+              <span>地点</span>
+              <input id="edit-event-location" type="text" placeholder="会议室或线上链接（可选）" />
+            </label>
+            <div id="edit-time-task-row" class="form-row-2 hidden">
+              <label id="edit-task-due-wrap">
+                <span>开始/排期日</span>
+                <input id="edit-task-due" type="date" />
+              </label>
+              <label>
+                <span>工作台截止日期</span>
+                <input id="edit-deadline-date" type="date" />
+              </label>
+            </div>
+          </section>
+
+          <section class="drawer-section drawer-section-wide">
+            <header class="drawer-section-head">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h9.5L19 9v10.5H5z"/><path d="M14 4.5V9h4.5"/><path d="M8.5 13h7M8.5 16.5h4.5"/></svg>
+              <h4>内容</h4>
+            </header>
+            <div class="form-row-2">
+              <label>
+                <span>背景<span class="label-hint">一句话说明来源</span></span>
+                <textarea id="edit-background" rows="2"></textarea>
+              </label>
+              <label>
+                <span>目标<span class="label-hint">具体动作或交付物</span></span>
+                <textarea id="edit-goal" rows="2"></textarea>
+              </label>
+            </div>
+          </section>
+
+          <section class="drawer-section drawer-section-wide">
+            <header class="drawer-section-head">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h3l2 2.2h7A2.5 2.5 0 0 1 21 9.7v8A2.5 2.5 0 0 1 18.5 20h-12A2.5 2.5 0 0 1 4 17.5z"/></svg>
+              <h4>工作区</h4>
+            </header>
+            <label>
+              <div class="ws-dir-row">
+                <input id="edit-workspace-dir" type="text" placeholder="例如：E:\Kezi\2-6-大三下\伊斯兰教导论" />
+                <button id="btn-pick-workspace" class="btn btn-subtle btn-sm" type="button">选文件夹</button>
+                <button id="btn-copy-workspace" class="btn btn-ghost btn-sm" type="button">复制</button>
+                <button id="btn-open-workspace" class="btn btn-ghost btn-sm" type="button">打开</button>
+              </div>
+            </label>
+          </section>
+
+          <section class="drawer-section drawer-section-wide">
+            <header class="drawer-section-head">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.4"/><circle cx="12" cy="12" r="1"/></svg>
+              <h4>步骤关系画布</h4>
+            </header>
+            <section id="action-canvas-shell" class="action-canvas-shell">
+              <header class="canvas-toolbar"><div><span id="canvas-stats" class="canvas-chip"></span><span id="canvas-save-state" class="meta-text">已保存</span></div><div><button id="btn-canvas-add-agent" type="button"> + Agent 步</button><button id="btn-canvas-add-human" type="button">+ 人负责步</button><button id="btn-canvas-select-agent" type="button">选定 Agent 步骤</button><button id="btn-canvas-layout" type="button">自动排版</button><button id="btn-canvas-expand" type="button">放大画布</button><button id="btn-canvas-dispatch" class="btn btn-primary btn-sm" type="button" disabled>对此派单</button></div></header>
+              <div class="canvas-selection"><span id="canvas-selection-info"></span><button id="btn-canvas-clear-sel" type="button" >清空选择</button></div>
+              <div id="action-canvas-viewport"><div id="action-canvas-stage"><svg id="action-canvas-svg"></svg><div id="action-canvas-nodes"></div><div id="action-canvas-marquee" class="canvas-marquee hidden"></div></div></div>
+              <div id="action-canvas-inspector" class="canvas-inspector"></div>
+            </section>
+          </section>
+
+          <section class="drawer-section drawer-section-wide">
+            <header class="drawer-section-head">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h7.5L18.5 8v12.5h-12.5z"/><path d="M13.5 3.5V8h5"/><path d="M9 13h6M9 16.5h4.5"/></svg>
+              <h4>记录与原件</h4>
+            </header>
+            <details class="collapse-box">
+              <summary>进展记录<span class="collapse-count" id="completed-count">0</span></summary>
+              <div class="collapse-body">
+                <ul id="detail-completed" class="plain-list"></ul>
+              </div>
+            </details>
+
+            <details class="collapse-box">
+              <summary>参考原件 · 微信 / 本机路径<span class="collapse-count" id="att-count">0</span></summary>
+              <div class="collapse-body">
+                <div class="att-toolbar">
+                  <input id="att-search" class="att-search-input" type="search" placeholder="搜索附件文件名、群聊或关键词…" />
+                  <button id="btn-link-local-att" class="btn btn-subtle btn-sm" type="button">+ 添加本机文件（原路径）</button>
+                </div>
+                <div id="detail-attachments" class="att-list"></div>
+              </div>
+            </details>
           </section>
         </div>
 
         <div class="drawer-actions">
           <button id="btn-save-project" class="btn btn-primary">保存修改</button>
-          <button id="btn-toggle-done-project" class="btn btn-ghost">✓ 标记完成</button>
-          <button id="btn-delete-project" class="btn btn-danger-ghost" style="margin-left:auto;">删除卡片</button>
+          <button id="btn-toggle-done-project" class="btn btn-ghost">标记完成</button>
+          <button id="btn-delete-project" class="btn btn-danger-ghost drawer-actions-danger">删除卡片</button>
         </div>
-
-        <details class="collapse-box">
-          <summary>[进展] 已完成进展记录 (<span id="completed-count">0</span>)</summary>
-          <div class="collapse-body">
-            <ul id="detail-completed" class="plain-list"></ul>
-          </div>
-        </details>
-
-        <details class="collapse-box">
-          <summary>选择参考原件 · 微信 / 本机原路径 (<span id="att-count">0</span>)</summary>
-          <div class="collapse-body">
-            <div class="att-toolbar">
-              <input id="att-search" class="att-search-input" type="search" placeholder="搜索附件文件名、群聊或关键词…" />
-              <button id="btn-link-local-att" class="btn btn-subtle btn-sm" type="button">+ 添加本机文件（原路径）</button>
-            </div>
-            <div id="detail-attachments" class="att-list"></div>
-          </div>
-        </details>
       </div>
 
       <!-- Tab 2: 智能派单 -->
@@ -343,11 +385,11 @@
           </label>
         </div>
         <label>
-          <span>[背景] 背景说明</span>
+          <span>背景<span class="label-hint">说明来源</span></span>
           <input id="new-background" type="text" placeholder="例如：不在日历里的持续推进事项" />
         </label>
         <label>
-          <span>[目标] 期望产出</span>
+          <span>目标<span class="label-hint">期望产出</span></span>
           <input id="new-goal" type="text" placeholder="例如：完成目标公司清单与投递" />
         </label>
         <label>

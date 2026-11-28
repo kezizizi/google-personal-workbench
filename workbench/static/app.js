@@ -1,4 +1,5 @@
 import { ActionCanvas } from "/action_canvas.js";
+import { WB_ICON, WB_CAT_ICON } from "/icons.js";
 const STATUS_LABEL = {
   proposed: "待纳管候选",
   active: "进行中",
@@ -56,7 +57,7 @@ let ACTION_CANVAS = null;
 let OVERVIEW_REQ_SEQ = 0;
 function initActionCanvas() {
   if (ACTION_CANVAS) return ACTION_CANVAS;
-  ACTION_CANVAS = new ActionCanvas($("action-canvas-shell"), { onDispatch: () => $("btn-canvas-dispatch").click(), onChange: async (graph) => {
+  ACTION_CANVAS = new ActionCanvas($("action-canvas-shell"), { onDispatch: () => { syncDispatchScopeFromCanvas(); switchDrawerTab("dispatch"); }, onChange: async (graph) => {
     const pid = STATE.selectedProjectId;
     if (!pid) return;
     const res = await apiPost("/api/projects/upsert", { action: "update", id: pid, action_graph: graph });
@@ -384,6 +385,21 @@ function closeProjectDrawer() {
   $("project-drawer").classList.add("hidden");
   document.querySelectorAll(".card.highlighted").forEach((el) => el.classList.remove("highlighted"));
   document.querySelectorAll(".tl-item.linked-active").forEach((el) => el.classList.remove("linked-active"));
+  clearTimelineSelection();
+}
+
+/* 左栏条目点击后的选中反馈：蓝框 + 淡蓝底，与右侧详情联动 */
+function selectTimelineRow(item) {
+  STATE.selectedTimelineId = item?.id || null;
+  document.querySelectorAll(".tl-item.is-selected").forEach((el) => el.classList.remove("is-selected"));
+  if (!STATE.selectedTimelineId) return;
+  const el = document.querySelector(`.tl-item[data-tl-id="${CSS.escape(STATE.selectedTimelineId)}"]`);
+  if (el) el.classList.add("is-selected");
+}
+
+function clearTimelineSelection() {
+  STATE.selectedTimelineId = null;
+  document.querySelectorAll(".tl-item.is-selected").forEach((el) => el.classList.remove("is-selected"));
 }
 
 function buildSourcePayload(item) {
@@ -515,8 +531,13 @@ function buildTimelineRow(item) {
   const row = document.createElement("div");
   row.className = "tl-item";
   row.draggable = true;
+  row.tabIndex = 0;
+  if (item.id) row.dataset.tlId = item.id;
   if (STATE.selectedProjectId && item.bound_project_id === STATE.selectedProjectId) {
     row.classList.add("linked-active");
+  }
+  if (STATE.selectedTimelineId && item.id === STATE.selectedTimelineId) {
+    row.classList.add("is-selected");
   }
 
   row.addEventListener("dragstart", (ev) => {
@@ -583,12 +604,21 @@ function buildTimelineRow(item) {
   row.appendChild(act);
 
   row.addEventListener("click", () => {
+    selectTimelineRow(item);
     if (item.bound_project_id) {
       openProjectDrawer(item.bound_project_id, "progress");
       const cardEl = document.querySelector(`[data-pid="${item.bound_project_id}"]`);
       if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
     } else {
       openSourceDetailModal(item);
+    }
+  });
+
+  // 键盘也能选中，回车等同点击
+  row.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      row.click();
     }
   });
 
@@ -713,7 +743,8 @@ function renderCategoryTabs() {
   const makeTab = (id, label) => {
     const btn = document.createElement("button");
     btn.className = `tab-btn ${STATE.activeCat === id ? "active" : ""}`;
-    btn.textContent = counts[id] ? `${label} ${counts[id]}` : label;
+    const countHtml = counts[id] ? `<span class="tab-count">${counts[id]}</span>` : "";
+    btn.innerHTML = `${WB_ICON(WB_CAT_ICON[id] || "layers", "icon-sm")}<span>${escapeHtml(label)}</span>${countHtml}`;
     btn.addEventListener("click", () => {
       STATE.activeCat = id;
       renderCategoryTabs();
@@ -760,9 +791,28 @@ function createCardElement(p) {
     : "";
 
   const graphNodes = p.action_graph?.nodes || [];
+  const graphEdges = p.action_graph?.edges || [];
   const activeNodes = graphNodes.filter((n) => n.status !== "done");
-  const firstNode = activeNodes[0];
-  const nextText = firstNode ? `${firstNode.owner === "agent" ? "[Agent]" : "[人]"} ${firstNode.text}${activeNodes.length > 1 ? `（+${activeNodes.length - 1} 步）` : ""}` : (p.next_actions || [])[0] || p.goal || "暂无待办";
+  // 起点 = 没有被其他未完成步骤指向的步骤；改起点或删连线后自动跟着变
+  const activeIds = new Set(activeNodes.map((n) => n.id));
+  const pointedIds = new Set(
+    graphEdges.filter((e) => activeIds.has(e.from) && activeIds.has(e.to)).map((e) => e.to)
+  );
+  const rootNodes = activeNodes.filter((n) => !pointedIds.has(n.id));
+  const startNodes = rootNodes.length ? rootNodes : activeNodes;
+  const SHOW_LIMIT = 3;
+  const shownNodes = startNodes.slice(0, SHOW_LIMIT);
+  const nextHtml = shownNodes.length
+    ? shownNodes
+        .map(
+          (n) =>
+            `<span class="card-next-item"><span class="owner-tag ${n.owner === "agent" ? "agent" : "human"}">${n.owner === "agent" ? "Agent" : "人"}</span><span class="card-next-text">${escapeHtml(n.text || "")}</span></span>`
+        )
+        .join("") +
+      (startNodes.length > shownNodes.length
+        ? `<span class="card-next-more">另有 ${startNodes.length - shownNodes.length} 个起点</span>`
+        : "")
+    : `<span class="card-next-item"><span class="card-next-text">${escapeHtml((p.next_actions || [])[0] || p.goal || "暂无待办")}</span></span>`;
   const graphBlocker = activeNodes.find((n) => n.blocker)?.blocker;
   const blockerText = graphBlocker || (p.blockers || [])[0];
   const blockerHtml = blockerText
@@ -777,8 +827,8 @@ function createCardElement(p) {
   const isArchivedView = p.status === "archived" || p.status === "done";
   const doneOrRestoreBtn = isArchivedView
     ? `<button class="card-hover-btn" data-restore type="button">恢复进行中</button>`
-    : `<button class="card-hover-btn done-btn" data-done type="button">✓ 完成</button>
-       <button class="card-hover-btn" data-disp type="button">派单 →</button>`;
+    : `<button class="card-hover-btn done-btn" data-done type="button">${WB_ICON("check", "icon-sm")}完成</button>
+       <button class="card-hover-btn" data-disp type="button">${WB_ICON("send", "icon-sm")}派单</button>`;
 
   card.innerHTML = `
     <div class="card-top">
@@ -787,12 +837,12 @@ function createCardElement(p) {
     </div>
     ${dueHtml}
     ${orphanHtml}
-    <div class="card-next">→ ${escapeHtml(nextText)}</div>
+    <div class="card-next" title="起点步骤：没有任何其他步骤指向它">${nextHtml}</div>
     ${blockerHtml}
     <div class="card-footer">
-      <span>${escapeHtml(catLabel)}</span>
+      <span class="card-cat">${WB_ICON(WB_CAT_ICON[p.category] || "layers", "icon-sm")}${escapeHtml(catLabel)}</span>
       <div class="card-footer-actions">
-        <button class="card-hover-btn danger" data-del type="button">删除</button>
+        <button class="card-hover-btn danger" data-del type="button">${WB_ICON("trash", "icon-sm")}删除</button>
         ${doneOrRestoreBtn}
       </div>
     </div>
@@ -936,6 +986,7 @@ function switchDrawerTab(tabName) {
   resizeDrawerTextareas();
   requestAnimationFrame(resizeDrawerTextareas);
   if (tabName === "progress") requestAnimationFrame(() => ACTION_CANVAS?.renderEdges());
+  if (tabName === "dispatch") syncDispatchScopeFromCanvas();
 }
 
 function renderDrawerBoundChip(p) {
@@ -972,7 +1023,8 @@ function openProjectDrawer(pid, defaultTab = "progress") {
 
   renderDrawerBoundChip(p);
 
-  $("edit-status").value = (p.status === "archived" ? "done" : p.status) || "in_progress";
+  const statusForSelect = p.status === "archived" ? "done" : (p.status === "active" ? "in_progress" : p.status);
+  $("edit-status").value = statusForSelect || "in_progress";
   $("edit-category").value = p.category || (STATE.overview?.categories?.[0]?.id || "workbench");
   const isDoneOrArchived = p.status === "done" || p.status === "archived";
   $("btn-toggle-done-project").textContent = isDoneOrArchived ? "恢复进行中" : "✓ 标记完成";
@@ -1812,6 +1864,7 @@ document.querySelectorAll("[data-close]").forEach((el) => {
       closeProjectDrawer();
     } else {
       $(el.dataset.close).classList.add("hidden");
+      clearTimelineSelection();
     }
   });
 });
@@ -1824,6 +1877,7 @@ document.addEventListener("keydown", (ev) => {
       const el = $(id);
       if (el) el.classList.add("hidden");
     });
+    clearTimelineSelection();
   }
 });
 
@@ -1838,6 +1892,64 @@ $("att-search").addEventListener("input", (ev) => {
     const hay = row.dataset.searchText || "";
     row.classList.toggle("hidden", Boolean(q) && !hay.includes(q));
   });
+});
+
+// 双击卡号复制到剪贴板
+const writeClipboard = async (text) => {
+  // 先试异步剪贴板；被权限策略拒绝时退回 execCommand；再不行就把文字选中，让用户直接 Ctrl+C
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (err) {
+    /* 落到下面的兜底 */
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-1000px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    if (ok) return true;
+  } catch (err) {
+    /* 继续兜底 */
+  }
+  return false;
+};
+
+const copyCardId = async () => {
+  const el = $("drawer-pid");
+  const raw = (el.textContent || "").trim();
+  if (!raw) return;
+  const ok = await writeClipboard(raw);
+  if (ok) {
+    showToast(`已复制卡号：${raw}`, "success");
+    return;
+  }
+  // 系统不让写剪贴板时，至少把卡号选中，用户按下 Ctrl+C 即可
+  try {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } catch (err) {
+    /* 忽略选中失败 */
+  }
+  showToast("浏览器未授权剪贴板，卡号已选中，按 Ctrl+C 复制", "warn");
+};
+$("drawer-pid").addEventListener("dblclick", copyCardId);
+$("drawer-pid").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" || ev.key === " ") {
+    ev.preventDefault();
+    copyCardId();
+  }
 });
 
 // Double-click drawer title to rename inline
@@ -2092,24 +2204,33 @@ $("btn-canvas-layout").addEventListener("click", () => {
   g.nodes.forEach(n => { const col = depth.get(n.id) || 0, row = rowAtDepth.get(col) || 0; n.x = 28 + col * 256; n.y = 28 + row * 128; rowAtDepth.set(col, row + 1); });
   ACTION_CANVAS.changed();
 });
-$("btn-canvas-dispatch").addEventListener("click", async () => {
+// 画布上方的「对此派单」：把选中步骤带进智能派单页
+$("btn-canvas-dispatch").addEventListener("click", () => {
   const ids = ACTION_CANVAS?.getSelectedIds() || [];
-  if (!ids.length) return showToast("请先在画布中勾选或框选至少 1 个方框，或直接点「智能派单」整卡派单", "warn");
-  try {
-    await ACTION_CANVAS.flush();
-    const prior = STATE.dispatchDrafts[STATE.selectedProjectId] || {};
-    if (JSON.stringify(prior.lastGeneratedNodeIds || []) !== JSON.stringify(ids)) {
-      $("dispatch-prompt-text").value = "";
-      prior.lastGeneratedPrompt = "";
-      prior.lastGeneratedNodeIds = [];
-      saveCurrentDispatchDraft(STATE.selectedProjectId, prior);
-    }
-    STATE.dispatchSelectedNodeIds = ids;
-    saveCurrentDispatchDraft(STATE.selectedProjectId, { selectedNodeIds: ids });
-    renderDispatchScope();
-    switchDrawerTab("dispatch");
-  } catch (err) { showToast(`画布保存失败：${err.message}`, "error"); }
+  if (!ids.length) {
+    showToast("先在画布上选中至少一个步骤", "warn");
+    return;
+  }
+  syncDispatchScopeFromCanvas();
+  switchDrawerTab("dispatch");
 });
+
+// 画布上选中的步骤同时成为派单范围（切页时自动同步）
+function syncDispatchScopeFromCanvas() {
+  const ids = ACTION_CANVAS?.getSelectedIds() || [];
+  if (!STATE.selectedProjectId) return;
+  if (JSON.stringify(STATE.dispatchSelectedNodeIds || []) === JSON.stringify(ids)) return;
+  const prior = STATE.dispatchDrafts[STATE.selectedProjectId] || {};
+  if (JSON.stringify(prior.lastGeneratedNodeIds || []) !== JSON.stringify(ids)) {
+    $("dispatch-prompt-text").value = "";
+    prior.lastGeneratedPrompt = "";
+    prior.lastGeneratedNodeIds = [];
+    saveCurrentDispatchDraft(STATE.selectedProjectId, prior);
+  }
+  STATE.dispatchSelectedNodeIds = ids;
+  saveCurrentDispatchDraft(STATE.selectedProjectId, { selectedNodeIds: ids });
+  renderDispatchScope();
+}
 $("btn-scope-reselect").addEventListener("click", () => switchDrawerTab("progress"));
 $("btn-scope-clear").addEventListener("click", () => {
   STATE.dispatchSelectedNodeIds = [];
@@ -2241,7 +2362,7 @@ function renderWechatProposals() {
         </div>
         <div class="proposal-grid-2 prop-create-only ${isAppend ? "hidden" : ""}">
           <label class="proposal-field">
-            <span>[背景]</span>
+            <span>背景</span>
             <input type="text" class="prop-bg" value="${escapeHtml(p.background || "")}" />
           </label>
           <label class="proposal-field">
@@ -2250,16 +2371,16 @@ function renderWechatProposals() {
           </label>
         </div>
         <label class="proposal-field">
-          <span>${isAppend ? "要追加的进展内容" : "[目标]"}</span>
+          <span>${isAppend ? "要追加的进展内容" : "目标"}</span>
           <input type="text" class="prop-goal" value="${escapeHtml(p.goal || "")}" />
         </label>
         <div class="proposal-grid-2">
           <label class="proposal-field ${isAppend ? "hidden" : ""}">
-            <span>[进展]（每行一条）</span>
+            <span>进展<span class="label-hint">每行一条</span></span>
             <textarea class="prop-progress" rows="2">${escapeHtml((p.progress || []).join("\n"))}</textarea>
           </label>
           <label class="proposal-field">
-            <span>[卡点]</span>
+            <span>卡点</span>
             <textarea class="prop-blockers" rows="2">${escapeHtml((p.blockers || []).join("；") || "暂无")}</textarea>
           </label>
         </div>

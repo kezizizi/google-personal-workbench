@@ -1,0 +1,17 @@
+<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>icons</title>
+<style>
+body{font-family:-apple-system,"Segoe UI","PingFang SC",sans-serif;background:#F7F7F7;margin:0;padding:24px;color:#2E2E2E}
+h1{font-size:15px;margin:0 0 16px}
+.grid{display:grid;grid-template-columns:repeat(8,1fr);gap:14px}
+.cell{background:#fff;border:1px solid #E8E8E8;border-radius:10px;padding:12px;display:flex;flex-direction:column;align-items:center;gap:8px}
+.icon{width:34px;height:34px;fill:none;stroke:#2E2E2E;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.name{font-size:11px;color:#717784}
+</style></head><body>
+<h1>图标表 · 34px 放大检查</h1>
+<div class="grid" id="g"></div>
+<script type="module">
+import { WB_ICON, WB_ICON_NAMES } from "/icons.js";
+const g = document.getElementById("g");
+g.innerHTML = WB_ICON_NAMES.map(n => '<div class="cell">' + WB_ICON(n) + '<span class="name">' + n + '</span></div>').join("");
+</script>
+</body></html>
