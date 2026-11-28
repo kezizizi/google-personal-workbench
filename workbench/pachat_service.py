@@ -167,7 +167,9 @@ def read_dispatch_history(project_id: Optional[str] = None, limit: int = 50) -> 
 
 def send_pachat_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     groups, _ = fetch_pachat_groups(force=False)
-    group_id = body.get("group_id") or (groups[0]["id"] if groups else PACHAT_GROUPS[0]["id"])
+    group_id = body.get("group_id") or (groups[0]["id"] if groups else "")
+    if not group_id:
+        return 400, {"error": "请先配置 Pachat 群组"}
     group_name = next((g["name"] for g in groups if g["id"] == group_id), group_id)
     agents = [a for a in (body.get("agents") or []) if a in ALLOWED_AGENTS]
     text = (body.get("prompt") or "").strip()
