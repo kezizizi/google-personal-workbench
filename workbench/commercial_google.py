@@ -51,12 +51,20 @@ def disable(service):
         save_credential(f"google:{service}", "")
 
 
+def requested_services(body):
+    chosen = body.get("services")
+    if not isinstance(chosen, list):
+        chosen = [body.get("service")]
+    return list(dict.fromkeys(service for service in chosen if service in SCOPES))
+
+
 def begin(body):
-    service = body.get("service")
-    if service not in SCOPES:
+    services = requested_services(body)
+    if not services:
         raise ValueError("请选择一个 Google 服务。")
     if body.get("enabled") is not True:
-        disable(service)
+        for service in services:
+            disable(service)
         return {}
     if TEST_MODE:
         raise ValueError("隔离预览禁用 Google 授权。")
@@ -69,14 +77,16 @@ def begin(body):
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     with LOCK:
         now = time.monotonic()
-        expired = [key for key, value in PENDING.items() if value["expires"] <= now or value["service"] == service]
+        expired = [key for key, value in PENDING.items()
+                   if value["expires"] <= now or set(value.get("services", [])) & set(services)]
         for key in expired:
             PENDING.pop(key)
-        PENDING[state] = {"expires": now + 600, "service": service, "client_id": client_id,
+        PENDING[state] = {"expires": now + 600, "services": services, "client_id": client_id,
                           "client_secret": secret, "verifier": verifier}
     return {"url": "https://accounts.google.com/o/oauth2/v2/auth?" + url.urlencode({
         "client_id": client_id, "redirect_uri": REDIRECT, "response_type": "code",
-        "scope": SCOPES[service], "access_type": "offline", "prompt": "consent",
+        "scope": " ".join(SCOPES[service] for service in services),
+        "access_type": "offline", "prompt": "consent",
         "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
     })}
 
@@ -86,28 +96,34 @@ def finish(query):
         attempt = PENDING.pop(query.get("state", [""])[0], None)
     if not attempt or attempt["expires"] <= time.monotonic() or not query.get("code"):
         return False
-    service = attempt["service"]
+    services = attempt.get("services") or [attempt.get("service")]
     creds = {key: attempt[key] for key in ("client_id", "client_secret")}
     try:
         response = form(dict(creds, grant_type="authorization_code", redirect_uri=REDIRECT,
                              code=query["code"][0], code_verifier=attempt["verifier"]))
         creds["refresh_token"] = response["refresh_token"]
         access = response["access_token"]
+        enabled = 0
         with LOCK:
             choices = dict(settings().get("google", {}))
-            if service == "calendar":
-                choices[service] = ensure_calendar(access)
-            elif service == "drive":
-                choices[service] = ensure_drive(access)
-            else:
-                call(service, "GET", "/users/@me/lists", token=access)
-                choices[service] = True
-            save_credential(f"google:{service}", json.dumps(creds))
-            TOKENS[service] = access, time.monotonic() + int(response.get("expires_in", 3600)) - 60
+            for service in services:
+                try:
+                    if service == "calendar":
+                        choices[service] = ensure_calendar(access)
+                    elif service == "drive":
+                        choices[service] = ensure_drive(access)
+                    else:
+                        call(service, "GET", "/users/@me/lists", token=access)
+                        choices[service] = True
+                    save_credential(f"google:{service}", json.dumps(creds))
+                    TOKENS[service] = access, time.monotonic() + int(response.get("expires_in", 3600)) - 60
+                    enabled += 1
+                except (OSError, ValueError, KeyError):
+                    continue
             update_settings(google=choices)
     except (OSError, ValueError, KeyError):
         return False
-    return True
+    return enabled > 0
 
 
 def access_token(service):

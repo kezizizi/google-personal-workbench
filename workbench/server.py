@@ -138,8 +138,9 @@ from action_graph import (
     reconcile_legacy_updates_into_graph,
 )
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog  # noqa: E402
-from onboarding import (generate_for_route, routing_for, save_step,
-                        settings as onboarding_settings, start_wechat_schedule, status as onboarding_status)
+from onboarding import (detect_agents, generate_for_route, install_wechat_collector,
+                        routing_for, save_step, settings as onboarding_settings,
+                        start_wechat_schedule, status as onboarding_status)
 from commercial_google import begin as begin_google, finish as finish_google
 
 if COMMERCIAL:
@@ -809,6 +810,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     result = {"available": False, "source_error": str(exc)[:200]}
             elif action == "google":
                 result = begin_google(body)
+            elif action == "install-wechat-collector":
+                result = install_wechat_collector(
+                    dry_run=TEST_MODE or os.environ.get("WORKBENCH_INSTALL_DRY_RUN") == "1")
+            elif action == "detect-agents":
+                result = detect_agents()
             else:
                 result = save_step(action, body)
             self.send_json(200, {"ok": True, **result})
@@ -2303,10 +2309,9 @@ def main() -> None:
             initial_state = {"version": "2.0", "categories": get_categories({}), "projects": []}
             if COMMERCIAL:
                 initial_state["categories"] = [
-                    {"id": "workbench", "name": "工作", "color": "#1F5EFF"},
-                    {"id": "study", "name": "学习", "color": "#16A34A"},
-                    {"id": "projects", "name": "项目", "color": "#7C3AED"},
-                    {"id": "life", "name": "生活", "color": "#C026D3"},
+                    {"id": "study", "name": "学习", "color": "#1F7A53"},
+                    {"id": "work", "name": "工作", "color": "#C83E2B"},
+                    {"id": "life", "name": "个人生活", "color": "#B45309"},
                 ]
             if not TEST_MODE and not COMMERCIAL and PROJECTS_SAMPLE_JSON.is_file():
                 initial_state = load_json(PROJECTS_SAMPLE_JSON)
