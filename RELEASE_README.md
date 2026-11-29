@@ -17,7 +17,7 @@
 
 在网页点击「检查更新」，或运行 `检查更新.bat`。工作台每天最多主动提示一次。下载通过 SHA-256 校验后暂存，下次启动时备份 `app/` 与 `data/` 到 `backups/`，替换 `app/`，并检查后端能否启动。若新版启动失败，启动器恢复旧版 app，并显示安全模式提示。可通过 `data/logs/launcher.log` 检查启动错误。
 
-维护者每次递增 `VERSION` 并构建。把同一种发行包生成的 `version.json` 和对应的 `workbench-app-…zip` 上传到同一 HTTPS 目录。可在 `data/.env` 设置 `WORKBENCH_UPDATE_URL` 指向该目录的 `version.json`。源码包与可执行包使用各自的更新源。默认地址为项目预留的 GitHub Pages 路径，启用在线发版前需要部署该文件。SHA-256 保护传输与文件完整性，发布身份由 HTTPS 发行源提供。
+维护者每次递增 `VERSION` 并构建。把同一种发行包生成的 `version.json` 和对应的 `workbench-app-…zip` 上传到同一 GitHub Releases 的 latest 资产。默认先请求 GitHub Releases 的 `version.json`，不可达时自动回退到国内加速镜像的同名地址；可在 `data/.env` 设置 `WORKBENCH_UPDATE_URL` 覆盖，多个地址用英文逗号分隔并按顺序尝试。源码包与可执行包使用各自的更新源。`version.json` 的 `url` 可写同目录文件名，解析时会基于当前生效的源补全。SHA-256 保护传输与文件完整性，发布身份由 HTTPS 发行源提供。
 
 ## Windows 构建与验收
 

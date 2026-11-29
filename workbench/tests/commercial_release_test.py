@@ -176,6 +176,22 @@ def run(artifact):
             else:
                 raise AssertionError("Foreign Origin was accepted")
             request(selected, "/api/setup/messages", {"wechat": False, "frequency": "manual"})
+            assert request(selected, "/api/setup")["settings"]["message_source"] == "manual"
+            request(selected, "/api/setup/schedule", {"mode": "local"})
+            assert request(selected, "/api/setup")["settings"]["schedule_mode"] == "local"
+            event = request(selected, "/api/projects/upsert", {"action": "create", "id": "LOCAL-EVENT",
+                    "name": "Local schedule fixture", "local_schedule": True,
+                    "deadline_at": "2030-01-03", "start_at": "2030-01-03T09:30"})
+            assert event["project"]["local_schedule"]["start_at"] == "2030-01-03T09:30", event
+            try:
+                request(selected, "/api/projects/upsert", {"action": "create", "id": "LOCAL-BAD",
+                        "name": "Bad local schedule", "local_schedule": True,
+                        "deadline_at": "2030-01-03", "start_at": "09:30"})
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 400
+            else:
+                raise AssertionError("Invalid local schedule start time was accepted")
+            request(selected, "/api/projects/upsert", {"action": "delete", "id": "LOCAL-EVENT"})
             request(selected, "/api/setup/ai", {"selected": ["DeepSeek"],
                     "routing": {"organize": {"agent": "DeepSeek", "model": "local-fixture"}}})
             for service in ("calendar", "tasks", "drive"):

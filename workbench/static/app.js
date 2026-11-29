@@ -2166,6 +2166,8 @@ document.querySelectorAll(".itab").forEach((btn) => {
   btn.addEventListener("click", () => switchImportTab(btn.dataset.itab));
 });
 
+document.addEventListener("workbench:installation-changed", () => loadOverview(false));
+
 $("btn-smart-import").addEventListener("click", () => {
   $("paste-source-text").value = "";
   const errBox = $("paste-error-msg");
