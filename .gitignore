@@ -30,3 +30,17 @@ credentials*.json
 !/config/
 /config/*
 !/config/google_config.example.json
+!/marketing/
+/marketing/*
+!/marketing/README.md
+!/marketing/record_demo.py
+!/marketing/landing/
+/marketing/landing/*
+!/marketing/landing/index.html
+!/marketing/landing/media/
+/marketing/landing/media/*
+!/marketing/landing/media/demo_90s.mp4
+!/marketing/landing/media/demo_90s.srt
+!/marketing/landing/media/01-workbench.png
+!/marketing/landing/media/02-dispatch.png
+!/marketing/landing/media/03-writeback.png
