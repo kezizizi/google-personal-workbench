@@ -167,9 +167,8 @@ function saveCurrentDispatchDraft(pid = STATE.selectedProjectId, extra = {}) {
   STATE.dispatchDrafts[pid] = {
     agents: [...STATE.selectedAgents],
     lead: STATE.dispatchLead || $("dispatch-lead").value || "",
-    channel: $("dispatch-channel").value || "pachat",
+    channel: $("dispatch-channel").value || "direct_chat",
     orcaAgentSettings: JSON.parse(JSON.stringify(orcaAgentSettings())),
-    pachatGroup: $("dispatch-pachat-group").value || "",
     objective: $("dispatch-objective").value || "",
     planMode: $("dispatch-plan-mode") ? $("dispatch-plan-mode").checked : Boolean(prev.planMode),
     promptText: $("dispatch-prompt-text").value || "",
@@ -1135,7 +1134,7 @@ function openProjectDrawer(pid, defaultTab = "progress") {
 
   const draft = STATE.dispatchDrafts[pid] || {};
   STATE.selectedAgents = Array.isArray(draft.agents) ? [...draft.agents] : ["ChatGPT"];
-  $("dispatch-channel").value = draft.channel || "pachat";
+  $("dispatch-channel").value = ["orca", "direct_chat", "web"].includes(draft.channel) ? draft.channel : "direct_chat";
   $("dispatch-objective").value = draft.objective || "";
   if ($("dispatch-plan-mode")) $("dispatch-plan-mode").checked = Boolean(draft.planMode);
   $("dispatch-prompt-text").value = draft.promptText || "";
@@ -1146,9 +1145,6 @@ function openProjectDrawer(pid, defaultTab = "progress") {
     ? JSON.parse(JSON.stringify(draft.orcaAgentSettings))
     : {};
   renderDispatchTab();
-  if (draft.pachatGroup && Array.from($("dispatch-pachat-group").options).some((o) => o.value === draft.pachatGroup)) {
-    $("dispatch-pachat-group").value = draft.pachatGroup;
-  }
   renderOrcaModelRows();
   renderDispatchScope();
   switchDrawerTab(defaultTab);
@@ -1169,7 +1165,7 @@ function openProjectDrawer(pid, defaultTab = "progress") {
   }
 });
 
-["dispatch-channel", "dispatch-pachat-group", "dispatch-lead", "dispatch-plan-mode"].forEach((id) => {
+["dispatch-channel", "dispatch-lead", "dispatch-plan-mode"].forEach((id) => {
   const el = $(id);
   if (el) {
     el.addEventListener("change", () => {
@@ -1263,10 +1259,6 @@ function renderDispatchTab() {
     STATE.dispatchLead = STATE.selectedAgents[0] || "";
   }
 
-  const grpSel = $("dispatch-pachat-group");
-  grpSel.innerHTML = (STATE.overview?.pachat_groups || [])
-    .map((g) => `<option value="${g.id}">${escapeHtml(g.name)}</option>`)
-    .join("");
 
   updateDispatchChannelUI();
 }
@@ -1418,8 +1410,6 @@ function renderOrcaModelRows() {
 
 function updateDispatchChannelUI() {
   const ch = $("dispatch-channel").value;
-  $("pachat-group-wrap").classList.toggle("hidden", ch !== "pachat");
-  $("btn-send-pachat").classList.toggle("hidden", ch !== "pachat");
   $("btn-send-orca").classList.toggle("hidden", ch !== "orca");
   $("web-warning").classList.toggle("hidden", ch !== "web");
   if (ch === "orca") {
@@ -1428,7 +1418,7 @@ function updateDispatchChannelUI() {
   } else {
     renderOrcaModelRows();
   }
-  $("btn-copy-prompt").textContent = (ch === "pachat" || ch === "orca") ? "复制任务包" : "复制并记入派单历史";
+  $("btn-copy-prompt").textContent = (ch === "orca") ? "复制任务包" : "复制并记入派单历史";
 }
 
 function renderSimpleMarkdown(mdText) {
@@ -1525,7 +1515,8 @@ function renderSyncBadge() {
     const tLabel = meta.google_synced_at
       ? formatShortTime(meta.google_synced_at)
       : formatShortTime(ov.updated_at);
-    label.textContent = drive.state === "disabled" ? `测试模式 ${tLabel}` : `已同步 ${tLabel}`;
+    label.textContent = ov.test_mode ? `测试模式 ${tLabel}` :
+      (drive.state === "disabled" && src.state === "disabled" ? `本地模式 ${tLabel}` : `已同步 ${tLabel}`);
   }
 
   const tipParts = [
@@ -2123,7 +2114,7 @@ async function loadWechatLogsIntoImportModal() {
           <strong>${escapeHtml(lg.filename)}</strong>
           <div class="meta-text">${escapeHtml(lg.mtime)} · ${Math.max(1, Math.round((lg.size_bytes || 0) / 1024))} KB</div>
         </div>
-        <button class="btn btn-subtle btn-sm" type="button">AI 识别</button>
+        <button class="btn btn-subtle btn-sm" type="button">${lg.proposals_ready ? "查看候选卡片" : "AI 识别"}</button>
       `;
       row.querySelector("button").addEventListener("click", async (ev) => {
         const b = ev.currentTarget;
@@ -2454,7 +2445,7 @@ function renderWechatProposals() {
             for (const c of res.created_projects || []) upsertLocalProject(c, { prepend: true });
             for (const u of res.updated_projects || []) upsertLocalProject(u);
             await loadOverview(false, { localOnly: true });
-            showToast(`已采纳「${item.summary}」并同步至左栏与 Google`, "success");
+            showToast(`已采纳「${item.summary}」${res.adopted[0].local ? "到本地看板" : ""}`, "success");
             if (!STATE.wechatProposals.length) {
               $("wechat-proposals-modal").classList.add("hidden");
             }
@@ -2474,7 +2465,7 @@ $("btn-adopt-all-proposals").addEventListener("click", async () => {
   if (!STATE.wechatProposals.length) return;
   const btn = $("btn-adopt-all-proposals");
   const totalCount = STATE.wechatProposals.length;
-  await withButtonBusy(btn, `同步 ${totalCount} 张到 Google 中…`, async () => {
+  await withButtonBusy(btn, `正在采纳 ${totalCount} 张…`, async () => {
     try {
       const res = await apiPost("/api/wechat/adopt-proposals", { proposals: STATE.wechatProposals });
       const okCount = (res.adopted || []).length;
@@ -2487,7 +2478,7 @@ $("btn-adopt-all-proposals").addEventListener("click", async () => {
       if (!errList.length) {
         STATE.wechatProposals = [];
         $("wechat-proposals-modal").classList.add("hidden");
-        showToast(`已全部采纳 ${okCount} 张卡片，并同步至左栏与 Google 日历/Tasks`, "success");
+        showToast(`已采纳 ${okCount} 张卡片`, "success");
       } else {
         const adoptedSummaries = new Set((res.adopted || []).map((a) => a.summary));
         STATE.wechatProposals = STATE.wechatProposals.filter((p) => !adoptedSummaries.has(p.summary));
@@ -2717,6 +2708,8 @@ $("btn-gen-prompt").addEventListener("click", async () => {
         lead_agent: STATE.selectedAgents.length > 1 ? $("dispatch-lead").value : STATE.selectedAgents[0],
         channel: $("dispatch-channel").value,
         objective: $("dispatch-objective").value,
+        task_type: $("dispatch-task-type")?.value,
+        online: Boolean($("dispatch-online-opt")?.checked),
         attachments: checkedAtts,
         selected_node_ids: [...(STATE.dispatchSelectedNodeIds || [])],
         plan_mode: Boolean($("dispatch-plan-mode")?.checked),
@@ -2829,37 +2822,6 @@ async function loadOrcaDispatchResult(pid, btn) {
   });
 }
 
-$("btn-send-pachat").addEventListener("click", async () => {
-  const prompt = $("dispatch-prompt-text").value.trim();
-  if (!prompt) return showToast("请先生成或填写提示词", "warn");
-  if (!STATE.selectedAgents.length) return showToast("请至少勾选 1 个目标 Agent", "warn");
-  const pid = STATE.selectedProjectId;
-  const draft = STATE.dispatchDrafts[pid] || {};
-  const checkedAtts = Array.from(document.querySelectorAll("#detail-attachments input[type='checkbox']:checked"))
-    .map((el) => el.dataset.attRef)
-    .filter(Boolean);
-  const btn = $("btn-send-pachat");
-  await withButtonBusy(btn, "发送中…", async () => {
-    try {
-      const res = await apiPost("/api/dispatch/pachat", {
-        project_id: pid,
-        group_id: $("dispatch-pachat-group").value,
-        agents: STATE.selectedAgents,
-        lead_agent: STATE.selectedAgents.length > 1 ? $("dispatch-lead").value : STATE.selectedAgents[0],
-        selected_skills: draft.lastSelectedSkills || [],
-        attachments: checkedAtts,
-        generated_prompt: draft.lastGeneratedPrompt || "",
-        prompt,
-        selected_node_ids: [...(STATE.dispatchSelectedNodeIds || [])],
-        selected_node_texts: ACTION_CANVAS?.getGraph().nodes.filter(n => STATE.dispatchSelectedNodeIds.includes(n.id)).map(n => n.text) || [],
-      });
-      showToast(`已发送到 Pachat (seq ${res.seq})，已 @ ${(res.mentioned || []).join(", ")} 并沉淀历史`, "success");
-      loadProjectDispatchHistory(pid);
-    } catch (err) {
-      showToast(`发送失败：${err.message}`, "error");
-    }
-  });
-});
 
 $("btn-send-orca").addEventListener("click", async () => {
   const prompt = $("dispatch-prompt-text").value.trim();
@@ -3117,7 +3079,7 @@ $("btn-refresh-brief").addEventListener("click", async () => {
       document.querySelectorAll(".btab").forEach((b) => b.classList.toggle("active", b.dataset.btab === "human"));
       renderBrief();
       saveLocalOverviewCache(STATE.overview);
-      showToast(res.mode === "gemini" ? "已基于最新数据刷新实时简报" : "已生成本地实时快照简报", "success");
+      showToast(res.mode === "local_fallback" ? "已生成本地实时快照简报" : "已基于最新数据刷新实时简报", "success");
     } catch (err) {
       showToast(`刷新简报失败：${err.message}`, "error");
     }

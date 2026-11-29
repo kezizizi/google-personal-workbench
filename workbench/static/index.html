@@ -13,6 +13,9 @@
         <span class="brand-dot"></span>
         <h1>个人工作台</h1>
       </div>
+      <button id="installation-settings" class="btn hidden" type="button">配置向导</button>
+      <button id="installation-update" class="btn hidden" type="button">检查更新</button>
+      <button id="installation-schedule" class="btn hidden" type="button">本地日程</button>
       <button id="btn-sync-pill" class="sync-pill" type="button" title="点击立即同步最新日程、Tasks 与 Drive">
         <span id="sync-dot" class="sync-dot"></span>
         <span id="sync-label">准备中…</span>
@@ -269,19 +272,14 @@
             </header>
             <label>
               <span>通道</span>
-              <select id="dispatch-channel" title="Pachat 群：@Agent 发到群里｜Orca 本地直发：在本地工作区直接跑｜本机聊天框：贴进本机 Agent 会话｜网页端任务包：给 ChatGPT / Muse 的网页任务">
-                <option value="pachat">Pachat 群</option>
+              <select id="dispatch-channel" title="选择派单通道">
                 <option value="orca">Orca 本地直发</option>
                 <option value="direct_chat">本机 Agent 聊天框</option>
                 <option value="web">网页端任务包</option>
               </select>
             </label>
-            <label id="pachat-group-wrap">
-              <span>目标群聊</span>
-              <select id="dispatch-pachat-group"></select>
-            </label>
             <div id="web-warning" class="notice-warn hidden">
-              <strong>网页端交接提醒：</strong>ChatGPT 网页端与 Muse 无法读取本机文件及 Pachat 附件。纯文字可直接粘贴下方提示词；若涉及<strong>图片、PPT 或办公文件原件</strong>，请在网页界面手动上传文件，勿通过 Pachat 发附件。
+              网页端无法访问本机文件。请在目标 AI 网页中手动上传原件。
             </div>
           </section>
 
@@ -293,7 +291,13 @@
             <label>
               <span>任务目标 / 交付要求</span>
               <textarea id="dispatch-objective" rows="3" placeholder="例如：按新版规范审阅并产出修改建议"></textarea>
+              <select id="dispatch-task-type" class="hidden" aria-label="分工任务类型">
+                <option value="organize">整理与批处理</option><option value="code">工程实现</option>
+                <option value="writing">文案与统筹</option><option value="research">检索与取证</option>
+                <option value="review">审校与第二意见</option>
+              </select>
             </label>
+            <label id="dispatch-online" class="hidden"><input id="dispatch-online-opt" type="checkbox"> 使用已配置模型优化提示词</label>
           </section>
 
           <section id="orca-model-wrap" class="drawer-section drawer-section-wide hidden">
@@ -339,7 +343,6 @@
         </div>
 
         <div class="drawer-actions">
-          <button id="btn-send-pachat" class="btn btn-primary">发送到 Pachat</button>
           <button id="btn-send-orca" class="btn btn-primary hidden">发送到 Orca</button>
           <button id="btn-copy-prompt" class="btn btn-ghost">复制任务包</button>
         </div>
@@ -466,7 +469,7 @@
       <div id="wechat-proposals-list" class="proposals-list"></div>
       <div class="drawer-actions proposals-footer">
         <button class="btn btn-ghost" data-close="wechat-proposals-modal">暂不采纳</button>
-        <button id="btn-adopt-all-proposals" class="btn btn-primary">全部采纳并同步 Google</button>
+        <button id="btn-adopt-all-proposals" class="btn btn-primary">全部采纳</button>
       </div>
     </div>
   </div>
@@ -575,6 +578,8 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
+  <dialog id="installation-dialog" aria-labelledby="installation-title"></dialog>
   <script type="module" src="/app.js"></script>
+  <script type="module" src="/onboarding.js"></script>
 </body>
 </html>

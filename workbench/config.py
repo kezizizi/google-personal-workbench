@@ -20,13 +20,19 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 WORKBENCH_DIR = Path(__file__).resolve().parent
-BASE_DIR = WORKBENCH_DIR.parent
-STATIC_DIR = WORKBENCH_DIR / "static"
-RUNTIME_DIR = BASE_DIR / "runtime"
-GOOGLE_CONFIG_PATH = BASE_DIR / "config" / "google_config.json"
+FROZEN = getattr(sys, "frozen", False)
+COMPILED = "__compiled__" in globals()
+APP_DIR = Path(sys.argv[0]).resolve().parent if FROZEN or COMPILED else WORKBENCH_DIR.parent
+BASE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
+COMMERCIAL = APP_DIR.name == "app" or os.environ.get("WORKBENCH_COMMERCIAL") == "1"
+INSTALL_DIR = APP_DIR.parent if APP_DIR.name == "app" else APP_DIR
+INSTALL_DATA = INSTALL_DIR / "data"
+STATIC_DIR = BASE_DIR / "workbench" / "static"
+RUNTIME_DIR = (INSTALL_DATA if COMMERCIAL else BASE_DIR) / "runtime"
+GOOGLE_CONFIG_PATH = (INSTALL_DATA if COMMERCIAL else BASE_DIR) / "config" / "google_config.json"
 
 # Process variables take precedence over the optional installation-local .env.
-env_path = BASE_DIR / ".env"
+env_path = (INSTALL_DATA if COMMERCIAL else BASE_DIR) / ".env"
 if env_path.is_file():
     for line in env_path.read_text(encoding="utf-8-sig").splitlines():
         key, sep, value = line.strip().partition("=")
@@ -66,7 +72,14 @@ def _resolve_port() -> Tuple[int, str]:
     """
     requested = os.environ.get("WORKBENCH_PORT", "").strip()
     if requested:
-        return int(requested), "env"
+        requested_port = int(requested)
+        if COMMERCIAL and requested_port == DEFAULT_PORT:
+            raise SystemExit("The commercial installation requires a separate port.")
+        return requested_port, "env"
+    if COMMERCIAL:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            return probe.getsockname()[1], "auto"
     if not TEST_MODE:
         return DEFAULT_PORT, "default"
     for candidate in range(TEST_PORT_RANGE_START, TEST_PORT_RANGE_END + 1):
@@ -79,7 +92,9 @@ def _resolve_port() -> Tuple[int, str]:
 
 
 PORT, PORT_SOURCE = _resolve_port()
-DATA_DIR = BASE_DIR / ".workbench-test" / str(PORT) if TEST_MODE else BASE_DIR
+DATA_DIR = INSTALL_DATA if COMMERCIAL else (
+    BASE_DIR / ".workbench-test" / str(PORT) if TEST_MODE else BASE_DIR
+)
 
 PROJECTS_JSON = DATA_DIR / "01_state" / "ACTIVE_PROJECTS.json"
 PROJECTS_SAMPLE_JSON = BASE_DIR / "1_state" / "ACTIVE_PROJECTS.sample.json"
@@ -88,8 +103,8 @@ LOG_FILE = DATA_DIR / "01_state" / "workbench.log"
 REMOTE_CACHE_JSON = DATA_DIR / "01_state" / ".remote_cache.json"
 USER_PROFILE_MD = DATA_DIR / "00_profile" / "USER_PROFILE.md"
 AGENT_ROUTING_MD = DATA_DIR / "00_profile" / "AGENT_ROUTING.md"
-BRIEFS_DIR = DATA_DIR / "03_daily_briefs"
-WECHAT_DIR = DATA_DIR / "02_inbox" / "wechat"
+BRIEFS_DIR = DATA_DIR / ("briefs" if COMMERCIAL else "03_daily_briefs")
+WECHAT_DIR = DATA_DIR / ("inbox" if COMMERCIAL else "02_inbox") / "wechat"
 MANUAL_UPLOADS_DIR = DATA_DIR / "02_inbox" / "manual_uploads"
 HANDOFF_DIR = DATA_DIR / "04_handoff"
 DISPATCH_LOGS_DIR = DATA_DIR / "05_dispatch_logs"
@@ -98,7 +113,7 @@ SCRIPTS_DIR = BASE_DIR / "scripts"
 GTASKS_CLI = SCRIPTS_DIR / "gtasks_cli.py"
 WECHAT_COLLECTOR = SCRIPTS_DIR / "wechat_collector.py"
 PYTHON_EXE = sys.executable
-ORCA_MODELS_JSON = WORKBENCH_DIR / "orca_models.json"
+ORCA_MODELS_JSON = BASE_DIR / "workbench" / "orca_models.json"
 
 GOOGLE_CONFIG = (
     json.loads(GOOGLE_CONFIG_PATH.read_text(encoding="utf-8-sig"))
@@ -111,7 +126,6 @@ GOOGLE_ENABLED = not TEST_MODE and os.environ.get(
 DRIVE_IDS = dict(GOOGLE_CONFIG.get("drive_ids", {}))
 DRIVE_ROOT_NAME = GOOGLE_CONFIG.get("drive_root_name", "Personal_Workbench")
 CALENDARS = list(GOOGLE_CONFIG.get("calendars", []))
-PACHAT_GROUPS = list(GOOGLE_CONFIG.get("pachat_groups", []))
 SKILLS_DIR = BASE_DIR / Path(os.path.expandvars(
     GOOGLE_CONFIG.get("skills_dir") or "runtime/skills"
 )).expanduser()
@@ -120,6 +134,9 @@ GTASKS_DATA_DIR = Path.home() / ".gtasks"
 
 
 def google_tasks_available() -> bool:
+    if COMMERCIAL:
+        from commercial_google import available
+        return available("tasks")
     return GOOGLE_ENABLED and GTASKS_CLI.is_file() and all(
         (GTASKS_DATA_DIR / name).is_file() for name in ("client_secret.json", "token.json")
     )
@@ -169,22 +186,14 @@ AGENT_CAPABILITY_BRIEF = {
     "Antigravity": "本机工程与集成中枢：可读写本机文件、执行脚本/Skill、`todocx`/`pptx` 自动化、汇总验收并调用 `workbench-ops` 写回 Drive 与日历。",
     "Codex": "本机代码工程与终端自动化执行（通过 Orca 本地直发驱动）：可直接读写工作区原路径文件、支持 Git 仓库与原生普通目录双模式，并在 Orca 桌面/手机端实时查看进度与审批。",
     "WorkBuddy": "本机只读取证与规则化文档/表格执行：可直接读取本机绝对路径文件、调用党务/学工/公益既有 Skill，做长文/台账核对与表格产出。",
-    "DeepSeek": "本机 Pachat 值守中转与轻量文本/脚本辅助：可直接读取本机绝对路径文件，做快速整理或中转。",
-    "ChatGPT": "网页端终审与深度研究（无法读取本机文件与 Pachat 附件）：负责文稿润色、防 AI 味与防御性表述终审、逐页演讲稿打磨、制定验收标准；若需编辑原文件由 Boss 在网页端手动上传。",
-    "Muse": "云端跨源信息汇总与个人生活侧跟进（无法读取本机文件与 Pachat 附件）：负责清单核对、待拍板事项梳理与生活侧推进。",
 }
 
-# 通道专属 Skill 路由：Orca 本地直发不出现 Pachat 相关内容，改推 Orca 编排 Skills；
-# Pachat 群聊通道反向排除只对 Orca 有意义的 Skill。键与派单通道（channel）取值一致。
 CHANNEL_BLOCKED_SKILLS: Dict[str, set] = {
-    "orca": {"pachat"},
-    "pachat": {"orchestration", "orca-cli", "orca-computer-use"},
     "direct_chat": set(),
     "web": set(),
 }
 CHANNEL_PREFERRED_SKILLS: Dict[str, List[str]] = {
     "orca": ["orchestration", "orca-cli", "orca-computer-use"],
-    "pachat": ["pachat", "workbench-ops"],
     "direct_chat": [],
     "web": [],
 }
@@ -224,11 +233,6 @@ REMOTE_REFRESH_STATE: Dict[str, Any] = {
     "revision": 0,
     "last_refresh_at": 0.0,
     "last_error": None,
-}
-PACHAT_CACHE: Dict[str, Any] = {
-    "fetched_at": 0.0,
-    "groups": list(PACHAT_GROUPS),
-    "warning": None,
 }
 ORCA_CACHE: Dict[str, Any] = {
     "fetched_at": 0.0,
@@ -288,10 +292,16 @@ def _get_google_bin(name: str) -> Optional[str]:
 
 
 def get_gdrive_bin() -> Optional[str]:
+    if COMMERCIAL:
+        from commercial_google import available
+        return "workbench-drive" if available("drive") else None
     return _get_google_bin("gdrive")
 
 
 def get_gcalendar_bin() -> Optional[str]:
+    if COMMERCIAL:
+        from commercial_google import available
+        return "workbench-calendar" if available("calendar") else None
     return _get_google_bin("gcalendar")
 
 
@@ -448,6 +458,14 @@ def refresh_proxy_env_if_needed(force: bool = False) -> Optional[str]:
 
 
 def run_cmd(cmd: List[str], timeout: int = 45, stdin_text: Optional[str] = None) -> Tuple[int, str, str]:
+    if COMMERCIAL:
+        from commercial_google import run_adapter
+        adapter_result = run_adapter(cmd)
+        if adapter_result is not None:
+            return adapter_result
+        if cmd[:2] == [PYTHON_EXE, str(WECHAT_COLLECTOR)]:
+            from onboarding import collect_wechat
+            return collect_wechat()
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"

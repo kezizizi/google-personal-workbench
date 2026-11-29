@@ -37,6 +37,7 @@ from config import (
     run_cmd,
 )
 from google_sync import fetch_google_data
+from config import COMMERCIAL, TEST_MODE
 from storage import load_json
 
 
@@ -63,27 +64,30 @@ def _get_env_or_hkcu(var_names: Tuple[str, ...]) -> Optional[str]:
 
 
 def get_gemini_api_key() -> Optional[str]:
+    if COMMERCIAL:
+        from onboarding import credential
+        return credential("Gemini")
     return _get_env_or_hkcu(("GEMINI_API_KEY", "GOOGLE_API_KEY"))
 
 
 DEFAULT_CODING_PLAN_URL = "https://open.bohrium.com/openapi/model-gateway/v1/chat/completions"
-DEFAULT_CODING_PLAN_KEY = "cpk_5b3hfVnx0wNSzdBFBOnGaYu3UtKjy0vuPP-qrWIyats"
 DEFAULT_CODING_PLAN_MODEL = "deepseek-v4.1-flash-1017"
 
 
 def get_coding_plan_api_key() -> str:
-    return _get_env_or_hkcu(("CODING_PLAN_KEY", "WORKBENCH_CODING_PLAN_KEY")) or DEFAULT_CODING_PLAN_KEY
+    return _get_env_or_hkcu(("CODING_PLAN_KEY", "WORKBENCH_CODING_PLAN_KEY")) or ""
 
 
 _GEMINI_COOLDOWN: Dict[str, Any] = {"key_hash": "", "until": 0.0, "reason": ""}
 
 
-def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 65) -> Tuple[bool, str, str]:
+def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 65,
+                                 opener=urllib.request.urlopen, model_name: str = "") -> Tuple[bool, str, str]:
     key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
     if _GEMINI_COOLDOWN["key_hash"] == key_hash and time.time() < _GEMINI_COOLDOWN["until"]:
         return False, _GEMINI_COOLDOWN["reason"], ""
 
-    preferred = os.environ.get("WORKBENCH_GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    preferred = model_name or os.environ.get("WORKBENCH_GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
     models: List[str] = []
     for m in (preferred, "gemini-2.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash-lite"):
         if m and m not in models:
@@ -105,7 +109,7 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=per_req_timeout) as resp:
+                with opener(req, timeout=per_req_timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8", errors="replace"))
                 candidates = data.get("candidates") or []
                 parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
@@ -116,8 +120,7 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
                 last_err = f"{model} 返回空响应"
                 break
             except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", errors="replace")[:300]
-                last_err = f"HTTP {exc.code} ({model}): {body}"
+                last_err = f"HTTP {exc.code} ({model})"
                 if exc.code == 403 and "free tier is not available" in body.lower():
                     _GEMINI_COOLDOWN.update({"key_hash": key_hash, "until": time.time() + 600, "reason": last_err})
                     return False, last_err, ""
@@ -199,12 +202,68 @@ def has_gemini_auth() -> bool:
     return (gemini_dir / "oauth_creds.json").exists()
 
 
+def call_openai_compatible(prompt, base_url, model, api_key, timeout):
+    from onboarding import NoRedirect
+    try:
+        base = urllib.parse.urlsplit(base_url)
+    except ValueError:
+        return False, "OPENAI_BASE_URL 格式无效", ""
+    loopback = base.hostname in {"127.0.0.1", "localhost", "::1"}
+    if (not base.hostname or base.username or base.password or base.query or base.fragment
+            or not (base.scheme == "https" or (loopback and base.scheme == "http"))):
+        return False, "OPENAI_BASE_URL 必须使用 HTTPS 或本机回环地址", ""
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
+    payload = {"model": model, "messages": [{"role": "user", "content": prompt}]}
+    endpoint = base_url.rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint += "/chat/completions"
+    request = urllib.request.Request(endpoint, json.dumps(payload).encode(), headers=headers)
+    handlers = [NoRedirect()]
+    if loopback:
+        handlers.append(urllib.request.ProxyHandler({}))
+    try:
+        with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as response:
+            output = json.load(response)["choices"][0]["message"]["content"]
+        if isinstance(output, str) and output.strip():
+            return True, output.strip(), model
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return False, "OpenAI 兼容模型暂不可用", ""
+    return False, "OpenAI 兼容模型未返回正文", ""
+
+
 def call_llm_with_meta(
     prompt_text: str,
     timeout: int = 90,
     prefer_model: Optional[str] = None,
 ) -> Tuple[bool, str, str]:
+    if TEST_MODE:
+        return False, "使用隔离实例的本地模板", ""
     provider = os.environ.get("WORKBENCH_LLM_PROVIDER", "").strip().lower()
+    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    openai_model = os.environ.get("OPENAI_MODEL", "").strip()
+    openai_base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip()
+    if COMMERCIAL:
+        from onboarding import NoRedirect, generate_for_provider, settings
+        preferences = settings()
+        chosen = preferences.get("builtin_provider")
+        model = preferences.get("builtin_model") or ""
+        if chosen == "Gemini":
+            api_key = get_gemini_api_key()
+            if api_key:
+                return _call_gemini_rest_with_model(
+                    prompt_text, api_key, timeout=min(timeout, 75), model_name=model,
+                    opener=urllib.request.build_opener(NoRedirect()).open)
+        elif chosen:
+            return generate_for_provider(chosen, model, prompt_text, min(timeout, 65))
+        if openai_model and (openai_key or os.environ.get("OPENAI_BASE_URL")):
+            return call_openai_compatible(prompt_text, openai_base, openai_model, openai_key, timeout)
+        return False, "使用安装实例的本地模板", ""
+    if provider in {"", "openai"} and openai_model and (openai_key or os.environ.get("OPENAI_BASE_URL")):
+        result = call_openai_compatible(prompt_text, openai_base, openai_model, openai_key, timeout)
+        if result[0] or provider == "openai":
+            return result
     api_key = get_gemini_api_key()
     cp_key = get_coding_plan_api_key()
 
@@ -276,7 +335,6 @@ def prefilter_skills(
         "workbench": {"workbench-ops"},
     }.get(project.get("category", ""), set())
 
-    # 通道级 Skill 路由：Orca 直发排除 Pachat 系 Skill 并抬升 Orca 编排 Skill；Pachat 反向排除 Orca 专属 Skill。
     blocked = {n.lower() for n in channel_blocked_skills(channel)}
     preferred = {n.lower() for n in channel_preferred_skill_names(channel)}
     pool = [s for s in all_skills if s["name"].lower() not in blocked]
@@ -348,7 +406,6 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
     pid = project.get("id", "")
     has_local = any(a in LOCAL_AGENTS for a in agents)
     has_web = any(a in WEB_AGENTS for a in agents)
-    mentions = " ".join("@"+a for a in agents)
     status_names = {"todo": "\u5f85\u529e", "in_progress": "\u8fdb\u884c\u4e2d", "done": "\u5df2\u5b8c\u6210"}
     owner_names = {"agent": "Agent\u8d1f\u8d23", "human": "\u4eba\u8d1f\u8d23"}
     blocked = {name.lower() for name in channel_blocked_skills(channel)}
@@ -358,7 +415,6 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
     role_lines = "\n".join("- **%s**\uff1a%s" % (a, AGENT_CAPABILITY_BRIEF.get(a, "")) for a in agents)
     if len(agents) > 1:
         rule = "- \u4e3b\u5bfc Agent **%s** \u8d1f\u8d23\u62c6\u5206\u4e0e\u6700\u7ec8\u9a8c\u6536\uff1b\u6210\u5458\u63d0\u4ea4\u5404\u81ea\u5b50\u4ea7\u51fa\uff0c\u4e0d\u8d8a\u6743\u4fee\u6539\u603b\u72b6\u6001\u3002" % lead_agent
-        if channel == "pachat": rule += " \u7fa4\u804a\u534f\u4f5c\u786c\u89c4\u5219\uff1a\u4ea4\u63a5\u6216\u6c47\u603b\u5fc5\u987b\u663e\u5f0f @ \u5bf9\u5e94 Agent\u3002"
         if channel == "orca": rule += " Orca \u672c\u5730\u76f4\u53d1\u4e0d\u8981\u5199\u7fa4\u804a @ \u63d0\u53ca\uff1b\u5e76\u884c\u4efb\u52a1\u4f7f\u7528 orchestration / orca-cli Skill\u3002"
         collaboration = "\n\u3010\u591a Agent \u534f\u4f5c\u4e0e\u5206\u5de5\u89c4\u5219\u3011\n- \u4e3b\u5bfc Agent\uff1a%s\n%s\n%s" % (lead_agent, role_lines, rule)
     else:
@@ -369,9 +425,7 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
     else:
         writeback = "\n\u3010\u56fa\u5b9a\u683c\u5f0f\u56de\u6267\u6a21\u677f\u3011\n[\u56de\u6267\uff5c\u5361\u7247ID\uff1a%s\uff5cAgent\uff1a%s]\n- \u672c\u6b21\u8fdb\u5c55\uff1a<\u4e00\u53e5\u8bdd\u7ed3\u8bba>\n- \u4e0b\u4e00\u6b65\uff1a<\u66f4\u65b0\u540e\u7684\u52a8\u4f5c\uff0c\u65e0\u5219\u586b\u6682\u65e0>\n- \u5361\u70b9\uff1a<\u5177\u4f53\u963b\u585e\uff0c\u65e0\u5219\u586b\u6682\u65e0>\n- \u4ea7\u51fa\u6b63\u6587\uff1a<\u5b8c\u6574\u4ea4\u4ed8\u5185\u5bb9>" % (pid, lead_agent)
     channel_note = ""
-    if channel == "web" or has_web: channel_note += "\n- \u7f51\u9875\u7aef Agent \u65e0\u6cd5\u8bfb\u53d6\u672c\u673a\u6587\u4ef6\u4e0e Pachat \u9644\u4ef6\uff1b\u9700\u8981\u7f16\u8f91\u539f\u4ef6\u65f6\u8bf7 Boss \u624b\u52a8\u4e0a\u4f20\u3002"
     if channel == "orca": channel_note += "\n- Orca \u672c\u5730\u76f4\u53d1\u4e0d\u5b89\u6392\u7fa4\u804a @ \u63d0\u53ca\u6216\u8de8\u4f1a\u8bdd\u5524\u9192\u3002"
-    elif channel == "pachat": channel_note += "\n- Pachat \u7fa4\u804a\u6d3e\u53d1\u4e0d\u5efa\u8bae\u4f7f\u7528 Orca \u4e13\u5c5e orchestration / orca-cli \u6d41\u7a0b\u3002"
     source = project.get("linked_source") or {}
     calendar = ""
     if source:
@@ -418,7 +472,7 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
                 "- \u4e0a\u8ff0\u6bcf\u4e00\u6b65\u53ea\u80fd\u7531\u8be5\u6b65\u5217\u51fa\u7684 Agent \u6267\u884c\uff1b\u672a\u88ab\u5217\u51fa\u7684 Agent \u4e0d\u5f97\u4ee3\u505a\u3002",
             ])
         state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (project.get("status", ""), calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u76ee\u6807\uff1a%s" % (project.get("goal") or "\u65e0"), "- \u5df2\u5b8c\u6210\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u5f85\u63a8\u8fdb\u4e0b\u4e00\u6b65\uff1a%s" % ("\uff1b".join(project.get("next_actions") or []) or "\u65e0"), "- \u5df2\u77e5\u5361\u70b9\uff1a%s" % ("\uff1b".join(project.get("blockers") or []) or "\u65e0")]) + workspace
-    prefix = mentions + " " if channel == "pachat" else ""
+    prefix = ""
     plan_banner = (
         "\n\n> ⚠️ **【执行约束：Plan 先行模式】**：先做 Plan，人工审批通过后再正式执行；在方案获批前严禁擅自修改文件、提交代码或调用任何产生实际副作用的操作。"
         if plan_mode else ""
@@ -447,14 +501,11 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
 {collaboration}{writeback}{channel_note}""".strip()
 
 def sanitize_prompt_for_channel(prompt: str, channel: str) -> str:
-    """按通道清洗提示词：Orca 本地直发时去掉群聊 @ 提及与 Pachat 相关内容。"""
     text = prompt or ""
     if (channel or "").strip() != "orca":
         return text
     kept: List[str] = []
     for line in text.splitlines():
-        if "pachat" in line.lower():
-            continue
         if re.match(r"^\s*@", line):
             line = re.sub(r"^\s*(?:@\S+\s*)+", "", line)
             if not line.strip():
@@ -483,19 +534,20 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
     now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
     allowed_containers = [c["name"] for c in CALENDARS] + ["我的任务"]
     is_manual_paste = source_label == "手动粘贴文本"
+    actor = "用户" if COMMERCIAL else "示例17"
     rule_1 = (
-        "用户主动粘贴的文本默认包含需要办理的日程、会议、提醒或待办意图。哪怕是 `@所有人` 群发公告、校园公共办事通知（如安装通行证、领资料、体检、填表等，即使未点名示例17），也必须拆出对应的候选卡片；除非文本完全无意义，否则不得返回空列表。"
+        f"用户主动粘贴的文本默认包含需要办理的日程、会议、提醒或待办意图。群发公告和公共办事通知即使未点名{actor}，也请拆出对应的候选卡片。"
         if is_manual_paste
-        else "只提取需要示例17本人推进、参加、提交材料或跟进的真实事项；纯闲聊、他人已解决的问题、纯通知且无需行动的内容不要生成卡片。"
+        else f"仅提取{actor}本人需要推进、参加、提交材料或跟进的事项。"
     )
     tail_rule = (
         "请至少提取出 1 张最合理的候选卡片，不要轻易返回空列表。"
         if is_manual_paste
         else '如果没有任何值得新建或追加的事项，请返回 {"proposals": []}。'
     )
-    prompt = f"""你是示例17（北京大学元培学院学生兼职辅导员、第一学生党支部书记、学生）的个人工作台分析助手。
+    prompt = f"""你是{actor}的个人工作台分析助手。
 当前时间：{now_str} (+08:00)。
-请分析下面这份【{source_label}】，识别出示例17需要跟进或参加的待办（task）、日程活动（event），或对【已有卡片】的最新进展补充。
+请分析下面这份【{source_label}】，识别出{actor}需要跟进或参加的待办（task）、日程活动（event），或对【已有卡片】的最新进展补充。
 
 规则：
 1. {rule_1}

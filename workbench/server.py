@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
 import json
 import mimetypes
 import os
@@ -18,6 +19,7 @@ import socket
 import sys
 import threading
 import time
+import uuid
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,6 +34,8 @@ from config import (  # noqa: E402
     AGENT_ROUTING_MD,
     ALLOWED_AGENTS,
     BASE_DIR,
+    COMMERCIAL,
+    INSTALL_DIR,
     BRIEFS_DIR,
     CACHE_LOCK,
     CALENDARS,
@@ -48,7 +52,6 @@ from config import (  # noqa: E402
     ORCA_AGENT_ID_MAP,
     ORCA_CACHE,
     ORCA_SUPPORTED_AGENTS,
-    PACHAT_CACHE,
     PORT,
     PORT_SOURCE,
     PROJECTS_JSON,
@@ -107,13 +110,7 @@ from orca_service import (  # noqa: E402
     read_orca_dispatch,
     send_orca_dispatch,
 )
-from pachat_service import (  # noqa: E402
-    fetch_pachat_groups,
-    get_cached_pachat_groups,
-    read_dispatch_history,
-    record_dispatch_history,
-    send_pachat_dispatch,
-)
+from dispatch_history import read_dispatch_history, record_dispatch_history
 from attachment_binder import (  # noqa: E402
     apply_manual_binding,
     list_binding_entries,
@@ -141,6 +138,13 @@ from action_graph import (
     reconcile_legacy_updates_into_graph,
 )
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog  # noqa: E402
+from onboarding import (generate_for_route, routing_for, save_step,
+                        settings as onboarding_settings, start_wechat_schedule, status as onboarding_status)
+from commercial_google import begin as begin_google, finish as finish_google
+
+if COMMERCIAL:
+    sys.path.insert(0, str(INSTALL_DIR))
+    sys.path.insert(0, str(BASE_DIR))
 
 __all__ = [
     "atomic_write_json",
@@ -165,8 +169,8 @@ def _execute_remote_refresh_body(include_drive: bool, force: bool) -> List[str]:
         with ThreadPoolExecutor(max_workers=4) as pool:
             f_drive = pool.submit(pull_projects_from_drive_if_newer) if include_drive else None
             f_google = pool.submit(fetch_google_data, force)
-            f_pachat = pool.submit(fetch_pachat_groups, force)
-            f_orca = pool.submit(get_orca_status, force)
+            f_orca = (pool.submit(get_orca_status, force)
+                      if not COMMERCIAL or onboarding_settings().get("orca") else None)
 
             if f_drive is not None:
                 try:
@@ -182,17 +186,11 @@ def _execute_remote_refresh_body(include_drive: bool, force: bool) -> List[str]:
             except Exception as exc:
                 warnings.append(f"Google 数据拉取异常: {str(exc)[:100]}")
 
-            try:
-                _, pachat_warn = f_pachat.result()
-                if pachat_warn:
-                    warnings.append(pachat_warn)
-            except Exception as exc:
-                warnings.append(f"Pachat 同步异常: {str(exc)[:100]}")
-
-            try:
-                f_orca.result()
-            except Exception as exc:
-                LOGGER.warning("get_orca_status failed during refresh: %s", exc)
+            if f_orca is not None:
+                try:
+                    f_orca.result()
+                except Exception as exc:
+                    LOGGER.warning("get_orca_status failed during refresh: %s", exc)
 
         save_remote_cache_to_disk()
         REMOTE_REFRESH_STATE["revision"] = int(REMOTE_REFRESH_STATE.get("revision") or 0) + 1
@@ -262,33 +260,25 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         events: List[Dict[str, Any]] = []
         tasks_data: Dict[str, Any] = {"items": [], "lists": []}
         google_ts = 0.0
-        pachat_groups: List[Dict[str, Any]] = []
-        pachat_warn: Optional[str] = None
         orca_status = get_cached_orca_status()
     elif force_refresh:
         warnings.extend(run_remote_refresh(include_drive=True, force=True))
         events, tasks_data, _, google_ts = get_cached_google_data()
-        pachat_groups, _ = get_cached_pachat_groups()
         orca_status = get_cached_orca_status()
     else:
         events, tasks_data, g_warnings, google_ts = get_cached_google_data()
         warnings.extend(g_warnings)
-        pachat_groups, pachat_warn = get_cached_pachat_groups()
-        if pachat_warn:
-            warnings.append(pachat_warn)
         orca_status = get_cached_orca_status()
 
         if not local_only:
             now = time.time()
             with CACHE_LOCK:
-                pachat_ts = float(PACHAT_CACHE.get("fetched_at") or 0.0)
                 orca_ts = float(ORCA_CACHE.get("fetched_at") or 0.0)
                 orca_has = isinstance(ORCA_CACHE.get("status"), dict)
             is_stale = (
                 (has_google and (now - google_ts) >= 180.0)
-                or (now - pachat_ts) >= 300.0
-                or not orca_has
-                or (now - orca_ts) >= 180.0
+                or ((not COMMERCIAL or onboarding_settings().get("orca"))
+                    and (not orca_has or (now - orca_ts) >= 180.0))
             )
             if is_stale:
                 trigger_remote_refresh_async(include_drive=(google_ts == 0.0))
@@ -416,8 +406,8 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "orca_agent_id_map": dict(ORCA_AGENT_ID_MAP),
         "orca_models": get_orca_model_catalog(allow_discovery=False),
         "orca_status": orca_status,
-        "pachat_groups": pachat_groups,
         "drive_sync": {"state": "disabled", "last_message": "隔离测试，Google 同步已关闭"} if TEST_MODE else dict(DRIVE_SYNC_STATUS),
+        "test_mode": TEST_MODE,
         "sync_meta": {
             "google_synced_at": google_ts,
             "google_stale": has_google and ((time.time() - google_ts) >= 180.0),
@@ -450,6 +440,110 @@ def _normalize_iso_datetime(val: str) -> str:
     return s
 
 
+def refresh_brief():
+    today_str = dt.date.today().isoformat()
+    now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    doc = load_json(PROJECTS_JSON)
+    active_cards = [
+        {
+            "id": p.get("id"),
+            "name": p.get("name"),
+            "status": p.get("status"),
+            "goal": p.get("goal", ""),
+            "next": p.get("next_actions", [])[:2],
+            "blockers": p.get("blockers", [])[:2],
+            "steps": format_graph_summary(normalize_action_graph(p.get("action_graph"), p.get("next_actions"), p.get("blockers")))["steps_text"],
+            "relations": format_graph_summary(normalize_action_graph(p.get("action_graph"), p.get("next_actions"), p.get("blockers")))["relations_text"],
+        }
+        for p in doc.get("projects", [])
+        if p.get("status") not in {"done", "archived", "deprecated"}
+    ][:25]
+    events, tasks_data, _ = fetch_google_data(force=True)
+    cal_snip = [f"{e.get('date')} {e.get('time_label')} [{e.get('cal_name')}] {e.get('summary')}" for e in events[:20]]
+    task_snip = [f"[{t.get('bucket')}] {t.get('list_title')}: {t.get('summary')} (due={t.get('due_date') or '无'})" for t in tasks_data.get("items", [])[:25]]
+
+    latest_wx_snip = ""
+    if WECHAT_DIR.exists():
+        wx_files = sorted(
+            [p for p in WECHAT_DIR.glob("*_wechat_raw.md") if p.is_file() and "示例7" not in str(p).lower()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if wx_files:
+            latest_wx_snip = wx_files[0].read_text(encoding="utf-8", errors="ignore")[-5000:]
+
+    actor = "用户" if COMMERCIAL else "示例17（Boss）"
+    prompt = f"""你是{actor}的个人工作台简报官。现在时间是 {now_str} (+08:00)。
+请基于以下最新实时数据源，生成一份【1 屏精简人看版实时简报】（Markdown 格式，结论先行，不要套话，不要编造）：
+包含 4 个小节：
+1. **今日硬窗口与紧急截止**（今日日程 + 逾期/今日/48h Google Tasks）
+2. **在推卡片待核验 / 待拍板提醒**（列出状态为 needs_verification / needs_decision / blocked 的卡片）
+3. **微信最新增量动向**（若最新微信有需要留意的点，简短列出；无则一行略过）
+4. **当前最建议先做的 2 件事**
+
+当前在推卡片：{json.dumps(active_cards, ensure_ascii=False)}
+未来 14 天日程：{json.dumps(cal_snip, ensure_ascii=False)}
+Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
+最新微信记录片段：
+{latest_wx_snip or '暂无'}"""
+
+    ok, llm_out = call_gemini_cli(prompt, timeout=75)
+    if ok and llm_out.strip():
+        content = f"# \u4e2a\u4eba\u5de5\u4f5c\u53f0\u5b9e\u65f6\u7b80\u62a5\uff08{now_str} \u5237\u65b0\uff09\n\n{llm_out.strip()}\n"
+    else:
+        urg = [t for t in tasks_data.get("items", []) if t.get("bucket") in {"overdue", "today", "next_48h"}][:10]
+        content = "\n".join([
+            f"# 个人工作台实时简报（{now_str} 本地快照）",
+            "",
+            f"> 注：模型暂未响应（{(llm_out or '')[:80]}），以下为本地汇总。",
+            "",
+            "## 一、紧急截止 Tasks（逾期 / 今日 / 48h）",
+            *([f"- [{t.get('list_title')}] {t.get('summary')}（{t.get('due_date') or '无日期'}）" for t in urg] or ["- 暂无紧急截止任务"]),
+            "",
+            "## 二、活跃在推卡片",
+            *([f"- `{c['id']}` **{c['name']}**（{c['status']}）：{c['goal'] or '无目标描述'}" for c in active_cards[:12]] or ["- 暂无活跃卡片"]),
+        ]) + "\n"
+
+    BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = BRIEFS_DIR / f"{today_str}_human.md"
+    out_path.write_text(content, encoding="utf-8")
+    return {
+        "ok": True,
+        "mode": "llm" if ok else "local_fallback",
+        "human_brief": {"filename": out_path.name, "path": str(out_path), "content": content},
+    }
+
+
+def wechat_proposals_path(raw_path):
+    return raw_path.with_name(raw_path.stem + "_proposals.json")
+
+
+def analyze_wechat_log(raw_path):
+    raw_path = raw_path.resolve()
+    relative = raw_path.relative_to(WECHAT_DIR.resolve())
+    if ("示例7" in {p.lower() for p in relative.parts} or not raw_path.is_file()
+            or not raw_path.name.endswith("_wechat_raw.md")):
+        raise ValueError("Unknown WeChat collection record.")
+    analyzed = analyze_text_to_proposals(raw_path.read_text(encoding="utf-8", errors="ignore"), "微信增量采集记录")
+    analyzed["md_path"] = str(raw_path)
+    for index, proposal in enumerate(analyzed.get("proposals") or []):
+        proposal["source_key"] = f"{relative.as_posix()}:{index}"
+    return analyzed
+
+
+def run_wechat_follow_up(collection):
+    try:
+        if collection.get("total_messages") and collection.get("md_path"):
+            source = Path(collection["md_path"])
+            proposals = analyze_wechat_log(source)
+            if proposals.get("ok"):
+                atomic_write_json(wechat_proposals_path(source), proposals)
+            else:
+                LOGGER.info("Scheduled proposal analysis could not obtain model output.")
+    finally:
+        refresh_brief()
+
+
 class WorkbenchHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
@@ -473,6 +567,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length).decode("utf-8")
         return json.loads(raw)
 
+    def trusted_local(self):
+        hosts = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+        origin = self.headers.get("Origin")
+        return (self.is_loopback_client() and self.headers.get("Host") in hosts
+                and (origin is None or origin in {"http://" + host for host in hosts}))
+
     def is_loopback_client(self) -> bool:
         return self.client_address[0] in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 
@@ -489,10 +589,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             })
             return
         _, _, g_warnings, google_ts = get_cached_google_data()
-        _, pachat_warn = get_cached_pachat_groups()
         warnings: List[str] = list(g_warnings)
-        if pachat_warn:
-            warnings.append(pachat_warn)
         with CACHE_LOCK:
             for msg in SYNC_ERRORS.values():
                 if msg and msg not in warnings:
@@ -509,6 +606,22 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
+        if COMMERCIAL and not self.trusted_local():
+            self.send_json(403, {"error": "Use the installation's loopback address."})
+            return
+        if COMMERCIAL and parsed.path == "/api/setup":
+            self.send_json(200, onboarding_status())
+            return
+        if COMMERCIAL and parsed.path == "/api/setup/google-callback":
+            connected = finish_google(urllib.parse.parse_qs(parsed.query))
+            self.send_response(303)
+            self.send_header("Location", "/?google=" + ("connected" if connected else "local"))
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            if connected:
+                CALENDARS.clear()
+                trigger_remote_refresh_async(include_drive=False)
+            return
         if parsed.path == "/api/health":
             self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "port": PORT, "port_source": PORT_SOURCE})
             return
@@ -572,7 +685,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         rel = parsed.path.lstrip("/") or "index.html"
         target = (STATIC_DIR / rel).resolve()
-        if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.exists() or not target.is_file():
+        if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
             self.send_response(404)
             self.end_headers()
             self.wfile.write(b"Not found")
@@ -591,6 +704,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
+        if COMMERCIAL and not self.trusted_local():
+            self.send_json(403, {"error": "Use the installation's loopback address."})
+            return
+        if COMMERCIAL and self.headers.get_content_type() != "application/json":
+            self.send_json(415, {"error": "Expected application/json."})
+            return
+        if COMMERCIAL and (parsed.path.startswith("/api/setup/") or parsed.path == "/api/update"):
+            self.handle_installation_request(parsed.path)
+            return
         test_allowed = {
             "/api/projects/upsert", "/api/categories/upsert", "/api/dispatch/log",
             "/api/dispatch/orca", "/api/attachments/upload",
@@ -598,6 +720,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         }
         # 本地预览调试时允许直接生成提示词（不写 Drive、不发外部消息）
         if os.environ.get("WORKBENCH_TEST_ALLOW_LLM", "").strip() == "1":
+            test_allowed.add("/api/llm/generate-prompt")
+        if COMMERCIAL:
             test_allowed.add("/api/llm/generate-prompt")
         if TEST_MODE and parsed.path not in test_allowed:
             self.send_json(403, {"error": "该操作在隔离测试实例中不可用。"})
@@ -620,11 +744,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.handle_llm_chat(body)
         elif parsed.path == "/api/llm/parse-text-proposals":
             self.handle_parse_text_proposals(body)
-        elif parsed.path == "/api/dispatch/pachat":
-            status, payload = send_pachat_dispatch(body)
-            self.send_json(status, payload)
         elif parsed.path == "/api/dispatch/orca":
-            status, payload = send_orca_dispatch(body)
+            if COMMERCIAL and not onboarding_settings().get("orca"):
+                status, payload = 400, {"error": "请在配置向导中启用 Orca，或复制提示词。"}
+            else:
+                status, payload = send_orca_dispatch(body)
             self.send_json(status, payload)
         elif parsed.path == "/api/dispatch/log":
             self.handle_dispatch_log(body)
@@ -657,6 +781,32 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         else:
             self.send_json(404, {"error": "Unknown API endpoint"})
 
+    def handle_installation_request(self, path):
+        if self.headers.get_content_type() != "application/json":
+            self.send_json(415, {"error": "Expected application/json."})
+            return
+        try:
+            if not 0 < int(self.headers.get("Content-Length", "0")) <= 65536:
+                raise ValueError("Invalid request size.")
+            body = self.read_body_json()
+            if not isinstance(body, dict):
+                raise ValueError("Expected a JSON object.")
+            action = path.rsplit("/", 1)[-1]
+            if action == "update":
+                if TEST_MODE:
+                    self.send_json(200, {"available": False})
+                    return
+                import updater
+                result = updater.check(INSTALL_DIR, stage=body.get("stage") is True,
+                                       daily=body.get("daily") is True)
+            elif action == "google":
+                result = begin_google(body)
+            else:
+                result = save_step(action, body)
+            self.send_json(200, {"ok": True, **result})
+        except (ValueError, TypeError, AttributeError, OSError, KeyError):
+            self.send_json(400, {"error": "操作失败。请核对配置、服务授权或网络连接。"})
+
     def handle_wechat_recent_logs(self) -> None:
         logs: List[Dict[str, Any]] = []
         if WECHAT_DIR.exists():
@@ -672,6 +822,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "md_path": str(f),
                     "size_bytes": st.st_size,
                     "mtime": dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
+                    "proposals_ready": COMMERCIAL and wechat_proposals_path(f).is_file(),
                 })
         self.send_json(200, {"ok": True, "logs": logs})
 
@@ -988,7 +1139,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 saved_project_copy = json.loads(json.dumps(new_item, ensure_ascii=False))
             elif action == "create":
                 if not pid:
-                    pid = f"TASK-{int(time.time()) % 100000}"
+                    pid = f"TASK-{uuid.uuid4().hex[:10]}"
+                existing = next((project for project in projects if project.get("id") == pid), None)
+                if existing:
+                    self.send_json(200, {"ok": True, "id": pid, "project": existing})
+                    return
                 ws_dir = str(body.get("workspace_dir") or "").strip()
                 lp_val = str(body.get("local_file_path") or ws_dir).strip()
                 new_item = {
@@ -1007,6 +1162,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "attachments": [str(x).strip() for x in body.get("attachments", []) if str(x).strip()],
                     "owners": body.get("owners") or ["Boss", "Antigravity"],
                     "provenance": body.get("provenance") or "Web 工作台新建",
+                    "deadline_at": str(body.get("deadline_at") or "")[:10],
                 }
                 if isinstance(body.get("action_graph"), dict):
                     new_item["action_graph"] = normalize_action_graph(body["action_graph"])
@@ -1218,7 +1374,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "多 Agent 协作必须指定其中一位作为主导 Agent"})
             return
 
-        channel = body.get("channel") or "pachat"
+        channel = body.get("channel") or "direct_chat"
         objective = body.get("objective") or ""
         blocked_skill_names = {n.lower() for n in channel_blocked_skills(channel)}
 
@@ -1253,6 +1409,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         profile_snip = USER_PROFILE_MD.read_text(encoding="utf-8", errors="replace")[:2200] if USER_PROFILE_MD.exists() else ""
         routing_snip = AGENT_ROUTING_MD.read_text(encoding="utf-8", errors="replace")[:3200] if AGENT_ROUTING_MD.exists() else ""
+        task_type = body.get("task_type", "organize")
+        matrix = routing_for(task_type, bool(scope_meta)) if COMMERCIAL else ""
+        if matrix:
+            routing_snip = matrix
         skill_catalog = [{"name": s["name"], "desc": s["description"][:180]} for s in candidate_skills]
         att_refs = [
             {
@@ -1264,6 +1424,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             for a in matched_atts
         ]
         fallback = build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel, scope_meta=scope_meta, plan_mode=plan_mode)
+        if matrix:
+            fallback += "\n\n【分工偏好】\n" + matrix
+        if COMMERCIAL:
+            prompt_template = INSTALL_DIR / "config/dispatch_prompt.md"
+            if prompt_template.is_file():
+                fallback += "\n\n【交付与验收】\n" + prompt_template.read_text(encoding="utf-8")[:3000]
 
         has_local = any(a in LOCAL_AGENTS for a in agents)
         has_web = any(a in WEB_AGENTS for a in agents)
@@ -1285,27 +1451,13 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if has_local
             else "若「已勾选参考附件」列表非空，**必须在提示词正文中列出每一份已勾选附件的文件名、来源会话与 `local_path`（供 Boss 手动上传网页端用，不需要输出附件摘要）**；"
         )
-        if channel == "pachat":
-            channel_rule = "开头必须显式写出所有选定成员的 @ 提及：" + " ".join("@" + a for a in agents)
-            channel_constraint = (
-                "- **群聊通道约束**：提示词面向 Pachat 群聊，交接/汇总必须显式 `@对应Agent`；"
-                "不要建议 Orca 专属 Skill（`orchestration` / `orca-cli`）。"
-            )
-            collab_rule = (
-                f"多 Agent 硬规则：指定 **{lead_agent}** 为主导 Agent，负责拆分子任务、汇总验收与最终写回；"
-                f"其他成员产出须显式 @{lead_agent} 汇总，严禁互刷「收到收到」无意义确认帖，非主导成员不越权改总状态，"
-                "引用他 Agent 报告须标 `[他 Agent 报告]`。"
-                if len(agents) > 1
-                else "单 Agent 清晰交付。"
-            )
-        elif channel == "orca":
+        if channel == "orca":
             channel_rule = (
                 f"面向 Orca 本地直发执行：Orca 将在工作区原路径拉起**主导 Agent {lead_agent}** 执行本提示词"
                 "（无需 @ 前缀，提示词即该 Agent 的初始指令）"
             )
             channel_constraint = (
                 f"- **Orca 通道约束（极其重要）**：本提示词由 Orca 直发给主导 Agent **{lead_agent}** 在工作区执行，"
-                "**全文不得出现群聊 @ 提及/@唤醒、跨会话交接或 Pachat 相关内容**；"
                 f"多 Agent 协作只能写成在同一工作区内调用 `orchestration` / `orca-cli` Skill 派生 worker，并由 **{lead_agent}** 汇总验收。"
             )
             collab_rule = (
@@ -1394,11 +1546,12 @@ Boss 补充指令：{scope_objective}
 用户画像核心摘录：
 {profile_snip}"""
 
-        ok, llm_out, model_used = call_llm_with_meta(
-            meta_prompt,
-            timeout=110,
-            prefer_model="deepseek-v4.1-flash-1017",
-        )
+        if body.get("local") is True or (COMMERCIAL and body.get("online") is not True):
+            ok, llm_out, model_used = False, "已选择本地提示词", ""
+        elif COMMERCIAL:
+            ok, llm_out, model_used = generate_for_route(task_type, meta_prompt)
+        else:
+            ok, llm_out, model_used = call_llm_with_meta(meta_prompt, timeout=110, prefer_model="deepseek-v4.1-flash-1017")
         if ok:
             parsed_prompt = llm_out
             selected_skills = [s["name"] for s in fallback_skills]
@@ -1429,7 +1582,6 @@ Boss 补充指令：{scope_objective}
                 parsed_prompt = build_fallback_dispatch_prompt(
                     project, agents, lead_agent, objective, att_refs, chosen_objs, channel, scope_meta=scope_meta, plan_mode=plan_mode
                 )
-            # 通道清洗：Orca 直发剥离群聊 @ 提及与 Pachat 相关内容，并保证 Skills 与本通道一致
             parsed_prompt = sanitize_prompt_for_channel(parsed_prompt, channel)
             selected_skills = [n for n in selected_skills if n.lower() not in blocked_skill_names]
             if not parsed_prompt.strip():
@@ -1668,76 +1820,7 @@ Boss 的问题：{question}"""
         self.send_json(200, {"ok": True, "updated_cards": updated_cards, "updated_projects": updated_projects})
 
     def handle_brief_refresh(self) -> None:
-        today_str = dt.date.today().isoformat()
-        now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-        doc = load_json(PROJECTS_JSON)
-        active_cards = [
-            {
-                "id": p.get("id"),
-                "name": p.get("name"),
-                "status": p.get("status"),
-                "goal": p.get("goal", ""),
-                "next": p.get("next_actions", [])[:2],
-                "blockers": p.get("blockers", [])[:2],
-                "steps": format_graph_summary(normalize_action_graph(p.get("action_graph"), p.get("next_actions"), p.get("blockers")))["steps_text"],
-                "relations": format_graph_summary(normalize_action_graph(p.get("action_graph"), p.get("next_actions"), p.get("blockers")))["relations_text"],
-            }
-            for p in doc.get("projects", [])
-            if p.get("status") not in {"done", "archived", "deprecated"}
-        ][:25]
-        events, tasks_data, _ = fetch_google_data(force=True)
-        cal_snip = [f"{e.get('date')} {e.get('time_label')} [{e.get('cal_name')}] {e.get('summary')}" for e in events[:20]]
-        task_snip = [f"[{t.get('bucket')}] {t.get('list_title')}: {t.get('summary')} (due={t.get('due_date') or '无'})" for t in tasks_data.get("items", [])[:25]]
-
-        latest_wx_snip = ""
-        if WECHAT_DIR.exists():
-            wx_files = sorted(
-                [p for p in WECHAT_DIR.glob("*_wechat_raw.md") if p.is_file() and "示例7" not in str(p).lower()],
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
-            if wx_files:
-                latest_wx_snip = wx_files[0].read_text(encoding="utf-8", errors="ignore")[-5000:]
-
-        prompt = f"""你是示例17（Boss）的个人工作台简报官。现在时间是 {now_str} (+08:00)。
-请基于以下最新实时数据源，生成一份【1 屏精简人看版实时简报】（Markdown 格式，结论先行，不要套话，不要编造）：
-包含 4 个小节：
-1. **今日硬窗口与紧急截止**（今日日程 + 逾期/今日/48h Google Tasks）
-2. **在推卡片待核验 / 待拍板提醒**（列出状态为 needs_verification / needs_decision / blocked 的卡片）
-3. **微信最新增量动向**（若最新微信有需要留意的点，简短列出；无则一行略过）
-4. **当前最建议先做的 2 件事**
-
-当前在推卡片：{json.dumps(active_cards, ensure_ascii=False)}
-未来 14 天日程：{json.dumps(cal_snip, ensure_ascii=False)}
-Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
-最新微信记录片段：
-{latest_wx_snip or '暂无'}"""
-
-        ok, llm_out = call_gemini_cli(prompt, timeout=75)
-        if ok and llm_out.strip():
-            content = f"# \u4e2a\u4eba\u5de5\u4f5c\u53f0\u5b9e\u65f6\u7b80\u62a5\uff08{now_str} \u5237\u65b0\uff09\n\n{llm_out.strip()}\n"
-        else:
-            urg = [t for t in tasks_data.get("items", []) if t.get("bucket") in {"overdue", "today", "next_48h"}][:10]
-            content = "\n".join([
-                f"# 个人工作台实时简报（{now_str} 本地快照）",
-                "",
-                f"> 注：Gemini LLM 暂未响应（{(llm_out or '')[:80]}），以下为实时数据本地汇总。",
-                "",
-                "## 一、紧急截止 Tasks（逾期 / 今日 / 48h）",
-                *([f"- [{t.get('list_title')}] {t.get('summary')}（{t.get('due_date') or '无日期'}）" for t in urg] or ["- 暂无紧急截止任务"]),
-                "",
-                "## 二、活跃在推卡片",
-                *([f"- `{c['id']}` **{c['name']}**（{c['status']}）：{c['goal'] or '无目标描述'}" for c in active_cards[:12]] or ["- 暂无活跃卡片"]),
-            ]) + "\n"
-
-        BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
-        out_path = BRIEFS_DIR / f"{today_str}_human.md"
-        out_path.write_text(content, encoding="utf-8")
-        self.send_json(200, {
-            "ok": True,
-            "mode": "gemini" if ok else "local_fallback",
-            "human_brief": {"filename": out_path.name, "path": str(out_path), "content": content},
-        })
+        self.send_json(200, refresh_brief())
 
     def handle_handoff_save(self, body: Dict[str, Any]) -> None:
         pid = (body.get("project_id") or "GENERAL").strip()
@@ -1827,7 +1910,7 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
             sync_source_back_async(sync_source_target)
 
     def handle_collect_wechat(self) -> None:
-        if not WECHAT_COLLECTOR.exists():
+        if not COMMERCIAL and not WECHAT_COLLECTOR.exists():
             self.send_json(404, {"error": "wechat_collector.py not found"})
             return
         try:
@@ -1849,7 +1932,7 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
             self.send_json(400, {"error": "md_path is required"})
             return
         md_path = Path(raw_path).resolve()
-        wechat_root = (BASE_DIR / "02_inbox" / "wechat").resolve()
+        wechat_root = WECHAT_DIR.resolve()
         try:
             rel_parts = md_path.relative_to(wechat_root).parts
         except ValueError:
@@ -1859,9 +1942,13 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
             self.send_json(404, {"error": "wechat log not found or restricted"})
             return
 
-        log_text = md_path.read_text(encoding="utf-8", errors="ignore")
-        res = analyze_text_to_proposals(log_text, "微信增量采集记录")
-        res["md_path"] = str(md_path)
+        try:
+            previous = wechat_proposals_path(md_path)
+            res = (load_json(previous) if COMMERCIAL and previous.is_file()
+                   and md_path.name.endswith("_wechat_raw.md") else analyze_wechat_log(md_path))
+        except (ValueError, OSError):
+            self.send_json(404, {"error": "微信采集记录不存在。"})
+            return
         self.send_json(200, res)
 
     def handle_parse_text_proposals(self, body: Dict[str, Any]) -> None:
@@ -1933,12 +2020,17 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
             container_id = ""
             due_for_card: Optional[str] = None
             cache_item: Optional[Dict[str, Any]] = None
+            remote_available = bool(gcal_bin and cal_by_name) if kind == "event" else google_tasks_available()
+            local = COMMERCIAL and (bool(item.get("local_only")) or not remote_available)
 
-            if kind == "event":
+            if local:
+                due_for_card = _normalize_iso_datetime(start_at) if kind == "event" else due_at[:10]
+                due_for_card = due_for_card or due_at[:10]
+            elif kind == "event":
                 if not gcal_bin:
                     return {"idx": idx, "error": f"{summary}: 未找到 gcalendar CLI"}
                 if container_name not in cal_by_name:
-                    container_name = "个人安排"
+                    container_name = next(iter(cal_by_name)) if COMMERCIAL and cal_by_name else "个人安排"
                 container_id = cal_by_name[container_name]
                 today_str = dt.date.today().isoformat()
                 s_val = _normalize_iso_datetime(start_at) or f"{due_at[:10] if due_at else today_str}T09:00:00+08:00"
@@ -2004,10 +2096,11 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                     item_id = ""
                 due_for_card = due_at[:10] if due_at else None
 
-            if not item_id:
+            if not item_id and not local:
                 return {"idx": idx, "error": f"{summary}: 未返回远端 ID"}
 
-            pid = f"CARD-{int(time.time() * 1000) % 1000000}-{idx + 1}"
+            source_key = str(item.get("source_key") or "") if local else ""
+            pid = "CARD-" + (hashlib.sha256(source_key.encode()).hexdigest()[:16] if source_key else uuid.uuid4().hex[:12])
             card = {
                 "id": pid,
                 "category": map_source_to_category(container_name, categories),
@@ -2021,7 +2114,7 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                 "workspace_dir": local_file_path if (local_file_path and Path(local_file_path).is_dir()) else "",
                 "local_file_path": local_file_path,
                 "attachments": [local_file_path] if local_file_path else [],
-                "linked_source": {
+                "linked_source": None if local else {
                     "kind": kind,
                     "item_id": item_id,
                     "container_id": container_id,
@@ -2031,10 +2124,16 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                     "last_remote_notes": notes_text,
                 },
                 "owners": ["Boss", "Antigravity"],
-                "provenance": f"微信采集智能识别·{'Google 日历' if kind == 'event' else 'Google Tasks'}·{container_name}",
+                "provenance": ("微信采集智能识别·本地" if local else
+                               f"微信采集智能识别·{'Google 日历' if kind == 'event' else 'Google Tasks'}·{container_name}"),
             }
+            if local:
+                card["deadline_at"] = (due_for_card or "")[:10]
+                card["local_schedule"] = {"kind": kind, "start_at": due_for_card, "end_at": end_at, "location": location}
             card["action_graph"] = materialize_graph_from_legacy(card["next_actions"], card["blockers"])
             card["next_actions"], card["blockers"] = project_graph_to_legacy_fields(card["action_graph"])
+            if local:
+                return {"idx": idx, "card": card, "adopted": {"id": pid, "summary": summary, "kind": kind, "local": True}}
             if kind == "event":
                 cache_item = {
                     "kind": "event",
@@ -2099,8 +2198,11 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
                 doc = load_json(PROJECTS_JSON)
                 doc["categories"] = get_categories(doc)
                 projects = doc.setdefault("projects", [])
+                existing_ids = {p["id"] for p in projects}
                 for c in reversed(created_cards):
-                    projects.insert(0, c)
+                    if c["id"] not in existing_ids:
+                        projects.insert(0, c)
+                        existing_ids.add(c["id"])
                 stamp = dt.datetime.now().strftime("%m-%d %H:%M")
                 for app in appended_targets:
                     tcard = next((p for p in projects if p.get("id") == app["target_pid"]), None)
@@ -2177,7 +2279,14 @@ def main() -> None:
         cleanup_stale_tmp_files()
         if not PROJECTS_JSON.exists():
             initial_state = {"version": "2.0", "categories": get_categories({}), "projects": []}
-            if not TEST_MODE and PROJECTS_SAMPLE_JSON.is_file():
+            if COMMERCIAL:
+                initial_state["categories"] = [
+                    {"id": "workbench", "name": "工作", "color": "#1F5EFF"},
+                    {"id": "study", "name": "学习", "color": "#16A34A"},
+                    {"id": "projects", "name": "项目", "color": "#7C3AED"},
+                    {"id": "life", "name": "生活", "color": "#C026D3"},
+                ]
+            if not TEST_MODE and not COMMERCIAL and PROJECTS_SAMPLE_JSON.is_file():
                 initial_state = load_json(PROJECTS_SAMPLE_JSON)
             atomic_write_json(PROJECTS_JSON, initial_state)
             PROJECTS_MD.write_text(render_projects_markdown(initial_state), encoding="utf-8")
@@ -2196,6 +2305,8 @@ def main() -> None:
         )
         LOGGER.info(msg)
         print(msg, flush=True)
+        if COMMERCIAL:
+            start_wechat_schedule(run_wechat_follow_up)
         server.serve_forever()
 
 
