@@ -139,7 +139,7 @@ from action_graph import (
 )
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog  # noqa: E402
 from onboarding import (detect_agents, generate_for_route, install_skill,
-                        install_wechat_collector, routing_for, save_step,
+                        install_wechat_collector, routing_all, routing_for, save_step,
                         settings as onboarding_settings, start_wechat_schedule,
                         status as onboarding_status)
 from commercial_google import begin as begin_google, finish as finish_google
@@ -406,6 +406,11 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             if msg and msg not in warnings:
                 warnings.append(msg)
 
+    assistant_map = {"Codex CLI": "Codex", "Claude Code": "Claude", "Gemini CLI": "Gemini",
+                     "Antigravity": "Antigravity", "Cursor": "Cursor", "DeepSeek": "DeepSeek",
+                     "Kimi": "Kimi", "Claude": "Claude"}
+    assistant_agents = list(dict.fromkeys(
+        assistant_map[key] for key in (onboarding_settings().get("tools") or []) if key in assistant_map))
     human_brief = read_latest_matching(BRIEFS_DIR, "*_human.md")
     agent_brief = read_latest_matching(BRIEFS_DIR, "*_agent.md")
     att_raw = read_latest_matching(WECHAT_DIR, "*_attachments.md")
@@ -416,6 +421,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "projects_updated_at": proj_doc.get("updated_at"),
         "categories": categories,
         "projects": out_projects,
+        "assistant_agents": assistant_agents or ALLOWED_AGENTS,
         "calendar_events": events,
         "tasks": tasks_data,
         "human_brief": human_brief,
@@ -1204,16 +1210,23 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if COMMERCIAL and body.get("local_schedule") is True:
                     date = new_item["deadline_at"]
                     start = str(body.get("start_at") or date)
+                    end = str(body.get("end_at") or "")
                     try:
                         dt.date.fromisoformat(date)
                         if start != date:
                             dt.datetime.fromisoformat(start)
                             if len(start) != 16 or not start.startswith(date + "T"):
                                 raise ValueError("Invalid start time.")
+                        if end:
+                            dt.datetime.fromisoformat(end)
+                            if len(end) != 16 or not end.startswith(date + "T"):
+                                raise ValueError("Invalid end time.")
                     except ValueError:
                         self.send_json(400, {"error": "日期与时间"})
                         return
-                    new_item["local_schedule"] = {"kind": "event", "start_at": start, "end_at": "", "location": ""}
+                    new_item["local_schedule"] = {
+                        "kind": str(body.get("schedule_kind") or "event")[:20],
+                        "start_at": start, "end_at": end, "location": ""}
                 if isinstance(body.get("action_graph"), dict):
                     new_item["action_graph"] = normalize_action_graph(body["action_graph"])
                 else:
@@ -1459,8 +1472,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         profile_snip = USER_PROFILE_MD.read_text(encoding="utf-8", errors="replace")[:2200] if USER_PROFILE_MD.exists() else ""
         routing_snip = AGENT_ROUTING_MD.read_text(encoding="utf-8", errors="replace")[:3200] if AGENT_ROUTING_MD.exists() else ""
-        task_type = body.get("task_type", "organize")
-        matrix = routing_for(task_type, bool(scope_meta)) if COMMERCIAL else ""
+        task_type = str(body.get("task_type") or "").strip()
+        if COMMERCIAL:
+            matrix = routing_all() if not task_type else routing_for(task_type, bool(scope_meta))
+        else:
+            matrix = ""
         if matrix:
             routing_snip = matrix
         skill_catalog = [{"name": s["name"], "desc": s["description"][:180]} for s in candidate_skills]
@@ -1600,7 +1616,7 @@ Boss 补充指令：{scope_objective}
         if body.get("local") is True or (COMMERCIAL and body.get("online") is not True):
             ok, llm_out, model_used = False, "已选择本地提示词", ""
         elif COMMERCIAL:
-            ok, llm_out, model_used = generate_for_route(task_type, meta_prompt)
+            ok, llm_out, model_used = generate_for_route(task_type or "organize", meta_prompt)
         else:
             ok, llm_out, model_used = call_llm_with_meta(meta_prompt, timeout=110, prefer_model="deepseek-v4.1-flash-1017")
         if ok:
@@ -1965,7 +1981,10 @@ Boss 的问题：{question}"""
             self.send_json(404, {"error": "wechat_collector.py not found"})
             return
         try:
-            rc, out, err = run_cmd([PYTHON_EXE, str(WECHAT_COLLECTOR)], timeout=600)
+            command = [PYTHON_EXE, str(WECHAT_COLLECTOR)]
+            if COMMERCIAL:
+                command.append("--no-bind")
+            rc, out, err = run_cmd(command, timeout=600)
         except Exception as exc:  # noqa: BLE001 - 超时/启动失败也要回结构化错误
             self.send_json(500, {"ok": False, "error": f"采集进程启动或执行异常：{exc}"})
             return

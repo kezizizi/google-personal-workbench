@@ -6,6 +6,7 @@ import datetime as dt
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -267,8 +268,29 @@ def status():
 def save_step(step, body):
     if step == "messages":
         frequency = body.get("frequency")
-        if frequency not in {"manual", "two_hours", "morning_evening"}:
+        if frequency not in {"manual", "two_hours", "morning_evening", "custom"}:
             raise ValueError("请选择采集频率。")
+        custom_mode = str(body.get("custom_mode") or "hours")
+        custom_hours = 0
+        custom_times = []
+        if frequency == "custom":
+            if custom_mode not in {"hours", "times"}:
+                raise ValueError("请选择自定义采集方式。")
+            if custom_mode == "hours":
+                try:
+                    custom_hours = int(body.get("custom_hours"))
+                except (TypeError, ValueError):
+                    raise ValueError("请填写小时数。") from None
+                if not 1 <= custom_hours <= 23:
+                    raise ValueError("小时数需在 1 到 23 之间。")
+            else:
+                for item in (body.get("custom_times") or []):
+                    text = str(item).strip()
+                    if re.fullmatch(r"\d{1,2}", text) and 0 <= int(text) <= 23:
+                        custom_times.append(int(text))
+                custom_times = sorted(set(custom_times))
+                if not custom_times:
+                    raise ValueError("请填写每天采集的整点。")
         requested = body.get("wechat") is True
         cli = discover_wechat() if requested else None
         if cli:
@@ -277,7 +299,8 @@ def save_step(step, body):
                 "dynamic_context": {"enabled": True},
             })
         update_settings(step=2, message_source="wechat" if requested else "manual",
-                        wechat=bool(cli), frequency=frequency,
+                        wechat=bool(cli), frequency=frequency, custom_mode=custom_mode,
+                        custom_hours=custom_hours, custom_times=custom_times,
                         wechat_automation=bool(cli and body.get("automation") is True))
         return {"wechat": bool(cli), "fallback": requested and not cli}
     if step == "ai":
@@ -298,6 +321,8 @@ def save_step(step, body):
             routing[kind] = {"agent": agents[0] if agents else "手动选择",
                              "agents": agents, "model": model}
         routing["_roles"] = {kind: name for kind, name in roles.items() if kind not in ROLES}
+        routing["_disabled_tasks"] = [kind for kind in (body.get("disabled_tasks") or [])
+                                      if isinstance(kind, str) and kind in ROLES]
         current = settings()
         builtin = body.get("builtin_provider", current.get("builtin_provider", ""))
         builtin = builtin if builtin in selected and AI.get(builtin, ("", ""))[0] else ""
@@ -355,6 +380,31 @@ def save_step(step, body):
         (INSTALL_DIR / "demo-workspace").mkdir(exist_ok=True)
         return {}
     raise ValueError("Unknown onboarding step.")
+
+
+def routing_all():
+    """Render every configured role preference, used when no task type is chosen."""
+    if not ROUTING.exists():
+        return ""
+    matrix = load_json(ROUTING)
+    names = dict(ROLES)
+    names.update({key: value for key, value in (matrix.get("_roles") or {}).items()
+                  if isinstance(value, str) and value.strip()})
+    disabled = {str(item) for item in (matrix.get("_disabled_tasks") or [])}
+    lines = []
+    for kind, label in names.items():
+        if kind in disabled:
+            continue
+        row = matrix.get(kind, {})
+        agents = [agent for agent in (row.get("agents") or []) if agent]
+        if not agents and row.get("agent") and row.get("agent") != "手动选择":
+            agents = [row["agent"]]
+        model = row.get("model")
+        if agents:
+            lines.append(f"- {label}：{'、'.join(agents)}" + (f"；模型 {model}" if model else ""))
+        elif model:
+            lines.append(f"- {label}：模型 {model}")
+    return "\n".join(lines)
 
 
 def routing_for(kind, scoped=False):
@@ -450,8 +500,14 @@ def collect_wechat():
 def run_scheduled_wechat(now, follow_up):
     value = settings()
     frequency = value.get("frequency")
-    due = ((frequency == "two_hours" and now.hour % 2 == 0)
-           or (frequency == "morning_evening" and now.hour in {9, 21}))
+    if frequency == "custom" and value.get("custom_mode") == "times":
+        due = now.hour in {int(item) for item in (value.get("custom_times") or [])}
+    elif frequency == "custom":
+        hours = int(value.get("custom_hours") or 0)
+        due = bool(hours) and now.hour % hours == 0
+    else:
+        due = ((frequency == "two_hours" and now.hour % 2 == 0)
+               or (frequency == "morning_evening" and now.hour in {9, 21}))
     slot = now.strftime("%Y-%m-%d %H")
     if not value.get("wechat") or not due or slot == value.get("wechat_schedule_slot"):
         return None
