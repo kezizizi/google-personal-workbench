@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import urllib.error
@@ -25,7 +26,6 @@ AI = {
     "Gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", "x-goog-api-key"),
     "ChatGPT": ("https://api.openai.com/v1/models", "Authorization"),
     "OpenAI 兼容": ("https://api.openai.com/v1/models", "Authorization"),
-    "Coding Plan": ("https://coding.dashscope.aliyuncs.com/apps/anthropic/v1/models", "Authorization"),
     "Claude": ("https://api.anthropic.com/v1/models?limit=1", "x-api-key"),
     "DeepSeek": ("https://api.deepseek.com/models", "Authorization"),
     "Kimi": ("https://api.moonshot.cn/v1/models", "Authorization"),
@@ -44,7 +44,6 @@ PRESET = dict(zip(ROLES, ("Codex CLI", "Claude", "Gemini", "DeepSeek", "ChatGPT"
 CHAT_ENDPOINTS = {
     "ChatGPT": "https://api.openai.com/v1/chat/completions",
     "OpenAI 兼容": "https://api.openai.com/v1/chat/completions",
-    "Coding Plan": "https://coding.dashscope.aliyuncs.com/v1/chat/completions",
     "Claude": "https://api.anthropic.com/v1/messages",
     "DeepSeek": "https://api.deepseek.com/v1/chat/completions",
     "Kimi": "https://api.moonshot.cn/v1/chat/completions",
@@ -148,7 +147,78 @@ def probe_provider(provider, value, endpoint=""):
 
 
 def discover_wechat():
+    candidates = [os.environ.get("WECHAT_CLI_PATH", ""), settings().get("wechat_cli_path", "")]
+    try:
+        candidates.append(load_json(CONFIG / "wechat.json").get("wechat_cli", ""))
+    except (OSError, ValueError):
+        pass
+    for path in candidates:
+        if path and Path(path).is_file():
+            return path
     return shutil.which("wechat-cli.exe") or shutil.which("wechat-cli")
+
+
+AGENT_COMMANDS = {
+    "Codex": ("codex",),
+    "Claude Code": ("claude",),
+    "Gemini CLI": ("gemini",),
+    "Antigravity": ("antigravity",),
+    "Cursor": ("cursor",),
+    "Orca": ("orca",),
+}
+
+
+def detect_agents():
+    """Report local CLI agents found on PATH without launching them."""
+    found = []
+    for label, commands in AGENT_COMMANDS.items():
+        for command in commands:
+            path = shutil.which(command) or shutil.which(command + ".exe")
+            if path:
+                found.append({"label": label, "command": command, "path": path})
+                break
+    return {"installed": found, "orca_available": bool(get_orca_bin())}
+
+
+def install_wechat_collector(dry_run=False):
+    """Run the bundled installer and surface its final JSON status."""
+    current = discover_wechat()
+    if current and not dry_run:
+        return {"state": "ready", "message": "微信采集工具已就绪", "tool": current}
+    script = Path(os.environ.get("WORKBENCH_INSTALL_SCRIPT")
+                  or SCRIPTS_DIR / "install_wechat_collector.ps1")
+    if os.name != "nt":
+        return {"state": "unsupported", "message": "本机自动安装仅在 Windows 上可用", "tool": ""}
+    if not script.is_file():
+        return {"state": "missing", "message": "未找到安装脚本", "tool": ""}
+    command = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+               "-File", str(script), "-Json"]
+    if dry_run:
+        command.append("-DryRun")
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=240)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"state": "error", "message": "安装脚本执行失败", "tool": ""}
+    payload = {}
+    for line in reversed((result.stdout or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                payload = json.loads(line)
+                break
+            except ValueError:
+                continue
+    state = str(payload.get("state") or ("ready" if result.returncode == 0 else "error"))[:32]
+    message = str(payload.get("message") or ("安装完成" if state == "ready" else "安装未完成"))[:120]
+    tool = str(payload.get("tool") or "")
+    if tool and Path(tool).is_file():
+        update_settings(wechat_cli_path=tool)
+        atomic_write_json(CONFIG / "wechat.json", {
+            "wechat_cli": tool, "dynamic_groups": {"enabled": True},
+            "dynamic_context": {"enabled": True},
+        })
+    return {"state": state, "message": message, "tool": tool}
 
 
 def status():
@@ -185,15 +255,25 @@ def save_step(step, body):
     if step == "ai":
         selected = [name for name in AI if name in body.get("selected", [])]
         matrix = body.get("routing", {})
+        roles = dict(ROLES)
+        for kind, name in (body.get("roles") or {}).items():
+            if isinstance(kind, str) and isinstance(name, str) and name.strip() and kind.startswith("custom_"):
+                roles[kind] = name.strip()[:40]
         routing = {}
-        for kind in ROLES:
+        for kind in roles:
             row = matrix.get(kind, {})
-            agent = row.get("agent", "")
+            agents = [agent for agent in row.get("agents", []) if agent in selected]
+            if not agents and row.get("agent") in selected:
+                agents = [row["agent"]]
+            agents = list(dict.fromkeys(agents))[:6]
             model = str(row.get("model", "")).strip()[:100]
-            routing[kind] = {"agent": agent if agent in selected else "手动选择", "model": model}
-        builtin = body.get("builtin_provider")
+            routing[kind] = {"agent": agents[0] if agents else "手动选择",
+                             "agents": agents, "model": model}
+        routing["_roles"] = {kind: name for kind, name in roles.items() if kind not in ROLES}
+        current = settings()
+        builtin = body.get("builtin_provider", current.get("builtin_provider", ""))
         builtin = builtin if builtin in selected and AI.get(builtin, ("", ""))[0] else ""
-        model = str(body.get("builtin_model", "")).strip()[:100]
+        model = str(body.get("builtin_model", current.get("builtin_model", ""))).strip()[:100]
         changes = {}
         if "provider" in body and AI.get(body["provider"], ("", ""))[0]:
             changes["provider"] = body["provider"]
@@ -202,9 +282,11 @@ def save_step(step, body):
         with LOCK:
             if body.get("preserve_routes") is True and ROUTING.exists():
                 previous = load_json(ROUTING)
-                for kind in ROLES.keys() - matrix.keys():
+                for kind in roles.keys() - matrix.keys():
                     if kind in previous:
                         routing[kind] = previous[kind]
+                if previous.get("_roles"):
+                    routing["_roles"] = {**previous["_roles"], **routing["_roles"]}
             atomic_write_json(ROUTING, routing)
             update_settings(step=3, tools=selected, builtin_provider=builtin, builtin_model=model,
                             orca=bool(body.get("orca") is True and get_orca_bin()), **changes)
@@ -222,14 +304,14 @@ def save_step(step, body):
             return {"saved": False}
         value = secret or credential(provider)
         endpoint = ""
-        if provider in {"OpenAI 兼容", "Coding Plan"}:
+        if provider == "OpenAI 兼容":
             endpoint = custom_endpoint(body.get("custom_api", settings().get("custom_api", "")))
         connected = probe_provider(provider, value, endpoint) if endpoint else probe_provider(provider, value)
         if not connected:
             raise ValueError("连接失败。请检查密钥、账号权限和网络。")
         if secret:
             save_credential(provider, secret)
-        if "custom_api" in body and provider in {"OpenAI 兼容", "Coding Plan"}:
+        if "custom_api" in body and provider == "OpenAI 兼容":
             update_settings(custom_api=endpoint)
         return {"connected": True, "saved": bool(value)}
     if step == "schedule":
@@ -250,17 +332,21 @@ def save_step(step, body):
 def routing_for(kind, scoped=False):
     if not ROUTING.exists():
         return ""
-    selected = ROLES.get(kind)
-    if not selected:
-        return ""
     matrix = load_json(ROUTING)
+    names = dict(ROLES)
+    names.update({key: value for key, value in (matrix.get("_roles") or {}).items()
+                  if isinstance(value, str) and value.strip()})
+    if kind not in names:
+        return ""
     lines = []
     for role in (kind, "review") if kind != "review" and not scoped else (kind,):
         row = matrix.get(role, {})
-        agent = row.get("agent")
-        if agent and agent != "手动选择":
+        agents = [agent for agent in (row.get("agents") or []) if agent]
+        if not agents and row.get("agent") and row.get("agent") != "手动选择":
+            agents = [row["agent"]]
+        if agents:
             model = row.get("model")
-            lines.append(f"- {ROLES[role]}：{agent}" + (f"（{model}）" if model else ""))
+            lines.append(f"- {names[role]}：{'、'.join(agents)}" + (f"（{model}）" if model else ""))
     return "\n".join(lines)
 
 
@@ -272,7 +358,7 @@ def generate_for_provider(provider, model, prompt, timeout=55):
             return _call_gemini_rest_with_model(prompt, value, timeout, model_name=model,
                                                opener=urllib.request.build_opener(NoRedirect()).open)
     endpoint = CHAT_ENDPOINTS.get(provider)
-    if provider in {"OpenAI 兼容", "Coding Plan"}:
+    if provider == "OpenAI 兼容":
         custom = settings().get("custom_api")
         if custom:
             endpoint = custom + "/chat/completions"

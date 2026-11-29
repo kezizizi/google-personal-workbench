@@ -7,16 +7,28 @@ const notice = "周三下午两点开项目复盘会，请提前整理上周数�
 const milestones = [
   "已生成事务卡：周三项目复盘会准备",
   "已按你的分工生成结构化派单提示词",
-  "已模拟回收执行结果并写入卡片进展",
+  "已回收执行结果并写入卡片进展",
 ];
-const providers = ["DeepSeek", "Gemini", "OpenAI 兼容", "Coding Plan"];
-const roles = {
-  code: ["写代码与改工程", {Codex: "Codex CLI", "Claude Code": "Claude Code", Cursor: "Cursor"}],
-  writing: ["写文案与做策划", {Gemini: "Gemini", Claude: "Claude", DeepSeek: "DeepSeek"}],
-  research: ["查资料与整理汇总", {DeepSeek: "DeepSeek", Gemini: "Gemini", Kimi: "Kimi"}],
+const providers = ["DeepSeek", "Gemini", "OpenAI 兼容"];
+const assistants = {
+  "Codex CLI": "Codex",
+  "Claude Code": "Claude Code",
+  "Gemini CLI": "Gemini CLI",
+  "Antigravity": "Antigravity",
+  "Cursor": "Cursor",
+  "DeepSeek": "DeepSeek",
+  "Kimi": "Kimi",
+  "Claude": "Claude",
 };
+const tasks = {
+  code: "写代码与改工程",
+  writing: "写文案与做策划",
+  research: "查资料与整理汇总",
+};
+const agentAlias = {"Codex CLI": "Codex", "Claude Code": "Claude", "Gemini CLI": "Gemini"};
 const frequencies = {manual: "仅手动", two_hours: "每两小时", morning_evening: "早晚各一次"};
-const services = {calendar: "授权谷歌日历", tasks: "授权 Tasks", drive: "授权云盘"};
+const googleServices = {calendar: "日历", tasks: "Tasks", drive: "云盘"};
+const googlePrompt = "请帮我创建一个谷歌桌面应用 OAuth 凭据：打开 https://console.cloud.google.com/apis/credentials，新建 OAuth 客户端 ID，应用类型选择桌面应用，启用 Google Calendar API、Tasks API 与 Drive API，然后下载 JSON 凭据文件发给我。";
 const sample = "ONBOARDING-MEETING";
 let state;
 let drafts = {};
@@ -58,6 +70,11 @@ function chips(name, options, chosen) {
       ${value === chosen ? "checked" : ""}><span>${escape(label)}</span></label>`).join("");
 }
 
+function checkChip(name, value, label, checked) {
+  return `<label class="paper-chip"><input type="checkbox" name="${name}" value="${escape(value)}"
+    ${checked ? "checked" : ""}><span>${escape(label)}</span></label>`;
+}
+
 function option(name, value, current, title, description, disabled = false) {
   return `<label class="paper-option"><input type="radio" name="${name}" value="${value}"
     ${current === value ? "checked" : ""} ${disabled ? "disabled" : ""}>
@@ -66,6 +83,10 @@ function option(name, value, current, title, description, disabled = false) {
 
 function value(name) {
   return screen.querySelector(`[name="${name}"]:checked`)?.value || "";
+}
+
+function checkedValues(name) {
+  return [...screen.querySelectorAll(`[name="${name}"]:checked`)].map((element) => element.value);
 }
 
 function paperCard(title, blocks) {
@@ -90,18 +111,27 @@ function preview(step) {
       ${automated ? "微信消息自动变成候选卡片" : "粘贴一段话变成事务卡"}
       <blockquote>${notice}</blockquote></div><span class="paper-arrow" aria-hidden="true">↓</span>${sampleCard()}</div>`;
   } else if (step === 2) {
-    const blocks = Object.entries(roles).map(([id, [title, agents]]) => {
-      const chosen = value(id);
-      const label = Object.keys(agents).find(name => agents[name] === chosen);
-      return [title, label || "手动复制"];
-    });
-    content = paperCard("一键派单效果预览", blocks);
+    const input = drafts.ai;
+    const rows = input.assistants.length
+      ? input.assistants.map((key) => {
+        const assigned = Object.entries(input.assignments)
+          .filter(([, agents]) => agents.includes(key))
+          .map(([id]) => tasks[id] || input.custom.find((item) => item.id === id)?.name || "");
+        return [assistants[key], assigned.filter(Boolean).join("、") || "—"];
+      })
+      : [["助手", "—"]];
+    content = paperCard("一键派单效果预览", rows);
   } else if (step === 3) {
     content = value("schedule") === "google"
       ? paperCard("连接谷歌日历与云盘", [["日程", "与谷歌日历双向同步"], ["Tasks", "待办双向同步"], ["云盘", "备份到云端"]])
       : paperCard("本机日程", [["周三 14:00", "周三项目复盘会准备"], ["周三 18:00", "把复盘结论发到群里"]]);
   } else if (step === 4) {
-    content = progress ? sampleCard(progress === 3) : `<blockquote class="paper-inset">${notice}</blockquote>`;
+    if (!progress) {
+      content = `<blockquote class="paper-inset">${notice}</blockquote>`;
+    } else {
+      content = `<div class="paper-preview-flow">${sampleCard(progress === 3)}
+        ${drafts.prompt ? `<pre class="paper-prompt">${escape(drafts.prompt)}</pre>` : ""}</div>`;
+    }
   }
   byId("setup-preview").innerHTML = content;
 }
@@ -116,7 +146,6 @@ function frame(step, title, subtitle, body, next, secondary = "") {
   screen.innerHTML = `<header class="setup-header">
     <ol class="setup-steps">${steps.map((name, index) =>
       `<li${index === step ? ' aria-current="step"' : ""}>${name}</li>`).join("")}</ol>
-    <button class="paper-link" id="setup-geek" type="button" aria-expanded="false">极客自定义</button>
   </header><div class="setup-layout">
     <main class="setup-form"><h1 id="setup-title" tabindex="-1">${title}</h1>
       <p class="setup-subtitle">${subtitle}</p>${body}
@@ -132,16 +161,6 @@ function frame(step, title, subtitle, body, next, secondary = "") {
   setBackgroundInert(true);
   screen.scrollTop = 0;
   byId("setup-title").focus({preventScroll: true});
-  byId("setup-geek").onclick = () => {
-    if (step !== 2) {
-      render(2, step);
-      byId("setup-geek").click();
-      return;
-    }
-    const advanced = byId("setup-advanced");
-    advanced.open = !advanced.open;
-    if (advanced.open) advanced.scrollIntoView({block: "nearest"});
-  };
   preview(step);
 }
 
@@ -162,8 +181,9 @@ function welcome() {
 function messages() {
   const settings = state.settings;
   const current = drafts.source || settings.message_source || (settings.step && !settings.wechat ? "manual" : "wechat");
-  const status = state.wechat_available ? '<span class="paper-success">微信采集工具已就绪</span>'
-    : '<a href="https://github.com/chaunsin/wechat-cli" target="_blank" rel="noopener noreferrer">尚未安装采集工具，可先用下方手动模式，或点此查看安装指南</a>';
+  const status = state.wechat_available
+    ? '<span class="paper-success">微信采集工具已就绪</span>'
+    : '<span id="wechat-status"><span class="paper-status-text">尚未安装微信采集工具</span><button class="paper-button" id="install-wechat" type="button">一键安装并配置采集工具</button><span id="install-wechat-status" role="status"></span></span>';
   frame(1, "平时工作消息主要来自哪里", "选一种方式开始，之后随时可改", `
     <div class="setup-options">
       <div class="paper-message-option">${option("source", "wechat", current, "自动整理微信待办", "定时扫描微信消息，自动生成候选卡片与日报")}
@@ -182,34 +202,80 @@ function messages() {
   };
   update();
   screen.querySelector(".setup-options").onchange = update;
+  const install = byId("install-wechat");
+  if (install) {
+    install.onclick = async () => {
+      const note = byId("install-wechat-status");
+      install.disabled = true;
+      install.textContent = "正在安装";
+      note.textContent = "";
+      try {
+        const result = await request("/api/setup/install-wechat-collector", {});
+        if (result.state === "ready") {
+          state.wechat_available = true;
+          byId("wechat-status").innerHTML = '<span class="paper-success">微信采集工具已就绪</span>';
+        } else {
+          byId("install-wechat").textContent = "一键安装并配置采集工具";
+          byId("install-wechat-status").textContent = result.message || "";
+        }
+      } catch (error) {
+        install.textContent = "一键安装并配置采集工具";
+        note.textContent = error.message;
+      } finally {
+        install.disabled = false;
+      }
+    };
+  }
   action("setup-next", async () => {
     await request("/api/setup/messages", {wechat: drafts.source === "wechat", frequency: drafts.frequency, automation: true});
     render(2);
   });
 }
 
+function assignmentChips(id) {
+  const chosen = drafts.ai.assignments[id] || [];
+  return drafts.ai.assistants.map((key) =>
+    checkChip("task-" + id, key, assistants[key], chosen.includes(key))).join("");
+}
+
+function taskRow(id, title) {
+  return `<fieldset id="task-row-${id}"><legend>${escape(title)}</legend>
+    <div class="paper-chips" id="task-chips-${id}">${assignmentChips(id)}</div></fieldset>`;
+}
+
 function ai(returnStep) {
   const settings = state.settings;
+  const routing = state.routing || {};
+  const customRoles = routing._roles || {};
   const input = drafts.ai || {
-    provider: settings.provider || (settings.builtin_provider === "ChatGPT" ? "OpenAI 兼容" : settings.builtin_provider) || "DeepSeek",
-    routes: Object.fromEntries(Object.entries(roles).map(([id, [, agents]]) => {
-      const saved = state.routing[id]?.agent || state.preset[id];
-      return [id, Object.values(agents).includes(saved) ? saved : ""];
-    })),
-    models: Object.fromEntries(Object.keys(roles).map(id => [id, state.routing[id]?.model || ""])),
-    delivery: settings.orca && state.orca_available ? "orca" : "local",
-    builtin: settings.builtin_provider || "",
-    model: settings.builtin_model || "",
+    provider: providers.includes(settings.provider) ? settings.provider : "DeepSeek",
     endpoint: settings.custom_api || "",
+    assistants: (settings.tools || []).filter((key) => assistants[key]),
+    assignments: Object.fromEntries(Object.keys(tasks).map((id) => {
+      const row = routing[id] || {};
+      const saved = row.agents || (row.agent && row.agent !== "手动选择" ? [row.agent] : []);
+      return [id, saved.filter((agent) => assistants[agent])];
+    })),
+    custom: Object.entries(customRoles).map(([id, name]) => ({id, name})),
+    delivery: settings.orca && state.orca_available ? "orca" : "local",
   };
-  const orcaHint = state.orca_available ? "已检测到 Orca，可直接自动派单"
-    : '<a class="paper-download" href="https://github.com/stablyai/orca/releases/latest/download/orca-windows-setup.exe" target="_blank" rel="noopener noreferrer">尚未安装 Orca，点此一键下载并按引导登录模型</a>';
-  const orcaOption = option("delivery", "orca", input.delivery, "连接 Orca 自动派单", orcaHint, !state.orca_available);
-  const available = Object.keys(state.catalog).filter(key => state.catalog[key]);
-  frame(2, "连接你的 AI 助手", "填入常用模型密钥，并为不同任务指定顺手的助手", `
+  for (const item of input.custom) {
+    input.assignments[item.id] = (routing[item.id]?.agents || []).filter((agent) => assistants[agent]);
+  }
+  drafts.ai = input;
+  const orcaDesc = state.orca_available
+    ? "已检测到 Orca，可直接自动派单"
+    : "尚未检测到 Orca，可一键检测本机助手或下载 Orca";
+  const orcaAction = state.orca_available ? ""
+    : `<div class="paper-inline-actions"><button class="paper-button" id="detect-agents" type="button">检测本机助手</button>
+      <a class="paper-button" href="https://github.com/stablyai/orca/releases" target="_blank" rel="noopener noreferrer">下载 Orca</a></div>`;
+  frame(2, "连接你的 AI 助手", "配置内置主力模型，并按习惯指定顺手的助手", `
     <section class="paper-section">
       <h2>填入主力模型密钥</h2>
-      <div class="paper-chips">${chips("provider", Object.fromEntries(providers.map(key => [key, key])), input.provider)}</div>
+      <p class="paper-note">内置主力模型用于把粘贴的聊天或邮件整理成事务卡、定时分析微信消息，并生成每日简报。</p>
+      <div class="paper-chips" id="provider-chips">${chips("provider", Object.fromEntries(providers.map((key) => [key, key])), input.provider)}</div>
+      <label class="paper-field" id="endpoint-field" ${input.provider === "OpenAI 兼容" ? "" : "hidden"}>接口地址
+        <input id="setup-endpoint" type="url" maxlength="300" placeholder="https://api.openai.com/v1" value="${escape(input.endpoint)}"></label>
       <form id="setup-key-form" class="paper-key-form">
         <label>API 密钥<input type="password" id="setup-key" autocomplete="off" maxlength="4096"></label>
         <button class="paper-button" id="setup-test" type="submit">测试并保存</button>
@@ -217,58 +283,109 @@ function ai(returnStep) {
       <button class="paper-link" id="setup-skip-key" type="button">先跳过，稍后再填</button>
     </section>
     <section class="paper-section" id="setup-roles">
-      ${Object.entries(roles).map(([id, [title, agents]]) => `<fieldset><legend>${title}</legend>
-        <div class="paper-chips">${chips(id, {...Object.fromEntries(Object.entries(agents).map(([label, key]) => [key, label])), "": "手动复制"}, input.routes[id])}</div></fieldset>`).join("")}
+      <h3>选择常用 AI 助手与任务分工</h3>
+      <fieldset>
+        <legend>先选你常用的 AI 助手</legend>
+        <div class="paper-chips" id="setup-assistants">
+          ${Object.entries(assistants).map(([key, label]) =>
+            checkChip("assistants", key, label, input.assistants.includes(key))).join("")}
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>为常见任务指定助手</legend>
+        <div id="task-rows">
+          ${Object.entries(tasks).map(([id, title]) => taskRow(id, title)).join("")}
+          ${input.custom.map((item) => taskRow(item.id, item.name)).join("")}
+        </div>
+        <form id="custom-task-form" class="paper-inline-form">
+          <input id="custom-task-name" maxlength="40" placeholder="任务名称">
+          <button class="paper-button" type="submit">添加自定义任务</button>
+        </form>
+      </fieldset>
+      <p class="paper-hint" id="single-hint" ${input.assistants.length === 1 ? "" : "hidden"}>只用单个助手时，工作台会自动生成结构化派单提示词</p>
     </section>
     <section class="paper-section">
       <h2>任务派发方式</h2>
       <div class="paper-two">
-        ${option("delivery", "local", input.delivery, "仅本机辅助", "一键生成提示词，复制给任意 AI")}
-        <div class="paper-orca-option">${orcaOption}</div>
+        ${option("delivery", "local", input.delivery, "仅生成派单提示词", "默认直接生成结构化提示词，复制即可使用")}
+        <div class="paper-orca-option">
+          ${option("delivery", "orca", input.delivery, "连接 Orca 自动派单", orcaDesc, !state.orca_available)}
+          ${orcaAction}
+        </div>
       </div>
-    </section>
-    <details id="setup-advanced" class="paper-section"><summary>极客自定义</summary>
-      ${Object.entries(roles).map(([id, [title]]) => `<label>${title} · 具体模型 ID
-        <input id="model-${id}" maxlength="100" value="${escape(input.models[id])}"></label>`).join("")}
-      <label>自定义接口地址<input id="setup-endpoint" type="url" value="${escape(input.endpoint)}"></label>
-      <label>内置简报模型<select id="setup-builtin"><option value=""></option>
-        ${available.map(key => `<option ${key === input.builtin ? "selected" : ""}>${escape(key)}</option>`).join("")}</select></label>
-      <label>具体模型 ID<input id="setup-builtin-model" maxlength="100" value="${escape(input.model)}"></label>
-    </details>`, "下一步，设置日程", "上一步");
-  const update = () => {
-    const routes = Object.fromEntries(Object.keys(roles).map(id => [id, value(id)]));
-    const models = Object.fromEntries(Object.keys(roles).map(id => [
-      id, routes[id] === input.routes[id] ? byId("model-" + id).value : "",
-    ]));
-    for (const [id, model] of Object.entries(models)) byId("model-" + id).value = model;
-    Object.assign(input, {
-      routes, models, provider: value("provider") || input.provider, delivery: value("delivery"),
-      builtin: byId("setup-builtin").value, model: byId("setup-builtin-model").value.trim(),
-      endpoint: byId("setup-endpoint").value.trim(),
-    });
-    drafts.ai = input;
+    </section>`, "下一步，设置日程", "上一步");
+  const collectAssistants = () => {
+    input.assistants = checkedValues("assistants");
+    for (const id of Object.keys(input.assignments)) {
+      input.assignments[id] = (input.assignments[id] || []).filter((agent) => input.assistants.includes(agent));
+    }
+  };
+  const collectAssignments = () => {
+    input.assignments = Object.fromEntries(Object.keys(input.assignments).map((id) =>
+      [id, checkedValues("task-" + id).filter((agent) => input.assistants.includes(agent))]));
+  };
+  const refreshTasks = () => {
+    for (const id of Object.keys(input.assignments)) {
+      const box = byId("task-chips-" + id);
+      if (box) box.innerHTML = assignmentChips(id);
+    }
+    byId("single-hint").hidden = input.assistants.length !== 1;
     preview(2);
   };
-  screen.querySelector(".setup-form").onchange = update;
-  const advanced = byId("setup-advanced");
-  advanced.ontoggle = () => byId("setup-geek").setAttribute("aria-expanded", String(advanced.open));
-  byId("setup-key-form").onsubmit = async event => {
+  byId("setup-assistants").onchange = () => {
+    collectAssistants();
+    refreshTasks();
+  };
+  byId("task-rows").onchange = () => {
+    collectAssignments();
+    preview(2);
+  };
+  byId("provider-chips").onchange = () => {
+    input.provider = value("provider") || input.provider;
+    byId("endpoint-field").hidden = input.provider !== "OpenAI 兼容";
+  };
+  byId("custom-task-form").onsubmit = (event) => {
     event.preventDefault();
-    update();
+    const field = byId("custom-task-name");
+    const name = field.value.trim();
+    if (!name) { field.focus(); return; }
+    const id = "custom_" + Date.now().toString(36);
+    input.custom.push({id, name});
+    input.assignments[id] = [];
+    const row = document.createElement("fieldset");
+    row.id = "task-row-" + id;
+    row.innerHTML = `<legend>${escape(name)}</legend><div class="paper-chips" id="task-chips-${id}"></div>`;
+    byId("task-rows").appendChild(row);
+    byId("task-chips-" + id).innerHTML = assignmentChips(id);
+    field.value = "";
+    collectAssignments();
+    preview(2);
+  };
+  const detect = byId("detect-agents");
+  if (detect) {
+    action("detect-agents", async () => {
+      const result = await request("/api/setup/detect-agents", {});
+      const found = result.installed || [];
+      byId("setup-status").textContent = found.length ? `检测到 ${found.length} 个本机助手` : "未检测到本机助手";
+      if (result.orca_available) byId("setup-status").textContent = "已检测到 Orca，可直接自动派单";
+    });
+  }
+  byId("setup-key-form").onsubmit = async (event) => {
+    event.preventDefault();
+    collectAssignments();
+    input.provider = value("provider") || input.provider;
+    input.endpoint = byId("setup-endpoint").value.trim();
+    input.delivery = value("delivery") || input.delivery;
+    if (input.provider === "OpenAI 兼容" && !byId("setup-endpoint").reportValidity()) return;
     const key = byId("setup-key");
     const button = byId("setup-test");
     button.disabled = true;
     try {
       const result = await request("/api/setup/credential", {
-        provider: input.provider, key: key.value.trim(),
-        ...(["OpenAI 兼容", "Coding Plan"].includes(input.provider) ? {custom_api: input.endpoint} : {}),
+        provider: input.provider, key: key.value.trim(), custom_api: input.endpoint,
       });
       key.value = "";
       byId("setup-status").textContent = result.saved ? "已就绪" : "";
-      if (result.saved && !input.builtin) {
-        byId("setup-builtin").value = input.provider;
-        update();
-      }
     } catch (error) {
       byId("setup-status").textContent = error.message;
     } finally {
@@ -279,17 +396,25 @@ function ai(returnStep) {
     byId("setup-key").value = "";
     byId("setup-status").textContent = "";
     byId("setup-roles").scrollIntoView({block: "nearest"});
-    screen.querySelector('[name="code"]:checked')?.focus();
+    screen.querySelector('[name="assistants"]')?.focus();
   };
-  action("setup-back", () => { update(); render(returnStep ?? 1); });
+  action("setup-back", () => { collectAssignments(); render(returnStep ?? 1); });
   action("setup-next", async () => {
-    update();
-    if (!byId("setup-endpoint").reportValidity()) { advanced.open = true; return; }
-    const routing = Object.fromEntries(Object.keys(roles).map(id => [id, {agent: input.routes[id], model: input.models[id]}]));
+    collectAssignments();
+    input.provider = value("provider") || input.provider;
+    input.endpoint = byId("setup-endpoint").value.trim();
+    input.delivery = value("delivery") || input.delivery;
+    while (input.endpoint.endsWith("/")) input.endpoint = input.endpoint.slice(0, -1);
+    const routing = Object.fromEntries(Object.keys(input.assignments).map((id) => [id, {
+      agent: input.assignments[id][0] || "",
+      agents: input.assignments[id],
+      model: "",
+    }]));
     await request("/api/setup/ai", {
-      provider: input.provider, selected: [input.provider, input.builtin, ...Object.values(input.routes)],
-      routing, preserve_routes: true, builtin_provider: input.builtin, builtin_model: input.model,
-      custom_api: input.endpoint, orca: input.delivery === "orca",
+      provider: input.provider,
+      selected: [...new Set([input.provider, ...input.assistants])],
+      routing, roles: Object.fromEntries(input.custom.map((item) => [item.id, item.name])),
+      preserve_routes: true, custom_api: input.endpoint, orca: input.delivery === "orca",
     });
     render(returnStep ?? 3);
   });
@@ -298,15 +423,22 @@ function ai(returnStep) {
 function scheduleStep() {
   const current = drafts.schedule || state.settings.schedule_mode ||
     (Object.values(state.settings.google || {}).some(Boolean) ? "google" : "local");
+  const ready = (id) => state.settings.google?.[id] ? '<span class="paper-success">已就绪</span>' : "";
   frame(3, "选择日程与文件存放方式", "没有外部网络也能用本地日程直接跑通", `
     <div class="paper-two">
       ${option("schedule", "local", current, "先用本地日程", "数据全留在本机，开箱即用，随时可再接谷歌账号 <span class='paper-success'>已就绪</span>")}
       ${option("schedule", "google", current, "连接谷歌日历与云盘", "双向同步日程、Tasks 待办与云端备份")}
     </div>
     <div id="google-settings" class="paper-section">
-      <label>上传谷歌桌面应用凭据文件<input type="file" id="setup-oauth" accept=".json,application/json" required></label>
-      <div class="paper-chips">${Object.entries(services).map(([id, title]) =>
-        `<button class="paper-button" id="google-${id}" type="button">${title}</button>${state.settings.google?.[id] ? '<span class="paper-success">已就绪</span>' : ""}`).join("")}</div>
+      <div class="paper-file-row">
+        <label>上传谷歌桌面应用凭据文件<input type="file" id="setup-oauth" accept=".json,application/json" required></label>
+        <button class="paper-button" id="copy-google-prompt" type="button">复制获取凭据提示词</button>
+      </div>
+      <div class="paper-check-row">
+        ${Object.entries(googleServices).map(([id, label]) => checkChip("google-service", id, label, true)).join("")}
+        ${Object.keys(googleServices).map((id) => ready(id)).join("")}
+      </div>
+      <button class="paper-button primary" id="google-authorize" type="button">一键授权谷歌服务</button>
       <p>需要可访问谷歌的网络环境，并在谷歌控制台开启对应服务</p>
     </div>`, "下一步，体验首张卡片", "上一步");
   const update = () => {
@@ -316,15 +448,23 @@ function scheduleStep() {
   };
   update();
   screen.querySelector(".paper-two").onchange = update;
-  for (const service of Object.keys(services)) {
-    action("google-" + service, async () => {
-      const input = byId("setup-oauth");
-      if (!input.reportValidity()) return;
-      const client = JSON.parse(await input.files[0].text());
-      const result = await request("/api/setup/google", {service, enabled: true, client});
-      if (result.url) location.assign(result.url);
-    });
-  }
+  byId("copy-google-prompt").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(googlePrompt);
+      byId("setup-status").textContent = "已复制获取凭据提示词";
+    } catch (error) {
+      byId("setup-status").textContent = "复制失败";
+    }
+  };
+  action("google-authorize", async () => {
+    const input = byId("setup-oauth");
+    if (!input.files.length) { input.reportValidity(); return; }
+    const services = checkedValues("google-service");
+    if (!services.length) { byId("setup-status").textContent = "请选择要授权的服务"; return; }
+    const client = JSON.parse(await input.files[0].text());
+    const result = await request("/api/setup/google", {services, enabled: true, client});
+    if (result.url) location.assign(result.url);
+  });
   action("setup-back", () => render(2));
   action("setup-next", async () => {
     await request("/api/setup/schedule", {mode: drafts.schedule});
@@ -334,40 +474,54 @@ function scheduleStep() {
 
 function experience() {
   frame(4, "30 秒体验一次完整调度", "看看一段零散通知如何变成卡片并完成派单", `
-    <blockquote class="paper-inset">${notice}</blockquote>
+    <div class="paper-chat">
+      <span class="paper-avatar" aria-hidden="true">林</span>
+      <div class="paper-chat-body">
+        <span class="paper-chat-name">项目组小林</span>
+        <div class="paper-bubble">${notice}</div>
+      </div>
+    </div>
     <button class="paper-button primary" id="sample-generate" type="button">一键转为事务卡并生成 AI 派单</button>
     <ol class="paper-milestones" id="sample-milestones" aria-live="polite">
       ${milestones.map((item, index) => `<li ${index < progress ? 'class="reached"' : ""}>${item}</li>`).join("")}
     </ol>`, "进入我的工作台");
   const show = (number) => {
     progress = number;
-    byId("sample-milestones").querySelectorAll("li").forEach((el, index) =>
-      el.classList.toggle("reached", index < progress));
+    byId("sample-milestones").querySelectorAll("li").forEach((element, index) =>
+      element.classList.toggle("reached", index < progress));
     preview(4);
+  };
+  const routeAgents = () => {
+    const row = state.routing?.research || {};
+    const saved = (row.agents || (row.agent && row.agent !== "手动选择" ? [row.agent] : [])).slice(0, 3);
+    return (saved.length ? saved : ["Codex"]).map((agent) => agentAlias[agent] || agent);
   };
   action("sample-generate", async () => {
     if (progress === 3) return;
     const channel = drafts.ai?.delivery === "orca" || (!drafts.ai && state.orca_enabled) ? "orca" : "direct_chat";
     const {project} = await request("/api/projects/upsert", {
-      action: "create", id: sample, name: meeting, background: notice,
+      action: "create", id: sample, name: meeting, category: "work", background: notice,
       goal: "请提前整理上周数据对比，会后把结论发到群里。", owners: ["用户"],
     });
     show(1);
+    const agents = routeAgents();
     if (!project.completed.includes(milestones[2])) {
-      const agent = drafts.ai?.routes.research ?? state.routing.research?.agent;
-      const agents = [agent === "DeepSeek" ? "DeepSeek" : "Codex"];
       const {prompt} = await request("/api/llm/generate-prompt", {
         project_id: sample, agents, channel, local: true, task_type: "research",
       });
-      if (progress < 2) {
-        await request("/api/dispatch/log", {
-          project_id: sample, agents, channel, final_prompt: prompt, sync_drive: false, source: "onboarding_simulation",
-        });
-      }
+      drafts.prompt = prompt;
+      await request("/api/dispatch/log", {
+        project_id: sample, agents, channel, final_prompt: prompt, sync_drive: false, source: "onboarding_simulation",
+      });
       show(2);
       await request("/api/projects/upsert", {
         action: "update", id: sample, completed: [...project.completed, milestones[2]],
       });
+    } else if (!drafts.prompt) {
+      const {prompt} = await request("/api/llm/generate-prompt", {
+        project_id: sample, agents, channel, local: true, task_type: "research",
+      });
+      drafts.prompt = prompt;
     }
     show(3);
     byId("sample-generate").disabled = true;
@@ -490,6 +644,7 @@ if (document.body.dataset.commercial === "true") {
   byId("installation-settings").onclick = async () => {
     state = await request("/api/setup");
     drafts = {};
+    progress = 0;
     render(0);
   };
   byId("installation-schedule").onclick = showSchedule;

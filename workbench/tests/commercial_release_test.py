@@ -92,6 +92,18 @@ def verify_optional_integrations(root):
             assert google.access_token(service) == "fixture-access"
         google.disable(service)
         assert not google.available(service)
+    batch = google.begin({"services": list(google.SCOPES), "enabled": True, "client": client})
+    params = parse_qs(urlsplit(batch["url"]).query)
+    assert params["scope"] == [" ".join(google.SCOPES[service] for service in google.SCOPES)], params
+    with (
+        patch.object(google, "form", return_value={"refresh_token": "batch-refresh", "access_token": "batch-access"}),
+        patch.object(google, "ensure_calendar", return_value="batch-calendar"),
+        patch.object(google, "ensure_drive", return_value="batch-drive"),
+        patch.object(google, "call", return_value={}),
+    ):
+        assert google.finish({"state": params["state"], "code": ["code"]})
+    for service in google.SCOPES:
+        assert google.available(service), service
     print("COMMERCIAL_DPAPI_AND_MOCK_OAUTH_OK", flush=True)
 
     class Model(BaseHTTPRequestHandler):
@@ -150,7 +162,15 @@ def run(artifact):
         sys.path.insert(0, str(root))
         import updater
 
+        mock_installer = root / "mock_install.ps1"
+        mock_installer.write_text(
+            "param([switch]$DryRun,[switch]$Json,[string]$InstallDir='')\n"
+            "$tool = Join-Path $env:TEMP 'wb-mock-wechat-cli.exe'\n"
+            "Set-Content -LiteralPath $tool -Value 'mock' -NoNewline\n"
+            "@{ state='ready'; message='ok'; tool=$tool } | ConvertTo-Json -Compress\n",
+            encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith("WORKBENCH_")}
+        env["WORKBENCH_INSTALL_SCRIPT"] = str(mock_installer)
         with socket.socket() as occupied:
             occupied.bind(("127.0.0.1", 0))
             taken = occupied.getsockname()[1]
@@ -169,6 +189,13 @@ def run(artifact):
             status = request(selected, "/api/setup")
             assert not status["settings"].get("complete")
             assert Path(status["data"]) == root / "data"
+            categories = request(selected, "/api/overview?local_only=1")["categories"]
+            assert [item["name"] for item in categories] == ["学习", "工作", "个人生活"], categories
+            detected = request(selected, "/api/setup/detect-agents", {})
+            assert isinstance(detected.get("installed"), list), detected
+            installed = request(selected, "/api/setup/install-wechat-collector", {})
+            assert installed.get("state") == "ready" and installed.get("tool"), installed
+            assert request(selected, "/api/setup")["wechat_available"]
             try:
                 request(selected, "/api/setup/complete", {}, origin="https://example.invalid")
             except urllib.error.HTTPError as exc:
@@ -202,6 +229,16 @@ def run(artifact):
                 "project_id": "ONBOARDING-SAMPLE", "agents": ["Codex"], "local": True,
             })["prompt"]
             assert "local-fixture" in prompt
+            request(selected, "/api/setup/ai", {
+                "selected": ["DeepSeek", "Codex CLI"], "provider": "DeepSeek",
+                "routing": {"code": {"agents": ["Codex CLI", "DeepSeek"], "model": ""}},
+                "roles": {"custom_demo": "演示任务"}, "preserve_routes": True,
+            })
+            saved = request(selected, "/api/setup")["routing"]
+            assert saved["code"]["agents"] == ["Codex CLI", "DeepSeek"], saved
+            assert saved["code"]["agent"] == "Codex CLI", saved
+            assert saved["_roles"]["custom_demo"] == "演示任务", saved
+            assert saved["organize"]["model"] == "local-fixture", saved
             request(selected, "/api/dispatch/log", {"project_id": "ONBOARDING-SAMPLE",
                     "final_prompt": prompt, "sync_drive": False})
             request(selected, "/api/projects/upsert", {"action": "update", "id": "ONBOARDING-SAMPLE",

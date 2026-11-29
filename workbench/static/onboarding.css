@@ -148,6 +148,55 @@ body:has(#setup-screen:not([hidden])) { overflow: hidden; }
 .paper-button:disabled { opacity: .6; cursor: default; }
 .paper-link { padding: 6px 0; border: 0; background: transparent; white-space: nowrap; color: var(--muted); }
 #setup-skip-key { font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
+.paper-note { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+.paper-field { display: grid; gap: 5px; margin-top: 10px; font-weight: 700; }
+.paper-inline-form { display: flex; gap: 8px; margin-top: 10px; }
+.paper-inline-form input { flex: 1; }
+.paper-inline-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.paper-hint { margin: 10px 0 0; color: var(--warn); font-size: 13px; }
+.paper-status-text { display: block; margin-bottom: 8px; color: var(--warn); }
+.paper-file-row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.paper-file-row > label { flex: 1; min-width: 220px; }
+.paper-check-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+.paper-chat { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 14px; }
+.paper-avatar {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  border-radius: 8px;
+  background: var(--red);
+  color: var(--paper);
+  font-weight: 700;
+}
+.paper-chat-body { min-width: 0; }
+.paper-chat-name { display: block; margin-bottom: 5px; color: var(--muted); font-size: 13px; }
+.paper-bubble {
+  display: inline-block;
+  max-width: 100%;
+  padding: 10px 14px;
+  border-radius: 4px 12px 12px 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  box-shadow: var(--lift);
+  overflow-wrap: anywhere;
+}
+.paper-prompt {
+  max-height: 300px;
+  margin: 0;
+  padding: 13px 15px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 12px/1.6 "PingFang SC", "Microsoft YaHei", sans-serif;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+#setup-preview .paper-chat, #setup-preview .paper-bubble { width: 100%; }
+
 .paper-link:hover, #setup-screen a:hover { color: var(--red-hover); }
 #setup-screen a { color: var(--warn); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 #setup-screen :focus-visible, #installation-dialog :focus-visible { outline: 2px solid var(--red); outline-offset: 3px; box-shadow: none; }
@@ -211,17 +260,15 @@ body:has(#setup-screen:not([hidden])) { overflow: hidden; }
   font-size: 15px;
   font-weight: 700;
 }
-.paper-section summary { cursor: pointer; color: var(--muted); }
 .paper-section fieldset, #installation-dialog fieldset { border: 0; padding: 0; margin: 0 0 8px; min-width: 0; }
-#setup-roles fieldset {
-  display: grid;
-  grid-template-columns: 1fr;
-}
+#setup-roles fieldset { margin: 0 0 12px; }
 #setup-roles fieldset:last-child { margin-bottom: 0; }
+#setup-roles legend { margin-bottom: 6px; }
+#setup-roles h3 { margin: 0 0 10px; font-size: 15px; }
 .paper-key-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 8px; }
 .paper-key-form .paper-button { min-height: 38px; }
 .paper-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-#setup-screen input:not([type="radio"]), #setup-screen select, #installation-dialog input:not([type="radio"]), #installation-dialog textarea {
+#setup-screen input:not([type="radio"]):not([type="checkbox"]), #setup-screen select, #installation-dialog input:not([type="radio"]):not([type="checkbox"]), #installation-dialog textarea {
   display: block;
   width: 100%;
   min-width: 0;

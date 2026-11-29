@@ -472,6 +472,7 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
                 "- \u4e0a\u8ff0\u6bcf\u4e00\u6b65\u53ea\u80fd\u7531\u8be5\u6b65\u5217\u51fa\u7684 Agent \u6267\u884c\uff1b\u672a\u88ab\u5217\u51fa\u7684 Agent \u4e0d\u5f97\u4ee3\u505a\u3002",
             ])
         state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (project.get("status", ""), calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u76ee\u6807\uff1a%s" % (project.get("goal") or "\u65e0"), "- \u5df2\u5b8c\u6210\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u5f85\u63a8\u8fdb\u4e0b\u4e00\u6b65\uff1a%s" % ("\uff1b".join(project.get("next_actions") or []) or "\u65e0"), "- \u5df2\u77e5\u5361\u70b9\uff1a%s" % ("\uff1b".join(project.get("blockers") or []) or "\u65e0")]) + workspace
+    owner_label = "用户" if COMMERCIAL else "示例17"
     prefix = ""
     plan_banner = (
         "\n\n> ⚠️ **【执行约束：Plan 先行模式】**：先做 Plan，人工审批通过后再正式执行；在方案获批前严禁擅自修改文件、提交代码或调用任何产生实际副作用的操作。"
@@ -489,7 +490,7 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
 \u4e8c\u3001\u4e8b\u52a1\u5f53\u524d\u72b6\u6001\u4e0e\u80cc\u666f
 {state}
 
-\u4e09\u3001\u9ad8\u6893\u51ef\uff08Boss\uff09\u5de5\u4f5c\u8981\u6c42\u4e0e\u6267\u884c\u6743\u9650
+\u4e09\u3001{owner_label}\uff08Boss\uff09\u5de5\u4f5c\u8981\u6c42\u4e0e\u6267\u884c\u6743\u9650
 - \u4f7f\u7528\u4e2d\u6587\u8868\u8fbe\uff0c\u7ed3\u8bba\u5148\u884c\uff0c\u8bf4\u660e\u53ef\u6838\u9a8c\u7ed3\u679c\u4e0e\u672a\u5b8c\u6210\u9879\u3002
 - \u5bf9\u5916\u53d1\u9001\u3001\u4ed8\u6b3e\u3001\u6b63\u5f0f\u63d0\u4ea4\u987b\u5148\u7ecf Boss \u786e\u8ba4\uff1b\u5176\u4ed6\u68c0\u7d22\u3001\u5206\u6790\u3001\u8349\u62df\u548c\u6574\u7406\u6309\u6307\u4ee4\u6267\u884c\u3002{plan_rule_item}
 
