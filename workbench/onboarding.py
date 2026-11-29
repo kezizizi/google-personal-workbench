@@ -11,6 +11,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from ctypes import wintypes
 from pathlib import Path
 
@@ -23,6 +24,8 @@ ROUTING = CONFIG / "agent_routing.json"
 AI = {
     "Gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", "x-goog-api-key"),
     "ChatGPT": ("https://api.openai.com/v1/models", "Authorization"),
+    "OpenAI 兼容": ("https://api.openai.com/v1/models", "Authorization"),
+    "Coding Plan": ("https://coding.dashscope.aliyuncs.com/apps/anthropic/v1/models", "Authorization"),
     "Claude": ("https://api.anthropic.com/v1/models?limit=1", "x-api-key"),
     "DeepSeek": ("https://api.deepseek.com/models", "Authorization"),
     "Kimi": ("https://api.moonshot.cn/v1/models", "Authorization"),
@@ -40,6 +43,8 @@ ROLES = {"code": "工程实现", "writing": "文案与统筹", "research": "检�
 PRESET = dict(zip(ROLES, ("Codex CLI", "Claude", "Gemini", "DeepSeek", "ChatGPT")))
 CHAT_ENDPOINTS = {
     "ChatGPT": "https://api.openai.com/v1/chat/completions",
+    "OpenAI 兼容": "https://api.openai.com/v1/chat/completions",
+    "Coding Plan": "https://coding.dashscope.aliyuncs.com/v1/chat/completions",
     "Claude": "https://api.anthropic.com/v1/messages",
     "DeepSeek": "https://api.deepseek.com/v1/chat/completions",
     "Kimi": "https://api.moonshot.cn/v1/chat/completions",
@@ -113,8 +118,21 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def probe_provider(provider, value):
+def custom_endpoint(value):
+    endpoint = urlsplit(value.strip())
+    if not value.strip():
+        return ""
+    loopback = endpoint.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (not endpoint.hostname or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment
+            or not (endpoint.scheme == "https" or endpoint.scheme == "http" and loopback)):
+        raise ValueError("Invalid endpoint.")
+    return endpoint.geturl().rstrip("/").removesuffix("/chat/completions")
+
+
+def probe_provider(provider, value, endpoint=""):
     url, header = AI[provider]
+    if endpoint:
+        url = endpoint + "/models"
     if not url:
         raise ValueError("此工具使用本机客户端，请在客户端完成登录。")
     headers = {"anthropic-version": "2023-06-01"} if provider == "Claude" else {}
@@ -160,7 +178,8 @@ def save_step(step, body):
                 "wechat_cli": cli, "dynamic_groups": {"enabled": True},
                 "dynamic_context": {"enabled": True},
             })
-        update_settings(step=2, wechat=bool(cli), frequency=frequency,
+        update_settings(step=2, message_source="wechat" if requested else "manual",
+                        wechat=bool(cli), frequency=frequency,
                         wechat_automation=bool(cli and body.get("automation") is True))
         return {"wechat": bool(cli), "fallback": requested and not cli}
     if step == "ai":
@@ -175,10 +194,20 @@ def save_step(step, body):
         builtin = body.get("builtin_provider")
         builtin = builtin if builtin in selected and AI.get(builtin, ("", ""))[0] else ""
         model = str(body.get("builtin_model", "")).strip()[:100]
+        changes = {}
+        if "provider" in body and AI.get(body["provider"], ("", ""))[0]:
+            changes["provider"] = body["provider"]
+        if "custom_api" in body:
+            changes["custom_api"] = custom_endpoint(body["custom_api"])
         with LOCK:
+            if body.get("preserve_routes") is True and ROUTING.exists():
+                previous = load_json(ROUTING)
+                for kind in ROLES.keys() - matrix.keys():
+                    if kind in previous:
+                        routing[kind] = previous[kind]
             atomic_write_json(ROUTING, routing)
             update_settings(step=3, tools=selected, builtin_provider=builtin, builtin_model=model,
-                            orca=bool(body.get("orca") is True and get_orca_bin()))
+                            orca=bool(body.get("orca") is True and get_orca_bin()), **changes)
         return {}
     if step == "credential":
         provider, secret = body.get("provider"), body.get("key", "")
@@ -192,12 +221,23 @@ def save_step(step, body):
             save_credential(provider, "")
             return {"saved": False}
         value = secret or credential(provider)
-        connected = probe_provider(provider, value)
+        endpoint = ""
+        if provider in {"OpenAI 兼容", "Coding Plan"}:
+            endpoint = custom_endpoint(body.get("custom_api", settings().get("custom_api", "")))
+        connected = probe_provider(provider, value, endpoint) if endpoint else probe_provider(provider, value)
         if not connected:
             raise ValueError("连接失败。请检查密钥、账号权限和网络。")
         if secret:
             save_credential(provider, secret)
+        if "custom_api" in body and provider in {"OpenAI 兼容", "Coding Plan"}:
+            update_settings(custom_api=endpoint)
         return {"connected": True, "saved": bool(value)}
+    if step == "schedule":
+        mode = body.get("mode")
+        if mode not in {"local", "google"}:
+            raise ValueError("Invalid schedule mode.")
+        update_settings(step=4, schedule_mode=mode)
+        return {}
     if step == "complete":
         update_settings(step=4, complete=True)
         return {}
@@ -232,6 +272,10 @@ def generate_for_provider(provider, model, prompt, timeout=55):
             return _call_gemini_rest_with_model(prompt, value, timeout, model_name=model,
                                                opener=urllib.request.build_opener(NoRedirect()).open)
     endpoint = CHAT_ENDPOINTS.get(provider)
+    if provider in {"OpenAI 兼容", "Coding Plan"}:
+        custom = settings().get("custom_api")
+        if custom:
+            endpoint = custom + "/chat/completions"
     if not model or not endpoint or TEST_MODE:
         return False, "请在分工矩阵中为该任务配置可用模型", ""
     value = credential(provider)

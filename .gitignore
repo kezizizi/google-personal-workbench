@@ -52,3 +52,8 @@ credentials*.json
 !/marketing/landing/media/01-workbench.png
 !/marketing/landing/media/02-dispatch.png
 !/marketing/landing/media/03-writeback.png
+
+!/docs/
+!/docs/ui-0.2.1/
+!/docs/ui-0.2.1/*.png
+!/docs/ui-0.2.1/*.md
