@@ -18,7 +18,8 @@ MODULES = ("action_graph", "attachment_binder", "commercial_google", "config", "
 STATIC = ("action_canvas.js", "app.js", "icons.js", "index.html", "onboarding.css", "onboarding.js", "styles.css")
 PUBLIC_APP = ("workbench/orca_models.json", *("workbench/static/" + name for name in STATIC))
 SOURCE_APP = (*PUBLIC_APP, *("workbench/" + name + ".py" for name in MODULES),
-              "scripts/wechat_collector.py", "scripts/gtasks_cli.py")
+              "scripts/wechat_collector.py", "scripts/gtasks_cli.py",
+              "scripts/install_wechat_collector.ps1")
 
 
 def add_file(entries, source, name, root):
