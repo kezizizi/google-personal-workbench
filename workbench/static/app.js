@@ -326,6 +326,7 @@ function syncTimelineBindings() {
     }
   }
   for (const e of STATE.overview.calendar_events || []) {
+    if (e.local) continue;
     e.bound_project_id = boundMap.get(`event:${e.id || ""}`) || null;
   }
   for (const t of STATE.overview.tasks?.items || []) {
@@ -3119,8 +3120,24 @@ $("chat-input").addEventListener("keydown", (ev) => {
   }
 });
 
+async function refreshChatModelLabel() {
+  const label = $("chat-model-label");
+  if (!label || document.body.dataset.commercial !== "true") return;
+  try {
+    const setup = await (await fetch("/api/setup")).json();
+    const settings = setup.settings || {};
+    label.textContent = settings.provider
+      ? (settings.builtin_model ? `${settings.provider} · ${settings.builtin_model}` : settings.provider)
+      : "未配置主力模型";
+  } catch {
+    label.textContent = "未配置主力模型";
+  }
+}
+
 // Boot: instant local cache paint -> background-safe server hydration
 if (!hydrateFromLocalCache()) {
   renderInitialSkeletons();
 }
 loadOverview(false);
+refreshChatModelLabel();
+document.addEventListener("workbench:installation-changed", refreshChatModelLabel);

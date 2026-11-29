@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from ctypes import wintypes
 from pathlib import Path
 
-from config import DATA_DIR, INSTALL_DIR, PORT, TEST_MODE, get_orca_bin
+from config import BASE_DIR, DATA_DIR, INSTALL_DIR, PORT, TEST_MODE, get_orca_bin
 from storage import atomic_write_json, load_json
 
 CONFIG = DATA_DIR / "config"
@@ -219,6 +219,34 @@ def install_wechat_collector(dry_run=False):
             "dynamic_context": {"enabled": True},
         })
     return {"state": state, "message": message, "tool": tool}
+
+
+def install_skill(target_root=""):
+    """Copy the bundled generic workbench-ops skill without overwriting any existing copy."""
+    source = BASE_DIR / "skills" / "workbench-ops"
+    if not (source / "SKILL.md").is_file():
+        return {"state": "missing", "message": "未找到内置工作台技能", "target": ""}
+    configured = (target_root or os.environ.get("WORKBENCH_SKILL_ROOT", "")).strip()
+    if configured:
+        root = Path(configured).expanduser()
+        if not root.is_absolute():
+            raise ValueError("Invalid skill target.")
+    else:
+        candidates = [Path.home() / ".agents" / "skills", Path.home() / ".claude" / "skills",
+                      Path.home() / ".codex" / "skills"]
+        root = next((folder for folder in candidates if folder.is_dir()), candidates[0])
+    target = root / "workbench-ops"
+    if target.exists():
+        return {"state": "exists", "message": "已存在同名技能，未覆盖", "target": str(target)}
+    try:
+        for item in source.rglob("*"):
+            if item.is_file():
+                destination = target / item.relative_to(source)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, destination)
+    except OSError:
+        return {"state": "error", "message": "技能安装失败", "target": str(target)}
+    return {"state": "ready", "message": "工作台技能已安装", "target": str(target)}
 
 
 def status():
