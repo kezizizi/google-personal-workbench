@@ -3,109 +3,156 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="将 Google 日历、Tasks 和多个 AI Agent 收进同一个 Windows 本地工作台。">
-  <title>谷歌个人工作台 · 本地一键包</title>
-  <style>
-    :root {
-      --paper: #f7f6f2; --white: #fff; --ink: #2e2e2e; --hover: #3d3d3d; --muted: #535966;
-      --line: #dedfdc; --blue: #174ed6; --blue-tint: #eaf0ff; --radius: 14px;
-      --small: .875rem; --gap: clamp(1.25rem, 4vw, 3rem); --section: clamp(3rem, 8vw, 6rem);
-      color-scheme: light;
-    }
-    * { box-sizing: border-box; }
-    body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.65 "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif; }
-    :focus-visible { outline: 3px solid var(--blue); outline-offset: 4px; }
-    ::selection { background: var(--blue-tint); color: var(--ink); }
-    a { color: var(--blue); text-underline-offset: .2em; }
-    .wrap { width: min(70rem, calc(100% - 2 * var(--gap))); margin-inline: auto; }
-    header { border-bottom: 1px solid var(--line); }
-    nav, footer { display: flex; justify-content: space-between; align-items: center; padding-block: 1.15rem; gap: 1rem; }
-    nav a:first-child { color: var(--ink); font-weight: 750; text-decoration: none; }
-    h1, h2, h3, p, figure { margin: 0; }
-    h1 { font-size: clamp(2.35rem, 5.25vw, 4.75rem); line-height: 1.13; letter-spacing: -.035em; text-wrap: balance; }
-    h2 { font-size: clamp(1.7rem, 3vw, 2.65rem); line-height: 1.25; letter-spacing: -.025em; }
-    h3 { font-size: 1rem; }
-    p { max-width: 64ch; }
-    .hero { padding-block: var(--section) var(--gap); max-width: 62rem; }
-    .hero p { margin-top: 1.2rem; color: var(--muted); font-size: clamp(1rem, 1.5vw, 1.2rem); }
-    .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem 1.4rem; margin-top: 1.55rem; }
-    .primary { display: inline-block; padding: .65rem 1rem; background: var(--ink); color: var(--white); border-radius: 8px; text-decoration: none; font-weight: 700; }
-    .primary:hover { background: var(--hover); }
-    .hero .compat { margin-top: .85rem; font-size: var(--small); }
-    .demo { margin-bottom: var(--section); }
-    video { display: block; width: 100%; aspect-ratio: 16/9; background: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); }
-    figcaption { padding-top: .6rem; color: var(--muted); font-size: var(--small); }
-    section + section { margin-top: var(--section); }
-    .features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); margin-top: 1.4rem; }
-    .features p { margin-top: .3rem; color: var(--muted); }
-    .plans { margin-top: 1rem; width: 100%; border-collapse: collapse; text-align: left; }
-    .plans th, .plans td { padding: .9rem .7rem; border-bottom: 1px solid var(--line); vertical-align: top; }
-    .plans thead { color: var(--muted); font-size: var(--small); }
-    .plans th[scope="row"] { white-space: nowrap; }
-    .plans td:nth-child(2) { white-space: nowrap; font-size: 1.25rem; font-weight: 750; font-variant-numeric: tabular-nums; line-height: 1.35; }
-    .plans small { display: block; color: var(--muted); font-weight: 400; }
-    .requirements { margin-top: 1rem; color: var(--muted); }
-    .purchase { padding: clamp(1.15rem, 4vw, 2rem); background: var(--white); border: 1px solid var(--line); border-radius: var(--radius); }
-    .purchase p { margin-top: .6rem; }
-    .payment { display: grid; grid-template-columns: repeat(2, 1fr); gap: .75rem; margin-block: 1rem 1.25rem; }
-    .payment div { padding: .75rem; border: 1px dashed var(--line); border-radius: 8px; }
-    .payment span { display: block; color: var(--muted); font-size: var(--small); }
-    footer { margin-top: var(--section); border-top: 1px solid var(--line); color: var(--muted); font-size: var(--small); }
-    @media (max-width: 44rem) {
-      .features { grid-template-columns: 1fr; gap: 1rem; }
-      .plans th, .plans td { padding-inline: .35rem; }
-    }
-  </style>
+  <meta name="description" content="把微信消息、日程与多个 AI，收进同一张本地事务卡。Windows 10/11 本地运行。">
+  <title>谷歌个人工作台 · 商业版</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%23FBF8F3'/%3E%3Cpath d='M14 18h36v28H14z' fill='none' stroke='%23231F1B' stroke-width='3'/%3E%3Cpath d='M14 26h36M24 34h16' stroke='%23C83E2B' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="landing.css">
+  <script src="preview.js" defer></script>
 </head>
 <body id="top">
-  <header><nav class="wrap" aria-label="页面导航"><a href="#top">谷歌个人工作台</a><a href="#pricing">版本与价格</a></nav></header>
-  <main class="wrap">
+  <header>
+    <nav class="wrap" aria-label="页面导航">
+      <a class="brand" href="#top">谷歌个人工作台</a>
+      <div class="nav-links">
+        <a href="#onboarding">4 步入门</a>
+        <a href="#architecture">本地与更新</a>
+        <a href="#pricing">版本与价格</a>
+      </div>
+    </nav>
+  </header>
+  <main>
     <section class="hero" aria-labelledby="headline">
-      <h1 id="headline">把 Google 日历、待办与多个 AI Agent 收进一个本地工作台</h1>
-      <p>把任务收进事务卡，选好步骤派给 Agent。卡点、派单记录和结果都能回到同一张卡片里查看。</p>
-      <div class="actions">
-        <a class="primary" href="#purchase">早鸟买断 ¥66</a>
-        <a href="#demo">看 90 秒演示</a>
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <h1 id="headline"><span class="h1-seg">把微信消息<span class="cjk-tight">、</span>日程</span><span class="h1-seg">与多个 AI<span class="cjk-tight">，</span>收进</span><span class="h1-seg">同一张本地事务卡</span></h1>
+          <p class="intro">多线推进事情时，最耗神的不是干活，而是在微信、日历和几个 AI 窗口之间反复搬运上下文。工作台把每件事收成一张带 <span class="phrases"><span class="nowrap">[背景]</span> / <span class="nowrap">[目标]</span> / <span class="nowrap">[进展]</span> / <span class="nowrap">[卡点]</span></span> 的卡片，按需派给不同 Agent 执行，结果直接写回卡片。</p>
+          <div class="actions">
+            <a class="button primary" href="#purchase">早鸟买断 <span class="mono">¥66</span></a>
+            <a class="button secondary" href="#demo">看 90 秒实机演示 <span aria-hidden="true">→</span></a>
+          </div>
+          <p class="compat"><span>限前 10 名早鸟（原价 ¥99）</span><span>Windows 10/11 本地运行</span><span>自备 API Key</span><span>支持纯本地无网络模式</span></p>
+        </div>
+
+        <div class="stack" aria-label="样例事务卡">
+          <article class="sheet active-sheet" id="card-preview" aria-labelledby="card-title">
+            <div class="card-meta"><span class="mono card-number" id="card-number">01</span><span class="status" id="card-status">进行中</span></div>
+            <h2 id="card-title" tabindex="-1">学期末活动统筹与场地方案</h2>
+            <div class="steps" role="group" aria-label="预览事务卡的四个步骤">
+              <button type="button" data-step="0" aria-controls="step-content" aria-pressed="false"><span class="mono">01</span> 微信消息</button>
+              <button type="button" data-step="1" aria-controls="step-content" aria-pressed="true"><span class="mono">02</span> 结构化</button>
+              <button type="button" data-step="2" aria-controls="step-content" aria-pressed="false"><span class="mono">03</span> 派单</button>
+              <button type="button" data-step="3" aria-controls="step-content" aria-pressed="false"><span class="mono">04</span> 回写</button>
+            </div>
+            <div id="step-content" class="step-content" aria-live="polite">
+              <dl>
+                <div><dt>背景</dt><dd>微信群收到场地方最新档期回复，需同步更新预算表并约下周碰头。</dd></div>
+                <div><dt>目标</dt><dd>周四前确认场地与人员分工，写入日程。</dd></div>
+                <div><dt>进展</dt><dd>已自动归集 3 条微信群消息，生成初版分工清单。</dd></div>
+                <div><dt>卡点</dt><dd>待确认周五下午会议室是否空闲（已派给 <span class="nowrap"><code>codex</code> 核对</span>日程冲突）。</dd></div>
+              </dl>
+            </div>
+          </article>
+          <div class="stack-buttons" role="group" aria-label="切换样例事务卡">
+            <button class="sheet summary" type="button" aria-controls="card-preview" data-card="0" hidden>
+              <span class="mono card-number">01</span><span class="summary-text"><strong>学期末活动统筹与场地方案</strong><small>已归集 3 条微信群消息</small></span><span class="status">进行中</span>
+            </button>
+            <button class="sheet summary" type="button" aria-controls="card-preview" data-card="1">
+              <span class="mono card-number">02</span><span class="summary-text"><strong>课程论文文献整理与提纲</strong><small>由 ds 完成初筛 · 14 分钟前</small></span><span class="status success">已回写</span>
+            </button>
+            <button class="sheet summary" type="button" aria-controls="card-preview" data-card="2">
+              <span class="mono card-number">03</span><span class="summary-text"><strong>今日微信待办早报（09:00）</strong><small>已抽取 4 条待回复事项</small></span><span class="status">定时简报</span>
+            </button>
+          </div>
+        </div>
       </div>
-      <p class="compat">前 10 名早鸟 · Windows 10/11 · 支持纯本地模式 · AI 功能自备 API Key</p>
     </section>
-    <figure id="demo" class="demo">
-      <video aria-label="谷歌个人工作台 90 秒中文演示" controls preload="metadata" playsinline poster="media/01-workbench.png">
-        <source src="media/demo_90s.mp4" type="video/mp4">
-      </video>
-      <figcaption>90 秒产品实录，含中文字幕。使用样例卡片，Agent 响应为模拟。</figcaption>
-    </figure>
-    <section aria-labelledby="workflow">
-      <h2 id="workflow">从任务到结果，一张卡就够</h2>
-      <div class="features">
-        <div><h3>上下文随卡保存</h3><p>把背景、目标、进展和卡点写进同一张事务卡，交接时直接沿用。</p></div>
-        <div><h3>选步骤派单</h3><p>圈出要交给 Agent 的步骤。查看派单记录和 Orca 会话，核对结果后追加进展。</p></div>
-        <div><h3>本机运行，按需接入</h3><p>卡片保存在本机。按需授权接入 Google 日历、Tasks 与 Drive，或配置自己的 AI 服务。</p></div>
+
+    <section id="demo" class="wrap section" aria-labelledby="demo-title">
+      <div class="demo-copy">
+        <h2 id="demo-title">看一遍<span class="nowrap">真实操作流程</span></h2>
+        <p class="section-intro">1080p 实录，使用样例数据演示「建卡 → 派单 → 失败重试 → 结果回写与日程同步」，不含加速剪辑。</p>
+      </div>
+      <div class="demo-player">
+        <button class="demo-preview" type="button" aria-controls="demo-video" hidden>
+          <span class="demo-cover">
+            <picture>
+              <source media="(max-width: 38rem)" srcset="media/demo-frame-mobile.png" width="600" height="448">
+              <img class="demo-cover-image" src="media/demo-frame.png" alt="演示录屏中的建卡界面：文字列表、状态与内容字段" width="2200" height="1238">
+            </picture>
+            <span class="demo-cover-bar">
+              <span class="demo-cover-caption">
+                <span class="demo-cover-tag mono">实机录屏 · 00:20</span>
+                <span class="demo-cover-caption-text">建卡：写清背景与交付目标</span>
+              </span>
+              <span class="demo-play">播放演示 <span class="mono">90 秒</span></span>
+            </span>
+          </span>
+        </button>
+        <video id="demo-video" aria-label="谷歌个人工作台 90 秒中文操作演示" controls preload="metadata" playsinline poster="media/01-workbench-warm.png">
+          <source src="media/demo_90s.mp4" type="video/mp4">
+          <a href="media/demo_90s.mp4">下载 90 秒演示</a>
+        </video>
       </div>
     </section>
-    <section id="pricing" aria-labelledby="pricing-title">
-      <h2 id="pricing-title">版本与价格</h2>
-      <table class="plans">
-        <thead><tr><th scope="col">版本</th><th scope="col">价格</th><th scope="col">包含内容</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">早鸟买断<small>限前 10 名</small></th><td>¥66</td><td>标准版全部内容，另赠一次 20 分钟限时排障。</td></tr>
-          <tr><th scope="row">标准买断</th><td>¥99</td><td>本地一键包、图文安装指南、备份与回滚说明、用户群答疑。</td></tr>
-          <tr><th scope="row">远程代装<small>可选加购</small></th><td>+¥69</td><td>一次 30 分钟内一对一协助，包含安装、环境配置与 Google 授权。</td></tr>
+
+    <section id="onboarding" class="wrap section" aria-labelledby="onboarding-title">
+      <h2 id="onboarding-title">第一次打开，4 步<br class="mobile-break">配好你自己的工作流</h2>
+      <p class="section-intro">不用手改复杂配置文件。安装后打开本地向导，按自己的习惯选好这 4 项即可开始：</p>
+      <ol class="onboarding">
+        <li><span class="mono ordinal" aria-hidden="true">01</span><div><h3>微信消息采集与定时简报</h3><p>按需开启本地微信消息采集，设定每日早晚简报或定时抓取频率；不方便开采集时，也可随时手动建卡或从剪贴板快速导入。</p></div></li>
+        <li><span class="mono ordinal" aria-hidden="true">02</span><div><h3>常用 AI 工具与跨 Agent 分工</h3><p>勾选你平时在用的对话或命令行 AI，写入自己的 API Key（或仅使用本机 CLI 工具）。可按「写代码 / 写文案 / 查资料」预设不同模型分工，让每次一键生成的提示词都贴合你的习惯。</p></div></li>
+        <li><span class="mono ordinal" aria-hidden="true">03</span><div><h3>Orca 多 Agent 调度或剪贴板兜底</h3><p>已安装 Orca 可自动探测并绑定，向导会带你跑通 1 次真实派单体验；暂不使用 Orca 时，工作台自动切换为「一键生成结构化提示词 → 复制到任意 AI 客户端」，同样不阻塞使用。</p></div></li>
+        <li><span class="mono ordinal" aria-hidden="true">04</span><div><h3>Google 同步或纯本地 SQLite 兜底</h3><p>需要同步 Google 日历、Tasks 与 Drive 时，跟随向导完成一次本地 OAuth 授权即可；没有稳定网络环境或不想绑账号时，自动启用本地 SQLite / JSON 日程与任务兜底，支持 <code>.ics</code> 导入导出。</p></div></li>
+      </ol>
+    </section>
+
+    <section id="architecture" class="architecture" aria-labelledby="architecture-title">
+      <div class="wrap section">
+        <h2 id="architecture-title"><span class="nowrap">程序与数据物理分离，</span><span class="nowrap">升级不断档</span></h2>
+        <div class="architecture-grid">
+          <div><h3>数据 100% 留在本机</h3><p>运行目录（<code>app/</code>）与个人数据目录（<code>data/</code>）物理分离。你的事务卡、提示词模板与配置全部以明文保存在本地文件夹，随时可打包备份。</p></div>
+          <div><h3>自动备份与失败回滚</h3><p>版本更新前自动校验 <code>SHA-256</code> 并备份当前配置与数据；若更新异常，自动回滚到上一可用版本，不覆盖个人数据。</p></div>
+          <div><h3>崩溃安全模式</h3><p>遇到意外环境报错或启动异常时，提供独立安全模式入口导出日志、还原配置并获取最新修复包，避免“一更新就打不开”。</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="pricing" class="wrap section" aria-labelledby="pricing-title">
+      <h2 id="pricing-title">一次买断，没有软件月费</h2>
+      <table class="plans" role="table" aria-label="版本与价格">
+        <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">版本</th><th role="columnheader" scope="col">价格</th><th role="columnheader" scope="col">包含内容</th><th role="columnheader" scope="col">操作</th></tr></thead>
+        <tbody role="rowgroup">
+          <tr role="row" class="featured"><th role="rowheader" scope="row">早鸟买断 <small class="early">限前 10 名</small></th><td role="cell" class="price">¥66</td><td role="cell">完整本地安装包 + 4 步入门向导 + <span class="nowrap">备份/回滚脚本</span> + 用户群答疑 + <strong><span class="nowrap">附赠 1 次 20 分钟限时排障</span></strong></td><td role="cell" class="plan-action"><a class="plan-button primary" href="#purchase">立即购买</a></td></tr>
+          <tr role="row"><th role="rowheader" scope="row">标准买断</th><td role="cell" class="price">¥99</td><td role="cell">完整本地安装包 + 4 步入门向导 + <span class="nowrap">备份/回滚脚本</span> + 用户群答疑</td><td role="cell" class="plan-action"><a class="plan-button" href="#purchase">立即购买</a></td></tr>
+          <tr role="row"><th role="rowheader" scope="row">省心远程代装 <small>可选加购</small></th><td role="cell" class="price">+¥69</td><td role="cell">1 次 30 分钟内 1 对 1 <span class="nowrap">远程协助安装</span>、<span class="nowrap">环境变量配置</span>与<span class="nowrap">授权跑通</span></td><td role="cell" class="plan-action"><a class="plan-button" href="#purchase">预约代装</a></td></tr>
         </tbody>
       </table>
-      <p class="requirements">运行需要 Windows 10/11 与 Python 3.9+。AI 服务需自备 API Key，调用费由服务商计收。Google 同步需要可访问 Google 的网络及本地授权。</p>
+      <p class="api-note">工作台本身不加收任何算力差价。你只需填入自己的大模型 API Key（BYOK），费用直接按对应服务商的实际用量结算。</p>
+      <details>
+        <summary>第一次用 API Key？3 步拿到就能用</summary>
+        <ol>
+          <li>选一个你常用的大模型开放平台（如 DeepSeek、通义千问、智谱、OpenAI 或 Gemini 等），注册并完成实名/基础认证。</li>
+          <li>在后台「API Keys」页面点一次「创建新密钥」，复制这串字符（通常以 <code>sk-</code> 开头）。</li>
+          <li>粘贴进工作台向导第 2 步的输入框并点「测试连通性」，显示通过即可使用。</li>
+        </ol>
+        <p>若只使用本机 CLI 工具或手动复制提示词模式，可跳过此步，不填 Key 也能用看板与日程。</p>
+      </details>
     </section>
+
     <section id="purchase" class="purchase" aria-labelledby="purchase-title">
-      <h2 id="purchase-title">购买与售后</h2>
-      <p>收款入口待开放。购买时先确认版本、早鸟名额和交付方式，再通过对应渠道付款。</p>
-      <div class="payment">
-        <div><strong>微信</strong><span>购买入口待开通</span></div>
-        <div><strong>支付宝</strong><span>购买入口待开通</span></div>
+      <div class="wrap section purchase-layout">
+        <h2 id="purchase-title">购买方式与售后说明</h2>
+        <div class="purchase-grid">
+          <p class="purchase-note">支持微信 / 支付宝直收；付款前请先确认系统要求（Windows 10/11）。软件包交付与远程代装分项计费，如遇安装包缺失或无法在约定环境下启动，凭订单记录联系处理或按规则退款。</p>
+          <dl class="purchase-recap">
+            <div><dt>版本与价格</dt><dd><span class="nowrap">早鸟买断 <span class="mono">¥66</span>（限前 10 名）</span> · <span class="nowrap">标准买断 <span class="mono">¥99</span></span> · <span class="nowrap">省心远程代装 <span class="mono">+¥69</span></span></dd></div>
+            <div><dt>付款方式</dt><dd>微信 / 支付宝直收，付款前核对所选版本与早鸟名额。</dd></div>
+            <div><dt>下一步</dt><dd>付款后凭订单记录联系领取本地安装包与 4 步入门向导；远程代装单独预约时间。</dd></div>
+          </dl>
+        </div>
       </div>
-      <h3>退款边界</h3>
-      <p>软件包交付与远程代装按两项服务确认。付款前请确认软件包交付后、代装开始后的退款条件。如遇交付缺失或安装异常，请凭订单说明情况。退款细则随正式购买入口公布。</p>
     </section>
   </main>
-  <footer class="wrap"><span>谷歌个人工作台</span><a href="#top">返回顶部</a></footer>
+  <footer class="wrap"><span>谷歌个人工作台</span><a href="#top">返回顶部 ↑</a></footer>
 </body>
 </html>
