@@ -29,7 +29,7 @@ from config import (
     get_orca_bin,
     run_cmd,
 )
-from pachat_service import read_dispatch_history, record_dispatch_history
+from dispatch_history import read_dispatch_history, record_dispatch_history
 from storage import load_json
 
 
@@ -440,14 +440,14 @@ def resolve_orca_target_agent(lead_agent: str, requested_agents: List[str]) -> T
             return lead, None
         return "", (
             f"主导 Agent「{lead}」暂不由 Orca 通道托管；Orca 通道当前支持：{supported_txt}。"
-            "请在「主导 Agent」中改选受支持 Agent，或改用 Pachat / 本机聊天框通道。"
+            "请在「主导 Agent」中改选受支持 Agent，或改用 本机聊天框通道。"
         )
     if matched:
         return matched[0], None
     if requested:
         return "", (
             f"当前选定 Agent（{'、'.join(requested)}）暂不由 Orca 通道托管；"
-            f"Orca 通道当前支持：{supported_txt}。请选择受支持的 Agent，或切回 Pachat / 本机聊天框。"
+            f"Orca 通道当前支持：{supported_txt}。请选择受支持的 Agent，或切回 本机聊天框。"
         )
     return ORCA_SUPPORTED_AGENTS[0], None
 

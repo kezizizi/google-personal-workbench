@@ -1621,3 +1621,22 @@ textarea { resize: vertical; }
 
 
 .canvas-marquee{position:absolute;z-index:8;border:1px solid #1f5eff;background:#1f5eff20;pointer-events:none}
+#installation-dialog {
+  width: min(45rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  padding: 1.4rem;
+  border: 1px solid #d7ddea;
+  border-radius: 12px;
+  background: #fff;
+  color: #1e293b;
+  overflow: auto;
+}
+#installation-dialog::backdrop { background: rgb(15 23 42 / 45%); }
+#installation-dialog header { display: flex; justify-content: space-between; align-items: center; }
+#installation-dialog p, #installation-dialog footer { margin: .8rem 0; }
+#installation-dialog label { display: block; margin: .55rem 0; }
+#installation-dialog textarea { width: 100%; display: block; }
+#installation-dialog details { border-top: 1px solid #d7ddea; padding: .65rem 0; }
+#installation-dialog summary { cursor: pointer; }
+.installation-tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); }
+.installation-routing label { display: grid !important; grid-template-columns: 8rem 1fr 1fr; gap: .4rem; }

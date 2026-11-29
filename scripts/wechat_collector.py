@@ -473,11 +473,22 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def read_office_xml(archive: zipfile.ZipFile, name: str) -> ET.Element:
+    if archive.getinfo(name).file_size > 16 * 1024 * 1024:
+        raise ValueError("Office XML exceeds preview size limit.")
+    raw = archive.read(name)
+    encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    source = raw.decode(encoding)
+    if "\x00" in source or "<!DOCTYPE" in source or "<!ENTITY" in source:
+        raise ValueError("Unsupported Office XML.")
+    return ET.fromstring(source)  # nosec B314 - bounded Unicode with DTD and declarations rejected above
+
+
 def extract_docx_text(path: Path) -> str:
     with zipfile.ZipFile(path) as zf:
         if "word/document.xml" not in zf.namelist():
             return ""
-        root = ET.fromstring(zf.read("word/document.xml"))
+        root = read_office_xml(zf, "word/document.xml")
     ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     paras: List[str] = []
     for p in root.iter(f"{ns}p"):
@@ -493,14 +504,14 @@ def extract_xlsx_text(path: Path) -> str:
         names = set(zf.namelist())
         shared: List[str] = []
         if "xl/sharedStrings.xml" in names:
-            s_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            s_root = read_office_xml(zf, "xl/sharedStrings.xml")
             for si in s_root:
                 shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
         sheets = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
         out_lines: List[str] = []
         for s_name in sheets[:5]:
             out_lines.append(f"[Sheet: {Path(s_name).stem}]")
-            root = ET.fromstring(zf.read(s_name))
+            root = read_office_xml(zf, s_name)
             for row in root.iter():
                 if not row.tag.endswith("}row"):
                     continue
@@ -534,7 +545,7 @@ def extract_pptx_text(path: Path) -> str:
         )
         out_lines: List[str] = []
         for s_name in slides:
-            root = ET.fromstring(zf.read(s_name))
+            root = read_office_xml(zf, s_name)
             texts = [t.text.strip() for t in root.iter() if t.tag.endswith("}t") and t.text and t.text.strip()]
             if texts:
                 out_lines.append(f"[{Path(s_name).stem}] " + " / ".join(texts))
