@@ -172,7 +172,8 @@ SOURCE_CATEGORY_MAP = {
     "个人安排": "life",
 }
 
-ALLOWED_AGENTS = ["Antigravity", "Codex", "ChatGPT", "Muse", "WorkBuddy", "DeepSeek"]
+ALLOWED_AGENTS = ["Antigravity", "Codex", "ChatGPT", "Muse", "WorkBuddy", "DeepSeek",
+                  "Claude", "Kimi", "Cursor", "Gemini"]
 LOCAL_AGENTS = {"Antigravity", "Codex", "WorkBuddy", "DeepSeek"}
 WEB_AGENTS = {"ChatGPT", "Muse"}
 ORCA_SUPPORTED_AGENTS = ["Codex", "Antigravity", "DeepSeek"]
