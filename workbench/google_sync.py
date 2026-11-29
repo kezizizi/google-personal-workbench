@@ -27,7 +27,6 @@ from config import (
     LIST_COLORS,
     LOGGER,
     ORCA_CACHE,
-    PACHAT_CACHE,
     PROJECTS_JSON,
     PROJECTS_SAMPLE_JSON,
     PROJECTS_MD,
@@ -101,11 +100,6 @@ def load_remote_cache_from_disk() -> None:
                     "items": list(td.get("items") or []),
                 }
             GOOGLE_CACHE["warnings"] = list(g.get("warnings") or [])
-        p = data.get("pachat")
-        if isinstance(p, dict) and p.get("groups"):
-            PACHAT_CACHE["fetched_at"] = float(p.get("fetched_at") or 0.0)
-            PACHAT_CACHE["groups"] = list(p.get("groups") or [])
-            PACHAT_CACHE["warning"] = p.get("warning")
         o = data.get("orca")
         if isinstance(o, dict) and isinstance(o.get("status"), dict):
             ORCA_CACHE["fetched_at"] = float(o.get("fetched_at") or 0.0)
@@ -127,11 +121,6 @@ def save_remote_cache_to_disk() -> None:
                     "items": [dict(t) for t in ((GOOGLE_CACHE.get("tasks_data") or {}).get("items") or [])],
                 },
                 "warnings": list(GOOGLE_CACHE.get("warnings") or []),
-            },
-            "pachat": {
-                "fetched_at": float(PACHAT_CACHE.get("fetched_at") or 0.0),
-                "groups": [dict(g) for g in (PACHAT_CACHE.get("groups") or [])],
-                "warning": PACHAT_CACHE.get("warning"),
             },
             "orca": {
                 "fetched_at": float(ORCA_CACHE.get("fetched_at") or 0.0),

@@ -369,7 +369,7 @@ def resolve_wechat_local_path(filename: str, time_str: str) -> str:
 
 def compute_att_id(filename: str, chat: str, time_str: str, local_path: str = "") -> str:
     seed = (local_path or "").strip().lower() or f"{filename}|{chat}|{time_str}"
-    return hashlib.sha1(seed.encode("utf-8", errors="replace")).hexdigest()[:12]
+    return hashlib.sha1(seed.encode("utf-8", errors="replace"), usedforsecurity=False).hexdigest()[:12]
 
 
 def load_manual_uploads() -> List[Dict[str, str]]:
