@@ -218,6 +218,18 @@ def run(artifact):
                 assert exc.code == 400
             else:
                 raise AssertionError("Invalid local schedule start time was accepted")
+            overview = request(selected, "/api/overview?local_only=1")
+            assert any(item.get("id") == "local:LOCAL-EVENT" and item.get("date") == "2030-01-03"
+                       for item in overview["calendar_events"]), overview["calendar_events"]
+            skill_root = root / "skill-target"
+            installed_skill = request(selected, "/api/setup/install-skill", {"target_root": str(skill_root)})
+            assert installed_skill["state"] == "ready", installed_skill
+            skill_text = (skill_root / "workbench-ops/SKILL.md").read_text(encoding="utf-8")
+            for forbidden in ("zhaoqing", "18765", "E:\\Kezi", "高梓凯"):
+                assert forbidden not in skill_text, forbidden
+            assert "127.0.0.1:PORT" in skill_text
+            again = request(selected, "/api/setup/install-skill", {"target_root": str(skill_root)})
+            assert again["state"] == "exists", again
             request(selected, "/api/projects/upsert", {"action": "delete", "id": "LOCAL-EVENT"})
             request(selected, "/api/setup/ai", {"selected": ["DeepSeek"],
                     "routing": {"organize": {"agent": "DeepSeek", "model": "local-fixture"}}})

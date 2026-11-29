@@ -138,9 +138,10 @@ from action_graph import (
     reconcile_legacy_updates_into_graph,
 )
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog  # noqa: E402
-from onboarding import (detect_agents, generate_for_route, install_wechat_collector,
-                        routing_for, save_step, settings as onboarding_settings,
-                        start_wechat_schedule, status as onboarding_status)
+from onboarding import (detect_agents, generate_for_route, install_skill,
+                        install_wechat_collector, routing_for, save_step,
+                        settings as onboarding_settings, start_wechat_schedule,
+                        status as onboarding_status)
 from commercial_google import begin as begin_google, finish as finish_google
 
 if COMMERCIAL:
@@ -362,6 +363,26 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         e["bound_project_id"] = bound_map.get(("event", e.get("id", "")))
     for t in tasks_data.get("items", []):
         t["bound_project_id"] = bound_map.get(("task", t.get("id", "")))
+
+    if COMMERCIAL:
+        local_events = []
+        for project in projects:
+            schedule = project.get("local_schedule")
+            if not isinstance(schedule, dict) or project.get("status") in {"archived", "deprecated"}:
+                continue
+            start_at = str(schedule.get("start_at") or "")
+            date = str(project.get("deadline_at") or start_at[:10] or "")
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+                continue
+            time_label = start_at[11:16] if len(start_at) >= 16 and start_at[10] == "T" else "全天"
+            local_events.append({
+                "id": f"local:{project.get('id', '')}", "kind": "event", "date": date,
+                "time_label": time_label, "summary": str(project.get("name") or ""),
+                "color": "#C83E2B", "cal_name": "本地日程",
+                "sort_ts": start_at or date, "location": schedule.get("location", ""),
+                "bound_project_id": project.get("id"), "local": True,
+            })
+        events = sorted(local_events + events, key=lambda item: (item.get("date", ""), item.get("sort_ts", "")))
 
     tasks_fetch_ok = google_tasks_available() and (google_ts > 0.0) and (not any("Google Tasks" in w for w in warnings))
     out_projects: List[Dict[str, Any]] = []
@@ -815,6 +836,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     dry_run=TEST_MODE or os.environ.get("WORKBENCH_INSTALL_DRY_RUN") == "1")
             elif action == "detect-agents":
                 result = detect_agents()
+            elif action == "install-skill":
+                result = install_skill(str(body.get("target_root") or ""))
             else:
                 result = save_step(action, body)
             self.send_json(200, {"ok": True, **result})
