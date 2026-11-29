@@ -204,6 +204,13 @@ def run(artifact):
                 raise AssertionError("Foreign Origin was accepted")
             request(selected, "/api/setup/messages", {"wechat": False, "frequency": "manual"})
             assert request(selected, "/api/setup")["settings"]["message_source"] == "manual"
+            request(selected, "/api/setup/messages", {
+                "wechat": False, "frequency": "custom", "custom_mode": "times",
+                "custom_times": ["09", "18"],
+            })
+            custom = request(selected, "/api/setup")["settings"]
+            assert custom["custom_mode"] == "times" and custom["custom_times"] == [9, 18], custom
+            request(selected, "/api/setup/messages", {"wechat": False, "frequency": "manual"})
             request(selected, "/api/setup/schedule", {"mode": "local"})
             assert request(selected, "/api/setup")["settings"]["schedule_mode"] == "local"
             event = request(selected, "/api/projects/upsert", {"action": "create", "id": "LOCAL-EVENT",
@@ -245,12 +252,16 @@ def run(artifact):
                 "selected": ["DeepSeek", "Codex CLI"], "provider": "DeepSeek",
                 "routing": {"code": {"agents": ["Codex CLI", "DeepSeek"], "model": ""}},
                 "roles": {"custom_demo": "演示任务"}, "preserve_routes": True,
+                "disabled_tasks": ["organize"],
             })
             saved = request(selected, "/api/setup")["routing"]
             assert saved["code"]["agents"] == ["Codex CLI", "DeepSeek"], saved
             assert saved["code"]["agent"] == "Codex CLI", saved
             assert saved["_roles"]["custom_demo"] == "演示任务", saved
             assert saved["organize"]["model"] == "local-fixture", saved
+            assert saved["_disabled_tasks"] == ["organize"], saved
+            assistants = request(selected, "/api/overview?local_only=1")["assistant_agents"]
+            assert assistants == ["DeepSeek", "Codex"], assistants
             request(selected, "/api/dispatch/log", {"project_id": "ONBOARDING-SAMPLE",
                     "final_prompt": prompt, "sync_drive": False})
             request(selected, "/api/projects/upsert", {"action": "update", "id": "ONBOARDING-SAMPLE",

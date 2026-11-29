@@ -63,6 +63,9 @@ credentials*.json
 !/docs/ui-0.2.3/
 !/docs/ui-0.2.3/*.png
 !/docs/ui-0.2.3/*.md
+!/docs/ui-0.2.4/
+!/docs/ui-0.2.4/*.png
+!/docs/ui-0.2.4/*.md
 !/skills/
 !/skills/workbench-ops/
 !/skills/workbench-ops/SKILL.md

@@ -294,11 +294,6 @@
             <label>
               <span>任务目标 / 交付要求</span>
               <textarea id="dispatch-objective" rows="3" placeholder="例如：按新版规范审阅并产出修改建议"></textarea>
-              <select id="dispatch-task-type" class="hidden" aria-label="分工任务类型">
-                <option value="organize">整理与批处理</option><option value="code">工程实现</option>
-                <option value="writing">文案与统筹</option><option value="research">检索与取证</option>
-                <option value="review">审校与第二意见</option>
-              </select>
             </label>
             <label id="dispatch-online" class="hidden"><input id="dispatch-online-opt" type="checkbox"> 使用已配置模型优化提示词</label>
           </section>
@@ -431,7 +426,7 @@
         </label>
         <label>
           <span>下一步动作（每行一条）</span>
-          <textarea id="new-next" rows="2" placeholder="梳理目标清单&#10;修改简历"></textarea>
+          <textarea id="new-next" rows="4" placeholder="梳理目标清单&#10;修改简历"></textarea>
         </label>
       </div>
       <div class="drawer-actions">
@@ -508,7 +503,6 @@
           </div>
           <div class="import-wechat-actions">
             <button id="btn-collect" class="btn btn-primary" type="button">立即采集并识别</button>
-            <button id="btn-rollback-bindings" class="btn btn-subtle" type="button">恢复自动绑定</button>
           </div>
         </div>
         <div id="wechat-collect-status" class="import-status-banner hidden"></div>
