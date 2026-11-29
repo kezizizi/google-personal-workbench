@@ -15,7 +15,14 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_FEED = "https://kezizizi.github.io/google-personal-workbench/version.json"
+# 公开商业发布结构：GitHub Releases 的 latest 资产目录，可直接配合
+# scripts/package_release.py 生成的 version.json 使用。第二个地址是国内加速镜像，
+# 前一个源不可达时自动回退，维护者可用 WORKBENCH_UPDATE_URL 覆盖。
+RELEASE_REPO = "https://github.com/kezizizi/google-personal-workbench"
+DEFAULT_SOURCES = (
+    f"{RELEASE_REPO}/releases/latest/download/version.json",
+    f"https://gh-proxy.com/{RELEASE_REPO}/releases/latest/download/version.json",
+)
 MAX_ARCHIVE = 300 * 1024 * 1024
 WINDOWS_DEVICES = {"nul", "con", "prn", "aux", "conin$", "conout$",
                    *(f"com{i}" for i in "0123456789¹²³"), *(f"lpt{i}" for i in "0123456789¹²³")}
@@ -60,19 +67,30 @@ def installation_lock(root):
         yield
 
 
-def feed_url(root):
+def feed_urls(root):
+    """Return update manifests in priority order: env, .env, then built-in sources."""
+    configured = os.environ.get("WORKBENCH_UPDATE_URL", "").strip()
     env_file = root / "data/.env"
-    if env_file.exists():
+    if not configured and env_file.exists():
         for line in env_file.read_text(encoding="utf-8").splitlines():
             if line.startswith("WORKBENCH_UPDATE_URL="):
-                return line.partition("=")[2].strip()
-    return DEFAULT_FEED
+                configured = line.partition("=")[2].strip()
+                break
+    sources = [part.strip() for part in configured.split(",") if part.strip()]
+    return tuple(dict.fromkeys(sources)) or DEFAULT_SOURCES
 
 
 def version_key(value):
     if not isinstance(value, str) or not re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}", value):
         raise ValueError("Version must be MAJOR.MINOR.PATCH.")
     return tuple(map(int, value.split(".")))
+
+
+def resolve_asset(manifest, name):
+    """Resolve a manifest asset without collapsing mirrored https:// prefixes."""
+    if urllib.parse.urlsplit(name).scheme in {"http", "https", "file"}:
+        return name
+    return manifest.rsplit("/", 1)[0] + "/" + (name[2:] if name.startswith("./") else name)
 
 
 def fetch(url, limit, allow_file=False):
@@ -94,16 +112,26 @@ def check(root, manifest=None, stage=False, daily=False, allow_file=False):
     today = dt.date.today().isoformat()
     if daily and marker.exists() and marker.read_text(encoding="utf-8") == today:
         return {"current": current, "available": False}
-    manifest = manifest or feed_url(root)
-    release = json.loads(fetch(manifest, 65536, allow_file))
+    sources = (manifest,) if manifest else feed_urls(root)
+    release, source, failures = None, "", []
+    for candidate in sources:
+        try:
+            release = json.loads(fetch(candidate, 65536, allow_file))
+            source = candidate
+            break
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            failures.append(f"{candidate} ({exc})")
+    if release is None:
+        raise ValueError("No update source is reachable: " + "; ".join(failures))
     latest = release["version"]
     available = version_key(latest) > version_key(current)
-    result = {"current": current, "latest": latest, "available": available, "staged": False}
+    result = {"current": current, "latest": latest, "available": available, "staged": False,
+              "source": source}
     if available and stage:
         digest = release["sha256"]
         if not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
             raise ValueError("Invalid SHA-256 in update manifest.")
-        archive = fetch(urllib.parse.urljoin(manifest, release["url"]), MAX_ARCHIVE, allow_file)
+        archive = fetch(resolve_asset(source, release["url"]), MAX_ARCHIVE, allow_file)
         if hashlib.sha256(archive).hexdigest() != digest.lower():
             raise ValueError("Update SHA-256 verification failed.")
         # The metadata and archive are published together by one atomic rename.

@@ -693,6 +693,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         ctype, _ = mimetypes.guess_type(str(target))
         content = target.read_bytes()
+        if COMMERCIAL and rel == "index.html":
+            content = content.replace(b"<body>", b'<body data-commercial="true">', 1)
         try:
             self.send_response(200)
             self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
@@ -797,8 +799,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     self.send_json(200, {"available": False})
                     return
                 import updater
-                result = updater.check(INSTALL_DIR, stage=body.get("stage") is True,
-                                       daily=body.get("daily") is True)
+                try:
+                    result = updater.check(INSTALL_DIR, stage=body.get("stage") is True,
+                                           daily=body.get("daily") is True)
+                except (OSError, ValueError) as exc:
+                    if body.get("daily") is not True:
+                        raise
+                    # 每日静默检查属于尽力而为，源不可达时降级为无更新，不报错。
+                    result = {"available": False, "source_error": str(exc)[:200]}
             elif action == "google":
                 result = begin_google(body)
             else:
@@ -1164,6 +1172,19 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "provenance": body.get("provenance") or "Web 工作台新建",
                     "deadline_at": str(body.get("deadline_at") or "")[:10],
                 }
+                if COMMERCIAL and body.get("local_schedule") is True:
+                    date = new_item["deadline_at"]
+                    start = str(body.get("start_at") or date)
+                    try:
+                        dt.date.fromisoformat(date)
+                        if start != date:
+                            dt.datetime.fromisoformat(start)
+                            if len(start) != 16 or not start.startswith(date + "T"):
+                                raise ValueError("Invalid start time.")
+                    except ValueError:
+                        self.send_json(400, {"error": "日期与时间"})
+                        return
+                    new_item["local_schedule"] = {"kind": "event", "start_at": start, "end_at": "", "location": ""}
                 if isinstance(body.get("action_graph"), dict):
                     new_item["action_graph"] = normalize_action_graph(body["action_graph"])
                 else:
@@ -1439,8 +1460,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if ws_dir and has_local
             else ""
         )
+        writeback_port = PORT if COMMERCIAL else 18765
         writeback_instr = (
-            f"本任务包含本机 Agent，必须在提示词末尾要求其完成后调用 `workbench-ops` Skill（或直接 POST `http://127.0.0.1:18765/api/projects/upsert`，带入 `\"id\": \"{pid}\"`、`\"action\": \"update\"`、`\"actor\": \"agent\"`、`\"status\": \"needs_verification\"`）写回 `add_progress` / `next_actions` / `blockers`；严禁 Agent 擅自改为 `done`（已完成）或 `archived`（已归档），这两个结束状态必须留给 Boss 验收。"
+            f"本任务包含本机 Agent，必须在提示词末尾要求其完成后调用 `workbench-ops` Skill（或直接 POST `http://127.0.0.1:{writeback_port}/api/projects/upsert`，带入 `\"id\": \"{pid}\"`、`\"action\": \"update\"`、`\"actor\": \"agent\"`、`\"status\": \"needs_verification\"`）写回 `add_progress` / `next_actions` / `blockers`；严禁 Agent 擅自改为 `done`（已完成）或 `archived`（已归档），这两个结束状态必须留给 Boss 验收。"
             if has_local
             else f"本任务仅含网页端 Agent，必须在提示词末尾附上固定回执模板 `[回执｜卡片ID：{pid}｜Agent：{lead_agent}]`（含 `- 本次进展：`、`- 下一步：`、`- 卡点：`、`- 产出正文：`），方便 Boss 粘贴回填。"
         )
