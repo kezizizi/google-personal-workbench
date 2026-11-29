@@ -19,7 +19,7 @@ STATIC = ("action_canvas.js", "app.js", "icons.js", "index.html", "onboarding.cs
 PUBLIC_APP = ("workbench/orca_models.json", *("workbench/static/" + name for name in STATIC))
 SOURCE_APP = (*PUBLIC_APP, *("workbench/" + name + ".py" for name in MODULES),
               "scripts/wechat_collector.py", "scripts/gtasks_cli.py",
-              "scripts/install_wechat_collector.ps1")
+              "scripts/install_wechat_collector.ps1", "skills/workbench-ops/SKILL.md")
 
 
 def add_file(entries, source, name, root):
