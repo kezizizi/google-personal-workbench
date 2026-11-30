@@ -1216,15 +1216,18 @@ function openProjectDrawer(pid, defaultTab = "progress") {
     el.addEventListener("change", () => {
       if (id === "dispatch-channel") {
         if (el.value === "orca") {
-          const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
-          const hasOrcaAgent = STATE.selectedAgents.some((a) => orcaAgents.includes(a));
-          const pick = dispatchAssistants().find((agent) => orcaAgents.includes(agent));
-          if (!hasOrcaAgent && pick) {
-            STATE.selectedAgents = [pick];
-            renderDispatchTab();
-          } else {
-            updateDispatchChannelUI();
+          const orcaAgents = orcaAvailableAgents();
+          const kept = STATE.selectedAgents.filter((a) => orcaAgents.includes(a));
+          const dropped = STATE.selectedAgents.filter((a) => !orcaAgents.includes(a));
+          if (dropped.length || !kept.length) {
+            const pick = dispatchAssistants().find((agent) => orcaAgents.includes(agent));
+            STATE.selectedAgents = kept.length ? kept : (pick ? [pick] : []);
           }
+          if (dropped.length) {
+            const names = dropped.map((a) => `${a}（${compatStateLabel(agentCompat(a)?.state || "unknown")}）`);
+            showToast(`已移出不能由 Orca 直发的：${names.join("、")}；它们仍可用本机聊天框派单`, "warn");
+          }
+          renderDispatchTab();
         } else {
           updateDispatchChannelUI();
         }
@@ -1238,6 +1241,15 @@ function openProjectDrawer(pid, defaultTab = "progress") {
   }
 });
 
+
+$("dispatch-agent-compat")?.addEventListener("click", async (ev) => {
+  const button = ev.target.closest("[data-orca-compat-refresh]");
+  if (!button) return;
+  await withButtonBusy(button, "检测中…", async () => {
+    await loadOrcaCompat(true);
+    showToast("已重新检测 Orca Agent 兼容性", "success");
+  });
+});
 
 $("orca-model-rows")?.addEventListener("change", (ev) => {
   const row = ev.target.closest(".orca-agent-row");
@@ -1271,10 +1283,51 @@ function dispatchAssistants() {
   return STATE.overview?.assistant_agents || [];
 }
 
+// --- Orca 直发兼容性：只用运行时结论（overview.orca_agent_compat），不猜 -----------------
+function orcaCompatDoc() {
+  return STATE.orcaCompat || STATE.overview?.orca_agent_compat || null;
+}
+
+function agentCompat(name) {
+  return (orcaCompatDoc()?.agents || {})[name] || null;
+}
+
+function orcaAvailableAgents() {
+  const compat = orcaCompatDoc();
+  if (compat && Array.isArray(compat.available)) return compat.available;
+  return STATE.overview?.orca_agents || ["Codex"];
+}
+
+function compatStateLabel(state) {
+  return ({available: "可直发", unavailable: "不可直发", unknown: "无法确认", unsupported: "未接入"})[state] || "未知";
+}
+
+function compatShortReason(entry) {
+  if (!entry) return "";
+  return entry.reason || compatStateLabel(entry.state);
+}
+
+async function loadOrcaCompat(force = false) {
+  try {
+    STATE.orcaCompat = await apiGet("/api/orca/compat" + (force ? "?refresh=1" : ""));
+  } catch {
+    STATE.orcaCompat = null;
+  }
+  renderDispatchTab();
+  renderOrcaModelRows();
+  return STATE.orcaCompat;
+}
+
 function renderDispatchTab() {
   const agents = dispatchAssistants();
+  const orcaMode = $("dispatch-channel")?.value === "orca";
+  const availableAgents = orcaMode ? orcaAvailableAgents() : agents;
   STATE.selectedAgents = STATE.selectedAgents.filter((agent) => agents.includes(agent));
-  if (!STATE.selectedAgents.length && agents.length) STATE.selectedAgents = [agents[0]];
+  if (!STATE.selectedAgents.length && agents.length) {
+    // Orca 通道下不要默认勾一个不能直发的 Agent：可用时才自动选中。
+    const fallback = agents.find((agent) => availableAgents.includes(agent));
+    STATE.selectedAgents = fallback ? [fallback] : [];
+  }
   const wrap = $("dispatch-agents");
   wrap.innerHTML = "";
   if (!agents.length) {
@@ -1284,10 +1337,20 @@ function renderDispatchTab() {
     const chip = document.createElement("button");
     chip.type = "button";
     const active = STATE.selectedAgents.includes(a);
-    chip.className = `agent-chip ${active ? "selected" : ""}`;
+    const blockedEntry = orcaMode ? agentCompat(a) : null;
+    const blocked = Boolean(blockedEntry && blockedEntry.state !== "available");
+    chip.className = `agent-chip ${active ? "selected" : ""} ${blocked ? "agent-chip-blocked" : ""}`;
     chip.setAttribute("aria-pressed", String(active));
-    chip.textContent = `${active ? "✓ " : ""}${a}`;
+    if (blocked) {
+      chip.setAttribute("aria-disabled", "true");
+      chip.title = compatShortReason(blockedEntry);
+    }
+    chip.textContent = `${active ? "✓ " : ""}${a}${blocked ? " · " + compatStateLabel(blockedEntry.state) : ""}`;
     chip.addEventListener("click", () => {
+      if (blocked) {
+        showToast(compatShortReason(blockedEntry), "warn");
+        return;
+      }
       if (active) {
         STATE.selectedAgents = STATE.selectedAgents.filter((x) => x !== a);
       } else {
@@ -1322,7 +1385,8 @@ function renderDispatchTab() {
 
 function resolveOrcaTarget() {
   // Orca 直发目标以「主导 Agent」为准，绝不静默改拉其他已勾选 Agent。
-  const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
+  // 可用与否只看运行时兼容结论：unknown/unsupported 都不能冒充可用。
+  const orcaAgents = orcaAvailableAgents();
   const lead = (STATE.selectedAgents.length > 1
     ? (STATE.dispatchLead || "")
     : (STATE.selectedAgents[0] || "")).trim();
@@ -1331,13 +1395,11 @@ function resolveOrcaTarget() {
     return { target: lead, lead, orcaAgents, supported, reason: "" };
   }
   if (lead) {
-    return {
-      target: "",
-      lead,
-      orcaAgents,
-      supported,
-      reason: `主导 Agent「${lead}」不在 Orca 支持列表。支持 ${orcaAgents.join("、")}，请改选主导 Agent 或改用其他通道`,
-    };
+    const entry = agentCompat(lead);
+    const reason = entry && entry.state !== "available"
+      ? `${compatShortReason(entry)} 可改用「本机 Agent 聊天框」或 Pachat。`
+      : `主导 Agent「${lead}」暂不可由 Orca 直发。当前可直发：${orcaAgents.join("、") || "暂无"}；可改用「本机 Agent 聊天框」或 Pachat。`;
+    return { target: "", lead, orcaAgents, supported, reason };
   }
   if (supported.length) {
     return { target: supported[0], lead, orcaAgents, supported, reason: "" };
@@ -1347,7 +1409,9 @@ function resolveOrcaTarget() {
     lead,
     orcaAgents,
     supported,
-    reason: `请先勾选 Orca 支持的助手：${orcaAgents.join("、")}`,
+    reason: orcaAgents.length
+      ? `请先勾选 Orca 可直发的助手：${orcaAgents.join("、")}`
+      : "当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」或 Pachat。",
   };
 }
 
@@ -1433,7 +1497,7 @@ function renderOrcaModelRows() {
   }
   const cat = STATE.orcaModels || STATE.overview?.orca_models || {};
   const globalEfforts = cat.efforts || [];
-  const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
+  const orcaAgents = orcaAvailableAgents();
   const targets = STATE.selectedAgents.filter((a) => orcaAgents.includes(a) && dispatchAssistants().includes(a));
   const lead = resolveOrcaTarget().target;
   rowsEl.innerHTML = targets.map((agent) => {
@@ -1465,15 +1529,51 @@ function renderOrcaModelRows() {
   }).join("");
 }
 
+function renderOrcaCompatNote() {
+  const note = $("dispatch-agent-compat");
+  if (!note) return;
+  const ch = $("dispatch-channel").value;
+  if (ch !== "orca") {
+    note.textContent = "";
+    note.classList.add("hidden");
+    return;
+  }
+  const doc = orcaCompatDoc();
+  const available = orcaAvailableAgents();
+  const probeMessage = doc?.orca?.probe_message || "";
+  const blocked = STATE.selectedAgents.map((a) => [a, agentCompat(a)])
+    .filter(([, entry]) => entry && entry.state !== "available");
+  const parts = [];
+  if (!available.length) {
+    parts.push(`当前没有可由 Orca 直发的 Agent${probeMessage ? `（${probeMessage}）` : ""}。可改用「本机 Agent 聊天框」或 Pachat；先启动 Orca 桌面端后点「重新检测」。`);
+  } else {
+    parts.push(`Orca 可直接唤起：${available.join("、")}。其它 Agent 请改用「本机 Agent 聊天框」或 Pachat。`);
+  }
+  for (const [name, entry] of blocked) {
+    parts.push(`${name}：${compatShortReason(entry)}`);
+  }
+  note.innerHTML = `<span>${escapeHtml(parts.join(" "))}</span>
+    <button type="button" class="btn btn-subtle btn-sm" data-orca-compat-refresh>重新检测</button>`;
+  note.classList.remove("hidden");
+  note.classList.toggle("is-warn", !available.length || blocked.length > 0);
+}
+
 function updateDispatchChannelUI() {
   const ch = $("dispatch-channel").value;
-  $("btn-send-orca").classList.toggle("hidden", ch !== "orca");
+  const send = $("btn-send-orca");
+  send.classList.toggle("hidden", ch !== "orca");
   if (ch === "orca") {
     renderOrcaModelRows();
     if (!STATE.orcaModelsAt) loadOrcaModels(false);
+    const resolved = resolveOrcaTarget();
+    send.disabled = !resolved.target;
+    send.title = resolved.reason || "";
   } else {
+    send.disabled = false;
+    send.title = "";
     renderOrcaModelRows();
   }
+  renderOrcaCompatNote();
   $("btn-copy-prompt").textContent = (ch === "orca") ? "复制任务包" : "复制并记入派单历史";
   document.dispatchEvent(new Event("workbench:dispatch-channel"));
 }

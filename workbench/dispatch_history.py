@@ -40,6 +40,10 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
     if rec["channel"] == "orca":
         for key in ("orca_outcome_kind", "orca_session_id", "orca_prompt_outcome"):
             rec[key] = entry.get(key) or ""
+        # 验收/排障用的可审计回执：只存 Orca 自己给出的结果，不写账号或密钥。
+        receipt = entry.get("orca_receipt")
+        rec["orca_receipt"] = receipt if isinstance(receipt, dict) else {}
+        rec["test_canary"] = bool(entry.get("test_canary"))
 
     jsonl_path = DISPATCH_LOGS_DIR / "dispatch_history.jsonl"
     month_md = DISPATCH_LOGS_DIR / f"{now.strftime('%Y-%m')}_dispatch_log.md"
