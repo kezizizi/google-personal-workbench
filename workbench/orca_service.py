@@ -29,7 +29,7 @@ from config import (
     get_orca_bin,
     run_cmd,
 )
-from pachat_service import read_dispatch_history, record_dispatch_history
+from dispatch_history import read_dispatch_history, record_dispatch_history
 from storage import load_json
 
 
@@ -284,6 +284,8 @@ def get_cached_orca_status() -> Dict[str, Any]:
 
 
 def get_orca_status(force: bool = False) -> Dict[str, Any]:
+    if TEST_MODE:
+        return get_cached_orca_status()
     now = time.time()
     with CACHE_LOCK:
         cached = ORCA_CACHE.get("status")
@@ -440,14 +442,14 @@ def resolve_orca_target_agent(lead_agent: str, requested_agents: List[str]) -> T
             return lead, None
         return "", (
             f"主导 Agent「{lead}」暂不由 Orca 通道托管；Orca 通道当前支持：{supported_txt}。"
-            "请在「主导 Agent」中改选受支持 Agent，或改用 Pachat / 本机聊天框通道。"
+            "请在「主导 Agent」中改选受支持 Agent，或改用 本机聊天框通道。"
         )
     if matched:
         return matched[0], None
     if requested:
         return "", (
             f"当前选定 Agent（{'、'.join(requested)}）暂不由 Orca 通道托管；"
-            f"Orca 通道当前支持：{supported_txt}。请选择受支持的 Agent，或切回 Pachat / 本机聊天框。"
+            f"Orca 通道当前支持：{supported_txt}。请选择受支持的 Agent，或切回 本机聊天框。"
         )
     return ORCA_SUPPORTED_AGENTS[0], None
 
@@ -502,11 +504,13 @@ def _launch_dsh(
 
 
 def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    if TEST_MODE:
+        return 403, {"error": "隔离测试实例禁用 Orca 派单"}
     prompt = (body.get("prompt") or "").strip()
     if not prompt:
         return 400, {"error": "prompt is required"}
     if len(prompt) > 25000:
-        return 400, {"error": "提示词过长（超过 25,000 字符），请精简后再通过 Orca 派发。"}
+        return 400, {"error": "提示词最多 25,000 字符，请精简后重新派单。"}
 
     orca_bin = get_orca_bin()
     if not orca_bin:
@@ -540,7 +544,7 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     model = str(body.get("model") or "").strip()
     effort = str(body.get("effort") or "").strip()
     if effort and not model:
-        return 400, {"error": "思考强度需要同时指定模型（Orca 的 --effort 依赖 --model）；请先选模型，或清空思考强度。"}
+        return 400, {"error": "请选择模型，或清空思考强度。"}
     if len(model) > 160 or len(effort) > 40:
         return 400, {"error": "模型或思考强度参数过长。"}
 

@@ -4,7 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>个人工作台 · Personal Workbench</title>
+  <link rel="icon" href="data:," />
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/onboarding.css" />
 </head>
 <body>
   <header class="topbar">
@@ -13,16 +15,17 @@
         <span class="brand-dot"></span>
         <h1>个人工作台</h1>
       </div>
-      <button id="btn-sync-pill" class="sync-pill" type="button" title="点击立即同步最新日程、Tasks 与 Drive">
+      <button id="btn-sync-pill" class="sync-pill" type="button" title="刷新工作台">
         <span id="sync-dot" class="sync-dot"></span>
         <span id="sync-label">准备中…</span>
         <span class="sync-refresh-icon" aria-hidden="true">↻</span>
       </button>
     </div>
     <div class="topbar-actions">
+      <button id="btn-settings" class="btn btn-ghost hidden"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>设置</button>
       <button id="btn-brief" class="btn btn-ghost"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h7.5L18.5 8v12.5h-12.5z"/><path d="M13.5 3.5V8h5"/><path d="M9 13h6M9 16.5h4.5"/></svg>简报</button>
       <button id="btn-ai-chat" class="btn btn-ghost"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11.5 3.5l1.7 4.6 4.6 1.7-4.6 1.7-1.7 4.6-1.7-4.6L5.2 9.8l4.6-1.7z"/><path d="M18 14.5l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9z"/></svg>AI 助手</button>
-      <button id="btn-smart-import" class="btn btn-subtle" title="从粘贴文本或微信增量记录识别待办/日程"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v9.5"/><path d="M8.2 10l3.8 3.8L15.8 10"/><path d="M4.5 16v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2"/></svg>智能导入</button>
+      <button id="btn-smart-import" class="btn btn-subtle" title="从粘贴文本或微信增量记录识别待办与日程"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v9.5"/><path d="M8.2 10l3.8 3.8L15.8 10"/><path d="M4.5 16v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2"/></svg>智能导入</button>
     </div>
   </header>
 
@@ -40,7 +43,10 @@
       <div class="panel-header">
         <div class="panel-title-row">
           <h2><svg class="icon panel-title-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17"/></svg>未来 14 天日程与待办</h2>
-          <span id="timeline-summary" class="meta-text">加载中…</span>
+          <div class="panel-title-actions">
+            <span id="timeline-summary" class="meta-text">加载中…</span>
+            <button id="installation-schedule" class="btn btn-ghost btn-sm hidden" type="button"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建日程</button>
+          </div>
         </div>
       </div>
       <div id="timeline-container" class="timeline-scroll"></div>
@@ -56,13 +62,12 @@
           </div>
           <div class="main-toolbar-right">
             <input id="project-search" class="search-input" type="search" placeholder="搜索事务…" />
-            <button id="btn-new-project" class="btn btn-primary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建事务</button>
           </div>
         </div>
       </div>
 
       <div id="drop-zone-hint" class="drop-zone-hint hidden">
-        松开鼠标，立即基于该日程 / 待办生成一张独立可派单事务卡片
+        松开鼠标，将该日程或待办转为可派单事务卡片
       </div>
 
       <!-- AI 每日发现的待纳管候选区 -->
@@ -96,7 +101,7 @@
       <div id="dtab-progress" class="dtab-body">
         <div class="quick-bar">
           <svg class="icon icon-sm quick-bar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l.9-4.2L15.6 5.1a2.2 2.2 0 0 1 3.1 0l.2.2a2.2 2.2 0 0 1 0 3.1L8.2 19.1z"/><path d="M14.2 6.6l3.2 3.2"/></svg>
-          <input id="quick-progress-input" type="text" placeholder="快速记一条进展，回车保存并同步 Drive 与绑定日程…" />
+          <input id="quick-progress-input" type="text" placeholder="输入进展，按回车保存" />
           <button id="btn-quick-progress" class="btn btn-primary btn-sm">记录</button>
         </div>
 
@@ -142,15 +147,15 @@
             </div>
             <label id="edit-event-loc-wrap" class="hidden">
               <span>地点</span>
-              <input id="edit-event-location" type="text" placeholder="会议室或线上链接（可选）" />
+              <input id="edit-event-location" type="text" placeholder="会议室或线上链接" />
             </label>
             <div id="edit-time-task-row" class="form-row-2 hidden">
               <label id="edit-task-due-wrap">
-                <span>开始/排期日</span>
+                <span>排期日</span>
                 <input id="edit-task-due" type="date" />
               </label>
-              <label>
-                <span>工作台截止日期</span>
+              <label id="edit-deadline-wrap">
+                <span>截止日期</span>
                 <input id="edit-deadline-date" type="date" />
               </label>
             </div>
@@ -180,7 +185,7 @@
             </header>
             <label>
               <div class="ws-dir-row">
-                <input id="edit-workspace-dir" type="text" placeholder="例如：E:\Kezi\2-6-大三下\伊斯兰教导论" />
+                <input id="edit-workspace-dir" type="text" placeholder="例如：D:\Projects\Example" />
                 <button id="btn-pick-workspace" class="btn btn-subtle btn-sm" type="button">选文件夹</button>
                 <button id="btn-copy-workspace" class="btn btn-ghost btn-sm" type="button">复制</button>
                 <button id="btn-open-workspace" class="btn btn-ghost btn-sm" type="button">打开</button>
@@ -214,11 +219,11 @@
             </details>
 
             <details class="collapse-box">
-              <summary>参考原件 · 微信 / 本机路径<span class="collapse-count" id="att-count">0</span></summary>
+              <summary>参考原件 · 微信与本机文件<span class="collapse-count" id="att-count">0</span></summary>
               <div class="collapse-body">
                 <div class="att-toolbar">
                   <input id="att-search" class="att-search-input" type="search" placeholder="搜索附件文件名、群聊或关键词…" />
-                  <button id="btn-link-local-att" class="btn btn-subtle btn-sm" type="button">+ 添加本机文件（原路径）</button>
+                  <button id="btn-link-local-att" class="btn btn-subtle btn-sm" type="button">+ 添加本机文件</button>
                 </div>
                 <div id="detail-attachments" class="att-list"></div>
               </div>
@@ -269,19 +274,14 @@
             </header>
             <label>
               <span>通道</span>
-              <select id="dispatch-channel" title="Pachat 群：@Agent 发到群里｜Orca 本地直发：在本地工作区直接跑｜本机聊天框：贴进本机 Agent 会话｜网页端任务包：给 ChatGPT / Muse 的网页任务">
-                <option value="pachat">Pachat 群</option>
+              <select id="dispatch-channel" title="选择派单通道">
                 <option value="orca">Orca 本地直发</option>
                 <option value="direct_chat">本机 Agent 聊天框</option>
                 <option value="web">网页端任务包</option>
               </select>
             </label>
-            <label id="pachat-group-wrap">
-              <span>目标群聊</span>
-              <select id="dispatch-pachat-group"></select>
-            </label>
             <div id="web-warning" class="notice-warn hidden">
-              <strong>网页端交接提醒：</strong>ChatGPT 网页端与 Muse 无法读取本机文件及 Pachat 附件。纯文字可直接粘贴下方提示词；若涉及<strong>图片、PPT 或办公文件原件</strong>，请在网页界面手动上传文件，勿通过 Pachat 发附件。
+              网页端无法访问本机文件。请在目标 AI 网页中手动上传原件。
             </div>
           </section>
 
@@ -291,9 +291,10 @@
               <h4>补充要求</h4>
             </header>
             <label>
-              <span>任务目标 / 交付要求</span>
+              <span>任务目标与交付要求</span>
               <textarea id="dispatch-objective" rows="3" placeholder="例如：按新版规范审阅并产出修改建议"></textarea>
             </label>
+            <label id="dispatch-online" class="hidden"><input id="dispatch-online-opt" type="checkbox"> 使用已配置模型优化提示词</label>
           </section>
 
           <section id="orca-model-wrap" class="drawer-section drawer-section-wide hidden">
@@ -339,7 +340,6 @@
         </div>
 
         <div class="drawer-actions">
-          <button id="btn-send-pachat" class="btn btn-primary">发送到 Pachat</button>
           <button id="btn-send-orca" class="btn btn-primary hidden">发送到 Orca</button>
           <button id="btn-copy-prompt" class="btn btn-ghost">复制任务包</button>
         </div>
@@ -353,7 +353,6 @@
     <div class="drawer-panel">
       <div class="drawer-header">
         <div>
-          <span class="code-tag">03_daily_briefs</span>
           <h3 id="brief-filename">今日简报</h3>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
@@ -362,8 +361,8 @@
         </div>
       </div>
       <div class="drawer-tabs">
-        <button class="btab active" data-btab="human">人看版（1 屏精简）</button>
-        <button class="btab" data-btab="agent">Agent 全量证据版</button>
+        <button class="btab active" data-btab="human">今日概览</button>
+        <button class="btab" data-btab="agent">完整明细</button>
       </div>
       <div id="brief-content" class="brief-markdown"></div>
     </div>
@@ -375,12 +374,12 @@
     <div class="drawer-panel">
       <div class="drawer-header">
         <div>
-          <span class="code-tag">Gemini 3 Flash</span>
-          <h3>工作台 AI 助手</h3>
+          <span class="code-tag" id="chat-model-label">未配置主力模型</span>
+          <h3>工作台AI助手</h3>
         </div>
         <button class="btn-icon" data-close="chat-drawer" title="关闭 (Esc)">✕</button>
       </div>
-      <p class="panel-sub">已挂载在推事务、14 天日程/Tasks 与最新附件正文（Ctrl/Cmd + Enter 发送）。</p>
+      <p class="panel-sub">可询问事务、近 14 天日程和最新附件。</p>
       <div id="chat-history" class="chat-history"></div>
       <div class="chat-input-bar">
         <textarea id="chat-input" rows="2" placeholder="例如：未来几天哪几件事最紧？或总结某份文件要点…"></textarea>
@@ -388,52 +387,6 @@
       </div>
     </div>
   </aside>
-
-  <!-- 新建事务弹窗 -->
-  <div id="new-modal" class="modal hidden">
-    <div class="drawer-backdrop" data-close="new-modal"></div>
-    <div class="modal-card">
-      <div class="drawer-header">
-        <h3>新建无固定时间事务</h3>
-        <button class="btn-icon" data-close="new-modal" title="关闭 (Esc)">✕</button>
-      </div>
-      <div class="form-grid" style="margin-top: 12px;">
-        <label>
-          <span>事务名称</span>
-          <input id="new-name" type="text" placeholder="例如：AI 产品经理秋招复盘" />
-        </label>
-        <div class="form-row-2">
-          <label>
-            <span>所属分类</span>
-            <select id="new-category"></select>
-          </label>
-          <label>
-            <span>初始状态</span>
-            <select id="new-status">
-              <option value="in_progress">进行中</option>
-              <option value="needs_decision">待拍板</option>
-              <option value="pending">待启动</option>
-            </select>
-          </label>
-        </div>
-        <label>
-          <span>背景<span class="label-hint">说明来源</span></span>
-          <input id="new-background" type="text" placeholder="例如：不在日历里的持续推进事项" />
-        </label>
-        <label>
-          <span>目标<span class="label-hint">期望产出</span></span>
-          <input id="new-goal" type="text" placeholder="例如：完成目标公司清单与投递" />
-        </label>
-        <label>
-          <span>下一步动作（每行一条）</span>
-          <textarea id="new-next" rows="2" placeholder="梳理目标清单&#10;修改简历"></textarea>
-        </label>
-      </div>
-      <div class="drawer-actions">
-        <button id="btn-create-project" class="btn btn-primary">创建并同步 Drive</button>
-      </div>
-    </div>
-  </div>
 
   <!-- 分类管理弹窗 -->
   <div id="cat-modal" class="modal hidden">
@@ -444,66 +397,70 @@
         <button class="btn-icon" data-close="cat-modal" title="关闭 (Esc)">✕</button>
       </div>
       <div class="quick-bar" style="margin-top: 12px;">
-        <input id="new-cat-name" type="text" placeholder="输入新分类名称（如：社团实践、外语备考）…" />
+        <input id="new-cat-name" type="text" placeholder="输入新分类名称" />
         <button id="btn-add-cat" class="btn btn-primary btn-sm">新建</button>
+      </div>
+      <div class="cat-icon-picker-wrap">
+        <span class="cat-icon-picker-label">分类图标</span>
+        <div id="cat-icon-picker" class="cat-icon-picker" role="radiogroup" aria-label="分类图标"></div>
       </div>
       <div id="cat-manage-list" class="cat-manage-list"></div>
     </div>
   </div>
 
-  <!-- 微信采集 LLM 识别建议弹窗 -->
-  <div id="wechat-proposals-modal" class="modal hidden">
-    <div class="drawer-backdrop" data-close="wechat-proposals-modal"></div>
-    <div class="modal-card modal-card-wide">
-      <div class="drawer-header">
-        <div>
-          <span class="code-tag">LLM 增量识别</span>
-          <h3>微信增量采集 · 待采纳活动/Task 卡</h3>
-        </div>
-        <button class="btn-icon" data-close="wechat-proposals-modal" title="关闭 (Esc)">✕</button>
-      </div>
-      <p id="wechat-proposals-sub" class="panel-sub">可逐张修改标题、时间、规范四段备注与「本地文件路径：」，或删除不需要的卡片；采纳后将直接同步至 Google 日历/Tasks、进入左栏并上板。</p>
-      <div id="wechat-proposals-list" class="proposals-list"></div>
-      <div class="drawer-actions proposals-footer">
-        <button class="btn btn-ghost" data-close="wechat-proposals-modal">暂不采纳</button>
-        <button id="btn-adopt-all-proposals" class="btn btn-primary">全部采纳并同步 Google</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- 统一智能导入弹窗（粘贴文本拆卡 / 微信采集与识别） -->
   <div id="import-modal" class="modal hidden">
     <div class="drawer-backdrop" data-close="import-modal"></div>
-    <div class="modal-card modal-card-wide">
-      <div class="drawer-header">
-        <div>
-          <span class="code-tag">智能导入</span>
-          <h3>从粘贴文本或微信记录识别待办与日程</h3>
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="import-heading">
+      <div class="drawer-header import-header">
+        <h3 id="import-heading">智能导入</h3>
+        <div class="import-tabs" aria-label="导入方式" role="group">
+          <button class="itab active" aria-pressed="true" type="button" data-itab="paste">粘贴文本识别</button>
+          <button class="itab" aria-pressed="false" type="button" data-itab="wechat">微信消息采集</button>
         </div>
-        <button class="btn-icon" data-close="import-modal" title="关闭 (Esc)">✕</button>
+        <button class="btn-icon" data-close="import-modal" title="关闭">✕</button>
       </div>
-      <div class="drawer-tabs" style="margin-bottom: 10px;">
-        <button class="itab active" type="button" data-itab="paste">粘贴文本拆卡</button>
-        <button class="itab" type="button" data-itab="wechat">微信采集与识别</button>
-      </div>
-      <div id="itab-paste" class="itab-body">
-        <div class="form-grid">
-          <textarea id="paste-source-text" rows="7" placeholder="粘贴任意微信群通知、老师要求、邮件正文或待办清单，LLM 将自动拆出候选卡片供你修改后采纳…（Ctrl/Cmd + Enter 识别）"></textarea>
-          <div id="paste-error-msg" class="notice-warn hidden"></div>
+      <div class="import-layout">
+        <div class="import-inputs">
+          <div id="itab-paste" class="itab-body">
+            <label class="import-field">粘贴内容
+              <textarea id="paste-source-text" rows="7" placeholder="粘贴一段聊天、邮件或通知，自动识别时间与事项"></textarea>
+            </label>
+            <div id="paste-error-msg" class="notice-warn hidden"></div>
+            <div class="drawer-actions proposals-footer">
+              <button class="btn btn-ghost" type="button" data-close="import-modal">取消</button>
+              <button id="btn-run-paste-parse" class="btn btn-primary" type="button">识别候选卡</button>
+            </div>
+          </div>
+          <div id="itab-wechat" class="itab-body hidden">
+            <div class="import-wechat-bar">
+              <div class="import-wechat-copy">
+                <span>自动扫描近期微信聊天，提取待办并生成候选卡片</span>
+              </div>
+              <div class="import-wechat-actions">
+                <label for="wechat-collect-mode">采集范围</label>
+                <select id="wechat-collect-mode">
+                  <option value="since_last" disabled>采集自上次采集开始到现在</option>
+                  <option value="days" selected>采集最近指定天数</option>
+                </select>
+                <label id="wechat-collect-days-field">天数
+                  <input id="wechat-collect-days" type="number" min="1" step="1" value="3">
+                </label>
+                <button id="btn-collect" class="btn btn-primary" type="button">立即采集并识别</button>
+              </div>
+            </div>
+            <div id="wechat-collect-status" class="import-status-banner hidden"></div>
+            <div id="wechat-logs-list" class="cat-manage-list import-results"></div>
+          </div>
         </div>
-        <div class="drawer-actions proposals-footer">
-          <button class="btn btn-ghost" type="button" data-close="import-modal">取消</button>
-          <button id="btn-run-paste-parse" class="btn btn-primary" type="button">AI 识别候选卡</button>
-        </div>
-      </div>
-      <div id="itab-wechat" class="itab-body hidden">
-        <div class="import-wechat-bar">
-          <button id="btn-collect" class="btn btn-primary" type="button">一键采集最新微信并识别</button>
-          <button id="btn-rollback-bindings" class="btn btn-subtle" type="button" title="撤销最近一次采集自动挂到卡片的文件，人工绑定会保留">回退本期自动绑定</button>
-          <span class="meta-text">增量采集非隔离区群聊并自动 AI 拆卡，或重跑下方最近增量记录。</span>
-        </div>
-        <div id="wechat-collect-status" class="import-status-banner hidden"></div>
-        <div id="wechat-logs-list" class="cat-manage-list" style="margin-top:10px;"></div>
+        <section class="import-preview" aria-labelledby="import-preview-heading">
+          <div class="import-preview-head">
+            <h4 id="import-preview-heading">识别结果预览</h4>
+            <button id="btn-adopt-all-proposals" class="btn btn-primary btn-sm" type="button" hidden>纳管选中卡片</button>
+          </div>
+          <p id="wechat-proposals-sub" class="panel-sub" role="status" hidden></p>
+          <div id="wechat-proposals-list" class="proposals-list"></div>
+          <p id="import-adoption-result" class="panel-sub" role="status" hidden></p>
+        </section>
       </div>
     </div>
   </div>
@@ -511,70 +468,88 @@
   <!-- 左栏日程/Task 详情与快捷操作弹窗 -->
   <div id="source-detail-modal" class="modal hidden">
     <div class="drawer-backdrop" data-close="source-detail-modal"></div>
-    <div class="modal-card modal-card-wide">
-      <div class="drawer-header">
-        <div>
-          <span id="src-detail-kind" class="code-tag">日程/待办</span>
-          <h3 id="src-detail-heading">条目详情</h3>
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="src-detail-heading">
+      <div class="drawer-header source-detail-header">
+        <div class="source-detail-heading">
+          <h3 id="src-detail-heading">
+            <button id="src-title-trigger" type="button" title="双击标题或按回车编辑">
+              <span data-source-icon="calendar"></span>
+              <span id="src-title-text"></span>
+              <span data-source-icon="pencil"></span>
+            </button>
+            <input id="src-title-editor" class="hidden" type="text" aria-label="编辑日程标题" maxlength="200">
+          </h3>
+          <span id="src-detail-kind" class="code-tag">日程与待办</span>
         </div>
-        <button class="btn-icon" data-close="source-detail-modal" title="关闭 (Esc)">✕</button>
+        <button class="btn-icon" data-close="source-detail-modal" title="关闭">✕</button>
       </div>
-      <div class="form-grid" style="margin-top: 12px;">
-        <label>
-          <span>标题</span>
-          <input id="src-edit-title" type="text" />
-        </label>
-        <div id="src-task-time-wrap" class="form-row-2">
+      <div class="source-detail-layout">
+        <div class="form-grid source-detail-main">
           <label>
-            <span>截止日期</span>
-            <input id="src-edit-due-date" type="date" />
+            <span class="source-field-label"><span data-source-icon="note"></span>背景</span>
+            <textarea id="src-edit-background" rows="3"></textarea>
           </label>
-          <div></div>
+          <label>
+            <span class="source-field-label"><span data-source-icon="target"></span>目标</span>
+            <textarea id="src-edit-goal" rows="3"></textarea>
+          </label>
+          <input id="src-edit-notes" type="hidden">
         </div>
-        <div id="src-event-time-wrap" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
-            <label class="checkbox-inline" style="margin-top:0;">
-              <input id="src-edit-allday" type="checkbox" />
-              <span>全天活动</span>
-            </label>
-            <span class="meta-text">北京时间 (UTC+8)</span>
-          </div>
-          <div id="src-allday-row" class="form-row-2 hidden">
+        <aside class="form-grid source-detail-properties" aria-label="属性">
+          <h4 class="source-field-label"><span data-source-icon="sliders"></span>属性</h4>
+          <div id="src-task-time-wrap">
             <label>
-              <span>活动日期</span>
-              <input id="src-edit-allday-date" type="date" />
-            </label>
-            <div></div>
-          </div>
-          <div id="src-timed-row" class="form-row-2">
-            <label>
-              <span>开始时间</span>
-              <input id="src-edit-start-dt" type="datetime-local" />
-            </label>
-            <label>
-              <span>结束时间</span>
-              <input id="src-edit-end-dt" type="datetime-local" />
+              <span class="source-field-label"><span data-source-icon="calendar"></span>截止日期</span>
+              <input id="src-edit-due-date" type="date" />
             </label>
           </div>
-        </div>
-        <label id="src-loc-wrap">
-          <span>地点（日历可选）</span>
-          <input id="src-edit-location" type="text" />
-        </label>
-        <label>
-          <span>完整备注 / Description</span>
-          <textarea id="src-edit-notes" rows="7"></textarea>
-        </label>
+          <div id="src-event-time-wrap" class="hidden">
+              <label class="source-all-day">
+                <input id="src-edit-allday" type="checkbox" />
+                <span>全天活动</span>
+              </label>
+            <div id="src-allday-row" class="hidden">
+              <label>
+                <span class="source-field-label"><span data-source-icon="calendar"></span>活动日期</span>
+                <input id="src-edit-allday-date" type="date" />
+              </label>
+            </div>
+            <div id="src-timed-row">
+              <label>
+                <span class="source-field-label"><span data-source-icon="clock"></span>开始时间</span>
+                <input id="src-edit-start-dt" type="datetime-local" />
+              </label>
+              <label>
+                <span class="source-field-label"><span data-source-icon="clock"></span>结束时间</span>
+                <input id="src-edit-end-dt" type="datetime-local" />
+              </label>
+            </div>
+          </div>
+          <label id="src-loc-wrap">
+            <span class="source-field-label"><span data-source-icon="pin"></span>地点</span>
+            <input id="src-edit-location" type="text" />
+          </label>
+          <label>
+            <span class="source-field-label"><span data-source-icon="tag"></span>所属分类</span>
+            <select id="src-edit-category"></select>
+          </label>
+        </aside>
       </div>
       <div class="drawer-actions proposals-footer">
-        <button id="btn-src-complete" class="btn btn-ghost hidden">标记 Task 已完成</button>
-        <button id="btn-src-board" class="btn btn-subtle">上板</button>
-        <button id="btn-src-save" class="btn btn-primary">保存修改到 Google</button>
+        <button id="btn-src-complete" class="btn btn-ghost hidden">标记完成</button>
+        <div class="source-detail-actions">
+          <button id="btn-src-board" class="btn btn-subtle"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>上板</span></button>
+          <button id="btn-src-save" class="btn btn-primary">保存修改</button>
+        </div>
       </div>
     </div>
   </div>
 
   <div id="toast" class="toast hidden"></div>
+  <section id="settings-screen" class="settings-screen hidden" aria-hidden="true" hidden></section>
+  <section id="setup-screen" hidden role="dialog" aria-modal="true" aria-labelledby="setup-title"></section>
+  <dialog id="installation-dialog" aria-labelledby="installation-title"></dialog>
   <script type="module" src="/app.js"></script>
+  <script type="module" src="/onboarding.js"></script>
 </body>
 </html>

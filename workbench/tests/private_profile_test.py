@@ -1,0 +1,207 @@
+"""Verify private compatibility using copied code, fake IDs and mocked integrations."""
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def exercise_case(case):
+    import config
+    import google_sync
+    import server
+    from scripts import wechat_collector
+
+    handler = Mock(spec=server.WorkbenchHandler)
+    handler.trusted_local.return_value = True
+    handler.headers = Mock()
+    handler.headers.get_content_type.return_value = "application/json"
+    handler.headers.get.return_value = "128"
+    handler.read_body_json.return_value = {}
+    handler.handle_installation_request.side_effect = lambda path: (
+        server.WorkbenchHandler.handle_installation_request(handler, path))
+
+    def call(method, path):
+        handler.path = path
+        handler.send_json.reset_mock()
+        method(handler)
+        return handler.send_json.call_args.args
+
+    if case == "missing":
+        assert config.WORKBENCH_PROFILE == "private"
+        assert config.DATA_DIR == ROOT
+        with patch.object(google_sync, "run_cmd") as command:
+            assert config.GOOGLE_CONFIG_ERROR
+            assert not config.google_available()
+            assert google_sync.fetch_google_data(True)[2] == [config.GOOGLE_CONFIG_ERROR]
+            google_sync.sync_projects_to_drive_async()
+            command.assert_not_called()
+        assert call(server.WorkbenchHandler.do_POST, "/api/source/update") == (
+            503, {"error": config.GOOGLE_CONFIG_ERROR})
+        assert not (ROOT / "data").exists()
+        return
+
+    assert config.WORKBENCH_PROFILE == "private" and config.TEST_MODE
+    assert config.DATA_DIR == ROOT / ".workbench-test" / str(config.PORT)
+    assert not config.google_available()
+    assert len(config.CALENDARS) == len(config.TASK_LISTS) == 8
+    categories = server.get_categories({})
+    assert len(config.SOURCE_CATEGORY_MAP) == 7
+    for name, category in config.SOURCE_CATEGORY_MAP.items():
+        assert server.map_source_to_category(name, categories) == category
+    linked = {"kind": "event", "container_id": config.CALENDARS[0]["id"], "item_id": "fixture-event"}
+    write_json(config.PROJECTS_JSON, {"projects": [{"id": "P1", "name": "Legacy card", "linked_source": linked}]})
+    assert server.build_overview(local_only=True)["projects"][0]["linked_source"] == linked
+    assert server.load_json(config.PROJECTS_JSON)["projects"][0]["linked_source"] == linked
+
+    history = config.DISPATCH_LOGS_DIR / "dispatch_history.jsonl"
+    history.parent.mkdir(parents=True)
+    history.write_text('{"project_id":"P1","channel":"pachat","group_name":"Fixture group"}\nnull\n',
+                       encoding="utf-8-sig")
+    new = server.record_dispatch_history({"project_id": "P1", "channel": "orca", "final_prompt": "Fixture"},
+                                         sync_drive=False)
+    handler.path = "/api/dispatch/history?project_id=P1"
+    code, response = call(server.WorkbenchHandler.do_GET, handler.path)
+    assert code == 200
+    assert [row["channel"] for row in response["items"]] == ["orca", "pachat"]
+    assert response["items"][0]["id"] == new["id"]
+
+    watermark = config.WECHAT_DIR / "_watermark.json"
+    ledger = config.WECHAT_DIR / "_attachments_ledger.json"
+    collector_settings = config.WECHAT_COLLECTOR.with_name("wechat_config.json")
+    write_json(watermark, {"last_end_time": "2026-11-27 12:00:00"})
+    write_json(ledger, {"fixture": {"last_seen": "2026-11-27"}})
+    write_json(collector_settings, {"wechat_cli": "synthetic-wechat"})
+    protected = (watermark, ledger, collector_settings, config.GOOGLE_CONFIG_PATH)
+    before = [p.read_bytes() for p in protected]
+    result = wechat_collector.compute_window(
+        now=dt.datetime(2026, 11, 28, 12), hours=None, max_backfill_days=7,
+        default_first_run_hours=72, watermark_path=watermark, since_last=True,
+    )
+    assert result[0] == dt.datetime(2026, 11, 27, 12), result
+    assert before == [p.read_bytes() for p in protected]
+    for path in ("/api/setup", "/api/setup/google-callback", "/api/setup/complete", "/api/update"):
+        assert call(server.WorkbenchHandler.do_GET, path)[0] == 403
+        assert call(server.WorkbenchHandler.do_POST, path)[0] == 403
+    code, preferences = call(server.WorkbenchHandler.do_GET, "/api/settings")
+    assert code == 200 and preferences["google_config"]["configured"]
+    assert not preferences["google_linked"]
+    assert server.build_overview(local_only=True)["assistant_agents"] == [
+        "Codex", "Claude", "Gemini", "Antigravity", "DeepSeek"]
+    changes = {
+        "messages": {"wechat": False, "frequency": "manual"},
+        "ai": {"selected": ["Codex CLI", "Gemini CLI"], "routing": {}},
+        "timezone": {"time_zone": "Asia/Shanghai"},
+        "credential": {"provider": "OpenAI 兼容", "builtin_model": "fixture-model",
+                       "custom_api": "https://example.invalid/v1"},
+    }
+    for action, payload in changes.items():
+        handler.read_body_json.return_value = payload
+        assert call(server.WorkbenchHandler.do_POST, "/api/settings/" + action)[0] == 200
+    _, preferences = call(server.WorkbenchHandler.do_GET, "/api/settings")
+    assert preferences["settings"]["builtin_model"] == "fixture-model"
+    assert preferences["settings"]["message_source"] == "manual"
+    assert preferences["time_zone"] == "Asia/Shanghai"
+    assert server.build_overview(local_only=True)["assistant_agents"] == ["Codex", "Gemini"]
+    assert before == [p.read_bytes() for p in protected]
+    for action in ("google", "complete", "update"):
+        assert call(server.WorkbenchHandler.do_POST, "/api/settings/" + action)[0] == 403
+    handler.read_body_json.return_value = {}
+    assert call(server.WorkbenchHandler.do_POST, "/api/settings/install-skill")[0] == 403
+    today = config.workbench_now().date().isoformat()
+    server.WorkbenchHandler.handle_schedule_create(handler, {
+        "kind": "event", "name": "Local fixture", "start_at": today + "T09:00",
+        "end_at": today + "T10:00", "deadline_at": today,
+    })
+    handler.handle_local_schedule_upsert.assert_called_once()
+    args = handler.handle_local_schedule_upsert.call_args.args[0]
+    server.WorkbenchHandler.handle_local_schedule_upsert(handler, args)
+    assert any(row["summary"] == "Local fixture"
+               for row in server.build_overview(local_only=True)["calendar_events"])
+    assert server.ENABLE_PACHAT
+    service = server.PRIVATE_DISPATCH
+    assert call(server.WorkbenchHandler.do_GET, service.GROUPS_ROUTE) == (
+        200, {"groups": [], "warning": "测试实例禁用群聊连接"})
+    with patch.object(service, "run_cmd") as command:
+        assert call(server.WorkbenchHandler.do_POST, service.SEND_ROUTE)[0] == 403
+        command.assert_not_called()
+    with (patch.object(service, "TEST_MODE", False),
+          patch.object(service, "fetch_pachat_groups", return_value=([{"id": "fake", "name": "Fixture"}], None)),
+          patch.object(service, "get_node22_bin", return_value="mock-node"),
+          patch.object(service, "run_cmd", return_value=(0, '{"sent":true,"seq":7}', "")) as command):
+        handler.read_body_json.return_value = {
+            "project_id": "P1", "group_id": "fake", "prompt": "Fixture only", "agents": ["Codex"]}
+        code, response = call(server.WorkbenchHandler.do_POST, service.SEND_ROUTE)
+        assert code == 200 and response["seq"] == 7
+        assert command.call_args.args[0][-2:] == ["--mention", "Codex"]
+        assert server.read_dispatch_history("P1")[0]["group_name"] == "Fixture"
+
+
+class Profiles(unittest.TestCase):
+    def test_private_cases_and_profile_selection(self):
+        with tempfile.TemporaryDirectory(prefix="dual-profile-test-") as tmp:
+            app = Path(tmp) / "app"
+            for name in ("workbench", "scripts"):
+                shutil.copytree(ROOT / name, app / name, ignore=shutil.ignore_patterns(
+                    "__pycache__", "google_config.json", "wechat_config.json"))
+            env = {key: value for key, value in os.environ.items() if not key.startswith("WORKBENCH_")}
+            env.update(PYTHONPATH=os.pathsep.join(map(str, (app / "workbench", app))), PYTHONUTF8="1")
+            env["WORKBENCH_PORT"] = "18785"
+            runner = app / "workbench/tests/private_profile_test.py"
+            subprocess.run([sys.executable, str(runner), "missing"], cwd=app, env=env, check=True)
+            (app / "VERSION").write_text("0.2.4", encoding="utf-8")
+            env["WORKBENCH_MODE"] = "test"
+            subprocess.run([sys.executable, "-c", (
+                "import config, server; assert config.COMMERCIAL and not server.ENABLE_PACHAT; "
+                "assert config.DATA_DIR == config.APP_DIR / '.workbench-test' / str(config.PORT); "
+                "assert 'pachat_service' not in __import__('sys').modules"
+            )], cwd=app, env=env, check=True)
+            env["WORKBENCH_PROFILE"] = "private"
+            data = json.loads((ROOT / "config/google_config.example.json").read_text(encoding="utf-8"))
+            for i, row in enumerate(data["calendars"]):
+                row["id"] = f"synthetic-calendar-{i}"
+            for key in ("task_lists", "drive_ids"):
+                data[key] = {name: f"synthetic-{key}-{i}" for i, name in enumerate(data[key])}
+            write_json(app / ".workbench-test/18785/config/google_config.json", data)
+            subprocess.run([sys.executable, str(runner), "configured"], cwd=app, env=env, check=True)
+            for profile in ("commercial", "private"):
+                env["WORKBENCH_PROFILE"] = profile
+                for port in ("18765", "19065", "12131"):
+                    env["WORKBENCH_PORT"] = port
+                    result = subprocess.run([sys.executable, "-c", "import config"], cwd=app, env=env,
+                                            capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"non-reserved", result.stderr)
+
+    def test_commercial_archive_allowlist(self):
+        with tempfile.TemporaryDirectory(prefix="dual-profile-archive-") as tmp:
+            archive = Path(tmp) / "commercial.zip"
+            subprocess.run([sys.executable, "scripts/package_release.py", str(archive)], cwd=ROOT, check=True)
+            for path in Path(tmp).glob("*.zip"):
+                with zipfile.ZipFile(path) as package:
+                    package.extractall(Path(tmp) / path.stem)
+                    names = package.namelist()
+                    assert all("pachat" not in name.lower() for name in names)
+                    assert all(not name.endswith(("google_config.json", "wechat_config.json", "dispatch_history.jsonl",
+                                                  "_watermark.json", "_attachments_ledger.json")) for name in names)
+                    assert "data/" not in names or not any(name.startswith("data/") for name in names if name != "data/")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] in {"missing", "configured"}:
+        exercise_case(sys.argv[1])
+    else:
+        unittest.main()

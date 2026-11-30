@@ -105,19 +105,38 @@ def resolve_gdrive_bin(config_path_override: Optional[str] = None) -> Optional[s
     return None
 
 
+def last_collection_start(watermark_path: Path) -> Optional[str]:
+    try:
+        stamp = load_json(watermark_path).get("last_end_time")
+        return format_dt(parse_dt(stamp))
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    for path in sorted(watermark_path.parent.glob("*_wechat_raw.json"), reverse=True):
+        try:
+            report = load_json(path)
+            if not report.get("errors"):
+                return format_dt(parse_dt(report["window"]["end"]))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
+
+
 def compute_window(
     now: dt.datetime,
     hours: Optional[float],
     max_backfill_days: int,
     default_first_run_hours: float,
     watermark_path: Path,
+    since_last: bool = False,
 ) -> Tuple[dt.datetime, dt.datetime, Dict[str, Any]]:
     end_dt = now.replace(microsecond=0)
     lookback_hours = hours if hours is not None else default_first_run_hours
     nominal_start = end_dt - dt.timedelta(hours=lookback_hours)
 
     last_end_str = None
-    if watermark_path.exists():
+    if since_last:
+        last_end_str = last_collection_start(watermark_path)
+    elif watermark_path.exists():
         try:
             wm = load_json(watermark_path)
             last_end_str = wm.get("last_end_time")
@@ -128,14 +147,14 @@ def compute_window(
     truncated = False
     if last_end_str and hours is None:
         last_end_dt = parse_dt(last_end_str)
-        actual_start = min(nominal_start, last_end_dt)
+        actual_start = last_end_dt if since_last else min(nominal_start, last_end_dt)
         if last_end_dt < nominal_start:
             backfill_used = True
     else:
         actual_start = nominal_start
 
     min_allowed = end_dt - dt.timedelta(days=max_backfill_days)
-    if actual_start < min_allowed:
+    if hours is None and not (since_last and last_end_str) and actual_start < min_allowed:
         actual_start = min_allowed
         truncated = True
 
@@ -473,11 +492,22 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def read_office_xml(archive: zipfile.ZipFile, name: str) -> ET.Element:
+    if archive.getinfo(name).file_size > 16 * 1024 * 1024:
+        raise ValueError("Office XML exceeds preview size limit.")
+    raw = archive.read(name)
+    encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    source = raw.decode(encoding)
+    if "\x00" in source or "<!DOCTYPE" in source or "<!ENTITY" in source:
+        raise ValueError("Unsupported Office XML.")
+    return ET.fromstring(source)  # nosec B314 - bounded Unicode with DTD and declarations rejected above
+
+
 def extract_docx_text(path: Path) -> str:
     with zipfile.ZipFile(path) as zf:
         if "word/document.xml" not in zf.namelist():
             return ""
-        root = ET.fromstring(zf.read("word/document.xml"))
+        root = read_office_xml(zf, "word/document.xml")
     ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     paras: List[str] = []
     for p in root.iter(f"{ns}p"):
@@ -493,14 +523,14 @@ def extract_xlsx_text(path: Path) -> str:
         names = set(zf.namelist())
         shared: List[str] = []
         if "xl/sharedStrings.xml" in names:
-            s_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            s_root = read_office_xml(zf, "xl/sharedStrings.xml")
             for si in s_root:
                 shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
         sheets = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
         out_lines: List[str] = []
         for s_name in sheets[:5]:
             out_lines.append(f"[Sheet: {Path(s_name).stem}]")
-            root = ET.fromstring(zf.read(s_name))
+            root = read_office_xml(zf, s_name)
             for row in root.iter():
                 if not row.tag.endswith("}row"):
                     continue
@@ -534,7 +564,7 @@ def extract_pptx_text(path: Path) -> str:
         )
         out_lines: List[str] = []
         for s_name in slides:
-            root = ET.fromstring(zf.read(s_name))
+            root = read_office_xml(zf, s_name)
             texts = [t.text.strip() for t in root.iter() if t.tag.endswith("}t") and t.text and t.text.strip()]
             if texts:
                 out_lines.append(f"[{Path(s_name).stem}] " + " / ".join(texts))
@@ -758,10 +788,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Phase 1-B 微信增量采集并上传 Google Drive")
     parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="配置文件路径")
     parser.add_argument("--hours", type=float, default=None, help="手动指定回溯小时数（忽略水位线回退）")
+    parser.add_argument("--since-last", action="store_true", help="从上次成功采集的开始时间回溯")
     parser.add_argument("--no-upload", action="store_true", help="仅本地落盘，不上传 Google Drive")
     parser.add_argument("--no-advance", action="store_true", help="不推进水位线 _watermark.json")
     parser.add_argument("--no-bind", action="store_true", help="跳过文件→事务卡 LLM 自动绑定")
     args = parser.parse_args()
+    if os.environ.get("WORKBENCH_MODE") == "test":
+        parser.error("WeChat collection is disabled in isolated test mode.")
 
     if not acquire_collector_lock():
         print(json.dumps({"ok": False, "locked": True, "error": "已有另一个微信采集进程正在运行，请稍候再试", "total_messages": 0}, ensure_ascii=False))
@@ -787,6 +820,13 @@ def main() -> int:
 def _run_collection(args: argparse.Namespace) -> int:
 
     cfg = load_json(Path(args.config))
+    if not args.no_upload:
+        sys.path.insert(0, str(BASE_DIR / "workbench"))
+        from config import GOOGLE_CONFIG_ERROR, GOOGLE_ENABLED
+        if GOOGLE_CONFIG_ERROR or not GOOGLE_ENABLED:
+            print(json.dumps({"ok": False, "error": GOOGLE_CONFIG_ERROR or "Google sync is disabled"},
+                             ensure_ascii=False))
+            return 2
     cli_path = cfg["wechat_cli"]
     if not Path(cli_path).exists():
         print(f"ERROR: wechat-cli not found at {cli_path}", file=sys.stderr)
@@ -799,6 +839,7 @@ def _run_collection(args: argparse.Namespace) -> int:
         max_backfill_days=int(cfg.get("max_backfill_days", 7)),
         default_first_run_hours=float(cfg.get("default_first_run_hours", 24)),
         watermark_path=WATERMARK_PATH,
+        since_last=getattr(args, "since_last", False),
     )
     start_str = format_dt(start_dt)
     end_str = format_dt(end_dt)
