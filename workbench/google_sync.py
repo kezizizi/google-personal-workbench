@@ -27,7 +27,9 @@ from config import (
     DRIVE_SYNC_LOCK,
     DRIVE_SYNC_STATUS,
     GOOGLE_CACHE,
+    GOOGLE_CONFIG_ERROR,
     GTASKS_CLI,
+    TASK_LISTS,
     LIST_COLORS,
     LOGGER,
     ORCA_CACHE,
@@ -788,7 +790,7 @@ def sync_source_back_async(project: Dict[str, Any]) -> bool:
 def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[str, Any], List[str]]:
     global _GOOGLE_FETCH_EVENT
     if not (get_gcalendar_bin() or google_tasks_available()):
-        return [], {"items": [], "lists": []}, []
+        return [], {"items": [], "lists": []}, [GOOGLE_CONFIG_ERROR] if GOOGLE_CONFIG_ERROR else []
     now = time.time()
     with CACHE_LOCK:
         prev_events = [dict(e) for e in GOOGLE_CACHE["calendar_events"]]
@@ -907,6 +909,10 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                         for raw_bucket in ["overdue", "today", "next_48h", "within_14d", "within_7d", "no_due"]:
                             for t in raw_t.get("buckets", {}).get(raw_bucket, []):
                                 ltitle = t.get("list_title") or "我的任务"
+                                if not COMMERCIAL and t.get("list_id") not in task_names:
+                                    continue
+                                if not COMMERCIAL:
+                                    ltitle = task_names[t["list_id"]]
                                 due_d = t.get("due_date")
                                 bucket = raw_bucket
                                 if raw_bucket == "within_14d" and due_d:
@@ -926,7 +932,8 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                                     "due_date": due_d,
                                     "notes": t.get("notes") or "",
                                 })
-                        return {"counts": raw_t.get("counts", {}), "items": flat_items}, None
+                        counts = raw_t.get("counts", {}) if COMMERCIAL else _recompute_task_counts(flat_items)
+                        return {"counts": counts, "items": flat_items}, None
                     except json.JSONDecodeError as exc:
                         last_err = f"Tasks JSON 解析失败: {exc}"
                 else:
@@ -935,7 +942,8 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                 return prev_tasks, f"Google Tasks 暂不可读，已显示上次记录"
             return {"counts": {}, "items": []}, f"Google Tasks 读取失败: {last_err}"
 
-        if gcal_bin and not CALENDARS:
+        task_names = {list_id: name for name, list_id in TASK_LISTS.items()}
+        if COMMERCIAL and gcal_bin and not CALENDARS:
             rc, out, err = run_cmd([gcal_bin, "readonly", "calendars", "--json"], timeout=20)
             try:
                 if rc:
