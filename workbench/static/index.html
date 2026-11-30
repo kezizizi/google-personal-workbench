@@ -427,7 +427,6 @@
             </label>
             <div id="paste-error-msg" class="notice-warn hidden"></div>
             <div class="drawer-actions proposals-footer">
-              <button class="btn btn-ghost" type="button" data-close="import-modal">取消</button>
               <button id="btn-run-paste-parse" class="btn btn-primary" type="button">识别候选卡</button>
             </div>
           </div>
@@ -449,7 +448,10 @@
               </div>
             </div>
             <div id="wechat-collect-status" class="import-status-banner hidden"></div>
-            <div id="wechat-logs-list" class="cat-manage-list import-results"></div>
+            <details id="wechat-logs-collapse" class="collapse-box wechat-logs-collapse">
+              <summary>微信增量记录<span id="wechat-logs-count" class="wechat-logs-count"></span></summary>
+              <div id="wechat-logs-list" class="cat-manage-list import-results wechat-logs-scroll" tabindex="0" role="group" aria-label="微信增量记录，可滚动"></div>
+            </details>
           </div>
         </div>
         <section class="import-preview" aria-labelledby="import-preview-heading">
