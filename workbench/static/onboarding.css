@@ -442,8 +442,9 @@ body:has(#settings-screen:not(.hidden)) #toast { z-index: 1130; }
 .import-wechat-copy strong { display: block; font-size: var(--fs-15); }
 .import-wechat-copy span { display: block; margin-top: var(--space-1); color: var(--text-muted); }
 .import-wechat-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
-.import-wechat-actions { width: 100%; align-items: end; }
+.import-wechat-actions { width: 100%; align-items: end; justify-content: flex-end; margin-top: var(--space-2); min-width: 0; }
 .import-wechat-actions select { max-width: 100%; }
+.import-wechat-actions #btn-collect { margin-left: auto; }
 #wechat-collect-days { width: 5em; }
 .import-results { margin-top: var(--space-5); }
 .import-results:empty { display: none; }

@@ -3,6 +3,7 @@ import argparse
 import base64
 import ctypes
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -121,6 +122,105 @@ def save_credential(provider, value):
         else:
             contents.pop(provider, None)
         atomic_write_json(path, contents)
+
+
+# --- 私用主力模型迁移（只在本机私用档位手动执行） ---------------------------
+# 旧的私用配置保存在环境变量 / HKCU\Environment 里，新设置页 section#settings-panel-model
+# 把接口地址、模型名写进 01_state/preferences/settings.json，把密钥用 DPAPI 密封进
+# 01_state/preferences/credentials.dpapi.json。迁移只搬运这三项，且幂等：
+# 目标已有有效配置时原样保留。
+PRIVATE_MODEL_LEGACY_VARS = {
+    "custom_api": ("OPENAI_BASE_URL", "WORKBENCH_OPENAI_BASE_URL"),
+    "model": ("OPENAI_MODEL", "WORKBENCH_OPENAI_MODEL"),
+    "key": ("OPENAI_API_KEY", "WORKBENCH_OPENAI_API_KEY"),
+    "gemini_model": ("WORKBENCH_GEMINI_MODEL",),
+    "gemini_key": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "coding_plan_key": ("CODING_PLAN_KEY", "WORKBENCH_CODING_PLAN_KEY"),
+}
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_BOHRIUM_BASE = "https://open.bohrium.com/openapi/model-gateway/v1"
+DEFAULT_BOHRIUM_MODEL = "deepseek-v4.1-flash-1017"
+LOCAL_MODEL_PROVIDERS = {"Ollama", "LM Studio"}
+
+
+def _legacy_model_lookup(names):
+    from llm_service import _get_env_or_hkcu
+
+    return (_get_env_or_hkcu(tuple(names)) or "").strip()
+
+
+def _key_fingerprint(value):
+    """Non-reversible audit fingerprint so reports never echo key material."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:10] if value else ""
+
+
+def plan_private_model_migration(lookup=None, current=None, stored_keys=None):
+    """Decide the private main-model target without writing anything.
+
+    Returns a dict shaped for both the CLI report and tests. The raw key is kept
+    under the private "_key" field only; callers must strip it before printing.
+    """
+    lookup = lookup or _legacy_model_lookup
+    current = settings() if current is None else current
+    provider = str(current.get("builtin_provider") or "").strip()
+    model = str(current.get("builtin_model") or "").strip()
+    keys = set(credential_names() if stored_keys is None else stored_keys)
+    base = {
+        "target_settings": str(SETTINGS),
+        "target_credentials": str(SETTINGS.parent / "credentials.dpapi.json"),
+    }
+    if provider and model and (provider in keys or provider in LOCAL_MODEL_PROVIDERS):
+        return {**base, "state": "already_configured", "write": False,
+                "provider": provider, "model": model,
+                "custom_api": str(current.get("custom_api") or ""), "key_fingerprint": ""}
+    legacy = {field: lookup(names) for field, names in PRIVATE_MODEL_LEGACY_VARS.items()}
+    sources = {field: bool(value) for field, value in legacy.items() if field != "key"}
+    if legacy["model"]:
+        return {**base, "state": "migrate", "write": True, "provider": "OpenAI 兼容",
+                "model": legacy["model"], "custom_api": legacy["custom_api"],
+                "_key": legacy["key"], "key_fingerprint": _key_fingerprint(legacy["key"]),
+                "sources": sources}
+    if legacy["gemini_key"]:
+        return {**base, "state": "migrate", "write": True, "provider": "Gemini",
+                "model": legacy["gemini_model"] or DEFAULT_GEMINI_MODEL, "custom_api": "",
+                "_key": legacy["gemini_key"], "key_fingerprint": _key_fingerprint(legacy["gemini_key"]),
+                "sources": sources}
+    if legacy["coding_plan_key"]:
+        return {**base, "state": "migrate", "write": True, "provider": "OpenAI 兼容",
+                "model": DEFAULT_BOHRIUM_MODEL, "custom_api": DEFAULT_BOHRIUM_BASE,
+                "_key": legacy["coding_plan_key"],
+                "key_fingerprint": _key_fingerprint(legacy["coding_plan_key"]), "sources": sources}
+    return {**base, "state": "no_legacy", "write": False, "sources": sources,
+            "key_fingerprint": ""}
+
+
+def migrate_private_model(*, dry_run=False, lookup=None):
+    """Idempotently migrate the legacy private model config into the settings page.
+
+    Private profile only; commercial packages and isolated previews never touch
+    private credentials. The raw key is written through DPAPI and is never
+    returned, logged or printed — reports carry only a fingerprint.
+    """
+    if COMMERCIAL:
+        return {"ok": False, "state": "unsupported_profile",
+                "error": "私用主力模型迁移仅适用于私用档位"}
+    if TEST_MODE:
+        return {"ok": False, "state": "unsupported_mode",
+                "error": "隔离预览不读写私用凭据"}
+    plan = plan_private_model_migration(lookup)
+    report = {key: value for key, value in plan.items() if key != "_key"}
+    if not plan["write"]:
+        report.update(ok=True, applied=False)
+        return report
+    if dry_run:
+        report.update(ok=True, applied=False, dry_run=True)
+        return report
+    if plan["_key"]:
+        save_credential(plan["provider"], plan["_key"])
+    update_settings(builtin_provider=plan["provider"], builtin_model=plan["model"],
+                    provider=plan["provider"], custom_api=plan["custom_api"])
+    report.update(ok=True, applied=True, dry_run=False)
+    return report
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -262,6 +362,7 @@ def install_skill(target_root=""):
 
 def status():
     from commercial_google import linked
+    from llm_service import effective_model_label
 
     with LOCK:
         _, credentials = _vault()
@@ -269,6 +370,7 @@ def status():
         preferences = settings()
         return {
             "settings": preferences, "catalog": {k: bool(v[0]) for k, v in AI.items()},
+            "model_label": effective_model_label(),
             "google_linked": COMMERCIAL and linked(preferences, credentials),
             "time_zone": getattr(effective_time_zone(preferences), "key", None),
             "roles": ROLES, "preset": PRESET, "routing": routing,
