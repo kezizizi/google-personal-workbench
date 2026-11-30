@@ -3,7 +3,6 @@ import argparse
 import ctypes
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -15,13 +14,13 @@ from pathlib import Path
 import updater
 
 ROOT = Path(__file__).resolve().parent
-RESERVED_PORT = 18765
+RESERVED_PORTS = {18765, 19065}
 
 
 def initialize(root, requested=0):
     if sys.version_info < (3, 10):
         raise RuntimeError("Python 3.10 or later is required.")
-    if not (root / "app").is_dir():
+    if not (root / "app" / "VERSION").is_file():
         raise RuntimeError("Extract the release ZIP before running setup.")
     data = root / "data"
     for name in ("config", "inbox/wechat", "briefs", "01_state", "logs"):
@@ -34,12 +33,14 @@ def initialize(root, requested=0):
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         try:
             candidate = requested or int(configured)
-            if candidate == RESERVED_PORT:
-                candidate = 0
+            if candidate in RESERVED_PORTS:
+                raise RuntimeError("Choose a port other than 18765 or 19065.")
             probe.bind(("127.0.0.1", candidate))
         except (OSError, ValueError, OverflowError):
             probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
+    if port in RESERVED_PORTS:
+        raise RuntimeError("Choose a port other than 18765 or 19065.")
     lines = [line for line in lines if not line.startswith("WORKBENCH_PORT=")]
     updater.atomic_text(env_file, "\n".join(lines + [f"WORKBENCH_PORT={port}"]) + "\n")
     print(f"Python {sys.version.split()[0]} | port {port} | data {data}", flush=True)
@@ -57,7 +58,7 @@ def launch(root, args):
     app = root / "app"
     exe = app / "workbench.exe"
     command = [str(exe)] if exe.exists() else [sys.executable, str(app / "workbench/server.py")]
-    env = dict(os.environ, WORKBENCH_PORT=str(port), WORKBENCH_MODE="production")
+    env = dict(os.environ, WORKBENCH_PORT=str(port), WORKBENCH_MODE="production", WORKBENCH_PROFILE="commercial")
     url = f"http://127.0.0.1:{port}"
     with (root / "data/logs/launcher.log").open("ab") as log:
         for attempt in range(5):
@@ -108,10 +109,23 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--initialize-only", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--register-startup", action="store_true")
     args = parser.parse_args()
+    if os.environ.get("WORKBENCH_MODE") == "test":
+        parser.error("Use the Workbench server directly for isolated test mode.")
     try:
         with updater.installation_lock(ROOT):
-            if args.initialize_only:
+            if args.register_startup:
+                if os.name != "nt":
+                    raise RuntimeError("Startup registration requires Windows.")
+                initialize(ROOT, args.port)
+                pythonw = Path(sys.executable).with_name("pythonw.exe")
+                subprocess.run([
+                    "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                    str(ROOT / "register_startup.ps1"), "-Profile", "commercial",
+                    "-PythonExecutable", str(pythonw if pythonw.is_file() else Path(sys.executable)),
+                ], check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            elif args.initialize_only:
                 initialize(ROOT, args.port)
             else:
                 try:

@@ -1,10 +1,12 @@
 # 个人工作台 · Personal Workbench v2
 
+普通源码默认使用 WORKBENCH_PROFILE=private，便携发行目录默认使用 commercial。私用 Google 同步需要本机 config/google_config.json，可从同目录的示例配置填写。
+
 Windows 发行包启动与 Google 配置见 [发行版使用说明](RELEASE_README.md)。运行 build_release.ps1 生成 dist/personal-workbench.zip。
 
 
 > 面向个人多线事务（学业科研、党务、兼职辅导员、求职实习、工作台基建）的**本地枢纽与多 Agent 协作调度台**。  
-> 默认运行地址：`http://127.0.0.1:18765/`｜技术栈：纯 Python 3 标准库后端 + 原生 HTML / CSS / ESM 前端（零构建依赖）。
+> 私用默认运行地址：`http://127.0.0.1:19065/`｜技术栈：纯 Python 3 标准库后端 + 原生 HTML / CSS / ESM 前端（零构建依赖）。
 
 本文档面向所有在本仓库工作的 AI Agent（Antigravity / WorkBuddy / DeepSeek / Claude Code / Codex 等），用于在 1 分钟内看清系统边界、数据真相源、模块分工、接口与日常运维红线。
 
@@ -21,7 +23,7 @@ Windows 发行包启动与 Google 配置见 [发行版使用说明](RELEASE_READ
 3. **不接入 Gmail**：本项目明确不集成 Gmail 未读邮件。
 4. **独立后台服务托管**：
    - Web 工作台已注册为 Windows 计划任务 `GooglePersonalWorkbench`（登录自启、Interactive Session 1，通过 `workbench/start_workbench.vbs` 拉起 `workbench/server.py`）。
-   - **不要**用 Agent 临时后台命令占住 `18765` 端口；修改后端后，按第 6 节标准命令重启计划任务。
+   - **不要**用 Agent 临时后台命令占住 `19065` 端口；修改后端后，按第 6 节标准命令重启计划任务。
 5. **写入真相源并发安全**：
    - 读写 `01_state/ACTIVE_PROJECTS.json` 优先走工作台 HTTP API；若直接写盘，必须使用 `workbench/storage.py` 的 `atomic_write_json`（内部带 `_WRITE_LOCK` 与 Windows `PermissionError` 重试）。
    - 日历 / Tasks 备注统一遵循四段结构：`[背景]`、`[目标]`、`[进展]`、`[卡点]`，可选附带 `本地文件路径：<绝对路径>`。
@@ -67,7 +69,7 @@ Windows 发行包启动与 Google 配置见 [发行版使用说明](RELEASE_READ
 
 ```text
 Google Calendar (gcalendar CLI) ──┐
-Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ Web 工作台 (127.0.0.1:18765)
+Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ Web 工作台 (127.0.0.1:19065)
 01_state/ACTIVE_PROJECTS.json  ───┘          │
        │                                     ▼
        ├──▶ atomic_write_json + render_projects_markdown() ──▶ ACTIVE_PROJECTS.md
@@ -174,9 +176,9 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 
 ### 正式实例与开发分工
 
-正式实例由主目录的 `main` 分支提供，固定使用 `http://127.0.0.1:18765/`。这个实例负责真实卡片、微信资料和 Google 同步。登录启动入口沿用 `workbench/start_workbench.vbs`，手动启动使用根目录的批处理。
+正式实例由主目录的 `main` 分支提供，固定使用 `http://127.0.0.1:19065/`。这个实例负责真实卡片、微信资料和 Google 同步。登录启动入口沿用 `workbench/start_workbench.vbs`，手动启动使用根目录的批处理。
 
-正式实例永远持有 18765；测试实例自动从 18766 起挑空闲端口，两者不会互相覆盖。
+正式实例永远持有 19065；隔离测试实例从 18766 起选取空闲端口，跳过私用保留端口。商业安装独立选端口，避开 18765 和 19065。
 
 每个接到代码任务的 Agent 使用独立分支和 Git worktree。派单时把卡片的「工作区目录」设为该 worktree。若多个 Agent 需要改同一个文件，先约定修改范围，由合并人处理冲突。Agent 完成后提交代码，并提供测试结果与提交 ID。合并人复核后把改动合入 `main`，再重启正式实例。
 
@@ -199,7 +201,7 @@ python workbench/server.py
 Personal Workbench running at http://127.0.0.1:18766/ (test, port=auto, data=...\.workbench-test\18766, proxy=direct)
 ```
 
-于是多个 worktree 可以同时直接 `python workbench/server.py`，各拿各的端口，不会互抢，也不会碰到正式实例的 18765。只有需要固定端口时才显式指定（该端口被占用时启动会直接报错退出，不会静默退化）：
+于是多个 worktree 可以同时直接 `python workbench/server.py`，各拿各的端口，不会互抢，也不会碰到正式实例的 19065。只有需要固定端口时才显式指定（该端口被占用时启动会直接报错退出，不会静默退化）：
 
 ```powershell
 $env:WORKBENCH_PORT = "18767"
@@ -221,7 +223,7 @@ python workbench/tests/smoke_test.py
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\workbench\start_workbench.ps1 -Restart -NoBrowser
-Invoke-RestMethod http://127.0.0.1:18765/api/health
+Invoke-RestMethod http://127.0.0.1:19065/api/health
 ```
 
 ### 查看运行日志

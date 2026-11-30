@@ -24,6 +24,7 @@ from config import (
     AGENT_CAPABILITY_BRIEF,
     AGENT_ROUTING_MD,
     CALENDARS,
+    TASK_LISTS,
     workbench_now,
     LIST_COLORS,
     LOCAL_AGENTS,
@@ -534,7 +535,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
     existing_tasks = [f"- {t.get('summary', '')} ({t.get('due_date', '')})" for t in tasks_data.get("items", [])[:30]]
 
     now_str = workbench_now().strftime("%Y-%m-%d %H:%M %Z")
-    allowed_containers = [c["name"] for c in CALENDARS] + ["我的任务"]
+    allowed_containers = list(dict.fromkeys([c["name"] for c in CALENDARS] + (list(TASK_LISTS) or ["我的任务"])))
     is_manual_paste = source_label == "手动粘贴文本"
     actor = "用户" if COMMERCIAL else "示例17"
     rule_1 = (
@@ -612,7 +613,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
     raw_list = parsed.get("proposals") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
     proposals: List[Dict[str, Any]] = []
     valid_cals = {c["name"] for c in CALENDARS}
-    valid_lists = set(LIST_COLORS.keys())
+    valid_lists = TASK_LISTS.keys() if not COMMERCIAL and TASK_LISTS else LIST_COLORS.keys()
     for idx, item in enumerate(raw_list[:10]):
         if not isinstance(item, dict):
             continue

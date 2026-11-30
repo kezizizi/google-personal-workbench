@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOTSTRAP = ("setup.py", "updater.py", "初始化配置.bat", "检查更新.bat")
-TEMPLATES = ("config/google_config.example.json", "config/agent_routing.example.json", "config/dispatch_prompt.md")
+TEMPLATES = ("config/agent_routing.example.json", "config/dispatch_prompt.md")
 MODULES = ("action_graph", "attachment_binder", "commercial_google", "config", "dispatch_history",
            "dsh_dispatch", "google_sync", "llm_service", "onboarding", "orca_service",
            "server", "storage", "system_picker")
@@ -21,9 +21,16 @@ PUBLIC_APP = ("workbench/orca_models.json", "workbench/timezones.zip",
 SOURCE_APP = (*PUBLIC_APP, *("workbench/" + name + ".py" for name in MODULES),
               "scripts/wechat_collector.py", "scripts/gtasks_cli.py",
               "scripts/install_wechat_collector.ps1", "skills/workbench-ops/SKILL.md")
+PRIVATE_FILES = {"google_config.json", "google_config.example.json", "wechat_config.json", "dispatch_history.jsonl",
+                 "_watermark.json", "_attachments_ledger.json", ".env"}
 
 
 def add_file(entries, source, name, root):
+    parts = Path(name.lower()).parts
+    if (any("pachat" in part for part in parts) or PRIVATE_FILES.intersection(parts)
+            or {"tests", ".workbench-test", "00_profile", "01_state", "02_inbox",
+                "03_daily_briefs", "05_dispatch_logs"}.intersection(parts)):
+        raise ValueError(f"Private file in commercial archive: {name}")
     if not source.is_file() or not source.resolve().is_relative_to(root.resolve()):
         raise ValueError(f"Invalid archive input: {source}")
     for item in (source, *source.parents):
@@ -78,6 +85,7 @@ def main():
     entries = {"app/" + name: path for name, path in app.items()}
     for name in (*BOOTSTRAP, *TEMPLATES, "RELEASE_README.md"):
         add_file(entries, ROOT / name, "README.md" if name == "RELEASE_README.md" else name, ROOT)
+    add_file(entries, ROOT / "workbench/register_startup.ps1", "register_startup.ps1", ROOT)
     write_zip(args.output, entries, ("data",))
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     flavor = "compiled" if args.binary else "source"

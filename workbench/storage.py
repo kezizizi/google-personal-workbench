@@ -60,7 +60,7 @@ def get_categories(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def map_source_to_category(source_name: str, categories: List[Dict[str, Any]]) -> str:
-    mapped = SOURCE_CATEGORY_MAP.get(source_name or "")
+    mapped = SOURCE_CATEGORY_MAP.get((source_name or "").strip())
     valid_ids = {c.get("id") for c in categories}
     if mapped and mapped in valid_ids:
         return mapped

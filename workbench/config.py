@@ -28,9 +28,19 @@ FROZEN = getattr(sys, "frozen", False)
 COMPILED = "__compiled__" in globals()
 APP_DIR = Path(sys.argv[0]).resolve().parent if FROZEN or COMPILED else WORKBENCH_DIR.parent
 BASE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
-COMMERCIAL = APP_DIR.name == "app" or os.environ.get("WORKBENCH_COMMERCIAL") == "1"
-INSTALL_DIR = APP_DIR.parent if APP_DIR.name == "app" else APP_DIR
+PORTABLE_INSTALL = APP_DIR.name.lower() == "app" and (APP_DIR / "VERSION").is_file()
+WORKBENCH_PROFILE = os.environ.get("WORKBENCH_PROFILE") or (
+    "commercial" if PORTABLE_INSTALL or os.environ.get("WORKBENCH_COMMERCIAL") == "1" else "private"
+)
+if WORKBENCH_PROFILE not in {"private", "commercial"}:
+    raise SystemExit("WORKBENCH_PROFILE must be private or commercial")
+COMMERCIAL = WORKBENCH_PROFILE == "commercial"
+INSTALL_DIR = APP_DIR.parent if COMMERCIAL and PORTABLE_INSTALL else APP_DIR
 INSTALL_DATA = INSTALL_DIR / "data"
+WORKBENCH_MODE = os.environ.get("WORKBENCH_MODE", "production")
+if WORKBENCH_MODE not in {"production", "test"}:
+    raise SystemExit("WORKBENCH_MODE must be production or test")
+TEST_MODE = WORKBENCH_MODE == "test"
 STATIC_DIR = BASE_DIR / "workbench" / "static"
 TIME_ZONE_DATA = BASE_DIR / "workbench" / "timezones.zip"
 
@@ -74,22 +84,20 @@ def normalize_schedule_time(value: str) -> str:
             raise ValueError("所选时区没有这个时间")
         value = local
     return value.isoformat(timespec="seconds")
-RUNTIME_DIR = (INSTALL_DATA if COMMERCIAL else BASE_DIR) / "runtime"
-GOOGLE_CONFIG_PATH = (INSTALL_DATA if COMMERCIAL else BASE_DIR) / "config" / "google_config.json"
-
 # Process variables take precedence over the optional installation-local .env.
 env_path = (INSTALL_DATA if COMMERCIAL else BASE_DIR) / ".env"
-if env_path.is_file():
+if not TEST_MODE and env_path.is_file():
     for line in env_path.read_text(encoding="utf-8-sig").splitlines():
         key, sep, value = line.strip().partition("=")
-        if sep and key.strip().isidentifier():
+        if sep and key.strip().isidentifier() and key.strip() not in {
+            "WORKBENCH_PROFILE", "WORKBENCH_COMMERCIAL", "WORKBENCH_MODE",
+        }:
             os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
-DEFAULT_PORT = 18765
-TEST_PORT_RANGE_START = DEFAULT_PORT + 1
-TEST_PORT_RANGE_END = DEFAULT_PORT + 200
-WORKBENCH_MODE = os.environ.get("WORKBENCH_MODE", "production")
-TEST_MODE = WORKBENCH_MODE == "test"
+DEFAULT_PORT = 19065
+RESERVED_PORTS = {18765, DEFAULT_PORT}
+TEST_PORT_RANGE_START = 18766
+TEST_PORT_RANGE_END = 18965
 
 
 def _is_port_free(port: int, host: str = "127.0.0.1") -> bool:
@@ -119,17 +127,24 @@ def _resolve_port() -> Tuple[int, str]:
     requested = os.environ.get("WORKBENCH_PORT", "").strip()
     if requested:
         requested_port = int(requested)
-        if COMMERCIAL and requested_port == DEFAULT_PORT:
+        if not 1 <= requested_port <= 65535:
+            raise SystemExit("WORKBENCH_PORT must be between 1 and 65535")
+        if TEST_MODE and (requested_port < TEST_PORT_RANGE_START or requested_port in RESERVED_PORTS):
+            raise SystemExit("Test instances require a non-reserved port from 18766 upward.")
+        if COMMERCIAL and requested_port in RESERVED_PORTS:
             raise SystemExit("The commercial installation requires a separate port.")
         return requested_port, "env"
-    if COMMERCIAL:
+    if COMMERCIAL and not TEST_MODE:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
-            return probe.getsockname()[1], "auto"
+            candidate = probe.getsockname()[1]
+        if candidate in RESERVED_PORTS:
+            raise SystemExit("Set WORKBENCH_PORT to a free commercial port.")
+        return candidate, "auto"
     if not TEST_MODE:
         return DEFAULT_PORT, "default"
     for candidate in range(TEST_PORT_RANGE_START, TEST_PORT_RANGE_END + 1):
-        if _is_port_free(candidate):
+        if candidate not in RESERVED_PORTS and _is_port_free(candidate):
             return candidate, "auto"
     raise SystemExit(
         f"No free test port in {TEST_PORT_RANGE_START}-{TEST_PORT_RANGE_END}. "
@@ -138,9 +153,19 @@ def _resolve_port() -> Tuple[int, str]:
 
 
 PORT, PORT_SOURCE = _resolve_port()
-DATA_DIR = INSTALL_DATA if COMMERCIAL else (
-    BASE_DIR / ".workbench-test" / str(PORT) if TEST_MODE else BASE_DIR
+DATA_DIR = (APP_DIR / ".workbench-test" / str(PORT)) if TEST_MODE else (
+    INSTALL_DATA if COMMERCIAL else APP_DIR
 )
+if TEST_MODE:
+    if DATA_DIR.resolve() != DATA_DIR:
+        raise SystemExit("The test data directory must not redirect outside its own path.")
+    for directory, folders, files in os.walk(DATA_DIR, followlinks=False):
+        for name in (*folders, *files):
+            path = Path(directory) / name
+            if path.resolve() != path:
+                raise SystemExit("The test data directory must not contain redirected paths.")
+RUNTIME_DIR = DATA_DIR / "runtime"
+GOOGLE_CONFIG_PATH = DATA_DIR / "config" / "google_config.json"
 
 PROJECTS_JSON = DATA_DIR / "01_state" / "ACTIVE_PROJECTS.json"
 PROJECTS_SAMPLE_JSON = BASE_DIR / "1_state" / "ACTIVE_PROJECTS.sample.json"
@@ -161,22 +186,69 @@ WECHAT_COLLECTOR = SCRIPTS_DIR / "wechat_collector.py"
 PYTHON_EXE = sys.executable
 ORCA_MODELS_JSON = BASE_DIR / "workbench" / "orca_models.json"
 
-GOOGLE_CONFIG = (
-    json.loads(GOOGLE_CONFIG_PATH.read_text(encoding="utf-8-sig"))
-    if GOOGLE_CONFIG_PATH.is_file()
-    else {}
-)
-GOOGLE_ENABLED = not TEST_MODE and os.environ.get(
-    "WORKBENCH_GOOGLE", "1" if GOOGLE_CONFIG_PATH.is_file() else "0"
-).strip() == "1"
+def load_google_config() -> Tuple[Dict[str, Any], str]:
+    if COMMERCIAL:
+        data = (json.loads(GOOGLE_CONFIG_PATH.read_text(encoding="utf-8-sig"))
+                if not TEST_MODE and GOOGLE_CONFIG_PATH.is_file() else {})
+        return data, ""
+    if TEST_MODE and not GOOGLE_CONFIG_PATH.exists():
+        return {}, ""
+    try:
+        data = json.loads(GOOGLE_CONFIG_PATH.read_text(encoding="utf-8-sig"))
+        calendars = data["calendars"]
+        tasks = data["task_lists"]
+        mapping = data["source_category_map"]
+        drive = data["drive_ids"]
+        if len(calendars) != 8 or len({c["id"].strip() for c in calendars} - {""}) != 8:
+            raise ValueError
+        calendar_names = {c["name"].strip() for c in calendars if c["color"].strip()}
+        if len(tasks) != 8 or len({v.strip() for v in tasks.values()} - {""}) != 8:
+            raise ValueError
+        if len(mapping) != 7 or not all(v.strip() for v in mapping.values()):
+            raise ValueError
+        if not (set(mapping) <= calendar_names and set(mapping) <= tasks.keys()
+                and len(calendar_names - {""}) == 8 and all(k.strip() for k in tasks)):
+            raise ValueError
+        if not all(drive[k].strip() for k in (
+            "workbench_root", "ACTIVE_PROJECTS.md", "ACTIVE_PROJECTS.json", "handoff_folder"
+        )):
+            raise ValueError
+        if not isinstance(data.get("tools", {}), dict) or not all(
+            isinstance(value, str) for value in data.get("tools", {}).values()
+        ):
+            raise ValueError
+        if not isinstance(data.get("skills_dir", ""), str):
+            raise ValueError
+    except FileNotFoundError:
+        return {}, "私用 Google 同步已阻断。缺少 google_config.json。"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}, "私用 Google 同步已阻断。请检查 google_config.json 的日历、任务清单、分类和云端硬盘配置。"
+    return data, ""
+
+
+GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR = load_google_config()
+GOOGLE_ENABLED = not TEST_MODE and bool(GOOGLE_CONFIG) and os.environ.get("WORKBENCH_GOOGLE", "1").strip() == "1"
 DRIVE_IDS = dict(GOOGLE_CONFIG.get("drive_ids", {}))
 DRIVE_ROOT_NAME = GOOGLE_CONFIG.get("drive_root_name", "Personal_Workbench")
 CALENDARS = list(GOOGLE_CONFIG.get("calendars", []))
-SKILLS_DIR = BASE_DIR / Path(os.path.expandvars(
-    GOOGLE_CONFIG.get("skills_dir") or "runtime/skills"
-)).expanduser()
-GOOGLE_PLUGIN_DIR = Path.home() / ".gemini" / "antigravity" / "plugin_data"
-GTASKS_DATA_DIR = Path.home() / ".gtasks"
+TASK_LISTS = dict(GOOGLE_CONFIG.get("task_lists", {}))
+
+
+def configured_path(value: str) -> Path:
+    path = DATA_DIR / Path(os.path.expandvars(value)).expanduser()
+    if TEST_MODE and not path.resolve().is_relative_to(DATA_DIR):
+        raise SystemExit("Test configuration paths must stay inside the test directory.")
+    return path
+
+
+GOOGLE_TOOLS = GOOGLE_CONFIG.get("tools", {}) if not TEST_MODE else {}
+SKILLS_DIR = configured_path(GOOGLE_CONFIG.get("skills_dir") or "runtime/skills")
+GOOGLE_PLUGIN_DIR = configured_path(GOOGLE_TOOLS["plugin_data_dir"]) if GOOGLE_TOOLS.get("plugin_data_dir") else (
+    Path.home() / ".gemini" / "antigravity" / "plugin_data"
+)
+GTASKS_DATA_DIR = configured_path(GOOGLE_TOOLS["gtasks_data_dir"]) if GOOGLE_TOOLS.get("gtasks_data_dir") else Path.home() / ".gtasks"
+if GOOGLE_TOOLS.get("gtasks_cli"):
+    GTASKS_CLI = configured_path(GOOGLE_TOOLS["gtasks_cli"])
 
 
 def google_tasks_available() -> bool:
@@ -208,15 +280,7 @@ DEFAULT_CATEGORIES = [
     {"id": "life", "name": "个人生活", "color": "#65A30D"},
 ]
 
-SOURCE_CATEGORY_MAP = {
-    "党支部工作": "party_affairs",
-    "科研工作": "academic",
-    "学习备忘": "academic",
-    "兼职辅导员工作": "student_work",
-    "新生辅导员工作": "student_work",
-    "实习工作": "career",
-    "个人安排": "life",
-}
+SOURCE_CATEGORY_MAP = dict(GOOGLE_CONFIG.get("source_category_map", {}))
 
 ALLOWED_AGENTS = ["Antigravity", "Codex", "ChatGPT", "Muse", "WorkBuddy", "DeepSeek",
                   "Claude", "Kimi", "Cursor", "Gemini"]
@@ -328,9 +392,14 @@ def resolve_bin(name: str, extra_paths: List[Path]) -> Optional[str]:
 
 
 def _get_google_bin(name: str) -> Optional[str]:
-    plugin_dir = GOOGLE_PLUGIN_DIR / name
-    if not GOOGLE_ENABLED or not (plugin_dir / "token.json").is_file():
+    if not GOOGLE_ENABLED:
         return None
+    plugin_dir = GOOGLE_PLUGIN_DIR / name
+    if not (plugin_dir / "token.json").is_file():
+        return None
+    if GOOGLE_TOOLS.get(name):
+        path = configured_path(GOOGLE_TOOLS[name])
+        return str(path) if path.is_file() else None
     direct_exes = sorted((plugin_dir / "bin").glob(f"{name}-*.exe"), reverse=True)
     if direct_exes:
         return str(direct_exes[0])
@@ -514,6 +583,18 @@ def run_cmd(cmd: List[str], timeout: int = 45, stdin_text: Optional[str] = None)
             from onboarding import collect_wechat
             hours = float(cmd[cmd.index("--hours") + 1]) if "--hours" in cmd else None
             return collect_wechat(hours=hours, since_last="--since-last" in cmd, no_advance="--no-advance" in cmd)
+    elif cmd[:2] == [PYTHON_EXE, str(GTASKS_CLI)]:
+        if not google_tasks_available():
+            return 1, "", GOOGLE_CONFIG_ERROR or "Google Tasks 未连接"
+        if "--list" in cmd:
+            index = cmd.index("--list") + 1
+            ref = TASK_LISTS.get(cmd[index], cmd[index])
+            if ref not in TASK_LISTS.values():
+                return 1, "", "该任务清单未配置"
+            cmd = [*cmd[:index], ref, *cmd[index + 1:]]
+        if cmd[2] == "upcoming":
+            cmd = [*cmd, *(arg for list_id in TASK_LISTS.values() for arg in ("--list-id", list_id))]
+        cmd = [*cmd[:2], "--data-dir", str(GTASKS_DATA_DIR), *cmd[2:]]
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"

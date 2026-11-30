@@ -793,6 +793,8 @@ def main() -> int:
     parser.add_argument("--no-advance", action="store_true", help="不推进水位线 _watermark.json")
     parser.add_argument("--no-bind", action="store_true", help="跳过文件→事务卡 LLM 自动绑定")
     args = parser.parse_args()
+    if os.environ.get("WORKBENCH_MODE") == "test":
+        parser.error("WeChat collection is disabled in isolated test mode.")
 
     if not acquire_collector_lock():
         print(json.dumps({"ok": False, "locked": True, "error": "已有另一个微信采集进程正在运行，请稍候再试", "total_messages": 0}, ensure_ascii=False))
@@ -818,6 +820,13 @@ def main() -> int:
 def _run_collection(args: argparse.Namespace) -> int:
 
     cfg = load_json(Path(args.config))
+    if not args.no_upload:
+        sys.path.insert(0, str(BASE_DIR / "workbench"))
+        from config import GOOGLE_CONFIG_ERROR, GOOGLE_ENABLED
+        if GOOGLE_CONFIG_ERROR or not GOOGLE_ENABLED:
+            print(json.dumps({"ok": False, "error": GOOGLE_CONFIG_ERROR or "Google sync is disabled"},
+                             ensure_ascii=False))
+            return 2
     cli_path = cfg["wechat_cli"]
     if not Path(cli_path).exists():
         print(f"ERROR: wechat-cli not found at {cli_path}", file=sys.stderr)

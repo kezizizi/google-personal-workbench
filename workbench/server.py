@@ -2,7 +2,7 @@
 """
 谷歌个人工作台（v2）本地后端 HTTP 路由与入口
 - 纯 Python 3 标准库（零 pip / npm 前端构建依赖）
-- 默认监听 http://127.0.0.1:18765
+- 私用默认监听 http://127.0.0.1:19065
 - 严格不读取 02_inbox/wechat/示例7/ 目录
 """
 
@@ -44,6 +44,7 @@ from config import (  # noqa: E402
     DRIVE_SYNC_STATUS,
     GOOGLE_CACHE,
     GTASKS_CLI,
+    GOOGLE_CONFIG_ERROR,
     HANDOFF_DIR,
     LIST_COLORS,
     LOCAL_AGENTS,
@@ -64,6 +65,7 @@ from config import (  # noqa: E402
     STATIC_DIR,
     SYNC_ERRORS,
     TEST_MODE,
+    TASK_LISTS,
     TEST_PORT_RANGE_END,
     TEST_PORT_RANGE_START,
     USER_PROFILE_MD,
@@ -71,6 +73,7 @@ from config import (  # noqa: E402
     WECHAT_COLLECTOR,
     WECHAT_DIR,
     WORKBENCH_MODE,
+    WORKBENCH_PROFILE,
     channel_blocked_skills,
     cleanup_stale_tmp_files,
     ensure_proxy_env,
@@ -147,6 +150,12 @@ from onboarding import (detect_agents, generate_for_route, install_skill,
                         settings as onboarding_settings, start_wechat_schedule,
                         status as onboarding_status)
 from commercial_google import begin as begin_google, finish as finish_google
+
+ENABLE_PACHAT = not COMMERCIAL
+PRIVATE_DISPATCH = None
+if ENABLE_PACHAT:
+    import importlib
+    PRIVATE_DISPATCH = importlib.import_module("pachat_service")
 
 if COMMERCIAL:
     sys.path.insert(0, str(INSTALL_DIR))
@@ -412,7 +421,7 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
 
 
 def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dict[str, Any]:
-    warnings: List[str] = []
+    warnings: List[str] = [GOOGLE_CONFIG_ERROR] if GOOGLE_CONFIG_ERROR else []
     has_google = google_available()
     if TEST_MODE:
         events: List[Dict[str, Any]] = []
@@ -420,7 +429,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         google_ts = 0.0
         orca_status = get_cached_orca_status()
     elif force_refresh:
-        warnings.extend(run_remote_refresh(include_drive=True, force=True))
+        warnings.extend(w for w in run_remote_refresh(include_drive=True, force=True) if w not in warnings)
         events, tasks_data, _, google_ts = get_cached_google_data()
         orca_status = get_cached_orca_status()
     else:
@@ -577,6 +586,8 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "updated_at": workbench_now().strftime("%Y-%m-%d %H:%M:%S"),
         "projects_updated_at": proj_doc.get("updated_at"),
         "categories": categories,
+        "proposal_containers": ({"event": [c["name"] for c in CALENDARS], "task": list(TASK_LISTS)}
+                                if not COMMERCIAL else None),
         "projects": out_projects,
         "assistant_agents": assistant_agents if COMMERCIAL else ALLOWED_AGENTS,
         "calendar_events": events,
@@ -767,6 +778,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         _, _, g_warnings, google_ts = get_cached_google_data()
         warnings: List[str] = list(g_warnings)
+        if GOOGLE_CONFIG_ERROR and GOOGLE_CONFIG_ERROR not in warnings:
+            warnings.append(GOOGLE_CONFIG_ERROR)
         with CACHE_LOCK:
             for msg in SYNC_ERRORS.values():
                 if msg and msg not in warnings:
@@ -786,6 +799,18 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if COMMERCIAL and not self.trusted_local():
             self.send_json(403, {"error": "Use the installation's loopback address."})
             return
+        if not COMMERCIAL and (
+            parsed.path == "/api/setup" or parsed.path.startswith("/api/setup/")
+            or parsed.path == "/api/update"
+        ):
+            self.send_json(403, {"error": "私用档位禁用安装向导与自动更新"})
+            return
+        if PRIVATE_DISPATCH and parsed.path == PRIVATE_DISPATCH.GROUPS_ROUTE:
+            if not self.trusted_local():
+                self.send_json(403, {"error": "请通过本机工作台查看群聊"})
+            else:
+                self.send_json(200, PRIVATE_DISPATCH.list_groups())
+            return
         if COMMERCIAL and parsed.path == "/api/setup":
             self.send_json(200, onboarding_status())
             return
@@ -800,7 +825,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 trigger_remote_refresh_async(include_drive=True)
             return
         if parsed.path == "/api/health":
-            self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "port": PORT, "port_source": PORT_SOURCE})
+            self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "profile": WORKBENCH_PROFILE,
+                                 "port": PORT, "port_source": PORT_SOURCE})
             return
         if parsed.path == "/api/sync/status":
             self.handle_sync_status()
@@ -862,7 +888,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         rel = parsed.path.lstrip("/") or "index.html"
         target = (STATIC_DIR / rel).resolve()
-        if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
+        if (not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file()
+                or (COMMERCIAL and target.name == "pachat.js")):
             self.send_response(404)
             self.end_headers()
             self.wfile.write(b"Not found")
@@ -870,8 +897,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         ctype, _ = mimetypes.guess_type(str(target))
         content = target.read_bytes()
-        if COMMERCIAL and rel == "index.html":
-            content = content.replace(b"<body>", b'<body data-commercial="true">', 1)
+        if rel == "index.html":
+            if COMMERCIAL:
+                content = content.replace(b"<body>", b'<body data-commercial="true">', 1)
+            else:
+                content = re.sub(rb'<section id="setup-screen"[^>]*></section>', b"", content)
+                content = re.sub(rb'^.*(?:onboarding\.css|onboarding\.js).*$',
+                                 b"", content, flags=re.MULTILINE)
+                if PRIVATE_DISPATCH:
+                    content = content.replace(b"</body>", PRIVATE_DISPATCH.PAGE_SCRIPT + b"</body>", 1)
         try:
             self.send_response(200)
             self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
@@ -886,7 +920,17 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if COMMERCIAL and not self.trusted_local():
             self.send_json(403, {"error": "Use the installation's loopback address."})
             return
-        if COMMERCIAL and self.headers.get_content_type() != "application/json":
+        if not COMMERCIAL and (
+            parsed.path == "/api/setup" or parsed.path.startswith("/api/setup/")
+            or parsed.path == "/api/update"
+        ):
+            self.send_json(403, {"error": "私用档位禁用安装向导与自动更新"})
+            return
+        if GOOGLE_CONFIG_ERROR and parsed.path in {"/api/source/update", "/api/tasks/complete"}:
+            self.send_json(503, {"error": GOOGLE_CONFIG_ERROR})
+            return
+        if (COMMERCIAL or (PRIVATE_DISPATCH and parsed.path == PRIVATE_DISPATCH.SEND_ROUTE)
+                ) and self.headers.get_content_type() != "application/json":
             self.send_json(415, {"error": "Expected application/json."})
             return
         if COMMERCIAL and (parsed.path.startswith("/api/setup/") or parsed.path == "/api/update"):
@@ -902,6 +946,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             test_allowed.add("/api/llm/generate-prompt")
         if COMMERCIAL:
             test_allowed.add("/api/llm/generate-prompt")
+        if PRIVATE_DISPATCH and parsed.path == PRIVATE_DISPATCH.SEND_ROUTE:
+            if not self.trusted_local():
+                self.send_json(403, {"error": "请通过本机工作台派单"})
+                return
+            test_allowed.add(PRIVATE_DISPATCH.SEND_ROUTE)
         if TEST_MODE and parsed.path not in test_allowed:
             self.send_json(403, {"error": "该操作在隔离测试实例中不可用。"})
             return
@@ -912,6 +961,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return
         except Exception:
             self.send_json(400, {"error": "无法读取请求"})
+            return
+
+        if PRIVATE_DISPATCH and parsed.path == PRIVATE_DISPATCH.SEND_ROUTE:
+            status, payload = PRIVATE_DISPATCH.send_pachat_dispatch(body)
+            self.send_json(status, payload)
             return
 
         state_handlers = {
@@ -999,11 +1053,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             elif action == "google":
                 result = begin_google(body)
             elif action == "install-wechat-collector":
-                result = install_wechat_collector(
-                    dry_run=TEST_MODE or os.environ.get("WORKBENCH_INSTALL_DRY_RUN") == "1")
+                if TEST_MODE:
+                    self.send_json(403, {"error": "隔离测试实例禁用工具安装"})
+                    return
+                result = install_wechat_collector(dry_run=os.environ.get("WORKBENCH_INSTALL_DRY_RUN") == "1")
             elif action == "detect-agents":
                 result = detect_agents()
             elif action == "install-skill":
+                if TEST_MODE:
+                    self.send_json(403, {"error": "隔离测试实例禁用技能安装"})
+                    return
                 result = install_skill(str(body.get("target_root") or ""))
             else:
                 result = save_step(action, body)
@@ -1520,7 +1579,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "completed": parsed["progress"],
                     "next_actions": [str(body.get("goal") or parsed["goal"])] if body.get("goal") or parsed["goal"] else [],
                     "blockers": parsed["blockers"],
-                    "workspace_dir": (body.get("workspace_dir") or (lp_val if lp_val and Path(lp_val).is_dir() else "")).strip(),
+                    "workspace_dir": (body.get("workspace_dir")
+                                      or (lp_val if not TEST_MODE and lp_val and Path(lp_val).is_dir() else "")).strip(),
                     "local_file_path": lp_val,
                     "linked_source": {
                         "kind": kind,
@@ -1963,7 +2023,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if ws_dir and has_local
             else ""
         )
-        writeback_port = PORT if COMMERCIAL else 18765
+        writeback_port = PORT
         writeback_instr = (
             f"本任务包含本机 Agent，必须在提示词末尾要求其完成后调用 `workbench-ops` Skill（或直接 POST `http://127.0.0.1:{writeback_port}/api/projects/upsert`，带入 `\"id\": \"{pid}\"`、`\"action\": \"update\"`、`\"actor\": \"agent\"`、`\"status\": \"needs_verification\"`）写回 `add_progress` / `next_actions` / `blockers`；严禁 Agent 擅自改为 `done`（已完成）或 `archived`（已归档），这两个结束状态必须留给 Boss 验收。"
             if has_local
@@ -1976,7 +2036,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if has_local
             else "若「已勾选参考附件」列表非空，**必须在提示词正文中列出每一份已勾选附件的文件名、来源会话与 `local_path`（供 Boss 手动上传网页端用，不需要输出附件摘要）**；"
         )
-        if channel == "orca":
+        if PRIVATE_DISPATCH and channel == PRIVATE_DISPATCH.CHANNEL:
+            channel_rule, channel_constraint, collab_rule = PRIVATE_DISPATCH.prompt_rules(lead_agent)
+        elif channel == "orca":
             channel_rule = (
                 f"面向 Orca 本地直发执行：Orca 将在工作区原路径拉起**主导 Agent {lead_agent}** 执行本提示词"
                 "（无需 @ 前缀，提示词即该 Agent 的初始指令）"
@@ -2582,6 +2644,8 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
             cache_item: Optional[Dict[str, Any]] = None
             remote_available = bool(gcal_bin and cal_by_name) if kind == "event" else google_tasks_available()
             local = COMMERCIAL and (bool(item.get("local_only")) or not remote_available)
+            if GOOGLE_CONFIG_ERROR:
+                return {"idx": idx, "error": GOOGLE_CONFIG_ERROR}
 
             if local:
                 due_for_card = _normalize_iso_datetime(start_at) if kind == "event" else due_at[:10]
@@ -2590,7 +2654,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                 if not gcal_bin:
                     return {"idx": idx, "error": f"{summary}: 未找到 gcalendar CLI"}
                 if container_name not in cal_by_name:
-                    container_name = next(iter(cal_by_name)) if COMMERCIAL and cal_by_name else "个人安排"
+                    container_name = "个人安排" if "个人安排" in cal_by_name else next(iter(cal_by_name))
                 container_id = cal_by_name[container_name]
                 today_str = workbench_now().date().isoformat()
                 s_val = _normalize_iso_datetime(start_at) or _normalize_iso_datetime(f"{due_at[:10] if due_at else today_str}T09:00")
@@ -2633,11 +2697,12 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                     item_id = ""
                 due_for_card = s_val
             else:
-                if container_name not in LIST_COLORS:
-                    container_name = "我的任务"
-                container_id = container_name
+                allowed_lists = LIST_COLORS if COMMERCIAL else TASK_LISTS
                 if not google_tasks_available():
                     return {"idx": idx, "error": f"{summary}: Google Tasks 未连接"}
+                if container_name not in allowed_lists:
+                    container_name = "我的任务" if "我的任务" in allowed_lists else next(iter(allowed_lists))
+                container_id = container_name if COMMERCIAL else TASK_LISTS[container_name]
                 cmd = [
                     PYTHON_EXE, str(GTASKS_CLI), "add",
                     "--list", container_id,
@@ -2827,10 +2892,6 @@ class WorkbenchServer(ThreadingHTTPServer):
 
 
 def main() -> None:
-    if WORKBENCH_MODE not in {"production", "test"}:
-        raise SystemExit("WORKBENCH_MODE must be production or test")
-    if TEST_MODE and PORT == DEFAULT_PORT:
-        raise SystemExit(f"Port {DEFAULT_PORT} is reserved for production. Test instances require a different port.")
     host = "127.0.0.1"
     try:
         server = WorkbenchServer((host, PORT), WorkbenchHandler)
@@ -2845,6 +2906,8 @@ def main() -> None:
         raise SystemExit(f"Cannot bind {host}:{PORT}: {reason}. {hint}") from exc
     with server:
         setup_logging()
+        if GOOGLE_CONFIG_ERROR:
+            LOGGER.error("%s", GOOGLE_CONFIG_ERROR)
         cleanup_stale_tmp_files()
         if not PROJECTS_JSON.exists():
             initial_state = {"version": "2.0", "categories": get_categories({}), "projects": []}

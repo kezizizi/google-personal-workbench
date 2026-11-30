@@ -5,7 +5,7 @@
 1. 全部 .py 编译与 app.js 语法、index.html/app.js DOM ID 匹配
 2. server.py 向后兼容导出与结构化备注（含 本地文件路径：）往返
 3. wechat_collector.py 跨进程文件锁
-4. 本地服务 http://127.0.0.1:18765/ 实时接口、示例7 隔离、工作区与派单历史沉淀（并彻底清理测试数据）
+4. 隔离测试端口的实时接口、示例7 隔离、工作区与派单历史沉淀
 """
 
 from __future__ import annotations
@@ -463,7 +463,7 @@ def main() -> int:
 
     # 7. 绑定台账 HTTP 接口（GET 列表 + POST 人工绑定），含清理
     live_pid = "SMOKE-BIND-9992"
-    live_dir = srv.DATA_DIR / "02_inbox" / "wechat"
+    live_dir = srv.WECHAT_DIR
     live_dir.mkdir(parents=True, exist_ok=True)
     live_ledger = live_dir / "_bindings.json"
     live_file = Path(tempfile.mkdtemp(prefix="wb_bind_live_")) / "live.docx"
