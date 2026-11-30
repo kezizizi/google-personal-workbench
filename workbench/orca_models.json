@@ -1,7 +1,7 @@
 {
   "_comment": "Orca 直发模型目录。每个 Agent 可设 effort_mode：model=强度已含在模型名里（如 agy），不再单独选；separate=模型与强度分开（如 Codex）。改完保存，页面「刷新模型目录」即时生效。",
   "version": 3,
-  "updated_at": "2026-11-30",
+  "updated_at": "2026-12-01",
   "efforts": [
     "minimal",
     "low",
@@ -95,6 +95,16 @@
     },
     "claude": {
       "label": "Claude",
+      "models": [],
+      "effort_mode": "separate"
+    },
+    "cursor": {
+      "label": "Cursor",
+      "models": [],
+      "effort_mode": "separate"
+    },
+    "kimi": {
+      "label": "Kimi",
       "models": [],
       "effort_mode": "separate"
     }

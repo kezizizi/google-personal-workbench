@@ -112,5 +112,60 @@
     "structured_sessions_state": "done",
     "residual_agent_processes": "none",
     "note": "Orca 1.4.280 CLI 无法删除 folder project 或 done 会话历史，注册记录继续隐藏，按残留处理"
+  },
+  "static_support_checks": {
+    "date": "2026-12-01",
+    "source": "C:/Users/<user>/AppData/Local/Programs/orca/resources/app.asar → src/shared/agent-launch/catalog/tui-agent-config.ts (TUI_AGENT_CONFIG_SOURCE)",
+    "orca_version": "1.4.280",
+    "agents": {
+      "Cursor": {
+        "orca_agent_id": "cursor",
+        "registry": {
+          "detectCmd": "cursor-agent",
+          "promptInjectionMode": "argv",
+          "preflightTrust": "cursor"
+        },
+        "installed_on_host": false,
+        "canary": "not_run_no_subscription",
+        "api_probe": {
+          "http_status": 400,
+          "error_contains": [
+            "Orca 与工作台已支持",
+            "本机当前未安装",
+            "本次没有启动任何 Agent"
+          ],
+          "agent_compat_state": "not_installed",
+          "launched": false,
+          "history_row_created": false,
+          "session_created": false
+        }
+      },
+      "Kimi": {
+        "orca_agent_id": "kimi",
+        "registry": {
+          "detectCmd": "kimi",
+          "detectCmdAliases": [
+            "kimi-code"
+          ],
+          "promptInjectionMode": "stdin-after-start",
+          "preflightTrust": "kimi"
+        },
+        "installed_on_host": false,
+        "canary": "not_run_no_subscription",
+        "api_probe": {
+          "http_status": 400,
+          "error_contains": [
+            "Orca 与工作台已支持",
+            "本机当前未安装",
+            "本次没有启动任何 Agent"
+          ],
+          "agent_compat_state": "not_installed",
+          "launched": false,
+          "history_row_created": false,
+          "session_created": false
+        }
+      }
+    },
+    "note": "仅静态核对与本机 API 拦截；未启动 Cursor/Kimi，未消耗订阅，未访问真实数据。"
   }
 }

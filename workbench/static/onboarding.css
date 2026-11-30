@@ -767,6 +767,7 @@ body[data-profile] #import-modal > .drawer-backdrop {
 .orca-agent-compat-list li .paper-note { display: block; margin: 0; }
 .orca-agent-state { font-size: var(--fs-12); }
 .orca-agent-state.is-available { color: var(--ok); }
+.orca-agent-state.is-not_installed,
 .orca-agent-state.is-unavailable,
 .orca-agent-state.is-unknown,
 .orca-agent-state.is-unsupported { color: var(--text-muted); }

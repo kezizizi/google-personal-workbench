@@ -22,6 +22,7 @@ from config import (
     BASE_DIR,
     CACHE_LOCK,
     LOGGER,
+    ORCA_AGENT_CLI_HINTS,
     ORCA_AGENT_ID_MAP,
     ORCA_CACHE,
     ORCA_FALLBACK_CHANNELS,
@@ -388,6 +389,7 @@ def _ensure_orca_runtime(orca_bin: str) -> Optional[str]:
 # 一律按「无法确认」处理，绝不冒充可用。
 COMPAT_AVAILABLE = "available"
 COMPAT_UNAVAILABLE = "unavailable"
+COMPAT_NOT_INSTALLED = "not_installed"
 COMPAT_UNKNOWN = "unknown"
 COMPAT_UNSUPPORTED = "unsupported"
 COMPAT_TTL = 120.0
@@ -396,7 +398,8 @@ _COMPAT_CACHE: Dict[str, Any] = {"at": 0.0, "bin": "", "data": {}}
 
 def _probe_installed_agents(orca_bin: str) -> Dict[str, Any]:
     """只读探测 Orca 当前可启动的 Agent（orca agent installed --json）。"""
-    rc, out, err = run_cmd([orca_bin, "agent", "installed", "--json"], timeout=10)
+    # Orca 的 IPC 在桌面端繁忙时会慢到 10s 以上；探测放 20s，失败仍然 fail-closed。
+    rc, out, err = run_cmd([orca_bin, "agent", "installed", "--json"], timeout=20)
     parsed = _parse_orca_json(out)
     if rc == 0 and parsed.get("ok"):
         ids: List[str] = []
@@ -414,7 +417,10 @@ def _probe_installed_agents(orca_bin: str) -> Dict[str, Any]:
 
 
 def get_orca_agent_compat(force: bool = False) -> Dict[str, Any]:
-    """逐个工作台 Agent 给出 Orca 直发结论：可用 / 不可用 / 无法确认 / 未接入。
+    """逐个工作台 Agent 给出 Orca 直发结论：可用 / 本机未安装 / 不可用 / 无法确认 / 未接入。
+
+    「已支持但本机没装」与「工作台没接入」是两件事：前者来自 Orca 的 agent 注册表
+    与工作台映射，只说明这台机器当前不能启动，装好登录后会自动变为可用。
 
     返回结构同时给 UI 和验收报告使用；不包含凭据、账号信息。
     """
@@ -476,12 +482,17 @@ def get_orca_agent_compat(force: bool = False) -> Dict[str, Any]:
             entry["evidence"].append(f"工作台启动命令：orca agent launch --agent {orca_id}")
             available.append(name)
         else:
-            entry["state"] = COMPAT_UNAVAILABLE
+            # Orca/工作台已支持该 ID，但这台机器没有安装、未登录或未在 Orca 里启用。
+            # 这不是「工作台未接入」，装好之后无需改代码即可变可用。
+            entry["state"] = COMPAT_NOT_INSTALLED
+            hint = ORCA_AGENT_CLI_HINTS.get(name, orca_id)
             entry["reason"] = (
-                f"Orca 已安装，但本机没有可启动的 {name} 运行器"
-                f"（orca agent installed 未列出 {orca_id}）；"
-                "可改用 本机 Agent 聊天框或 Pachat。"
+                f"Orca 与工作台已支持 {name}（agent id：{orca_id}），但本机当前未安装、"
+                f"未授权或不可启动（orca agent installed 未列出 {orca_id}）。"
+                f"安装并登录 {hint}，再在 Orca 设置中启用，就会在此自动变为可用；"
+                "当前可改用 本机 Agent 聊天框、复制任务包或 Pachat。"
             )
+            entry["evidence"].append(f"本机安装检测：需要 {hint}")
         agents[name] = entry
 
     result = {
