@@ -246,11 +246,13 @@ def call_llm_with_meta(
     openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
     openai_model = os.environ.get("OPENAI_MODEL", "").strip()
     openai_base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip()
+    from onboarding import NoRedirect, credential_names, generate_for_provider, settings
+    preferences = settings()
+    chosen = preferences.get("builtin_provider")
+    model = preferences.get("builtin_model") or ""
+    if not COMMERCIAL and model and chosen in credential_names():
+        return generate_for_provider(chosen, model, prompt_text, min(timeout, 65))
     if COMMERCIAL:
-        from onboarding import NoRedirect, generate_for_provider, settings
-        preferences = settings()
-        chosen = preferences.get("builtin_provider")
-        model = preferences.get("builtin_model") or ""
         if chosen == "Gemini":
             api_key = get_gemini_api_key()
             if api_key:

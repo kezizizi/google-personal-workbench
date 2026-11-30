@@ -1251,8 +1251,7 @@ $("btn-refresh-orca-models")?.addEventListener("click", async () => {
 });
 
 function dispatchAssistants() {
-  if (document.body.dataset.commercial === "true") return STATE.overview?.assistant_agents || [];
-  return STATE.overview?.assistant_agents || STATE.overview?.agents || [];
+  return STATE.overview?.assistant_agents || [];
 }
 
 function renderDispatchTab() {
@@ -3299,9 +3298,10 @@ $("chat-input").addEventListener("keydown", (ev) => {
 
 async function refreshChatModelLabel() {
   const label = $("chat-model-label");
-  if (!label || document.body.dataset.commercial !== "true") return;
+  if (!label) return;
   try {
-    const setup = await (await fetch("/api/setup")).json();
+    const endpoint = document.body.dataset.profile === "private" ? "/api/settings" : "/api/setup";
+    const setup = await (await fetch(endpoint)).json();
     const settings = setup.settings || {};
     const provider = settings.builtin_provider || settings.provider;
     label.textContent = provider && setup.keys?.includes(provider)

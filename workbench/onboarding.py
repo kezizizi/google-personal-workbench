@@ -17,12 +17,15 @@ from urllib.parse import urlsplit
 from ctypes import wintypes
 from pathlib import Path
 
-from config import BASE_DIR, DATA_DIR, INSTALL_DIR, PORT, TEST_MODE, effective_time_zone, get_orca_bin, named_time_zone
+from config import (BASE_DIR, COMMERCIAL, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, INSTALL_DIR, PORT,
+                    SOURCE_CATEGORY_MAP, TEST_MODE, WECHAT_COLLECTOR, effective_time_zone,
+                    get_gcalendar_bin, get_gdrive_bin, get_orca_bin, google_tasks_available, named_time_zone)
 from storage import atomic_write_json, load_json
 
-CONFIG = DATA_DIR / "config"
-SETTINGS = CONFIG / "onboarding.json"
+CONFIG = DATA_DIR / ("config" if COMMERCIAL else "01_state/preferences")
+SETTINGS = CONFIG / ("onboarding.json" if COMMERCIAL else "settings.json")
 ROUTING = CONFIG / "agent_routing.json"
+PRIVATE_ASSISTANTS = ["Codex CLI", "Claude Code", "Gemini CLI", "Antigravity", "DeepSeek"]
 AI = {
     "Gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", "x-goog-api-key"),
     "ChatGPT": ("https://api.openai.com/v1/models", "Authorization"),
@@ -81,7 +84,9 @@ def dpapi(raw, decrypt=False):
 
 def settings():
     with LOCK:
-        return load_json(SETTINGS) if SETTINGS.exists() else {}
+        if SETTINGS.exists():
+            return load_json(SETTINGS)
+        return {} if COMMERCIAL else {"tools": list(PRIVATE_ASSISTANTS), "message_source": "wechat"}
 
 
 def update_settings(**changes):
@@ -264,15 +269,30 @@ def status():
         preferences = settings()
         return {
             "settings": preferences, "catalog": {k: bool(v[0]) for k, v in AI.items()},
-            "google_linked": linked(preferences, credentials),
+            "google_linked": COMMERCIAL and linked(preferences, credentials),
             "time_zone": getattr(effective_time_zone(preferences), "key", None),
             "roles": ROLES, "preset": PRESET, "routing": routing,
-            "keys": list(credentials), "wechat_available": bool(discover_wechat()),
+            "keys": list(credentials), "wechat_available": (bool(discover_wechat()) if COMMERCIAL
+                else not TEST_MODE and WECHAT_COLLECTOR.with_name("wechat_config.json").is_file()),
             "orca_available": bool(get_orca_bin()), "orca_enabled": settings().get("orca", False),
             "demo_workspace": str(INSTALL_DIR / "demo-workspace"),
             "data": str(DATA_DIR), "python": ".".join(map(str, sys.version_info[:3])), "port": PORT,
             "proxy": bool(urllib.request.getproxies()),
         }
+
+
+def private_status():
+    result = status()
+    result["test_mode"] = TEST_MODE
+    result["google_config"] = {
+        "configured": bool(GOOGLE_CONFIG),
+        "error": GOOGLE_CONFIG_ERROR,
+        "calendar": bool(get_gcalendar_bin()),
+        "tasks": google_tasks_available(),
+        "drive": bool(get_gdrive_bin()),
+        "sources": list(SOURCE_CATEGORY_MAP),
+    }
+    return result
 
 
 def save_step(step, body):
@@ -302,17 +322,17 @@ def save_step(step, body):
                 if not custom_times:
                     raise ValueError("请填写每天采集的整点。")
         requested = body.get("wechat") is True
-        cli = discover_wechat() if requested else None
+        cli = discover_wechat() if requested and COMMERCIAL else None
         if cli:
             atomic_write_json(CONFIG / "wechat.json", {
                 "wechat_cli": cli, "dynamic_groups": {"enabled": True},
                 "dynamic_context": {"enabled": True},
             })
         update_settings(step=2, message_source="wechat" if requested else "manual",
-                        wechat=bool(cli), frequency=frequency, custom_mode=custom_mode,
+                        wechat=bool(cli) if COMMERCIAL else requested, frequency=frequency, custom_mode=custom_mode,
                         custom_hours=custom_hours, custom_times=custom_times,
                         wechat_automation=bool(cli and body.get("automation") is True))
-        return {"wechat": bool(cli), "fallback": requested and not cli}
+        return {"wechat": bool(cli) if COMMERCIAL else requested, "fallback": COMMERCIAL and requested and not cli}
     if step == "ai":
         selected = [name for name in AI if name in body.get("selected", [])]
         matrix = body.get("routing", {})
@@ -361,6 +381,13 @@ def save_step(step, body):
         if len(secret) > 4096 or any(not 32 < ord(char) < 127 for char in secret):
             raise ValueError("密钥格式无效。")
         if TEST_MODE:
+            if not COMMERCIAL and provider == "OpenAI 兼容" and not secret:
+                model = str(body.get("builtin_model") or "").strip()
+                if not model or len(model) > 120:
+                    raise ValueError("请输入模型名称。")
+                update_settings(builtin_provider=provider, builtin_model=model,
+                                custom_api=custom_endpoint(body.get("custom_api", "")))
+                return {"saved": True}
             raise ValueError("隔离预览禁用真实服务连接。")
         if body.get("remove") is True:
             save_credential(provider, "")

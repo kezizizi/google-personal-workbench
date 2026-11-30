@@ -146,7 +146,7 @@ from action_graph import (
 )
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog  # noqa: E402
 from onboarding import (detect_agents, generate_for_route, install_skill,
-                        install_wechat_collector, routing_all, routing_for, save_step,
+                        install_wechat_collector, private_status, routing_all, routing_for, save_step,
                         settings as onboarding_settings, start_wechat_schedule,
                         status as onboarding_status)
 from commercial_google import begin as begin_google, finish as finish_google
@@ -462,8 +462,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             event["date"], event["time_label"], event["sort_ts"] = _compute_event_time_fields(event["raw_start"])
 
     with STATE_LOCK:
-        if COMMERCIAL:
-            inject_local_schedules(events, tasks_data)
+        inject_local_schedules(events, tasks_data)
         ev_map = {e["id"]: e for e in events if e.get("id") and not e.get("local")}
         task_map = {t["id"]: t for t in tasks_data.get("items", []) if t.get("id") and not t.get("local")}
         proj_doc = load_json(PROJECTS_JSON)
@@ -589,15 +588,16 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "proposal_containers": ({"event": [c["name"] for c in CALENDARS], "task": list(TASK_LISTS)}
                                 if not COMMERCIAL else None),
         "projects": out_projects,
-        "assistant_agents": assistant_agents if COMMERCIAL else ALLOWED_AGENTS,
+        "assistant_agents": assistant_agents,
         "calendar_events": events,
         "tasks": tasks_data,
         "human_brief": human_brief,
         "agent_brief": agent_brief,
-        "messages_mode": "auto" if (not COMMERCIAL or (
-            preferences.get("wechat") and preferences.get("wechat_automation")
-            and preferences.get("frequency") != "manual"
-        )) else "manual",
+        "messages_mode": "auto" if (
+            (preferences.get("wechat") and preferences.get("wechat_automation")
+             and preferences.get("frequency") != "manual") if COMMERCIAL
+            else preferences.get("message_source", "wechat") == "wechat"
+        ) else "manual",
         "wechat_has_collected": bool(collection_start) if COMMERCIAL else True,
         "wechat_last_collected_at": collection_start,
         "attachments_file": att_raw["filename"] if att_raw else None,
@@ -814,6 +814,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if COMMERCIAL and parsed.path == "/api/setup":
             self.send_json(200, onboarding_status())
             return
+        if not COMMERCIAL and parsed.path == "/api/settings":
+            if not self.trusted_local():
+                self.send_json(403, {"error": "请通过本机工作台打开设置"})
+            else:
+                self.send_json(200, private_status())
+            return
         if COMMERCIAL and parsed.path == "/api/setup/google-callback":
             connected = finish_google(urllib.parse.parse_qs(parsed.query))
             self.send_response(303)
@@ -899,11 +905,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         content = target.read_bytes()
         if rel == "index.html":
             if COMMERCIAL:
-                content = content.replace(b"<body>", b'<body data-commercial="true">', 1)
+                content = content.replace(b"<body>", b'<body data-commercial="true" data-profile="commercial">', 1)
             else:
+                content = content.replace(b"<body>", b'<body data-profile="private">', 1)
                 content = re.sub(rb'<section id="setup-screen"[^>]*></section>', b"", content)
-                content = re.sub(rb'^.*(?:onboarding\.css|onboarding\.js).*$',
-                                 b"", content, flags=re.MULTILINE)
                 if PRIVATE_DISPATCH:
                     content = content.replace(b"</body>", PRIVATE_DISPATCH.PAGE_SCRIPT + b"</body>", 1)
         try:
@@ -926,7 +931,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         ):
             self.send_json(403, {"error": "私用档位禁用安装向导与自动更新"})
             return
-        if GOOGLE_CONFIG_ERROR and parsed.path in {"/api/source/update", "/api/tasks/complete"}:
+        if GOOGLE_CONFIG_ERROR and parsed.path == "/api/source/update":
             self.send_json(503, {"error": GOOGLE_CONFIG_ERROR})
             return
         if (COMMERCIAL or (PRIVATE_DISPATCH and parsed.path == PRIVATE_DISPATCH.SEND_ROUTE)
@@ -936,10 +941,18 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if COMMERCIAL and (parsed.path.startswith("/api/setup/") or parsed.path == "/api/update"):
             self.handle_installation_request(parsed.path)
             return
+        if not COMMERCIAL and parsed.path.startswith("/api/settings/"):
+            action = parsed.path.removeprefix("/api/settings/")
+            if not self.trusted_local() or action not in {"messages", "ai", "credential", "timezone", "install-skill"}:
+                self.send_json(403, {"error": "私用设置不提供此操作"})
+                return
+            self.handle_installation_request(parsed.path)
+            return
         test_allowed = {
             "/api/projects/upsert", "/api/categories/upsert", "/api/dispatch/log",
             "/api/dispatch/orca", "/api/attachments/upload",
             "/api/attachments/bindings/apply", "/api/attachments/bindings/rollback",
+            "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
         }
         # 本地预览调试时允许直接生成提示词（不写 Drive、不发外部消息）
         if os.environ.get("WORKBENCH_TEST_ALLOW_LLM", "").strip() == "1":
@@ -1310,11 +1323,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 for p in doc.get("projects", []):
                     if p.get("category") == cid:
                         p["category"] = fallback_cid
-                if COMMERCIAL:
-                    previous_items = load_local_schedules()
-                    if any(item.get("category") == cid for item in previous_items):
-                        items = [dict(item, category=fallback_cid) if item.get("category") == cid else item
-                                 for item in previous_items]
+                previous_items = load_local_schedules()
+                if any(item.get("category") == cid for item in previous_items):
+                    items = [dict(item, category=fallback_cid) if item.get("category") == cid else item
+                             for item in previous_items]
             else:
                 self.send_json(400, {"error": f"Unsupported action: {action}"})
                 return
@@ -1331,10 +1343,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         self.send_json(200, {"ok": True, "categories": cats})
 
     def handle_schedule_create(self, body: Dict[str, Any]) -> None:
-        if not COMMERCIAL:
-            self.send_json(404, {"error": "此入口不可用"})
-            return
-        if not google_available():
+        if not COMMERCIAL or not google_available():
             self.handle_local_schedule_upsert({**body, "action": "create"})
             return
 
@@ -1906,6 +1915,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if list_id == "local":
             self.complete_local_schedule_task(str(task_id))
             return
+        if TEST_MODE or GOOGLE_CONFIG_ERROR:
+            self.send_json(403 if TEST_MODE else 503, {
+                "error": GOOGLE_CONFIG_ERROR or "隔离测试实例禁用远端任务操作"})
+            return
         if not google_tasks_available():
             self.send_json(409, {"error": "Google Tasks 未连接"})
             return
@@ -1991,10 +2004,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         profile_snip = USER_PROFILE_MD.read_text(encoding="utf-8", errors="replace")[:2200] if USER_PROFILE_MD.exists() else ""
         routing_snip = AGENT_ROUTING_MD.read_text(encoding="utf-8", errors="replace")[:3200] if AGENT_ROUTING_MD.exists() else ""
         task_type = str(body.get("task_type") or "").strip()
-        if COMMERCIAL:
-            matrix = routing_all() if not task_type else routing_for(task_type, bool(scope_meta))
-        else:
-            matrix = ""
+        matrix = routing_all() if not task_type else routing_for(task_type, bool(scope_meta))
         if matrix:
             routing_snip = matrix
         skill_catalog = [{"name": s["name"], "desc": s["description"][:180]} for s in candidate_skills]
