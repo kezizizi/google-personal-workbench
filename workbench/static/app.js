@@ -1,5 +1,6 @@
+import { browserTimeZone, zonedInput } from "/time_zone.js";
 import { ActionCanvas } from "/action_canvas.js";
-import { WB_ICON, WB_CAT_ICON } from "/icons.js";
+import { WB_ICON, WB_CAT_ICON, WB_CATEGORY_ICON_CHOICES } from "/icons.js";
 const STATUS_LABEL = {
   proposed: "待纳管候选",
   active: "进行中",
@@ -27,8 +28,8 @@ const BUCKET_META = [
   { key: "overdue", label: "逾期未完成", cls: "overdue" },
   { key: "today", label: "今天", cls: "" },
   { key: "next_48h", label: "未来 48 小时", cls: "" },
-  { key: "within_7d", label: "本周内（3–7天）", cls: "" },
-  { key: "within_14d", label: "下周（8–14天）", cls: "" },
+  { key: "within_7d", label: "未来 3 至 7 天", cls: "" },
+  { key: "within_14d", label: "未来 8 至 14 天", cls: "" },
   { key: "no_due", label: "无截止日期 Tasks", cls: "" },
 ];
 
@@ -95,51 +96,35 @@ function pad2(n) {
   return String(n).padStart(2, "0");
 }
 
+function activeTimeZone() {
+  return STATE.overview?.time_zone || browserTimeZone;
+}
+
 function isoToLocalDatetimeInput(isoStr, fallbackTime = "09:00") {
-  const s = String(isoStr || "").trim();
-  if (!s) return "";
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return `${s}T${fallbackTime}`;
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s)) return s;
-  const d = new Date(s);
-  if (Number.isNaN(d.getTime())) return "";
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const value = String(isoStr || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return `${value}T${fallbackTime}`;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(value)) return value.slice(0, 16);
+  return value ? zonedInput(new Date(value), activeTimeZone()) : "";
 }
 
 function isoToDateInput(isoStr) {
-  const s = String(isoStr || "").trim();
-  if (!s) return "";
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const d = new Date(s);
-  if (!Number.isNaN(d.getTime())) {
-    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-  }
-  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
-  return m ? m[1] : "";
-}
-
-function localDatetimeInputToIso(val) {
-  const s = String(val || "").trim();
-  if (!s) return "";
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s)) return `${s}:00+08:00`;
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(s)) return `${s}+08:00`;
-  return s;
+  const value = String(isoStr || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  return isoToLocalDatetimeInput(value).slice(0, 10);
 }
 
 function addHoursToLocalDatetimeInput(val, hours = 1) {
   const norm = isoToLocalDatetimeInput(val);
   if (!norm) return "";
-  const d = new Date(`${norm}:00+08:00`);
-  if (Number.isNaN(d.getTime())) return norm;
-  d.setTime(d.getTime() + hours * 3600 * 1000);
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const wall = new Date(norm + ":00Z");
+  return new Date(wall.getTime() + hours * 3600000).toISOString().slice(0, 16);
 }
 
-function nextDateStr(dateStr) {
+function nextDateStr(dateStr, days = 1) {
   const s = String(dateStr || "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
   const [y, m, d] = s.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + 1));
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
   return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
 }
 
@@ -191,7 +176,7 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
-function showToast(msg, type = "info", durationMs = null) {
+export function showToast(msg, type = "info", durationMs = null) {
   const el = $("toast");
   el.textContent = msg;
   el.className = "toast";
@@ -238,13 +223,11 @@ async function apiPost(url, body) {
 }
 
 function getTodayStr() {
-  const d = new Date();
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  return zonedInput(new Date(), activeTimeZone()).slice(0, 10);
 }
 
 function formatNowStamp() {
-  const d = new Date();
-  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return zonedInput(new Date(), activeTimeZone()).slice(5).replace("T", " ");
 }
 
 function bucketForDate(dateStr) {
@@ -252,10 +235,10 @@ function bucketForDate(dateStr) {
   const today = getTodayStr();
   if (dateStr < today) return "overdue";
   if (dateStr === today) return "today";
-  const diff = (new Date(dateStr + "T00:00:00") - new Date(today + "T00:00:00")) / 86400000;
+  const diff = (new Date(dateStr + "T00:00:00Z") - new Date(today + "T00:00:00Z")) / 86400000;
   if (diff <= 2) return "next_48h";
   if (diff <= 7) return "within_7d";
-  return "within_14d";
+  return diff <= 14 ? "within_14d" : null;
 }
 
 function saveLocalOverviewCache(ov) {
@@ -322,16 +305,27 @@ function syncTimelineBindings() {
     if (p.status === "archived" || p.status === "deprecated") continue;
     const ls = p.linked_source;
     if (ls && ls.kind && ls.item_id) {
-      boundMap.set(`${ls.kind}:${ls.item_id}`, p.id);
+      boundMap.set(`${ls.kind}:${ls.item_id}:${Boolean(ls.local)}`, p.id);
     }
   }
   for (const e of STATE.overview.calendar_events || []) {
-    if (e.local) continue;
-    e.bound_project_id = boundMap.get(`event:${e.id || ""}`) || null;
+    e.bound_project_id = boundMap.get(`event:${e.id || ""}:${Boolean(e.local)}`) || null;
   }
   for (const t of STATE.overview.tasks?.items || []) {
-    t.bound_project_id = boundMap.get(`task:${t.id || ""}`) || null;
+    t.bound_project_id = boundMap.get(`task:${t.id || ""}:${Boolean(t.local)}`) || null;
   }
+}
+
+function driveSyncOn() {
+  const state = STATE.overview?.drive_sync?.state;
+  return Boolean(state && state !== "disabled");
+}
+
+function savedToastText(hasSource, hasTime = false) {
+  if (!driveSyncOn()) {
+    return hasSource && hasTime ? "已保存，含绑定日程与时间" : (hasSource ? "已保存，含绑定日程" : "已保存");
+  }
+  return "已保存，等待同步 Drive";
 }
 
 function upsertLocalProject(proj, { prepend = false } = {}) {
@@ -361,7 +355,7 @@ function markLocalSyncing({ drive = true, source = false, message = "正在同�
       last_message: message,
     };
   }
-  if (source && STATE.overview.drive_sync?.state !== "disabled") {
+  if (source && STATE.overview.sync_meta?.source_sync?.state !== "disabled") {
     const meta = STATE.overview.sync_meta || (STATE.overview.sync_meta = {});
     const src = meta.source_sync || (meta.source_sync = { pending: 0, state: "idle", last_message: "就绪" });
     src.pending = Math.max(1, Number(src.pending || 0));
@@ -406,6 +400,25 @@ function clearTimelineSelection() {
 }
 
 function buildSourcePayload(item) {
+  if (item.local) {
+    return {
+      action: "create_from_source",
+      kind: item.kind === "task" ? "task" : "event",
+      item_id: item.id,
+      container_id: "local",
+      source_name: "本地日程",
+      summary: item.summary,
+      due_at: item.raw_start || item.sort_ts || item.due_date || item.date || "",
+      end_at: item.end_at || "",
+      location: item.location || "",
+      notes: item.description || item.notes || "",
+      local: true,
+      category: item.category || "",
+      status: item.status || "",
+      goal: item.goal || "",
+      background: item.description || item.notes || "",
+    };
+  }
   if (item.kind === "event") {
     return {
       action: "create_from_source",
@@ -414,7 +427,8 @@ function buildSourcePayload(item) {
       container_id: item.cal_id,
       source_name: item.cal_name,
       summary: item.summary,
-      due_at: item.sort_ts || `${item.date}T00:00:00+08:00`,
+      due_at: item.raw_start || item.sort_ts || item.date,
+      end_at: item.raw_end || item.end_at || "",
       location: item.location || "",
       notes: item.description || "",
     };
@@ -465,12 +479,12 @@ async function completeTaskOptimistic(item, rowEl = null) {
   if (rowEl) rowEl.classList.add("completing");
 
   STATE.overview.tasks = STATE.overview.tasks || { counts: {}, items: [] };
-  STATE.overview.tasks.items = (STATE.overview.tasks.items || []).filter((t) => t.id !== item.id);
+  STATE.overview.tasks.items = (STATE.overview.tasks.items || []).filter((t) => t.id !== item.id || Boolean(t.local) !== Boolean(item.local));
   for (const p of STATE.overview.projects || []) {
-    if (p.linked_source?.kind === "task" && p.linked_source?.item_id === item.id) {
+    if (p.linked_source?.kind === "task" && p.linked_source?.item_id === item.id && Boolean(p.linked_source.local) === Boolean(item.local)) {
       p.status = "done";
       p.linked_source.remote_completed = true;
-      const msg = `${stamp} 已在左栏勾选完成 Google Task`;
+      const msg = `${stamp} 已在左栏勾选完成待办`;
       p.completed = p.completed || [];
       if (!p.completed.includes(msg)) p.completed.push(msg);
       if (STATE.selectedProjectId === p.id) closeProjectDrawer();
@@ -478,6 +492,7 @@ async function completeTaskOptimistic(item, rowEl = null) {
   }
   markLocalSyncing({ drive: true });
   rerenderBoardAndTimeline();
+  showToast(`已完成：${item.summary}`, "success");
 
   try {
     const res = await apiPost("/api/tasks/complete", { list_id: item.list_id, task_id: item.id });
@@ -486,7 +501,6 @@ async function completeTaskOptimistic(item, rowEl = null) {
     }
     rerenderBoardAndTimeline();
     startSyncStatusPolling();
-    showToast(`已完成：${item.summary}`, "success");
   } catch (err) {
     STATE.overview.tasks = prevTasks;
     STATE.overview.projects = prevProjects;
@@ -506,18 +520,19 @@ async function changeCardStatusOptimistic(pid, newStatus, successMsg, triggerBtn
   target.status = newStatus;
   if (isCompleting && target.linked_source?.kind === "task" && target.linked_source?.item_id) {
     const tid = target.linked_source.item_id;
-    STATE.overview.tasks.items = (STATE.overview.tasks?.items || []).filter((t) => t.id !== tid);
+    STATE.overview.tasks.items = (STATE.overview.tasks?.items || []).filter((t) => t.id !== tid || Boolean(t.local) !== Boolean(target.linked_source.local));
   }
   if (isCompleting && STATE.selectedProjectId === pid) {
     closeProjectDrawer();
   }
-  markLocalSyncing({ drive: true, source: Boolean(target.linked_source) });
+  markLocalSyncing({ drive: true, source: Boolean(target.linked_source && !target.linked_source.local) });
   rerenderBoardAndTimeline();
 
   return withButtonBusy(triggerBtn, "更新中…", async () => {
     try {
       const res = await apiPost("/api/projects/upsert", { action: "update", id: pid, status: newStatus });
       if (res.project) upsertLocalProject(res.project);
+      if (target.linked_source?.local) await loadOverview(false, {localOnly: true, silent: true}).catch(() => {});
       rerenderBoardAndTimeline();
       startSyncStatusPolling();
       showToast(successMsg, "success");
@@ -559,18 +574,13 @@ function buildTimelineRow(item) {
     const chk = document.createElement("input");
     chk.type = "checkbox";
     chk.className = "tl-check";
-    chk.title = "勾选完成该 Google Task";
+    chk.title = "完成待办";
     chk.addEventListener("click", (ev) => {
       ev.stopPropagation();
       chk.disabled = true;
       completeTaskOptimistic(item, row);
     });
     row.appendChild(chk);
-  } else {
-    const dot = document.createElement("span");
-    dot.className = "tl-dot";
-    dot.style.background = item.color;
-    row.appendChild(dot);
   }
 
   const body = document.createElement("div");
@@ -583,7 +593,6 @@ function buildTimelineRow(item) {
   body.innerHTML = `
     <div class="tl-title">${escapeHtml(item.summary)}</div>
     <div class="tl-meta">
-      <span class="tl-src-dot" style="background:${item.color}"></span>
       <span>${escapeHtml(timeTag)} · ${escapeHtml(srcTag)}</span>
     </div>
   `;
@@ -592,7 +601,18 @@ function buildTimelineRow(item) {
   const act = document.createElement("div");
   act.className = "tl-action";
   if (item.bound_project_id) {
-    act.innerHTML = `<span class="tl-bound-tag">已上板</span>`;
+    const details = document.createElement("button");
+    details.type = "button";
+    details.className = "tl-bound-tag";
+    details.textContent = "已上板";
+    details.title = "编辑来源详情";
+    details.setAttribute("aria-label", "编辑来源详情");
+    details.addEventListener("click", (event) => {
+      event.stopPropagation();
+      selectTimelineRow(item);
+      openSourceDetailModal(item);
+    });
+    act.appendChild(details);
   } else {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -619,7 +639,7 @@ function buildTimelineRow(item) {
 
   // 键盘也能选中，回车等同点击
   row.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" || ev.key === " ") {
+    if (ev.target === row && (ev.key === "Enter" || ev.key === " ")) {
       ev.preventDefault();
       row.click();
     }
@@ -642,8 +662,8 @@ function renderTimeline() {
   const tasks = STATE.overview?.tasks?.items || [];
 
   const groups = { overdue: [], today: [], next_48h: [], within_7d: [], within_14d: [], no_due: [] };
-  for (const e of events) groups[bucketForDate(e.date)].push(e);
-  for (const t of tasks) groups[t.bucket || "no_due"].push(t);
+  for (const e of events) groups[bucketForDate(e.date)]?.push(e);
+  for (const t of tasks) groups[t.due_date ? bucketForDate(t.due_date) : "no_due"]?.push(t);
 
   $("timeline-summary").textContent = `今日 ${groups.today.length}`;
 
@@ -659,7 +679,7 @@ function renderTimeline() {
       const details = document.createElement("details");
       details.className = "tl-collapse";
       const sum = document.createElement("summary");
-      sum.textContent = `无截止日期 Tasks (${items.length})`;
+      sum.textContent = `无截止日期的待办 · ${items.length}`;
       details.appendChild(sum);
       for (const item of items) details.appendChild(buildTimelineRow(item));
       container.appendChild(details);
@@ -687,7 +707,7 @@ function renderProposed() {
     return;
   }
   banner.classList.remove("hidden");
-  banner.innerHTML = `<div class="group-title" style="padding:0;margin-bottom:4px;"><span>AI 发现的无日程候选（${proposed.length}）</span></div>`;
+  banner.innerHTML = `<div class="group-title" style="padding:0;margin-bottom:4px;"><span>AI 候选事务 ${proposed.length} 条</span></div>`;
   for (const p of proposed) {
     const row = document.createElement("div");
     row.className = "proposed-row";
@@ -747,7 +767,8 @@ function renderCategoryTabs() {
     const btn = document.createElement("button");
     btn.className = `tab-btn ${STATE.activeCat === id ? "active" : ""}`;
     const countHtml = counts[id] ? `<span class="tab-count">${counts[id]}</span>` : "";
-    btn.innerHTML = `${WB_ICON(WB_CAT_ICON[id] || "layers", "icon-sm")}<span>${escapeHtml(label)}</span>${countHtml}`;
+    const catIcon = (categories.find((c) => c.id === id)?.icon) || WB_CAT_ICON[id] || "layers";
+    btn.innerHTML = `${WB_ICON(catIcon, "icon-sm")}<span>${escapeHtml(label)}</span>${countHtml}`;
     btn.addEventListener("click", () => {
       STATE.activeCat = id;
       renderCategoryTabs();
@@ -762,16 +783,16 @@ function renderCategoryTabs() {
 
   const catOptions = categories.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
   $("edit-category").innerHTML = catOptions;
-  $("new-category").innerHTML = catOptions;
 }
 
 function formatDueBadge(dueAt) {
   if (!dueAt) return null;
-  const datePart = dueAt.slice(0, 10);
-  const timePart = dueAt.length > 10 && dueAt.includes("T") ? dueAt.slice(11, 16) : "";
+  const display = dueAt.includes("T") ? isoToLocalDatetimeInput(dueAt) || dueAt : dueAt;
+  const datePart = display.slice(0, 10);
+  const timePart = display.slice(11, 16);
   const label = timePart && timePart !== "00:00" ? `${datePart.slice(5)} ${timePart}` : datePart.slice(5);
   const today = getTodayStr();
-  const diff = (new Date(datePart + "T00:00:00") - new Date(today + "T00:00:00")) / 86400000;
+  const diff = (new Date(datePart + "T00:00:00Z") - new Date(today + "T00:00:00Z")) / 86400000;
   let cls = "";
   if (diff < 0) cls = "overdue";
   else if (diff <= 2) cls = "soon";
@@ -786,12 +807,19 @@ function createCardElement(p) {
 
   const ls = p.linked_source;
   const badge = ls?.due_at ? formatDueBadge(ls.due_at) : null;
+  const localSchedule = p.local_schedule;
+  const localBadge = !ls && localSchedule?.start_at ? formatDueBadge(localSchedule.start_at) : null;
   const dueHtml = ls
     ? `<div class="card-due-row">
          ${badge ? `<span class="due-badge ${badge.cls}">${escapeHtml(badge.label)}</span>` : ""}
          <span class="meta-text">${escapeHtml(ls.source_name || "")}</span>
        </div>`
-    : "";
+    : localBadge
+      ? `<div class="card-due-row">
+           <span class="due-badge ${localBadge.cls}">${escapeHtml(localBadge.label)}</span>
+           <span class="meta-text">本地日程</span>
+         </div>`
+      : "";
 
   const graphNodes = p.action_graph?.nodes || [];
   const graphEdges = p.action_graph?.edges || [];
@@ -825,7 +853,7 @@ function createCardElement(p) {
   const catObj = (STATE.overview?.categories || []).find((c) => c.id === p.category);
   const catLabel = catObj ? catObj.name : (p.category || "");
   const orphanHtml = p.remote_missing
-    ? `<div><button class="remote-missing-badge" type="button" data-archive-orphan>远端已完成/已删 · 点此标记完成</button></div>`
+    ? `<div><button class="remote-missing-badge" type="button" data-archive-orphan>远端已完成或删除 · 标记完成</button></div>`
     : "";
   const isArchivedView = p.status === "archived" || p.status === "done";
   const doneOrRestoreBtn = isArchivedView
@@ -836,14 +864,14 @@ function createCardElement(p) {
   card.innerHTML = `
     <div class="card-top">
       <h3 class="card-title">${escapeHtml(p.name)}</h3>
-      <span class="pill pill-${p.status}">${STATUS_LABEL[p.status] || p.status}</span>
+      <span class="pill pill-${escapeHtml(p.status)}">${escapeHtml(STATUS_LABEL[p.status] || p.status)}</span>
     </div>
     ${dueHtml}
     ${orphanHtml}
     <div class="card-next" title="起点步骤：没有任何其他步骤指向它">${nextHtml}</div>
     ${blockerHtml}
     <div class="card-footer">
-      <span class="card-cat">${WB_ICON(WB_CAT_ICON[p.category] || "layers", "icon-sm")}${escapeHtml(catLabel)}</span>
+      <span class="card-cat">${WB_ICON(catObj?.icon || WB_CAT_ICON[p.category] || "layers", "icon-sm")}${escapeHtml(catLabel)}</span>
       <div class="card-footer-actions">
         <button class="card-hover-btn danger" data-del type="button">${WB_ICON("trash", "icon-sm")}删除</button>
         ${doneOrRestoreBtn}
@@ -913,7 +941,7 @@ function renderProjects() {
   if (!filtered.length) {
     const emptyEl = document.createElement("p");
     emptyEl.className = "empty-state";
-    emptyEl.textContent = "当前筛选下暂无卡片，可从左栏拖入日程/待办或点击右上角「+ 新建事务」。";
+    emptyEl.textContent = "当前分类下暂无卡片，可使用左栏「新建日程」创建或从日程区拖入。";
     grid.appendChild(emptyEl);
     return;
   }
@@ -946,7 +974,7 @@ function renderProjects() {
 }
 
 async function deleteProjectCard(pid, name) {
-  if (!confirm(`确认从工作台删除卡片「${name}」？（不会删除 Google 日历或 Tasks 原日程）`)) return;
+  if (!confirm(`确认从工作台删除卡片「${name}」？原日程会保留。`)) return;
   const prevProjects = cloneJson(STATE.overview?.projects || []);
   if (STATE.selectedProjectId === pid) {
     closeProjectDrawer();
@@ -1000,18 +1028,18 @@ function renderDrawerBoundChip(p) {
     return;
   }
   const ls = p.linked_source;
-  const kindName = ls.kind === "event" ? "Google 日历" : "Google Tasks";
+  const kindName = ls.local ? "" : ls.kind === "event" ? "Google 日历" : "Google Tasks";
   const badge = formatDueBadge(ls.due_at);
   const icon = ls.kind === "event"
     ? WB_ICON("calendar", "icon-sm")
     : WB_ICON("check", "icon-sm");
   chip.innerHTML = [
     `<span class="bound-chip-icon">${icon}</span>`,
-    `<span class="bound-kind">${escapeHtml(kindName)}</span>`,
+    kindName ? `<span class="bound-kind">${escapeHtml(kindName)}</span>` : "",
     `<span class="bound-name" title="${escapeHtml(ls.source_name || "")}">${escapeHtml(ls.source_name || "未命名条目")}</span>`,
     badge ? `<span class="bound-due ${badge.cls}">${escapeHtml(badge.label)}</span>` : "",
     ls.location ? `<span class="bound-loc" title="${escapeHtml(ls.location)}">${escapeHtml(ls.location)}</span>` : "",
-    `<span class="bound-sync">${WB_ICON("refresh", "icon-sm")}双向同步</span>`,
+    !ls.local ? `<span class="bound-sync">${WB_ICON("refresh", "icon-sm")}双向同步</span>` : "",
   ].filter(Boolean).join("");
   chip.classList.remove("hidden");
 }
@@ -1050,20 +1078,17 @@ function openProjectDrawer(pid, defaultTab = "progress") {
     $("edit-time-task-row").classList.add("hidden");
     const rawS = String(p.linked_source?.due_at || "").trim();
     const rawE = String(p.linked_source?.end_at || "").trim();
-    const toLocalInput = (val) => {
-      if (!val) return "";
-      if (val.length === 10) return `${val}T09:00`;
-      const m = val.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
-      return m ? m[1] : "";
-    };
-    $("edit-start-time").value = toLocalInput(rawS);
-    $("edit-end-time").value = toLocalInput(rawE);
+    $("edit-start-time").value = isoToLocalDatetimeInput(rawS);
+    $("edit-end-time").value = isoToLocalDatetimeInput(rawE);
     $("edit-event-location").value = p.linked_source?.location || "";
   } else {
     $("edit-time-event-row").classList.add("hidden");
     $("edit-event-loc-wrap").classList.add("hidden");
     $("edit-time-task-row").classList.remove("hidden");
     $("edit-task-due-wrap").classList.toggle("hidden", lsKind !== "task");
+    const isLocalTask = lsKind === "task" && p.linked_source.local;
+    $("edit-task-due-wrap").querySelector("span").textContent = isLocalTask ? "截止日期" : "排期日";
+    $("edit-deadline-wrap").classList.toggle("hidden", isLocalTask);
     $("edit-task-due").value = lsKind === "task" ? String(p.linked_source?.due_at || "").slice(0, 10) : "";
     $("edit-deadline-date").value = String(p.deadline_at || p.linked_source?.deadline_at || "").slice(0, 10);
   }
@@ -1085,7 +1110,7 @@ function openProjectDrawer(pid, defaultTab = "progress") {
     (a.filename && selectedSet.has(a.filename))
   );
   const selectedCount = allAtts.filter(isAttSelected).length;
-  $("att-count").textContent = `${selectedCount}/${allAtts.length}`;
+  $("att-count").textContent = `已选 ${selectedCount} 份，共 ${allAtts.length} 份`;
   const attWrap = $("detail-attachments");
   if (!allAtts.length) {
     attWrap.innerHTML = `<p class="meta-text">暂无近期 &lt;2MB 微信附件或本机原路径文件。</p>`;
@@ -1111,7 +1136,7 @@ function openProjectDrawer(pid, defaultTab = "progress") {
         const checkedList = Array.from(attWrap.querySelectorAll("input[type='checkbox']:checked"))
           .map((el) => el.dataset.attRef)
           .filter(Boolean);
-        $("att-count").textContent = `${checkedList.length}/${allAtts.length}`;
+        $("att-count").textContent = `已选 ${checkedList.length} 份，共 ${allAtts.length} 份`;
         p.attachments = checkedList;
         saveLocalOverviewCache(STATE.overview);
         try {
@@ -1121,10 +1146,10 @@ function openProjectDrawer(pid, defaultTab = "progress") {
             attachments: checkedList,
           });
           if (res.project) upsertLocalProject(res.project);
-          markLocalSyncing({ drive: true, source: Boolean(p.linked_source) });
+          markLocalSyncing({ drive: true, source: Boolean(p.linked_source && !p.linked_source.local) });
           renderSyncBadge();
           startSyncStatusPolling();
-          showToast(`已保存参考原件（${checkedList.length} 份）`, "success");
+          showToast(`已保存 ${checkedList.length} 份参考原件`, "success");
         } catch (err) {
           showToast(`附件保存失败：${err.message}`, "error");
         }
@@ -1174,9 +1199,8 @@ function openProjectDrawer(pid, defaultTab = "progress") {
         if (el.value === "orca") {
           const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
           const hasOrcaAgent = STATE.selectedAgents.some((a) => orcaAgents.includes(a));
-          if (!hasOrcaAgent) {
-            const leadPref = ($("dispatch-lead").value || "").trim();
-            const pick = orcaAgents.includes(leadPref) ? leadPref : (orcaAgents[0] || "Codex");
+          const pick = dispatchAssistants().find((agent) => orcaAgents.includes(agent));
+          if (!hasOrcaAgent && pick) {
             STATE.selectedAgents = [pick];
             renderDispatchTab();
           } else {
@@ -1201,8 +1225,11 @@ $("orca-model-rows")?.addEventListener("change", (ev) => {
   const role = ev.target.dataset.role;
   if (!row || !role) return;
   if (role === "model") {
-    updateAgentSetting(row.dataset.agent, { model: ev.target.value });
+    const agent = row.dataset.agent;
+    updateAgentSetting(agent, { model: ev.target.value });
     renderOrcaModelRows();
+    [...$("orca-model-rows").children].find((item) => item.dataset.agent === agent)
+      ?.querySelector('[data-role="model"]')?.focus();
   } else if (role === "effort") {
     updateAgentSetting(row.dataset.agent, { effort: ev.target.value });
   }
@@ -1221,17 +1248,26 @@ $("btn-refresh-orca-models")?.addEventListener("click", async () => {
   await withButtonBusy(btn, "刷新中…", () => loadOrcaModels(true));
 });
 
+function dispatchAssistants() {
+  if (document.body.dataset.commercial === "true") return STATE.overview?.assistant_agents || [];
+  return STATE.overview?.assistant_agents || STATE.overview?.agents || [];
+}
+
 function renderDispatchTab() {
-  const agents = STATE.overview?.assistant_agents || STATE.overview?.agents || [];
+  const agents = dispatchAssistants();
   STATE.selectedAgents = STATE.selectedAgents.filter((agent) => agents.includes(agent));
   if (!STATE.selectedAgents.length && agents.length) STATE.selectedAgents = [agents[0]];
   const wrap = $("dispatch-agents");
   wrap.innerHTML = "";
+  if (!agents.length) {
+    wrap.innerHTML = '<p class="meta-text">请在设置的助手与分工中选择常用助手</p>';
+  }
   for (const a of agents) {
     const chip = document.createElement("button");
     chip.type = "button";
     const active = STATE.selectedAgents.includes(a);
     chip.className = `agent-chip ${active ? "selected" : ""}`;
+    chip.setAttribute("aria-pressed", String(active));
     chip.textContent = `${active ? "✓ " : ""}${a}`;
     chip.addEventListener("click", () => {
       if (active) {
@@ -1253,7 +1289,7 @@ function renderDispatchTab() {
   if (STATE.selectedAgents.length > 1) {
     leadWrap.classList.remove("hidden");
     const prev = STATE.dispatchLead || leadSel.value || "";
-    leadSel.innerHTML = STATE.selectedAgents.map((a) => `<option value="${a}">${a}（主导并回写 Google Drive）</option>`).join("");
+    leadSel.innerHTML = STATE.selectedAgents.map((a) => `<option value="${escapeHtml(a)}">${escapeHtml(a)} · 主导</option>`).join("");
     const chosen = STATE.selectedAgents.includes(prev) ? prev : STATE.selectedAgents[0];
     leadSel.value = chosen;
     STATE.dispatchLead = chosen;
@@ -1282,7 +1318,7 @@ function resolveOrcaTarget() {
       lead,
       orcaAgents,
       supported,
-      reason: `主导 Agent「${lead}」不在 Orca 支持列表（${orcaAgents.join(" / ")}），请改选主导 Agent 或改用其他通道`,
+      reason: `主导 Agent「${lead}」不在 Orca 支持列表。支持 ${orcaAgents.join("、")}，请改选主导 Agent 或改用其他通道`,
     };
   }
   if (supported.length) {
@@ -1293,7 +1329,7 @@ function resolveOrcaTarget() {
     lead,
     orcaAgents,
     supported,
-    reason: `请先勾选 Orca 支持的 Agent：${orcaAgents.join(" / ")}`,
+    reason: `请先勾选 Orca 支持的助手：${orcaAgents.join("、")}`,
   };
 }
 
@@ -1359,7 +1395,7 @@ async function loadOrcaModels(force = false) {
     STATE.orcaModelsAt = Date.now();
     const total = Object.values(res.agents || {}).reduce((n, a) => n + ((a.models || []).length), 0);
     const warn = (res.warnings || [])[0];
-    if (meta) meta.textContent = warn ? `目录已加载（${total} 个模型）；${warn}` : `目录已加载：${total} 个模型`;
+    if (meta) meta.textContent = warn ? `已加载 ${total} 个模型 · ${warn}` : `目录已加载：${total} 个模型`;
   } catch (err) {
     if (meta) meta.textContent = `模型目录加载失败：${err.message}`;
   }
@@ -1380,7 +1416,7 @@ function renderOrcaModelRows() {
   const cat = STATE.orcaModels || STATE.overview?.orca_models || {};
   const globalEfforts = cat.efforts || [];
   const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
-  const targets = STATE.selectedAgents.filter((a) => orcaAgents.includes(a));
+  const targets = STATE.selectedAgents.filter((a) => orcaAgents.includes(a) && dispatchAssistants().includes(a));
   const lead = resolveOrcaTarget().target;
   rowsEl.innerHTML = targets.map((agent) => {
     const key = orcaAgentKey(agent);
@@ -1391,22 +1427,22 @@ function renderOrcaModelRows() {
     const chosen = models.find((m) => m.id === s.model);
     const effortMode = agentCat.effort_mode || "separate";
     const effList = (chosen && chosen.efforts && chosen.efforts.length) ? chosen.efforts : globalEfforts;
-    const modelOpts = [`<option value="">默认（不指定）</option>`]
+    const modelOpts = [`<option value="">默认模型</option>`]
       .concat(models.map((m) => `<option value="${escapeHtml(m.id)}"${s.model === m.id ? " selected" : ""}>${escapeHtml(m.label || m.id)}</option>`))
       .concat([`<option value="__custom__"${isCustom ? " selected" : ""}>自定义模型 ID…</option>`])
       .join("");
-    const effOpts = [`<option value="">默认（不指定）</option>`]
+    const effOpts = [`<option value="">默认强度</option>`]
       .concat(effList.map((e) => `<option value="${escapeHtml(e)}"${s.effort === e ? " selected" : ""}>${escapeHtml(e)}</option>`))
       .join("");
     const badge = agent === lead ? `<span class="orca-model-lead">将直发</span>` : "";
     const effortCell = effortMode === "separate"
-      ? `<label class="orca-field"><span>思考强度</span><select data-role="effort"${s.model ? "" : " disabled"}>${effOpts}</select></label>`
-      : `<span class="orca-effort-note">思考强度随模型切换</span>`;
-    return `<div class="orca-agent-row${effortMode === "model" ? " no-effort" : ""}" data-agent="${escapeHtml(agent)}">`
+      ? `<select data-role="effort" aria-label="思考强度" title="思考强度"${s.model ? "" : " disabled"}>${effOpts}</select>`
+      : `<span class="orca-effort-note" title="思考强度随模型切换">强度随模型</span>`;
+    return `<div class="orca-agent-row${isCustom ? " has-custom" : ""}" data-agent="${escapeHtml(agent)}">`
       + `<span class="orca-agent-name">${escapeHtml(agent)}${badge}</span>`
-      + `<label class="orca-field"><span>模型</span><select data-role="model">${modelOpts}</select></label>`
+      + `<select data-role="model" aria-label="模型" title="模型">${modelOpts}</select>`
       + effortCell
-      + `<input data-role="custom" class="${isCustom ? "" : "hidden"}" type="text" value="${escapeHtml(s.custom || "")}" placeholder="自定义模型 ID" />`
+      + `<input data-role="custom" class="${isCustom ? "" : "hidden"}" type="text" value="${escapeHtml(s.custom || "")}" aria-label="自定义模型 ID" placeholder="模型 ID" />`
       + `</div>`;
   }).join("");
 }
@@ -1467,7 +1503,9 @@ function renderBrief() {
   $("brief-filename").textContent = brief?.filename || "暂无简报";
   $("brief-content").innerHTML = brief?.content
     ? renderSimpleMarkdown(brief.content)
-    : `<p class="meta-text">今日尚未生成简报。</p>`;
+    : `<p class="meta-text">${STATE.overview?.messages_mode === "manual"
+      ? "需要开启微信自动采集才能使用每日简报功能，可在「设置」中开启。"
+      : "今日尚未生成简报。"}</p>`;
 }
 
 function formatShortTime(tsStrOrEpoch) {
@@ -1527,7 +1565,7 @@ function renderSyncBadge() {
     src.last_message && src.last_message !== "就绪" ? src.last_message : "",
     ov.updated_at ? `更新于 ${ov.updated_at}` : "",
   ].filter(Boolean);
-  pill.title = `${tipParts.join(" · ")}（点击立即强制刷新）`;
+  pill.title = `${tipParts.join(" · ")} · 点击刷新`;
 
   const bar = $("warnings-bar");
   if (warnings.length && !STATE.warningsDismissed) {
@@ -1545,7 +1583,6 @@ function shouldPollSyncStatus(ov) {
   const drive = ov.drive_sync || {};
   const meta = ov.sync_meta || {};
   const src = meta.source_sync || {};
-  if (drive.state === "disabled") return false;
   return Boolean(
     meta.remote_refreshing ||
     drive.state === "syncing" ||
@@ -1714,7 +1751,7 @@ async function triggerManualRefresh(btn = null) {
         if (warnCnt > 0) {
           showToast(`同步完成，${warnCnt} 项数据源有告警`, "warn");
         } else {
-          showToast(`已同步最新数据（日程 ${evCnt} 条 · 待办 ${tkCnt} 条）`, "success");
+          showToast(`已刷新 · 日程 ${evCnt} 条 · 待办 ${tkCnt} 条`, "success");
         }
       } catch {
         // loadOverview already notified
@@ -1766,14 +1803,27 @@ async function saveProjectEdits(extraProgress = "", triggerBtn = null) {
   if (lsKind === "event") {
     const sVal = $("edit-start-time").value.trim();
     const eVal = $("edit-end-time").value.trim();
-    if (sVal) payload.start_at = sVal.length === 16 ? `${sVal}:00+08:00` : sVal;
-    if (eVal) payload.end_at = eVal.length === 16 ? `${eVal}:00+08:00` : eVal;
+    if (p.linked_source?.local && (!sVal || (eVal && eVal < sVal))) {
+      showToast("请检查活动起止时间", "warn");
+      return;
+    }
+    const timeChanged = sVal !== isoToLocalDatetimeInput(p.linked_source.due_at)
+      || eVal !== isoToLocalDatetimeInput(p.linked_source.end_at);
+    if (timeChanged) {
+      if (sVal) payload.start_at = sVal;
+      if (eVal || p.linked_source.local) payload.end_at = eVal;
+    }
     payload.location = $("edit-event-location").value.trim();
   } else {
     if (lsKind === "task") {
       payload.due_at = $("edit-task-due").value.trim();
+      if (p.linked_source?.local && !payload.due_at) {
+        showToast("请选择截止日期", "warn");
+        return;
+      }
     }
-    payload.deadline_at = $("edit-deadline-date").value.trim();
+    payload.deadline_at = lsKind === "task" && p.linked_source.local
+      ? payload.due_at : $("edit-deadline-date").value.trim();
   }
 
   // Optimistic local state update
@@ -1805,12 +1855,12 @@ async function saveProjectEdits(extraProgress = "", triggerBtn = null) {
 
   if (nowCompleted && lsKind === "task" && p.linked_source?.item_id) {
     const tid = p.linked_source.item_id;
-    STATE.overview.tasks.items = (STATE.overview.tasks?.items || []).filter((t) => t.id !== tid);
+    STATE.overview.tasks.items = (STATE.overview.tasks?.items || []).filter((t) => t.id !== tid || Boolean(t.local) !== Boolean(p.linked_source.local));
   }
   if (wasActive && nowCompleted) {
     closeProjectDrawer();
   }
-  markLocalSyncing({ drive: true, source: Boolean(p.linked_source) });
+  markLocalSyncing({ drive: true, source: Boolean(p.linked_source && !p.linked_source.local) });
   rerenderBoardAndTimeline();
 
   return withButtonBusy(triggerBtn, "保存中…", async () => {
@@ -1819,6 +1869,7 @@ async function saveProjectEdits(extraProgress = "", triggerBtn = null) {
       if (res.project) {
         upsertLocalProject(res.project);
       }
+      if (p.linked_source?.local) await loadOverview(false, {localOnly: true, silent: true}).catch(() => {});
       if (extraProgress) $("quick-progress-input").value = "";
       rerenderBoardAndTimeline();
       if (STATE.selectedProjectId === pid && res.project) {
@@ -1830,7 +1881,7 @@ async function saveProjectEdits(extraProgress = "", triggerBtn = null) {
         $("detail-completed").innerHTML = comp.map((c) => `<li>${escapeHtml(c)}</li>`).join("") || "<li>暂无记录</li>";
       }
       startSyncStatusPolling();
-      showToast("已保存并同步 Drive（含绑定日程与时间）", "success");
+      showToast(savedToastText(Boolean(res.project?.linked_source), lsKind === "event"), "success");
     } catch (err) {
       STATE.overview.projects = prevProjects;
       STATE.overview.tasks = prevTasks;
@@ -1881,7 +1932,7 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") {
     if (ACTION_CANVAS?.handleEscape()) return;
     closeProjectDrawer();
-    ["brief-drawer", "chat-drawer", "new-modal", "cat-modal", "wechat-proposals-modal", "import-modal", "source-detail-modal"].forEach((id) => {
+    ["brief-drawer", "chat-drawer", "cat-modal", "import-modal", "source-detail-modal"].forEach((id) => {
       const el = $(id);
       if (el) el.classList.add("hidden");
     });
@@ -1989,7 +2040,7 @@ async function commitInlineRename() {
   titleEl.textContent = newName;
   const card = (STATE.overview.projects || []).find((x) => x.id === pid);
   if (card) card.name = newName;
-  markLocalSyncing({ drive: true, source: Boolean(card?.linked_source) });
+  markLocalSyncing({ drive: true, source: Boolean(card?.linked_source && !card.linked_source.local) });
   rerenderBoardAndTimeline();
 
   try {
@@ -1997,7 +2048,9 @@ async function commitInlineRename() {
     if (res.project) upsertLocalProject(res.project);
     rerenderBoardAndTimeline();
     startSyncStatusPolling();
-    showToast("已重命名并同步 Drive（含绑定日程）", "success");
+    showToast(driveSyncOn()
+      ? "已重命名，等待同步 Drive"
+      : (card?.linked_source ? "已重命名，含绑定日程" : "已重命名"), "success");
   } catch (err) {
     STATE.overview.projects = prevProjects;
     titleEl.textContent = oldName;
@@ -2073,7 +2126,7 @@ $("btn-link-local-att").addEventListener("click", async () => {
       if (res.suggested_workspace_dir) {
         showToast(`已关联 ${res.added.length} 份原路径文件，并自动设置工作区为母文件夹`, "success");
       } else {
-        showToast(`已关联 ${res.added.length} 份原路径参考文件（零拷贝）`, "success");
+        showToast(`已关联 ${res.added.length} 份本机参考文件`, "success");
       }
       await loadOverview(false, { localOnly: true });
       openProjectDrawer(pid, "progress");
@@ -2084,6 +2137,23 @@ $("btn-link-local-att").addEventListener("click", async () => {
 });
 
 // Smart Import modal (unified Paste + WeChat)
+let importSession = 0;
+let adoptingImport = false;
+const skippedProposals = new Set();
+
+function showImportProposals(proposals, message, session) {
+  if (session !== importSession || adoptingImport) return;
+  STATE.wechatProposals = proposals;
+  skippedProposals.clear();
+  $("wechat-proposals-list").replaceChildren();
+  $("wechat-proposals-sub").textContent = message;
+  $("import-adoption-result").hidden = true;
+  renderWechatProposals();
+  if (proposals.length && matchMedia("(max-width: 660px)").matches) {
+    $("import-preview-heading").scrollIntoView({ block: "nearest" });
+  }
+}
+
 function setWechatCollectStatus(msg, type = "info") {
   const box = $("wechat-collect-status");
   if (!box) return;
@@ -2104,10 +2174,6 @@ async function loadWechatLogsIntoImportModal() {
   try {
     const res = await apiGet("/api/wechat/recent-logs");
     const logs = res.logs || [];
-    if (!logs.length) {
-      listEl.innerHTML = `<div class="meta-text">暂无增量微信记录，请点击上方按钮采集微信。</div>`;
-      return;
-    }
     listEl.innerHTML = "";
     for (const lg of logs) {
       const row = document.createElement("div");
@@ -2122,16 +2188,13 @@ async function loadWechatLogsIntoImportModal() {
       row.querySelector("button").addEventListener("click", async (ev) => {
         const b = ev.currentTarget;
         await withButtonBusy(b, "分析中…", async () => {
+          const session = ++importSession;
           setWechatCollectStatus(`正在 AI 分析 ${lg.filename}…`, "info");
           try {
             const aiRes = await apiPost("/api/wechat/analyze-proposals", { md_path: lg.md_path });
             if (aiRes.ok && Array.isArray(aiRes.proposals) && aiRes.proposals.length > 0) {
-              $("import-modal").classList.add("hidden");
               setWechatCollectStatus("");
-              STATE.wechatProposals = aiRes.proposals;
-              $("wechat-proposals-sub").textContent = `已从 ${lg.filename} 识别出 ${aiRes.proposals.length} 张候选卡片，可修改/删除并补充「本地文件路径：」后采纳。`;
-              renderWechatProposals();
-              $("wechat-proposals-modal").classList.remove("hidden");
+              showImportProposals(aiRes.proposals, `从微信记录识别出 ${aiRes.proposals.length} 张候选卡片。`, session);
             } else if (aiRes.ok) {
               setWechatCollectStatus(`${lg.filename} 中无新增待办或日程。`, "success");
               showToast(`${lg.filename} 中无新增待办或日程`);
@@ -2154,13 +2217,16 @@ async function loadWechatLogsIntoImportModal() {
 
 function switchImportTab(tabName) {
   document.querySelectorAll(".itab").forEach((b) => {
-    b.classList.toggle("active", b.dataset.itab === tabName);
+    const active = b.dataset.itab === tabName;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
   });
   $("itab-paste").classList.toggle("hidden", tabName !== "paste");
   $("itab-wechat").classList.toggle("hidden", tabName !== "wechat");
   if (tabName === "paste") {
     $("paste-source-text").focus();
   } else {
+    syncWechatCollectionRange();
     loadWechatLogsIntoImportModal();
   }
 }
@@ -2169,9 +2235,18 @@ document.querySelectorAll(".itab").forEach((btn) => {
   btn.addEventListener("click", () => switchImportTab(btn.dataset.itab));
 });
 
-document.addEventListener("workbench:installation-changed", () => loadOverview(false));
+document.addEventListener("workbench:installation-changed", () => {
+  loadOverview(false, {localOnly: true}).then(() => {
+    if (STATE.selectedProjectId) renderDispatchTab();
+  }).catch(() => {});
+});
 
 $("btn-smart-import").addEventListener("click", () => {
+  if (adoptingImport) {
+    $("import-modal").classList.remove("hidden");
+    return;
+  }
+  showImportProposals([], "", ++importSession);
   $("paste-source-text").value = "";
   const errBox = $("paste-error-msg");
   if (errBox) {
@@ -2288,8 +2363,8 @@ function syncProposalInputsToState() {
     p.container_name = cardEl.querySelector(".prop-container").value;
     p.summary = cardEl.querySelector(".prop-summary").value.trim();
     p.due_at = cardEl.querySelector(".prop-due").value.trim();
-    p.start_at = localDatetimeInputToIso(cardEl.querySelector(".prop-start").value.trim());
-    p.end_at = localDatetimeInputToIso(cardEl.querySelector(".prop-end").value.trim());
+    p.start_at = cardEl.querySelector(".prop-start").value.trim();
+    p.end_at = cardEl.querySelector(".prop-end").value.trim();
     p.location = cardEl.querySelector(".prop-location").value.trim();
     p.background = cardEl.querySelector(".prop-bg").value.trim();
     p.goal = cardEl.querySelector(".prop-goal").value.trim();
@@ -2301,12 +2376,17 @@ function syncProposalInputsToState() {
 
 function renderWechatProposals() {
   const listEl = $("wechat-proposals-list");
+  const expanded = new Set([...listEl.querySelectorAll(".proposal-editor[open]")]
+    .map((editor) => editor.closest(".proposal-card").dataset.idx));
+  $("wechat-proposals-sub").hidden = !STATE.wechatProposals.length;
+  $("btn-adopt-all-proposals").hidden = !STATE.wechatProposals.length;
   if (!STATE.wechatProposals.length) {
-    listEl.innerHTML = `<div class="empty-box">暂无待采纳的候选卡片</div>`;
-    $("btn-adopt-all-proposals").disabled = true;
+    listEl.innerHTML = $("import-adoption-result").hidden
+      ? `<div class="import-empty">粘贴文本或采集微信消息后，候选卡片会显示在这里。</div>`
+      : "";
     return;
   }
-  $("btn-adopt-all-proposals").disabled = false;
+  $("btn-adopt-all-proposals").disabled = STATE.wechatProposals.every((proposal) => skippedProposals.has(proposal));
   const activeProjects = (STATE.overview?.projects || []).filter((x) => x.status !== "done" && x.status !== "archived" && x.status !== "deprecated");
   listEl.innerHTML = STATE.wechatProposals.map((p, idx) => {
     const containerOpts = PROPOSAL_CONTAINERS.map(
@@ -2320,17 +2400,20 @@ function renderWechatProposals() {
     return `
       <div class="proposal-card" data-idx="${idx}">
         <div class="proposal-card-head">
-          <strong>候选 #${idx + 1}</strong>
-          <div class="proposal-card-actions">
-            <button type="button" class="btn btn-subtle btn-sm prop-adopt-one">采纳此卡</button>
-            <button type="button" class="btn btn-ghost btn-sm prop-delete-one">删除</button>
-          </div>
+          <label class="proposal-select">
+            <input type="checkbox" class="prop-select" ${skippedProposals.has(p) ? "" : "checked"}>
+            <strong class="prop-preview-title">${escapeHtml(p.summary || "未命名候选卡")}</strong>
+          </label>
+          <span class="code-tag proposal-kind ${isEvent && !isAppend ? "is-event" : ""}">${isAppend ? "追加进展" : isEvent ? "活动" : "待办"}</span>
         </div>
+        <div class="proposal-preview-meta">${escapeHtml(isEvent ? String(p.start_at || "").slice(0, 16).replace("T", " ") : isoToDateInput(p.due_at || ""))}</div>
+        <details class="proposal-editor" ${expanded.has(String(idx)) ? "open" : ""}>
+        <summary>编辑候选卡</summary>
         <div class="proposal-grid-2">
           <label class="proposal-field">
             <span>处理方式</span>
             <select class="prop-mode">
-              <option value="create" ${!isAppend ? "selected" : ""}>新建活动/Task 并上板</option>
+              <option value="create" ${!isAppend ? "selected" : ""}>新建日程并上板</option>
               <option value="append" ${isAppend ? "selected" : ""}>追加进展到已有卡片</option>
             </select>
           </label>
@@ -2348,7 +2431,7 @@ function renderWechatProposals() {
             </select>
           </label>
           <label class="proposal-field">
-            <span>归属日历 / 清单</span>
+            <span>归属日历或清单</span>
             <select class="prop-container">${containerOpts}</select>
           </label>
         </div>
@@ -2362,11 +2445,11 @@ function renderWechatProposals() {
             <input type="date" class="prop-due" value="${escapeHtml(isoToDateInput(p.due_at || ""))}" />
           </label>
           <label class="proposal-field ${isEvent ? "" : "hidden"}">
-            <span>开始时间（北京时间）</span>
+            <span>开始时间</span>
             <input type="datetime-local" class="prop-start" value="${escapeHtml(isoToLocalDatetimeInput(p.start_at || ""))}" />
           </label>
           <label class="proposal-field ${isEvent ? "" : "hidden"}">
-            <span>结束时间（北京时间）</span>
+            <span>结束时间</span>
             <input type="datetime-local" class="prop-end" value="${escapeHtml(isoToLocalDatetimeInput(p.end_at || ""))}" />
           </label>
         </div>
@@ -2376,7 +2459,7 @@ function renderWechatProposals() {
             <input type="text" class="prop-bg" value="${escapeHtml(p.background || "")}" />
           </label>
           <label class="proposal-field">
-            <span>地点（日历可选）</span>
+            <span>地点</span>
             <input type="text" class="prop-location" value="${escapeHtml(p.location || "")}" />
           </label>
         </div>
@@ -2395,12 +2478,27 @@ function renderWechatProposals() {
           </label>
         </div>
         <label class="proposal-field">
-          <span>本地文件路径：（可手填或粘贴本机原件路径，将同步写入备注）</span>
-          <input type="text" class="prop-local-path" value="${escapeHtml(p.local_file_path || "")}" placeholder="例如：E:\\资料\\xxx.docx（留空则保留“本地文件路径：”字段待补）" />
+          <span>本机文件路径</span>
+          <input type="text" class="prop-local-path" value="${escapeHtml(p.local_file_path || "")}" placeholder="填写完整文件路径" />
         </label>
+        </details>
       </div>
     `;
   }).join("");
+
+  listEl.querySelectorAll(".prop-select").forEach((checkbox) => {
+    checkbox.addEventListener("change", () => {
+      const proposal = STATE.wechatProposals[Number(checkbox.closest(".proposal-card").dataset.idx)];
+      if (checkbox.checked) skippedProposals.delete(proposal);
+      else skippedProposals.add(proposal);
+      $("btn-adopt-all-proposals").disabled = STATE.wechatProposals.every((item) => skippedProposals.has(item));
+    });
+  });
+  listEl.querySelectorAll(".prop-summary").forEach((input) => {
+    input.addEventListener("input", () => {
+      input.closest(".proposal-card").querySelector(".prop-preview-title").textContent = input.value.trim() || "未命名候选卡";
+    });
+  });
 
   listEl.querySelectorAll(".prop-mode").forEach((sel) => {
     sel.addEventListener("change", () => {
@@ -2416,8 +2514,8 @@ function renderWechatProposals() {
       const item = STATE.wechatProposals[idx];
       if (item) {
         if (item.kind === "event" && !item.start_at && item.due_at) {
-          item.start_at = `${isoToDateInput(item.due_at)}T09:00:00+08:00`;
-          item.end_at = `${isoToDateInput(item.due_at)}T10:00:00+08:00`;
+          item.start_at = `${isoToDateInput(item.due_at)}T09:00`;
+          item.end_at = `${isoToDateInput(item.due_at)}T10:00`;
         } else if (item.kind === "task" && !item.due_at && item.start_at) {
           item.due_at = isoToDateInput(item.start_at);
         }
@@ -2426,96 +2524,90 @@ function renderWechatProposals() {
     });
   });
 
-  listEl.querySelectorAll(".prop-delete-one").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      syncProposalInputsToState();
-      const idx = Number(btn.closest(".proposal-card").dataset.idx);
-      STATE.wechatProposals.splice(idx, 1);
-      renderWechatProposals();
-    });
-  });
-
-  listEl.querySelectorAll(".prop-adopt-one").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      syncProposalInputsToState();
-      const idx = Number(btn.closest(".proposal-card").dataset.idx);
-      const item = STATE.wechatProposals[idx];
-      if (!item) return;
-      await withButtonBusy(btn, "同步中…", async () => {
-        try {
-          const res = await apiPost("/api/wechat/adopt-proposals", { proposals: [item] });
-          if (res.adopted && res.adopted.length) {
-            STATE.wechatProposals.splice(idx, 1);
-            renderWechatProposals();
-            for (const c of res.created_projects || []) upsertLocalProject(c, { prepend: true });
-            for (const u of res.updated_projects || []) upsertLocalProject(u);
-            await loadOverview(false, { localOnly: true });
-            showToast(`已采纳「${item.summary}」${res.adopted[0].local ? "到本地看板" : ""}`, "success");
-            if (!STATE.wechatProposals.length) {
-              $("wechat-proposals-modal").classList.add("hidden");
-            }
-          } else {
-            showToast(`采纳失败：${(res.errors || []).join("；") || "未知错误"}`, "error");
-          }
-        } catch (err) {
-          showToast(`采纳失败：${err.message}`, "error");
-        }
-      });
-    });
-  });
 }
 
 $("btn-adopt-all-proposals").addEventListener("click", async () => {
+  if (adoptingImport) return;
   syncProposalInputsToState();
-  if (!STATE.wechatProposals.length) return;
-  const btn = $("btn-adopt-all-proposals");
-  const totalCount = STATE.wechatProposals.length;
-  await withButtonBusy(btn, `正在采纳 ${totalCount} 张…`, async () => {
-    try {
-      const res = await apiPost("/api/wechat/adopt-proposals", { proposals: STATE.wechatProposals });
-      const okCount = (res.adopted || []).length;
-      const errList = res.errors || [];
-      if (okCount > 0) {
-        for (const c of res.created_projects || []) upsertLocalProject(c, { prepend: true });
-        for (const u of res.updated_projects || []) upsertLocalProject(u);
-        await loadOverview(false, { localOnly: true });
-      }
-      if (!errList.length) {
-        STATE.wechatProposals = [];
-        $("wechat-proposals-modal").classList.add("hidden");
-        showToast(`已采纳 ${okCount} 张卡片`, "success");
-      } else {
-        const adoptedSummaries = new Set((res.adopted || []).map((a) => a.summary));
-        STATE.wechatProposals = STATE.wechatProposals.filter((p) => !adoptedSummaries.has(p.summary));
-        renderWechatProposals();
-        showToast(`成功 ${okCount} 张，失败 ${errList.length} 张：${errList[0]}`, "warn");
-      }
-    } catch (err) {
-      showToast(`批量采纳失败：${err.message}`, "error");
-    }
-  });
+  const selected = STATE.wechatProposals.filter((item) => !skippedProposals.has(item));
+  if (!selected.length) return;
+  const button = $("btn-adopt-all-proposals");
+  const result = $("import-adoption-result");
+  adoptingImport = true;
+  $("wechat-proposals-list").inert = true;
+  $("import-modal").querySelector(".import-inputs").inert = true;
+  try {
+    await withButtonBusy(button, "正在纳管…", async () => {
+      const res = await apiPost("/api/wechat/adopt-proposals", { proposals: selected });
+      const count = (res.adopted || []).length;
+      const errors = res.errors || [];
+      const completed = new Set((res.adopted_indices || []).map((index) => selected[index]));
+      STATE.wechatProposals = STATE.wechatProposals.filter((item) => !completed.has(item));
+      result.textContent = errors.length
+        ? `已纳管 ${count} 张，失败 ${errors.length} 张：${errors[0]}`
+        : `已纳管 ${count} 张卡片`;
+      result.hidden = false;
+      $("wechat-proposals-list").replaceChildren();
+      renderWechatProposals();
+      for (const item of res.created_projects || []) upsertLocalProject(item, { prepend: true });
+      for (const item of res.updated_projects || []) upsertLocalProject(item);
+      if (count) await loadOverview(false, { localOnly: true });
+    });
+  } catch (error) {
+    showToast(`纳管结果读取失败：${error.message}`, "error");
+  } finally {
+    adoptingImport = false;
+    button.disabled = STATE.wechatProposals.every((item) => skippedProposals.has(item));
+    $("wechat-proposals-list").inert = false;
+    $("import-modal").querySelector(".import-inputs").inert = false;
+  }
+});
+
+function syncWechatCollectionRange() {
+  const mode = $("wechat-collect-mode");
+  const sinceLast = mode.querySelector('[value="since_last"]');
+  const hasHistory = Boolean(STATE.overview?.wechat_has_collected);
+  const previouslyDisabled = sinceLast.disabled;
+  sinceLast.disabled = !hasHistory;
+  if (!hasHistory) mode.value = "days";
+  else if (previouslyDisabled) mode.value = "since_last";
+  $("wechat-collect-days-field").hidden = mode.value !== "days";
+}
+
+$("wechat-collect-mode").addEventListener("change", (event) => {
+  $("wechat-collect-days-field").hidden = event.target.value !== "days";
 });
 
 $("btn-collect").addEventListener("click", async () => {
   const btn = $("btn-collect");
+  const mode = $("wechat-collect-mode").value;
+  const daysInput = $("wechat-collect-days");
+  const payload = {mode};
+  if (mode === "days") {
+    const days = daysInput.valueAsNumber;
+    if (!Number.isSafeInteger(days) || days < 1) {
+      daysInput.focus();
+      setWechatCollectStatus("请输入正整数天数。", "error");
+      return;
+    }
+    payload.days = days;
+  }
   await withButtonBusy(btn, "采集中…", async () => {
-    setWechatCollectStatus("1/2 正在增量采集微信消息与附件…", "info");
+    const session = ++importSession;
+    setWechatCollectStatus("正在采集微信消息与附件…", "info");
     try {
-      const res = await apiPost("/api/collect/wechat", {});
+      const res = await apiPost("/api/wechat/collect", payload);
       showToast(`采集完成：主归档 ${res.total_messages} 条，附件 ${res.attachments_summary?.eligible_extracted || 0} 份`, "success");
       await loadOverview(false, { localOnly: true });
+      syncWechatCollectionRange();
       await loadWechatLogsIntoImportModal();
       if (res.total_messages > 0 && res.md_path) {
-        setWechatCollectStatus(`2/2 已采集 ${res.total_messages} 条消息，正在 AI 识别候选卡…`, "info");
+        setWechatCollectStatus(`已采集 ${res.total_messages} 条消息，正在识别候选卡…`, "info");
         btn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>AI 分析中…`;
         const aiRes = await apiPost("/api/wechat/analyze-proposals", { md_path: res.md_path });
         if (aiRes.ok && Array.isArray(aiRes.proposals) && aiRes.proposals.length > 0) {
-          $("import-modal").classList.add("hidden");
           setWechatCollectStatus("");
-          STATE.wechatProposals = aiRes.proposals;
-          $("wechat-proposals-sub").textContent = `本次从增量微信记录识别出 ${aiRes.proposals.length} 张候选卡片，可修改/删除并补充「本地文件路径：」后采纳。`;
-          renderWechatProposals();
-          $("wechat-proposals-modal").classList.remove("hidden");
+          showImportProposals(aiRes.proposals, `本次微信采集识别出 ${aiRes.proposals.length} 张候选卡片。`, session);
         } else if (aiRes.ok) {
           setWechatCollectStatus("采集并分析完成：本次增量记录无新增待办或日程。", "success");
           showToast("AI 分析完成：本次增量记录无新增待办或日程");
@@ -2535,10 +2627,28 @@ $("btn-collect").addEventListener("click", async () => {
 
 $("btn-brief").addEventListener("click", () => $("brief-drawer").classList.remove("hidden"));
 $("btn-ai-chat").addEventListener("click", () => $("chat-drawer").classList.remove("hidden"));
-$("btn-new-project").addEventListener("click", () => $("new-modal").classList.remove("hidden"));
 $("btn-manage-cats").addEventListener("click", () => {
   renderCategoryModalList();
+  renderCatIconPicker();
   $("cat-modal").classList.remove("hidden");
+});
+
+let newCatIcon = WB_CATEGORY_ICON_CHOICES[0];
+
+function renderCatIconPicker() {
+  const wrap = $("cat-icon-picker");
+  if (!wrap) return;
+  wrap.innerHTML = WB_CATEGORY_ICON_CHOICES.map((name) => {
+    const active = name === newCatIcon;
+    return `<button type="button" class="cat-icon-choice${active ? " active" : ""}" role="radio" aria-checked="${active}" data-cat-icon="${name}" title="${name}">${WB_ICON(name, "icon-sm")}</button>`;
+  }).join("");
+}
+
+$("cat-icon-picker")?.addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-cat-icon]");
+  if (!btn) return;
+  newCatIcon = btn.dataset.catIcon;
+  renderCatIconPicker();
 });
 
 $("btn-add-cat").addEventListener("click", async () => {
@@ -2546,8 +2656,10 @@ $("btn-add-cat").addEventListener("click", async () => {
   if (!name) return showToast("请输入分类名称", "warn");
   await withButtonBusy($("btn-add-cat"), "创建中…", async () => {
     try {
-      const res = await apiPost("/api/categories/upsert", { action: "create", name });
+      const res = await apiPost("/api/categories/upsert", { action: "create", name, icon: newCatIcon });
       $("new-cat-name").value = "";
+      newCatIcon = WB_CATEGORY_ICON_CHOICES[0];
+      renderCatIconPicker();
       if (STATE.overview && res.categories) STATE.overview.categories = res.categories;
       markLocalSyncing({ drive: true });
       rerenderBoardAndTimeline();
@@ -2575,7 +2687,7 @@ $("btn-quick-progress").addEventListener("click", async () => {
   $("quick-progress-input").value = "";
   $("completed-count").textContent = p.completed.length;
   $("detail-completed").innerHTML = p.completed.map((c) => `<li>${escapeHtml(c)}</li>`).join("") || "<li>暂无记录</li>";
-  markLocalSyncing({ drive: true, source: Boolean(p.linked_source) });
+  markLocalSyncing({ drive: true, source: Boolean(p.linked_source && !p.linked_source.local) });
   rerenderBoardAndTimeline();
 
   await withButtonBusy($("btn-quick-progress"), "记录中…", async () => {
@@ -2593,7 +2705,7 @@ $("btn-quick-progress").addEventListener("click", async () => {
       }
       rerenderBoardAndTimeline();
       startSyncStatusPolling();
-      showToast("已记录进展并同步", "success");
+      showToast(driveSyncOn() ? "已记录进展并同步" : "进展已保存", "success");
     } catch (err) {
       STATE.overview.projects = prevProjects;
       $("quick-progress-input").value = text;
@@ -2638,36 +2750,6 @@ $("btn-delete-project").addEventListener("click", async () => {
   if (!pid) return;
   const p = (STATE.overview?.projects || []).find((x) => x.id === pid);
   await deleteProjectCard(pid, p?.name || pid);
-});
-
-$("btn-create-project").addEventListener("click", async () => {
-  const name = $("new-name").value.trim();
-  if (!name) return showToast("请输入事务名称", "warn");
-  await withButtonBusy($("btn-create-project"), "创建中…", async () => {
-    try {
-      const res = await apiPost("/api/projects/upsert", {
-        action: "create",
-        name,
-        category: $("new-category").value,
-        status: $("new-status").value,
-        background: $("new-background").value.trim(),
-        goal: $("new-goal").value.trim(),
-        next_actions: $("new-next").value.split(/\r?\n/),
-      });
-      if (res.project) upsertLocalProject(res.project, { prepend: true });
-      $("new-modal").classList.add("hidden");
-      $("new-name").value = "";
-      $("new-background").value = "";
-      $("new-goal").value = "";
-      $("new-next").value = "";
-      markLocalSyncing({ drive: true });
-      rerenderBoardAndTimeline();
-      startSyncStatusPolling();
-      showToast("已创建新事务并同步 Drive", "success");
-    } catch (err) {
-      showToast(`创建失败：${err.message}`, "error");
-    }
-  });
 });
 
 $("btn-gen-prompt").addEventListener("click", async () => {
@@ -2827,8 +2909,8 @@ $("btn-send-orca").addEventListener("click", async () => {
         selected_node_texts: ACTION_CANVAS?.getGraph().nodes.filter(n => STATE.dispatchSelectedNodeIds.includes(n.id)).map(n => n.text) || [],
       });
       const modeLabel = res.workspace_mode === "git" ? "Git 仓库" : "原生普通目录";
-      const modelLabel = res.model ? ` · ${res.model}${res.effort ? " / " + res.effort : ""}` : "";
-      showToast(`已通过 Orca 拉起 ${res.agent}（${modeLabel}${modelLabel} · ${res.dispatch_id}）`, "success");
+      const modelLabel = res.model ? ` · ${res.model}${res.effort ? " · " + res.effort : ""}` : "";
+      showToast(`已通过 Orca 拉起 ${res.agent} · ${modeLabel}${modelLabel} · ${res.dispatch_id}`, "success");
       loadProjectDispatchHistory(pid);
     } catch (err) {
       showToast(`Orca 派单失败：${err.message}`, "error");
@@ -2861,13 +2943,49 @@ $("btn-copy-prompt").addEventListener("click", async () => {
       selected_node_texts: ACTION_CANVAS?.getGraph().nodes.filter(n => STATE.dispatchSelectedNodeIds.includes(n.id)).map(n => n.text) || [],
     });
     loadProjectDispatchHistory(pid);
-    showToast("已复制到剪贴板并沉淀派单历史（同步 Drive）", "success");
+    showToast("已复制并保存派单记录", "success");
   } catch {
     showToast("已复制到剪贴板", "success");
   }
 });
 
-// Left timeline source detail modal (for unbound items)
+// Left timeline source detail modal
+for (const slot of $("source-detail-modal").querySelectorAll("[data-source-icon]")) {
+  slot.innerHTML = WB_ICON(slot.dataset.sourceIcon, "icon-sm");
+}
+
+const sourceTitleTrigger = $("src-title-trigger");
+const sourceTitleEditor = $("src-title-editor");
+
+function beginSourceTitleEdit() {
+  sourceTitleTrigger.classList.add("hidden");
+  sourceTitleEditor.classList.remove("hidden");
+  sourceTitleEditor.focus();
+  sourceTitleEditor.select();
+}
+
+function finishSourceTitleEdit(commit) {
+  if (sourceTitleEditor.classList.contains("hidden")) return;
+  const title = $("src-title-text");
+  if (commit && sourceTitleEditor.value.trim()) title.textContent = sourceTitleEditor.value.trim();
+  sourceTitleEditor.value = title.textContent;
+  sourceTitleEditor.classList.add("hidden");
+  sourceTitleTrigger.classList.remove("hidden");
+}
+
+sourceTitleTrigger.addEventListener("dblclick", beginSourceTitleEdit);
+sourceTitleTrigger.addEventListener("click", (event) => {
+  if (event.detail === 0) beginSourceTitleEdit();
+});
+sourceTitleEditor.addEventListener("blur", () => finishSourceTitleEdit(true));
+sourceTitleEditor.addEventListener("keydown", (event) => {
+  if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  finishSourceTitleEdit(event.key === "Enter");
+  sourceTitleTrigger.focus();
+});
+
 function updateSourceTimeRows(isAllDay) {
   $("src-allday-row").classList.toggle("hidden", !isAllDay);
   $("src-timed-row").classList.toggle("hidden", isAllDay);
@@ -2890,26 +3008,69 @@ $("src-edit-allday").addEventListener("change", (ev) => {
   updateSourceTimeRows(checked);
 });
 
+function splitSourceNotes(notes) {
+  const source = String(notes || "").replace(/\r\n?/g, "\n");
+  const markers = [...source.matchAll(/^[^\S\n]*(?:\[(背景|目标|进展|卡点)\]|(本地文件路径[:：]))/gm)];
+  const background = [source.slice(0, markers[0]?.index ?? source.length).trim()];
+  const goal = [];
+  const preserved = [];
+  markers.forEach((marker, index) => {
+    const end = markers[index + 1]?.index ?? source.length;
+    const value = source.slice(marker.index + marker[0].length, end).trim();
+    if (marker[1] === "背景") background.push(value);
+    else if (marker[1] === "目标") goal.push(value);
+    else preserved.push(source.slice(marker.index, end).trimEnd());
+  });
+  return {
+    background: background.filter(Boolean).join("\n"),
+    goal: goal.filter(Boolean).join("\n"),
+    preserved,
+  };
+}
+
+function sourceNotesForSave() {
+  const { preserved } = splitSourceNotes($("src-edit-notes").value);
+  // Treat pasted section markers as formatting so they cannot change the protected sections.
+  const field = (id) => $(id).value.replace(/^[^\S\n]*(?:\[(?:背景|目标|进展|卡点)\]|本地文件路径[:：])[^\S\n]*/gm, "").trim();
+  return [
+    ("[背景] " + field("src-edit-background")).trimEnd(),
+    ("[目标] " + field("src-edit-goal")).trimEnd(),
+    ...preserved,
+  ].join("\n");
+}
+
 function openSourceDetailModal(item) {
   STATE.selectedSourceItem = item;
   const isEvent = item.kind === "event";
-  $("src-detail-kind").textContent = isEvent ? `Google 日历 · ${item.cal_name || ""}` : `Google Tasks · ${item.list_title || ""}`;
-  $("src-detail-heading").textContent = item.summary || "";
-  $("src-edit-title").value = item.summary || "";
+  $("src-detail-kind").textContent = item.local ? "本地日程" :
+    (isEvent ? `Google 日历 · ${item.cal_name || ""}` : `Google Tasks · ${item.list_title || ""}`);
+  sourceTitleEditor.classList.add("hidden");
+  sourceTitleTrigger.classList.remove("hidden");
+  sourceTitleEditor.value = $("src-title-text").textContent = item.summary || "未命名日程";
+  const categories = STATE.overview?.categories || [];
+  const card = STATE.overview?.projects?.find((project) => project.id === item.bound_project_id);
+  const category = $("src-edit-category");
+  category.innerHTML = `<option value="">${item.local || card ? "未分类" : "上板后可选择分类"}</option>` + categories
+    .map(({id, name}) => `<option value="${escapeHtml(id)}">${escapeHtml(name)}</option>`).join("");
+  const assignedCategory = card?.category || item.category || "";
+  category.value = categories.some(({id}) => id === assignedCategory) ? assignedCategory : "";
+  category.disabled = !item.local && !card;
+  category.options[0].disabled = Boolean(card);
   $("src-task-time-wrap").classList.toggle("hidden", isEvent);
   $("src-event-time-wrap").classList.toggle("hidden", !isEvent);
   $("src-loc-wrap").classList.toggle("hidden", !isEvent);
 
   if (isEvent) {
-    const rawStart = item.raw_start || item.date || "";
-    const rawEnd = item.raw_end || "";
-    const isAllDay = /^\d{4}-\d{2}-\d{2}$/.test(rawStart.trim());
+    const rawStart = item.raw_start || item.sort_ts || item.date || "";
+    const rawEnd = item.raw_end || item.end_at || "";
+    const isAllDay = item.all_day ?? /^\d{4}-\d{2}-\d{2}$/.test(rawStart.trim());
     $("src-edit-allday").checked = isAllDay;
     updateSourceTimeRows(isAllDay);
     if (isAllDay) {
-      $("src-edit-allday-date").value = rawStart.trim();
-      $("src-edit-start-dt").value = `${rawStart.trim()}T09:00`;
-      $("src-edit-end-dt").value = `${rawStart.trim()}T10:00`;
+      const day = isoToDateInput(rawStart);
+      $("src-edit-allday-date").value = day;
+      $("src-edit-start-dt").value = day ? day + "T09:00" : "";
+      $("src-edit-end-dt").value = day ? day + "T10:00" : "";
     } else {
       const startLocal = isoToLocalDatetimeInput(rawStart);
       let endLocal = isoToLocalDatetimeInput(rawEnd);
@@ -2921,14 +3082,21 @@ function openSourceDetailModal(item) {
       $("src-edit-allday-date").value = isoToDateInput(rawStart || item.date || "");
     }
   } else {
-    $("src-edit-due-date").value = isoToDateInput(item.due_date || "");
+    $("src-edit-due-date").value = isoToDateInput(item.due_date || item.due_at || "");
   }
 
   $("src-edit-location").value = item.location || "";
-  $("src-edit-notes").value = (isEvent ? item.description : item.notes) || "";
+  const notes = (isEvent ? item.description ?? item.notes : item.notes ?? item.description) || "";
+  const { background, goal } = splitSourceNotes(notes);
+  $("src-edit-notes").value = notes;
+  $("src-edit-background").value = background;
+  $("src-edit-goal").value = goal;
+  $("btn-src-save").textContent = !item.local && STATE.overview?.google_connected
+    ? "保存修改到 Google" : "保存修改";
   $("btn-src-complete").classList.toggle("hidden", isEvent);
-  $("btn-src-board").textContent = item.bound_project_id ? "打开已绑定卡片" : "上板";
+  $("btn-src-board").querySelector("span").textContent = item.bound_project_id ? "打开已绑定卡片" : "上板";
   $("source-detail-modal").classList.remove("hidden");
+  $("source-detail-modal").querySelector(".source-detail-layout").scrollTop = 0;
 }
 
 $("btn-src-save").addEventListener("click", async () => {
@@ -2937,40 +3105,61 @@ $("btn-src-save").addEventListener("click", async () => {
   const btn = $("btn-src-save");
   await withButtonBusy(btn, "保存中…", async () => {
     try {
+      finishSourceTitleEdit(true);
       const payload = {
         kind: item.kind,
         item_id: item.id,
         container_id: item.kind === "event" ? item.cal_id : item.list_id,
-        title: $("src-edit-title").value.trim(),
-        notes: $("src-edit-notes").value,
+        title: $("src-title-text").textContent,
+        notes: sourceNotesForSave(),
       };
+      if (!$("src-edit-category").disabled) payload.category = $("src-edit-category").value;
       if (item.kind === "event") {
         if ($("src-edit-allday").checked) {
           const dayStr = $("src-edit-allday-date").value.trim();
           if (dayStr) {
             payload.start_at = dayStr;
-            payload.end_at = nextDateStr(dayStr);
+            const start = item.raw_start || item.sort_ts || item.date || "";
+            const end = item.raw_end || item.end_at || "";
+            const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
+            const days = dateOnly.test(start) && dateOnly.test(end)
+              ? Math.max(1, (Date.parse(end) - Date.parse(start)) / 86400000) : 1;
+            payload.end_at = nextDateStr(dayStr, days);
           }
         } else {
           const startLocal = $("src-edit-start-dt").value.trim();
           let endLocal = $("src-edit-end-dt").value.trim();
           if (startLocal) {
-            payload.start_at = localDatetimeInputToIso(startLocal);
+            payload.start_at = startLocal;
             if (!endLocal || endLocal <= startLocal) {
               endLocal = addHoursToLocalDatetimeInput(startLocal, 1);
             }
-            payload.end_at = localDatetimeInputToIso(endLocal);
+            payload.end_at = endLocal;
+            const rawStart = item.raw_start || item.sort_ts;
+            const rawEnd = item.raw_end || item.end_at;
+            if (rawStart?.includes("T") && isoToLocalDatetimeInput(rawStart) === startLocal) payload.start_at = rawStart;
+            if (rawEnd?.includes("T") && isoToLocalDatetimeInput(rawEnd) === endLocal) payload.end_at = rawEnd;
           }
         }
         payload.location = $("src-edit-location").value.trim();
       } else {
         const dueStr = $("src-edit-due-date").value.trim();
-        if (dueStr) payload.due_at = dueStr;
+        payload.due_at = dueStr;
       }
-      const res = await apiPost("/api/source/update", payload);
+      if (item.local && (!payload.title || !(payload.start_at || payload.due_at))) {
+        showToast("请填写事项名称和日期", "warn");
+        return;
+      }
+      const res = item.local
+        ? await apiPost("/api/local-schedules/upsert", {
+          action: "update", id: item.id, name: payload.title, notes: payload.notes,
+          category: payload.category, bound_project_id: item.bound_project_id,
+          start_at: payload.start_at || payload.due_at, end_at: payload.end_at, location: payload.location,
+        })
+        : await apiPost("/api/source/update", payload);
       for (const up of res.updated_projects || []) upsertLocalProject(up);
       $("source-detail-modal").classList.add("hidden");
-      showToast("已同步修改到 Google 与绑定卡片", "success");
+      showToast(item.local ? "日程已保存" : "修改已同步到 Google", "success");
       await loadOverview(false, { localOnly: true });
     } catch (err) {
       showToast(`保存失败：${err.message}`, "error");
@@ -3022,14 +3211,11 @@ $("btn-run-paste-parse").addEventListener("click", async () => {
   if (!text) return showPasteErr("请先粘贴或输入文字内容");
   const btn = $("btn-run-paste-parse");
   await withButtonBusy(btn, "AI 识别中…", async () => {
+    const session = ++importSession;
     try {
       const res = await apiPost("/api/llm/parse-text-proposals", { text });
       if (res.ok && Array.isArray(res.proposals) && res.proposals.length > 0) {
-        $("import-modal").classList.add("hidden");
-        STATE.wechatProposals = res.proposals;
-        $("wechat-proposals-sub").textContent = `从粘贴文本识别出 ${res.proposals.length} 张候选卡片，可修改/追加或删除后采纳。`;
-        renderWechatProposals();
-        $("wechat-proposals-modal").classList.remove("hidden");
+        showImportProposals(res.proposals, `从粘贴文本识别出 ${res.proposals.length} 张候选卡片。`, session);
       } else if (res.ok) {
         showPasteErr("未从粘贴内容中识别出可建立的任务或活动，请补充时间或动作描述后重试。");
       } else {
@@ -3062,6 +3248,7 @@ $("btn-refresh-brief").addEventListener("click", async () => {
 });
 
 async function sendChatMessage() {
+  if ($("btn-send-chat").disabled) return;
   const input = $("chat-input");
   const msg = input.value.trim();
   if (!msg) return;
@@ -3098,8 +3285,9 @@ async function refreshChatModelLabel() {
   try {
     const setup = await (await fetch("/api/setup")).json();
     const settings = setup.settings || {};
-    label.textContent = settings.provider
-      ? (settings.builtin_model ? `${settings.provider} · ${settings.builtin_model}` : settings.provider)
+    const provider = settings.builtin_provider || settings.provider;
+    label.textContent = provider && setup.keys?.includes(provider)
+      ? (settings.builtin_model ? `${provider} · ${settings.builtin_model}` : provider)
       : "未配置主力模型";
   } catch {
     label.textContent = "未配置主力模型";

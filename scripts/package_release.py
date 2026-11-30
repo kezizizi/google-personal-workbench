@@ -15,8 +15,9 @@ TEMPLATES = ("config/google_config.example.json", "config/agent_routing.example.
 MODULES = ("action_graph", "attachment_binder", "commercial_google", "config", "dispatch_history",
            "dsh_dispatch", "google_sync", "llm_service", "onboarding", "orca_service",
            "server", "storage", "system_picker")
-STATIC = ("action_canvas.js", "app.js", "icons.js", "index.html", "onboarding.css", "onboarding.js", "styles.css")
-PUBLIC_APP = ("workbench/orca_models.json", *("workbench/static/" + name for name in STATIC))
+STATIC = ("action_canvas.js", "app.js", "icons.js", "index.html", "onboarding.css", "onboarding.js", "styles.css", "time_zone.js")
+PUBLIC_APP = ("workbench/orca_models.json", "workbench/timezones.zip",
+              *("workbench/static/" + name for name in STATIC))
 SOURCE_APP = (*PUBLIC_APP, *("workbench/" + name + ".py" for name in MODULES),
               "scripts/wechat_collector.py", "scripts/gtasks_cli.py",
               "scripts/install_wechat_collector.ps1", "skills/workbench-ops/SKILL.md")

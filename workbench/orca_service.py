@@ -506,7 +506,7 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     if not prompt:
         return 400, {"error": "prompt is required"}
     if len(prompt) > 25000:
-        return 400, {"error": "提示词过长（超过 25,000 字符），请精简后再通过 Orca 派发。"}
+        return 400, {"error": "提示词最多 25,000 字符，请精简后重新派单。"}
 
     orca_bin = get_orca_bin()
     if not orca_bin:
@@ -540,7 +540,7 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     model = str(body.get("model") or "").strip()
     effort = str(body.get("effort") or "").strip()
     if effort and not model:
-        return 400, {"error": "思考强度需要同时指定模型（Orca 的 --effort 依赖 --model）；请先选模型，或清空思考强度。"}
+        return 400, {"error": "请选择模型，或清空思考强度。"}
     if len(model) > 160 or len(effort) > 40:
         return 400, {"error": "模型或思考强度参数过长。"}
 

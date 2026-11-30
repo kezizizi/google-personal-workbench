@@ -74,14 +74,18 @@ from config import (  # noqa: E402
     channel_blocked_skills,
     cleanup_stale_tmp_files,
     ensure_proxy_env,
+    effective_time_zone,
     get_gcalendar_bin,
     get_gdrive_bin,
     google_available,
     google_tasks_available,
+    normalize_schedule_time,
     run_cmd,
     setup_logging,
+    workbench_now,
 )
 from google_sync import (  # noqa: E402
+    _compute_event_time_fields,
     fetch_google_data,
     get_cached_google_data,
     load_remote_cache_from_disk,
@@ -147,6 +151,13 @@ from commercial_google import begin as begin_google, finish as finish_google
 if COMMERCIAL:
     sys.path.insert(0, str(INSTALL_DIR))
     sys.path.insert(0, str(BASE_DIR))
+
+
+def wechat_collection_start():
+    if COMMERCIAL:
+        from scripts.wechat_collector import last_collection_start
+        return last_collection_start(WECHAT_DIR / "_watermark.json")
+    return None
 
 __all__ = [
     "atomic_write_json",
@@ -255,6 +266,151 @@ def trigger_remote_refresh_async(include_drive: bool = False) -> bool:
     return True
 
 
+LOCAL_SCHEDULES_JSON = PROJECTS_JSON.parent / "local_schedules.json"
+
+
+def load_local_schedules() -> List[Dict[str, Any]]:
+    try:
+        doc = load_json(LOCAL_SCHEDULES_JSON)
+    except FileNotFoundError:
+        return []
+    items = doc.get("items") if isinstance(doc, dict) else None
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        raise OSError("Invalid local schedules file")
+    return items
+
+
+def save_local_schedules(items: List[Dict[str, Any]]) -> None:
+    atomic_write_json(LOCAL_SCHEDULES_JSON, {"version": "1.0", "items": items})
+
+
+def normalize_local_schedule(item: Dict[str, Any]) -> None:
+    start = str(item.get("start_at") or item.get("due_at") or item.get("deadline_at") or "")
+    if item["kind"] == "task":
+        day = dt.date.fromisoformat(start[:10]).isoformat()
+        item.update(start_at=day, due_at=day, deadline_at=day, end_at="", location="")
+        return
+    start = _normalize_iso_datetime(start)
+    end = _normalize_iso_datetime(str(item.get("end_at") or ""))
+    start_time = dt.datetime.fromisoformat(start.replace("Z", "+00:00"))
+    if end:
+        end_time = dt.datetime.fromisoformat(end.replace("Z", "+00:00"))
+        if end_time < start_time:
+            raise ValueError("结束时间不能早于开始时间")
+    item.update(start_at=start, due_at=start, deadline_at=start[:10], end_at=end)
+
+
+def schedule_notes(item: Dict[str, Any]) -> str:
+    if "notes" in item:
+        return str(item["notes"] or "")
+    return "\n".join(f"[{label}] {text}" for field, label in (("background", "背景"), ("goal", "目标"))
+                     if (text := str(item.get(field) or "").strip()))
+
+
+def write_schedule_and_projects(
+    items: List[Dict[str, Any]], previous_items: List[Dict[str, Any]], doc: Dict[str, Any],
+) -> None:
+    markdown = render_projects_markdown(doc)
+    save_local_schedules(items)
+    try:
+        atomic_write_json(PROJECTS_JSON, doc)
+    except OSError:
+        save_local_schedules(previous_items)
+        raise
+    try:
+        PROJECTS_MD.write_text(markdown, encoding="utf-8")
+    except OSError:
+        LOGGER.exception("Could not refresh the projects Markdown export")
+
+
+def detach_legacy_schedule(card: Dict[str, Any], items: List[Dict[str, Any]]) -> bool:
+    legacy = card.get("local_schedule")
+    if not isinstance(legacy, dict) or card.get("linked_source") or card.get("id") == "ONBOARDING-MEETING":
+        return False
+    sid = f"local:{card['id']}"
+    item = next((item for item in items if item.get("id") == sid), None)
+    if item is None:
+        item = {**legacy, "id": sid, "kind": "task" if legacy.get("kind") == "task" else "event"}
+        item.update({key: card.get(key, "") for key in ("name", "category", "status", "background", "goal", "deadline_at")})
+        try:
+            normalize_local_schedule(item)
+        except ValueError:
+            return False
+        items.append(item)
+    card["linked_source"] = {
+        "kind": item["kind"], "item_id": sid, "container_id": "local", "source_name": "本地日程",
+        "local": True, "due_at": item["due_at"], "end_at": item["end_at"], "location": item.get("location", ""),
+    }
+    return True
+
+
+def sync_channel_status(available: bool, state: Dict[str, Any]) -> Dict[str, Any]:
+    if TEST_MODE or not available:
+        return {"state": "disabled", "pending": 0, "last_message": "本地保存"}
+    if state.get("state") == "disabled":
+        return {"state": "idle", "pending": 0, "last_message": "就绪"}
+    return dict(state)
+
+
+def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, Any]) -> None:
+    """把独立持久化的本地日程并入左栏日历与待办，绝不创建事务卡。"""
+    local_events: List[Dict[str, Any]] = []
+    local_tasks: List[Dict[str, Any]] = []
+    for schedule in load_local_schedules():
+        if str(schedule.get("status") or "") in {"done", "archived", "deprecated"}:
+            continue
+        kind = str(schedule.get("kind") or "event")
+        start_at = str(schedule.get("start_at") or "")
+        end_at = str(schedule.get("end_at") or "")
+        date = start_at[:10] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_at[:10]) else str(schedule.get("deadline_at") or "")[:10]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+            continue
+        if kind == "task":
+            try:
+                delta = (dt.date.fromisoformat(date) - workbench_now().date()).days
+            except ValueError:
+                delta = None
+            if delta is None:
+                bucket = "no_due"
+            elif delta < 0:
+                bucket = "overdue"
+            elif delta == 0:
+                bucket = "today"
+            elif delta <= 2:
+                bucket = "next_48h"
+            elif delta <= 7:
+                bucket = "within_7d"
+            else:
+                bucket = "within_14d"
+            local_tasks.append({
+                "id": str(schedule.get("id") or ""), "kind": "task",
+                "summary": str(schedule.get("name") or ""), "due_date": date,
+                "bucket": bucket,
+                "list_id": "local", "list_title": "本地日程", "color": "#1F5EFF",
+                "notes": schedule_notes(schedule), "local": True,
+                "goal": str(schedule.get("goal") or ""),
+                "category": str(schedule.get("category") or ""), "status": str(schedule.get("status") or ""),
+                "bound_project_id": None,
+            })
+        else:
+            date, time_label, sort_ts = _compute_event_time_fields(start_at or date)
+            local_events.append({
+                "id": str(schedule.get("id") or ""), "kind": "event", "date": date,
+                "time_label": time_label, "summary": str(schedule.get("name") or ""),
+                "color": "#1F5EFF", "cal_name": "本地日程",
+                "sort_ts": sort_ts, "raw_start": start_at, "raw_end": end_at,
+                "location": str(schedule.get("location") or ""),
+                "description": schedule_notes(schedule), "end_at": end_at,
+                "goal": str(schedule.get("goal") or ""),
+                "local": True, "source": "local", "bound_project_id": None,
+                "category": str(schedule.get("category") or ""), "status": str(schedule.get("status") or ""),
+            })
+    events.extend(local_events)
+    events.sort(key=lambda item: (item.get("date", ""), item.get("sort_ts", ""), item.get("time_label", "")))
+    items = tasks_data.setdefault("items", [])
+    items.extend(local_tasks)
+
+
 def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dict[str, Any]:
     warnings: List[str] = []
     has_google = google_available()
@@ -285,10 +441,22 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             if is_stale:
                 trigger_remote_refresh_async(include_drive=(google_ts == 0.0))
 
-    ev_map = {e["id"]: e for e in events if e.get("id")}
-    task_map = {t["id"]: t for t in tasks_data.get("items", []) if t.get("id")}
+    if COMMERCIAL:
+        if not get_gcalendar_bin():
+            events = []
+        if not google_tasks_available():
+            tasks_data = {"items": [], "counts": {}}
+        if not has_google:
+            warnings, google_ts = [], 0.0
+    for event in events:
+        if event.get("raw_start"):
+            event["date"], event["time_label"], event["sort_ts"] = _compute_event_time_fields(event["raw_start"])
 
     with STATE_LOCK:
+        if COMMERCIAL:
+            inject_local_schedules(events, tasks_data)
+        ev_map = {e["id"]: e for e in events if e.get("id") and not e.get("local")}
+        task_map = {t["id"]: t for t in tasks_data.get("items", []) if t.get("id") and not t.get("local")}
         proj_doc = load_json(PROJECTS_JSON)
         categories = get_categories(proj_doc)
         projects = proj_doc.get("projects", [])
@@ -296,7 +464,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
 
         for p in projects:
             ls = p.get("linked_source")
-            if not isinstance(ls, dict) or p.get("status") in {"archived", "deprecated"}:
+            if not isinstance(ls, dict) or ls.get("local") or p.get("status") in {"archived", "deprecated"}:
                 continue
             kind = ls.get("kind")
             iid = ls.get("item_id")
@@ -304,7 +472,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             if not src:
                 continue
 
-            remote_due = src.get("sort_ts") if kind == "event" else src.get("due_date")
+            remote_due = (src.get("raw_start") or src.get("sort_ts")) if kind == "event" else src.get("due_date")
             remote_notes = (src.get("description") or "") if kind == "event" else (src.get("notes") or "")
             remote_loc = src.get("location", "") if kind == "event" else ""
             remote_src_name = src.get("cal_name", "") if kind == "event" else src.get("list_title", "")
@@ -344,7 +512,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
                 dirty = True
 
         if dirty:
-            proj_doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            proj_doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
             atomic_write_json(PROJECTS_JSON, proj_doc)
             PROJECTS_MD.write_text(render_projects_markdown(proj_doc), encoding="utf-8")
 
@@ -357,32 +525,12 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             continue
         ls = p.get("linked_source")
         if isinstance(ls, dict) and ls.get("kind") and ls.get("item_id"):
-            bound_map[(ls["kind"], ls["item_id"])] = p["id"]
+            bound_map[(ls["kind"], ls["item_id"], bool(ls.get("local")))] = p["id"]
 
     for e in events:
-        e["bound_project_id"] = bound_map.get(("event", e.get("id", "")))
+        e["bound_project_id"] = bound_map.get(("event", e.get("id", ""), bool(e.get("local"))))
     for t in tasks_data.get("items", []):
-        t["bound_project_id"] = bound_map.get(("task", t.get("id", "")))
-
-    if COMMERCIAL:
-        local_events = []
-        for project in projects:
-            schedule = project.get("local_schedule")
-            if not isinstance(schedule, dict) or project.get("status") in {"archived", "deprecated"}:
-                continue
-            start_at = str(schedule.get("start_at") or "")
-            date = str(project.get("deadline_at") or start_at[:10] or "")
-            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
-                continue
-            time_label = start_at[11:16] if len(start_at) >= 16 and start_at[10] == "T" else "全天"
-            local_events.append({
-                "id": f"local:{project.get('id', '')}", "kind": "event", "date": date,
-                "time_label": time_label, "summary": str(project.get("name") or ""),
-                "color": "#C83E2B", "cal_name": "本地日程",
-                "sort_ts": start_at or date, "location": schedule.get("location", ""),
-                "bound_project_id": project.get("id"), "local": True,
-            })
-        events = sorted(local_events + events, key=lambda item: (item.get("date", ""), item.get("sort_ts", "")))
+        t["bound_project_id"] = bound_map.get(("task", t.get("id", ""), bool(t.get("local"))))
 
     tasks_fetch_ok = google_tasks_available() and (google_ts > 0.0) and (not any("Google Tasks" in w for w in warnings))
     out_projects: List[Dict[str, Any]] = []
@@ -394,6 +542,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             tasks_fetch_ok
             and p_copy.get("status") not in {"done", "archived", "deprecated"}
             and isinstance(ls, dict)
+            and not ls.get("local")
             and ls.get("kind") == "task"
             and ls.get("item_id")
             and ls["item_id"] not in task_map
@@ -409,23 +558,37 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
     assistant_map = {"Codex CLI": "Codex", "Claude Code": "Claude", "Gemini CLI": "Gemini",
                      "Antigravity": "Antigravity", "Cursor": "Cursor", "DeepSeek": "DeepSeek",
                      "Kimi": "Kimi", "Claude": "Claude"}
+    preferences = onboarding_settings()
     assistant_agents = list(dict.fromkeys(
-        assistant_map[key] for key in (onboarding_settings().get("tools") or []) if key in assistant_map))
+        assistant_map[key] for key in (preferences.get("tools") or []) if key in assistant_map))
     human_brief = read_latest_matching(BRIEFS_DIR, "*_human.md")
     agent_brief = read_latest_matching(BRIEFS_DIR, "*_agent.md")
+    today = workbench_now().date().isoformat()
+    if COMMERCIAL:
+        if human_brief and not human_brief["filename"].startswith(today):
+            human_brief = None
+        if agent_brief and not agent_brief["filename"].startswith(today):
+            agent_brief = None
+    collection_start = wechat_collection_start()
     att_raw = read_latest_matching(WECHAT_DIR, "*_attachments.md")
     attachments = load_all_attachments()
 
     return {
-        "updated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "updated_at": workbench_now().strftime("%Y-%m-%d %H:%M:%S"),
         "projects_updated_at": proj_doc.get("updated_at"),
         "categories": categories,
         "projects": out_projects,
-        "assistant_agents": assistant_agents or ALLOWED_AGENTS,
+        "assistant_agents": assistant_agents if COMMERCIAL else ALLOWED_AGENTS,
         "calendar_events": events,
         "tasks": tasks_data,
         "human_brief": human_brief,
         "agent_brief": agent_brief,
+        "messages_mode": "auto" if (not COMMERCIAL or (
+            preferences.get("wechat") and preferences.get("wechat_automation")
+            and preferences.get("frequency") != "manual"
+        )) else "manual",
+        "wechat_has_collected": bool(collection_start) if COMMERCIAL else True,
+        "wechat_last_collected_at": collection_start,
         "attachments_file": att_raw["filename"] if att_raw else None,
         "attachments": attachments,
         "skills": load_local_skills(),
@@ -434,43 +597,29 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "orca_agent_id_map": dict(ORCA_AGENT_ID_MAP),
         "orca_models": get_orca_model_catalog(allow_discovery=False),
         "orca_status": orca_status,
-        "drive_sync": {"state": "disabled", "last_message": "隔离测试，Google 同步已关闭"} if TEST_MODE else dict(DRIVE_SYNC_STATUS),
+        "drive_sync": sync_channel_status(bool(get_gdrive_bin()), DRIVE_SYNC_STATUS),
         "test_mode": TEST_MODE,
+        "google_connected": has_google,
+        "time_zone": getattr(effective_time_zone(), "key", None),
         "sync_meta": {
             "google_synced_at": google_ts,
             "google_stale": has_google and ((time.time() - google_ts) >= 180.0),
-            "remote_refreshing": False if TEST_MODE else bool(REMOTE_REFRESH_STATE.get("refreshing")),
+            "remote_refreshing": has_google and not TEST_MODE and bool(REMOTE_REFRESH_STATE.get("refreshing")),
             "has_remote_cache": bool(google_ts > 0.0),
             "revision": int(REMOTE_REFRESH_STATE.get("revision") or 0),
-            "source_sync": (
-                {"pending": 0, "state": "disabled", "last_message": "隔离测试"}
-                if TEST_MODE
-                else dict(SOURCE_SYNC_STATUS)
-            ),
+            "source_sync": sync_channel_status(bool(get_gcalendar_bin() or google_tasks_available()), SOURCE_SYNC_STATUS),
         },
         "warnings": warnings,
     }
 
 
 def _normalize_iso_datetime(val: str) -> str:
-    """将日期或无时区本地时间规范化为 YYYY-MM-DD 或带 +08:00 的 RFC3339 字符串。"""
-    s = (val or "").strip()
-    if not s:
-        return ""
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
-        return s
-    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?", s)
-    if m:
-        sec = m.group(3) or "00"
-        return f"{m.group(1)}T{m.group(2)}:{sec}+08:00"
-    if "+" not in s and "Z" not in s and "T" in s:
-        return f"{s}+08:00"
-    return s
+    return normalize_schedule_time((val or "").strip())
 
 
 def refresh_brief():
-    today_str = dt.date.today().isoformat()
-    now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    today_str = workbench_now().date().isoformat()
+    now_str = workbench_now().strftime("%Y-%m-%d %H:%M")
     doc = load_json(PROJECTS_JSON)
     active_cards = [
         {
@@ -501,7 +650,7 @@ def refresh_brief():
             latest_wx_snip = wx_files[0].read_text(encoding="utf-8", errors="ignore")[-5000:]
 
     actor = "用户" if COMMERCIAL else "高梓凯（Boss）"
-    prompt = f"""你是{actor}的个人工作台简报官。现在时间是 {now_str} (+08:00)。
+    prompt = f"""你是{actor}的个人工作台简报官。现在时间是 {now_str} {workbench_now().strftime("%z")}。
 请基于以下最新实时数据源，生成一份【1 屏精简人看版实时简报】（Markdown 格式，结论先行，不要套话，不要编造）：
 包含 4 个小节：
 1. **今日硬窗口与紧急截止**（今日日程 + 逾期/今日/48h Google Tasks）
@@ -521,15 +670,15 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
     else:
         urg = [t for t in tasks_data.get("items", []) if t.get("bucket") in {"overdue", "today", "next_48h"}][:10]
         content = "\n".join([
-            f"# 个人工作台实时简报（{now_str} 本地快照）",
+            f"# 个人工作台实时简报 · {now_str}",
             "",
-            f"> 注：模型暂未响应（{(llm_out or '')[:80]}），以下为本地汇总。",
+            f"> 注：主力模型暂不可用，已显示本地汇总。",
             "",
-            "## 一、紧急截止 Tasks（逾期 / 今日 / 48h）",
-            *([f"- [{t.get('list_title')}] {t.get('summary')}（{t.get('due_date') or '无日期'}）" for t in urg] or ["- 暂无紧急截止任务"]),
+            "## 一、逾期与近两天截止的待办",
+            *([f"- [{t.get('list_title')}] {t.get('summary')} · {t.get('due_date') or '无日期'}" for t in urg] or ["- 暂无紧急截止任务"]),
             "",
             "## 二、活跃在推卡片",
-            *([f"- `{c['id']}` **{c['name']}**（{c['status']}）：{c['goal'] or '无目标描述'}" for c in active_cards[:12]] or ["- 暂无活跃卡片"]),
+            *([f"- `{c['id']}` **{c['name']}** · {c['status']} · {c['goal'] or '无目标描述'}" for c in active_cards[:12]] or ["- 暂无活跃卡片"]),
         ]) + "\n"
 
     BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
@@ -627,8 +776,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             "remote_refreshing": bool(REMOTE_REFRESH_STATE.get("refreshing")),
             "revision": int(REMOTE_REFRESH_STATE.get("revision") or 0),
             "google_synced_at": google_ts,
-            "drive_sync": dict(DRIVE_SYNC_STATUS),
-            "source_sync": dict(SOURCE_SYNC_STATUS),
+            "drive_sync": sync_channel_status(bool(get_gdrive_bin()), DRIVE_SYNC_STATUS),
+            "source_sync": sync_channel_status(bool(get_gcalendar_bin() or google_tasks_available()), SOURCE_SYNC_STATUS),
             "warnings": warnings,
         })
 
@@ -643,12 +792,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if COMMERCIAL and parsed.path == "/api/setup/google-callback":
             connected = finish_google(urllib.parse.parse_qs(parsed.query))
             self.send_response(303)
-            self.send_header("Location", "/?google=" + ("connected" if connected else "local"))
+            self.send_header("Location", "/?google=" + ("connected" if connected else "failed"))
             self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             if connected:
                 CALENDARS.clear()
-                trigger_remote_refresh_async(include_drive=False)
+                trigger_remote_refresh_async(include_drive=True)
             return
         if parsed.path == "/api/health":
             self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "port": PORT, "port_source": PORT_SOURCE})
@@ -664,9 +813,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self.send_json(200, build_overview(force_refresh=force, local_only=local_only))
             except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
                 LOGGER.debug("Client disconnected during /api/overview")
-            except Exception as exc:
+            except Exception:
                 LOGGER.exception("build_overview failed")
-                self.send_json(500, {"error": str(exc)})
+                self.send_json(500, {"error": "暂时无法读取工作台数据"})
             return
         if parsed.path == "/api/wechat/recent-logs":
             self.handle_wechat_recent_logs()
@@ -758,17 +907,31 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         try:
             body = self.read_body_json()
-        except Exception as exc:
-            self.send_json(400, {"error": f"Invalid JSON: {exc}"})
+            if not isinstance(body, dict):
+                self.send_json(400, {"error": "请求格式不正确"})
+                return
+        except Exception:
+            self.send_json(400, {"error": "无法读取请求"})
             return
 
-        if parsed.path == "/api/projects/upsert":
-            self.handle_project_upsert(body)
-        elif parsed.path == "/api/categories/upsert":
-            self.handle_category_upsert(body)
-        elif parsed.path == "/api/tasks/complete":
-            self.handle_task_complete(body)
-        elif parsed.path == "/api/llm/generate-prompt":
+        state_handlers = {
+            "/api/projects/upsert": self.handle_project_upsert,
+            "/api/local-schedules/upsert": self.handle_local_schedule_upsert,
+            "/api/schedules/create": self.handle_schedule_create,
+            "/api/categories/upsert": self.handle_category_upsert,
+            "/api/tasks/complete": self.handle_task_complete,
+            "/api/source/update": self.handle_source_update,
+        }
+        if parsed.path in state_handlers:
+            try:
+                state_handlers[parsed.path](body)
+            except (OSError, json.JSONDecodeError):
+                LOGGER.exception("State operation failed: %s", parsed.path)
+                self.send_json(500, {"error": "暂时无法保存工作台数据"})
+            except (TypeError, ValueError, AttributeError):
+                self.send_json(400, {"error": "请检查输入资料与日期时间"})
+            return
+        if parsed.path == "/api/llm/generate-prompt":
             self.handle_generate_prompt(body)
         elif parsed.path == "/api/llm/chat":
             self.handle_llm_chat(body)
@@ -782,8 +945,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(status, payload)
         elif parsed.path == "/api/dispatch/log":
             self.handle_dispatch_log(body)
-        elif parsed.path == "/api/source/update":
-            self.handle_source_update(body)
         elif parsed.path == "/api/brief/refresh":
             self.handle_brief_refresh()
         elif parsed.path == "/api/handoff/save":
@@ -802,8 +963,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.handle_system_pick_files()
         elif parsed.path == "/api/system/open-path":
             self.handle_system_open_path(body)
-        elif parsed.path == "/api/collect/wechat":
-            self.handle_collect_wechat()
+        elif parsed.path in {"/api/collect/wechat", "/api/wechat/collect"}:
+            self.handle_collect_wechat(body)
         elif parsed.path == "/api/wechat/analyze-proposals":
             self.handle_wechat_analyze_proposals(body)
         elif parsed.path == "/api/wechat/adopt-proposals":
@@ -846,6 +1007,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 result = install_skill(str(body.get("target_root") or ""))
             else:
                 result = save_step(action, body)
+                if action == "schedule" and body.get("mode") == "google":
+                    trigger_remote_refresh_async(include_drive=True)
             self.send_json(200, {"ok": True, **result})
         except (ValueError, TypeError, AttributeError, OSError, KeyError):
             self.send_json(400, {"error": "操作失败。请核对配置、服务授权或网络连接。"})
@@ -926,7 +1089,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "files list is required"})
             return
 
-        now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        now_str = workbench_now().strftime("%Y-%m-%d %H:%M")
         idx_path = MANUAL_UPLOADS_DIR / "_index.json"
         added: List[Dict[str, Any]] = []
         suggested_workspace = ""
@@ -981,7 +1144,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                             target["local_file_path"] = suggested_workspace
                     else:
                         suggested_workspace = ""
-                    doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                    doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                     atomic_write_json(PROJECTS_JSON, doc)
                     PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
                     sync_projects_to_drive_async()
@@ -1010,7 +1173,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         dest_path = dest_dir / safe_name
         dest_path.write_bytes(raw_bytes)
 
-        now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        now_str = workbench_now().strftime("%Y-%m-%d %H:%M")
         aid = compute_att_id(safe_name, "手动上传", now_str, str(dest_path))
         entry = {
             "att_id": aid,
@@ -1041,7 +1204,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     atts = target.setdefault("attachments", [])
                     if str(dest_path) not in atts and safe_name not in atts:
                         atts.append(str(dest_path))
-                        doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                        doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                         atomic_write_json(PROJECTS_JSON, doc)
                         PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
                         sync_projects_to_drive_async()
@@ -1050,6 +1213,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     def handle_category_upsert(self, body: Dict[str, Any]) -> None:
         action = body.get("action", "create")
+        items = previous_items = None
         with STATE_LOCK:
             doc = load_json(PROJECTS_JSON)
             cats = [dict(c) for c in get_categories(doc)]
@@ -1061,7 +1225,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     self.send_json(400, {"error": "分类名称不能为空"})
                     return
                 if not cid:
-                    cid = f"cat_{int(time.time()) % 100000}"
+                    cid = f"cat_{uuid.uuid4().hex[:10]}"
                 if any(c["id"] == cid or c["name"] == name for c in cats):
                     self.send_json(400, {"error": "分类已存在"})
                     return
@@ -1069,6 +1233,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "id": cid,
                     "name": name,
                     "color": (body.get("color") or "#475569").strip(),
+                    "icon": (body.get("icon") or "").strip()[:32],
                 })
             elif action == "rename":
                 name = (body.get("name") or "").strip()
@@ -1086,17 +1251,191 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 for p in doc.get("projects", []):
                     if p.get("category") == cid:
                         p["category"] = fallback_cid
+                if COMMERCIAL:
+                    previous_items = load_local_schedules()
+                    if any(item.get("category") == cid for item in previous_items):
+                        items = [dict(item, category=fallback_cid) if item.get("category") == cid else item
+                                 for item in previous_items]
             else:
                 self.send_json(400, {"error": f"Unsupported action: {action}"})
                 return
 
             doc["categories"] = cats
-            doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
-            atomic_write_json(PROJECTS_JSON, doc)
-            PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+            doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
+            if items is not None:
+                write_schedule_and_projects(items, previous_items, doc)
+            else:
+                atomic_write_json(PROJECTS_JSON, doc)
+                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
 
         sync_projects_to_drive_async()
         self.send_json(200, {"ok": True, "categories": cats})
+
+    def handle_schedule_create(self, body: Dict[str, Any]) -> None:
+        if not COMMERCIAL:
+            self.send_json(404, {"error": "此入口不可用"})
+            return
+        if not google_available():
+            self.handle_local_schedule_upsert({**body, "action": "create"})
+            return
+
+        item = {key: str(body.get(key) or "").strip()
+                for key in ("kind", "name", "start_at", "end_at", "deadline_at", "background", "goal", "location")}
+        kind = item["kind"]
+        if not item["name"] or kind not in {"event", "task"}:
+            self.send_json(400, {"error": "请输入名称并选择日程类型"})
+            return
+        normalize_local_schedule(item)
+        notes = schedule_notes(item)
+        targets = onboarding_settings()["google"]
+        if kind == "event":
+            container_id = str(targets["calendar"])
+            start_at, end_at = item["start_at"], item["end_at"]
+            if not end_at or end_at == start_at:
+                self.send_json(400, {"error": "结束时间须晚于开始时间"})
+                return
+            cmd = ["workbench-calendar", "mutate", "create", "--cal", container_id,
+                   "--summary", item["name"], "--start", start_at, "--end", end_at,
+                   "--description", notes, "--location", item["location"], "--json"]
+            if len(start_at) == 10:
+                cmd.append("--all-day")
+            else:
+                zone = getattr(effective_time_zone(), "key", None)
+                if zone:
+                    cmd.extend(["--time-zone", zone])
+        else:
+            preferred = targets["tasks"]
+            cmd = [PYTHON_EXE, str(GTASKS_CLI), "add", "--list", preferred if isinstance(preferred, str) else "@preferred",
+                   "--title", item["name"], "--due", item["deadline_at"], "--notes", notes]
+
+        rc, out, err = run_cmd(cmd, timeout=25)
+        if rc:
+            LOGGER.warning("Google schedule create failed: %s", err[:120])
+            self.send_json(502, {"error": "Google 日程创建失败，请检查连接后重试"})
+            return
+        try:
+            result = json.loads(out)
+            item_id = result["id"]
+            if kind == "task":
+                list_id, list_title = result["list_id"], result["list_title"]
+            if not item_id:
+                raise ValueError("Missing remote ID")
+        except (KeyError, TypeError, ValueError):
+            self.send_json(502, {"error": "Google 未返回日程编号，请先刷新确认"})
+            return
+        row = {"id": item_id, "summary": item["name"], "kind": kind, "bound_project_id": None}
+        if kind == "event":
+            row.update(cal_id=container_id, cal_name="Personal Workbench", raw_start=start_at, raw_end=end_at,
+                       location=item["location"], description=notes)
+        else:
+            row.update(list_id=list_id, list_title=list_title, due_date=item["deadline_at"], notes=notes)
+        patch_google_cache_item_add(kind, row)
+        save_remote_cache_to_disk()
+        self.send_json(200, {"ok": True, "item": row, "google": True})
+
+    def handle_local_schedule_upsert(self, body: Dict[str, Any]) -> None:
+        action = (body.get("action") or "create").strip()
+        sid = (body.get("id") or "").strip()
+        now = workbench_now().isoformat(timespec="seconds")
+        with STATE_LOCK:
+            items = load_local_schedules()
+            bound = None
+            if action in {"update", "delete"}:
+                doc = load_json(PROJECTS_JSON)
+                bound = next((
+                    p for p in doc.get("projects", [])
+                    if p.get("status") not in {"archived", "deprecated"}
+                    and (p.get("linked_source") or {}).get("local")
+                    and p["linked_source"].get("item_id") == sid
+                ), None)
+                if bound and (action == "delete" or body.get("bound_project_id") != bound["id"]):
+                    self.send_json(409, {"error": "请在已绑定的卡片中编辑日程"})
+                    return
+                if not bound and body.get("bound_project_id"):
+                    self.send_json(409, {"error": "关联卡片已变化，请刷新后重试"})
+                    return
+
+            if action == "delete":
+                if not sid:
+                    self.send_json(400, {"error": "缺少日程编号"})
+                    return
+                items = [x for x in items if x.get("id") != sid]
+                save_local_schedules(items)
+                self.send_json(200, {"ok": True, "id": sid, "items": items})
+                return
+
+            if action == "create":
+                name = (body.get("name") or "").strip()
+                kind = (body.get("kind") or "event").strip()
+                if not name or kind not in {"event", "task"}:
+                    self.send_json(400, {"error": "请输入名称并选择日程类型"})
+                    return
+                sid = sid or f"LS-{uuid.uuid4().hex[:10]}"
+                if any(x.get("id") == sid for x in items):
+                    self.send_json(400, {"error": "本地日程已存在"})
+                    return
+                target = {"id": sid, "created_at": now}
+                items.append(target)
+            elif action == "update":
+                target = next((x for x in items if x.get("id") == sid), None)
+                if not target:
+                    self.send_json(404, {"error": "本地日程不存在"})
+                    return
+            else:
+                self.send_json(400, {"error": "不支持此日程操作"})
+                return
+
+            previous_items = [dict(item) for item in items] if bound else []
+            if bound and ("status" in body or ("kind" in body and body["kind"] != target.get("kind"))):
+                self.send_json(400, {"error": "请在已绑定的卡片中管理状态"})
+                return
+            for key in ("name", "category", "status", "background", "goal", "location", "start_at", "end_at", "deadline_at", "kind"):
+                if key in body and body[key] is not None:
+                    target[key] = str(body[key]).strip() if isinstance(body[key], str) else body[key]
+            if "notes" in body:
+                target["notes"] = str(body.get("notes") or "")
+                parsed = parse_structured_notes(target["notes"])
+                target.update(background=parsed["background"], goal=parsed["goal"])
+            elif "background" in body or "goal" in body:
+                target.pop("notes", None)
+            target["kind"] = str(target.get("kind") or "event")
+            if target["kind"] not in {"event", "task"}:
+                self.send_json(400, {"error": "请选择活动或待办"})
+                return
+            target["name"] = str(target.get("name") or "").strip()
+            if not target["name"]:
+                self.send_json(400, {"error": "请输入事项名称"})
+                return
+            if target["kind"] == "task" and "start_at" not in body:
+                due = body.get("due_at", body.get("deadline_at"))
+                if due is not None:
+                    target["start_at"] = due
+            try:
+                normalize_local_schedule(target)
+            except ValueError:
+                self.send_json(400, {"error": "请检查日期与时间"})
+                return
+            target["updated_at"] = now
+            if bound:
+                for field in ("name", "category", "background", "goal"):
+                    if field in target:
+                        bound[field] = target[field]
+                source = bound["linked_source"]
+                source.update(due_at=target["due_at"], end_at=target["end_at"],
+                              location=target.get("location", ""), last_remote_notes=schedule_notes(target),
+                              last_synced_at=time.time())
+                if target["kind"] == "task":
+                    bound["deadline_at"] = source["deadline_at"] = target["deadline_at"]
+                if isinstance(bound.get("local_schedule"), dict):
+                    bound["local_schedule"].update(
+                        start_at=target["start_at"], end_at=target["end_at"], location=source["location"])
+                doc["updated_at"] = now
+                write_schedule_and_projects(items, previous_items, doc)
+            else:
+                save_local_schedules(items)
+        if bound:
+            sync_projects_to_drive_async()
+        self.send_json(200, {"ok": True, "item": target, "items": items, "updated_projects": [bound] if bound else []})
 
     def handle_project_upsert(self, body: Dict[str, Any]) -> None:
         action = body.get("action", "update")
@@ -1108,6 +1447,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         sync_location_pending = False
         saved_project_copy: Optional[Dict[str, Any]] = None
         deleted_id: Optional[str] = None
+        local_items = previous_local_items = None
         updated_at = ""
         with STATE_LOCK:
             doc = load_json(PROJECTS_JSON)
@@ -1122,8 +1462,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 container_id = (body.get("container_id") or "").strip()
                 source_name = (body.get("source_name") or "").strip()
                 summary = (body.get("summary") or "").strip()
-                if not kind or not item_id or not summary:
-                    self.send_json(400, {"error": "kind, item_id and summary are required"})
+                is_local = body.get("local") is True or container_id == "local"
+                if kind not in {"event", "task"} or not item_id or not summary:
+                    self.send_json(400, {"error": "日程资料不完整"})
                     return
 
                 existing = next(
@@ -1133,6 +1474,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         and isinstance(p.get("linked_source"), dict)
                         and p["linked_source"].get("kind") == kind
                         and p["linked_source"].get("item_id") == item_id
+                        and bool(p["linked_source"].get("local")) == is_local
                     ),
                     None,
                 )
@@ -1147,19 +1489,36 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
                 raw_notes = (body.get("notes") or "").strip()
                 parsed = parse_structured_notes(raw_notes)
-                pid = f"CARD-{int(time.time()) % 100000}"
+                pid = f"CARD-{uuid.uuid4().hex[:10]}"
                 due_at = (body.get("due_at") or "").strip() or None
+                end_at = (body.get("end_at") or "").strip() or None
                 location = (body.get("location") or "").strip()
+                local = None
+                if is_local:
+                    local = next((item for item in load_local_schedules()
+                                  if item.get("id") == item_id and item.get("kind") == kind
+                                  and item.get("status") not in {"done", "archived", "deprecated"}), None)
+                    if local is None:
+                        self.send_json(404, {"error": "本地日程已不可用"})
+                        return
+                    body = local
+                    raw_notes = schedule_notes(local)
+                    parsed = parse_structured_notes(raw_notes)
+                    summary = local["name"]
+                    container_id, source_name = "local", "本地日程"
+                    due_at = local.get("start_at") or local.get("deadline_at")
+                    end_at = local.get("end_at")
+                    location = local.get("location") or ""
                 lp_val = (body.get("workspace_dir") or body.get("local_file_path") or parsed.get("local_file_path") or "").strip()
                 new_item = {
                     "id": pid,
-                    "category": map_source_to_category(source_name, categories),
+                    "category": (body.get("category") or "").strip() or map_source_to_category(source_name, categories),
                     "name": summary,
-                    "status": "in_progress",
-                    "background": parsed["background"],
-                    "goal": parsed["goal"],
+                    "status": (body.get("status") or "in_progress"),
+                    "background": str(body.get("background") or parsed["background"]),
+                    "goal": str(body.get("goal") or parsed["goal"]),
                     "completed": parsed["progress"],
-                    "next_actions": [parsed["goal"]] if parsed["goal"] else [],
+                    "next_actions": [str(body.get("goal") or parsed["goal"])] if body.get("goal") or parsed["goal"] else [],
                     "blockers": parsed["blockers"],
                     "workspace_dir": (body.get("workspace_dir") or (lp_val if lp_val and Path(lp_val).is_dir() else "")).strip(),
                     "local_file_path": lp_val,
@@ -1169,13 +1528,18 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         "container_id": container_id,
                         "source_name": source_name,
                         "due_at": due_at,
+                        "end_at": end_at,
                         "location": location,
+                        "local": is_local,
                         "last_remote_notes": raw_notes,
                     },
                     "attachments": [],
                     "owners": ["Boss", "Antigravity"],
-                    "provenance": f"{'Google 日历' if kind == 'event' else 'Google Tasks'}·{source_name}",
+                    "provenance": "本地日程" if is_local else f"{'Google 日历' if kind == 'event' else 'Google Tasks'}·{source_name}",
                 }
+                if kind == "task" and local is not None:
+                    new_item["deadline_at"] = due_at
+                    new_item["linked_source"]["deadline_at"] = due_at
                 new_item["action_graph"] = materialize_graph_from_legacy(new_item["next_actions"], new_item["blockers"])
                 new_item["next_actions"], new_item["blockers"] = project_graph_to_legacy_fields(new_item["action_graph"])
                 projects.insert(0, new_item)
@@ -1227,6 +1591,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     new_item["local_schedule"] = {
                         "kind": str(body.get("schedule_kind") or "event")[:20],
                         "start_at": start, "end_at": end, "location": ""}
+                    previous_local_items = load_local_schedules()
+                    local_items = [dict(item) for item in previous_local_items]
+                    if not detach_legacy_schedule(new_item, local_items):
+                        local_items = None
                 if isinstance(body.get("action_graph"), dict):
                     new_item["action_graph"] = normalize_action_graph(body["action_graph"])
                 else:
@@ -1237,6 +1605,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             else:
                 target = next((p for p in projects if p.get("id") == pid), None)
                 if not target:
+                    if action == "delete":
+                        self.send_json(200, {"ok": True, "id": pid, "deleted_id": pid})
+                        return
                     self.send_json(404, {"error": f"Project not found: {pid}"})
                     return
                 if action in {"dismiss_proposed", "delete"}:
@@ -1284,7 +1655,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     if "attachments" in body and isinstance(body["attachments"], list):
                         target["attachments"] = [str(x).strip() for x in body["attachments"] if str(x).strip()]
                     if "add_progress" in body and body.get("add_progress"):
-                        stamp = dt.datetime.now().strftime("%m-%d %H:%M")
+                        stamp = workbench_now().strftime("%m-%d %H:%M")
                         target.setdefault("completed", []).append(f"{stamp} {body['add_progress'].strip()}")
                     if "deadline_at" in body:
                         target["deadline_at"] = str(body.get("deadline_at") or "").strip()[:10]
@@ -1340,17 +1711,60 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                             sync_source_target["linked_source"]["sync_time_pending"] = True
                         if sync_location_pending:
                             sync_source_target["linked_source"]["sync_location_pending"] = True
+                        if ls.get("local"):
+                            sync_source_target = None
+                            local_items = load_local_schedules()
+                            local = next((item for item in local_items
+                                          if item.get("id") == ls.get("item_id")
+                                          and item.get("kind") == ls.get("kind")), None)
+                            if local is None:
+                                local_items = None
+                            else:
+                                previous_local_items = [dict(item) for item in local_items]
+                                for key in ("name", "category", "background", "goal", "status"):
+                                    if key in body:
+                                        local[key] = target.get(key, "")
+                                if "background" in body or "goal" in body:
+                                    local.pop("notes", None)
+                                if ls["kind"] == "task":
+                                    if "due_at" in body or ("deadline_at" in body and body["deadline_at"]):
+                                        local["start_at"] = body.get("due_at") or body.get("deadline_at") or ""
+                                    if local.get("status") in {"done", "archived"}:
+                                        local.setdefault("completed_at", workbench_now().isoformat(timespec="seconds"))
+                                    elif "status" in body:
+                                        local.pop("completed_at", None)
+                                        ls["remote_completed"] = False
+                                else:
+                                    for field in ("start_at", "end_at", "location"):
+                                        if field in body:
+                                            local[field] = body[field]
+                                try:
+                                    normalize_local_schedule(local)
+                                except ValueError:
+                                    self.send_json(400, {"error": "请检查日程起止时间或截止日期"})
+                                    return
+                                local["updated_at"] = workbench_now().isoformat(timespec="seconds")
+                                ls.update(due_at=local["due_at"], end_at=local["end_at"],
+                                          location=local.get("location", ""))
+                                if isinstance(target.get("local_schedule"), dict):
+                                    target["local_schedule"].update(
+                                        start_at=local["start_at"], end_at=local["end_at"], location=ls["location"])
+                                if ls["kind"] == "task":
+                                    target["deadline_at"] = ls["deadline_at"] = local["deadline_at"]
                     saved_project_copy = json.loads(json.dumps(target, ensure_ascii=False))
 
-            updated_at = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            updated_at = workbench_now().isoformat(timespec="seconds")
             doc["updated_at"] = updated_at
-            atomic_write_json(PROJECTS_JSON, doc)
-            PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+            if local_items is not None:
+                write_schedule_and_projects(local_items, previous_local_items, doc)
+            else:
+                atomic_write_json(PROJECTS_JSON, doc)
+                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
 
         sync_projects_to_drive_async()
         if not TEST_MODE and isinstance(saved_project_copy, dict):
             ls_saved = saved_project_copy.get("linked_source")
-            if isinstance(ls_saved, dict) and ls_saved.get("item_id"):
+            if isinstance(ls_saved, dict) and ls_saved.get("item_id") and not ls_saved.get("local"):
                 if ls_saved.get("kind") == "task" and saved_project_copy.get("status") in {"done", "archived"}:
                     patch_google_cache_task_complete(ls_saved["item_id"])
                 else:
@@ -1364,14 +1778,13 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         end_at=ls_saved.get("end_at") if sync_time_pending else None,
                         location=ls_saved.get("location") if sync_location_pending else None,
                     )
-        if sync_source_target:
-            sync_source_back_async(sync_source_target)
+        source_queued = bool(sync_source_target and sync_source_back_async(sync_source_target))
         resp_payload: Dict[str, Any] = {
             "ok": True,
             "id": pid,
             "projects_updated_at": updated_at,
             "drive_sync": "syncing" if get_gdrive_bin() else "disabled",
-            "source_sync": "syncing" if sync_source_target else "idle",
+            "source_sync": "syncing" if source_queued else "idle",
         }
         if saved_project_copy is not None:
             resp_payload["project"] = saved_project_copy
@@ -1379,17 +1792,62 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             resp_payload["deleted_id"] = deleted_id
         if coerced_to_verify:
             resp_payload["coerced_to_needs_verification"] = True
-            resp_payload["notice"] = "已按验收规则自动设为待核验（done/archived 仅限 Boss 本人确认）"
+            resp_payload["notice"] = "已设为待核验，请由用户确认完成"
         self.send_json(200, resp_payload)
 
+    def complete_local_schedule_task(self, task_id: str) -> None:
+        now = workbench_now().isoformat(timespec="seconds")
+        stamp = workbench_now().strftime("%m-%d %H:%M")
+        updated_projects: List[Dict[str, Any]] = []
+        with STATE_LOCK:
+            items = load_local_schedules()
+            target = next((x for x in items if x.get("id") == task_id and x.get("kind") == "task"), None)
+            if not target:
+                self.send_json(404, {"error": "本地待办不存在"})
+                return
+            previous_items = [dict(item) for item in items]
+            already_done = target.get("status") == "done"
+            if not already_done:
+                target.update(status="done", completed_at=now, updated_at=now)
+            doc = load_json(PROJECTS_JSON)
+            for p in doc.get("projects", []):
+                if p.get("status") in {"archived", "deprecated"}:
+                    continue
+                ls = p.get("linked_source")
+                if isinstance(ls, dict) and ls.get("local") and ls.get("kind") == "task" and ls.get("item_id") == task_id:
+                    if p.get("status") == "done" and ls.get("remote_completed"):
+                        continue
+                    p["status"] = "done"
+                    ls["remote_completed"] = True
+                    msg = f"{stamp} 已在左栏勾选完成本地日程"
+                    if msg not in p.setdefault("completed", []):
+                        p["completed"].append(msg)
+                    updated_projects.append(json.loads(json.dumps(p, ensure_ascii=False)))
+            if updated_projects:
+                doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
+                write_schedule_and_projects(items, previous_items, doc)
+            elif not already_done:
+                save_local_schedules(items)
+
+        if updated_projects:
+            sync_projects_to_drive_async()
+        self.send_json(200, {
+            "ok": True,
+            "updated_cards": [p["id"] for p in updated_projects],
+            "updated_projects": updated_projects,
+        })
+
     def handle_task_complete(self, body: Dict[str, Any]) -> None:
-        if not google_tasks_available():
-            self.send_json(409, {"error": "Google Tasks 未连接"})
-            return
         list_id = body.get("list_id")
         task_id = body.get("task_id")
         if not list_id or not task_id:
             self.send_json(400, {"error": "list_id and task_id are required"})
+            return
+        if list_id == "local":
+            self.complete_local_schedule_task(str(task_id))
+            return
+        if not google_tasks_available():
+            self.send_json(409, {"error": "Google Tasks 未连接"})
             return
         rc, out, err = run_cmd([PYTHON_EXE, str(GTASKS_CLI), "complete", "--list", list_id, "--task-id", task_id], timeout=25)
         if rc != 0:
@@ -1400,12 +1858,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         updated_projects: List[Dict[str, Any]] = []
         with STATE_LOCK:
             doc = load_json(PROJECTS_JSON)
-            stamp = dt.datetime.now().strftime("%m-%d %H:%M")
+            stamp = workbench_now().strftime("%m-%d %H:%M")
             for p in doc.get("projects", []):
                 if p.get("status") in {"archived", "deprecated"}:
                     continue
                 ls = p.get("linked_source")
-                if isinstance(ls, dict) and ls.get("kind") == "task" and ls.get("item_id") == task_id:
+                if isinstance(ls, dict) and not ls.get("local") and ls.get("kind") == "task" and ls.get("item_id") == task_id:
                     p["status"] = "done"
                     ls["remote_completed"] = True
                     ls["last_synced_at"] = time.time()
@@ -1415,7 +1873,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     updated_cards.append(p["id"])
                     updated_projects.append(json.loads(json.dumps(p, ensure_ascii=False)))
             if updated_cards:
-                doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
                 PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
 
@@ -1689,7 +2147,7 @@ Boss 补充指令：{scope_objective}
                 "scoped": bool(scope_meta),
                 "scoped_node_ids": scope_meta.get("node_ids", []) if scope_meta else [],
                 "scoped_node_texts": [n.get("text", "") for n in scope_meta.get("nodes", [])] if scope_meta else [],
-                "notice": f"LLM 暂未就绪（{llm_out[:120]}），已按画像与附件自动拼装标准提示词，可直接编辑发送。",
+                "notice": f"主力模型暂不可用，已生成可编辑的本地提示词。",
             })
 
     def handle_llm_chat(self, body: Dict[str, Any]) -> None:
@@ -1726,23 +2184,23 @@ Boss 补充指令：{scope_objective}
             {"filename": a["filename"], "chat": a["chat"], "preview": a["preview"][:500]}
             for a in overview["attachments"][:6]
         ]
-        prompt = f"""你是高梓凯个人工作台的内置 AI 助手，请用简短、直接、无套话的中文回答问题（严格依据下面真实数据，不编造）。
+        prompt = f"""你叫工作台AI助手。用简短中文回答，并依据以下数据。
 
 当前在推事务：{json.dumps(compact_projects, ensure_ascii=False)}
 近期日程：{json.dumps(compact_events, ensure_ascii=False)}
 Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
 最新微信附件预提取：{json.dumps(compact_atts, ensure_ascii=False)}
 
-Boss 的问题：{question}"""
+用户的问题：{question}"""
 
         ok, reply = call_gemini_cli(prompt, timeout=75)
         if ok:
-            self.send_json(200, {"ok": True, "mode": "gemini_cli", "reply": reply})
+            self.send_json(200, {"ok": True, "mode": "model", "reply": reply})
         else:
             self.send_json(200, {
                 "ok": False,
                 "mode": "unavailable",
-                "reply": f"Gemini CLI 当前未能直接响应（{reply[:180]}）。",
+                "reply": "工作台AI助手暂时无法回答，请检查主力模型设置。",
             })
 
     def handle_dispatch_log(self, body: Dict[str, Any]) -> None:
@@ -1791,6 +2249,8 @@ Boss 的问题：{question}"""
         title = (body.get("title") or body.get("summary") or "").strip()
         notes = body.get("notes") if body.get("notes") is not None else body.get("description")
         due_at = (body.get("due_at") or "").strip()
+        has_task_due = kind == "task" and body.get("due_at") is not None
+        category = str(body.get("category") or "").strip()
         start_at = (body.get("start_at") or "").strip()
         end_at = (body.get("end_at") or "").strip()
         location = body.get("location")
@@ -1802,7 +2262,7 @@ Boss 的问题：{question}"""
             cmd = [PYTHON_EXE, str(GTASKS_CLI), "update", "--list", container_id, "--task-id", item_id]
             if title:
                 cmd.extend(["--title", title])
-            if due_at:
+            if has_task_due:
                 cmd.extend(["--due", due_at[:10]])
             if notes is not None:
                 cmd.extend(["--notes", str(notes)])
@@ -1828,6 +2288,10 @@ Boss 的问题：{question}"""
             if end_at:
                 e_val = _normalize_iso_datetime(end_at)
                 cmd.extend(["--end", e_val])
+            if len(start_at) == 10:
+                cmd.append("--all-day")
+            elif COMMERCIAL and (zone := getattr(effective_time_zone(), "key", None)):
+                cmd.extend(["--time-zone", zone])
             rc, out, err = run_cmd(cmd, timeout=25)
             if rc != 0:
                 self.send_json(500, {"error": (err or out).strip()[:240]})
@@ -1842,9 +2306,12 @@ Boss 的问题：{question}"""
             doc = load_json(PROJECTS_JSON)
             for p in doc.get("projects", []):
                 ls = p.get("linked_source")
-                if isinstance(ls, dict) and ls.get("kind") == kind and ls.get("item_id") == item_id:
+                if (isinstance(ls, dict) and not ls.get("local") and ls.get("kind") == kind
+                        and ls.get("item_id") == item_id and ls.get("container_id", container_id) == container_id):
                     if title:
                         p["name"] = title
+                    if category and p.get("status") not in {"archived", "deprecated"}:
+                        p["category"] = category
                     if notes is not None:
                         parsed = parse_structured_notes(str(notes))
                         if parsed["background"]:
@@ -1860,15 +2327,19 @@ Boss 的问题：{question}"""
                         if parsed.get("local_file_path"):
                             p["local_file_path"] = parsed["local_file_path"]
                         ls["last_remote_notes"] = str(notes)
-                    if due_at or start_at:
-                        ls["due_at"] = start_at or due_at
+                    if start_at:
+                        ls["due_at"] = _normalize_iso_datetime(start_at)
+                    elif has_task_due:
+                        ls["due_at"] = due_at[:10]
+                    if end_at:
+                        ls["end_at"] = _normalize_iso_datetime(end_at)
                     if location is not None:
                         ls["location"] = str(location)
                     ls["last_synced_at"] = time.time()
                     updated_cards.append(p["id"])
                     updated_projects.append(json.loads(json.dumps(p, ensure_ascii=False)))
             if updated_cards:
-                doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
                 PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
         if updated_cards:
@@ -1878,7 +2349,7 @@ Boss 的问题：{question}"""
             item_id,
             title=title or None,
             notes=str(notes) if notes is not None else None,
-            due_at=due_at or None,
+            due_at=due_at[:10] if has_task_due else None,
             start_at=_normalize_iso_datetime(start_at) if start_at else None,
             end_at=_normalize_iso_datetime(end_at) if end_at else None,
             location=str(location) if location is not None else None,
@@ -1899,10 +2370,10 @@ Boss 的问题：{question}"""
             return
 
         HANDOFF_DIR.mkdir(parents=True, exist_ok=True)
-        stamp = dt.datetime.now().strftime("%Y-%m-%d_%H%M")
+        stamp = workbench_now().strftime("%Y-%m-%d_%H%M")
         safe_agent = re.sub(r"[^A-Za-z0-9_-]", "", agent) or "Agent"
         fpath = HANDOFF_DIR / f"{stamp}_{pid}_{safe_agent}.md"
-        fpath.write_text(f"# \u5916\u90e8 Agent \u56de\u586b\u5f52\u6863\uff5c{pid}\uff08{agent}\uff09\n\n> \u65f6\u95f4\uff1a{dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n{content}\n", encoding="utf-8")
+        fpath.write_text(f"# \u5916\u90e8 Agent \u56de\u586b\u5f52\u6863\uff5c{pid}\uff08{agent}\uff09\n\n> \u65f6\u95f4\uff1a{workbench_now().strftime('%Y-%m-%d %H:%M:%S')}\n\n{content}\n", encoding="utf-8")
 
         upload_note = "仅本地保存"
         if not TEST_MODE and get_gdrive_bin():
@@ -1941,7 +2412,7 @@ Boss 的问题：{question}"""
             doc = load_json(PROJECTS_JSON)
             target = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
             if target:
-                stamp = dt.datetime.now().strftime("%m-%d %H:%M")
+                stamp = workbench_now().strftime("%m-%d %H:%M")
                 target.setdefault("completed", []).append(f"{stamp} {progress_line}")
                 if target.get("status") in {"in_progress", "pending", "blocked", "needs_decision"}:
                     target["status"] = "needs_verification"
@@ -1969,21 +2440,37 @@ Boss 的问题：{question}"""
                     )
                     ls["last_synced_at"] = time.time()
                     sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
-                doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+                doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
                 PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
                 sync_projects_to_drive_async()
         if sync_source_target:
-            sync_source_back_async(sync_source_target)
+            target_source = sync_source_target.get("linked_source") if isinstance(sync_source_target, dict) else None
+            if not (isinstance(target_source, dict) and target_source.get("local")):
+                sync_source_back_async(sync_source_target)
 
-    def handle_collect_wechat(self) -> None:
+    def handle_collect_wechat(self, body: Dict[str, Any]) -> None:
         if not COMMERCIAL and not WECHAT_COLLECTOR.exists():
             self.send_json(404, {"error": "wechat_collector.py not found"})
             return
+        mode = body.get("mode", "since_last")
+        days = body.get("days")
+        if mode not in ("since_last", "days"):
+            self.send_json(400, {"ok": False, "error": "请选择采集范围"})
+            return
+        if mode == "days" and (type(days) is not int or not 1 <= days < dt.date.today().toordinal()):
+            self.send_json(400, {"ok": False, "error": "请输入有效的采集天数"})
+            return
+        if COMMERCIAL and mode == "since_last" and not wechat_collection_start():
+            mode, days = "days", 3
         try:
             command = [PYTHON_EXE, str(WECHAT_COLLECTOR)]
             if COMMERCIAL:
                 command.append("--no-bind")
+            if mode == "days":
+                command.extend(["--hours", str(days * 24), "--no-advance"])
+            else:
+                command.append("--since-last")
             rc, out, err = run_cmd(command, timeout=600)
         except Exception as exc:  # noqa: BLE001 - 超时/启动失败也要回结构化错误
             self.send_json(500, {"ok": False, "error": f"采集进程启动或执行异常：{exc}"})
@@ -1992,7 +2479,10 @@ Boss 的问题：{question}"""
             data = json.loads(out)
         except Exception:
             detail = (err or out).strip()
-            self.send_json(500, {"ok": False, "error": detail[-2000:] or "采集进程没有输出，请查看 01_state/workbench.log"})
+            LOGGER.warning("WeChat collector did not return JSON: %s", detail[-500:])
+            self.send_json(500, {"ok": False, "error": detail if detail in {
+                "微信采集未启用。", "采集正在运行。", "采集失败。请检查本机微信采集工具配置。",
+            } else "采集失败，请检查采集工具配置"})
             return
         self.send_json(200 if rc == 0 else 500, data)
 
@@ -2102,8 +2592,8 @@ Boss 的问题：{question}"""
                 if container_name not in cal_by_name:
                     container_name = next(iter(cal_by_name)) if COMMERCIAL and cal_by_name else "个人安排"
                 container_id = cal_by_name[container_name]
-                today_str = dt.date.today().isoformat()
-                s_val = _normalize_iso_datetime(start_at) or f"{due_at[:10] if due_at else today_str}T09:00:00+08:00"
+                today_str = workbench_now().date().isoformat()
+                s_val = _normalize_iso_datetime(start_at) or _normalize_iso_datetime(f"{due_at[:10] if due_at else today_str}T09:00")
                 is_all_day = len(s_val) == 10
                 if is_all_day:
                     e_val = end_at[:10] if len(end_at) >= 10 else s_val
@@ -2113,7 +2603,7 @@ Boss 的问题：{question}"""
                     if end_at:
                         e_val = _normalize_iso_datetime(end_at)
                         if len(e_val) == 10:
-                            e_val = f"{e_val}T10:00:00+08:00"
+                            e_val = _normalize_iso_datetime(f"{e_val}T10:00")
                     else:
                         try:
                             sdt = dt.datetime.fromisoformat(s_val)
@@ -2269,11 +2759,16 @@ Boss 的问题：{question}"""
                 doc["categories"] = get_categories(doc)
                 projects = doc.setdefault("projects", [])
                 existing_ids = {p["id"] for p in projects}
+                previous_items = load_local_schedules() if COMMERCIAL else []
+                items = [dict(item) for item in previous_items]
+                schedules_changed = False
                 for c in reversed(created_cards):
                     if c["id"] not in existing_ids:
+                        if COMMERCIAL and detach_legacy_schedule(c, items):
+                            schedules_changed = True
                         projects.insert(0, c)
                         existing_ids.add(c["id"])
-                stamp = dt.datetime.now().strftime("%m-%d %H:%M")
+                stamp = workbench_now().strftime("%m-%d %H:%M")
                 for app in appended_targets:
                     tcard = next((p for p in projects if p.get("id") == app["target_pid"]), None)
                     if not tcard:
@@ -2300,9 +2795,12 @@ Boss 的问题：{question}"""
                         ls["last_synced_at"] = time.time()
                         sync_targets.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
                     updated_cards_objs.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
-                doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
-                atomic_write_json(PROJECTS_JSON, doc)
-                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
+                if schedules_changed:
+                    write_schedule_and_projects(items, previous_items, doc)
+                else:
+                    atomic_write_json(PROJECTS_JSON, doc)
+                    PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
                 sync_projects_to_drive_async()
             for st in sync_targets:
                 sync_source_back_async(st)
@@ -2313,6 +2811,7 @@ Boss 的问题：{question}"""
         self.send_json(200, {
             "ok": len(adopted) > 0 or not errors,
             "adopted": adopted,
+            "adopted_indices": [r["idx"] for r in results if r.get("adopted")],
             "created_projects": created_cards,
             "updated_projects": updated_cards_objs,
             "errors": errors,
@@ -2359,6 +2858,20 @@ def main() -> None:
                 initial_state = load_json(PROJECTS_SAMPLE_JSON)
             atomic_write_json(PROJECTS_JSON, initial_state)
             PROJECTS_MD.write_text(render_projects_markdown(initial_state), encoding="utf-8")
+        if COMMERCIAL:
+            try:
+                with STATE_LOCK:
+                    doc = load_json(PROJECTS_JSON)
+                    previous_items = load_local_schedules()
+                    items = [dict(item) for item in previous_items]
+                    migrated = False
+                    for card in doc.get("projects", []):
+                        if detach_legacy_schedule(card, items):
+                            migrated = True
+                    if migrated:
+                        write_schedule_and_projects(items, previous_items, doc)
+            except (OSError, json.JSONDecodeError):
+                LOGGER.exception("Could not migrate legacy local schedules")
         proxy_used = None if TEST_MODE else ensure_proxy_env()
         if not TEST_MODE:
             if google_available():

@@ -1,3 +1,6 @@
+import { browserTimeZone, timeZoneLabel, timeZoneOptions, zonedInput } from "/time_zone.js";
+import { showToast } from "/app.js";
+
 const byId = (id) => document.getElementById(id);
 const dialog = byId("installation-dialog");
 const screen = byId("setup-screen");
@@ -13,7 +16,7 @@ const providers = ["DeepSeek", "Gemini", "OpenAI 兼容"];
 const assistants = {
   "Codex CLI": "Codex",
   "Claude Code": "Claude Code",
-  "Gemini CLI": "Gemini CLI",
+  "Gemini CLI": "Gemini",
   "Antigravity": "Antigravity",
   "Cursor": "Cursor",
   "DeepSeek": "DeepSeek",
@@ -27,7 +30,8 @@ const tasks = {
 };
 const agentAlias = {"Codex CLI": "Codex", "Claude Code": "Claude", "Gemini CLI": "Gemini"};
 const frequencies = {manual: "仅手动", two_hours: "每两小时", morning_evening: "早晚各一次", custom: "自定义"};
-const googleServices = {calendar: "日历", tasks: "Tasks", drive: "云盘"};
+const googleAuthorization = "日历、Tasks 与 Drive 须一并授权，将在 Google Drive 新建 Personal_Workbench 文件夹，仅用 Drive、无法读取本地文件的 AI 助手也可同步看板进度。";
+const siliconFlowPrompt = "请帮我在谷歌个人工作台配置硅基流动的 DeepSeek V4.1 Flash。请通过硅基流动官方文档和模型广场确认 OpenAI 兼容的接口地址与完整模型名称，再引导我在硅基流动控制台创建 API 密钥。我会亲自在工作台设置的主力模型区域输入密钥并点击测试并保存。请勿在对话中索取或回显密钥。";
 const googlePrompt = "请帮我创建一个谷歌桌面应用 OAuth 凭据：打开 https://console.cloud.google.com/apis/credentials，新建 OAuth 客户端 ID，应用类型选择桌面应用，启用 Google Calendar API、Tasks API 与 Drive API，然后下载 JSON 凭据文件发给我。";
 const sample = "ONBOARDING-MEETING";
 let state;
@@ -90,7 +94,7 @@ function checkedValues(name) {
 }
 
 function paperCard(title, blocks) {
-  return `<article class="paper-card"><h2>${title}</h2><dl>${blocks.map(([label, detail, active]) =>
+  return `<article class="paper-card drawer-section"><h2>${title}</h2><dl>${blocks.map(([label, detail, active]) =>
     `<div${active ? ' class="paper-progress"' : ""}><dt>${label}</dt><dd>${detail}</dd></div>`).join("")}</dl></article>`;
 }
 
@@ -148,11 +152,11 @@ function frame(step, title, subtitle, body, next, secondary = "") {
       `<li${index === step ? ' aria-current="step"' : ""}>${name}</li>`).join("")}</ol>
   </header><div class="setup-layout">
     <main class="setup-form"><h1 id="setup-title" tabindex="-1">${title}</h1>
-      <p class="setup-subtitle">${subtitle}</p>${body}
+      ${subtitle ? `<p class="setup-subtitle">${subtitle}</p>` : ""}${body}
       <p id="setup-status" role="status"></p>
       <footer class="paper-actions">
-        ${secondary ? `<button class="paper-button" id="setup-back" type="button">${secondary}</button>` : ""}
-        <button class="paper-button primary" id="setup-next" type="button">${next}</button>
+        ${secondary ? `<button class="btn btn-subtle" id="setup-back" type="button">${secondary}</button>` : ""}
+        <button class="btn btn-primary" id="setup-next" type="button">${next}</button>
       </footer>
     </main><aside id="setup-preview"></aside>
   </div>`;
@@ -183,7 +187,7 @@ function messages() {
   const current = drafts.source || settings.message_source || (settings.step && !settings.wechat ? "manual" : "wechat");
   const status = state.wechat_available
     ? '<span class="paper-success">微信采集工具已就绪</span>'
-    : '<span id="wechat-status"><span class="paper-status-text">尚未安装微信采集工具</span><button class="paper-button" id="install-wechat" type="button">一键安装并配置采集工具</button><span id="install-wechat-status" role="status"></span></span>';
+    : '<span id="wechat-status"><span class="paper-status-text">尚未安装微信采集工具</span><button class="btn btn-subtle" id="install-wechat" type="button">一键安装并配置采集工具</button><span id="install-wechat-status" role="status"></span></span>';
   frame(1, "平时工作消息主要来自哪里", "选一种方式开始，之后随时可改", `
     <div class="setup-options">
       <div class="paper-message-option">${option("source", "wechat", current, "自动整理微信待办", "定时扫描微信消息，自动生成候选卡片与日报")}
@@ -292,19 +296,19 @@ function ai(returnStep) {
     ? "已检测到 Orca，可直接自动派单"
     : "尚未检测到 Orca，可一键检测本机助手或下载 Orca";
   const orcaAction = state.orca_available ? ""
-    : `<div class="paper-inline-actions"><button class="paper-button" id="detect-agents" type="button">检测本机助手</button>
-      <a class="paper-button" href="https://github.com/stablyai/orca/releases" target="_blank" rel="noopener noreferrer">下载 Orca</a></div>`;
+    : `<div class="paper-inline-actions"><button class="btn btn-subtle" id="detect-agents" type="button">检测本机助手</button>
+      <a class="btn btn-subtle" href="https://github.com/stablyai/orca/releases" target="_blank" rel="noopener noreferrer">下载 Orca</a></div>`;
   frame(2, "连接你的 AI 助手", "配置内置主力模型，并按习惯指定顺手的助手", `
-    <section class="paper-section">
+    <section class="paper-section drawer-section">
       <h2>填入主力模型密钥</h2>
       <p class="paper-note">内置主力模型用于把粘贴的聊天或邮件整理成事务卡、定时分析微信消息，并生成每日简报。</p>
       <label class="paper-field">接口地址
-        <input id="setup-endpoint" type="url" maxlength="300" placeholder="https://api.openai.com/v1" value="${escape(input.url)}"></label>
+        <input id="setup-endpoint" type="url" maxlength="300" placeholder="填写服务商提供的接口地址" value="${escape(input.url)}"></label>
       <label class="paper-field">模型名称
         <input id="setup-model" maxlength="120" placeholder="例如 deepseek-chat" value="${escape(input.model)}"></label>
       <form id="setup-key-form" class="paper-key-form">
         <label>API 密钥<input type="password" id="setup-key" autocomplete="off" maxlength="4096"></label>
-        <button class="paper-button" id="setup-test" type="submit">测试并保存</button>
+        <button class="btn btn-subtle" id="setup-test" type="submit">测试并保存</button>
       </form>
       <button class="paper-link" id="setup-skip-key" type="button">先跳过，稍后再填</button>
     </section>
@@ -324,17 +328,17 @@ function ai(returnStep) {
         </div>
         <form id="custom-task-form" class="paper-inline-form">
           <input id="custom-task-name" maxlength="40" placeholder="任务名称">
-          <button class="paper-button" type="submit">添加自定义任务</button>
+          <button class="btn btn-subtle" type="submit">添加自定义任务</button>
         </form>
       </fieldset>
       <div class="paper-inline-actions">
-        <button class="paper-button" id="install-skill" type="button">一键安装工作台技能到本机助手</button>
+        <button class="btn btn-subtle" id="install-skill" type="button">一键安装工作台技能到本机助手</button>
         <button class="paper-help" id="skill-help-toggle" type="button" aria-expanded="false" aria-controls="skill-help">?</button>
       </div>
-      <p class="paper-help-text" id="skill-help" hidden>工作台技能用于安装到本机助手技能目录，让你的本地助手直接学会操作工作台卡片与日程，不会安装到内置主力大模型。</p>
+      <p class="paper-help-text" id="skill-help" hidden>工作台技能包含 workbench-ops 与 workbench-diagram，安装到本机助手目录后，本地助手即可直接操作卡片与日程。</p>
       <p class="paper-hint" id="single-hint" ${input.assistants.length === 1 ? "" : "hidden"}>只用单个助手时，工作台会自动生成结构化派单提示词</p>
     </section>
-    <section class="paper-section">
+    <section class="paper-section drawer-section">
       <h2>任务派发方式</h2>
       <div class="paper-two">
         ${option("delivery", "local", input.delivery, "仅生成派单提示词", "默认直接生成结构化提示词，复制即可使用")}
@@ -426,12 +430,13 @@ function ai(returnStep) {
     input.model = byId("setup-model").value.trim();
     input.delivery = value("delivery") || input.delivery;
     if (!byId("setup-endpoint").reportValidity()) return;
+    if (!input.model) { byId("setup-status").textContent = "请输入模型名称"; return; }
     const key = byId("setup-key");
     const button = byId("setup-test");
     button.disabled = true;
     try {
       const result = await request("/api/setup/credential", {
-        provider: "OpenAI 兼容", key: key.value.trim(), custom_api: input.url,
+        provider: "OpenAI 兼容", key: key.value.trim(), custom_api: input.url, builtin_model: input.model,
       });
       key.value = "";
       byId("setup-status").textContent = result.saved ? "已就绪" : "";
@@ -471,9 +476,7 @@ function ai(returnStep) {
 }
 
 function scheduleStep() {
-  const current = drafts.schedule || state.settings.schedule_mode ||
-    (Object.values(state.settings.google || {}).some(Boolean) ? "google" : "local");
-  const ready = (id) => state.settings.google?.[id] ? '<span class="paper-success">已就绪</span>' : "";
+  const current = drafts.schedule || state.settings.schedule_mode || (state.google_linked ? "google" : "local");
   const chosenAssistants = (drafts.ai?.assistants || (state.settings.tools || []).filter((key) => assistants[key]))
     .map((key) => assistants[key]);
   const copyMessage = () => {
@@ -481,26 +484,24 @@ function scheduleStep() {
     if (chosenAssistants.length === 1) return `已复制，可直接发给 ${chosenAssistants[0]} 代为获取`;
     return `已复制，可直接发给 ${chosenAssistants[0]} 或 ${chosenAssistants[1]} 代为获取`;
   };
-  frame(3, "选择日程与文件存放方式", "没有外部网络也能用本地日程直接跑通", `
+  frame(3, "选择日程方式", "", `
     <div class="paper-two">
-      ${option("schedule", "local", current, "先用本地日程", "数据全留在本机，开箱即用，随时可再接谷歌账号 <span class='paper-success'>已就绪</span>")}
-      ${option("schedule", "google", current, "连接谷歌日历与云盘", "双向同步日程、Tasks 待办与云端备份")}
+      ${option("schedule", "local", current, "本地日程", "日程和待办保存在本机")}
+      ${option("schedule", "google", current, "连接 Google", "同步日历、Tasks 和 Drive")}
     </div>
     <div id="google-settings" class="paper-section">
       <div class="paper-file-row">
         <label>上传谷歌桌面应用凭据文件<input type="file" id="setup-oauth" accept=".json,application/json" required></label>
-        <button class="paper-button" id="copy-google-prompt" type="button">复制获取凭据提示词</button>
+        <button class="btn btn-subtle" id="copy-google-prompt" type="button">复制获取凭据提示词</button>
       </div>
-      <div class="paper-check-row">
-        ${Object.entries(googleServices).map(([id, label]) => checkChip("google-service", id, label, true)).join("")}
-        ${Object.keys(googleServices).map((id) => ready(id)).join("")}
-      </div>
-      <button class="paper-button primary" id="google-authorize" type="button">一键授权谷歌服务</button>
-      <p>需要可访问谷歌的网络环境，并在谷歌控制台开启对应服务</p>
+      <p>${googleAuthorization}</p>
+      <button class="btn btn-primary" id="google-authorize" type="button">${state.google_linked ? "重新授权三项服务" : "授权三项服务"}</button>
+      ${state.google_linked ? '<span class="paper-success">三项服务已授权</span>' : ""}
     </div>`, "下一步，体验首张卡片", "上一步");
   const update = () => {
     drafts.schedule = value("schedule");
     byId("google-settings").hidden = drafts.schedule !== "google";
+    byId("setup-next").disabled = drafts.schedule === "google" && !state.google_linked;
     preview(3);
   };
   update();
@@ -516,10 +517,8 @@ function scheduleStep() {
   action("google-authorize", async () => {
     const input = byId("setup-oauth");
     if (!input.files.length) { input.reportValidity(); return; }
-    const services = checkedValues("google-service");
-    if (!services.length) { byId("setup-status").textContent = "请选择要授权的服务"; return; }
     const client = JSON.parse(await input.files[0].text());
-    const result = await request("/api/setup/google", {services, enabled: true, client});
+    const result = await request("/api/setup/google", {enabled: true, client});
     if (result.url) location.assign(result.url);
   });
   action("setup-back", () => render(2));
@@ -538,7 +537,7 @@ function experience() {
         <div class="paper-bubble">${notice}</div>
       </div>
     </div>
-    <button class="paper-button primary" id="sample-generate" type="button">一键转为事务卡并生成 AI 派单</button>
+    <button class="btn btn-primary" id="sample-generate" type="button">一键转为事务卡并生成 AI 派单</button>
     <ol class="paper-milestones" id="sample-milestones" aria-live="polite">
       ${milestones.map((item, index) => `<li ${index < progress ? 'class="reached"' : ""}>${item}</li>`).join("")}
     </ol>`, "进入我的工作台");
@@ -562,11 +561,11 @@ function experience() {
   action("sample-generate", async () => {
     if (progress === 3) return;
     const channel = drafts.ai?.delivery === "orca" || (!drafts.ai && state.orca_enabled) ? "orca" : "direct_chat";
-    const target = new Date();
-    const delta = ((3 - target.getDay() + 7) % 7) || 7;
-    target.setDate(target.getDate() + delta);
-    const date = [target.getFullYear(), String(target.getMonth() + 1).padStart(2, "0"),
-      String(target.getDate()).padStart(2, "0")].join("-");
+    const day = zonedInput(new Date(), state.time_zone || browserTimeZone).slice(0, 10);
+    const target = new Date(day + "T00:00:00Z");
+    const delta = ((3 - target.getUTCDay() + 7) % 7) || 7;
+    target.setUTCDate(target.getUTCDate() + delta);
+    const date = target.toISOString().slice(0, 10);
     const {project} = await request("/api/projects/upsert", {
       action: "create", id: sample, name: meeting, category: "work", background: notice,
       goal: "请提前整理上周数据对比，会后把结论发到群里。", owners: ["用户"],
@@ -613,104 +612,124 @@ function render(step, returnStep) {
 }
 
 async function finish() {
-  try {
-    await request("/api/projects/upsert", {action: "delete", id: sample});
-  } catch (error) {
-    // 示例卡不存在时忽略
-  }
+  await request("/api/projects/upsert", {action: "delete", id: sample});
   await request("/api/setup/complete", {});
   screen.hidden = true;
   setBackgroundInert(false);
-  byId("installation-settings").focus();
+  try { localStorage.setItem("workbench_onboarding_done", "1"); } catch (error) { /* 隐私模式下忽略 */ }
   document.dispatchEvent(new Event("workbench:installation-changed"));
 }
 
-function dialogFrame(title, body) {
-  dialog.innerHTML = `<h2 id="installation-title">${title}</h2>${body}
-    <p id="installation-status" role="status"></p>`;
+function dialogFrame(title, body, closeButton = false) {
+  const heading = `<h2 id="installation-title">${title}</h2>`;
+  dialog.innerHTML = (closeButton
+    ? `<header class="schedule-dialog-heading">${heading}<button class="btn-icon" id="schedule-dismiss" type="button" aria-label="关闭">✕</button></header>`
+    : heading) + body + '<p id="installation-status" role="status"></p>';
   if (!dialog.open) dialog.showModal();
 }
-
 function dateLabel(value) {
   const date = new Date(value + "T00:00:00");
   return Number.isNaN(date.getTime()) ? value
     : new Intl.DateTimeFormat("zh-CN", {dateStyle: "full"}).format(date).replace(/日(星期)/, "日 $1");
 }
 
-function timeSelect(id, options, selected) {
-  return `<select id="${id}" aria-label="${id}">${options.map((value) =>
+function timeSelect(id, options, selected, label) {
+  return `<select id="${id}" aria-label="${label}">${options.map((value) =>
     `<option value="${value}" ${value === selected ? "selected" : ""}>${value}</option>`).join("")}</select>`;
 }
 
 async function showSchedule() {
-  const {categories} = await request("/api/overview?local_only=1");
-  const options = Object.fromEntries(categories.map(category => [category.id, category.name]));
+  const {categories, google_connected: googleConnected, time_zone: zone} = await request("/api/overview?local_only=1");
+  const categoryOptions = categories.map(category =>
+    `<option value="${escape(category.id)}">${escape(category.name)}</option>`).join("");
   const hours = Array.from({length: 24}, (_, index) => String(index).padStart(2, "0"));
   const minutes = ["00", "15", "30", "45"];
-  dialogFrame("新建日程卡", `
-    <div class="paper-inset schedule-recommendation">
-      <strong>推荐用法：直接粘贴聊天或邮件，让内置 AI 一键识别时间与事项</strong>
-      <button id="schedule-import" type="button" class="paper-button">用 AI 粘贴建卡</button>
-    </div>
+  const timeControl = (prefix, label, selectedHour) =>
+    `<span class="paper-time-controls">${timeSelect(prefix + "-hour", hours, selectedHour, label + "小时")}<span aria-hidden="true">:</span>${timeSelect(prefix + "-minute", minutes, "00", label + "分钟")}</span>`;
+  dialogFrame("新建日程", `
     <form id="schedule-form">
-      <div class="paper-chips" id="schedule-kind">${chips("schedule-kind", {activity: "活动", task: "Tasks"}, "activity")}</div>
-      <label>事项名称<input id="local-title" required maxlength="200"></label>
-      <fieldset><legend>日期与时间</legend>
-        <div class="paper-two">
-          <label class="paper-field" id="local-date-label">日期<input id="local-date" type="date" required></label>
-          <div class="paper-time" id="local-time-fields">
-            <label>开始 ${timeSelect("local-start-hour", hours, "09")} ${timeSelect("local-start-minute", minutes, "00")}</label>
-            <label>结束 ${timeSelect("local-end-hour", hours, "10")} ${timeSelect("local-end-minute", minutes, "00")}</label>
-          </div>
+      <input id="local-title" aria-label="事项名称" placeholder="事项名称" required maxlength="200" autofocus>
+      <div class="schedule-options-row">
+        <div class="paper-chips" id="schedule-kind">${chips("schedule-kind", {activity: "活动", task: "Tasks", ongoing: "持续推进"}, "activity")}</div>
+        <div class="schedule-organization" id="schedule-organization">
+          <label><span>所属分类</span><select id="local-category">${categoryOptions}</select></label>
         </div>
-      </fieldset>
-      <fieldset><legend>所属分类</legend><div class="paper-chips">
-        ${chips("category", options, categories[0]?.id)}</div></fieldset>
-      <fieldset><legend>初始状态</legend><div class="paper-chips">
-        ${chips("schedule-status", {in_progress: "进行中", needs_decision: "待拍板", pending: "待启动"}, "in_progress")}</div></fieldset>
-      <label>背景<textarea id="local-background" rows="2"></textarea></label>
-      <label>目标<input id="local-goal" maxlength="300"></label>
-      <label>进展<textarea id="local-progress" rows="2" placeholder="每行一条"></textarea></label>
-      <label>卡点<textarea id="local-blockers" rows="2" placeholder="每行一条"></textarea></label>
+      </div>
+      <div id="local-date-fieldset" class="schedule-time-strip">
+        <label id="local-date-label"><span id="local-date-label-text">日期</span><input id="local-date" type="date" required></label>
+        <div id="local-time-fields">
+          ${timeControl("local-start", "开始时间", "09")}
+          <span class="schedule-time-divider">至</span>
+          ${timeControl("local-end", "结束时间", "10")}
+        </div>
+        <label id="local-location-field"><span>地点</span><input id="local-location" maxlength="200" placeholder="填写地点"></label>
+      </div>
+      <p class="schedule-time-strip" id="local-ongoing-hint" hidden>持续推进事务将直接进入右侧持续推进看板</p>
+      <details id="schedule-content" class="schedule-content">
+        <summary>备注与内容</summary>
+        <div class="schedule-content-fields">
+          <label>背景<textarea id="local-background" rows="2" placeholder="一句话说明来源"></textarea></label>
+          <label>目标<textarea id="local-goal" rows="2" placeholder="具体动作或交付物"></textarea></label>
+        </div>
+      </details>
       <footer class="paper-actions">
-        <button class="paper-button" type="button" id="installation-close">关闭</button>
-        <button class="paper-button primary" type="submit" id="local-add">保存到日程</button>
+        <button class="btn btn-subtle" type="button" id="installation-close">取消</button>
+        <button class="btn btn-primary" type="submit" id="local-add">保存</button>
       </footer>
-    </form>`);
+    </form>`, true);
+  byId("schedule-dismiss").onclick = () => dialog.close();
+  byId("local-date").value = zonedInput(new Date(), zone || browserTimeZone).slice(0, 10);
   const selectedKind = () => dialog.querySelector('[name="schedule-kind"]:checked')?.value || "activity";
   const syncKind = () => {
-    const isTask = selectedKind() === "task";
-    byId("local-time-fields").hidden = isTask;
-    byId("local-date-label").firstChild.textContent = isTask ? "截止日期" : "日期";
+    const kind = selectedKind();
+    const isTask = kind === "task";
+    const isOngoing = kind === "ongoing";
+    byId("local-date-fieldset").hidden = isOngoing;
+    byId("local-time-fields").hidden = kind !== "activity";
+    byId("local-location-field").hidden = kind !== "activity";
+    byId("local-date").required = !isOngoing;
+    byId("local-date-label-text").textContent = isTask ? "截止日期" : "日期";
+    byId("schedule-organization").hidden = googleConnected && !isOngoing;
+    byId("local-ongoing-hint").hidden = !isOngoing;
   };
   syncKind();
   byId("schedule-kind").onchange = syncKind;
   byId("installation-close").onclick = () => dialog.close();
-  byId("schedule-import").onclick = () => {
-    dialog.close();
-    byId("btn-smart-import").click();
-    byId("paste-source-text")?.focus();
-  };
-  byId("schedule-form").onsubmit = async event => {
+  byId("schedule-form").onsubmit = async (event) => {
     event.preventDefault();
     const title = byId("local-title");
     if (!title.value.trim()) { title.value = ""; title.reportValidity(); return; }
+    const kind = selectedKind();
     const button = byId("local-add");
-    const date = byId("local-date").value;
-    const isTask = selectedKind() === "task";
-    const start = isTask ? date : date + "T" + byId("local-start-hour").value + ":" + byId("local-start-minute").value;
-    const end = isTask ? "" : date + "T" + byId("local-end-hour").value + ":" + byId("local-end-minute").value;
-    const lines = (id) => byId(id).value.split("\n").map((item) => item.trim()).filter(Boolean);
+    if (button.disabled) return;
+    const common = {
+      name: title.value.trim(), category: byId("local-category").value,
+      status: "in_progress", background: byId("local-background").value,
+      goal: byId("local-goal").value,
+    };
+    if (kind !== "ongoing") {
+      const date = byId("local-date").value;
+      const startHour = byId("local-start-hour").value;
+      const startMinute = byId("local-start-minute").value;
+      const endHour = byId("local-end-hour").value;
+      const endMinute = byId("local-end-minute").value;
+      if (kind === "activity" && (Number(endHour) * 60 + Number(endMinute)) <= (Number(startHour) * 60 + Number(startMinute))) {
+        byId("installation-status").textContent = "结束时间须晚于开始时间";
+        return;
+      }
+      common.kind = kind === "task" ? "task" : "event";
+      common.deadline_at = date;
+      common.start_at = kind === "task" ? date : date + "T" + startHour + ":" + startMinute;
+      common.end_at = kind === "task" ? "" : date + "T" + endHour + ":" + endMinute;
+      common.location = kind === "task" ? "" : byId("local-location").value;
+    }
     button.disabled = true;
     try {
-      await request("/api/projects/upsert", {
-        action: "create", name: title.value.trim(), local_schedule: true, deadline_at: date,
-        schedule_kind: isTask ? "task" : "event", start_at: start, end_at: end,
-        status: dialog.querySelector('[name="schedule-status"]:checked')?.value || "in_progress",
-        category: dialog.querySelector('[name="category"]:checked')?.value,
-        background: byId("local-background").value, goal: byId("local-goal").value,
-        completed: lines("local-progress"), blockers: lines("local-blockers"), owners: ["用户"],
-      });
+      if (kind === "ongoing") {
+        await request("/api/projects/upsert", {action: "create", ...common, owners: ["用户"]});
+      } else {
+        await request("/api/schedules/create", common);
+      }
       dialog.close();
       document.dispatchEvent(new Event("workbench:installation-changed"));
     } catch (error) {
@@ -725,8 +744,8 @@ function showUpdate(update) {
   const text = update.available ? `当前版本 ${escape(update.current)}，可更新到 ${escape(update.latest)}。`
     : `当前版本 ${escape(update.current || "")}。暂无可用更新。`;
   dialogFrame("检查更新", `<p>${text}</p><footer class="paper-actions">
-    <button class="paper-button" id="installation-close">关闭</button>
-    ${update.available ? '<button class="paper-button primary" id="installation-next">下载并校验</button>' : ""}</footer>`);
+    <button class="btn btn-subtle" id="installation-close">关闭</button>
+    ${update.available ? '<button class="btn btn-primary" id="installation-next">下载并校验</button>' : ""}</footer>`);
   byId("installation-close").onclick = () => dialog.close();
   if (update.available) action("installation-next", async () => {
     const result = await request("/api/update", {stage: true});
@@ -767,7 +786,7 @@ function settingsTaskRows() {
     .map(([id, title]) => settingsTaskRow(id, title)).join("");
 }
 
-async function openSettings() {
+async function openSettings(initialPanel = "messages") {
   state = await request("/api/setup");
   const settings = state.settings || {};
   const routing = state.routing || {};
@@ -790,94 +809,139 @@ async function openSettings() {
     customHours: settings.custom_hours || 4,
     customTimes: (settings.custom_times || []).join(", "),
     schedule: settings.schedule_mode || "local",
+    timeZone: settings.time_zone || "auto",
   };
   const box = byId("settings-screen");
   box.innerHTML = `<div class="settings-header"><h2>设置</h2>
       <button class="btn-icon settings-close" id="settings-close" type="button" title="关闭设置">✕</button></div>
-    <div class="settings-body">
-      <section class="paper-section">
-        <h2>消息来源</h2>
-        <div class="paper-two">
-          ${option("settings-source", "wechat", settingsDraft.source, "自动整理微信待办", "定时扫描微信消息，自动生成候选卡片与日报")}
-          ${option("settings-source", "manual", settingsDraft.source, "先用手动建卡与粘贴", "不连微信，直接粘贴聊天记录让 AI 提取待办")}
-        </div>
-        <div class="paper-chips" style="margin-top:10px">${chips("settings-frequency", frequencies, settingsDraft.frequency)}</div>
-        <div id="settings-custom-frequency" ${settingsDraft.frequency === "custom" ? "" : "hidden"}>
-          <div class="paper-chips">${chips("settings-custom-mode", {hours: "每 X 小时", times: "每日固定时点"}, settingsDraft.customMode)}</div>
-          <label class="paper-field" id="settings-custom-hours-field" ${settingsDraft.customMode === "hours" ? "" : "hidden"}>小时数
-            <input id="settings-custom-hours" type="number" min="1" max="23" value="${settingsDraft.customHours}"></label>
-          <label class="paper-field" id="settings-custom-times-field" ${settingsDraft.customMode === "times" ? "" : "hidden"}>每天整点
-            <input id="settings-custom-times" maxlength="80" placeholder="09, 18" value="${escape(settingsDraft.customTimes)}"></label>
-        </div>
-        <div class="settings-actions">
-          ${state.wechat_available
-            ? '<span class="paper-success">微信采集工具已就绪</span>'
-            : '<button class="paper-button" id="settings-install-wechat" type="button">一键安装并配置采集工具</button>'}
-          <button class="paper-button primary" id="settings-save-messages" type="button">保存消息来源</button>
-        </div>
-      </section>
-      <section class="paper-section">
-        <h2>主力模型</h2>
-        <p class="paper-note">内置主力模型用于把粘贴的聊天或邮件整理成事务卡、定时分析微信消息，并生成每日简报。</p>
-        <label class="paper-field">接口地址
-          <input id="settings-endpoint" type="url" maxlength="300" placeholder="https://api.openai.com/v1" value="${escape(settingsDraft.url)}"></label>
-        <label class="paper-field">模型名称
-          <input id="settings-model" maxlength="120" placeholder="例如 deepseek-chat" value="${escape(settingsDraft.model)}"></label>
-        <form id="settings-key-form" class="paper-key-form">
-          <label>API 密钥<input type="password" id="settings-key" autocomplete="off" maxlength="4096"></label>
-          <button class="paper-button" type="submit">测试并保存</button>
-        </form>
-      </section>
-      <section class="paper-section">
-        <h2>常用助手与任务分工</h2>
-        <div class="paper-chips" id="settings-assistants">
-          ${Object.entries(assistants).map(([key, label]) =>
-            checkChip("settings-assistants", key, label, settingsDraft.assistants.includes(key))).join("")}
-        </div>
-        <div id="settings-task-rows" style="margin-top:10px">${settingsTaskRows()}</div>
-        <form id="settings-custom-form" class="paper-inline-form">
-          <input id="settings-custom-name" maxlength="40" placeholder="任务名称">
-          <button class="paper-button" type="submit">添加自定义任务</button>
-        </form>
-        <div class="settings-actions">
-          <button class="paper-button primary" id="settings-save-ai" type="button">保存助手与分工</button>
-          <button class="paper-button" id="settings-install-skill" type="button">一键安装工作台技能到本机助手</button>
-          <button class="paper-help" id="settings-skill-help-toggle" type="button" aria-expanded="false" aria-controls="settings-skill-help">?</button>
-        </div>
-        <p class="paper-help-text" id="settings-skill-help" hidden>工作台技能用于安装到本机助手技能目录，让你的本地助手直接学会操作工作台卡片与日程，不会安装到内置主力大模型。</p>
-      </section>
-      <section class="paper-section">
-        <h2>日程与云盘</h2>
-        <div class="paper-two">
-          ${option("settings-schedule", "local", settingsDraft.schedule, "先用本地日程", "数据全留在本机，开箱即用，随时可再接谷歌账号")}
-          ${option("settings-schedule", "google", settingsDraft.schedule, "连接谷歌日历与云盘", "双向同步日程、Tasks 待办与云端备份")}
-        </div>
-        <div id="settings-google" ${settingsDraft.schedule === "google" ? "" : "hidden"}>
-          <div class="paper-file-row">
-            <label>上传谷歌桌面应用凭据文件<input type="file" id="settings-oauth" accept=".json,application/json"></label>
-            <button class="paper-button" id="settings-copy-prompt" type="button">复制获取凭据提示词</button>
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="设置分类">
+        <button type="button" data-settings-panel="messages" aria-controls="settings-panel-messages">消息来源</button>
+        <button type="button" data-settings-panel="model" aria-controls="settings-panel-model">主力模型</button>
+        <button type="button" data-settings-panel="assistants" aria-controls="settings-panel-assistants">助手与分工</button>
+        <button type="button" data-settings-panel="schedule" aria-controls="settings-panel-schedule">日程与云盘</button>
+        <button type="button" data-settings-panel="system" aria-controls="settings-panel-system">时区与更新</button>
+      </nav>
+      <div class="settings-body">
+        <section class="paper-section drawer-section" id="settings-panel-messages">
+          <h2>消息来源</h2>
+          <div class="paper-two">
+            ${option("settings-source", "wechat", settingsDraft.source, "自动整理微信待办", "定时扫描微信消息，自动生成候选卡片与日报")}
+            ${option("settings-source", "manual", settingsDraft.source, "先用手动建卡与粘贴", "不连微信，直接粘贴聊天记录让 AI 提取待办")}
           </div>
-          <div class="paper-check-row">
-            ${Object.entries(googleServices).map(([id, label]) => checkChip("settings-google-service", id, label, true)).join("")}
+          <fieldset id="settings-frequency-options" ${settingsDraft.source === "wechat" ? "" : "hidden"}>
+            <legend>采集频率</legend>
+            <div class="paper-chips">${chips("settings-frequency", frequencies, settingsDraft.frequency)}</div>
+            <div id="settings-custom-frequency" ${settingsDraft.frequency === "custom" ? "" : "hidden"}>
+              <div class="paper-chips">${chips("settings-custom-mode", {hours: "每 X 小时", times: "每日固定时点"}, settingsDraft.customMode)}</div>
+              <label class="paper-field" id="settings-custom-hours-field" ${settingsDraft.customMode === "hours" ? "" : "hidden"}>小时数
+                <input id="settings-custom-hours" type="number" min="1" max="23" value="${settingsDraft.customHours}"></label>
+              <label class="paper-field" id="settings-custom-times-field" ${settingsDraft.customMode === "times" ? "" : "hidden"}>每天整点
+                <input id="settings-custom-times" maxlength="80" placeholder="09, 18" value="${escape(settingsDraft.customTimes)}"></label>
+            </div>
+          </fieldset>
+          <div class="settings-actions">
+            <button class="btn btn-primary" id="settings-save-messages" type="button">保存消息来源</button>
+            ${state.wechat_available
+              ? '<span class="paper-success">微信采集工具已就绪</span>'
+              : '<button class="btn btn-subtle" id="settings-install-wechat" type="button">一键安装并配置采集工具</button>'}
           </div>
-          <button class="paper-button primary" id="settings-authorize" type="button">一键授权谷歌服务</button>
-          <p>需要可访问谷歌的网络环境，并在谷歌控制台开启对应服务</p>
+        </section>
+        <section class="paper-section drawer-section" id="settings-panel-model">
+          <h2>主力模型</h2>
+          <p class="paper-note">内置主力模型用于把粘贴的聊天或邮件整理成事务卡、定时分析微信消息，并生成每日简报。</p>
+          <label class="paper-field">接口地址
+            <input id="settings-endpoint" type="url" maxlength="300" placeholder="填写服务商提供的接口地址" value="${escape(settingsDraft.url)}"></label>
+          <label class="paper-field">模型名称
+            <input id="settings-model" maxlength="120" placeholder="例如 deepseek-chat" value="${escape(settingsDraft.model)}"></label>
+          <form id="settings-key-form" class="paper-key-form">
+            <label>API 密钥<input type="password" id="settings-key" autocomplete="off" maxlength="4096"></label>
+            <div class="settings-actions">
+              <button class="btn btn-primary" type="submit">测试并保存</button>
+              <button class="btn btn-subtle" id="settings-copy-model-prompt" type="button">复制获取接口与密钥提示词</button>
+            </div>
+          </form>
+        </section>
+        <section class="paper-section drawer-section" id="settings-panel-assistants">
+          <h2>常用助手与任务分工</h2>
+          <div class="paper-chips" id="settings-assistants">
+            ${Object.entries(assistants).map(([key, label]) =>
+              checkChip("settings-assistants", key, label, settingsDraft.assistants.includes(key))).join("")}
+          </div>
+          <div id="settings-task-rows" style="margin-top:10px">${settingsTaskRows()}</div>
+          <form id="settings-custom-form" class="paper-inline-form">
+            <input id="settings-custom-name" maxlength="40" placeholder="任务名称">
+            <button class="btn btn-subtle" type="submit">添加自定义任务</button>
+          </form>
+          <div class="settings-actions">
+            <button class="btn btn-primary" id="settings-save-ai" type="button">保存助手与分工</button>
+            <button class="btn btn-subtle" id="settings-install-skill" type="button">一键安装工作台技能到本机助手</button>
+            <button class="paper-help" id="settings-skill-help-toggle" type="button" aria-expanded="false" aria-controls="settings-skill-help">?</button>
+          </div>
+          <p class="paper-help-text" id="settings-skill-help" hidden>工作台技能包含 workbench-ops 与 workbench-diagram，安装到本机助手目录后，本地助手即可直接操作卡片与日程。</p>
+        </section>
+        <section class="paper-section drawer-section" id="settings-panel-schedule">
+          <h2>日程与云盘</h2>
+          <div class="paper-two">
+            ${option("settings-schedule", "local", settingsDraft.schedule, "本地日程", "日程和待办保存在本机")}
+            ${option("settings-schedule", "google", settingsDraft.schedule, "连接 Google", "同步日历、Tasks 和 Drive")}
+          </div>
+          <div id="settings-google" ${settingsDraft.schedule === "google" ? "" : "hidden"}>
+            <div class="paper-file-row">
+              <label>上传谷歌桌面应用凭据文件<input type="file" id="settings-oauth" accept=".json,application/json"></label>
+              <button class="btn btn-subtle" id="settings-copy-prompt" type="button">复制获取凭据提示词</button>
+            </div>
+            <p>${googleAuthorization}</p>
+            <button class="btn btn-primary" id="settings-authorize" type="button">${state.google_linked ? "重新授权三项服务" : "授权三项服务"}</button>
+            ${state.google_linked ? '<span class="paper-success">三项服务已授权</span>' : ""}
+          </div>
+          <div class="settings-actions">
+            <button class="btn btn-primary" id="settings-save-schedule" type="button" ${settingsDraft.schedule === "google" && !state.google_linked ? "disabled" : ""}>保存日程方式</button>
+          </div>
+        </section>
+        <div id="settings-panel-system">
+          <section class="paper-section drawer-section">
+            <h2>时区设置</h2>
+            <label class="paper-field">工作台时区
+              <select id="settings-time-zone">
+                <option value="auto">自动跟随浏览器</option>
+                ${timeZoneOptions.map(([key, label]) => `<option value="${key}">${label}</option>`).join("")}
+                ${settingsDraft.timeZone !== "auto" && !timeZoneOptions.some(([zone]) => zone === settingsDraft.timeZone)
+                  ? `<option value="${escape(settingsDraft.timeZone)}">${escape(timeZoneLabel(settingsDraft.timeZone))}</option>` : ""}
+              </select>
+            </label>
+            <p id="settings-current-time-zone">当前时区 ${escape(timeZoneLabel(state.time_zone || browserTimeZone))}</p>
+            <div class="settings-actions">
+              <button class="btn btn-primary" id="settings-save-time-zone" type="button">保存时区</button>
+            </div>
+          </section>
+          <section class="paper-section drawer-section">
+            <h2>检查更新</h2>
+            <div class="settings-actions">
+              <button class="btn btn-primary" id="settings-check-update" type="button">检查更新</button>
+            </div>
+          </section>
         </div>
-        <div class="settings-actions">
-          <button class="paper-button primary" id="settings-save-schedule" type="button">保存日程方式</button>
-        </div>
-      </section>
-      <section class="paper-section">
-        <h2>检查更新</h2>
-        <div class="settings-actions">
-          <button class="paper-button" id="settings-check-update" type="button">检查更新</button>
-        </div>
-      </section>
-      <div id="settings-status" class="settings-status" role="status"></div>
+        <div id="settings-status" class="settings-status" role="status"></div>
+      </div>
     </div>`;
+  const navigation = [...box.querySelectorAll("[data-settings-panel]")];
+  const selectPanel = (name) => {
+    for (const button of navigation) {
+      const active = button.dataset.settingsPanel === name;
+      if (active) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+      byId(button.getAttribute("aria-controls")).hidden = !active;
+    }
+    box.querySelector(".settings-body").scrollTop = 0;
+    settingsStatus("");
+  };
+  for (const button of navigation) button.onclick = () => selectPanel(button.dataset.settingsPanel);
+  selectPanel(initialPanel);
   box.classList.remove("hidden");
   box.hidden = false;
   box.setAttribute("aria-hidden", "false");
+  byId("settings-time-zone").value = settingsDraft.timeZone;
   setBackgroundInert(true);
   byId("settings-close").onclick = closeSettings;
   byId("settings-save-messages").onclick = async () => {
@@ -921,12 +985,13 @@ async function openSettings() {
     settingsDraft.url = byId("settings-endpoint").value.trim();
     settingsDraft.model = byId("settings-model").value.trim();
     if (!byId("settings-endpoint").reportValidity()) return;
+    if (!settingsDraft.model) { settingsStatus("请输入模型名称"); return; }
     const button = event.target.querySelector("button");
     button.disabled = true;
     try {
       const result = await request("/api/setup/credential", {
         provider: "OpenAI 兼容", key: byId("settings-key").value.trim(),
-        custom_api: settingsDraft.url,
+        custom_api: settingsDraft.url, builtin_model: settingsDraft.model,
       });
       byId("settings-key").value = "";
       settingsStatus(result.saved ? "已就绪" : "", result.saved);
@@ -935,6 +1000,14 @@ async function openSettings() {
       settingsStatus(error.message);
     } finally {
       button.disabled = false;
+    }
+  };
+  byId("settings-copy-model-prompt").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(siliconFlowPrompt);
+      showToast("已复制提示词，可发给常用助手协助获取", "success");
+    } catch {
+      showToast("复制失败，请检查剪贴板权限", "error");
     }
   };
   byId("settings-assistants").onchange = () => {
@@ -1013,7 +1086,12 @@ async function openSettings() {
   };
   box.onchange = (event) => {
     if (event.target.name === "settings-schedule") {
-      byId("settings-google").hidden = settingsChecked("settings-schedule") !== "google";
+      const isGoogle = settingsChecked("settings-schedule") === "google";
+      byId("settings-google").hidden = !isGoogle;
+      byId("settings-save-schedule").disabled = isGoogle && !state.google_linked;
+    }
+    if (event.target.name === "settings-source") {
+      byId("settings-frequency-options").hidden = settingsChecked("settings-source") !== "wechat";
     }
     if (event.target.name === "settings-frequency") {
       byId("settings-custom-frequency").hidden = settingsChecked("settings-frequency") !== "custom";
@@ -1041,11 +1119,9 @@ async function openSettings() {
   byId("settings-authorize").onclick = async () => {
     const input = byId("settings-oauth");
     if (!input.files.length) { input.reportValidity(); return; }
-    const services = settingsCheckedValues("settings-google-service");
-    if (!services.length) { settingsStatus("请选择要授权的服务"); return; }
     try {
       const client = JSON.parse(await input.files[0].text());
-      const result = await request("/api/setup/google", {services, enabled: true, client});
+      const result = await request("/api/setup/google", {enabled: true, client});
       if (result.url) location.assign(result.url);
     } catch (error) {
       settingsStatus(error.message);
@@ -1055,10 +1131,20 @@ async function openSettings() {
     try {
       await request("/api/setup/schedule", {mode: settingsChecked("settings-schedule")});
       settingsStatus("已保存", true);
+      document.dispatchEvent(new Event("workbench:installation-changed"));
     } catch (error) {
       settingsStatus(error.message);
     }
   };
+  action("settings-save-time-zone", async () => {
+    const result = await request("/api/setup/timezone", {
+      time_zone: byId("settings-time-zone").value, browser_time_zone: browserTimeZone,
+    });
+    state.time_zone = result.time_zone;
+    byId("settings-current-time-zone").textContent = "当前时区 " + timeZoneLabel(result.time_zone || browserTimeZone);
+    settingsStatus("时区已保存", true);
+    document.dispatchEvent(new Event("workbench:installation-changed"));
+  }, "settings-status");
   byId("settings-check-update").onclick = async () => {
     try {
       const result = await request("/api/update", {});
@@ -1080,29 +1166,37 @@ function closeSettings() {
 
 if (document.body.dataset.commercial === "true") {
   state = await request("/api/setup");
-  for (const id of ["btn-settings", "installation-settings", "installation-update", "installation-schedule", "dispatch-task-type", "dispatch-online"]) {
+  if (state.settings.browser_time_zone !== browserTimeZone) {
+    const result = await request("/api/setup/timezone", {browser_time_zone: browserTimeZone});
+    state.time_zone = result.time_zone;
+    document.dispatchEvent(new Event("workbench:installation-changed"));
+  }
+  for (const id of ["btn-settings", "installation-schedule"]) {
     byId(id)?.classList.remove("hidden");
   }
-  byId("btn-settings").onclick = openSettings;
-  byId("installation-settings").onclick = async () => {
-    state = await request("/api/setup");
-    drafts = {};
-    progress = 0;
-    render(0);
-  };
+  byId("btn-settings").onclick = () => openSettings();
   byId("installation-schedule").onclick = showSchedule;
-  byId("installation-update").onclick = async () => {
-    try { showUpdate(await request("/api/update", {})); }
-    catch (error) { dialogFrame("检查更新", `<p>${escape(error.message)}</p><form method="dialog"><button class="paper-button">关闭</button></form>`); }
-  };
   const google = new URLSearchParams(location.search).get("google");
   if (google) {
     history.replaceState(null, "", "/");
-    drafts.schedule = "google";
-    render(3);
-    if (google === "connected") byId("setup-status").textContent = "已就绪";
+    if (state.settings.complete) {
+      await openSettings("schedule");
+      const choice = byId("settings-screen").querySelector('[name="settings-schedule"][value="google"]');
+      choice.checked = true;
+      choice.dispatchEvent(new Event("change", {bubbles: true}));
+      byId("settings-google").scrollIntoView({block: "nearest"});
+      settingsStatus(google === "connected" ? "三项服务已连接" : "授权未完成，请重试", google === "connected");
+    } else {
+      drafts.schedule = "google";
+      render(3);
+      byId("setup-status").textContent = google === "connected" ? "三项服务已连接" : "授权未完成，请重试";
+    }
   } else if (!state.settings.complete) {
     render(state.settings.step || 0);
+  } else if (!localStorage.getItem("workbench_onboarding_done")) {
+    drafts = {};
+    progress = 0;
+    render(0);
   } else {
     request("/api/update", {daily: true}).then(update => {
       if (update.available && !dialog.open && screen.hidden) showUpdate(update);

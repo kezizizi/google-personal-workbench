@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import os
@@ -14,6 +15,9 @@ import subprocess
 import sys
 import threading
 import time
+from functools import lru_cache
+from zipfile import ZipFile
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -28,6 +32,48 @@ COMMERCIAL = APP_DIR.name == "app" or os.environ.get("WORKBENCH_COMMERCIAL") == 
 INSTALL_DIR = APP_DIR.parent if APP_DIR.name == "app" else APP_DIR
 INSTALL_DATA = INSTALL_DIR / "data"
 STATIC_DIR = BASE_DIR / "workbench" / "static"
+TIME_ZONE_DATA = BASE_DIR / "workbench" / "timezones.zip"
+
+
+@lru_cache(maxsize=64)
+def named_time_zone(name: str):
+    try:
+        return ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        with ZipFile(TIME_ZONE_DATA) as zones, zones.open(name) as zone:
+            return ZoneInfo.from_file(zone, key=name)
+
+
+def effective_time_zone(preferences=None):
+    if preferences is None and COMMERCIAL:
+        from onboarding import settings
+        preferences = settings()
+    preferences = preferences or {}
+    name = preferences.get("time_zone", "auto")
+    if name == "auto":
+        name = preferences.get("browser_time_zone")
+    if name:
+        try:
+            return named_time_zone(name)
+        except (ValueError, KeyError, OSError):
+            pass
+    return dt.datetime.now().astimezone().tzinfo
+
+
+def workbench_now():
+    return dt.datetime.now(effective_time_zone())
+
+
+def normalize_schedule_time(value: str) -> str:
+    if not value or len(value) == 10:
+        return dt.date.fromisoformat(value).isoformat() if value else ""
+    value = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if value.tzinfo is None:
+        local = value.replace(tzinfo=effective_time_zone())
+        if local.astimezone(dt.timezone.utc).astimezone(local.tzinfo).replace(tzinfo=None) != value:
+            raise ValueError("所选时区没有这个时间")
+        value = local
+    return value.isoformat(timespec="seconds")
 RUNTIME_DIR = (INSTALL_DATA if COMMERCIAL else BASE_DIR) / "runtime"
 GOOGLE_CONFIG_PATH = (INSTALL_DATA if COMMERCIAL else BASE_DIR) / "config" / "google_config.json"
 
@@ -466,7 +512,8 @@ def run_cmd(cmd: List[str], timeout: int = 45, stdin_text: Optional[str] = None)
             return adapter_result
         if cmd[:2] == [PYTHON_EXE, str(WECHAT_COLLECTOR)]:
             from onboarding import collect_wechat
-            return collect_wechat()
+            hours = float(cmd[cmd.index("--hours") + 1]) if "--hours" in cmd else None
+            return collect_wechat(hours=hours, since_last="--since-last" in cmd, no_advance="--no-advance" in cmd)
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"

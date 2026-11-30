@@ -11,8 +11,8 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from config import DATA_DIR, GTASKS_CLI, PORT, TEST_MODE
-from onboarding import credential, save_credential, settings, update_settings, NoRedirect
+from config import GTASKS_CLI, PORT, TEST_MODE, workbench_now
+from onboarding import credential, credential_names, save_credential, settings, update_settings, NoRedirect
 
 SCOPES = {
     "calendar": "https://www.googleapis.com/auth/calendar",
@@ -28,6 +28,7 @@ REDIRECT = f"http://127.0.0.1:{PORT}/api/setup/google-callback"
 PENDING = {}
 TOKENS = {}
 LOCK = threading.RLock()
+AUTH_GENERATION = 0
 
 
 def form(data):
@@ -38,34 +39,38 @@ def form(data):
         return json.load(response)
 
 
+def linked(preferences=None, credentials=None):
+    config = settings() if preferences is None else preferences
+    choices = config.get("google", {})
+    keys = credential_names() if credentials is None else credentials
+    return "google:bundle" in keys and all(choices.get(service) for service in SCOPES)
+
+
 def available(service):
-    return not TEST_MODE and bool(settings().get("google", {}).get(service))
+    config = settings()
+    return (not TEST_MODE and service in SCOPES
+            and config.get("schedule_mode") != "local" and linked(config))
 
 
-def disable(service):
+def disable():
+    global AUTH_GENERATION
     with LOCK:
-        choices = dict(settings().get("google", {}))
-        choices.pop(service, None)
-        update_settings(google=choices)
-        TOKENS.pop(service, None)
-        save_credential(f"google:{service}", "")
-
-
-def requested_services(body):
-    chosen = body.get("services")
-    if not isinstance(chosen, list):
-        chosen = [body.get("service")]
-    return list(dict.fromkeys(service for service in chosen if service in SCOPES))
+        AUTH_GENERATION += 1
+        PENDING.clear()
+        TOKENS.clear()
+        update_settings(google={}, schedule_mode="local")
+        save_credential("google:bundle", "")
+        for service in SCOPES:
+            save_credential(f"google:{service}", "")
 
 
 def begin(body):
-    services = requested_services(body)
-    if not services:
-        raise ValueError("请选择一个 Google 服务。")
-    if body.get("enabled") is not True:
-        for service in services:
-            disable(service)
+    global AUTH_GENERATION
+    if body.get("enabled") is False:
+        disable()
         return {}
+    if body.get("enabled") is not True:
+        raise ValueError("请选择授权或断开 Google 服务。")
     if TEST_MODE:
         raise ValueError("隔离预览禁用 Google 授权。")
     client = body.get("client", {}).get("installed", {})
@@ -77,15 +82,13 @@ def begin(body):
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     with LOCK:
         now = time.monotonic()
-        expired = [key for key, value in PENDING.items()
-                   if value["expires"] <= now or set(value.get("services", [])) & set(services)]
-        for key in expired:
-            PENDING.pop(key)
-        PENDING[state] = {"expires": now + 600, "services": services, "client_id": client_id,
+        AUTH_GENERATION += 1
+        PENDING.clear()
+        PENDING[state] = {"expires": now + 600, "generation": AUTH_GENERATION, "client_id": client_id,
                           "client_secret": secret, "verifier": verifier}
     return {"url": "https://accounts.google.com/o/oauth2/v2/auth?" + url.urlencode({
         "client_id": client_id, "redirect_uri": REDIRECT, "response_type": "code",
-        "scope": " ".join(SCOPES[service] for service in services),
+        "scope": " ".join(SCOPES.values()),
         "access_type": "offline", "prompt": "consent",
         "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
     })}
@@ -96,34 +99,32 @@ def finish(query):
         attempt = PENDING.pop(query.get("state", [""])[0], None)
     if not attempt or attempt["expires"] <= time.monotonic() or not query.get("code"):
         return False
-    services = attempt.get("services") or [attempt.get("service")]
     creds = {key: attempt[key] for key in ("client_id", "client_secret")}
     try:
         response = form(dict(creds, grant_type="authorization_code", redirect_uri=REDIRECT,
                              code=query["code"][0], code_verifier=attempt["verifier"]))
         creds["refresh_token"] = response["refresh_token"]
         access = response["access_token"]
-        enabled = 0
         with LOCK:
-            choices = dict(settings().get("google", {}))
-            for service in services:
-                try:
-                    if service == "calendar":
-                        choices[service] = ensure_calendar(access)
-                    elif service == "drive":
-                        choices[service] = ensure_drive(access)
-                    else:
-                        call(service, "GET", "/users/@me/lists", token=access)
-                        choices[service] = True
-                    save_credential(f"google:{service}", json.dumps(creds))
-                    TOKENS[service] = access, time.monotonic() + int(response.get("expires_in", 3600)) - 60
-                    enabled += 1
-                except (OSError, ValueError, KeyError):
-                    continue
-            update_settings(google=choices)
+            if attempt["generation"] != AUTH_GENERATION:
+                return False
+            if "scope" in response and not set(SCOPES.values()) <= set(response["scope"].split()):
+                return False
+            preferred_tasks = list_items("tasks", "/users/@me/lists", token=access)
+            if not preferred_tasks:
+                preferred_tasks = [call("tasks", "POST", "/users/@me/lists",
+                                        payload={"title": "Personal Workbench"}, token=access)]
+            choices = {"calendar": ensure_calendar(access), "tasks": preferred_tasks[0]["id"],
+                       "drive": ensure_drive(access)}
+            if not all(choices.values()):
+                return False
+            expires = time.monotonic() + int(response.get("expires_in", 3600)) - 60
+            save_credential("google:bundle", json.dumps(creds))
+            update_settings(google=choices, schedule_mode="google")
+            TOKENS.update({service: (access, expires) for service in SCOPES})
     except (OSError, ValueError, KeyError):
         return False
-    return enabled > 0
+    return True
 
 
 def access_token(service):
@@ -133,7 +134,7 @@ def access_token(service):
         current = TOKENS.get(service)
         if current and current[1] > time.monotonic():
             return current[0]
-        creds = json.loads(credential(f"google:{service}"))
+        creds = json.loads(credential("google:bundle"))
         response = form(dict(creds, grant_type="refresh_token"))
         token = response["access_token"]
         TOKENS[service] = token, time.monotonic() + int(response.get("expires_in", 3600)) - 60
@@ -209,6 +210,8 @@ def calendar(args):
         value = flags.get("--" + field)
         if value:
             values[field] = {"date" if "--all-day" in rest else "dateTime": value}
+            if "dateTime" in values[field] and flags.get("--time-zone"):
+                values[field]["timeZone"] = flags["--time-zone"]
     return call("calendar", "POST" if action == "create" else "PATCH",
                 path if action == "create" else path + "/" + url.quote(rest[0], safe=""), payload=values)
 
@@ -248,7 +251,7 @@ def tasks(args):
     tasklists = list_items("tasks", lists)
     if action == "upcoming":
         buckets = {}
-        today = dt.date.today()
+        today = workbench_now().date()
         for item in tasklists:
             for task in list_items("tasks", "/lists/" + url.quote(item["id"], safe="") + "/tasks",
                                    {"showCompleted": "false"}):
@@ -261,11 +264,13 @@ def tasks(args):
                 buckets.setdefault(bucket, []).append(dict(task, list_id=item["id"], list_title=item["title"], due_date=due))
         return {"buckets": buckets}
     ref = flags["--list"]
-    row = next((row for row in tasklists if ref in (row["title"], row["id"])), None)
+    row = (tasklists[0] if ref == "@preferred" and tasklists else None)
+    if row is None:
+        row = next((row for row in tasklists if ref in (row["title"], row["id"])), None)
     if row is None:
         if action != "add":
             raise ValueError("Google Tasks list unavailable.")
-        row = call("tasks", "POST", lists, payload={"title": ref})
+        row = call("tasks", "POST", lists, payload={"title": "Personal Workbench" if ref == "@preferred" else ref})
     path = "/lists/" + url.quote(row["id"], safe="") + "/tasks"
     values = {key: flags["--" + key] for key in ("title", "notes") if "--" + key in flags}
     if "--due" in flags:
@@ -274,7 +279,8 @@ def tasks(args):
         values["status"] = "completed"
     if action != "add":
         path += "/" + url.quote(flags["--task-id"], safe="")
-    return call("tasks", "POST" if action == "add" else "PATCH", path, payload=values)
+    result = call("tasks", "POST" if action == "add" else "PATCH", path, payload=values)
+    return dict(result, list_id=row["id"], list_title=row["title"])
 
 
 def run_adapter(cmd):

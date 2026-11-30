@@ -105,19 +105,38 @@ def resolve_gdrive_bin(config_path_override: Optional[str] = None) -> Optional[s
     return None
 
 
+def last_collection_start(watermark_path: Path) -> Optional[str]:
+    try:
+        stamp = load_json(watermark_path).get("last_end_time")
+        return format_dt(parse_dt(stamp))
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    for path in sorted(watermark_path.parent.glob("*_wechat_raw.json"), reverse=True):
+        try:
+            report = load_json(path)
+            if not report.get("errors"):
+                return format_dt(parse_dt(report["window"]["end"]))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
+
+
 def compute_window(
     now: dt.datetime,
     hours: Optional[float],
     max_backfill_days: int,
     default_first_run_hours: float,
     watermark_path: Path,
+    since_last: bool = False,
 ) -> Tuple[dt.datetime, dt.datetime, Dict[str, Any]]:
     end_dt = now.replace(microsecond=0)
     lookback_hours = hours if hours is not None else default_first_run_hours
     nominal_start = end_dt - dt.timedelta(hours=lookback_hours)
 
     last_end_str = None
-    if watermark_path.exists():
+    if since_last:
+        last_end_str = last_collection_start(watermark_path)
+    elif watermark_path.exists():
         try:
             wm = load_json(watermark_path)
             last_end_str = wm.get("last_end_time")
@@ -128,14 +147,14 @@ def compute_window(
     truncated = False
     if last_end_str and hours is None:
         last_end_dt = parse_dt(last_end_str)
-        actual_start = min(nominal_start, last_end_dt)
+        actual_start = last_end_dt if since_last else min(nominal_start, last_end_dt)
         if last_end_dt < nominal_start:
             backfill_used = True
     else:
         actual_start = nominal_start
 
     min_allowed = end_dt - dt.timedelta(days=max_backfill_days)
-    if actual_start < min_allowed:
+    if hours is None and not (since_last and last_end_str) and actual_start < min_allowed:
         actual_start = min_allowed
         truncated = True
 
@@ -769,6 +788,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Phase 1-B 微信增量采集并上传 Google Drive")
     parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="配置文件路径")
     parser.add_argument("--hours", type=float, default=None, help="手动指定回溯小时数（忽略水位线回退）")
+    parser.add_argument("--since-last", action="store_true", help="从上次成功采集的开始时间回溯")
     parser.add_argument("--no-upload", action="store_true", help="仅本地落盘，不上传 Google Drive")
     parser.add_argument("--no-advance", action="store_true", help="不推进水位线 _watermark.json")
     parser.add_argument("--no-bind", action="store_true", help="跳过文件→事务卡 LLM 自动绑定")
@@ -810,6 +830,7 @@ def _run_collection(args: argparse.Namespace) -> int:
         max_backfill_days=int(cfg.get("max_backfill_days", 7)),
         default_first_run_hours=float(cfg.get("default_first_run_hours", 24)),
         watermark_path=WATERMARK_PATH,
+        since_last=getattr(args, "since_last", False),
     )
     start_str = format_dt(start_dt)
     end_str = format_dt(end_dt)
