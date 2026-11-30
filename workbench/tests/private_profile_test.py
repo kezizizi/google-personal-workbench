@@ -149,6 +149,106 @@ def exercise_case(case):
         assert command.call_args.args[0][-2:] == ["--mention", "Codex"]
         assert server.read_dispatch_history("P1")[0]["group_name"] == "Fixture"
 
+    # --- 项1：新建日程在已连接时写入 Google，失败保留本地记录且幂等 ---
+    import onboarding
+    event_target = server.resolve_schedule_target("event", "academic")
+    assert event_target and event_target["name"] == "科研工作" and event_target["id"], event_target
+    task_target = server.resolve_schedule_target("task", "academic")
+    assert task_target and task_target["name"] == "科研工作" and task_target["id"], task_target
+    fallback_target = server.resolve_schedule_target("event", "")
+    assert fallback_target and fallback_target["name"] == "个人安排", fallback_target
+    if os.name == "nt":
+        with (patch.object(server, "google_available", return_value=True),
+              patch.object(server, "get_gcalendar_bin", return_value="mock-gcal"),
+              patch.object(server, "resolve_schedule_target",
+                           return_value={"name": "学业/科研", "id": "cal-academic"}),
+              patch.object(server, "patch_google_cache_item_add"),
+              patch.object(server, "save_remote_cache_to_disk"),
+              patch.object(server, "run_cmd", return_value=(0, '{"id": "evt-1"}', "")) as created):
+            handler.send_json.reset_mock()
+            server.WorkbenchHandler.handle_schedule_create(handler, {
+                "kind": "event", "name": "Google fixture", "category": "academic",
+                "start_at": today + "T09:00", "end_at": today + "T10:00", "client_key": "KEY-SYN-1"})
+            code, payload = handler.send_json.call_args.args
+            assert code == 200 and payload["google"] and payload["sync_state"] == "synced", payload
+            assert created.call_args.args[0][:3] == ["mock-gcal", "mutate", "create"], created.call_args
+            handler.send_json.reset_mock()
+            server.WorkbenchHandler.handle_schedule_create(handler, {
+                "kind": "event", "name": "Google fixture", "category": "academic",
+                "start_at": today + "T09:00", "end_at": today + "T10:00", "client_key": "KEY-SYN-1"})
+            code, payload = handler.send_json.call_args.args
+            assert code == 200 and payload.get("idempotent") is True, payload
+            assert created.call_count == 1, created.call_count
+
+        with (patch.object(server, "google_available", return_value=True),
+              patch.object(server, "get_gcalendar_bin", return_value="mock-gcal"),
+              patch.object(server, "resolve_schedule_target",
+                           return_value={"name": "学业/科研", "id": "cal-academic"}),
+              patch.object(server, "run_cmd", return_value=(1, "", "synthetic failure"))):
+            handler.send_json.reset_mock()
+            server.WorkbenchHandler.handle_schedule_create(handler, {
+                "kind": "event", "name": "Fallback fixture", "category": "academic",
+                "start_at": today + "T11:00", "end_at": today + "T12:00", "client_key": "KEY-SYN-2"})
+            code, payload = handler.send_json.call_args.args
+            assert code == 200 and payload["google"] is False, payload
+            assert payload["sync_state"] == "pending_remote" and payload["retryable"], payload
+            assert any(row.get("name") == "Fallback fixture" for row in server.load_local_schedules())
+            with (patch.object(server, "google_available", return_value=True),
+                  patch.object(server, "get_gcalendar_bin", return_value="mock-gcal"),
+                  patch.object(server, "resolve_schedule_target",
+                               return_value={"name": "学业/科研", "id": "cal-academic"}),
+                  patch.object(server, "patch_google_cache_item_add"),
+                  patch.object(server, "save_remote_cache_to_disk"),
+                  patch.object(server, "run_cmd", return_value=(0, '{"id": "evt-2"}', ""))):
+                handler.send_json.reset_mock()
+                server.WorkbenchHandler.handle_schedule_create(handler, {
+                    "kind": "event", "name": "Fallback fixture", "category": "academic",
+                    "start_at": today + "T11:00", "end_at": today + "T12:00", "client_key": "KEY-SYN-2"})
+                code, payload = handler.send_json.call_args.args
+                assert code == 200 and payload["google"] and payload["sync_state"] == "synced", payload
+            assert not any(row.get("name") == "Fallback fixture" for row in server.load_local_schedules())
+
+        # --- 项3：私用主力模型迁移（假密钥、临时路径） ---
+        with tempfile.TemporaryDirectory(prefix="private-model-migration-") as tmpdir:
+            fake_settings = Path(tmpdir) / "settings.json"
+            legacy = {"OPENAI_BASE_URL": "https://example.invalid/v1",
+                      "OPENAI_MODEL": "fixture-migrate-model",
+                      "OPENAI_API_KEY": "fixture-key-1234567890"}
+
+            def fake_lookup(names, _legacy=legacy):
+                return next((_legacy[name] for name in names if _legacy.get(name)), "")
+
+            with patch.object(onboarding, "_legacy_model_lookup", fake_lookup):
+                blocked = onboarding.migrate_private_model()
+                assert blocked["state"] == "unsupported_mode" and not blocked["ok"], blocked
+            with (patch.object(onboarding, "COMMERCIAL", True), patch.object(onboarding, "TEST_MODE", False),
+                  patch.object(onboarding, "_legacy_model_lookup", fake_lookup)):
+                blocked_profile = onboarding.migrate_private_model()
+                assert blocked_profile["state"] == "unsupported_profile", blocked_profile
+            with (patch.object(onboarding, "COMMERCIAL", False), patch.object(onboarding, "TEST_MODE", False),
+                  patch.object(onboarding, "SETTINGS", fake_settings),
+                  patch.object(onboarding, "CONFIG", Path(tmpdir)),
+                  patch.object(onboarding, "_legacy_model_lookup", lambda names: "")):
+                missing = onboarding.migrate_private_model()
+                assert missing["state"] == "no_legacy" and not missing["applied"], missing
+            with (patch.object(onboarding, "COMMERCIAL", False), patch.object(onboarding, "TEST_MODE", False),
+                  patch.object(onboarding, "SETTINGS", fake_settings),
+                  patch.object(onboarding, "CONFIG", Path(tmpdir)),
+                  patch.object(onboarding, "_legacy_model_lookup", fake_lookup)):
+                dry = onboarding.migrate_private_model(dry_run=True)
+                assert dry["state"] == "migrate" and dry["dry_run"] and not dry["applied"], dry
+                assert not fake_settings.exists()
+                applied = onboarding.migrate_private_model()
+                assert applied["applied"] and applied["provider"] == "OpenAI 兼容", applied
+                stored = json.loads(fake_settings.read_text(encoding="utf-8"))
+                assert stored["builtin_model"] == "fixture-migrate-model"
+                assert stored["custom_api"] == "https://example.invalid/v1"
+                assert onboarding.credential("OpenAI 兼容") == "fixture-key-1234567890"
+                assert applied["key_fingerprint"] == onboarding._key_fingerprint("fixture-key-1234567890")
+                again = onboarding.migrate_private_model()
+                assert again["state"] == "already_configured" and not again["applied"], again
+                assert json.loads(fake_settings.read_text(encoding="utf-8"))["builtin_model"] == "fixture-migrate-model"
+
 
 class Profiles(unittest.TestCase):
     def test_private_cases_and_profile_selection(self):
