@@ -323,12 +323,10 @@ AGENT_CAPABILITY_BRIEF = {
 
 CHANNEL_BLOCKED_SKILLS: Dict[str, set] = {
     "direct_chat": set(),
-    "web": set(),
 }
 CHANNEL_PREFERRED_SKILLS: Dict[str, List[str]] = {
     "orca": ["orchestration", "orca-cli", "orca-computer-use"],
     "direct_chat": [],
-    "web": [],
 }
 
 

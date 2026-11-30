@@ -492,6 +492,28 @@ def save_step(step, body):
             update_settings(step=3, tools=selected, builtin_provider=builtin, builtin_model=model,
                             orca=bool(body.get("orca") is True and get_orca_bin()), **changes)
         return {}
+    if step == "orca":
+        # 设置页「连接 Orca」：只在本机确实存在 Orca CLI 时才启用派单通道；
+        # 同时读取 Orca 自有 status 接口，把运行时是否可达如实返回，避免把“已启用”当成“已连接”。
+        available = bool(get_orca_bin())
+        enabled = body.get("enabled") is True and available
+        update_settings(orca=enabled)
+        runtime = {}
+        if available:
+            try:
+                from orca_service import get_orca_status
+                runtime = get_orca_status(force=True)
+            except Exception:
+                runtime = {}
+        return {
+            "orca": enabled,
+            "orca_available": available,
+            "installed": available,
+            "runtime_running": bool(runtime.get("runtime_running")),
+            "version": str(runtime.get("version") or ""),
+            "bin_path": str(runtime.get("bin_path") or ""),
+            "warning": str(runtime.get("warning") or ""),
+        }
     if step == "credential":
         provider, secret = body.get("provider"), body.get("key", "")
         if provider not in AI or not AI[provider][0] or not isinstance(secret, str):
