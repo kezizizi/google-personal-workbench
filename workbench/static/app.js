@@ -40,7 +40,6 @@ let STATE = {
   activeCat: "all",
   searchQuery: "",
   selectedProjectId: null,
-  briefMode: "human",
   selectedAgents: ["ChatGPT"],
   warningsDismissed: false,
   dragItem: null,
@@ -246,10 +245,10 @@ function saveLocalOverviewCache(ov) {
   const compact = {
     ...ov,
     human_brief: ov.human_brief ? { ...ov.human_brief, content: (ov.human_brief.content || "").slice(0, 12000) } : null,
-    agent_brief: null,
     attachments: (ov.attachments || []).slice(0, 40).map((a) => ({ ...a, preview: "" })),
     skills: [],
   };
+  delete compact.agent_brief;
   try {
     localStorage.setItem(OVERVIEW_CACHE_KEY, JSON.stringify(compact));
   } catch {
@@ -271,6 +270,7 @@ function hydrateFromLocalCache() {
     if (!raw) return false;
     const cached = JSON.parse(raw);
     if (!cached || !Array.isArray(cached.projects)) return false;
+    delete cached.agent_brief;
     cached.sync_meta = { ...(cached.sync_meta || {}), remote_refreshing: false };
     STATE.overview = cached;
     renderSyncBadge();
@@ -855,6 +855,9 @@ function createCardElement(p) {
   const orphanHtml = p.remote_missing
     ? `<div><button class="remote-missing-badge" type="button" data-archive-orphan>远端已完成或删除 · 标记完成</button></div>`
     : "";
+  const calendarDeletedHtml = p.linked_source?.kind === "event" && p.linked_source?.calendar_event_deleted
+    ? `<div class="card-source-warning" role="status">关联的 Google 日程已删除，事务卡仍保留。</div>`
+    : "";
   const isArchivedView = p.status === "archived" || p.status === "done";
   const doneOrRestoreBtn = isArchivedView
     ? `<button class="card-hover-btn" data-restore type="button">恢复进行中</button>`
@@ -867,6 +870,7 @@ function createCardElement(p) {
       <span class="pill pill-${escapeHtml(p.status)}">${escapeHtml(STATUS_LABEL[p.status] || p.status)}</span>
     </div>
     ${dueHtml}
+    ${calendarDeletedHtml}
     ${orphanHtml}
     <div class="card-next" title="起点步骤：没有任何其他步骤指向它">${nextHtml}</div>
     ${blockerHtml}
@@ -1601,7 +1605,7 @@ function renderSimpleMarkdown(mdText) {
 }
 
 function renderBrief() {
-  const brief = STATE.briefMode === "human" ? STATE.overview?.human_brief : STATE.overview?.agent_brief;
+  const brief = STATE.overview?.human_brief;
   $("brief-filename").textContent = brief?.filename || "暂无简报";
   $("brief-content").innerHTML = brief?.content
     ? renderSimpleMarkdown(brief.content)
@@ -2453,15 +2457,6 @@ $("btn-scope-clear").addEventListener("click", () => {
   $("dispatch-prompt-text").value = "";
   saveCurrentDispatchDraft(STATE.selectedProjectId, { selectedNodeIds: [], lastGeneratedPrompt: "", lastGeneratedNodeIds: [] });
   renderDispatchScope();
-});
-
-document.querySelectorAll(".btab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".btab").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    STATE.briefMode = btn.dataset.btab;
-    renderBrief();
-  });
 });
 
 $("btn-sync-pill").addEventListener("click", () => triggerManualRefresh($("btn-sync-pill")));
