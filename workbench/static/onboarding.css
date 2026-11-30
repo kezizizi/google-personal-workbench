@@ -489,8 +489,8 @@ body:has(#settings-screen:not(.hidden)) #toast { z-index: 1130; }
 
 
 #settings-screen .paper-help { width: 26px; height: 26px; }
-body[data-commercial="true"] #import-modal { background: transparent; }
-body[data-commercial="true"] #import-modal > .drawer-backdrop {
+body[data-profile] #import-modal { background: transparent; }
+body[data-profile] #import-modal > .drawer-backdrop {
   background: rgb(0 0 0 / 35%);
 }
 

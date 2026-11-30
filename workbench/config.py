@@ -55,7 +55,7 @@ def named_time_zone(name: str):
 
 
 def effective_time_zone(preferences=None):
-    if preferences is None and COMMERCIAL:
+    if preferences is None:
         from onboarding import settings
         preferences = settings()
     preferences = preferences or {}

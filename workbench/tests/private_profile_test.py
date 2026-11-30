@@ -29,7 +29,10 @@ def exercise_case(case):
     handler.trusted_local.return_value = True
     handler.headers = Mock()
     handler.headers.get_content_type.return_value = "application/json"
+    handler.headers.get.return_value = "128"
     handler.read_body_json.return_value = {}
+    handler.handle_installation_request.side_effect = lambda path: (
+        server.WorkbenchHandler.handle_installation_request(handler, path))
 
     def call(method, path):
         handler.path = path
@@ -78,18 +81,56 @@ def exercise_case(case):
 
     watermark = config.WECHAT_DIR / "_watermark.json"
     ledger = config.WECHAT_DIR / "_attachments_ledger.json"
+    collector_settings = config.WECHAT_COLLECTOR.with_name("wechat_config.json")
     write_json(watermark, {"last_end_time": "2026-11-27 12:00:00"})
     write_json(ledger, {"fixture": {"last_seen": "2026-11-27"}})
-    before = [p.read_bytes() for p in (watermark, ledger)]
+    write_json(collector_settings, {"wechat_cli": "synthetic-wechat"})
+    protected = (watermark, ledger, collector_settings, config.GOOGLE_CONFIG_PATH)
+    before = [p.read_bytes() for p in protected]
     result = wechat_collector.compute_window(
         now=dt.datetime(2026, 11, 28, 12), hours=None, max_backfill_days=7,
         default_first_run_hours=72, watermark_path=watermark, since_last=True,
     )
     assert result[0] == dt.datetime(2026, 11, 27, 12), result
-    assert before == [p.read_bytes() for p in (watermark, ledger)]
+    assert before == [p.read_bytes() for p in protected]
     for path in ("/api/setup", "/api/setup/google-callback", "/api/setup/complete", "/api/update"):
         assert call(server.WorkbenchHandler.do_GET, path)[0] == 403
         assert call(server.WorkbenchHandler.do_POST, path)[0] == 403
+    code, preferences = call(server.WorkbenchHandler.do_GET, "/api/settings")
+    assert code == 200 and preferences["google_config"]["configured"]
+    assert not preferences["google_linked"]
+    assert server.build_overview(local_only=True)["assistant_agents"] == [
+        "Codex", "Claude", "Gemini", "Antigravity", "DeepSeek"]
+    changes = {
+        "messages": {"wechat": False, "frequency": "manual"},
+        "ai": {"selected": ["Codex CLI", "Gemini CLI"], "routing": {}},
+        "timezone": {"time_zone": "Asia/Shanghai"},
+        "credential": {"provider": "OpenAI 兼容", "builtin_model": "fixture-model",
+                       "custom_api": "https://example.invalid/v1"},
+    }
+    for action, payload in changes.items():
+        handler.read_body_json.return_value = payload
+        assert call(server.WorkbenchHandler.do_POST, "/api/settings/" + action)[0] == 200
+    _, preferences = call(server.WorkbenchHandler.do_GET, "/api/settings")
+    assert preferences["settings"]["builtin_model"] == "fixture-model"
+    assert preferences["settings"]["message_source"] == "manual"
+    assert preferences["time_zone"] == "Asia/Shanghai"
+    assert server.build_overview(local_only=True)["assistant_agents"] == ["Codex", "Gemini"]
+    assert before == [p.read_bytes() for p in protected]
+    for action in ("google", "complete", "update"):
+        assert call(server.WorkbenchHandler.do_POST, "/api/settings/" + action)[0] == 403
+    handler.read_body_json.return_value = {}
+    assert call(server.WorkbenchHandler.do_POST, "/api/settings/install-skill")[0] == 403
+    today = config.workbench_now().date().isoformat()
+    server.WorkbenchHandler.handle_schedule_create(handler, {
+        "kind": "event", "name": "Local fixture", "start_at": today + "T09:00",
+        "end_at": today + "T10:00", "deadline_at": today,
+    })
+    handler.handle_local_schedule_upsert.assert_called_once()
+    args = handler.handle_local_schedule_upsert.call_args.args[0]
+    server.WorkbenchHandler.handle_local_schedule_upsert(handler, args)
+    assert any(row["summary"] == "Local fixture"
+               for row in server.build_overview(local_only=True)["calendar_events"])
     assert server.ENABLE_PACHAT
     service = server.PRIVATE_DISPATCH
     assert call(server.WorkbenchHandler.do_GET, service.GROUPS_ROUTE) == (
