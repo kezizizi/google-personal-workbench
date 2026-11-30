@@ -115,6 +115,7 @@ from llm_service import (  # noqa: E402
 )
 from orca_service import (  # noqa: E402
     get_cached_orca_status,
+    get_orca_agent_compat,
     get_orca_model_catalog,
     get_orca_status,
     read_orca_dispatch,
@@ -688,6 +689,8 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "agents": ALLOWED_AGENTS,
         "orca_agents": list(ORCA_SUPPORTED_AGENTS),
         "orca_agent_id_map": dict(ORCA_AGENT_ID_MAP),
+        # 运行时兼容矩阵：可用 / 不可用 / 无法确认 / 未接入，UI 与验收报告共用。
+        "orca_agent_compat": get_orca_agent_compat(),
         "orca_models": get_orca_model_catalog(allow_discovery=False),
         "orca_status": orca_status,
         "drive_sync": sync_channel_status(bool(get_gdrive_bin()), DRIVE_SYNC_STATUS),
@@ -1256,7 +1259,18 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "items": read_dispatch_history(project_id=pid)})
             return
         if parsed.path == "/api/orca/status":
-            self.send_json(200, get_orca_status(force=True))
+            status = get_orca_status(force=True)
+            status["agent_compat"] = get_orca_agent_compat(force=True)
+            self.send_json(200, status)
+            return
+        if parsed.path == "/api/orca/compat":
+            qs = urllib.parse.parse_qs(parsed.query)
+            force = qs.get("refresh", ["0"])[0] == "1"
+            try:
+                self.send_json(200, get_orca_agent_compat(force=force))
+            except Exception as exc:
+                LOGGER.exception("get_orca_agent_compat failed")
+                self.send_json(500, {"error": f"读取 Orca Agent 兼容性失败：{exc}"})
             return
         if parsed.path == "/api/orca/models":
             qs = urllib.parse.parse_qs(parsed.query)

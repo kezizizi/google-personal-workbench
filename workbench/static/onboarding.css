@@ -759,3 +759,14 @@ body[data-profile] #import-modal > .drawer-backdrop {
   #src-timed-row { grid-template-columns: minmax(0, 1fr); }
   #src-timed-row input { min-width: 0; width: 100%; }
 }
+
+.settings-orca-agents { margin-top: var(--space-4); }
+.settings-orca-agents ul,
+.orca-agent-compat-list { margin: 0; padding-left: 18px; display: grid; gap: var(--space-2); }
+.orca-agent-compat-list li { font-size: var(--fs-13); }
+.orca-agent-compat-list li .paper-note { display: block; margin: 0; }
+.orca-agent-state { font-size: var(--fs-12); }
+.orca-agent-state.is-available { color: var(--ok); }
+.orca-agent-state.is-unavailable,
+.orca-agent-state.is-unknown,
+.orca-agent-state.is-unsupported { color: var(--text-muted); }

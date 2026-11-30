@@ -1129,6 +1129,16 @@ textarea { resize: vertical; }
   display: inline-flex; align-items: center; gap: 5px;
 }
 .agent-chip.selected { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 500; }
+.agent-chip.agent-chip-blocked {
+  border-style: dashed; color: var(--text-muted); opacity: .72; cursor: not-allowed;
+}
+.agent-chip.agent-chip-blocked:hover { border-color: var(--warn-border); }
+.agent-compat-note {
+  margin: var(--space-2) 0 0; font-size: var(--fs-12); line-height: 1.5; color: var(--text-muted);
+  display: flex; gap: var(--space-2); align-items: flex-start; flex-wrap: wrap;
+}
+.agent-compat-note.is-warn { color: var(--warn); }
+.agent-compat-note .btn { flex: none; }
 
 .notice-warn {
   background: var(--warn-bg); border: 1px solid var(--warn-border);

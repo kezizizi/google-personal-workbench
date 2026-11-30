@@ -15,16 +15,28 @@ const milestones = [
   "已回收执行结果并写入卡片进展",
 ];
 const providers = ["DeepSeek", "Gemini", "OpenAI 兼容"];
+// 设置页只展示一次 Claude：Claude Code 是 Claude 的 CLI 入口，工作台侧两者是
+// 同一个规范标识（服务端 onboarding.normalize_assistant_keys 做同样的归一）。
 const assistants = {
   "Codex CLI": "Codex",
-  "Claude Code": "Claude Code",
+  "Claude": "Claude",
   "Gemini CLI": "Gemini",
   "Antigravity": "Antigravity",
   "Cursor": "Cursor",
   "DeepSeek": "DeepSeek",
   "Kimi": "Kimi",
-  "Claude": "Claude",
 };
+const assistantAliases = {"Claude Code": "Claude"};
+
+function normalizeAssistants(list) {
+  const out = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    const text = String(raw || "").trim();
+    const key = assistantAliases[text] || text;
+    if (key && assistants[key] && !out.includes(key)) out.push(key);
+  }
+  return out;
+}
 const tasks = {
   code: "写代码与改工程",
   writing: "写文案与做策划",
@@ -285,17 +297,17 @@ function ai(returnStep) {
     url: settings.custom_api || "",
     model: settings.builtin_model || "",
     disabled: routing._disabled_tasks || [],
-    assistants: (settings.tools || []).filter((key) => assistants[key]),
+    assistants: normalizeAssistants(settings.tools),
     assignments: Object.fromEntries(Object.keys(tasks).map((id) => {
       const row = routing[id] || {};
       const saved = row.agents || (row.agent && row.agent !== "手动选择" ? [row.agent] : []);
-      return [id, saved.filter((agent) => assistants[agent])];
+      return [id, normalizeAssistants(saved)];
     })),
     custom: Object.entries(customRoles).map(([id, name]) => ({id, name})),
     delivery: settings.orca && state.orca_available ? "orca" : "local",
   };
   for (const item of input.custom) {
-    input.assignments[item.id] = (routing[item.id]?.agents || []).filter((agent) => assistants[agent]);
+    input.assignments[item.id] = normalizeAssistants(routing[item.id]?.agents || []);
   }
   drafts.ai = input;
   const orcaDesc = state.orca_available
@@ -483,7 +495,7 @@ function ai(returnStep) {
 
 function scheduleStep() {
   const current = drafts.schedule || state.settings.schedule_mode || (state.google_linked ? "google" : "local");
-  const chosenAssistants = (drafts.ai?.assistants || (state.settings.tools || []).filter((key) => assistants[key]))
+  const chosenAssistants = (drafts.ai?.assistants || normalizeAssistants(state.settings.tools))
     .map((key) => assistants[key]);
   const copyMessage = () => {
     if (!chosenAssistants.length) return "已复制提示词，请直接发给你的常用助手代为获取";
@@ -554,9 +566,8 @@ function experience() {
     preview(4);
   };
   const assignedKeys = () => {
-    const assigned = [...new Set(Object.values(drafts.ai?.assignments || {}).flat())]
-      .filter((key) => assistants[key]);
-    const saved = (state.routing?.research?.agents || []).filter((key) => assistants[key]);
+    const assigned = normalizeAssistants([...new Set(Object.values(drafts.ai?.assignments || {}).flat())]);
+    const saved = normalizeAssistants(state.routing?.research?.agents || []);
     return assigned.length ? assigned : (saved.length ? saved : ["Codex CLI"]);
   };
   const routeAgents = () => {
@@ -807,12 +818,59 @@ function orcaInstalled() {
   return state?.orca_available === true;
 }
 
+const ORCA_STATE_LABEL = {
+  available: "Orca 可直发",
+  unavailable: "不可直发",
+  unknown: "无法确认",
+  unsupported: "未接入直发",
+};
+
+function renderOrcaAgentCompat() {
+  const compat = orcaStatus?.agent_compat;
+  const noteEl = byId("settings-assistant-compat");
+  const selected = settingsDraft?.assistants || [];
+  if (noteEl) {
+    if (!selected.length || !compat) {
+      noteEl.hidden = true;
+      noteEl.textContent = "";
+    } else {
+      const blocked = selected
+        .map((key) => [key, compat.agents?.[key]])
+        .filter(([, entry]) => entry && entry.state !== "available");
+      noteEl.hidden = !blocked.length;
+      noteEl.textContent = blocked.length
+        ? `Orca 直发不可用：${blocked.map(([key, entry]) =>
+          `${key}（${ORCA_STATE_LABEL[entry.state] || entry.state}）`).join("、")}。这些助手仍可用「本机 Agent 聊天框」或 Pachat 派单。`
+        : "";
+    }
+  }
+  const box = byId("settings-orca-agents");
+  if (!box) return;
+  if (!compat) {
+    box.innerHTML = "";
+    return;
+  }
+  const rows = (compat.supported || []).map((name) => {
+    const entry = compat.agents?.[name] || {};
+    const label = ORCA_STATE_LABEL[entry.state] || entry.state || "未知";
+    return `<li><strong>${escape(name)}</strong> · <span class="orca-agent-state is-${escape(entry.state || "unknown")}">${escape(label)}</span>
+      <span class="paper-note">${escape(entry.reason || "")}</span></li>`;
+  }).join("");
+  const summary = compat.available?.length
+    ? `当前可由 Orca 直发：${escape(compat.available.join("、"))}。`
+    : "当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」或 Pachat。";
+  box.innerHTML = `<p class="paper-note">${escape(summary)}</p><ul class="orca-agent-compat-list">${rows}</ul>`;
+}
+
 function renderOrcaPanel() {
   const statusEl = byId("settings-orca-status");
   if (!statusEl) return;
   const installed = orcaInstalled();
   const enabled = state?.settings?.orca === true;
-  const runtimeRunning = orcaStatus?.runtime_running === true;
+  // 运行时是否就绪：优先看 Orca 自己的探测；隔离 test-mode 不刷新 runtime_running，
+  // 此时若能列出可直发的 Agent，同样说明运行时可达（不能反过来谎称可用）。
+  const runtimeRunning = orcaStatus?.runtime_running === true
+    || orcaStatus?.agent_compat?.orca?.probe_state === "ok";
   const connected = installed && enabled && runtimeRunning;
   if (connected) {
     statusEl.textContent = "Orca 已连接";
@@ -837,6 +895,7 @@ function renderOrcaPanel() {
     if (installed && orcaStatus?.warning) bits.push(orcaStatus.warning);
     detail.textContent = bits.join(" · ");
   }
+  renderOrcaAgentCompat();
 }
 
 async function refreshOrcaStatus() {
@@ -859,10 +918,10 @@ async function openSettings(initialPanel = "messages") {
   for (const id of [...Object.keys(tasks), ...custom.map((item) => item.id)]) {
     const row = routing[id] || {};
     const saved = row.agents || (row.agent && row.agent !== "手动选择" ? [row.agent] : []);
-    assignments[id] = saved.filter((agent) => assistants[agent]);
+    assignments[id] = normalizeAssistants(saved);
   }
   settingsDraft = {
-    assistants: (settings.tools || []).filter((key) => assistants[key]),
+    assistants: normalizeAssistants(settings.tools),
     assignments, custom,
     disabled: routing._disabled_tasks || [],
     url: settings.custom_api || "",
@@ -953,6 +1012,7 @@ async function openSettings(initialPanel = "messages") {
             ${Object.entries(assistants).map(([key, label]) =>
               checkChip("settings-assistants", key, label, settingsDraft.assistants.includes(key))).join("")}
           </div>
+          <p class="paper-note" id="settings-assistant-compat" hidden></p>
           <div id="settings-task-rows" style="margin-top:10px">${settingsTaskRows()}</div>
           <form id="settings-custom-form" class="paper-inline-form">
             <input id="settings-custom-name" maxlength="40" placeholder="任务名称">
@@ -975,6 +1035,7 @@ async function openSettings(initialPanel = "messages") {
             <button class="btn btn-subtle" id="settings-orca-detect" type="button">重新检测</button>
           </div>
           <p class="paper-note" id="settings-orca-detail"></p>
+          <div id="settings-orca-agents" class="settings-orca-agents"></div>
         </section>
         <section class="paper-section drawer-section" id="settings-panel-schedule">
           <h2>日程与云盘</h2>
@@ -1224,6 +1285,7 @@ async function openSettings(initialPanel = "messages") {
         version: result.version || "",
         bin_path: result.bin_path || "",
         warning: result.warning || "",
+        agent_compat: result.agent_compat || null,
       };
       renderOrcaPanel();
       const connected = orcaStatus.installed && state.settings.orca && orcaStatus.runtime_running;
