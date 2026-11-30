@@ -47,11 +47,21 @@ export function WB_ICON(name, cls) {
 export const WB_CAT_ICON = {
   party_affairs: "flag",
   academic: "book",
+  study: "book",
   student_work: "users",
   career: "briefcase",
+  work: "briefcase",
   workbench: "grid",
   life: "heart",
   all: "layers",
   archived: "archive"
 };
 export const WB_ICON_NAMES = Object.keys(P);
+
+// 自定义分类可选的内置图标，固定 20 个
+export const WB_CATEGORY_ICON_CHOICES = [
+  "book", "briefcase", "users", "flag", "grid",
+  "heart", "layers", "calendar", "clock", "target",
+  "activity", "note", "file", "folder", "tag",
+  "link", "pin", "sparkles", "archive", "check"
+];

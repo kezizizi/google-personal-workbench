@@ -16,6 +16,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from config import (
     CACHE_LOCK,
+    COMMERCIAL,
+    effective_time_zone,
+    normalize_schedule_time,
+    workbench_now,
     CALENDARS,
     DISPATCH_LOGS_DIR,
     DRIVE_IDS,
@@ -170,7 +174,7 @@ def _bucket_for_due_date(due_str: Optional[str]) -> Tuple[str, Optional[str]]:
         due_date = dt.date.fromisoformat(date_part)
     except ValueError:
         return "no_due", None
-    today = dt.date.today()
+    today = workbench_now().date()
     delta = (due_date - today).days
     if delta < 0:
         return "overdue", date_part
@@ -188,13 +192,13 @@ def _compute_event_time_fields(raw_start: str) -> Tuple[str, str, str]:
     if not s:
         return "", "全天", ""
     if len(s) == 10:
-        return s, "全天", f"{s}T00:00:00+08:00"
+        return s, "全天", s
     date_key = s[:10]
     local_time_label = "全天"
-    sort_ts = f"{date_key}T00:00:00+08:00"
+    sort_ts = date_key
     try:
-        parsed = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
-        local_dt = parsed.astimezone(dt.timezone(dt.timedelta(hours=8)))
+        parsed = dt.datetime.fromisoformat(normalize_schedule_time(s))
+        local_dt = parsed.astimezone(effective_time_zone())
         date_key = local_dt.strftime("%Y-%m-%d")
         local_time_label = local_dt.strftime("%H:%M")
         sort_ts = local_dt.isoformat()
@@ -278,6 +282,7 @@ def patch_google_cache_item_add(kind: str, item: Dict[str, Any]) -> None:
             if any(e.get("id") == item.get("id") for e in events):
                 return
             row = dict(item)
+            row["_added_at"] = time.time()
             if row.get("raw_start") and not row.get("time_label"):
                 dk, tl, st = _compute_event_time_fields(str(row["raw_start"]))
                 row["date"] = row.get("date") or dk
@@ -291,6 +296,7 @@ def patch_google_cache_item_add(kind: str, item: Dict[str, Any]) -> None:
             if any(t.get("id") == item.get("id") for t in items):
                 return
             row = dict(item)
+            row["_added_at"] = time.time()
             bucket, due_d = _bucket_for_due_date(row.get("due_date"))
             row["bucket"] = row.get("bucket") or bucket
             if due_d is not None:
@@ -658,21 +664,21 @@ def _run_source_cmd_with_retry(cmd: List[str], timeout: int = 25, retries: int =
     return last_rc, last_out, last_err
 
 
-def sync_source_back_async(project: Dict[str, Any]) -> None:
+def sync_source_back_async(project: Dict[str, Any]) -> bool:
     if TEST_MODE:
-        return
+        return False
     ls = project.get("linked_source")
-    if not isinstance(ls, dict):
-        return
+    if not isinstance(ls, dict) or ls.get("local"):
+        return False
     kind = ls.get("kind")
     item_id = ls.get("item_id")
     container_id = ls.get("container_id")
     if not kind or not item_id or not container_id:
-        return
+        return False
     if kind == "task" and not google_tasks_available():
-        return
+        return False
     if kind == "event" and not get_gcalendar_bin():
-        return
+        return False
 
     title = (project.get("name") or "").strip()
     effective_path = (project.get("workspace_dir") or project.get("local_file_path") or "").strip()
@@ -713,9 +719,11 @@ def sync_source_back_async(project: Dict[str, Any]) -> None:
                                 cmd.extend(["--end", e_val])
                             if s_val and len(s_val) == 10:
                                 cmd.append("--all-day")
+                            elif COMMERCIAL and (zone := getattr(effective_time_zone(), "key", None)):
+                                cmd.extend(["--time-zone", zone])
                         rc, out, err = _run_source_cmd_with_retry(cmd, timeout=25, retries=2)
                         if rc != 0:
-                            sync_err = f"日历回写失败（{title}）：{(err or out).strip()[:100]}"
+                            sync_err = f"日历回写失败 · {title}"
                         else:
                             patch_google_cache_item_update(
                                 "event",
@@ -726,7 +734,7 @@ def sync_source_back_async(project: Dict[str, Any]) -> None:
                                 end_at=str(ls.get("end_at") or "") if ls.get("sync_time_pending") else None,
                                 location=str(ls.get("location") or "") if ls.get("sync_location_pending") else None,
                             )
-                elif kind == "task" and GTASKS_CLI.exists():
+                elif kind == "task" and (COMMERCIAL or GTASKS_CLI.exists()):
                     cmd = [PYTHON_EXE, str(GTASKS_CLI), "update", "--list", container_id, "--task-id", item_id, "--notes", notes_text]
                     if title:
                         cmd.extend(["--title", title])
@@ -734,7 +742,7 @@ def sync_source_back_async(project: Dict[str, Any]) -> None:
                         cmd.extend(["--due", str(ls.get("due_at") or "").strip()[:10]])
                     rc, out, err = _run_source_cmd_with_retry(cmd, timeout=25, retries=2)
                     if rc != 0:
-                        sync_err = f"Google Tasks 回写失败（{title}）：{(err or out).strip()[:100]}"
+                        sync_err = f"待办回写失败 · {title}"
                     else:
                         patch_google_cache_item_update(
                             "task",
@@ -750,7 +758,7 @@ def sync_source_back_async(project: Dict[str, Any]) -> None:
                             retries=2,
                         )
                         if rc2 != 0:
-                            sync_err = f"Google Tasks 完成标记同步失败（{title}）：{(err2 or out2).strip()[:100]}"
+                            sync_err = f"待办完成状态同步失败 · {title}"
                         else:
                             patch_google_cache_task_complete(item_id)
         finally:
@@ -774,6 +782,7 @@ def sync_source_back_async(project: Dict[str, Any]) -> None:
                 save_remote_cache_to_disk()
 
     threading.Thread(target=_worker, daemon=True).start()
+    return True
 
 
 def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[str, Any], List[str]]:
@@ -815,9 +824,9 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
         events: List[Dict[str, Any]] = []
         gcal_bin = get_gcalendar_bin()
 
-        today = dt.date.today()
-        start_rfc = f"{today.isoformat()}T00:00:00+08:00"
-        end_rfc = f"{(today + dt.timedelta(days=14)).isoformat()}T23:59:59+08:00"
+        today = workbench_now().date()
+        start_rfc = normalize_schedule_time(f"{today.isoformat()}T00:00:00")
+        end_rfc = normalize_schedule_time(f"{(today + dt.timedelta(days=14)).isoformat()}T23:59:59")
 
         def _fetch_one_cal(cal: Dict[str, str]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
             if not gcal_bin:
@@ -923,7 +932,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                 else:
                     last_err = (err or out).strip()[:120]
             if prev_tasks.get("items"):
-                return prev_tasks, f"Google Tasks 读取失败（已沿用缓存）: {last_err}"
+                return prev_tasks, f"Google Tasks 暂不可读，已显示上次记录"
             return {"counts": {}, "items": []}, f"Google Tasks 读取失败: {last_err}"
 
         if gcal_bin and not CALENDARS:
@@ -959,6 +968,16 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
         events.sort(key=lambda x: x["sort_ts"])
 
         with CACHE_LOCK:
+            # A write may complete while the remote reads are in flight.
+            event_ids = {e["id"] for e in events}
+            events.extend(e for e in GOOGLE_CACHE["calendar_events"]
+                          if e.get("_added_at", 0) >= now and e["id"] not in event_ids)
+            events.sort(key=lambda e: e["sort_ts"])
+            tasks = tasks_data.setdefault("items", [])
+            task_ids = {t["id"] for t in tasks}
+            tasks.extend(t for t in GOOGLE_CACHE["tasks_data"]["items"]
+                         if t.get("_added_at", 0) >= now and t["id"] not in task_ids)
+            tasks_data["counts"] = _recompute_task_counts(tasks)
             GOOGLE_CACHE["fetched_at"] = time.time()
             GOOGLE_CACHE["calendar_events"] = events
             GOOGLE_CACHE["tasks_data"] = tasks_data
