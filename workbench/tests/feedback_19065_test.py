@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import datetime as dt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sys
@@ -101,6 +102,92 @@ def main():
             assert code == 502 and "均已保留" in failure["error"]
             assert "fixture-fail" not in [x["id"] for x in server.GOOGLE_CACHE["calendar_events"]]
             assert cli.called
+
+        # A bound Calendar event can be deleted remotely while the right-hand card stays linked.
+        bound_event = {"kind": "event", "item_id": "bound-cal", "container_id": "cal-1",
+                       "source_name": "Synthetic calendar", "due_at": "2031-04-05T10:00:00+08:00",
+                       "local": False}
+        write_json(config.PROJECTS_JSON, {"projects": [{"id": "CARD-CAL", "name": "Synthetic card",
+            "status": "in_progress", "linked_source": dict(bound_event)}]})
+        with server.CACHE_LOCK:
+            server.GOOGLE_CACHE["calendar_events"] = [{"id": "bound-cal", "cal_id": "cal-1"}]
+        with patch.object(server, "sync_projects_to_drive_async"), \
+                patch.object(server, "run_cmd", return_value=(0, "", "")) as cli:
+            assert call_delete({"kind": "event", "item_id": "bound-cal", "container_id": "cal-1"})[0] == 200
+            cli.assert_called_once()
+        saved_card = server.load_json(config.PROJECTS_JSON)["projects"][0]
+        assert saved_card["status"] == "in_progress"
+        assert saved_card["linked_source"]["item_id"] == "bound-cal"
+        assert saved_card["linked_source"]["calendar_event_deleted"] is True
+        assert not any(row["id"] == "bound-cal" for row in server.GOOGLE_CACHE["calendar_events"])
+
+        # A failed remote delete must preserve both the cache row and the card relation/marker.
+        write_json(config.PROJECTS_JSON, {"projects": [{"id": "CARD-CAL-FAIL", "name": "Synthetic card",
+            "status": "in_progress", "linked_source": dict(bound_event)}]})
+        with server.CACHE_LOCK:
+            server.GOOGLE_CACHE["calendar_events"] = [{"id": "bound-cal", "cal_id": "cal-1"}]
+        with patch.object(server, "run_cmd", return_value=(1, "synthetic permission failure", "")):
+            code, failure = call_delete({"kind": "event", "item_id": "bound-cal", "container_id": "cal-1"})
+        assert code == 502 and "均已保留" in failure["error"]
+        failed_card = server.load_json(config.PROJECTS_JSON)["projects"][0]
+        assert failed_card["linked_source"].get("calendar_event_deleted") is None
+        assert any(row["id"] == "bound-cal" for row in server.GOOGLE_CACHE["calendar_events"])
+        with patch.object(server, "run_cmd", side_effect=OSError("synthetic process start failure")):
+            code, failure = call_delete({"kind": "event", "item_id": "bound-cal", "container_id": "cal-1"})
+        assert code == 502 and "均已保留" in failure["error"]
+        failed_card = server.load_json(config.PROJECTS_JSON)["projects"][0]
+        assert failed_card["linked_source"].get("calendar_event_deleted") is None
+        assert any(row["id"] == "bound-cal" for row in server.GOOGLE_CACHE["calendar_events"])
+
+        # Successful empty authoritative list marks the binding; read/auth failures do not.
+        import google_sync
+        due = (server.workbench_now().date() + dt.timedelta(days=2)).isoformat()
+        tracked_card = {"id": "CARD-EXT", "status": "in_progress", "linked_source": {
+            "kind": "event", "item_id": "external-delete", "container_id": "cal-1",
+            "local": False, "due_at": due,
+        }}
+        capped_list = json.dumps([{
+            "id": f"event-{index}", "start": {"dateTime": f"{due}T10:00:00+08:00"},
+            "end": {"dateTime": f"{due}T11:00:00+08:00"},
+        } for index in range(50)])
+        with patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"), \
+                patch.object(google_sync, "google_tasks_available", return_value=False), \
+                patch.object(google_sync, "CALENDARS", [{"id": "cal-1", "name": "Synthetic", "color": "#fff"}]), \
+                patch.object(google_sync, "refresh_proxy_env_if_needed"), \
+                patch.object(google_sync.time, "sleep"):
+            for result in ((1, "401 unauthorized", ""), (1, "503 service unavailable", ""),
+                           (1, "network timeout", ""), (0, "not-json", ""), (0, capped_list, "")):
+                with server.CACHE_LOCK:
+                    server.GOOGLE_CACHE["calendar_events"] = [{"id": "external-delete", "cal_id": "cal-1",
+                                                               "sort_ts": due, "raw_start": due}]
+                with patch.object(google_sync, "run_cmd", return_value=result):
+                    events, _tasks, warnings = google_sync.fetch_google_data(force=True)
+                assert events and warnings and server.GOOGLE_CACHE["calendar_fetch_status"]["cal-1"] is False
+                write_json(config.PROJECTS_JSON, {"projects": [tracked_card]})
+                with patch.object(server, "google_available", return_value=True):
+                    server.build_overview(local_only=True)
+                failed_card = server.load_json(config.PROJECTS_JSON)["projects"][0]
+                assert not failed_card["linked_source"].get("calendar_event_deleted")
+
+        with patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"), \
+                patch.object(google_sync, "google_tasks_available", return_value=False), \
+                patch.object(google_sync, "CALENDARS", [{"id": "cal-1", "name": "Synthetic", "color": "#fff"}]), \
+                patch.object(google_sync, "refresh_proxy_env_if_needed"), \
+                patch.object(google_sync.time, "sleep"), \
+                patch.object(google_sync, "run_cmd", return_value=(0, json.dumps([{
+                    "id": "bound-cal", "summary": "stale synthetic row",
+                    "start": {"dateTime": f"{due}T10:00:00+08:00"},
+                    "end": {"dateTime": f"{due}T11:00:00+08:00"},
+                }]), "")):
+            events, _tasks, warnings = google_sync.fetch_google_data(force=True)
+            assert events == [] and not warnings
+            assert server.GOOGLE_CACHE["calendar_fetch_status"]["cal-1"] is True
+            write_json(config.PROJECTS_JSON, {"projects": [tracked_card]})
+            with patch.object(server, "google_available", return_value=True):
+                server.build_overview(local_only=True)
+            external_card = server.load_json(config.PROJECTS_JSON)["projects"][0]
+            assert external_card["linked_source"]["calendar_event_deleted"] is True
+
         write_json(config.PROJECTS_JSON, {"projects": [{"id": "CARD-G", "status": "active", "linked_source": {
             "kind": "task", "container_id": "list-1", "item_id": "bound-task",
         }}]})

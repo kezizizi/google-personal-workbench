@@ -346,6 +346,8 @@ SOURCE_SYNC_LOCK = threading.Lock()
 GOOGLE_CACHE: Dict[str, Any] = {
     "fetched_at": 0.0,
     "calendar_events": [],
+    "calendar_fetch_status": {},
+    "deleted_calendar_ids": [],
     "tasks_data": {"counts": {}, "items": []},
     "warnings": [],
 }
