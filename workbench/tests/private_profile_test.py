@@ -157,6 +157,17 @@ def exercise_case(case):
     assert task_target and task_target["name"] == "科研工作" and task_target["id"], task_target
     fallback_target = server.resolve_schedule_target("event", "")
     assert fallback_target and fallback_target["name"] == "个人安排", fallback_target
+
+    # 分服务连接能力必须互相独立，前端据此决定是否显示 Google 来源与「双向同步」。
+    for calendar_bin, tasks_ok, want in (
+        ("mock-gcal", False, {"calendar": True, "tasks": False}),
+        (None, True, {"calendar": False, "tasks": True}),
+        (None, False, {"calendar": False, "tasks": False}),
+    ):
+        with (patch.object(server, "get_gcalendar_bin", return_value=calendar_bin),
+              patch.object(server, "google_tasks_available", return_value=tasks_ok)):
+            caps = server.build_overview(local_only=True)["google_capabilities"]
+        assert caps["calendar"] is want["calendar"] and caps["tasks"] is want["tasks"], (caps, want)
     if os.name == "nt":
         with (patch.object(server, "google_available", return_value=True),
               patch.object(server, "get_gcalendar_bin", return_value="mock-gcal"),

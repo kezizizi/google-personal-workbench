@@ -1020,6 +1020,16 @@ function switchDrawerTab(tabName) {
   if (tabName === "dispatch") syncDispatchScopeFromCanvas();
 }
 
+// 只有对应 Google 服务实际连接、具备读写能力时，才把卡片上的关联元数据
+// 当作“已连接远端”。分服务判断，避免只连 Tasks 时 Calendar 卡片也冒充已连接。
+function googleServiceConnected(kind) {
+  const caps = STATE.overview?.google_capabilities;
+  if (caps && typeof caps === "object") {
+    return kind === "event" ? Boolean(caps.calendar) : Boolean(caps.tasks);
+  }
+  return Boolean(STATE.overview?.google_connected);
+}
+
 function renderDrawerBoundChip(p) {
   const chip = $("drawer-bound-chip");
   if (!p.linked_source) {
@@ -1028,7 +1038,8 @@ function renderDrawerBoundChip(p) {
     return;
   }
   const ls = p.linked_source;
-  const kindName = ls.local ? "" : ls.kind === "event" ? "Google 日历" : "Google Tasks";
+  const remoteConnected = !ls.local && googleServiceConnected(ls.kind);
+  const kindName = remoteConnected ? (ls.kind === "event" ? "Google 日历" : "Google Tasks") : "";
   const badge = formatDueBadge(ls.due_at);
   const icon = ls.kind === "event"
     ? WB_ICON("calendar", "icon-sm")
@@ -1039,7 +1050,7 @@ function renderDrawerBoundChip(p) {
     `<span class="bound-name" title="${escapeHtml(ls.source_name || "")}">${escapeHtml(ls.source_name || "未命名条目")}</span>`,
     badge ? `<span class="bound-due ${badge.cls}">${escapeHtml(badge.label)}</span>` : "",
     ls.location ? `<span class="bound-loc" title="${escapeHtml(ls.location)}">${escapeHtml(ls.location)}</span>` : "",
-    !ls.local ? `<span class="bound-sync">${WB_ICON("refresh", "icon-sm")}双向同步</span>` : "",
+    remoteConnected ? `<span class="bound-sync">${WB_ICON("refresh", "icon-sm")}双向同步</span>` : "",
   ].filter(Boolean).join("");
   chip.classList.remove("hidden");
 }
@@ -3226,7 +3237,7 @@ function openSourceDetailModal(item) {
   $("src-edit-notes").value = notes;
   $("src-edit-background").value = background;
   $("src-edit-goal").value = goal;
-  $("btn-src-save").textContent = !item.local && STATE.overview?.google_connected
+  $("btn-src-save").textContent = !item.local && googleServiceConnected(item.kind)
     ? "保存修改到 Google" : "保存修改";
   $("btn-src-complete").classList.toggle("hidden", isEvent);
   $("btn-src-board").querySelector("span").textContent = item.bound_project_id ? "打开已绑定卡片" : "上板";
