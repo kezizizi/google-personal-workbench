@@ -276,6 +276,28 @@ def exercise_case(case):
                     app.shutdown()
                     serving.join()
 
+        legacy_id = "LS-legacy-fixture"
+        legacy_item = {"id": legacy_id, "name": "Legacy rejected fixture", "kind": "event",
+                       "category": "academic", "start_at": today + "T13:00", "end_at": today + "T14:00"}
+        server.normalize_local_schedule(legacy_item)
+        server.save_local_schedules([*server.load_local_schedules(), legacy_item])
+        requests = server.load_schedule_requests()
+        requests["KEY-LEGACY-FIXTURE"] = {"local_id": legacy_id, "name": legacy_item["name"],
+                                          "kind": "event", "sync_state": "pending_remote"}
+        server.save_schedule_requests(requests)
+        with (patch.object(server, "get_gcalendar_bin", return_value="mock-gcal"),
+              patch.object(server, "run_cmd", return_value=(0, '{"id":"fixture-legacy"}', "")) as create):
+            retry = {"retry_local_id": legacy_id}
+            server.WorkbenchHandler.handle_schedule_create(handler, retry)
+            assert handler.send_json.call_args.args[0] == 409
+            create.assert_not_called()
+            server.WorkbenchHandler.handle_schedule_create(handler, dict(retry, confirm_legacy_rejection=True))
+            assert handler.send_json.call_args.args[1]["item"]["cal_id"] == event_target["id"]
+            assert all(row["id"] != legacy_id for row in server.load_local_schedules())
+            server.WorkbenchHandler.handle_schedule_create(handler, retry)
+            assert handler.send_json.call_args.args[1]["idempotent"]
+            create.assert_called_once()
+
         # --- 项3：私用主力模型迁移（假密钥、临时路径） ---
         with tempfile.TemporaryDirectory(prefix="private-model-migration-") as tmpdir:
             fake_settings = Path(tmpdir) / "settings.json"
