@@ -1787,12 +1787,27 @@ function renderSyncBadge() {
   pill.title = `${tipParts.join(" · ")} · 点击刷新`;
 
   const bar = $("warnings-bar");
+  const hintEl = $("warnings-hint");
   if (warnings.length && !STATE.warningsDismissed) {
     const briefWarn = warnings.map((w) => w.split(":")[0]).join(" · ");
     $("warnings-text").textContent = `部分数据源拉取异常：${briefWarn}`;
-    bar.title = warnings.join("\n");
+    const health = ov.google_health || {};
+    const actionable = Array.isArray(health.actionable) ? health.actionable : [];
+    const first = actionable.find((item) => item && item.hint) || null;
+    const hintText = first
+      ? `${first.label} —— ${first.hint}${first.action ? `（${first.action}）` : ""}`
+      : "";
+    if (hintEl) {
+      hintEl.textContent = hintText;
+      hintEl.classList.toggle("hidden", !hintText);
+    }
+    bar.title = hintText ? `${warnings.join("\n")}\n${hintText}` : warnings.join("\n");
     bar.classList.remove("hidden");
   } else {
+    if (hintEl) {
+      hintEl.textContent = "";
+      hintEl.classList.add("hidden");
+    }
     bar.classList.add("hidden");
   }
 }
