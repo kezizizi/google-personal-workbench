@@ -31,7 +31,7 @@ if (-not $python) {
 
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    $settings = & $python -X utf8 -c 'import config,json; print(json.dumps(dict(port=config.PORT, mode=config.WORKBENCH_MODE, google=config.google_available())))'
+    $settings = & $python -X utf8 -c 'import config,json; print(json.dumps(dict(port=config.PORT, mode=config.WORKBENCH_MODE, profile=config.WORKBENCH_PROFILE, google=config.google_available(), google_error=config.GOOGLE_CONFIG_ERROR)))'
     if ($LASTEXITCODE -ne 0) { throw "Unable to load Workbench settings." }
     $settings = $settings | ConvertFrom-Json
 } finally {
@@ -40,13 +40,11 @@ try {
 
 $port = $settings.port
 $url = "http://127.0.0.1:$port"
-if ($settings.mode -notin @("production", "test") -or ($settings.mode -eq "test" -and $port -eq 18765)) {
-    throw "Invalid Workbench mode or test port."
-}
 if ($Check) {
     Write-Output "Python: $python"
-    Write-Output "Workbench: $url ($($settings.mode))"
+    Write-Output "Workbench: $url ($($settings.profile), $($settings.mode))"
     Write-Output "Google connection configured: $($settings.google)"
+    if ($settings.google_error) { Write-Warning $settings.google_error }
     Write-Output "Environment check passed."
     exit 0
 }
@@ -78,7 +76,7 @@ if ($listeners.Count -eq 0 -or $Restart) {
 for ($i = 0; $i -lt 20; $i++) {
     try {
         $health = Invoke-RestMethod "$url/api/health" -TimeoutSec 2
-        if ($health.ok -and $health.mode -eq $settings.mode -and $health.port -eq $port) {
+        if ($health.ok -and $health.mode -eq $settings.mode -and $health.profile -eq $settings.profile -and $health.port -eq $port) {
             Write-Output "Workbench ready: $url/"
             if (-not $NoBrowser) { Start-Process "$url/" }
             return

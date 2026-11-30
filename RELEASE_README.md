@@ -7,6 +7,8 @@
 1. 手动录入，或启用已在本机安装并初始化的 `wechat-cli`。工作台运行期间按所选周期采集，输出保存在 `data/inbox/wechat/`。可单独开启采集后的候选卡片识别与简报生成。候选卡片在智能导入中等待确认，简报写入 `data/briefs/`。未安装采集工具时进入手动模式。
 2. 勾选常用 AI，配置各任务类型的 Agent 和模型，并为候选卡片与简报选择内置模型。分工文件位于 `data/config/agent_routing.json`，通用验收提示词位于 `config/dispatch_prompt.md`。API Key 经本地网页测试，使用 Windows DPAPI 按当前用户加密。用户可在生成提示词时明确勾选模型优化，也可使用离线模板。启用 Orca 前，请在其桌面端完成 Agent 登录和模型配置。
 3. 按需连接 Google Calendar、Tasks、Drive。先在 Google Cloud 启用需要的 API，并下载「桌面应用」OAuth 客户端 JSON。每项服务单独授权，回环回调使用 PKCE。本地日程与看板随时可用。日历接入后会寻找或创建 Personal Workbench 日历，Drive 接入后会寻找或创建 Personal_Workbench 文件夹。
+
+如需登录时自动运行，在解压目录执行 `python setup.py --register-startup`。商业实例使用独立快捷方式，并保留自己的监听端口设置。
 4. 生成示例卡提示词，复制给常用 AI，或派给 Orca 并读回回执。验收后将结果写回卡片。
 
 `data/` 包含卡片、历史、配置及加密凭据。复制到另一台电脑或另一个 Windows 用户时，请在新环境重新录入密钥和授权。将不同安装实例放在不同目录。

@@ -69,13 +69,13 @@ def read_dispatch_history(project_id: Optional[str] = None, limit: int = 50) -> 
     if not jsonl_path.exists():
         return []
     rows: List[Dict[str, Any]] = []
-    for line in jsonl_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+    for line in jsonl_path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         line = line.strip()
         if not line:
             continue
         try:
             obj = json.loads(line)
-            if project_id and obj.get("project_id") != project_id:
+            if not isinstance(obj, dict) or (project_id and obj.get("project_id") != project_id):
                 continue
             rows.append(obj)
         except json.JSONDecodeError:

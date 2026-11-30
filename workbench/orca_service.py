@@ -284,6 +284,8 @@ def get_cached_orca_status() -> Dict[str, Any]:
 
 
 def get_orca_status(force: bool = False) -> Dict[str, Any]:
+    if TEST_MODE:
+        return get_cached_orca_status()
     now = time.time()
     with CACHE_LOCK:
         cached = ORCA_CACHE.get("status")
@@ -502,6 +504,8 @@ def _launch_dsh(
 
 
 def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    if TEST_MODE:
+        return 403, {"error": "隔离测试实例禁用 Orca 派单"}
     prompt = (body.get("prompt") or "").strip()
     if not prompt:
         return 400, {"error": "prompt is required"}

@@ -1160,7 +1160,9 @@ function openProjectDrawer(pid, defaultTab = "progress") {
 
   const draft = STATE.dispatchDrafts[pid] || {};
   STATE.selectedAgents = Array.isArray(draft.agents) ? [...draft.agents] : ["ChatGPT"];
-  $("dispatch-channel").value = ["orca", "direct_chat", "web"].includes(draft.channel) ? draft.channel : "direct_chat";
+  const channel = $("dispatch-channel");
+  channel.value = Array.from(channel.options).some(option => option.value === draft.channel)
+    ? draft.channel : "direct_chat";
   $("dispatch-objective").value = draft.objective || "";
   if ($("dispatch-plan-mode")) $("dispatch-plan-mode").checked = Boolean(draft.planMode);
   $("dispatch-prompt-text").value = draft.promptText || "";
@@ -1458,6 +1460,7 @@ function updateDispatchChannelUI() {
     renderOrcaModelRows();
   }
   $("btn-copy-prompt").textContent = (ch === "orca") ? "复制任务包" : "复制并记入派单历史";
+  document.dispatchEvent(new Event("workbench:dispatch-channel"));
 }
 
 function renderSimpleMarkdown(mdText) {
@@ -2389,7 +2392,8 @@ function renderWechatProposals() {
   $("btn-adopt-all-proposals").disabled = STATE.wechatProposals.every((proposal) => skippedProposals.has(proposal));
   const activeProjects = (STATE.overview?.projects || []).filter((x) => x.status !== "done" && x.status !== "archived" && x.status !== "deprecated");
   listEl.innerHTML = STATE.wechatProposals.map((p, idx) => {
-    const containerOpts = PROPOSAL_CONTAINERS.map(
+    const configuredContainers = STATE.overview?.proposal_containers?.[p.kind];
+    const containerOpts = (configuredContainers?.length ? configuredContainers : PROPOSAL_CONTAINERS).map(
       (c) => `<option value="${escapeHtml(c)}" ${p.container_name === c ? "selected" : ""}>${escapeHtml(c)}</option>`
     ).join("");
     const targetOpts = [`<option value="">-- 选择要追加的已有卡片 --</option>`]
@@ -2805,7 +2809,7 @@ async function loadProjectDispatchHistory(pid) {
       <div class="dispatch-history-item">
         <div>
           <strong>${escapeHtml((it.timestamp || "").slice(5, 16).replace("T", " "))}</strong>
-          · ${escapeHtml(it.channel || "")}${it.group_name ? ` (${escapeHtml(it.group_name)})` : ""}
+          · ${escapeHtml(it.channel || "")}${it.group_name ? ` · ${escapeHtml(it.group_name)}` : ""}
           · ${escapeHtml((it.agents || []).join(", "))}
           ${it.user_edited ? `<span class="code-tag" style="margin-left:4px;">已微调</span>` : ""}
         </div>
@@ -2918,18 +2922,14 @@ $("btn-send-orca").addEventListener("click", async () => {
   });
 });
 
-$("btn-copy-prompt").addEventListener("click", async () => {
-  const text = $("dispatch-prompt-text").value;
-  if (!text) return showToast("提示词为空", "warn");
-  await navigator.clipboard.writeText(text);
+function dispatchHistoryPayload(text, source) {
   const pid = STATE.selectedProjectId;
   const draft = STATE.dispatchDrafts[pid] || {};
   const ch = $("dispatch-channel").value;
   const checkedAtts = Array.from(document.querySelectorAll("#detail-attachments input[type='checkbox']:checked"))
     .map((el) => el.dataset.attRef)
     .filter(Boolean);
-  try {
-    await apiPost("/api/dispatch/log", {
+  return {
       project_id: pid,
       channel: ch,
       agents: STATE.selectedAgents,
@@ -2938,11 +2938,29 @@ $("btn-copy-prompt").addEventListener("click", async () => {
       attachments: checkedAtts,
       generated_prompt: draft.lastGeneratedPrompt || "",
       final_prompt: text,
-      source: "copy_pack",
+      source,
       selected_node_ids: [...(STATE.dispatchSelectedNodeIds || [])],
       selected_node_texts: ACTION_CANVAS?.getGraph().nodes.filter(n => STATE.dispatchSelectedNodeIds.includes(n.id)).map(n => n.text) || [],
-    });
-    loadProjectDispatchHistory(pid);
+  };
+}
+
+export async function submitDispatch(url, extra) {
+  const text = $("dispatch-prompt-text").value.trim();
+  if (!text) throw new Error("提示词为空");
+  const payload = dispatchHistoryPayload(text, "send");
+  const result = await apiPost(url, { ...payload, ...extra, prompt: text });
+  loadProjectDispatchHistory(payload.project_id);
+  return result;
+}
+
+$("btn-copy-prompt").addEventListener("click", async () => {
+  const text = $("dispatch-prompt-text").value;
+  if (!text) return showToast("提示词为空", "warn");
+  await navigator.clipboard.writeText(text);
+  const payload = dispatchHistoryPayload(text, "copy_pack");
+  try {
+    await apiPost("/api/dispatch/log", payload);
+    loadProjectDispatchHistory(payload.project_id);
     showToast("已复制并保存派单记录", "success");
   } catch {
     showToast("已复制到剪贴板", "success");
