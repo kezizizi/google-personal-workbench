@@ -86,8 +86,15 @@ def dpapi(raw, decrypt=False):
 def settings():
     with LOCK:
         if SETTINGS.exists():
-            return load_json(SETTINGS)
-        return {} if COMMERCIAL else {"tools": list(PRIVATE_ASSISTANTS), "message_source": "wechat"}
+            value = load_json(SETTINGS)
+        else:
+            value = {} if COMMERCIAL else {"tools": list(PRIVATE_ASSISTANTS), "message_source": "wechat"}
+        result = {"brief_mode": "daily", "brief_time": "09:00", **value}
+        if result.get("brief_mode") not in {"daily", "wechat", "off"}:
+            result["brief_mode"] = "daily"
+        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", str(result.get("brief_time") or "")):
+            result["brief_time"] = "09:00"
+        return result
 
 
 def update_settings(**changes):
@@ -398,6 +405,15 @@ def private_status():
 
 
 def save_step(step, body):
+    if step == "brief":
+        mode = body.get("mode")
+        time_value = str(body.get("time") or "").strip()
+        if mode not in {"daily", "wechat", "off"}:
+            raise ValueError("请选择简报生成方式。")
+        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", time_value):
+            raise ValueError("请设置有效的每日生成时间。")
+        update_settings(brief_mode=mode, brief_time=time_value)
+        return {"brief_mode": mode, "brief_time": time_value}
     if step == "messages":
         frequency = body.get("frequency")
         if frequency not in {"manual", "two_hours", "morning_evening", "custom"}:
@@ -683,7 +699,7 @@ def run_scheduled_wechat(now, follow_up):
     code, output, _ = collect_wechat()
     if code == 0:
         update_settings(wechat_schedule_slot=slot)
-        if value.get("wechat_automation"):
+        if value.get("wechat_automation") or value.get("brief_mode", "daily") == "wechat":
             follow_up(json.loads(output))
     return code
 
