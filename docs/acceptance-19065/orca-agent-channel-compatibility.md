@@ -10,8 +10,8 @@
 
 1. **Claude Code 与 Claude 在工作台里是同一个规范标识**：设置页已合并为单个“Claude”，旧设置中的 `Claude Code` 读取时自动归一，不丢勾选；没有删掉任何确实不同的后端执行器。
 2. **Orca 直发能力改为运行时判定**：只有 Orca 自己通过 `orca agent installed --json` 报告可启动的 Agent 才允许“工作台 + Orca”组合；探测失败或桌面端未就绪一律显示“无法确认”，不会冒充可用。
-3. 本机 Orca 报告可启动 `claude / codex / antigravity / dsh`；工作台审计映射已覆盖这四个，设置与派单页会给出逐个 Agent 的结论与替代渠道。
-4. **四条映射链路均已实测**：从 18922 隔离 test-mode 工作台经 `POST /api/dispatch/orca` 分别拉起 Claude、Codex、Antigravity、DeepSeek；前三者结构化会话读回 `state=done`，DeepSeek 终端读回输出含 `CANARY-OK`，四条派单历史均带 `test_canary=true`。详见第 5 节。
+3. 工作台审计映射覆盖六个 Orca 支持的 Agent：`claude / codex / antigravity / dsh / cursor / kimi`；本机 `orca agent installed` 只列出前四个，Cursor/Kimi 属于「已支持但本机未安装/未授权」，设置与派单页会逐个给出结论与替代渠道。
+4. **四条本机可直发的链路均已实测**：从 18922 隔离 test-mode 工作台经 `POST /api/dispatch/orca` 分别拉起 Claude、Codex、Antigravity、DeepSeek；前三者结构化会话读回 `state=done`，DeepSeek 终端读回输出含 `CANARY-OK`，四条派单历史均带 `test_canary=true`。Cursor/Kimi 因本机无订阅未做真实 canary，仅静态核实 ID 与注册表，详见第 2、4 节。
 5. 测试完成后 18922 已恢复“隔离实例禁止真派单”（再次 POST 返回 403），预览仍在运行。
 
 ## 1. UI Agent 名称去重
@@ -43,10 +43,39 @@
 | --- | --- |
 | `orca --version` | `1.4.280` |
 | `orca status --json` | `runtime.state=ready`、`reachable=true`（探测期间曾出现 `runtime_unavailable` / `runtime_timeout`，约十余分钟后恢复） |
-| `orca agent installed --json` | `claude`、`codex`、`antigravity`（default）、`dsh` |
+| `orca agent installed --json` | `claude`、`codex`、`antigravity`（default）、`dsh`（本机当前可启动列表，**不是完整支持列表**） |
 | `orca agent launch --help` | 支持 `--agent <id>`、`--worktree <selector>`、`--prompt`、`--model`、`--effort`、`--surface chat|terminal` |
 
-**关键区分**：`orca agent-context --json` 是给 bot 的命令目录/Provider 上下文，列出 Claude、Gemini 等 Provider 只代表网关或工具里“提到过”，**不代表本机有可启动的 Agent 运行器**。本报告只把 `orca agent installed --json` 的返回当作“Orca 可发现/可启动”的证据。
+**关键区分**：
+
+- `orca agent installed --json` 只回答「这台机器现在能启动谁」，受是否安装、是否登录、是否在 Orca 设置中启用影响，**不能当完整支持列表**。
+- `orca agent-context --json` 是给 bot 的命令目录/Provider 上下文，列出 Claude、Gemini 等 Provider 只代表网关或工具里“提到过”，**不代表本机有可启动的 Agent 运行器**。
+- Orca 的完整 Agent 注册表在安装包内：`resources/app.asar` 的 `src/shared/agent-launch/catalog/tui-agent-config.ts`（`TUI_AGENT_CONFIG_SOURCE`），键就是 `orca agent launch --agent` 接受的 id。
+
+### 2.1 Cursor / Kimi 的 ID 与 surface 证据（静态）
+
+从本机 Orca 1.4.280 的 `resources/app.asar` 中取出的原始条目：
+
+~~~js
+cursor: {
+	 detectCmd: "cursor-agent",
+	 promptInjectionMode: "argv",
+	 preflightTrust: "cursor"
+},
+kimi: {
+	 preflightTrust: "kimi",
+	 detectCmd: "kimi",
+	 detectCmdAliases: ["kimi-code"],
+	 promptInjectionMode: "stdin-after-start"
+},
+~~~
+
+结论：
+
+- 精确 id 是 `cursor` 与 `kimi`，不是显示名推导。
+- 二者都是 TUI Agent（终端 surface）：`cursor` 用 `cursor-agent` 检测、提示词以 argv 注入；`kimi` 用 `kimi`（别名 `kimi-code`）检测、提示词启动后走 stdin。
+- 注册表没有给出这两个 Agent 的结构化 chat 能力声明；工作台不指定 `--surface`，交给 Orca 按用户 Chat/CLI 设置决定（与 Codex/Claude 相同的通用启动链）。
+- 本机 `orca agent installed` 未列出这两个 id，因此本机不可启动；这不是「工作台未接入」。
 
 ## 3. 工作台 /api/dispatch/orca 发送链审计
 
@@ -55,11 +84,11 @@
 1. `POST /api/dispatch/orca`（`server.py`，测试实例另有路由白名单与 403 闸门）。
 2. 提示词非空、长度 ≤ 25,000。
 3. 找到 Orca CLI；解析 `project_id` 与 `workspace_dir`，只读检测 Git 仓库/普通目录。
-4. `resolve_orca_target_agent()`：主导 Agent 必须落在工作台审计映射 `ORCA_AGENT_ID_MAP` 内，否则 400 并列出可选项（不会静默改拉其它 Agent）。
+4. `resolve_orca_target_agent()`：主导 Agent 必须落在工作台审计映射 `ORCA_AGENT_ID_MAP`（六个：Codex/Antigravity/DeepSeek/Claude/Cursor/Kimi）内，否则 400 并列出可选项（不会静默改拉其它 Agent）。
 5. 模型/强度校验；DeepSeek Harness 另走 `model_providers` 映射。
 6. `_ensure_orca_runtime()`：`orca status --json`，必要时 `orca open --json` 并轮询。
 7. **本轮新增**：`get_orca_agent_compat(force=True)` 调 `orca agent installed --json`；只有 `state=available` 才继续。
-   - 未安装/未列出 → 400，说明哪个 Agent 不可直发及替代渠道；
+   - 工作台未接入 → 400「未接入」；已接入但本机未安装/未授权 → 400「已支持，但本机当前未安装/不可启动」；两者都必须给出替代渠道，且都不启动任何 Agent；
    - 探测失败 → 503，“无法确认”，不启动任何 Agent；
    - 响应体带 `agent_compat`，便于前端就地展示。
 8. `_ensure_workspace_registered()`：`orca worktree list --json`，找不到才 `orca repo add --kind git|folder`（普通目录不 `git init`、不拷贝）。
@@ -83,15 +112,16 @@
 | DeepSeek | DeepSeek → `dsh` | 是 | 是（终端通道） | **是**：`DSP-4549279` → 终端输出 `CANARY-OK` | `agent installed` 列出 `dsh`；终端句柄回执 | 本机聊天框 / Pachat | 本机可直发（链路已验证） |
 | Claude | Claude → `claude`（原 `Claude Code` 入口合并于此） | 是 | 是（本轮新增） | **是**：`DSP-3485717` → `CANARY-OK` | `agent installed` 列出 `claude`；结构化会话回执 | 本机聊天框 / Pachat | 本机可直发（链路已验证） |
 | Gemini | Gemini | 否 | 否 | — | `agent installed` 未列出 `gemini` | 本机聊天框 / 复制任务包 / Pachat | 不可直发（工作台未接入） |
-| Cursor | Cursor | 否 | 否 | — | `agent installed` 未列出 `cursor` | 本机聊天框 / 复制任务包 | 不可直发 |
-| Kimi | Kimi | 否 | 否 | — | 同上 | 复制任务包 / Pachat | 不可直发 |
+| Cursor | Cursor → `cursor` | 否（本机未安装/未授权） | 是（本轮新增，复用通用链） | 未执行（本机无订阅，按要求不启动） | Orca 1.4.280 注册表：`detectCmd=cursor-agent`、`promptInjectionMode=argv`；`agent installed` 未列出 `cursor` | 本机聊天框 / 复制任务包 / Pachat | 产品已支持；本机不可直发 |
+| Kimi | Kimi → `kimi` | 否（本机未安装/未授权） | 是（本轮新增，复用通用链） | 未执行（本机无订阅，按要求不启动） | Orca 1.4.280 注册表：`detectCmd=kimi`（别名 `kimi-code`）、`promptInjectionMode=stdin-after-start`；`agent installed` 未列出 `kimi` | 本机聊天框 / 复制任务包 / Pachat | 产品已支持；本机不可直发 |
 | WorkBuddy | WorkBuddy | 否 | 否 | — | 同上 | 本机聊天框 | 不可直发 |
 | ChatGPT | ChatGPT | 否 | 否 | — | 同上 | 复制任务包 / Pachat | 不可直发 |
 | Muse | Muse | 否 | 否 | — | 同上 | 复制任务包 / Pachat | 不可直发 |
 
 产品通用行为：
 
-- 有映射的 Agent（Codex / Antigravity / DeepSeek / Claude）在任意机器上都按 `orca agent installed` 的运行时结果决定可用性；没装、没登录、运行器缺失都会落到“不可直发”，探测失败落到“无法确认”。
+- 有映射的六个 Agent（Codex / Antigravity / DeepSeek / Claude / Cursor / Kimi）在任意机器上都按 `orca agent installed` 的运行时结果决定可用性；没装、没登录、运行器缺失落到“本机未安装/未授权”，Orca CLI 缺失落到“不可直发”，探测失败落到“无法确认”。
+- “本机未安装/未授权”只表示这台机器当前不可启动，不会写成“工作台未接入”，也不会允许发送；装好并登录后重新探测即可变为可用。
 - 没有映射的 Agent 永远显示“未接入直发”，不会因为 Provider 出现在别处而被误标为可用。
 - 运行时状态带 120 秒缓存，设置页“重新检测”与派单页“重新检测”可强制刷新。
 
@@ -104,6 +134,7 @@
 - canary 工作区：`.workbench-test/18922/orca-canary-workspace/`（空目录，以 `--kind folder` 注册）。
 - 每条 canary 使用独立提示词，均要求只回复一行 `CANARY-OK`，禁止读写文件、禁止访问项目/卡片/Google/外部数据；一条一个 Agent，不批量 launch。
 - 本轮补验 Codex、Antigravity、DeepSeek 三条真实链路（Claude 上一轮已通过，不重跑）。
+- Cursor / Kimi 本机没有订阅，按任务要求**不启动 canary**；只做注册表 ID/surface 静态核实，并在 API 层验证「本机未安装」会被拦下、不产生会话或派单历史。
 
 ### 5.2 结果总表
 
@@ -165,7 +196,7 @@
 ## 6. UI 行为（本轮实现）
 
 - **设置 → 助手与分工**：Claude 只出现一次；下方新增一行提示，列出已选但“Orca 直发不可用”的助手及原因。
-- **设置 → 连接 Orca**：显示“当前可由 Orca 直发：…”，并逐项列出每个已接入 Agent 的状态（Orca 可直发 / 不可直发 / 无法确认 / 未接入）与原因。
+- **设置 → 连接 Orca**：显示“当前可由 Orca 直发：…”，并逐项列出每个已接入 Agent 的状态（Orca 可直发 / 本机未安装/未授权 / 不可直发 / 无法确认 / 未接入）与原因。浏览器实测：Cursor、Kimi 显示“本机未安装/未授权”，可用列表仍只有 Codex/Antigravity/DeepSeek/Claude。
 - **派单 → 执行 Agent**：切到“Orca 本地直发”时，不可直发的 chip 变虚线并标注状态，点击会弹出原因而不是选中；已选但不可用的会被移出并提示“仍可用本机聊天框派单”。浏览器实测：在默认通道同时选 Claude 与 Gemini 后切到 Orca，只保留 Codex/Claude，Gemini 变为“未接入”且未选中。
 - **派单提示条**：说明 Orca 可直接唤起哪些 Agent、其它 Agent 走本机聊天框/Pachat，并提供“重新检测”。
 - **发送按钮**：没有可用目标时禁用并带 reason tooltip；服务端同样二次校验，前后端不会给出不一致的“可用”。
@@ -181,13 +212,14 @@
 - `python -m py_compile workbench/*.py`：通过。
 - `node --check workbench/static/{app,onboarding,action_canvas}.js`：通过。
 - DOM ID 对照（app.js 使用的 153 个 id 均存在于 index.html）：通过。
-- 新增 `workbench/tests/orca_agent_compat_test.py`：覆盖旧值归一、四个 Agent 的可用/不可用/无法确认/未接入、派单闸门、test-mode canary 边界、启动命令拼装；输出 `ORCA_AGENT_COMPAT_TEST_OK`。
-- 新增 `workbench/tests/orca_agent_compat_browser_test.py`：Edge headless 复核设置页去重、兼容矩阵、派单提示与按钮状态，控制台错误 0。
+- 新增 `workbench/tests/orca_agent_compat_test.py`：覆盖旧值归一、六个 Agent 的可用/本机未安装/无法确认/未接入、Cursor/Kimi 映射、派单闸门、test-mode canary 边界、启动命令拼装；输出 `ORCA_AGENT_COMPAT_TEST_OK`。
+- 新增 `workbench/tests/orca_agent_compat_browser_test.py`：Edge headless 复核设置页去重、兼容矩阵（含 Cursor/Kimi 本机未安装）、派单提示与按钮状态，控制台错误 0。
 
 ## 8. 未解决与限制
 
-1. 四条映射 Agent 均已实测默认链路；未覆盖非默认 model/effort 组合、Antigravity 在 chat 不可用时的终端回退，以及长任务的完成态。DeepSeek 终端 surface 没有结构化 done 状态，完成与否只能靠终端输出判断。
-2. Claude 的 canary 是本机账号/本机运行器的结果，不能替代其它机器的运行时检测；产品侧仍以 `orca agent installed` 为准。
+1. Codex / Antigravity / DeepSeek / Claude 已实测默认链路；Cursor / Kimi 因本机无订阅**未做真实 canary**，仅静态核实 ID 与注册表，不能宣称其启动链已通。未覆盖非默认 model/effort 组合、Antigravity 在 chat 不可用时的终端回退，以及长任务的完成态；DeepSeek 终端 surface 没有结构化 done 状态，完成与否只能靠终端输出判断。
+2. 四条 canary 都是本机账号/本机运行器的结果，不能替代其它机器的运行时检测；产品侧仍以 `orca agent installed` 为准。
 3. Antigravity 的 `--surface chat`、DeepSeek 的 `orca terminal create` 分支本轮未单独 canary。
 4. 18922 预览里保留了一张合成卡片 `CARD-ORCA-COMPAT` 及其派单历史，用于复核；它不是个人数据。
 5. Orca 侧两条隐藏的临时 folder project 注册记录与三条 done 状态的 canary 会话历史无法用 CLI 安全删除，按残留继续隐藏，需要时可在 Orca 图形界面里手动清理。
+6. Cursor/Kimi 的 ID 与 surface 证据取自本机 Orca 1.4.280 安装包；换版本后仍以运行时 `orca agent installed` 与真实 launch 回执为准，不能用本报告的静态结论替代。

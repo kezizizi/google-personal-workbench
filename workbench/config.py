@@ -314,12 +314,24 @@ WEB_AGENTS = {"ChatGPT", "Muse"}
 # `orca agent installed --json` 判定，见 orca_service.get_orca_agent_compat。
 # 「Claude Code」在设置里合并为「Claude」：两者在工作台落到同一规范标识，
 # 旧设置在读取时由 onboarding.normalize_assistant_keys 归一。
-ORCA_SUPPORTED_AGENTS = ["Codex", "Antigravity", "DeepSeek", "Claude"]
+ORCA_SUPPORTED_AGENTS = ["Codex", "Antigravity", "DeepSeek", "Claude", "Cursor", "Kimi"]
 ORCA_AGENT_ID_MAP = {
     "Codex": "codex",
     "Antigravity": "antigravity",
     "DeepSeek": "dsh",
     "Claude": "claude",
+    "Cursor": "cursor",
+    "Kimi": "kimi",
+}
+# 证据：Orca 1.4.280 安装包 resources/app.asar 中
+# src/shared/agent-launch/catalog/tui-agent-config.ts 的 TUI_AGENT_CONFIG_SOURCE：
+#   cursor: {detectCmd: "cursor-agent", promptInjectionMode: "argv", preflightTrust: "cursor"}
+#   kimi:   {detectCmd: "kimi", detectCmdAliases: ["kimi-code"],
+#            promptInjectionMode: "stdin-after-start", preflightTrust: "kimi"}
+# 这里只用于「本机未安装」时给用户可执行的安装/登录提示，不参与可用性判定。
+ORCA_AGENT_CLI_HINTS = {
+    "Cursor": "cursor-agent",
+    "Kimi": "kimi（或 kimi-code）",
 }
 # 不走 Orca 直发时仍可用的渠道（禁用组合时不要丢掉这些选择）。
 ORCA_FALLBACK_CHANNELS = ["本机 Agent 聊天框", "复制任务包手动粘贴", "Pachat 群聊"]

@@ -31,6 +31,8 @@ with sync_playwright() as p:
     page.wait_for_selector("#settings-orca-agents li", timeout=25000)
     findings["orca_agents_html_present"] = page.eval_on_selector(
         "#settings-orca-agents", "el => el.innerText")
+    findings["supported_but_not_installed"] = all(
+        token in findings["orca_agents_html_present"] for token in ("Cursor", "Kimi", "本机未安装/未授权"))
     page.screenshot(path=str(OUT / "orca-agent-compat-settings.png"), full_page=False)
 
     # 3) 派单页：选 Orca 渠道后给出就地提示；不可直发时不给出可用组合
