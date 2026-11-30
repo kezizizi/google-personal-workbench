@@ -1020,6 +1020,16 @@ function switchDrawerTab(tabName) {
   if (tabName === "dispatch") syncDispatchScopeFromCanvas();
 }
 
+// 只有对应 Google 服务实际连接、具备读写能力时，才把卡片上的关联元数据
+// 当作“已连接远端”。分服务判断，避免只连 Tasks 时 Calendar 卡片也冒充已连接。
+function googleServiceConnected(kind) {
+  const caps = STATE.overview?.google_capabilities;
+  if (caps && typeof caps === "object") {
+    return kind === "event" ? Boolean(caps.calendar) : Boolean(caps.tasks);
+  }
+  return Boolean(STATE.overview?.google_connected);
+}
+
 function renderDrawerBoundChip(p) {
   const chip = $("drawer-bound-chip");
   if (!p.linked_source) {
@@ -1028,7 +1038,8 @@ function renderDrawerBoundChip(p) {
     return;
   }
   const ls = p.linked_source;
-  const kindName = ls.local ? "" : ls.kind === "event" ? "Google 日历" : "Google Tasks";
+  const remoteConnected = !ls.local && googleServiceConnected(ls.kind);
+  const kindName = remoteConnected ? (ls.kind === "event" ? "Google 日历" : "Google Tasks") : "";
   const badge = formatDueBadge(ls.due_at);
   const icon = ls.kind === "event"
     ? WB_ICON("calendar", "icon-sm")
@@ -1039,7 +1050,7 @@ function renderDrawerBoundChip(p) {
     `<span class="bound-name" title="${escapeHtml(ls.source_name || "")}">${escapeHtml(ls.source_name || "未命名条目")}</span>`,
     badge ? `<span class="bound-due ${badge.cls}">${escapeHtml(badge.label)}</span>` : "",
     ls.location ? `<span class="bound-loc" title="${escapeHtml(ls.location)}">${escapeHtml(ls.location)}</span>` : "",
-    !ls.local ? `<span class="bound-sync">${WB_ICON("refresh", "icon-sm")}双向同步</span>` : "",
+    remoteConnected ? `<span class="bound-sync">${WB_ICON("refresh", "icon-sm")}双向同步</span>` : "",
   ].filter(Boolean).join("");
   chip.classList.remove("hidden");
 }
@@ -1086,7 +1097,9 @@ function openProjectDrawer(pid, defaultTab = "progress") {
     $("edit-event-loc-wrap").classList.add("hidden");
     $("edit-time-task-row").classList.remove("hidden");
     $("edit-task-due-wrap").classList.toggle("hidden", lsKind !== "task");
-    const isLocalTask = lsKind === "task" && p.linked_source.local;
+    // 必须归一为布尔值：classList.toggle 的 force 参数只有传真正的布尔才对状态取反，
+    // 传 undefined 会退化成“每次翻转”，导致同一张卡的日期字段隔次出现。
+    const isLocalTask = lsKind === "task" && Boolean(p.linked_source && p.linked_source.local);
     $("edit-task-due-wrap").querySelector("span").textContent = isLocalTask ? "截止日期" : "排期日";
     $("edit-deadline-wrap").classList.toggle("hidden", isLocalTask);
     $("edit-task-due").value = lsKind === "task" ? String(p.linked_source?.due_at || "").slice(0, 10) : "";
@@ -1462,42 +1475,129 @@ function updateDispatchChannelUI() {
   document.dispatchEvent(new Event("workbench:dispatch-channel"));
 }
 
-function renderSimpleMarkdown(mdText) {
-  const escaped = escapeHtml(mdText || "");
-  const lines = escaped.split(/\r?\n/);
-  const out = [];
-  let inList = false;
+function safeMarkdownHref(raw) {
+  const text = String(raw || "")
+    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim();
+  if (!/^https?:\/\//i.test(text)) return "";
+  try {
+    const url = new URL(text);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : "";
+  } catch {
+    return "";
+  }
+}
 
-  const inlineFmt = (s) =>
-    s
-      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-      .replace(/`([^`]+)`/g, "<code>$1</code>");
+function renderMarkdownInline(text) {
+  const stash = [];
+  const keep = (html) => { stash.push(html); return "\u0000" + (stash.length - 1) + "\u0000"; };
+  let out = text;
+  out = out.replace(/`([^`\n]+)`/g, (match, code) => keep(`<code>${code}</code>`));
+  out = out.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, (match, label, url) => {
+    const href = safeMarkdownHref(url);
+    return href ? keep(`<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`) : label;
+  });
+  out = out.replace(/(^|[\s(])(https?:\/\/[^\s<>()]+)/g, (match, lead, url) => {
+    const href = safeMarkdownHref(url);
+    return href ? lead + keep(`<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${url}</a>`) : match;
+  });
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/__([^_]+)__/g, "<strong>$1</strong>");
+  out = out.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+  return out.replace(/\u0000(\d+)\u0000/g, (match, index) => stash[Number(index)] || "");
+}
+
+function renderMarkdownList(tree) {
+  const tag = tree.type === "ol" ? "ol" : "ul";
+  const items = tree.items.map((item) => {
+    const children = (item.children || []).map(renderMarkdownList).join("");
+    return `<li>${renderMarkdownInline(item.text)}${children}</li>`;
+  }).join("");
+  return `<${tag}>${items}</${tag}>`;
+}
+
+function renderSimpleMarkdown(mdText) {
+  const lines = escapeHtml(mdText || "").split(/\r?\n/);
+  const blocks = [];
+  let listStack = [];
+  let para = [];
+  let fence = null;
+  let fenceLines = [];
+
+  const flushPara = () => {
+    if (para.length) {
+      blocks.push({html: `<p>${para.map(renderMarkdownInline).join("<br />")}</p>`});
+      para = [];
+    }
+  };
+
+  const matchList = (line) => {
+    const m = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    if (!m) return null;
+    return {indent: m[1].replace(/\t/g, "    ").length, ordered: /^\d/.test(m[2]), text: m[3]};
+  };
+  const addListItem = (info) => {
+    const type = info.ordered ? "ol" : "ul";
+    while (listStack.length && info.indent < listStack[listStack.length - 1].indent) listStack.pop();
+    const top = listStack[listStack.length - 1];
+    if (top && info.indent === top.indent) {
+      if (top.type === type) { top.items.push({text: info.text, children: []}); return; }
+      listStack.pop();
+    } else if (top && info.indent > top.indent) {
+      const parentItem = top.items[top.items.length - 1];
+      if (parentItem) {
+        const node = {type, indent: info.indent, items: [{text: info.text, children: []}]};
+        parentItem.children = parentItem.children || [];
+        parentItem.children.push(node);
+        listStack.push(node);
+        return;
+      }
+    }
+    const node = {type, indent: info.indent, items: [{text: info.text, children: []}]};
+    const parent = listStack[listStack.length - 1];
+    if (parent) {
+      const parentItem = parent.items[parent.items.length - 1];
+      parentItem.children = parentItem.children || [];
+      parentItem.children.push(node);
+    } else {
+      blocks.push({tree: node});
+    }
+    listStack.push(node);
+  };
 
   for (const line of lines) {
-    const t = line.trim();
-    if (!t) {
-      if (inList) { out.push("</ul>"); inList = false; }
+    if (fence !== null) {
+      if (line.trim().startsWith("```")) {
+        blocks.push({html: `<pre><code>${fenceLines.join("\n")}</code></pre>`});
+        fence = null;
+        fenceLines = [];
+      } else {
+        fenceLines.push(line);
+      }
       continue;
     }
-    if (t === "---" || t === "***") {
-      if (inList) { out.push("</ul>"); inList = false; }
-      out.push("<hr />");
-    } else if (t.startsWith("### ")) {
-      if (inList) { out.push("</ul>"); inList = false; }
-      out.push(`<h3>${inlineFmt(t.slice(4))}</h3>`);
-    } else if (t.startsWith("## ") || t.startsWith("# ")) {
-      if (inList) { out.push("</ul>"); inList = false; }
-      out.push(`<h2>${inlineFmt(t.replace(/^#+\s+/, ""))}</h2>`);
-    } else if (t.startsWith("- ") || t.startsWith("* ")) {
-      if (!inList) { out.push("<ul>"); inList = true; }
-      out.push(`<li>${inlineFmt(t.slice(2))}</li>`);
-    } else {
-      if (inList) { out.push("</ul>"); inList = false; }
-      out.push(`<p>${inlineFmt(t)}</p>`);
+    if (line.trim().startsWith("```")) {
+      flushPara();
+      listStack = [];
+      fence = "open";
+      continue;
     }
+    const listInfo = matchList(line);
+    if (listInfo) { flushPara(); addListItem(listInfo); continue; }
+    listStack = [];
+    const t = line.trim();
+    if (!t) { flushPara(); continue; }
+    if (/^(---|\*\*\*|___)$/.test(t)) { flushPara(); blocks.push({html: "<hr />"}); continue; }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(t);
+    if (heading) {
+      flushPara();
+      const level = Math.min(3, heading[1].length);
+      blocks.push({html: `<h${level}>${renderMarkdownInline(heading[2])}</h${level}>`});
+      continue;
+    }
+    para.push(t);
   }
-  if (inList) out.push("</ul>");
-  return out.join("");
+  flushPara();
+  return blocks.map((block) => (block.tree ? renderMarkdownList(block.tree) : block.html)).join("");
 }
 
 function renderBrief() {
@@ -2170,8 +2270,32 @@ function setWechatCollectStatus(msg, type = "info") {
   else if (type === "success") box.classList.add("is-success");
 }
 
+function syncWechatLogsViewport() {
+  const listEl = $("wechat-logs-list");
+  const collapse = $("wechat-logs-collapse");
+  if (!listEl || !collapse) return;
+  if (!collapse.open) {
+    listEl.style.maxHeight = "";
+    return;
+  }
+  const rows = [...listEl.querySelectorAll(".cat-manage-row")];
+  if (rows.length <= 3) {
+    listEl.style.maxHeight = "";
+    return;
+  }
+  const first = rows[0].getBoundingClientRect();
+  const third = rows[2].getBoundingClientRect();
+  const style = getComputedStyle(listEl);
+  const chrome = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+    + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+  listEl.style.maxHeight = `${Math.ceil(third.bottom - first.top + chrome)}px`;
+}
+
 async function loadWechatLogsIntoImportModal() {
   const listEl = $("wechat-logs-list");
+  const countEl = $("wechat-logs-count");
+  if (countEl) countEl.textContent = "";
+  listEl.style.maxHeight = "";
   listEl.innerHTML = `<div class="meta-text">正在读取最近增量微信记录…</div>`;
   try {
     const res = await apiGet("/api/wechat/recent-logs");
@@ -2212,10 +2336,15 @@ async function loadWechatLogsIntoImportModal() {
       });
       listEl.appendChild(row);
     }
+    if (countEl) countEl.textContent = String(logs.length);
+    syncWechatLogsViewport();
   } catch (err) {
     listEl.innerHTML = `<div class="meta-text">读取失败：${escapeHtml(err.message)}</div>`;
   }
 }
+
+$("wechat-logs-collapse")?.addEventListener("toggle", syncWechatLogsViewport);
+window.addEventListener("resize", () => { if ($("wechat-logs-collapse")?.open) syncWechatLogsViewport(); });
 
 function switchImportTab(tabName) {
   document.querySelectorAll(".itab").forEach((b) => {
@@ -3108,7 +3237,7 @@ function openSourceDetailModal(item) {
   $("src-edit-notes").value = notes;
   $("src-edit-background").value = background;
   $("src-edit-goal").value = goal;
-  $("btn-src-save").textContent = !item.local && STATE.overview?.google_connected
+  $("btn-src-save").textContent = !item.local && googleServiceConnected(item.kind)
     ? "保存修改到 Google" : "保存修改";
   $("btn-src-complete").classList.toggle("hidden", isEvent);
   $("btn-src-board").querySelector("span").textContent = item.bound_project_id ? "打开已绑定卡片" : "上板";
@@ -3274,15 +3403,15 @@ async function sendChatMessage() {
   hist.innerHTML += `<div class="chat-msg chat-user">${escapeHtml(msg)}</div>`;
   const thinking = document.createElement("div");
   thinking.className = "chat-msg chat-ai";
-  thinking.textContent = "思考中…";
+  thinking.innerHTML = renderSimpleMarkdown("思考中…");
   hist.appendChild(thinking);
   hist.scrollTop = hist.scrollHeight;
   await withButtonBusy($("btn-send-chat"), "发送中…", async () => {
     try {
       const res = await apiPost("/api/llm/chat", { message: msg });
-      thinking.textContent = res.reply || "无响应";
+      thinking.innerHTML = renderSimpleMarkdown(res.reply || "无响应");
     } catch (err) {
-      thinking.textContent = `出错：${err.message}`;
+      thinking.innerHTML = renderSimpleMarkdown(`出错：${err.message}`);
     }
   });
   hist.scrollTop = hist.scrollHeight;
@@ -3304,9 +3433,13 @@ async function refreshChatModelLabel() {
     const setup = await (await fetch(endpoint)).json();
     const settings = setup.settings || {};
     const provider = settings.builtin_provider || settings.provider;
-    label.textContent = provider && setup.keys?.includes(provider)
-      ? (settings.builtin_model ? `${provider} · ${settings.builtin_model}` : provider)
-      : "未配置主力模型";
+    if (setup.model_label) {
+      label.textContent = setup.model_label;
+    } else if (provider && setup.keys?.includes(provider)) {
+      label.textContent = settings.builtin_model ? `${provider} · ${settings.builtin_model}` : provider;
+    } else {
+      label.textContent = "未配置主力模型";
+    }
   } catch {
     label.textContent = "未配置主力模型";
   }

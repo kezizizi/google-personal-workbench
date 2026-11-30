@@ -1104,6 +1104,11 @@ textarea { resize: vertical; }
 .collapse-box > summary { padding: var(--space-3) var(--space-4); font-size: var(--fs-12); font-weight: var(--fw-medium); color: var(--text-muted); cursor: pointer; user-select: none; }
 .collapse-box > summary:hover { color: var(--text); }
 .collapse-body { padding: 10px 12px 12px; border-top: 1px solid var(--border); }
+.wechat-logs-collapse { margin-top: var(--space-5); }
+.wechat-logs-collapse > summary { display: flex; align-items: center; gap: var(--space-3); }
+.wechat-logs-count { font-size: var(--fs-11); font-weight: var(--fw-medium); color: var(--text-muted); background: var(--surface-alt); border-radius: var(--radius-full); padding: 1px 8px; font-variant-numeric: tabular-nums; }
+.wechat-logs-scroll { max-height: none; overflow-y: auto; padding: var(--space-3) var(--space-4) var(--space-4); margin-top: 0; border-top: 1px solid var(--border); scrollbar-gutter: stable; }
+.wechat-logs-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .agent-pills { display: flex; flex-wrap: wrap; gap: 6px; }
 .inspector-hint { font-size: var(--fs-11); color: var(--text-faint); line-height: 1.5; }
@@ -1178,7 +1183,19 @@ textarea { resize: vertical; }
 .chat-history { flex: 1; overflow-y: auto; margin: 12px 0; display: flex; flex-direction: column; gap: 10px; }
 .chat-msg { padding: 9px 12px; border-radius: 8px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-user { background: var(--accent-soft); align-self: flex-end; max-width: 85%; }
-.chat-ai { background: var(--surface-alt); align-self: flex-start; max-width: 92%; }
+.chat-ai { background: var(--surface-alt); align-self: flex-start; max-width: 92%; white-space: normal; }
+.chat-ai > :first-child { margin-top: 0; }
+.chat-ai > :last-child { margin-bottom: 0; }
+.chat-ai p { margin: 6px 0; }
+.chat-ai h1, .chat-ai h2, .chat-ai h3 { font-size: var(--fs-14); font-weight: var(--fw-semibold); margin: 10px 0 4px; }
+.chat-ai ul, .chat-ai ol { margin: 6px 0; padding-left: 20px; }
+.chat-ai li { margin-bottom: 3px; }
+.chat-ai li > ul, .chat-ai li > ol { margin: 4px 0 0; }
+.chat-ai code { background: var(--surface); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+.chat-ai pre { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; margin: 8px 0; overflow-x: auto; }
+.chat-ai pre code { background: none; padding: 0; }
+.chat-ai a { color: var(--accent); }
+.chat-ai hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
 .chat-input-bar { display: flex; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
 
 .modal { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; }

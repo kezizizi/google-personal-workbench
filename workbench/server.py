@@ -60,6 +60,7 @@ from config import (  # noqa: E402
     PROJECTS_MD,
     PYTHON_EXE,
     REMOTE_REFRESH_STATE,
+    SOURCE_CATEGORY_MAP,
     SOURCE_SYNC_STATUS,
     STATE_LOCK,
     STATIC_DIR,
@@ -353,6 +354,64 @@ def detach_legacy_schedule(card: Dict[str, Any], items: List[Dict[str, Any]]) ->
     return True
 
 
+SCHEDULE_REQUESTS_JSON = PROJECTS_JSON.parent / "schedule_requests.json"
+SCHEDULE_CREATE_LOCK = threading.Lock()
+
+
+def load_schedule_requests() -> Dict[str, Any]:
+    try:
+        doc = load_json(SCHEDULE_REQUESTS_JSON)
+    except FileNotFoundError:
+        return {}
+    entries = doc.get("entries") if isinstance(doc, dict) else None
+    return entries if isinstance(entries, dict) else {}
+
+
+def save_schedule_requests(entries: Dict[str, Any]) -> None:
+    atomic_write_json(SCHEDULE_REQUESTS_JSON, {"version": "1.0", "entries": entries})
+
+
+def resolve_schedule_target(kind: str, category: str = "", container_name: str = "") -> Optional[Dict[str, str]]:
+    """Map a schedule's category onto an existing Google container.
+
+    Private profile reuses the configured 8 calendars / 8 task lists and the
+    existing source→category map (inverted here) so a new schedule lands in the
+    same container its card would be classified under.
+    """
+    allowed = [c["name"] for c in CALENDARS] if kind == "event" else list(TASK_LISTS)
+    if not allowed:
+        return None
+    name = (container_name or "").strip()
+    if name not in allowed:
+        wanted = (category or "").strip()
+        name = next((source for source, cat in SOURCE_CATEGORY_MAP.items()
+                     if cat == wanted and source in allowed), "")
+    if name not in allowed:
+        fallback = "个人安排" if kind == "event" else "我的任务"
+        name = fallback if fallback in allowed else allowed[0]
+    if kind == "event":
+        container_id = next((c["id"] for c in CALENDARS if c["name"] == name), "")
+    else:
+        container_id = str(TASK_LISTS.get(name) or "")
+    if not container_id:
+        return None
+    return {"name": name, "id": container_id}
+
+
+def schedule_row_from_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    kind = record.get("kind")
+    row = {"id": record.get("item_id"), "summary": record.get("name", ""), "kind": kind,
+           "bound_project_id": None}
+    if kind == "event":
+        row.update(cal_id=record.get("container_id", ""), cal_name=record.get("container_name", ""),
+                   raw_start=record.get("due_at", ""), raw_end=record.get("end_at", ""),
+                   location=record.get("location", ""), description=record.get("notes", ""))
+    else:
+        row.update(list_id=record.get("container_id", ""), list_title=record.get("container_name", ""),
+                   due_date=record.get("due_at", ""), notes=record.get("notes", ""))
+    return row
+
+
 def sync_channel_status(available: bool, state: Dict[str, Any]) -> Dict[str, Any]:
     if TEST_MODE or not available:
         return {"state": "disabled", "pending": 0, "last_message": "本地保存"}
@@ -611,6 +670,13 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "drive_sync": sync_channel_status(bool(get_gdrive_bin()), DRIVE_SYNC_STATUS),
         "test_mode": TEST_MODE,
         "google_connected": has_google,
+        # 分服务连接能力：前端据此决定是否显示 Google 来源标签与「双向同步」，
+        # 避免离线/未连接时用卡片上的旧关联元数据冒充已连接。
+        "google_capabilities": {
+            "calendar": bool(get_gcalendar_bin()),
+            "tasks": google_tasks_available(),
+            "drive": bool(get_gdrive_bin()),
+        },
         "time_zone": getattr(effective_time_zone(), "key", None),
         "sync_meta": {
             "google_synced_at": google_ts,
@@ -730,6 +796,32 @@ def run_wechat_follow_up(collection):
                 LOGGER.info("Scheduled proposal analysis could not obtain model output.")
     finally:
         refresh_brief()
+
+
+def store_schedule_fallback(item: Dict[str, Any], client_key: str,
+                            previous: Dict[str, Any]) -> Dict[str, Any]:
+    """Persist a local record when the remote write did not complete."""
+    with STATE_LOCK:
+        items = load_local_schedules()
+        local_id = str((previous or {}).get("local_id") or "") or f"LS-{uuid.uuid4().hex[:10]}"
+        target = next((x for x in items if x.get("id") == local_id), None)
+        if target is None:
+            target = {"id": local_id, "created_at": workbench_now().isoformat(timespec="seconds")}
+            items.append(target)
+        for key in ("name", "kind", "start_at", "end_at", "deadline_at", "background", "goal",
+                    "location", "category"):
+            if item.get(key) is not None:
+                target[key] = item[key]
+        normalize_local_schedule(target)
+        save_local_schedules(items)
+        ledger = load_schedule_requests()
+        ledger[client_key] = {
+            "kind": item["kind"], "name": item["name"], "local_id": local_id,
+            "sync_state": "pending_remote",
+            "created_at": workbench_now().isoformat(timespec="seconds"),
+        }
+        save_schedule_requests(ledger)
+        return target
 
 
 class WorkbenchHandler(BaseHTTPRequestHandler):
@@ -1343,63 +1435,121 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         self.send_json(200, {"ok": True, "categories": cats})
 
     def handle_schedule_create(self, body: Dict[str, Any]) -> None:
-        if not COMMERCIAL or not google_available():
-            self.handle_local_schedule_upsert({**body, "action": "create"})
-            return
-
         item = {key: str(body.get(key) or "").strip()
                 for key in ("kind", "name", "start_at", "end_at", "deadline_at", "background", "goal", "location")}
+        item["category"] = str(body.get("category") or "").strip()
         kind = item["kind"]
-        if not item["name"] or kind not in {"event", "task"}:
+        remote_ready = google_tasks_available() if kind == "task" else bool(get_gcalendar_bin())
+        # 未连接、连接不可用或类型不合法时，沿用既有本地保存与上板链路。
+        if not google_available() or kind not in {"event", "task"} or not remote_ready:
+            self.handle_local_schedule_upsert({**body, "action": "create"})
+            return
+        if not item["name"]:
             self.send_json(400, {"error": "请输入名称并选择日程类型"})
             return
-        normalize_local_schedule(item)
-        notes = schedule_notes(item)
-        targets = onboarding_settings()["google"]
-        if kind == "event":
-            container_id = str(targets["calendar"])
-            start_at, end_at = item["start_at"], item["end_at"]
-            if not end_at or end_at == start_at:
-                self.send_json(400, {"error": "结束时间须晚于开始时间"})
-                return
-            cmd = ["workbench-calendar", "mutate", "create", "--cal", container_id,
-                   "--summary", item["name"], "--start", start_at, "--end", end_at,
-                   "--description", notes, "--location", item["location"], "--json"]
-            if len(start_at) == 10:
-                cmd.append("--all-day")
-            else:
-                zone = getattr(effective_time_zone(), "key", None)
-                if zone:
-                    cmd.extend(["--time-zone", zone])
-        else:
-            preferred = targets["tasks"]
-            cmd = [PYTHON_EXE, str(GTASKS_CLI), "add", "--list", preferred if isinstance(preferred, str) else "@preferred",
-                   "--title", item["name"], "--due", item["deadline_at"], "--notes", notes]
-
-        rc, out, err = run_cmd(cmd, timeout=25)
-        if rc:
-            LOGGER.warning("Google schedule create failed: %s", err[:120])
-            self.send_json(502, {"error": "Google 日程创建失败，请检查连接后重试"})
-            return
         try:
-            result = json.loads(out)
-            item_id = result["id"]
-            if kind == "task":
-                list_id, list_title = result["list_id"], result["list_title"]
-            if not item_id:
-                raise ValueError("Missing remote ID")
-        except (KeyError, TypeError, ValueError):
-            self.send_json(502, {"error": "Google 未返回日程编号，请先刷新确认"})
+            normalize_local_schedule(item)
+        except ValueError:
+            self.send_json(400, {"error": "请检查日期与时间"})
             return
-        row = {"id": item_id, "summary": item["name"], "kind": kind, "bound_project_id": None}
-        if kind == "event":
-            row.update(cal_id=container_id, cal_name="Personal Workbench", raw_start=start_at, raw_end=end_at,
-                       location=item["location"], description=notes)
-        else:
-            row.update(list_id=list_id, list_title=list_title, due_date=item["deadline_at"], notes=notes)
-        patch_google_cache_item_add(kind, row)
-        save_remote_cache_to_disk()
-        self.send_json(200, {"ok": True, "item": row, "google": True})
+        notes = schedule_notes(item)
+
+        client_key = str(body.get("client_key") or "").strip()[:100] or f"anon-{uuid.uuid4().hex[:10]}"
+        # 连点与失败重试共用同一把锁 + 同一个 client_key，保证远端最多建一次。
+        with SCHEDULE_CREATE_LOCK:
+            previous = load_schedule_requests().get(client_key) or {}
+            if previous.get("item_id"):
+                self.send_json(200, {"ok": True, "google": True, "idempotent": True,
+                                     "sync_state": previous.get("sync_state", "synced"),
+                                     "item": schedule_row_from_record(previous)})
+                return
+
+            if COMMERCIAL:
+                targets = onboarding_settings()["google"]
+                if kind == "event":
+                    container_id = str(targets["calendar"])
+                    container_name = "Personal Workbench"
+                else:
+                    preferred = targets["tasks"]
+                    container_id = str(preferred) if isinstance(preferred, str) and preferred else "@preferred"
+                    container_name = "我的任务"
+            else:
+                target = resolve_schedule_target(kind, item["category"], str(body.get("container_name") or ""))
+                if not target:
+                    self.send_json(503, {"error": "未找到可写入的 Google 目标，请检查同步配置后重试"})
+                    return
+                container_id, container_name = target["id"], target["name"]
+
+            start_at = end_at = ""
+            if kind == "event":
+                start_at, end_at = item["start_at"], item["end_at"]
+                if not start_at or not end_at or end_at == start_at:
+                    self.send_json(400, {"error": "结束时间须晚于开始时间"})
+                    return
+
+            if kind == "event":
+                gcal_bin = get_gcalendar_bin() or "workbench-calendar"
+                cmd = [gcal_bin, "mutate", "create", "--cal", container_id,
+                       "--summary", item["name"], "--start", start_at, "--end", end_at,
+                       "--description", notes, "--location", item["location"], "--json"]
+                if len(start_at) == 10:
+                    cmd.append("--all-day")
+                else:
+                    zone = getattr(effective_time_zone(), "key", None)
+                    if zone:
+                        cmd.extend(["--time-zone", zone])
+            else:
+                cmd = [PYTHON_EXE, str(GTASKS_CLI), "add", "--list", container_id,
+                       "--title", item["name"], "--due", item["deadline_at"], "--notes", notes]
+
+            rc, out, err = run_cmd(cmd, timeout=25)
+            item_id = ""
+            if rc == 0:
+                try:
+                    result = json.loads(out)
+                    item_id = str(result.get("id") or "")
+                    if kind == "task" and item_id:
+                        container_id = str(result.get("list_id") or container_id)
+                        container_name = str(result.get("list_title") or container_name)
+                except (KeyError, TypeError, ValueError):
+                    item_id = ""
+
+            if not item_id:
+                # 部分成功：远端没建起来，保留本地记录与重试入口，复用同一个 client_key。
+                local_item = store_schedule_fallback(item, client_key, previous)
+                LOGGER.warning("Google schedule create failed: %s", (err or out or "no remote id")[:160])
+                self.send_json(200, {
+                    "ok": True, "google": False, "sync_state": "pending_remote", "retryable": True,
+                    "local_item": local_item,
+                    "warning": "Google 创建失败，已保留本地记录，可重试同步",
+                })
+                return
+
+            row = {"id": item_id, "summary": item["name"], "kind": kind, "bound_project_id": None}
+            if kind == "event":
+                row.update(cal_id=container_id, cal_name=container_name, raw_start=start_at, raw_end=end_at,
+                           location=item["location"], description=notes)
+            else:
+                row.update(list_id=container_id, list_title=container_name, due_date=item["deadline_at"], notes=notes)
+            patch_google_cache_item_add(kind, row)
+            save_remote_cache_to_disk()
+
+            with STATE_LOCK:
+                ledger = load_schedule_requests()
+                local_id = str(previous.get("local_id") or "")
+                if local_id:
+                    save_local_schedules([x for x in load_local_schedules() if x.get("id") != local_id])
+                ledger[client_key] = {
+                    "kind": kind, "name": item["name"], "item_id": item_id,
+                    "container_id": container_id, "container_name": container_name,
+                    "due_at": start_at if kind == "event" else item["deadline_at"],
+                    "end_at": end_at if kind == "event" else "",
+                    "location": item["location"] if kind == "event" else "",
+                    "notes": notes, "sync_state": "synced",
+                    "created_at": workbench_now().isoformat(timespec="seconds"),
+                }
+                save_schedule_requests(ledger)
+        self.send_json(200, {"ok": True, "item": row, "google": True, "sync_state": "synced"})
 
     def handle_local_schedule_upsert(self, body: Dict[str, Any]) -> None:
         action = (body.get("action") or "create").strip()

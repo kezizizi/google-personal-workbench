@@ -680,6 +680,8 @@ async function showSchedule() {
       </footer>
     </form>`, true);
   byId("schedule-dismiss").onclick = () => dialog.close();
+  // 一次弹窗共用一个幂等键：失败重试沿用同一键，远端最多建一项。
+  const scheduleClientKey = "SCH-" + (crypto.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
   byId("local-date").value = zonedInput(new Date(), zone || browserTimeZone).slice(0, 10);
   const selectedKind = () => dialog.querySelector('[name="schedule-kind"]:checked')?.value || "activity";
   const syncKind = () => {
@@ -729,10 +731,17 @@ async function showSchedule() {
     try {
       if (kind === "ongoing") {
         await request("/api/projects/upsert", {action: "create", ...common, owners: ["用户"]});
+        dialog.close();
       } else {
-        await request("/api/schedules/create", common);
+        const result = await request("/api/schedules/create", {...common, client_key: scheduleClientKey});
+        if (result.google === false && result.sync_state === "pending_remote") {
+          // 远端失败但本地记录已保留，保持弹窗打开，用户可用同一幂等键重试。
+          byId("installation-status").textContent = "已保存到本机，Google 同步未完成，可再次点保存重试。";
+          document.dispatchEvent(new Event("workbench:installation-changed"));
+          return;
+        }
+        dialog.close();
       }
-      dialog.close();
       document.dispatchEvent(new Event("workbench:installation-changed"));
     } catch (error) {
       byId("installation-status").textContent = error.message;
