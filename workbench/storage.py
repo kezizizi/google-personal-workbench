@@ -60,7 +60,7 @@ def get_categories(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def map_source_to_category(source_name: str, categories: List[Dict[str, Any]]) -> str:
-    mapped = SOURCE_CATEGORY_MAP.get(source_name or "")
+    mapped = SOURCE_CATEGORY_MAP.get((source_name or "").strip())
     valid_ids = {c.get("id") for c in categories}
     if mapped and mapped in valid_ids:
         return mapped
@@ -168,7 +168,7 @@ def render_projects_markdown(data: Dict[str, Any]) -> str:
         "# 近期正在推进事务与进度总览（ACTIVE_PROJECTS）",
         "",
         f"> **快照时间**：{data.get('updated_at', '')}",
-        "> **唯一事实源（SSOT）**：Google Drive `Personal_Workbench/01_state/ACTIVE_PROJECTS.md`",
+        "> 此快照由卡片状态自动生成。",
         f"> **版本**：v{data.get('version', '2.0')}",
         "",
     ]
@@ -199,7 +199,7 @@ def render_projects_markdown(data: Dict[str, Any]) -> str:
             loc_str = f" ｜ 地点：{ls['location']}" if ls.get("location") else ""
             lines.append(f"- **绑定日程**：{kind_cn}（{ls.get('source_name', '')}）· {due_str}{loc_str}")
         if p.get("deadline_at"):
-            lines.append(f"- **工作台截止日期**：{p['deadline_at']}")
+            lines.append(f"- **截止日期**：{p['deadline_at']}")
         if p.get("workspace_dir") or p.get("local_file_path"):
             lines.append(f"- **工作区 / 本地路径**：`{p.get('workspace_dir') or p.get('local_file_path')}`")
         if p.get("background"):
@@ -369,7 +369,7 @@ def resolve_wechat_local_path(filename: str, time_str: str) -> str:
 
 def compute_att_id(filename: str, chat: str, time_str: str, local_path: str = "") -> str:
     seed = (local_path or "").strip().lower() or f"{filename}|{chat}|{time_str}"
-    return hashlib.sha1(seed.encode("utf-8", errors="replace")).hexdigest()[:12]
+    return hashlib.sha1(seed.encode("utf-8", errors="replace"), usedforsecurity=False).hexdigest()[:12]
 
 
 def load_manual_uploads() -> List[Dict[str, str]]:

@@ -22,7 +22,6 @@
    - 统一由 **Gemini（Gemini Pro / Antigravity）** 读取最新微信记录，输出每日简报、刷新共享事务进度，并同步更新 Google 日历。
 5. **多 Agent 统合（分层轻集成）**
    - **CLI / 本地工具优先**：目前无 OpenAI API 与 Gemini Pro API 密钥，有本地 CLI 能力的模型与工具通过 CLI 方式调度并回写 Google Drive。
-   - **网页端会员 Agent（如 ChatGPT 网页端、Muse）**：通过 Google Drive 共享上下文 + 工作台一键生成「标准任务包」半自动交接，以及 Pachat 群聊协作，不搭虚拟机与脆弱后台爬虫。
    - **暂不纳入 Codex**（当前无法登录打开）。
 
 ---
@@ -53,7 +52,6 @@ Google Drive/
 
 ### Phase 1-A：跨 Agent 统一用户画像采集与合并（当前阶段）
 1. 制定统一的 6 维度用户画像采集模板（见 [PROFILE_COLLECTION_TEMPLATE.md](file:///C:/workspace/9-vibecoding/谷歌个人工作台/00_profile/PROFILE_COLLECTION_TEMPLATE.md)）。
-2. 通过 Pachat 群「谷歌个人工作台搭建」（`27M_2z8U016qVOlf`）向 `@ChatGPT`、`@Muse`、`@WorkBuddy`、`@DeepSeek` 派发采集任务（暂不询问 Codex）。
 3. 同步盘点本机已有 Skills（`wechat-todo-inspect`、`dangzhibu-*`、`yuanpei-jtfdy-monthly`、`cba-analyzer` 等）补充画像。
 4. 回收各 Agent 返回结果，由 Antigravity 去重消歧，合并生成正式版 `USER_PROFILE.md`、`AGENT_ROUTING.md` 及初始 `ACTIVE_PROJECTS.md/.json`，上传至 Google Drive `Personal_Workbench/00_profile/` 与 `01_state/`。
 

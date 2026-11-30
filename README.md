@@ -1,7 +1,12 @@
 # 个人工作台 · Personal Workbench v2
 
+普通源码默认使用 WORKBENCH_PROFILE=private，便携发行目录默认使用 commercial。私用 Google 同步需要本机 config/google_config.json，可从同目录的示例配置填写。
+
+Windows 发行包启动与 Google 配置见 [发行版使用说明](RELEASE_README.md)。运行 build_release.ps1 生成 dist/personal-workbench.zip。
+
+
 > 面向个人多线事务（学业科研、党务、兼职辅导员、求职实习、工作台基建）的**本地枢纽与多 Agent 协作调度台**。  
-> 默认运行地址：`http://127.0.0.1:18765/`｜技术栈：纯 Python 3 标准库后端 + 原生 HTML / CSS / ESM 前端（零构建依赖）。
+> 私用默认运行地址：`http://127.0.0.1:19065/`｜技术栈：纯 Python 3 标准库后端 + 原生 HTML / CSS / ESM 前端（零构建依赖）。
 
 本文档面向所有在本仓库工作的 AI Agent（Antigravity / WorkBuddy / DeepSeek / Claude Code / Codex 等），用于在 1 分钟内看清系统边界、数据真相源、模块分工、接口与日常运维红线。
 
@@ -18,7 +23,7 @@
 3. **不接入 Gmail**：本项目明确不集成 Gmail 未读邮件。
 4. **独立后台服务托管**：
    - Web 工作台已注册为 Windows 计划任务 `GooglePersonalWorkbench`（登录自启、Interactive Session 1，通过 `workbench/start_workbench.vbs` 拉起 `workbench/server.py`）。
-   - **不要**用 Agent 临时后台命令占住 `18765` 端口；修改后端后，按第 6 节标准命令重启计划任务。
+   - **不要**用 Agent 临时后台命令占住 `19065` 端口；修改后端后，按第 6 节标准命令重启计划任务。
 5. **写入真相源并发安全**：
    - 读写 `01_state/ACTIVE_PROJECTS.json` 优先走工作台 HTTP API；若直接写盘，必须使用 `workbench/storage.py` 的 `atomic_write_json`（内部带 `_WRITE_LOCK` 与 Windows `PermissionError` 重试）。
    - 日历 / Tasks 备注统一遵循四段结构：`[背景]`、`[目标]`、`[进展]`、`[卡点]`，可选附带 `本地文件路径：<绝对路径>`。
@@ -35,7 +40,6 @@
 │   ├── storage.py                 # 原子 JSON 读写、四段备注解析/格式化、MD 渲染、附件与 Skills 扫描
 │   ├── google_sync.py             # Google Calendar / Tasks / Drive 读写与异步回写
 │   ├── llm_service.py             # LLM 统一路由（Gemini REST -> Bohrium Coding Plan -> CLI）、Prompt 与拆卡
-│   ├── pachat_service.py          # Pachat 群列表同步、发单与 05_dispatch_logs 历史沉淀
 │   ├── orca_service.py            # Orca 本地执行底座状态探测与直发派单（Git / 普通目录双模式）
 │   ├── system_picker.py           # Windows 原生文件/文件夹选择器（PowerShell STA）与资源管理器打开
 │   ├── static/                    # 原生前端（index.html / styles.css / app.js）
@@ -65,7 +69,7 @@
 
 ```text
 Google Calendar (gcalendar CLI) ──┐
-Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ Web 工作台 (127.0.0.1:18765)
+Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ Web 工作台 (127.0.0.1:19065)
 01_state/ACTIVE_PROJECTS.json  ───┘          │
        │                                     ▼
        ├──▶ atomic_write_json + render_projects_markdown() ──▶ ACTIVE_PROJECTS.md
@@ -80,15 +84,14 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 
 | 模块 | 关键符号 | 职责 |
 | :--- | :--- | :--- |
-| [config.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/config.py) | `CALENDARS`, `LIST_COLORS`, `DRIVE_IDS`, `setup_logging`, `ensure_proxy_env`, `run_cmd` | 路径/常量配置、`RotatingFileHandler` 日志、注入代理（`http://127.0.0.1:7897`）、解析 CLI 二进制路径 |
-| [storage.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/storage.py) | `atomic_write_json`, `parse_structured_notes`, `format_structured_notes`, `merge_projects_docs`, `load_all_attachments`, `load_local_skills` | 线程安全 JSON 写盘、四段备注解析与拼装、本地 Skills 扫描、微信/原路径附件索引 |
-| [google_sync.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/google_sync.py) | `fetch_google_data`, `sync_projects_to_drive_async`, `sync_dispatch_logs_to_drive_async`, `sync_source_back_async` | 聚合 14 天日程与 Tasks、双向写回、Drive 同步与 `05_dispatch_logs` 自动建目录同步 |
-| [llm_service.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/llm_service.py) | `call_gemini_cli`, `call_gemini_rest_api`, `call_coding_plan_api`, `prefilter_skills`, `analyze_text_to_proposals` | 统一 LLM 入口（Gemini REST 失败自动切换 Bohrium Coding Plan）、Skills 两阶段初筛（最多 14 个）、微信/粘贴文本拆卡 |
-| [attachment_binder.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/attachment_binder.py) | `run_binding`, `decide`, `parse_binding_response`, `list_binding_entries`, `apply_manual_binding` | 采集文件 → 事务卡 LLM 自动绑定：置信度判定、幂等台账、人工补绑 |
-| [pachat_service.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/pachat_service.py) | `fetch_pachat_groups`, `send_pachat_dispatch`, `record_dispatch_history`, `read_dispatch_history` | 通过 Node 22 调用 `~/.pachat/pachat.mjs` 拉取群聊与发单，同时落盘 `generated_prompt` 与 `final_prompt` |
-| [orca_service.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/orca_service.py) | `get_orca_status`, `send_orca_dispatch`, `detect_workspace_mode` | 探测 Orca 运行时与已安装 CLI Agent，按 Git / 普通目录双模式注册工作区并直发拉起 `Codex` / `Antigravity` / `DeepSeek` |
-| [system_picker.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/system_picker.py) | `pick_folder_dialog`, `pick_files_dialog`, `open_in_explorer` | Loopback 限定的 Windows 原生文件夹/多文件选择框及资源管理器定位 |
-| [server.py](file:///C:/workspace/9-vibecoding/谷歌个人工作台/workbench/server.py) | `WorkbenchHandler`, `build_overview`, `_normalize_iso_datetime` | HTTP 静态资源托管与全部 REST API 路由 |
+| [config.py](workbench/config.py) | `CALENDARS`, `LIST_COLORS`, `DRIVE_IDS`, `setup_logging`, `ensure_proxy_env`, `run_cmd` | 路径/常量配置、`RotatingFileHandler` 日志、注入代理（`http://127.0.0.1:7897`）、解析 CLI 二进制路径 |
+| [storage.py](workbench/storage.py) | `atomic_write_json`, `parse_structured_notes`, `format_structured_notes`, `merge_projects_docs`, `load_all_attachments`, `load_local_skills` | 线程安全 JSON 写盘、四段备注解析与拼装、本地 Skills 扫描、微信/原路径附件索引 |
+| [google_sync.py](workbench/google_sync.py) | `fetch_google_data`, `sync_projects_to_drive_async`, `sync_dispatch_logs_to_drive_async`, `sync_source_back_async` | 聚合 14 天日程与 Tasks、双向写回、Drive 同步与 `05_dispatch_logs` 自动建目录同步 |
+| [llm_service.py](workbench/llm_service.py) | `call_gemini_cli`, `call_gemini_rest_api`, `call_coding_plan_api`, `prefilter_skills`, `analyze_text_to_proposals` | 统一 LLM 入口（Gemini REST 失败自动切换 Bohrium Coding Plan）、Skills 两阶段初筛（最多 14 个）、微信/粘贴文本拆卡 |
+| [attachment_binder.py](workbench/attachment_binder.py) | `run_binding`, `decide`, `parse_binding_response`, `list_binding_entries`, `apply_manual_binding` | 采集文件 → 事务卡 LLM 自动绑定：置信度判定、幂等台账、人工补绑 |
+| [orca_service.py](workbench/orca_service.py) | `get_orca_status`, `send_orca_dispatch`, `detect_workspace_mode` | 探测 Orca 运行时与已安装 CLI Agent，按 Git / 普通目录双模式注册工作区并直发拉起 `Codex` / `Antigravity` / `DeepSeek` |
+| [system_picker.py](workbench/system_picker.py) | `pick_folder_dialog`, `pick_files_dialog`, `open_in_explorer` | Loopback 限定的 Windows 原生文件夹/多文件选择框及资源管理器定位 |
+| [server.py](workbench/server.py) | `WorkbenchHandler`, `build_overview`, `_normalize_iso_datetime` | HTTP 静态资源托管与全部 REST API 路由 |
 
 ### 3.3 多模型 LLM 路由与容错
 
@@ -113,15 +116,12 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 ### 3.5 多 Agent 派单与历史沉淀
 
 - **四条通道**：
-  - `pachat`（自动发群并 `@Agent`）
   - `orca`（直发 Orca 本地执行底座：支持 `Codex`、`Antigravity`、`DeepSeek`，自动识别 Git 仓库与普通本地目录，不拷贝文件、不额外 `git init`。**直发目标以界面选定的「主导 Agent」为准，主导不受支持时直接报错提示，不再默认回落到 `Codex`**）
   - `direct_chat`（复制任务包直贴本机 Agent 聊天框，直读工作区）
   - `web`（ChatGPT 网页端 / Muse 手动上传附件提示）
-- **通道级 Prompt 与 Skill 路由**：`orca` 通道生成的提示词会剥离群聊 `@` 提及与 Pachat 相关内容，候选 Skills 中排除 `pachat` 并优先注入 `orchestration` / `orca-cli`；`pachat` 通道反向排除 Orca 专属 Skill。规则由 `config.CHANNEL_BLOCKED_SKILLS` / `CHANNEL_PREFERRED_SKILLS` 统一维护，`llm_service.sanitize_prompt_for_channel` 做最终兜底清洗。
 - **Orca 启动模型与思考强度（逐 Agent）**：Orca 通道给每个已勾选且受支持的 Agent 各一行「启动模型 + 思考强度」，各自记住、切换主导不丢；直发时取主导 Agent 的设置拼成 `--model` / `--effort`（`--effort` 依赖 `--model`，未选模型时不传）。模型目录来自 `workbench/orca_models.json`，按 mtime 热加载，改完点「刷新模型目录」即时生效。
 - **强度归属按 Agent 区分**：`effort_mode=model` 表示强度已含在模型名里（Antigravity 的 `gemini-4-argon-medium`、DeepSeek），页面只给模型下拉、不再多一个强度框，也不传 `--effort`；`effort_mode=separate` 才会单独选强度（Codex 的 `supported_reasoning_levels`）。未配置时自动判断：模型都带 efforts 就分开选，否则随模型。
 - **模型自动发现**：`discover.type=command` 调 Agent 命令（Antigravity 走 `agy models`，默认缓存 6 小时）；`discover.type=file_json` 读本地模型缓存（Codex 读 `~/.codex/models_cache.json`，取 `slug` / `display_name` / `supported_reasoning_levels`）。都支持「自定义模型 ID」直接填新模型，不需要改代码或重启。目录见 `GET /api/orca/models?refresh=1`。
-- **Prompt 进化沉淀**：每次在 Pachat 发送、直发 Orca 或点击「复制任务包」时，调用 `POST /api/dispatch/pachat`、`POST /api/dispatch/orca` 或 `POST /api/dispatch/log` 记录 `generated_prompt`（AI 初稿）、`final_prompt`（用户微调终稿）及 `user_edited` 标志，写入 `05_dispatch_logs/dispatch_history.jsonl` 与月度 Markdown，并异步上传至 Drive `05_dispatch_logs/`。
 
 ---
 
@@ -130,7 +130,6 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 ### GET 接口
 | 路径 | 说明 |
 | :--- | :--- |
-| `/api/overview?refresh=0\|1` | 聚合日历、Tasks、卡片、分类、附件、Skills、Orca 状态、Pachat 群列表、双轨简报与同步告警 |
 | `/api/orca/status` | 强制刷新并探测 Orca CLI、桌面运行时及本机已安装 Agent 状态 |
 | `/api/orca/models?refresh=0\|1` | 返回各 Orca Agent 的启动模型与思考强度目录（`refresh=1` 强制重新自动发现） |
 | `/api/wechat/recent-logs` | 获取最近 5 份非隔离区微信增量日志路径 |
@@ -150,7 +149,6 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | `/api/wechat/adopt-proposals` | 采纳候选卡，批量创建日历/Task 或追加至已有卡片 |
 | `/api/llm/generate-prompt` | 结合卡片上下文、选中附件、`workspace_dir` 与初筛 Skills 生成派单 Prompt |
 | `/api/llm/chat` | 工作台全局 AI 助手问答 |
-| `/api/dispatch/pachat` / `/api/dispatch/orca` / `/api/dispatch/log` | 发送 Pachat 派单、直发 Orca 执行或记录直聊/网页端任务包（沉淀初稿与终稿） |
 | `/api/handoff/save` | 将外部 Agent 结果落盘至 `04_handoff/` 与 Drive，并可选写入进展 |
 | `/api/attachments/link-local` | 按原路径零拷贝绑定本机文件到卡片与工作台附件索引 |
 | `/api/attachments/bindings/apply` | 人工绑定：按 `sha256` 或 `local_path` 把台账文件挂到指定卡片，状态置 `manual` |
@@ -162,10 +160,9 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 
 ## 5. 本机运行环境与坑点提示
 
-- **Python 解释器**：`C:/Users/example/.workbuddy/binaries/python/envs/wechat/Scripts/python.exe`  
+- **Python 解释器**：启动器探测 Python 3.9+，支持 PATH 和 runtime/python/。子进程使用同一解释器。
   *(注意：该虚拟环境不含 `tkinter`，因此 `system_picker.py` 使用 PowerShell `-NoProfile -STA` 调用 `System.Windows.Forms`)*
-- **Node 22 运行时**：`C:\Users\gzk16\.workbuddy\binaries\node\versions\22.22.2-6\node.exe`  
-  *(注意：Pachat CLI `~/.pachat/pachat.mjs` 必须使用 Node 22，Windows 上 Node 24 会触发 libuv 断言崩溃)*
+- **Node 运行时**：从 PATH 或 runtime/ 解析。
 - **Orca 与本机 CLI Agent 底座**：
   - `ORCA_SUPPORTED_AGENTS` 当前支持 `Codex`（`codex`）、`Antigravity`（`antigravity` / `agy v1.5.18`）与 `DeepSeek`（`dsh`）。
   - DeepSeek Harness 在 Orca 中仅支持终端模式（启动 `dsh-tui .`）：全局使用 `@deepseek-harness-tui/dsh-tui@0.20.2` 配合 `@deepseek-ai/dsh@0.2.1-rc.2`，`dsh-tui` profile 默认路由为 Bohrium（`deepseek-v4.1-flash-1017`）。
@@ -179,9 +176,9 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 
 ### 正式实例与开发分工
 
-正式实例由主目录的 `main` 分支提供，固定使用 `http://127.0.0.1:18765/`。这个实例负责真实卡片、微信资料和 Google 同步。登录启动入口沿用 `workbench/start_workbench.vbs`，手动启动使用根目录的批处理。
+正式实例由主目录的 `main` 分支提供，固定使用 `http://127.0.0.1:19065/`。这个实例负责真实卡片、微信资料和 Google 同步。登录启动入口沿用 `workbench/start_workbench.vbs`，手动启动使用根目录的批处理。
 
-正式实例永远持有 18765；测试实例自动从 18766 起挑空闲端口，两者不会互相覆盖。
+正式实例永远持有 19065；隔离测试实例从 18766 起选取空闲端口，跳过私用保留端口。商业安装独立选端口，避开 18765 和 19065。
 
 每个接到代码任务的 Agent 使用独立分支和 Git worktree。派单时把卡片的「工作区目录」设为该 worktree。若多个 Agent 需要改同一个文件，先约定修改范围，由合并人处理冲突。Agent 完成后提交代码，并提供测试结果与提交 ID。合并人复核后把改动合入 `main`，再重启正式实例。
 
@@ -204,7 +201,7 @@ python workbench/server.py
 Personal Workbench running at http://127.0.0.1:18766/ (test, port=auto, data=...\.workbench-test\18766, proxy=direct)
 ```
 
-于是多个 worktree 可以同时直接 `python workbench/server.py`，各拿各的端口，不会互抢，也不会碰到正式实例的 18765。只有需要固定端口时才显式指定（该端口被占用时启动会直接报错退出，不会静默退化）：
+于是多个 worktree 可以同时直接 `python workbench/server.py`，各拿各的端口，不会互抢，也不会碰到正式实例的 19065。只有需要固定端口时才显式指定（该端口被占用时启动会直接报错退出，不会静默退化）：
 
 ```powershell
 $env:WORKBENCH_PORT = "18767"
@@ -212,7 +209,6 @@ $env:WORKBENCH_PORT = "18767"
 
 `/api/health` 返回 `{ok, mode, port, port_source}`，`port_source` 取值 `auto`（自动分配）、`env`（显式指定）或 `default`（正式实例）。
 
-测试实例的数据目录为当前 worktree 下的 `.workbench-test/<端口>/`，每个端口一份，互不干扰，可在网页创建样例卡。Google 读取与回写、Pachat 发送、微信采集等操作在测试模式关闭。Orca 直发可用于主动发起的本地验收。主目录的真实状态文件和附件不复制到测试目录。
 
 在另一终端进入同一个 worktree 运行 smoke test，端口与上一步启动的实例保持一致：
 
@@ -227,12 +223,12 @@ python workbench/tests/smoke_test.py
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\workbench\start_workbench.ps1 -Restart -NoBrowser
-Invoke-RestMethod http://127.0.0.1:18765/api/health
+Invoke-RestMethod http://127.0.0.1:19065/api/health
 ```
 
 ### 查看运行日志
 ```powershell
-Get-Content "e:\Kezi\9-vibecoding\谷歌个人工作台\01_state\workbench.log" -Tail 50
+Get-Content ".\01_state\workbench.log" -Tail 50
 ```
 
 ## Action graph canvas and scoped dispatch

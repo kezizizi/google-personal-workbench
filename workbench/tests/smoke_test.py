@@ -5,7 +5,7 @@
 1. 全部 .py 编译与 app.js 语法、index.html/app.js DOM ID 匹配
 2. server.py 向后兼容导出与结构化备注（含 本地文件路径：）往返
 3. wechat_collector.py 跨进程文件锁
-4. 本地服务 http://127.0.0.1:18765/ 实时接口、示例7 隔离、工作区与派单历史沉淀（并彻底清理测试数据）
+4. 隔离测试端口的实时接口、示例7 隔离、工作区与派单历史沉淀
 """
 
 from __future__ import annotations
@@ -124,7 +124,6 @@ def main() -> int:
     assert parsed["goal"] == "测试目标", parsed
     assert parsed["local_file_path"] == r"E:\Kezi\test_dir", parsed
     print("3. NOTES_AND_EXPORTS_OK")
-    # 3b. 通道感知：Orca 直发以主导 Agent 为准且不含 Pachat 内容；Pachat 反向不带 Orca Skill
     from llm_service import (  # noqa: WPS433
         build_fallback_dispatch_prompt,
         prefilter_skills,
@@ -140,23 +139,15 @@ def main() -> int:
     ch_proj = {"id": "SMOKE-CH", "name": "通道测试", "status": "in_progress"}
     ch_skills = [
         {"name": "orchestration", "description": "Orca worker 编排与 supervision"},
-        {"name": "pachat", "description": "Pachat 群聊轮询与收发"},
         {"name": "todocx", "description": "markdown 转 Word"},
     ]
     p_orca = build_fallback_dispatch_prompt(ch_proj, ["Antigravity", "Codex"], "Antigravity", "做 A", [], ch_skills, "orca")
-    assert "pachat" not in p_orca.lower() and "@Antigravity" not in p_orca and "orchestration" in p_orca, p_orca
-    p_pachat = build_fallback_dispatch_prompt(ch_proj, ["Antigravity", "Codex"], "Antigravity", "做 A", [], ch_skills, "pachat")
-    assert p_pachat.startswith("@Antigravity") and "群聊协作硬规则" in p_pachat, p_pachat
+    assert "@Antigravity" not in p_orca and "orchestration" in p_orca, p_orca
 
-    dirty = "【任务派单】\n- **Pachat 协作硬规则**：@某人\n正文 /pachat 残留\n@Codex 开会"
-    clean = sanitize_prompt_for_channel(dirty, "orca")
-    assert "pachat" not in clean.lower() and "@Codex" not in clean and "开会" in clean, clean
-    assert sanitize_prompt_for_channel(dirty, "pachat") == dirty
-
+    clean = sanitize_prompt_for_channel("【任务派单】\n@Codex 开会", "orca")
+    assert "@Codex" not in clean and "开会" in clean, clean
     orca_pool, _ = prefilter_skills(ch_proj, "编排多 Agent", ch_skills, channel="orca")
-    assert all(s["name"] != "pachat" for s in orca_pool), [s["name"] for s in orca_pool]
-    pachat_pool, _ = prefilter_skills(ch_proj, "群聊收发", ch_skills, channel="pachat")
-    assert all(s["name"] != "orchestration" for s in pachat_pool), [s["name"] for s in pachat_pool]
+    assert "orchestration" in {skill["name"] for skill in orca_pool}
     print("3b. CHANNEL_ROUTING_OK")
 
     # 3c. Orca 模型 / 思考强度目录与启动命令拼装（新增模型只需改 orca_models.json）
@@ -357,11 +348,10 @@ def main() -> int:
     assert st == 200
     assert ov_elapsed < 2.0, f"/api/overview?refresh=0 took too long: {ov_elapsed:.3f}s"
     assert isinstance(ov.get("sync_meta"), dict), ov.get("sync_meta")
-    assert ov.get("pachat_groups") == []
     assert ov.get("drive_sync", {}).get("state") == "disabled"
     assert ov.get("calendar_events") == [] and ov.get("tasks", {}).get("items") == []
     assert isinstance(ov.get("projects"), list)
-    print(f"5. LIVE_OVERVIEW_OK elapsed={ov_elapsed:.3f}s pachat_groups={len(ov['pachat_groups'])} projects={len(ov['projects'])}")
+    print(f"5. LIVE_OVERVIEW_OK elapsed={ov_elapsed:.3f}s projects={len(ov['projects'])}")
 
     # 6. Workspace card + dispatch history (generated vs final prompt) + full cleanup
     temp_pid = "SMOKE-TEST-9991"
@@ -473,7 +463,7 @@ def main() -> int:
 
     # 7. 绑定台账 HTTP 接口（GET 列表 + POST 人工绑定），含清理
     live_pid = "SMOKE-BIND-9992"
-    live_dir = srv.DATA_DIR / "02_inbox" / "wechat"
+    live_dir = srv.WECHAT_DIR
     live_dir.mkdir(parents=True, exist_ok=True)
     live_ledger = live_dir / "_bindings.json"
     live_file = Path(tempfile.mkdtemp(prefix="wb_bind_live_")) / "live.docx"
