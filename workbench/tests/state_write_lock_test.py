@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""v0.2.6 复现：读取句柄与状态文件替换撞车。
+
+现象：工作台保存卡片状态时先写临时文件、再整体替换目标文件；只要还有读句柄
+持有目标文件，替换就报拒绝访问。前端定时刷新、读状态、上传同步、渲染清单
+都会读这份文件，于是保存随机失败。
+
+覆盖：
+1. 外部普通读句柄长期占用：替换必然失败，但必须另存恢复副本并明确报错
+2. 同一进程内的读取端持着句柄时，写入仍然成功（修复前失败，这是复现主线）
+3. 外部进程短暂占用后释放：写入自动重试成功
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "workbench"))
+sys.path.insert(0, str(ROOT))
+
+import storage  # noqa: E402
+
+_HOLD_SCRIPT = (
+    "import sys, time\n"
+    "handle = open(sys.argv[1], 'r', encoding='utf-8')\n"
+    "handle.read(1)\n"
+    "time.sleep(float(sys.argv[2]))\n"
+    "handle.close()\n"
+)
+
+
+class ReadHoldTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.target = self.dir / "ACTIVE_PROJECTS.json"
+        self.target.write_text(json.dumps({"cards": [1]}, ensure_ascii=False), encoding="utf-8")
+
+    def _leftovers(self):
+        return sorted(p.name for p in self.dir.iterdir() if p.name != self.target.name)
+
+    def test_foreign_handle_blocks_replace_but_keeps_recovery_copy(self):
+        """外部普通读句柄一直不放手：重试耗尽后仍要另存副本、明确报错，不留临时件。"""
+        holder = self.target.open("r", encoding="utf-8")
+        try:
+            with patch.object(storage.time, "sleep", return_value=None):
+                with self.assertRaises(storage.StateWriteError) as ctx:
+                    storage.atomic_write_json(self.target, {"cards": [2]})
+        finally:
+            holder.close()
+
+        err = ctx.exception
+        self.assertEqual(err.attempts, len(storage._REPLACE_BACKOFF_SECONDS))
+        self.assertIsNotNone(err.recovery_path)
+        self.assertEqual(
+            json.loads(err.recovery_path.read_text(encoding="utf-8")),
+            {"cards": [2]},
+        )
+        self.assertFalse(any(name.endswith(".tmp") for name in self._leftovers()))
+
+        storage.atomic_write_json(self.target, {"cards": [3]})
+        self.assertEqual(json.loads(self.target.read_text(encoding="utf-8")), {"cards": [3]})
+
+    def test_write_succeeds_while_reader_holds_state_file(self):
+        """同一进程内的读取端持着句柄时，写入必须成功（修复前这里是失败的）。"""
+        with storage.open_state_file(self.target, "r") as handle:
+            self.assertIn("\"cards\"", handle.read())
+            with patch.object(storage.time, "sleep", return_value=None):
+                storage.atomic_write_json(self.target, {"cards": [2]})
+            self.assertEqual(json.loads(self.target.read_text(encoding="utf-8")), {"cards": [2]})
+
+    def test_write_succeeds_after_foreign_process_releases(self):
+        """外部进程短暂占用、随后释放：写入靠重试自动成功，不报错也不留副本。"""
+        holder = subprocess.Popen(
+            [sys.executable, "-c", _HOLD_SCRIPT, str(self.target), "0.4"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.addCleanup(lambda: holder.poll() is None and holder.kill())
+        time.sleep(0.15)
+        started = time.monotonic()
+        storage.atomic_write_json(self.target, {"cards": [4]})
+        elapsed = time.monotonic() - started
+        holder.wait(timeout=10)
+
+        self.assertEqual(holder.returncode, 0)
+        self.assertLess(elapsed, 5.0)
+        self.assertEqual(json.loads(self.target.read_text(encoding="utf-8")), {"cards": [4]})
+        self.assertEqual(self._leftovers(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
