@@ -242,7 +242,29 @@ def configured_path(value: str) -> Path:
 
 
 GOOGLE_TOOLS = GOOGLE_CONFIG.get("tools", {}) if not TEST_MODE else {}
-SKILLS_DIR = configured_path(GOOGLE_CONFIG.get("skills_dir") or "runtime/skills")
+
+
+def _resolve_skills_dir() -> Path:
+    """Resolve the dispatch-skill discovery root.
+
+    Normal runtime - private and commercial alike - always reads the *current*
+    user's .agents/skills under the home directory. Path.home() is resolved by
+    the OS, so no drive, username or developer path is hardcoded and no other
+    Windows user directory is ever scanned. Isolated test/preview instances
+    stay inside their own bounded data directory and never touch the real home.
+
+    Discovery intentionally ignores the legacy skills_dir config field; the
+    config file itself is still parsed for compatibility and never rewritten.
+    """
+    if not TEST_MODE:
+        return Path.home() / ".agents" / "skills"
+    fixture = DATA_DIR / "skills"
+    if not fixture.resolve().is_relative_to(DATA_DIR.resolve()):
+        raise SystemExit("Test skill directory must stay inside the test directory.")
+    return fixture
+
+
+SKILLS_DIR = _resolve_skills_dir()
 GOOGLE_PLUGIN_DIR = configured_path(GOOGLE_TOOLS["plugin_data_dir"]) if GOOGLE_TOOLS.get("plugin_data_dir") else (
     Path.home() / ".gemini" / "antigravity" / "plugin_data"
 )
