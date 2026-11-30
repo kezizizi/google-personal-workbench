@@ -32,6 +32,13 @@ def main():
     expected_brief_dir = config.DATA_DIR / ("briefs" if profile == "commercial" else "03_daily_briefs")
     assert server.BRIEFS_DIR == expected_brief_dir
     assert onboarding.SETTINGS.is_relative_to(config.DATA_DIR)
+    server.BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
+    for day in ("2031-04-04", "2031-04-06", "2031-04-07", "2031-04-08"):
+        (server.BRIEFS_DIR / f"{day}_human.md").unlink(missing_ok=True)
+    config.PROJECTS_JSON.parent.mkdir(parents=True, exist_ok=True)
+    config.PROJECTS_JSON.write_text(json.dumps({"projects": []}), encoding="utf-8")
+    onboarding.SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+    onboarding.SETTINGS.write_text("{}", encoding="utf-8")
 
     # Defaults and persisted mode/time are profile-local and timezone-aware.
     fresh = onboarding.settings()
@@ -71,6 +78,7 @@ def main():
     assert generation_mode == "local_fallback"
     assert_five_sections(fallback_content, server.BRIEF_SECTION_TITLES)
     assert all(f"## {title}\n\n暂无" in fallback_content for title in server.BRIEF_SECTION_TITLES)
+    assert "agent_brief" not in server.build_overview(local_only=True)
 
     # Startup catch-up is due after 09:00, happens once, and respects the user's timezone.
     generated = []

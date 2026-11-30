@@ -535,6 +535,12 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         proj_doc = load_json(PROJECTS_JSON)
         categories = get_categories(proj_doc)
         projects = proj_doc.get("projects", [])
+        with CACHE_LOCK:
+            calendar_fetch_status = dict(GOOGLE_CACHE.get("calendar_fetch_status") or {})
+        if not TEST_MODE and (
+            not has_google or not get_gcalendar_bin() or google_ts <= 0.0 or time.time() - google_ts >= 180.0
+        ):
+            calendar_fetch_status = {}
         dirty = False
 
         for p in projects:
@@ -585,6 +591,11 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
                         p["workspace_dir"] = parsed["local_file_path"]
                 ls["last_remote_notes"] = remote_notes
                 dirty = True
+
+        if _reconcile_calendar_binding_deletions(
+            projects, events, calendar_fetch_status, now=workbench_now()
+        ):
+            dirty = True
 
         if dirty:
             proj_doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
@@ -637,13 +648,10 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
     assistant_agents = list(dict.fromkeys(
         assistant_map[key] for key in (preferences.get("tools") or []) if key in assistant_map))
     human_brief = read_latest_matching(BRIEFS_DIR, "*_human.md")
-    agent_brief = read_latest_matching(BRIEFS_DIR, "*_agent.md")
     today = workbench_now().date().isoformat()
     if COMMERCIAL:
         if human_brief and not human_brief["filename"].startswith(today):
             human_brief = None
-        if agent_brief and not agent_brief["filename"].startswith(today):
-            agent_brief = None
     collection_start = wechat_collection_start()
     att_raw = read_latest_matching(WECHAT_DIR, "*_attachments.md")
     attachments = load_all_attachments()
@@ -659,7 +667,6 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "calendar_events": events,
         "tasks": tasks_data,
         "human_brief": human_brief,
-        "agent_brief": agent_brief,
         "messages_mode": "auto" if (
             (preferences.get("wechat") and preferences.get("wechat_automation")
              and preferences.get("frequency") != "manual") if COMMERCIAL
@@ -700,6 +707,64 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
 
 def _normalize_iso_datetime(val: str) -> str:
     return normalize_schedule_time((val or "").strip())
+
+
+def _mark_calendar_binding_deleted(projects, item_id: str, container_id: str, deleted: bool = True) -> bool:
+    """Keep the card's source relation while recording a confirmed remote deletion."""
+    changed = False
+    stamp = workbench_now().isoformat(timespec="seconds")
+    for project in projects:
+        source = project.get("linked_source")
+        if (not isinstance(source, dict) or source.get("local")
+                or source.get("kind") != "event"
+                or str(source.get("item_id") or "") != str(item_id)
+                or str(source.get("container_id") or container_id) != str(container_id)):
+            continue
+        if deleted:
+            if not source.get("calendar_event_deleted"):
+                source["calendar_event_deleted"] = True
+                source["calendar_event_deleted_at"] = stamp
+                changed = True
+        elif source.pop("calendar_event_deleted", None) is not None:
+            source.pop("calendar_event_deleted_at", None)
+            changed = True
+    return changed
+
+
+def _reconcile_calendar_binding_deletions(projects, events, calendar_fetch_status, now=None) -> bool:
+    """Mark missing bindings only for calendars whose current event list succeeded."""
+    now = now or workbench_now()
+    event_map = {(str(event.get("cal_id") or ""), str(event.get("id"))): event for event in events
+                 if event.get("id") and not event.get("local")}
+    today = now.date()
+    through = today + dt.timedelta(days=14)
+    changed = False
+    for project in projects:
+        source = project.get("linked_source")
+        if (not isinstance(source, dict) or source.get("local") or source.get("kind") != "event"
+                or not source.get("item_id")):
+            continue
+        item_id = str(source.get("item_id"))
+        container_id = str(source.get("container_id") or "")
+        if (container_id, item_id) in event_map:
+            if calendar_fetch_status.get(container_id) is not True:
+                continue
+            changed = _mark_calendar_binding_deleted(
+                [project], item_id, container_id, deleted=False) or changed
+            continue
+        if calendar_fetch_status.get(container_id) is not True:
+            continue
+        try:
+            due_raw = str(source.get("due_at") or "")
+            event_day = dt.date.fromisoformat(_compute_event_time_fields(due_raw)[0])
+        except ValueError:
+            continue
+        # google_sync currently asks Google for today through the next 14 days.
+        # Outside that authoritative window an absent event ID is inconclusive.
+        if today <= event_day <= through:
+            changed = _mark_calendar_binding_deleted(
+                [project], item_id, container_id, deleted=True) or changed
+    return changed
 
 
 BRIEF_SECTION_TITLES = (
@@ -2919,15 +2984,16 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
             self.send_json(503, {"error": GOOGLE_CONFIG_ERROR})
             return
 
-        # 保留既有来源绑定约束，不能通过删除来源静默解除卡片关联。
+        # Calendar 日程允许删除，但保留卡片与来源关系并显示删除提示；Tasks
+        # 继续遵守原来的绑定约束，避免改变任务卡完成/归档语义。
         doc = load_json(PROJECTS_JSON)
-        bound = next((p for p in doc.get("projects", [])
-                      if isinstance(p.get("linked_source"), dict)
-                      and not p["linked_source"].get("local")
-                      and p["linked_source"].get("kind") == kind
-                      and str(p["linked_source"].get("item_id") or "") == item_id
-                      and str(p["linked_source"].get("container_id") or container_id) == container_id), None)
-        if bound:
+        bound = [p for p in doc.get("projects", [])
+                 if isinstance(p.get("linked_source"), dict)
+                 and not p["linked_source"].get("local")
+                 and p["linked_source"].get("kind") == kind
+                 and str(p["linked_source"].get("item_id") or "") == item_id
+                 and str(p["linked_source"].get("container_id") or container_id) == container_id]
+        if bound and kind != "event":
             self.send_json(409, {"error": "请先在已绑定的卡片中解除日程关联，再删除来源记录。"})
             return
 
@@ -2944,13 +3010,36 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                 return
             cmd = [PYTHON_EXE, str(GTASKS_CLI), "delete", "--list", container_id, "--task-id", item_id]
             failure = "Google Tasks 删除失败，远端记录和工作台状态均已保留。请检查连接与权限后重试。"
-        rc, _out, _err = run_cmd(cmd, timeout=30)
+        try:
+            rc, _out, _err = run_cmd(cmd, timeout=30)
+        except OSError as exc:
+            LOGGER.warning("Google source delete command could not start: %s", type(exc).__name__)
+            self.send_json(502, {"error": failure})
+            return
         if rc != 0:
             self.send_json(502, {"error": failure})
             return
 
+        if kind == "event" and bound:
+            try:
+                with STATE_LOCK:
+                    current = load_json(PROJECTS_JSON)
+                    projects = current.get("projects", [])
+                    if _mark_calendar_binding_deleted(projects, item_id, container_id):
+                        current["updated_at"] = workbench_now().isoformat(timespec="seconds")
+                        atomic_write_json(PROJECTS_JSON, current)
+                        PROJECTS_MD.write_text(render_projects_markdown(current), encoding="utf-8")
+            except OSError as exc:
+                LOGGER.error("Google Calendar deletion succeeded but card warning could not be saved: %s",
+                             type(exc).__name__)
+                self.send_json(500, {"error": "Google 日程已删除，但关联卡片提示未能保存；请刷新同步状态后重试。"})
+                return
+
         with CACHE_LOCK:
             if kind == "event":
+                deleted_ids = GOOGLE_CACHE.setdefault("deleted_calendar_ids", [])
+                if item_id not in deleted_ids:
+                    deleted_ids.append(item_id)
                 GOOGLE_CACHE["calendar_events"] = [
                     row for row in GOOGLE_CACHE.get("calendar_events", [])
                     if str(row.get("id") or "") != item_id
@@ -2961,6 +3050,11 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                                        if str(row.get("id") or "") != item_id]
                 task_data["counts"] = _recompute_task_counts(task_data["items"])
         save_remote_cache_to_disk()
+        if kind == "event" and bound:
+            try:
+                sync_projects_to_drive_async()
+            except Exception as exc:
+                LOGGER.warning("Calendar deletion card sync failed: %s", type(exc).__name__)
         self.send_json(200, {"ok": True, "kind": kind, "id": item_id, "remote_deleted": True})
 
     def handle_handoff_save(self, body: Dict[str, Any]) -> None:

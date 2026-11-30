@@ -881,7 +881,7 @@ body {
   display: flex; gap: 6px; margin: 12px 0;
   border-bottom: 1px solid var(--border); padding-bottom: 8px;
 }
-.dtab, .btab, .itab {
+.dtab, .itab {
   background: none; border: none;
   padding: 9px 12px 8px;
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
@@ -890,8 +890,8 @@ body {
   border-bottom: 2px solid transparent;
   transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
 }
-.dtab:hover, .btab:hover, .itab:hover { color: var(--text); background: var(--surface-alt); }
-.dtab.active, .btab.active, .itab.active {
+.dtab:hover, .itab:hover { color: var(--text); background: var(--surface-alt); }
+.dtab.active, .itab.active {
   color: var(--text);
   background: transparent;
   border-bottom-color: var(--text);
@@ -1333,6 +1333,19 @@ textarea { resize: vertical; }
   cursor: pointer;
 }
 .remote-missing-badge:hover { background: var(--warn-border); }
+
+.card-source-warning {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid #facc15;
+  border-radius: 8px;
+  background: #fef3c7;
+  color: #854d0e;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 
 .toast {
   position: fixed; bottom: 20px; right: 20px; z-index: 90;
