@@ -241,6 +241,7 @@ def call_openai_compatible(prompt, base_url, model, api_key, timeout):
     from onboarding import NoRedirect
     try:
         base = urllib.parse.urlsplit(base_url)
+        _ = base.port
     except ValueError:
         return False, "OPENAI_BASE_URL 格式无效", ""
     loopback = base.hostname in {"127.0.0.1", "localhost", "::1"}
@@ -254,18 +255,50 @@ def call_openai_compatible(prompt, base_url, model, api_key, timeout):
     endpoint = base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         endpoint += "/chat/completions"
-    request = urllib.request.Request(endpoint, json.dumps(payload).encode(), headers=headers)
     handlers = [NoRedirect()]
     if loopback:
         handlers.append(urllib.request.ProxyHandler({}))
     try:
+        request = urllib.request.Request(endpoint, json.dumps(payload).encode(), headers=headers)
         with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as response:
-            output = json.load(response)["choices"][0]["message"]["content"]
-        if isinstance(output, str) and output.strip():
-            return True, output.strip(), model
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
-        return False, "OpenAI 兼容模型暂不可用", ""
-    return False, "OpenAI 兼容模型未返回正文", ""
+            data = json.loads(response.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        messages = {
+            401: "模型认证失败，请在设置中检查主力模型密钥。",
+            403: "模型服务拒绝了请求，请检查密钥权限或账户额度。",
+            404: "模型接口地址或模型名称不存在，请检查设置中的接口地址和模型名称。",
+            429: "模型服务限流或额度不足，请稍后重试或检查账户额度。",
+        }
+        if exc.code >= 500:
+            return False, f"模型服务暂时异常（HTTP {exc.code}），请稍后重试。", ""
+        return False, messages.get(exc.code, f"模型服务返回 HTTP {exc.code}，请检查主力模型配置。"), ""
+    except (TimeoutError, socket.timeout):
+        return False, "连接主力模型超时，请检查网络后重试。", ""
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            return False, "连接主力模型超时，请检查网络后重试。", ""
+        if isinstance(reason, ssl.SSLError):
+            return False, "与主力模型建立安全连接失败，请检查网络或接口地址。", ""
+        if isinstance(reason, socket.gaierror):
+            return False, "无法解析主力模型服务地址，请检查接口地址和网络。", ""
+        return False, "无法连接主力模型服务，请检查接口地址和网络。", ""
+    except ssl.SSLError:
+        return False, "与主力模型建立安全连接失败，请检查网络或接口地址。", ""
+    except OSError:
+        return False, "无法连接主力模型服务，请检查接口地址和网络。", ""
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False, "模型服务返回了无法解析的响应，请检查接口地址是否指向兼容的聊天接口。", ""
+    except ValueError:
+        return False, "模型接口地址无效，请检查设置中的主力模型接口地址。", ""
+    choices = data.get("choices") if isinstance(data, dict) else None
+    message = (choices[0].get("message") or {}) if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    output = message.get("content") if isinstance(message, dict) else None
+    if isinstance(output, list):
+        output = "".join(str(part.get("text") or "") for part in output if isinstance(part, dict))
+    if isinstance(output, str) and output.strip():
+        return True, output.strip(), model
+    return False, "模型服务已响应，但没有返回可识别的正文；请检查模型名称与接口兼容性。", ""
 
 
 def call_llm_with_meta(
@@ -629,7 +662,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
 {log_text}
 ---"""
 
-    ok, llm_out = call_gemini_cli(prompt, timeout=75)
+    ok, llm_out, model_used = call_llm_with_meta(prompt, timeout=75)
     if not ok:
         return {"ok": False, "proposals": [], "error": llm_out[:240]}
 
@@ -685,4 +718,4 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
             "blockers": [str(x).strip() for x in blks if str(x).strip()],
             "local_file_path": str(item.get("local_file_path") or "").strip(),
         })
-    return {"ok": True, "proposals": proposals}
+    return {"ok": True, "proposals": proposals, "model_used": model_used}

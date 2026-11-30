@@ -113,9 +113,13 @@ def exercise_case(case):
     for action, payload in changes.items():
         handler.read_body_json.return_value = payload
         assert call(server.WorkbenchHandler.do_POST, "/api/settings/" + action)[0] == 200
+    handler.read_body_json.return_value = {"mode": "wechat", "time": "08:30"}
+    assert call(server.WorkbenchHandler.do_POST, "/api/settings/brief")[0] == 200
     _, preferences = call(server.WorkbenchHandler.do_GET, "/api/settings")
     assert preferences["settings"]["builtin_model"] == "fixture-model"
     assert preferences["settings"]["message_source"] == "manual"
+    assert preferences["settings"]["brief_mode"] == "wechat"
+    assert preferences["settings"]["brief_time"] == "08:30"
     assert preferences["time_zone"] == "Asia/Shanghai"
     assert server.build_overview(local_only=True)["assistant_agents"] == ["Codex", "Gemini"]
     assert before == [p.read_bytes() for p in protected]

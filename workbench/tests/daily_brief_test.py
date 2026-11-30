@@ -1,0 +1,149 @@
+"""Synthetic schedule, mode, format, and profile isolation checks for briefs."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "workbench"))
+sys.path.insert(0, str(ROOT))
+
+
+def assert_five_sections(text: str, titles):
+    for title in titles:
+        assert text.count(f"## {title}") == 1, (title, text)
+    assert len([line for line in text.splitlines() if line.startswith("## ")]) == 5, text
+
+
+def main():
+    import config
+    import onboarding
+    import server
+
+    profile = os.environ.get("WORKBENCH_PROFILE", "private")
+    assert config.TEST_MODE and config.WORKBENCH_PROFILE == profile
+    assert config.DATA_DIR == ROOT / ".workbench-test" / str(config.PORT)
+    expected_brief_dir = config.DATA_DIR / ("briefs" if profile == "commercial" else "03_daily_briefs")
+    assert server.BRIEFS_DIR == expected_brief_dir
+    assert onboarding.SETTINGS.is_relative_to(config.DATA_DIR)
+
+    # Defaults and persisted mode/time are profile-local and timezone-aware.
+    fresh = onboarding.settings()
+    assert fresh["brief_mode"] == "daily" and fresh["brief_time"] == "09:00", fresh
+    assert onboarding.save_step("brief", {"mode": "daily", "time": "09:00"}) == {
+        "brief_mode": "daily", "brief_time": "09:00",
+    }
+    onboarding.save_step("brief", {"mode": "off", "time": "09:00"})
+    assert onboarding.settings()["brief_mode"] == "off"
+    onboarding.save_step("brief", {"mode": "wechat", "time": "09:00"})
+    onboarding.save_step("brief", {"mode": "daily", "time": "09:00"})
+    onboarding.update_settings(time_zone="Asia/Shanghai")
+    local_now = server.workbench_now()
+    assert getattr(local_now.tzinfo, "key", None) == "Asia/Shanghai"
+
+    previous_date = "2031-04-04"
+    server.BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
+    historical = server.BRIEFS_DIR / f"{previous_date}_human.md"
+    historical.write_text("synthetic historical brief", encoding="utf-8")
+    historical_before = historical.read_bytes()
+
+    # Both model and local fallback are normalized to five exact headings.
+    empty_context = ([], [], {"items": []}, [], [], "")
+    model_text = "\n\n".join(f"## {title}\n\n" + ("model section" if i == 0 else "")
+                              for i, title in enumerate(server.BRIEF_SECTION_TITLES))
+    with patch.object(server, "_brief_context", return_value=empty_context), \
+            patch.object(server, "call_llm_with_meta", return_value=(True, model_text, "fixture-model")):
+        model_content, generation_mode = server._build_brief_content(
+            dt.datetime(2031, 4, 5, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai")))
+    assert generation_mode == "llm"
+    assert_five_sections(model_content, server.BRIEF_SECTION_TITLES)
+    assert "暂无" in model_content
+    with patch.object(server, "_brief_context", return_value=empty_context), \
+            patch.object(server, "call_llm_with_meta", return_value=(False, "fixture unavailable", "")):
+        fallback_content, generation_mode = server._build_brief_content(
+            dt.datetime(2031, 4, 5, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai")))
+    assert generation_mode == "local_fallback"
+    assert_five_sections(fallback_content, server.BRIEF_SECTION_TITLES)
+    assert all(f"## {title}\n\n暂无" in fallback_content for title in server.BRIEF_SECTION_TITLES)
+
+    # Startup catch-up is due after 09:00, happens once, and respects the user's timezone.
+    generated = []
+
+    def fixture_build(now):
+        generated.append(now.date().isoformat())
+        return model_content, "llm"
+
+    with patch.object(server, "_build_brief_content", side_effect=fixture_build):
+        before_target = dt.datetime(2031, 4, 6, 8, 59, tzinfo=ZoneInfo("Asia/Shanghai"))
+        assert server.run_daily_brief_schedule(before_target, startup=True)["skipped"] == "not_due"
+        missed_start = dt.datetime(2031, 4, 6, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+        first = server.run_daily_brief_schedule(missed_start, startup=True)
+        second = server.run_daily_brief_schedule(missed_start, startup=True)
+        assert first["ok"] and second["skipped"] == "already_generated"
+        at_target = dt.datetime(2031, 4, 7, 9, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+        assert server.run_daily_brief_schedule(at_target)["ok"]
+        concurrent_target = dt.datetime(2031, 4, 8, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            concurrent = list(pool.map(
+                lambda _index: server.run_daily_brief_schedule(concurrent_target, startup=True), range(6)))
+    assert generated == ["2031-04-06", "2031-04-07", "2031-04-08"], generated
+    assert sum(bool(result.get("ok") and result.get("mode")) for result in concurrent) == 1, concurrent
+    assert all(result.get("ok") or result.get("skipped") == "already_generated" for result in concurrent)
+    assert (server.BRIEFS_DIR / "2031-04-06_human.md").is_file()
+    assert (server.BRIEFS_DIR / "2031-04-07_human.md").is_file()
+
+    # WeChat mode updates one date file only after a successful non-empty collection.
+    onboarding.save_step("brief", {"mode": "wechat", "time": "09:00"})
+    log_path = config.WECHAT_DIR / "fixture_wechat_raw.md"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("synthetic new message", encoding="utf-8")
+    base = {"ok": True, "total_messages": 1, "md_path": str(log_path)}
+    source_generated = []
+
+    def fixture_source_build(now):
+        source_generated.append(now.date().isoformat())
+        return model_content, "llm"
+
+    with patch.object(server, "_build_brief_content", side_effect=fixture_source_build):
+        assert server.maybe_generate_brief_from_collection({**base, "total_messages": 0})["skipped"] == "empty"
+        assert server.maybe_generate_brief_from_collection({**base, "ok": False})["skipped"] == "empty"
+        assert server.maybe_generate_brief_from_collection({"ok": True, "total_messages": 1})["skipped"] == "no_log"
+        outside = config.DATA_DIR / "outside_wechat_raw.md"
+        outside.write_text("synthetic", encoding="utf-8")
+        assert server.maybe_generate_brief_from_collection({"ok": True, "total_messages": 1,
+            "md_path": str(outside)})["skipped"] == "outside_wechat"
+        first_wx = server.maybe_generate_brief_from_collection(base)
+        second_wx = server.maybe_generate_brief_from_collection(base)
+        assert first_wx["ok"] and second_wx["ok"]
+    today_path = server.BRIEFS_DIR / f"{server.workbench_now().date().isoformat()}_human.md"
+    assert today_path.is_file()
+    assert len(source_generated) == 2
+    assert [p.name for p in server.BRIEFS_DIR.glob("*_human.md")].count(today_path.name) == 1
+
+    failed_handler = Mock(spec=server.WorkbenchHandler)
+    with patch.object(server, "run_cmd", return_value=(1, json.dumps({**base, "ok": False}), "")), \
+            patch.object(server, "maybe_generate_brief_from_collection") as generated_from_collect:
+        server.WorkbenchHandler.handle_collect_wechat(failed_handler, {"mode": "since_last"})
+        generated_from_collect.assert_not_called()
+
+    # Switching to off stops both trigger paths and preserves all existing files.
+    onboarding.save_step("brief", {"mode": "off", "time": "09:00"})
+    before_files = {p.name: p.read_bytes() for p in server.BRIEFS_DIR.glob("*_human.md")}
+    with patch.object(server, "_build_brief_content", side_effect=AssertionError("off mode generated")):
+        assert server.run_daily_brief_schedule(
+            dt.datetime(2031, 4, 8, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai")), startup=True)["skipped"] == "mode"
+        assert server.maybe_generate_brief_from_collection(base)["skipped"] == "mode"
+    after_files = {p.name: p.read_bytes() for p in server.BRIEFS_DIR.glob("*_human.md")}
+    assert before_files == after_files
+    assert historical.read_bytes() == historical_before
+    print(f"DAILY_BRIEF_MODES_AND_ISOLATION_OK profile={profile} path={server.BRIEFS_DIR}")
+
+
+if __name__ == "__main__":
+    main()

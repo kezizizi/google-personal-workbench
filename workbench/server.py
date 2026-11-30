@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import datetime as dt
 import hashlib
 import json
@@ -89,6 +90,7 @@ from config import (  # noqa: E402
     workbench_now,
 )
 from google_sync import (  # noqa: E402
+    _recompute_task_counts,
     _compute_event_time_fields,
     fetch_google_data,
     get_cached_google_data,
@@ -700,9 +702,83 @@ def _normalize_iso_datetime(val: str) -> str:
     return normalize_schedule_time((val or "").strip())
 
 
-def refresh_brief():
-    today_str = workbench_now().date().isoformat()
-    now_str = workbench_now().strftime("%Y-%m-%d %H:%M")
+BRIEF_SECTION_TITLES = (
+    "① 今日与 48h 日程速览",
+    "② 今日行动建议",
+    "③ 需你拍板 / 回复",
+    "④ 新增硬 DDL / 突发变动",
+    "⑤ 自动执行回执",
+)
+BRIEF_THREAD_LOCK = threading.Lock()
+
+
+@contextmanager
+def _brief_generation_lock():
+    lock_path = DATA_DIR / "runtime" / "brief-generation.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with BRIEF_THREAD_LOCK:
+        with lock_path.open("a+b") as lock_file:
+            lock_file.seek(0, os.SEEK_END)
+            if lock_file.tell() == 0:
+                lock_file.write(b"\0")
+                lock_file.flush()
+            lock_file.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                while True:
+                    try:
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.1)
+            else:
+                import fcntl
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                lock_file.seek(0)
+                if os.name == "nt":
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _normalize_brief_sections(raw: str) -> str:
+    text = str(raw or "").replace("\r\n", "\n").strip()
+    headings = list(re.finditer(r"^#{1,3}\s+(.+?)\s*$", text, flags=re.MULTILINE))
+    sections: List[List[str]] = [[] for _ in BRIEF_SECTION_TITLES]
+    if headings:
+        preamble = text[:headings[0].start()].strip()
+        if preamble and "简报" not in preamble:
+            sections[0].append(preamble)
+        next_index = 0
+        for pos, heading in enumerate(headings):
+            label = heading.group(1).strip()
+            body_end = headings[pos + 1].start() if pos + 1 < len(headings) else len(text)
+            body = text[heading.end():body_end].strip()
+            marker = re.match(r"^(?:[①②③④⑤]|[1-5][.、])", label)
+            if marker:
+                index = "①②③④⑤".find(label[0]) if label[0] in "①②③④⑤" else int(label[0]) - 1
+            elif "简报" in label and not body:
+                continue
+            else:
+                while next_index < len(sections) and sections[next_index]:
+                    next_index += 1
+                index = min(next_index, len(sections) - 1)
+            if body and 0 <= index < len(sections):
+                sections[index].append(body)
+                next_index = max(next_index, index + 1)
+    elif text:
+        sections[0].append(text)
+    rendered = []
+    for title, parts in zip(BRIEF_SECTION_TITLES, sections):
+        body = "\n\n".join(parts).strip() if parts else "暂无"
+        rendered.append(f"## {title}\n\n{body}")
+    return "\n\n".join(rendered) + "\n"
+
+
+def _brief_context(now):
     doc = load_json(PROJECTS_JSON)
     active_cards = [
         {
@@ -732,46 +808,138 @@ def refresh_brief():
         if wx_files:
             latest_wx_snip = wx_files[0].read_text(encoding="utf-8", errors="ignore")[-5000:]
 
+    return active_cards, events, tasks_data, cal_snip, task_snip, latest_wx_snip
+
+
+def _build_brief_content(now):
+    now_str = now.strftime("%Y-%m-%d %H:%M")
+    active_cards, events, tasks_data, cal_snip, task_snip, latest_wx_snip = _brief_context(now)
     actor = "用户" if COMMERCIAL else "示例17（Boss）"
-    prompt = f"""你是{actor}的个人工作台简报官。现在时间是 {now_str} {workbench_now().strftime("%z")}。
-请基于以下最新实时数据源，生成一份【1 屏精简人看版实时简报】（Markdown 格式，结论先行，不要套话，不要编造）：
-包含 4 个小节：
-1. **今日硬窗口与紧急截止**（今日日程 + 逾期/今日/48h Google Tasks）
-2. **在推卡片待核验 / 待拍板提醒**（列出状态为 needs_verification / needs_decision / blocked 的卡片）
-3. **微信最新增量动向**（若最新微信有需要留意的点，简短列出；无则一行略过）
-4. **当前最建议先做的 2 件事**
+    prompt = f"""你是{actor}的个人工作台简报官。现在时间是 {now_str} {now.strftime("%z")}。
+只生成用户阅读的人看版 Markdown，不生成 Agent 证据版。严格使用以下五个二级标题，标题文字必须逐字一致、顺序固定；每节即使没有内容也必须保留标题并写“暂无”。不要增加其他标题，不要编造。
+## {BRIEF_SECTION_TITLES[0]}
+## {BRIEF_SECTION_TITLES[1]}
+## {BRIEF_SECTION_TITLES[2]}
+## {BRIEF_SECTION_TITLES[3]}
+## {BRIEF_SECTION_TITLES[4]}
+
+请依据以下最新实时数据，结论先行、每节简洁：第一节写今日与未来 48 小时硬日程、逾期/今日/48h Tasks；第二节给 2 至 3 项具体行动建议；第三节仅写需要用户拍板或回复的事项；第四节写新截止日、改期或改地点，没有证据时写“暂无”；第五节概括自动执行回执，没有自动执行时写“暂无”。
 
 当前在推卡片：{json.dumps(active_cards, ensure_ascii=False)}
 未来 14 天日程：{json.dumps(cal_snip, ensure_ascii=False)}
 Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
-最新微信记录片段：
-{latest_wx_snip or '暂无'}"""
+最新微信记录片段：{latest_wx_snip or '暂无'}"""
 
-    ok, llm_out = call_gemini_cli(prompt, timeout=75)
+    ok, llm_out, _model_used = call_llm_with_meta(prompt, timeout=75)
     if ok and llm_out.strip():
-        content = f"# \u4e2a\u4eba\u5de5\u4f5c\u53f0\u5b9e\u65f6\u7b80\u62a5\uff08{now_str} \u5237\u65b0\uff09\n\n{llm_out.strip()}\n"
-    else:
-        urg = [t for t in tasks_data.get("items", []) if t.get("bucket") in {"overdue", "today", "next_48h"}][:10]
-        content = "\n".join([
-            f"# 个人工作台实时简报 · {now_str}",
-            "",
-            f"> 注：主力模型暂不可用，已显示本地汇总。",
-            "",
-            "## 一、逾期与近两天截止的待办",
-            *([f"- [{t.get('list_title')}] {t.get('summary')} · {t.get('due_date') or '无日期'}" for t in urg] or ["- 暂无紧急截止任务"]),
-            "",
-            "## 二、活跃在推卡片",
-            *([f"- `{c['id']}` **{c['name']}** · {c['status']} · {c['goal'] or '无目标描述'}" for c in active_cards[:12]] or ["- 暂无活跃卡片"]),
-        ]) + "\n"
+        return _normalize_brief_sections(llm_out), "llm"
 
-    BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
+    urgent = [t for t in tasks_data.get("items", [])
+              if t.get("bucket") in {"overdue", "today", "next_48h"}][:10]
+    today_events = [e for e in events if (e.get("date") or "") <= (now.date() + dt.timedelta(days=2)).isoformat()][:10]
+    suggestions = [f"- {p.get('name')}: {p.get('next', ['继续推进'])[0]}" for p in active_cards[:3]]
+    sections = [
+        "\n".join([*(f"- {e.get('date')} {e.get('time_label')} [{e.get('cal_name')}] {e.get('summary')}" for e in today_events),
+                    *(f"- [{t.get('list_title')}] {t.get('summary')} · {t.get('due_date') or '无日期'}" for t in urgent)]) or "暂无",
+        "\n".join(suggestions) or "暂无",
+        "暂无",
+        "暂无",
+        "暂无",
+    ]
+    return _normalize_brief_sections("\n\n".join(
+        f"## {title}\n{body}" for title, body in zip(BRIEF_SECTION_TITLES, sections)
+    )), "local_fallback"
+
+
+def generate_daily_brief(mode: str, now=None):
+    now = now or workbench_now()
+    today_str = now.date().isoformat()
     out_path = BRIEFS_DIR / f"{today_str}_human.md"
-    out_path.write_text(content, encoding="utf-8")
-    return {
-        "ok": True,
-        "mode": "llm" if ok else "local_fallback",
-        "human_brief": {"filename": out_path.name, "path": str(out_path), "content": content},
-    }
+    with _brief_generation_lock():
+        preferences = onboarding_settings()
+        if preferences.get("brief_mode", "daily") != mode or mode not in {"daily", "wechat"}:
+            return {"ok": False, "skipped": "mode"}
+        if mode == "daily" and out_path.exists():
+            return {"ok": True, "skipped": "already_generated", "human_brief": {
+                "filename": out_path.name, "path": str(out_path)}}
+        if mode == "daily":
+            attempted_date = preferences.get("brief_attempt_date")
+            attempted_at = preferences.get("brief_attempt_at")
+            if attempted_date == today_str and attempted_at:
+                try:
+                    if now.timestamp() - float(attempted_at) < 900:
+                        return {"ok": False, "skipped": "recent_attempt"}
+                except (TypeError, ValueError):
+                    pass
+            from onboarding import update_settings
+            update_settings(brief_attempt_date=today_str, brief_attempt_at=now.timestamp())
+
+        content, generation_mode = _build_brief_content(now)
+        if onboarding_settings().get("brief_mode", "daily") != mode:
+            return {"ok": False, "skipped": "mode_changed"}
+        BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
+        temp_path = out_path.with_name(out_path.name + f".{os.getpid()}.tmp")
+        try:
+            temp_path.write_text(content, encoding="utf-8")
+            os.replace(temp_path, out_path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+        from onboarding import update_settings
+        update_settings(brief_last_success_date=today_str, brief_last_success_mode=mode)
+        return {"ok": True, "mode": generation_mode, "human_brief": {
+            "filename": out_path.name, "path": str(out_path), "content": content}}
+
+
+def run_daily_brief_schedule(now=None, startup=False):
+    now = now or workbench_now()
+    preferences = onboarding_settings()
+    if preferences.get("brief_mode", "daily") != "daily":
+        return {"ok": False, "skipped": "mode"}
+    try:
+        target = dt.datetime.strptime(preferences.get("brief_time", "09:00"), "%H:%M").time()
+    except ValueError:
+        target = dt.time(9, 0)
+    due = now.timetz().replace(tzinfo=None) >= target
+    if not due:
+        return {"ok": False, "skipped": "not_due"}
+    return generate_daily_brief("daily", now)
+
+
+def _brief_schedule_loop():
+    try:
+        run_daily_brief_schedule(workbench_now(), startup=True)
+    except Exception as exc:
+        LOGGER.warning("Daily brief startup generation failed: %s", type(exc).__name__)
+    while True:
+        time.sleep(10)
+        try:
+            run_daily_brief_schedule(workbench_now())
+        except Exception as exc:
+            LOGGER.warning("Daily brief generation failed: %s", type(exc).__name__)
+
+
+def start_brief_schedule():
+    if not TEST_MODE:
+        threading.Thread(target=_brief_schedule_loop, name="daily-brief-schedule", daemon=True).start()
+
+
+def maybe_generate_brief_from_collection(collection):
+    if (not isinstance(collection, dict) or collection.get("ok") is False
+            or type(collection.get("total_messages")) is not int or collection["total_messages"] <= 0):
+        return {"ok": False, "skipped": "empty"}
+    raw_path = collection.get("md_path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return {"ok": False, "skipped": "no_log"}
+    path = Path(raw_path).resolve()
+    try:
+        path.relative_to(WECHAT_DIR.resolve())
+    except ValueError:
+        return {"ok": False, "skipped": "outside_wechat"}
+    if not path.is_file() or not path.name.endswith("_wechat_raw.md") or "示例7" in str(path).lower():
+        return {"ok": False, "skipped": "invalid_log"}
+    if onboarding_settings().get("brief_mode", "daily") != "wechat":
+        return {"ok": False, "skipped": "mode"}
+    return generate_daily_brief("wechat")
 
 
 def wechat_proposals_path(raw_path):
@@ -792,16 +960,18 @@ def analyze_wechat_log(raw_path):
 
 
 def run_wechat_follow_up(collection):
-    try:
-        if collection.get("total_messages") and collection.get("md_path"):
-            source = Path(collection["md_path"])
-            proposals = analyze_wechat_log(source)
-            if proposals.get("ok"):
-                atomic_write_json(wechat_proposals_path(source), proposals)
-            else:
-                LOGGER.info("Scheduled proposal analysis could not obtain model output.")
-    finally:
-        refresh_brief()
+    if onboarding_settings().get("wechat_automation"):
+        try:
+            if collection.get("total_messages") and collection.get("md_path"):
+                source = Path(collection["md_path"])
+                proposals = analyze_wechat_log(source)
+                if proposals.get("ok"):
+                    atomic_write_json(wechat_proposals_path(source), proposals)
+                else:
+                    LOGGER.info("Scheduled proposal analysis could not obtain model output.")
+        except (OSError, ValueError, KeyError):
+            LOGGER.info("Scheduled proposal analysis could not process the collected log.")
+    maybe_generate_brief_from_collection(collection)
 
 
 def store_schedule_fallback(item: Dict[str, Any], client_key: str,
@@ -1086,7 +1256,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if not COMMERCIAL and parsed.path.startswith("/api/settings/"):
             action = parsed.path.removeprefix("/api/settings/")
-            if not self.trusted_local() or action not in {"messages", "ai", "credential", "timezone", "install-skill"}:
+            if not self.trusted_local() or action not in {"messages", "ai", "credential", "timezone", "brief", "install-skill"}:
                 self.send_json(403, {"error": "私用设置不提供此操作"})
                 return
             self.handle_installation_request(parsed.path)
@@ -1096,6 +1266,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             "/api/dispatch/orca", "/api/attachments/upload",
             "/api/attachments/bindings/apply", "/api/attachments/bindings/rollback",
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
+            "/api/source/delete",
         }
         # 本地预览调试时允许直接生成提示词（不写 Drive、不发外部消息）
         if os.environ.get("WORKBENCH_TEST_ALLOW_LLM", "").strip() == "1":
@@ -1147,6 +1318,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.handle_llm_chat(body)
         elif parsed.path == "/api/llm/parse-text-proposals":
             self.handle_parse_text_proposals(body)
+        elif parsed.path == "/api/source/delete":
+            self.handle_source_delete(body)
         elif parsed.path == "/api/dispatch/orca":
             if COMMERCIAL and not onboarding_settings().get("orca"):
                 status, payload = 400, {"error": "请在配置向导中启用 Orca，或复制提示词。"}
@@ -1156,7 +1329,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/dispatch/log":
             self.handle_dispatch_log(body)
         elif parsed.path == "/api/brief/refresh":
-            self.handle_brief_refresh()
+            self.send_json(403, {"error": "简报按设置自动生成。"})
         elif parsed.path == "/api/handoff/save":
             self.handle_handoff_save(body)
         elif parsed.path == "/api/attachments/upload":
@@ -2497,10 +2670,26 @@ Boss 补充指令：{scope_objective}
             })
 
     def handle_llm_chat(self, body: Dict[str, Any]) -> None:
-        question = (body.get("message") or "").strip()
-        if not question:
+        question_raw = body.get("message")
+        question = question_raw.strip() if isinstance(question_raw, str) else ""
+        if not question or len(question) > 4000:
             self.send_json(400, {"error": "message is required"})
             return
+
+        raw_history = body.get("history", [])
+        if not isinstance(raw_history, list) or len(raw_history) > 12:
+            self.send_json(400, {"error": "history must contain at most 12 messages"})
+            return
+        history: List[Dict[str, str]] = []
+        for entry in raw_history:
+            if not isinstance(entry, dict) or entry.get("role") not in {"user", "assistant"}:
+                self.send_json(400, {"error": "history roles must be user or assistant"})
+                return
+            content = entry.get("content")
+            if not isinstance(content, str) or not content.strip() or len(content) > 2000:
+                self.send_json(400, {"error": "each history message must contain 1 to 2000 characters"})
+                return
+            history.append({"role": entry["role"], "content": content.strip()})
 
         overview = build_overview(force_refresh=False)
         compact_projects = [
@@ -2530,16 +2719,23 @@ Boss 补充指令：{scope_objective}
             {"filename": a["filename"], "chat": a["chat"], "preview": a["preview"][:500]}
             for a in overview["attachments"][:6]
         ]
-        prompt = f"""你叫工作台AI助手。用简短中文回答，并依据以下数据。
+        conversation = "\n".join(
+            f"{'用户' if item['role'] == 'user' else '助手'}：{item['content']}"
+            for item in history[-12:]
+        ) or "（当前会话没有更早的对话）"
+        prompt = f"""你叫工作台AI助手。用简短中文回答，并依据以下数据。请结合当前会话最近的对话理解指代；工作台实时数据优先于对话中与之冲突的旧信息。
 
 当前在推事务：{json.dumps(compact_projects, ensure_ascii=False)}
 近期日程：{json.dumps(compact_events, ensure_ascii=False)}
 Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
 最新微信附件预提取：{json.dumps(compact_atts, ensure_ascii=False)}
 
+当前会话最近对话：
+{conversation}
+
 用户的问题：{question}"""
 
-        ok, reply = call_gemini_cli(prompt, timeout=75)
+        ok, reply, _model_used = call_llm_with_meta(prompt, timeout=75)
         if ok:
             self.send_json(200, {"ok": True, "mode": "model", "reply": reply})
         else:
@@ -2703,8 +2899,69 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
         save_remote_cache_to_disk()
         self.send_json(200, {"ok": True, "updated_cards": updated_cards, "updated_projects": updated_projects})
 
-    def handle_brief_refresh(self) -> None:
-        self.send_json(200, refresh_brief())
+    def handle_source_delete(self, body: Dict[str, Any]) -> None:
+        kind = str(body.get("kind") or "").strip()
+        item_id = str(body.get("item_id") or "").strip()
+        container_id = str(body.get("container_id") or "").strip()
+        local = body.get("local") is True
+        if not item_id or kind not in {"event", "task"} or (not local and not container_id):
+            self.send_json(400, {"error": "日程或待办信息不完整，请刷新后重试。"})
+            return
+
+        if local:
+            self.handle_local_schedule_upsert({"action": "delete", "id": item_id,
+                                               "bound_project_id": body.get("bound_project_id")})
+            return
+        if TEST_MODE:
+            self.send_json(403, {"error": "隔离预览禁止删除 Google 记录。"})
+            return
+        if GOOGLE_CONFIG_ERROR:
+            self.send_json(503, {"error": GOOGLE_CONFIG_ERROR})
+            return
+
+        # 保留既有来源绑定约束，不能通过删除来源静默解除卡片关联。
+        doc = load_json(PROJECTS_JSON)
+        bound = next((p for p in doc.get("projects", [])
+                      if isinstance(p.get("linked_source"), dict)
+                      and not p["linked_source"].get("local")
+                      and p["linked_source"].get("kind") == kind
+                      and str(p["linked_source"].get("item_id") or "") == item_id
+                      and str(p["linked_source"].get("container_id") or container_id) == container_id), None)
+        if bound:
+            self.send_json(409, {"error": "请先在已绑定的卡片中解除日程关联，再删除来源记录。"})
+            return
+
+        if kind == "event":
+            gcal_bin = get_gcalendar_bin()
+            if not gcal_bin:
+                self.send_json(409, {"error": "Google Calendar 未连接，远端记录未删除。"})
+                return
+            cmd = [gcal_bin, "mutate", "delete", item_id, "--cal", container_id]
+            failure = "Google Calendar 删除失败，远端记录和工作台状态均已保留。请检查连接与权限后重试。"
+        else:
+            if not google_tasks_available():
+                self.send_json(409, {"error": "Google Tasks 未连接，远端记录未删除。"})
+                return
+            cmd = [PYTHON_EXE, str(GTASKS_CLI), "delete", "--list", container_id, "--task-id", item_id]
+            failure = "Google Tasks 删除失败，远端记录和工作台状态均已保留。请检查连接与权限后重试。"
+        rc, _out, _err = run_cmd(cmd, timeout=30)
+        if rc != 0:
+            self.send_json(502, {"error": failure})
+            return
+
+        with CACHE_LOCK:
+            if kind == "event":
+                GOOGLE_CACHE["calendar_events"] = [
+                    row for row in GOOGLE_CACHE.get("calendar_events", [])
+                    if str(row.get("id") or "") != item_id
+                ]
+            else:
+                task_data = GOOGLE_CACHE.setdefault("tasks_data", {"counts": {}, "items": []})
+                task_data["items"] = [row for row in task_data.get("items", [])
+                                       if str(row.get("id") or "") != item_id]
+                task_data["counts"] = _recompute_task_counts(task_data["items"])
+        save_remote_cache_to_disk()
+        self.send_json(200, {"ok": True, "kind": kind, "id": item_id, "remote_deleted": True})
 
     def handle_handoff_save(self, body: Dict[str, Any]) -> None:
         pid = (body.get("project_id") or "GENERAL").strip()
@@ -2830,6 +3087,8 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                 "微信采集未启用。", "采集正在运行。", "采集失败。请检查本机微信采集工具配置。",
             } else "采集失败，请检查采集工具配置"})
             return
+        if rc == 0:
+            maybe_generate_brief_from_collection(data)
         self.send_json(200 if rc == 0 else 500, data)
 
     def handle_wechat_analyze_proposals(self, body: Dict[str, Any]) -> None:
@@ -3236,6 +3495,7 @@ def main() -> None:
         print(msg, flush=True)
         if COMMERCIAL:
             start_wechat_schedule(run_wechat_follow_up)
+        start_brief_schedule()
         server.serve_forever()
 
 

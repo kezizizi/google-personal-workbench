@@ -822,6 +822,8 @@ async function openSettings(initialPanel = "messages") {
     customTimes: (settings.custom_times || []).join(", "),
     schedule: settings.schedule_mode || "local",
     timeZone: settings.time_zone || "auto",
+    briefMode: settings.brief_mode || "daily",
+    briefTime: settings.brief_time || "09:00",
   };
   const box = byId("settings-screen");
   const google = state.google_config || {};
@@ -830,6 +832,7 @@ async function openSettings(initialPanel = "messages") {
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="设置分类">
         <button type="button" data-settings-panel="messages" aria-controls="settings-panel-messages">消息来源</button>
+        <button type="button" data-settings-panel="brief" aria-controls="settings-panel-brief">每日简报</button>
         <button type="button" data-settings-panel="model" aria-controls="settings-panel-model">主力模型</button>
         <button type="button" data-settings-panel="assistants" aria-controls="settings-panel-assistants">助手与分工</button>
         <button type="button" data-settings-panel="schedule" aria-controls="settings-panel-schedule">日程与云盘</button>
@@ -858,6 +861,22 @@ async function openSettings(initialPanel = "messages") {
             ${!commercial ? '<span class="paper-note">沿用本机微信采集配置</span>' : state.wechat_available
               ? '<span class="paper-success">微信采集工具已就绪</span>'
               : '<button class="btn btn-subtle" id="settings-install-wechat" type="button">一键安装并配置采集工具</button>'}
+          </div>
+        </section>
+        <section class="paper-section drawer-section" id="settings-panel-brief">
+          <h2>每日简报</h2>
+          <fieldset>
+            <legend>生成方式</legend>
+            <div class="paper-two">
+              ${option("settings-brief-mode", "daily", settingsDraft.briefMode, "每天固定时间", "使用工作台时区按每日时间生成")}
+              ${option("settings-brief-mode", "wechat", settingsDraft.briefMode, "微信采集有新内容后", "仅在工作台采集到新消息后更新当天简报")}
+              ${option("settings-brief-mode", "off", settingsDraft.briefMode, "关闭简报生成", "保留已有简报文件")}
+            </div>
+          </fieldset>
+          <label class="paper-field" id="settings-brief-time-field" ${settingsDraft.briefMode === "daily" ? "" : "hidden"}>每日生成时间
+            <input id="settings-brief-time" type="time" value="${escape(settingsDraft.briefTime)}"></label>
+          <div class="settings-actions">
+            <button class="btn btn-primary" id="settings-save-brief" type="button">保存简报设置</button>
           </div>
         </section>
         <section class="paper-section drawer-section" id="settings-panel-model">
@@ -980,6 +999,20 @@ async function openSettings(initialPanel = "messages") {
       const refreshed = await request(preferencesEndpoint);
       state = refreshed;
       document.dispatchEvent(new Event("workbench:installation-changed"));
+    } catch (error) {
+      settingsStatus(error.message);
+    }
+  };
+  byId("settings-save-brief").onclick = async () => {
+    try {
+      const result = await request(preferencesEndpoint + "/brief", {
+        mode: settingsChecked("settings-brief-mode"),
+        time: byId("settings-brief-time").value,
+      });
+      settingsDraft.briefMode = result.brief_mode;
+      settingsDraft.briefTime = result.brief_time;
+      state = await request(preferencesEndpoint);
+      settingsStatus("已保存", true);
     } catch (error) {
       settingsStatus(error.message);
     }
@@ -1113,6 +1146,9 @@ async function openSettings(initialPanel = "messages") {
     }
     if (event.target.name === "settings-source") {
       byId("settings-frequency-options").hidden = settingsChecked("settings-source") !== "wechat";
+    }
+    if (event.target.name === "settings-brief-mode") {
+      byId("settings-brief-time-field").hidden = settingsChecked("settings-brief-mode") !== "daily";
     }
     if (event.target.name === "settings-frequency") {
       byId("settings-custom-frequency").hidden = settingsChecked("settings-frequency") !== "custom";
