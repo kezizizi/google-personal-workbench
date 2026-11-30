@@ -127,7 +127,10 @@ from attachment_binder import (  # noqa: E402
     list_binding_entries,
     rollback_run,
 )
+import google_health  # noqa: E402
+
 from storage import (  # noqa: E402
+    StateWriteError,
     atomic_write_json,
     compute_att_id,
     format_structured_notes,
@@ -712,6 +715,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             "revision": int(REMOTE_REFRESH_STATE.get("revision") or 0),
             "source_sync": sync_channel_status(bool(get_gcalendar_bin() or google_tasks_available()), SOURCE_SYNC_STATUS),
         },
+        "google_health": google_health.snapshot(),
         "warnings": warnings,
     }
 
@@ -1395,6 +1399,13 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if parsed.path in state_handlers:
             try:
                 state_handlers[parsed.path](body)
+            except StateWriteError as exc:
+                LOGGER.exception("State write blocked: %s", parsed.path)
+                self.send_json(503, {
+                    "error": "状态文件被其他程序占用，本次改动尚未落盘",
+                    "detail": str(exc),
+                    "recovery_file": exc.recovery_path.name if exc.recovery_path else None,
+                })
             except (OSError, json.JSONDecodeError):
                 LOGGER.exception("State operation failed: %s", parsed.path)
                 self.send_json(500, {"error": "暂时无法保存工作台数据"})
