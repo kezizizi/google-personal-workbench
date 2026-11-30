@@ -81,7 +81,7 @@ class ReadHoldTests(unittest.TestCase):
 
     def test_write_succeeds_while_reader_holds_state_file(self):
         """同一进程内的读取端持着句柄时，写入必须成功（修复前这里是失败的）。"""
-        with storage.open_state_file(self.target, "r") as handle:
+        with storage.open_state_file(self.target) as handle:
             self.assertIn("\"cards\"", handle.read())
             with patch.object(storage.time, "sleep", return_value=None):
                 storage.atomic_write_json(self.target, {"cards": [2]})
@@ -115,7 +115,7 @@ class ReadHoldTests(unittest.TestCase):
         def reader():
             while not stop.is_set():
                 try:
-                    with storage.open_state_file(self.target, "r") as handle:
+                    with storage.open_state_file(self.target) as handle:
                         payload = json.load(handle)
                         time.sleep(0.005)  # 模拟解析耗时，让句柄多握一会儿
                         reads["n"] += 1
@@ -141,7 +141,7 @@ class ReadHoldTests(unittest.TestCase):
 
     def test_other_writer_succeeds_while_we_hold_reader_handle(self):
         """我们的读取句柄开着时，另一个进程（另一实例/脚本）的写入仍能完成。"""
-        with storage.open_state_file(self.target, "r") as handle:
+        with storage.open_state_file(self.target) as handle:
             self.assertIn("\"cards\"", handle.read())
             child = subprocess.run(
                 [sys.executable, "-c", _WRITE_ELSEWHERE, str(self.target), str(ROOT / "workbench")],
@@ -150,6 +150,49 @@ class ReadHoldTests(unittest.TestCase):
             )
         self.assertEqual(child.returncode, 0, child.stderr)
         self.assertEqual(json.loads(self.target.read_text(encoding="utf-8")), {"cards": [7]})
+
+
+    def test_markdown_export_writes_while_reader_holds_copy(self):
+        """派生清单（Markdown）也整体替换：读端正开着它时，重新渲染仍能落盘。"""
+        markdown = self.dir / "ACTIVE_PROJECTS.md"
+        markdown.write_text("# 旧清单\n", encoding="utf-8")
+        with storage.open_state_file(markdown) as handle:
+            self.assertIn("旧清单", handle.read())
+            storage.atomic_write_text(markdown, "# 新清单\n")
+            self.assertEqual(storage.read_state_text(markdown), "# 新清单\n")
+        self.assertEqual(markdown.read_text(encoding="utf-8"), "# 新清单\n")
+        self.assertEqual(self._leftovers(), ["ACTIVE_PROJECTS.md"])
+
+    def test_render_and_hash_reads_survive_concurrent_writes(self):
+        """算哈希与读文本都走共享读：写入期间不抛错，读到的永远是完整清单。"""
+        markdown = self.dir / "ACTIVE_PROJECTS.md"
+        storage.atomic_write_text(markdown, "# 完整清单\n")
+        stop = threading.Event()
+        errors = []
+
+        def reader():
+            while not stop.is_set():
+                try:
+                    text = storage.read_state_text(markdown)
+                    if text not in ("# 完整清单\n",) and not text.startswith(("# 完整清单", "# 第")):
+                        errors.append(f"读到半截内容：{text!r}")
+                    storage.read_state_bytes(markdown)
+                except BaseException as exc:  # noqa: BLE001
+                    errors.append(repr(exc))
+
+        threads = [threading.Thread(target=reader) for _ in range(3)]
+        for t in threads:
+            t.start()
+        try:
+            for i in range(10):
+                storage.atomic_write_text(markdown, f"# 第 {i} 版完整清单\n")
+        finally:
+            stop.set()
+            for t in threads:
+                t.join(10)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(storage.read_state_text(markdown), "# 第 9 版完整清单\n")
 
 
 if __name__ == "__main__":

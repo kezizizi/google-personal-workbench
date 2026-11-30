@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from config import LOGGER, PROJECTS_JSON, PROJECTS_MD, WECHAT_DIR, workbench_now
-from storage import atomic_write_json, load_json, render_projects_markdown
+from storage import atomic_write_json, atomic_write_text, load_json, render_projects_markdown
 
 LEDGER_NAME = "_bindings.json"
 
@@ -565,7 +565,7 @@ def run_binding(
             doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
             try:
                 atomic_write_json(target_json, doc)
-                target_md.write_text(render_projects_markdown(doc), encoding="utf-8")
+                atomic_write_text(target_md, render_projects_markdown(doc))
             except Exception as exc:
                 LOGGER.warning("绑定后写回 ACTIVE_PROJECTS 失败：%s", exc)
                 summary["errors"].append(f"写回 ACTIVE_PROJECTS 失败: {exc}")
@@ -750,7 +750,7 @@ def rollback_run(
     if changed_cards:
         doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
         atomic_write_json(target_json, doc)
-        target_md.write_text(render_projects_markdown(doc), encoding="utf-8")
+        atomic_write_text(target_md, render_projects_markdown(doc))
         if sync_callback is not None:
             try:
                 sync_callback()
@@ -852,7 +852,7 @@ def apply_manual_binding(
     if applied:
         doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
         atomic_write_json(target_json, doc)
-        target_md.write_text(render_projects_markdown(doc), encoding="utf-8")
+        atomic_write_text(target_md, render_projects_markdown(doc))
         if sync_callback is not None:
             try:
                 sync_callback()

@@ -132,6 +132,7 @@ import google_health  # noqa: E402
 from storage import (  # noqa: E402
     StateWriteError,
     atomic_write_json,
+    atomic_write_text,
     compute_att_id,
     format_structured_notes,
     get_categories,
@@ -185,6 +186,7 @@ def normalize_dispatch_channel(value: Any) -> str:
 
 __all__ = [
     "atomic_write_json",
+    "atomic_write_text",
     "build_overview",
     "fetch_google_data",
     "format_structured_notes",
@@ -342,7 +344,7 @@ def write_schedule_and_projects(
         save_local_schedules(previous_items)
         raise
     try:
-        PROJECTS_MD.write_text(markdown, encoding="utf-8")
+        atomic_write_text(PROJECTS_MD, markdown)
     except OSError:
         LOGGER.exception("Could not refresh the projects Markdown export")
 
@@ -612,7 +614,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         if dirty:
             proj_doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
             atomic_write_json(PROJECTS_JSON, proj_doc)
-            PROJECTS_MD.write_text(render_projects_markdown(proj_doc), encoding="utf-8")
+            atomic_write_text(PROJECTS_MD, render_projects_markdown(proj_doc))
 
     if dirty:
         sync_projects_to_drive_async()
@@ -1634,7 +1636,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         suggested_workspace = ""
                     doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                     atomic_write_json(PROJECTS_JSON, doc)
-                    PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                    atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
                     sync_projects_to_drive_async()
 
         self.send_json(200, {"ok": True, "added": added, "suggested_workspace_dir": suggested_workspace})
@@ -1694,7 +1696,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         atts.append(str(dest_path))
                         doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                         atomic_write_json(PROJECTS_JSON, doc)
-                        PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                        atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
                         sync_projects_to_drive_async()
 
         self.send_json(200, {"ok": True, "attachment": entry})
@@ -1753,7 +1755,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 write_schedule_and_projects(items, previous_items, doc)
             else:
                 atomic_write_json(PROJECTS_JSON, doc)
-                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
 
         sync_projects_to_drive_async()
         self.send_json(200, {"ok": True, "categories": cats})
@@ -2375,7 +2377,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 write_schedule_and_projects(local_items, previous_local_items, doc)
             else:
                 atomic_write_json(PROJECTS_JSON, doc)
-                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
 
         sync_projects_to_drive_async()
         if not TEST_MODE and isinstance(saved_project_copy, dict):
@@ -2495,7 +2497,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if updated_cards:
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
-                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
 
         if updated_cards:
             sync_projects_to_drive_async()
@@ -2976,7 +2978,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
             if updated_cards:
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
-                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
         if updated_cards:
             sync_projects_to_drive_async()
         patch_google_cache_item_update(
@@ -3056,7 +3058,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                     if _mark_calendar_binding_deleted(projects, item_id, container_id):
                         current["updated_at"] = workbench_now().isoformat(timespec="seconds")
                         atomic_write_json(PROJECTS_JSON, current)
-                        PROJECTS_MD.write_text(render_projects_markdown(current), encoding="utf-8")
+                        atomic_write_text(PROJECTS_MD, render_projects_markdown(current))
             except OSError as exc:
                 LOGGER.error("Google Calendar deletion succeeded but card warning could not be saved: %s",
                              type(exc).__name__)
@@ -3167,7 +3169,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                     sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
-                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
                 sync_projects_to_drive_async()
         if sync_source_target:
             target_source = sync_source_target.get("linked_source") if isinstance(sync_source_target, dict) else None
@@ -3530,7 +3532,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                     write_schedule_and_projects(items, previous_items, doc)
                 else:
                     atomic_write_json(PROJECTS_JSON, doc)
-                    PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                    atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
                 sync_projects_to_drive_async()
             for st in sync_targets:
                 sync_source_back_async(st)
@@ -3585,7 +3587,7 @@ def main() -> None:
             if not TEST_MODE and not COMMERCIAL and PROJECTS_SAMPLE_JSON.is_file():
                 initial_state = load_json(PROJECTS_SAMPLE_JSON)
             atomic_write_json(PROJECTS_JSON, initial_state)
-            PROJECTS_MD.write_text(render_projects_markdown(initial_state), encoding="utf-8")
+            atomic_write_text(PROJECTS_MD, render_projects_markdown(initial_state))
         if COMMERCIAL:
             try:
                 with STATE_LOCK:
