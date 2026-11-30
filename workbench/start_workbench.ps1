@@ -1,28 +1,61 @@
 param(
     [switch]$Restart,
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$Check
 )
 
 $ErrorActionPreference = "Stop"
-$port = 18765
-$url = "http://127.0.0.1:$port"
-$py = "C:\Users\gzk16\.workbuddy\binaries\python\envs\wechat\Scripts\python.exe"
-$srv = Join-Path $PSScriptRoot "server.py"
+$serverPath = Join-Path $PSScriptRoot "server.py"
 $root = Split-Path -Parent $PSScriptRoot
-
-if (Test-Path -LiteralPath (Join-Path $root ".git") -PathType Leaf) {
-    throw "Use WORKBENCH_MODE=test from a Git worktree."
+$candidates = @(
+    (Get-Command py.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+    (Get-Command python.exe -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -ExpandProperty Source)
+    (Join-Path $root "runtime\python.exe")
+    (Join-Path $root "runtime\python\python.exe")
+)
+$python = $null
+foreach ($candidate in $candidates) {
+    if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+    $launcherArgs = @()
+    if ((Split-Path -Leaf $candidate) -eq 'py.exe') { $launcherArgs = @('-3') }
+    $detected = & $candidate @launcherArgs -c 'import sys; print(sys.executable) if sys.version_info >= (3, 9) else sys.exit(1)'
+    if ($LASTEXITCODE -eq 0 -and $detected) {
+        $python = $detected
+        break
+    }
 }
-if (-not (Test-Path -LiteralPath $py -PathType Leaf)) {
-    throw "Workbench Python not found: $py"
+if (-not $python) {
+    throw "Python 3.9+ required. Install Python or provide runtime\python\python.exe."
 }
 
-$listener = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
-if ($listener) {
-    $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
-    if ($listener.Count -gt 1 -or $owner.Name -ne "python.exe" -or
-        $owner.CommandLine -notmatch ([regex]::Escape('"' + $srv + '"'))) {
-        throw "Port $port is occupied by a different process."
+Push-Location -LiteralPath $PSScriptRoot
+try {
+    $settings = & $python -X utf8 -c 'import config,json; print(json.dumps(dict(port=config.PORT, mode=config.WORKBENCH_MODE, profile=config.WORKBENCH_PROFILE, google=config.google_available(), google_error=config.GOOGLE_CONFIG_ERROR)))'
+    if ($LASTEXITCODE -ne 0) { throw "Unable to load Workbench settings." }
+    $settings = $settings | ConvertFrom-Json
+} finally {
+    Pop-Location
+}
+
+$port = $settings.port
+$url = "http://127.0.0.1:$port"
+if ($Check) {
+    Write-Output "Python: $python"
+    Write-Output "Workbench: $url ($($settings.profile), $($settings.mode))"
+    Write-Output "Google connection configured: $($settings.google)"
+    if ($settings.google_error) { Write-Warning $settings.google_error }
+    Write-Output "Environment check passed."
+    exit 0
+}
+
+$listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+if ($listeners.Count -gt 0) {
+    $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($listeners[0].OwningProcess)"
+    if ($listeners.Count -ne 1 -or -not $owner -or
+        $owner.Name -ne "python.exe" -or
+        $owner.CommandLine -notmatch ([regex]::Escape('"' + $serverPath + '"'))) {
+        throw "Port $port is occupied by a different process. Set WORKBENCH_PORT to a free port."
     }
     if ($Restart) {
         Stop-Process -Id $owner.ProcessId -ErrorAction Stop
@@ -30,26 +63,26 @@ if ($listener) {
     }
 }
 
-if (-not $listener -or $Restart) {
-    $env:WORKBENCH_MODE = "production"
-    $env:WORKBENCH_PORT = "$port"
-    Start-Process -FilePath $py -ArgumentList ('"' + $srv + '"') -WindowStyle Hidden
+if ($listeners.Count -eq 0 -or $Restart) {
+    $previousPort = $env:WORKBENCH_PORT
+    try {
+        $env:WORKBENCH_PORT = "$port"
+        $process = Start-Process -FilePath $python -ArgumentList ('"' + $serverPath + '"') -WorkingDirectory $root -WindowStyle Hidden -PassThru
+    } finally {
+        $env:WORKBENCH_PORT = $previousPort
+    }
 }
 
-$ready = $false
 for ($i = 0; $i -lt 20; $i++) {
     try {
         $health = Invoke-RestMethod "$url/api/health" -TimeoutSec 2
-        if ($health.ok -and $health.mode -eq "production" -and $health.port -eq $port) {
-            $ready = $true
-            break
+        if ($health.ok -and $health.mode -eq $settings.mode -and $health.profile -eq $settings.profile -and $health.port -eq $port) {
+            Write-Output "Workbench ready: $url/"
+            if (-not $NoBrowser) { Start-Process "$url/" }
+            return
         }
     } catch {}
+    if ($process -and $process.HasExited) { break }
     Start-Sleep -Milliseconds 300
 }
-if (-not $ready) {
-    throw "Workbench health check failed at $url/api/health."
-}
-if (-not $NoBrowser) {
-    Start-Process "$url/"
-}
+throw "Workbench health check failed at $url/api/health. See 01_state\workbench.log."

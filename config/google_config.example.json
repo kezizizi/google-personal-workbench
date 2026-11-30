@@ -1,0 +1,77 @@
+{
+  "calendars": [
+    {
+      "name": "党支部工作",
+      "id": "",
+      "color": "#DC2626"
+    },
+    {
+      "name": "科研工作",
+      "id": "",
+      "color": "#16A34A"
+    },
+    {
+      "name": "学习备忘",
+      "id": "",
+      "color": "#92400E"
+    },
+    {
+      "name": "兼职辅导员工作",
+      "id": "",
+      "color": "#2563EB"
+    },
+    {
+      "name": "新生辅导员工作",
+      "id": "",
+      "color": "#9333EA"
+    },
+    {
+      "name": "实习工作",
+      "id": "",
+      "color": "#C026D3"
+    },
+    {
+      "name": "个人安排",
+      "id": "",
+      "color": "#65A30D"
+    },
+    {
+      "name": "主日历",
+      "id": "",
+      "color": "#0284C7"
+    }
+  ],
+  "task_lists": {
+    "党支部工作": "",
+    "科研工作": "",
+    "学习备忘": "",
+    "兼职辅导员工作": "",
+    "新生辅导员工作": "",
+    "实习工作": "",
+    "个人安排": "",
+    "我的任务": ""
+  },
+  "source_category_map": {
+    "党支部工作": "party_affairs",
+    "科研工作": "academic",
+    "学习备忘": "academic",
+    "兼职辅导员工作": "student_work",
+    "新生辅导员工作": "student_work",
+    "实习工作": "career",
+    "个人安排": "life"
+  },
+  "drive_ids": {
+    "workbench_root": "",
+    "ACTIVE_PROJECTS.md": "",
+    "ACTIVE_PROJECTS.json": "",
+    "handoff_folder": ""
+  },
+  "tools": {
+    "plugin_data_dir": "",
+    "gcalendar": "",
+    "gdrive": "",
+    "gtasks_cli": "",
+    "gtasks_data_dir": ""
+  },
+  "skills_dir": "runtime/skills"
+}

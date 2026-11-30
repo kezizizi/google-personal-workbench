@@ -2,7 +2,7 @@
 """
 Google Tasks API v1 轻量命令行工具（纯 Python 标准库，零外部依赖）
 - 凭据与令牌默认保存在本机独立隐藏目录（不受插件目录清理影响）：
-  C:\\Users\\gzk16\\.gtasks\\
+  ~/.gtasks/
 - 支持 PKCE OAuth2 授权登录、自动刷新令牌、任务清单查询、跨清单汇总未完成/临近截止任务、新增与完成任务
 """
 
@@ -459,9 +459,11 @@ def cmd_tasks(data_dir: Path, list_ref: Optional[str], include_completed: bool, 
     return 0
 
 
-def cmd_upcoming(data_dir: Path, days: int, include_no_due: bool, as_json: bool) -> int:
+def cmd_upcoming(data_dir: Path, days: int, include_no_due: bool, as_json: bool, list_ids=()) -> int:
     token = get_valid_access_token(data_dir)
     lists = fetch_tasklists(token)
+    if list_ids:
+        lists = [row for row in lists if row["id"] in list_ids]
     today = dt.date.today()
 
     buckets: Dict[str, List[Dict[str, Any]]] = {
@@ -611,6 +613,7 @@ def main() -> int:
     p_up = sub.add_parser("upcoming", help="汇总逾期/今日/48h/N天内未完成任务")
     p_up.add_argument("--days", type=int, default=7)
     p_up.add_argument("--include-no-due", action="store_true")
+    p_up.add_argument("--list-id", action="append", default=[])
     p_up.add_argument("--json", action="store_true")
 
     p_add = sub.add_parser("add", help="新建任务")
@@ -648,7 +651,7 @@ def main() -> int:
         if args.cmd == "tasks":
             return cmd_tasks(data_dir, args.list, args.include_completed, args.json)
         if args.cmd == "upcoming":
-            return cmd_upcoming(data_dir, args.days, args.include_no_due, args.json)
+            return cmd_upcoming(data_dir, args.days, args.include_no_due, args.json, args.list_id)
         if args.cmd == "add":
             return cmd_add(data_dir, args.list, args.title, args.due, args.notes)
         if args.cmd == "complete":

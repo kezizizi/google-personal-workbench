@@ -1,0 +1,603 @@
+"""Installation-local onboarding and dispatch preferences."""
+import argparse
+import base64
+import ctypes
+import datetime as dt
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
+from ctypes import wintypes
+from pathlib import Path
+
+from config import (BASE_DIR, COMMERCIAL, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, INSTALL_DIR, PORT,
+                    SOURCE_CATEGORY_MAP, TEST_MODE, WECHAT_COLLECTOR, effective_time_zone,
+                    get_gcalendar_bin, get_gdrive_bin, get_orca_bin, google_tasks_available, named_time_zone)
+from storage import atomic_write_json, load_json
+
+CONFIG = DATA_DIR / ("config" if COMMERCIAL else "01_state/preferences")
+SETTINGS = CONFIG / ("onboarding.json" if COMMERCIAL else "settings.json")
+ROUTING = CONFIG / "agent_routing.json"
+PRIVATE_ASSISTANTS = ["Codex CLI", "Claude Code", "Gemini CLI", "Antigravity", "DeepSeek"]
+AI = {
+    "Gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", "x-goog-api-key"),
+    "ChatGPT": ("https://api.openai.com/v1/models", "Authorization"),
+    "OpenAI 兼容": ("https://api.openai.com/v1/models", "Authorization"),
+    "Claude": ("https://api.anthropic.com/v1/models?limit=1", "x-api-key"),
+    "DeepSeek": ("https://api.deepseek.com/models", "Authorization"),
+    "Kimi": ("https://api.moonshot.cn/v1/models", "Authorization"),
+    "豆包": ("https://ark.cn-beijing.volces.com/api/v3/models", "Authorization"),
+    "通义千问": ("https://dashscope.aliyuncs.com/compatible-mode/v1/models", "Authorization"),
+    "智谱 GLM": ("https://open.bigmodel.cn/api/paas/v4/models", "Authorization"),
+    "Grok": ("https://api.x.ai/v1/models", "Authorization"),
+    "Ollama": ("http://127.0.0.1:11434/api/tags", ""),
+    "LM Studio": ("http://127.0.0.1:1234/v1/models", "Authorization"),
+    **dict.fromkeys(("Codex CLI", "Claude Code", "Antigravity", "Gemini CLI", "Cursor",
+                     "Windsurf", "Trae", "OpenCode", "Cline/Roo"), ("", "")),
+}
+ROLES = {"code": "工程实现", "writing": "文案与统筹", "research": "检索与取证",
+         "organize": "整理与批处理", "review": "审校与第二意见"}
+PRESET = dict(zip(ROLES, ("Codex CLI", "Claude", "Gemini", "DeepSeek", "ChatGPT")))
+CHAT_ENDPOINTS = {
+    "ChatGPT": "https://api.openai.com/v1/chat/completions",
+    "OpenAI 兼容": "https://api.openai.com/v1/chat/completions",
+    "Claude": "https://api.anthropic.com/v1/messages",
+    "DeepSeek": "https://api.deepseek.com/v1/chat/completions",
+    "Kimi": "https://api.moonshot.cn/v1/chat/completions",
+    "豆包": "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+    "通义千问": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+    "智谱 GLM": "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+    "Grok": "https://api.x.ai/v1/chat/completions",
+    "LM Studio": "http://127.0.0.1:1234/v1/chat/completions",
+    "Ollama": "http://127.0.0.1:11434/v1/chat/completions",
+}
+LOCK = threading.RLock()
+COLLECT_LOCK = threading.Lock()
+
+
+class Blob(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_char))]
+
+
+def dpapi(raw, decrypt=False):
+    if os.name != "nt":
+        raise ValueError("密钥写入仅在 Windows 上可用。")
+    buffer = ctypes.create_string_buffer(raw)
+    data = Blob(len(raw), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char)))
+    result = Blob()
+    crypt = ctypes.windll.crypt32
+    operation = crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
+    if not operation(ctypes.byref(data), None, None, None, None, 1, ctypes.byref(result)):
+        raise OSError("Windows DPAPI failed")
+    try:
+        return ctypes.string_at(result.data, result.size)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(result.data, ctypes.c_void_p))
+
+
+def settings():
+    with LOCK:
+        if SETTINGS.exists():
+            return load_json(SETTINGS)
+        return {} if COMMERCIAL else {"tools": list(PRIVATE_ASSISTANTS), "message_source": "wechat"}
+
+
+def update_settings(**changes):
+    with LOCK:
+        value = settings()
+        value.update(changes)
+        atomic_write_json(SETTINGS, value)
+
+
+def _vault():
+    path = CONFIG / "credentials.dpapi.json"
+    return path, load_json(path) if path.exists() else {}
+
+
+def credential_names():
+    with LOCK:
+        return _vault()[1].keys()
+
+
+def credential(provider):
+    with LOCK:
+        _, contents = _vault()
+        sealed = contents.get(provider)
+    return dpapi(base64.b64decode(sealed), decrypt=True).decode() if sealed else ""
+
+
+def save_credential(provider, value):
+    with LOCK:
+        path, contents = _vault()
+        if value:
+            contents[provider] = base64.b64encode(dpapi(value.encode())).decode()
+        else:
+            contents.pop(provider, None)
+        atomic_write_json(path, contents)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def custom_endpoint(value):
+    endpoint = urlsplit(value.strip())
+    if not value.strip():
+        return ""
+    loopback = endpoint.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (not endpoint.hostname or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment
+            or not (endpoint.scheme == "https" or endpoint.scheme == "http" and loopback)):
+        raise ValueError("Invalid endpoint.")
+    return endpoint.geturl().rstrip("/").removesuffix("/chat/completions")
+
+
+def probe_provider(provider, value, endpoint=""):
+    url, header = AI[provider]
+    if endpoint:
+        url = endpoint + "/models"
+    if not url:
+        raise ValueError("此工具使用本机客户端，请在客户端完成登录。")
+    headers = {"anthropic-version": "2023-06-01"} if provider == "Claude" else {}
+    if header and value:
+        headers[header] = f"Bearer {value}" if header == "Authorization" else value
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(
+            urllib.request.Request(url, headers=headers), timeout=8
+        ) as response:
+            return 200 <= response.status < 300
+    except (OSError, ValueError):
+        return False
+
+
+def discover_wechat():
+    candidates = [os.environ.get("WECHAT_CLI_PATH", ""), settings().get("wechat_cli_path", "")]
+    try:
+        candidates.append(load_json(CONFIG / "wechat.json").get("wechat_cli", ""))
+    except (OSError, ValueError):
+        pass
+    for path in candidates:
+        if path and Path(path).is_file():
+            return path
+    return shutil.which("wechat-cli.exe") or shutil.which("wechat-cli")
+
+
+AGENT_COMMANDS = {
+    "Codex": ("codex",),
+    "Claude Code": ("claude",),
+    "Gemini CLI": ("gemini",),
+    "Antigravity": ("antigravity",),
+    "Cursor": ("cursor",),
+    "Orca": ("orca",),
+}
+
+
+def detect_agents():
+    """Report local CLI agents found on PATH without launching them."""
+    found = []
+    for label, commands in AGENT_COMMANDS.items():
+        for command in commands:
+            path = shutil.which(command) or shutil.which(command + ".exe")
+            if path:
+                found.append({"label": label, "command": command, "path": path})
+                break
+    return {"installed": found, "orca_available": bool(get_orca_bin())}
+
+
+def install_wechat_collector(dry_run=False):
+    """Run the bundled installer and surface its final JSON status."""
+    current = discover_wechat()
+    if current and not dry_run:
+        return {"state": "ready", "message": "微信采集工具已就绪", "tool": current}
+    script = Path(os.environ.get("WORKBENCH_INSTALL_SCRIPT")
+                  or SCRIPTS_DIR / "install_wechat_collector.ps1")
+    if os.name != "nt":
+        return {"state": "unsupported", "message": "本机自动安装仅在 Windows 上可用", "tool": ""}
+    if not script.is_file():
+        return {"state": "missing", "message": "未找到安装脚本", "tool": ""}
+    command = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+               "-File", str(script), "-Json"]
+    if dry_run:
+        command.append("-DryRun")
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=240)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"state": "error", "message": "安装脚本执行失败", "tool": ""}
+    payload = {}
+    for line in reversed((result.stdout or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                payload = json.loads(line)
+                break
+            except ValueError:
+                continue
+    state = str(payload.get("state") or ("ready" if result.returncode == 0 else "error"))[:32]
+    message = str(payload.get("message") or ("安装完成" if state == "ready" else "安装未完成"))[:120]
+    tool = str(payload.get("tool") or "")
+    if tool and Path(tool).is_file():
+        update_settings(wechat_cli_path=tool)
+        atomic_write_json(CONFIG / "wechat.json", {
+            "wechat_cli": tool, "dynamic_groups": {"enabled": True},
+            "dynamic_context": {"enabled": True},
+        })
+    return {"state": state, "message": message, "tool": tool}
+
+
+def install_skill(target_root=""):
+    """Copy the bundled generic workbench-ops skill without overwriting any existing copy."""
+    source = BASE_DIR / "skills" / "workbench-ops"
+    if not (source / "SKILL.md").is_file():
+        return {"state": "missing", "message": "未找到内置工作台技能", "target": ""}
+    configured = (target_root or os.environ.get("WORKBENCH_SKILL_ROOT", "")).strip()
+    if configured:
+        root = Path(configured).expanduser()
+        if not root.is_absolute():
+            raise ValueError("Invalid skill target.")
+    else:
+        candidates = [Path.home() / ".agents" / "skills", Path.home() / ".claude" / "skills",
+                      Path.home() / ".codex" / "skills"]
+        root = next((folder for folder in candidates if folder.is_dir()), candidates[0])
+    target = root / "workbench-ops"
+    if target.exists():
+        return {"state": "exists", "message": "已存在同名技能，未覆盖", "target": str(target)}
+    try:
+        for item in source.rglob("*"):
+            if item.is_file():
+                destination = target / item.relative_to(source)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, destination)
+    except OSError:
+        return {"state": "error", "message": "技能安装失败", "target": str(target)}
+    return {"state": "ready", "message": "工作台技能已安装", "target": str(target)}
+
+
+def status():
+    from commercial_google import linked
+
+    with LOCK:
+        _, credentials = _vault()
+        routing = load_json(ROUTING) if ROUTING.exists() else {}
+        preferences = settings()
+        return {
+            "settings": preferences, "catalog": {k: bool(v[0]) for k, v in AI.items()},
+            "google_linked": COMMERCIAL and linked(preferences, credentials),
+            "time_zone": getattr(effective_time_zone(preferences), "key", None),
+            "roles": ROLES, "preset": PRESET, "routing": routing,
+            "keys": list(credentials), "wechat_available": (bool(discover_wechat()) if COMMERCIAL
+                else not TEST_MODE and WECHAT_COLLECTOR.with_name("wechat_config.json").is_file()),
+            "orca_available": bool(get_orca_bin()), "orca_enabled": settings().get("orca", False),
+            "demo_workspace": str(INSTALL_DIR / "demo-workspace"),
+            "data": str(DATA_DIR), "python": ".".join(map(str, sys.version_info[:3])), "port": PORT,
+            "proxy": bool(urllib.request.getproxies()),
+        }
+
+
+def private_status():
+    result = status()
+    result["test_mode"] = TEST_MODE
+    result["google_config"] = {
+        "configured": bool(GOOGLE_CONFIG),
+        "error": GOOGLE_CONFIG_ERROR,
+        "calendar": bool(get_gcalendar_bin()),
+        "tasks": google_tasks_available(),
+        "drive": bool(get_gdrive_bin()),
+        "sources": list(SOURCE_CATEGORY_MAP),
+    }
+    return result
+
+
+def save_step(step, body):
+    if step == "messages":
+        frequency = body.get("frequency")
+        if frequency not in {"manual", "two_hours", "morning_evening", "custom"}:
+            raise ValueError("请选择采集频率。")
+        custom_mode = str(body.get("custom_mode") or "hours")
+        custom_hours = 0
+        custom_times = []
+        if frequency == "custom":
+            if custom_mode not in {"hours", "times"}:
+                raise ValueError("请选择自定义采集方式。")
+            if custom_mode == "hours":
+                try:
+                    custom_hours = int(body.get("custom_hours"))
+                except (TypeError, ValueError):
+                    raise ValueError("请填写小时数。") from None
+                if not 1 <= custom_hours <= 23:
+                    raise ValueError("小时数需在 1 到 23 之间。")
+            else:
+                for item in (body.get("custom_times") or []):
+                    text = str(item).strip()
+                    if re.fullmatch(r"\d{1,2}", text) and 0 <= int(text) <= 23:
+                        custom_times.append(int(text))
+                custom_times = sorted(set(custom_times))
+                if not custom_times:
+                    raise ValueError("请填写每天采集的整点。")
+        requested = body.get("wechat") is True
+        cli = discover_wechat() if requested and COMMERCIAL else None
+        if cli:
+            atomic_write_json(CONFIG / "wechat.json", {
+                "wechat_cli": cli, "dynamic_groups": {"enabled": True},
+                "dynamic_context": {"enabled": True},
+            })
+        update_settings(step=2, message_source="wechat" if requested else "manual",
+                        wechat=bool(cli) if COMMERCIAL else requested, frequency=frequency, custom_mode=custom_mode,
+                        custom_hours=custom_hours, custom_times=custom_times,
+                        wechat_automation=bool(cli and body.get("automation") is True))
+        return {"wechat": bool(cli) if COMMERCIAL else requested, "fallback": COMMERCIAL and requested and not cli}
+    if step == "ai":
+        selected = [name for name in AI if name in body.get("selected", [])]
+        matrix = body.get("routing", {})
+        roles = dict(ROLES)
+        for kind, name in (body.get("roles") or {}).items():
+            if isinstance(kind, str) and isinstance(name, str) and name.strip() and kind.startswith("custom_"):
+                roles[kind] = name.strip()[:40]
+        routing = {}
+        for kind in roles:
+            row = matrix.get(kind, {})
+            agents = [agent for agent in row.get("agents", []) if agent in selected]
+            if not agents and row.get("agent") in selected:
+                agents = [row["agent"]]
+            agents = list(dict.fromkeys(agents))[:6]
+            model = str(row.get("model", "")).strip()[:100]
+            routing[kind] = {"agent": agents[0] if agents else "手动选择",
+                             "agents": agents, "model": model}
+        routing["_roles"] = {kind: name for kind, name in roles.items() if kind not in ROLES}
+        routing["_disabled_tasks"] = [kind for kind in (body.get("disabled_tasks") or [])
+                                      if isinstance(kind, str) and kind in ROLES]
+        current = settings()
+        builtin = body.get("builtin_provider", current.get("builtin_provider", ""))
+        builtin = builtin if builtin in selected and AI.get(builtin, ("", ""))[0] else ""
+        model = str(body.get("builtin_model", current.get("builtin_model", ""))).strip()[:100]
+        changes = {}
+        if "provider" in body and AI.get(body["provider"], ("", ""))[0]:
+            changes["provider"] = body["provider"]
+        if "custom_api" in body:
+            changes["custom_api"] = custom_endpoint(body["custom_api"])
+        with LOCK:
+            if body.get("preserve_routes") is True and ROUTING.exists():
+                previous = load_json(ROUTING)
+                for kind in roles.keys() - matrix.keys():
+                    if kind in previous:
+                        routing[kind] = previous[kind]
+                if previous.get("_roles"):
+                    routing["_roles"] = {**previous["_roles"], **routing["_roles"]}
+            atomic_write_json(ROUTING, routing)
+            update_settings(step=3, tools=selected, builtin_provider=builtin, builtin_model=model,
+                            orca=bool(body.get("orca") is True and get_orca_bin()), **changes)
+        return {}
+    if step == "credential":
+        provider, secret = body.get("provider"), body.get("key", "")
+        if provider not in AI or not AI[provider][0] or not isinstance(secret, str):
+            raise ValueError("请选择可测试的 API 服务。")
+        if len(secret) > 4096 or any(not 32 < ord(char) < 127 for char in secret):
+            raise ValueError("密钥格式无效。")
+        if TEST_MODE:
+            if not COMMERCIAL and provider == "OpenAI 兼容" and not secret:
+                model = str(body.get("builtin_model") or "").strip()
+                if not model or len(model) > 120:
+                    raise ValueError("请输入模型名称。")
+                update_settings(builtin_provider=provider, builtin_model=model,
+                                custom_api=custom_endpoint(body.get("custom_api", "")))
+                return {"saved": True}
+            raise ValueError("隔离预览禁用真实服务连接。")
+        if body.get("remove") is True:
+            save_credential(provider, "")
+            return {"saved": False}
+        value = secret or credential(provider)
+        endpoint = ""
+        connection = {}
+        if provider == "OpenAI 兼容":
+            endpoint = custom_endpoint(body.get("custom_api", settings().get("custom_api", "")))
+            if "custom_api" in body:
+                connection["custom_api"] = endpoint
+            if "builtin_model" in body:
+                model = str(body.get("builtin_model") or "").strip()
+                if not model or len(model) > 120:
+                    raise ValueError("请输入模型名称。")
+                connection.update(builtin_provider=provider, builtin_model=model, provider=provider)
+        connected = probe_provider(provider, value, endpoint) if endpoint else probe_provider(provider, value)
+        if not connected:
+            raise ValueError("连接失败。请检查密钥、账号权限和网络。")
+        if secret:
+            save_credential(provider, secret)
+        if connection:
+            update_settings(**connection)
+        return {"connected": True, "saved": bool(value)}
+    if step == "schedule":
+        mode = body.get("mode")
+        if mode not in {"local", "google"}:
+            raise ValueError("Invalid schedule mode.")
+        if mode == "google":
+            from commercial_google import linked
+            if not linked():
+                raise ValueError("请先授权全部 Google 服务。")
+        update_settings(step=4, schedule_mode=mode)
+        return {}
+    if step == "timezone":
+        with LOCK:
+            current = settings()
+            changes = {}
+            for key in ("time_zone", "browser_time_zone"):
+                if key not in body:
+                    continue
+                name = body[key]
+                if not isinstance(name, str) or not name or len(name) > 100:
+                    raise ValueError("请选择有效时区。")
+                if key != "time_zone" or name != "auto":
+                    named_time_zone(name)
+                if current.get(key) != name:
+                    changes[key] = name
+            if changes:
+                update_settings(**changes)
+            zone = effective_time_zone({**current, **changes})
+        return {"time_zone": getattr(zone, "key", None)}
+    if step == "complete":
+        update_settings(step=4, complete=True)
+        return {}
+    if step == "demo":
+        (INSTALL_DIR / "demo-workspace").mkdir(exist_ok=True)
+        return {}
+    raise ValueError("Unknown onboarding step.")
+
+
+def routing_all():
+    """Render every configured role preference, used when no task type is chosen."""
+    if not ROUTING.exists():
+        return ""
+    matrix = load_json(ROUTING)
+    names = dict(ROLES)
+    names.update({key: value for key, value in (matrix.get("_roles") or {}).items()
+                  if isinstance(value, str) and value.strip()})
+    disabled = {str(item) for item in (matrix.get("_disabled_tasks") or [])}
+    lines = []
+    for kind, label in names.items():
+        if kind in disabled:
+            continue
+        row = matrix.get(kind, {})
+        agents = [agent for agent in (row.get("agents") or []) if agent]
+        if not agents and row.get("agent") and row.get("agent") != "手动选择":
+            agents = [row["agent"]]
+        model = row.get("model")
+        if agents:
+            lines.append(f"- {label}：{'、'.join(agents)}" + (f"；模型 {model}" if model else ""))
+        elif model:
+            lines.append(f"- {label}：模型 {model}")
+    return "\n".join(lines)
+
+
+def routing_for(kind, scoped=False):
+    if not ROUTING.exists():
+        return ""
+    matrix = load_json(ROUTING)
+    names = dict(ROLES)
+    names.update({key: value for key, value in (matrix.get("_roles") or {}).items()
+                  if isinstance(value, str) and value.strip()})
+    if kind not in names:
+        return ""
+    lines = []
+    for role in (kind, "review") if kind != "review" and not scoped else (kind,):
+        row = matrix.get(role, {})
+        agents = [agent for agent in (row.get("agents") or []) if agent]
+        if not agents and row.get("agent") and row.get("agent") != "手动选择":
+            agents = [row["agent"]]
+        if agents:
+            model = row.get("model")
+            lines.append(f"- {names[role]}：{'、'.join(agents)}" + (f"（{model}）" if model else ""))
+    return "\n".join(lines)
+
+
+def generate_for_provider(provider, model, prompt, timeout=55):
+    if provider == "Gemini" and not TEST_MODE:
+        from llm_service import _call_gemini_rest_with_model
+        value = credential(provider)
+        if value:
+            return _call_gemini_rest_with_model(prompt, value, timeout, model_name=model,
+                                               opener=urllib.request.build_opener(NoRedirect()).open)
+    endpoint = CHAT_ENDPOINTS.get(provider)
+    if provider == "OpenAI 兼容":
+        custom = settings().get("custom_api")
+        if custom:
+            endpoint = custom + "/chat/completions"
+    if not model or not endpoint or TEST_MODE:
+        return False, "请在分工矩阵中为该任务配置可用模型", ""
+    value = credential(provider)
+    if not value and provider not in {"Ollama", "LM Studio"}:
+        return False, "该服务尚未配置 API 密钥", ""
+    if provider != "Claude":
+        from llm_service import call_openai_compatible
+        return call_openai_compatible(prompt, endpoint.removesuffix("/chat/completions"),
+                                      model, value, timeout)
+    headers = {"Content-Type": "application/json", "x-api-key": value, "anthropic-version": "2023-06-01"}
+    payload = {"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 4096}
+    request = urllib.request.Request(endpoint, json.dumps(payload).encode(), headers=headers)
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(request, timeout=timeout) as response:
+            data = json.load(response)
+        output = "\n".join(item["text"] for item in data["content"] if item.get("type") == "text")
+        return bool(output), output or "模型未返回正文", f"{provider} · {model}"
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return False, "模型暂不可用", ""
+
+
+def generate_for_route(kind, prompt):
+    row = load_json(ROUTING).get(kind, {}) if ROUTING.exists() else {}
+    return generate_for_provider(row.get("agent"), row.get("model"), prompt)
+
+
+def collect_wechat(*, hours=None, since_last=False, no_advance=False):
+    if TEST_MODE or not settings().get("wechat"):
+        return 1, "", "微信采集未启用。"
+    if not COLLECT_LOCK.acquire(blocking=False):
+        return 1, "", "采集正在运行。"
+    try:
+        from scripts import wechat_collector as collector
+        collector.INBOX_DIR = DATA_DIR / "inbox/wechat"
+        collector.WATERMARK_PATH = collector.INBOX_DIR / "_watermark.json"
+        collector.ATTACHMENTS_LEDGER_PATH = collector.INBOX_DIR / "_attachments_ledger.json"
+        collector.LOCK_PATH = collector.INBOX_DIR / ".collector.lock"
+        collector.INBOX_DIR.mkdir(parents=True, exist_ok=True)
+        output = io.StringIO()
+        def capture(*args, **kwargs):
+            kwargs.pop("file", None)
+            print(*args, **kwargs, file=output)
+        collector.print = capture
+        try:
+            result = collector._run_collection(argparse.Namespace(
+                config=CONFIG / "wechat.json", hours=hours, since_last=since_last, no_upload=True,
+                no_advance=no_advance, no_bind=True,
+            ))
+        finally:
+            del collector.print
+        return result, output.getvalue(), ""
+    except (OSError, ValueError, KeyError):
+        return 1, "", "采集失败。请检查本机微信采集工具配置。"
+    finally:
+        COLLECT_LOCK.release()
+
+
+def run_scheduled_wechat(now, follow_up):
+    value = settings()
+    frequency = value.get("frequency")
+    if frequency == "custom" and value.get("custom_mode") == "times":
+        due = now.hour in {int(item) for item in (value.get("custom_times") or [])}
+    elif frequency == "custom":
+        hours = int(value.get("custom_hours") or 0)
+        due = bool(hours) and now.hour % hours == 0
+    else:
+        due = ((frequency == "two_hours" and now.hour % 2 == 0)
+               or (frequency == "morning_evening" and now.hour in {9, 21}))
+    slot = now.strftime("%Y-%m-%d %H")
+    if not value.get("wechat") or not due or slot == value.get("wechat_schedule_slot"):
+        return None
+    code, output, _ = collect_wechat()
+    if code == 0:
+        update_settings(wechat_schedule_slot=slot)
+        if value.get("wechat_automation"):
+            follow_up(json.loads(output))
+    return code
+
+
+def start_wechat_schedule(follow_up):
+    def run():
+        from config import LOGGER
+        sleep = threading.Event().wait
+        while True:
+            try:
+                code = run_scheduled_wechat(dt.datetime.now(), follow_up)
+                if code is not None:
+                    LOGGER.info("Scheduled WeChat collection completed with status %s", code)
+            except Exception as exc:
+                LOGGER.warning("Scheduled WeChat pipeline failed: %s", type(exc).__name__)
+            sleep(120)
+
+    if not TEST_MODE:
+        threading.Thread(target=run, name="wechat-schedule", daemon=True).start()

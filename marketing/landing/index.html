@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="将 Google 日历、Tasks 和多个 AI Agent 收进同一个 Windows 本地工作台。">
+  <title>谷歌个人工作台 · 本地一键包</title>
+  <style>
+    :root {
+      --paper: #f7f6f2; --white: #fff; --ink: #2e2e2e; --hover: #3d3d3d; --muted: #535966;
+      --line: #dedfdc; --blue: #174ed6; --blue-tint: #eaf0ff; --radius: 14px;
+      --small: .875rem; --gap: clamp(1.25rem, 4vw, 3rem); --section: clamp(3rem, 8vw, 6rem);
+      color-scheme: light;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.65 "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif; }
+    :focus-visible { outline: 3px solid var(--blue); outline-offset: 4px; }
+    ::selection { background: var(--blue-tint); color: var(--ink); }
+    a { color: var(--blue); text-underline-offset: .2em; }
+    .wrap { width: min(70rem, calc(100% - 2 * var(--gap))); margin-inline: auto; }
+    header { border-bottom: 1px solid var(--line); }
+    nav, footer { display: flex; justify-content: space-between; align-items: center; padding-block: 1.15rem; gap: 1rem; }
+    nav a:first-child { color: var(--ink); font-weight: 750; text-decoration: none; }
+    h1, h2, h3, p, figure { margin: 0; }
+    h1 { font-size: clamp(2.35rem, 5.25vw, 4.75rem); line-height: 1.13; letter-spacing: -.035em; text-wrap: balance; }
+    h2 { font-size: clamp(1.7rem, 3vw, 2.65rem); line-height: 1.25; letter-spacing: -.025em; }
+    h3 { font-size: 1rem; }
+    p { max-width: 64ch; }
+    .hero { padding-block: var(--section) var(--gap); max-width: 62rem; }
+    .hero p { margin-top: 1.2rem; color: var(--muted); font-size: clamp(1rem, 1.5vw, 1.2rem); }
+    .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem 1.4rem; margin-top: 1.55rem; }
+    .primary { display: inline-block; padding: .65rem 1rem; background: var(--ink); color: var(--white); border-radius: 8px; text-decoration: none; font-weight: 700; }
+    .primary:hover { background: var(--hover); }
+    .hero .compat { margin-top: .85rem; font-size: var(--small); }
+    .demo { margin-bottom: var(--section); }
+    video { display: block; width: 100%; aspect-ratio: 16/9; background: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); }
+    figcaption { padding-top: .6rem; color: var(--muted); font-size: var(--small); }
+    section + section { margin-top: var(--section); }
+    .features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); margin-top: 1.4rem; }
+    .features p { margin-top: .3rem; color: var(--muted); }
+    .plans { margin-top: 1rem; width: 100%; border-collapse: collapse; text-align: left; }
+    .plans th, .plans td { padding: .9rem .7rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+    .plans thead { color: var(--muted); font-size: var(--small); }
+    .plans th[scope="row"] { white-space: nowrap; }
+    .plans td:nth-child(2) { white-space: nowrap; font-size: 1.25rem; font-weight: 750; font-variant-numeric: tabular-nums; line-height: 1.35; }
+    .plans small { display: block; color: var(--muted); font-weight: 400; }
+    .requirements { margin-top: 1rem; color: var(--muted); }
+    .purchase { padding: clamp(1.15rem, 4vw, 2rem); background: var(--white); border: 1px solid var(--line); border-radius: var(--radius); }
+    .purchase p { margin-top: .6rem; }
+    .payment { display: grid; grid-template-columns: repeat(2, 1fr); gap: .75rem; margin-block: 1rem 1.25rem; }
+    .payment div { padding: .75rem; border: 1px dashed var(--line); border-radius: 8px; }
+    .payment span { display: block; color: var(--muted); font-size: var(--small); }
+    footer { margin-top: var(--section); border-top: 1px solid var(--line); color: var(--muted); font-size: var(--small); }
+    @media (max-width: 44rem) {
+      .features { grid-template-columns: 1fr; gap: 1rem; }
+      .plans th, .plans td { padding-inline: .35rem; }
+    }
+  </style>
+</head>
+<body id="top">
+  <header><nav class="wrap" aria-label="页面导航"><a href="#top">谷歌个人工作台</a><a href="#pricing">版本与价格</a></nav></header>
+  <main class="wrap">
+    <section class="hero" aria-labelledby="headline">
+      <h1 id="headline">把 Google 日历、待办与多个 AI Agent 收进一个本地工作台</h1>
+      <p>把任务收进事务卡，选好步骤派给 Agent。卡点、派单记录和结果都能回到同一张卡片里查看。</p>
+      <div class="actions">
+        <a class="primary" href="#purchase">早鸟买断 ¥66</a>
+        <a href="#demo">看 90 秒演示</a>
+      </div>
+      <p class="compat">前 10 名早鸟 · Windows 10/11 · 支持纯本地模式 · AI 功能自备 API Key</p>
+    </section>
+    <figure id="demo" class="demo">
+      <video aria-label="谷歌个人工作台 90 秒中文演示" controls preload="metadata" playsinline poster="media/01-workbench.png">
+        <source src="media/demo_90s.mp4" type="video/mp4">
+      </video>
+      <figcaption>90 秒产品实录，含中文字幕。使用样例卡片，Agent 响应为模拟。</figcaption>
+    </figure>
+    <section aria-labelledby="workflow">
+      <h2 id="workflow">从任务到结果，一张卡就够</h2>
+      <div class="features">
+        <div><h3>上下文随卡保存</h3><p>把背景、目标、进展和卡点写进同一张事务卡，交接时直接沿用。</p></div>
+        <div><h3>选步骤派单</h3><p>圈出要交给 Agent 的步骤。查看派单记录和 Orca 会话，核对结果后追加进展。</p></div>
+        <div><h3>本机运行，按需接入</h3><p>卡片保存在本机。按需授权接入 Google 日历、Tasks 与 Drive，或配置自己的 AI 服务。</p></div>
+      </div>
+    </section>
+    <section id="pricing" aria-labelledby="pricing-title">
+      <h2 id="pricing-title">版本与价格</h2>
+      <table class="plans">
+        <thead><tr><th scope="col">版本</th><th scope="col">价格</th><th scope="col">包含内容</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">早鸟买断<small>限前 10 名</small></th><td>¥66</td><td>标准版全部内容，另赠一次 20 分钟限时排障。</td></tr>
+          <tr><th scope="row">标准买断</th><td>¥99</td><td>本地一键包、图文安装指南、备份与回滚说明、用户群答疑。</td></tr>
+          <tr><th scope="row">远程代装<small>可选加购</small></th><td>+¥69</td><td>一次 30 分钟内一对一协助，包含安装、环境配置与 Google 授权。</td></tr>
+        </tbody>
+      </table>
+      <p class="requirements">运行需要 Windows 10/11 与 Python 3.9+。AI 服务需自备 API Key，调用费由服务商计收。Google 同步需要可访问 Google 的网络及本地授权。</p>
+    </section>
+    <section id="purchase" class="purchase" aria-labelledby="purchase-title">
+      <h2 id="purchase-title">购买与售后</h2>
+      <p>收款入口待开放。购买时先确认版本、早鸟名额和交付方式，再通过对应渠道付款。</p>
+      <div class="payment">
+        <div><strong>微信</strong><span>购买入口待开通</span></div>
+        <div><strong>支付宝</strong><span>购买入口待开通</span></div>
+      </div>
+      <h3>退款边界</h3>
+      <p>软件包交付与远程代装按两项服务确认。付款前请确认软件包交付后、代装开始后的退款条件。如遇交付缺失或安装异常，请凭订单说明情况。退款细则随正式购买入口公布。</p>
+    </section>
+  </main>
+  <footer class="wrap"><span>谷歌个人工作台</span><a href="#top">返回顶部</a></footer>
+</body>
+</html>

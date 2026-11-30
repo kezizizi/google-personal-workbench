@@ -1,0 +1,67 @@
+{
+  "version": "2.0",
+  "categories": [
+    {
+      "id": "workbench",
+      "name": "工作台",
+      "color": "#1F5EFF"
+    },
+    {
+      "id": "learning",
+      "name": "学习",
+      "color": "#16A34A"
+    },
+    {
+      "id": "life",
+      "name": "生活",
+      "color": "#BE185D"
+    }
+  ],
+  "projects": [
+    {
+      "id": "DEMO-001",
+      "name": "整理阅读笔记",
+      "category": "learning",
+      "status": "in_progress",
+      "background": "读书会需要一页讨论提纲。",
+      "goal": "选出三段值得讨论的文字。",
+      "completed": [
+        "读完第一章"
+      ],
+      "next_actions": [
+        "补上摘录的页码",
+        "写下讨论问题"
+      ],
+      "blockers": []
+    },
+    {
+      "id": "DEMO-002",
+      "name": "计划周末短途出行",
+      "category": "life",
+      "status": "pending",
+      "background": "周末预留半天在城里走走。",
+      "goal": "确定路线和出发时间。",
+      "completed": [],
+      "next_actions": [
+        "列出两个备选目的地"
+      ],
+      "blockers": []
+    },
+    {
+      "id": "DEMO-003",
+      "name": "熟悉工作台",
+      "category": "workbench",
+      "status": "in_progress",
+      "background": "这些示例卡片可以直接编辑或归档。",
+      "goal": "记录一件正在推进的事。",
+      "completed": [
+        "打开工作台"
+      ],
+      "next_actions": [
+        "新建一张卡片",
+        "记录一条进展"
+      ],
+      "blockers": []
+    }
+  ]
+}
