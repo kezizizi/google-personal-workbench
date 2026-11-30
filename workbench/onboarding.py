@@ -26,7 +26,25 @@ from storage import atomic_write_json, load_json
 CONFIG = DATA_DIR / ("config" if COMMERCIAL else "01_state/preferences")
 SETTINGS = CONFIG / ("onboarding.json" if COMMERCIAL else "settings.json")
 ROUTING = CONFIG / "agent_routing.json"
-PRIVATE_ASSISTANTS = ["Codex CLI", "Claude Code", "Gemini CLI", "Antigravity", "DeepSeek"]
+# 设置页展示的助手（规范标识）。Claude Code 是 Claude 的 CLI 入口，工作台侧两者
+# 落到同一规范标识，因此只展示一次；旧设置里的「Claude Code」由
+# normalize_assistant_keys 读时归一，不会丢用户的勾选。
+ASSISTANT_ALIASES = {"Claude Code": "Claude"}
+PUBLIC_ASSISTANTS = ["Codex CLI", "Claude", "Gemini CLI", "Antigravity", "DeepSeek"]
+PRIVATE_ASSISTANTS = list(PUBLIC_ASSISTANTS)
+
+
+def normalize_assistant_keys(keys):
+    """把助手键归一成规范标识并去重（保持顺序，忽略非字符串与空值）。"""
+    out = []
+    for key in keys if isinstance(keys, (list, tuple)) else []:
+        text = key.strip() if isinstance(key, str) else ""
+        if not text:
+            continue
+        canon = ASSISTANT_ALIASES.get(text, text)
+        if canon not in out:
+            out.append(canon)
+    return out
 AI = {
     "Gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", "x-goog-api-key"),
     "ChatGPT": ("https://api.openai.com/v1/models", "Authorization"),
@@ -90,6 +108,8 @@ def settings():
         else:
             value = {} if COMMERCIAL else {"tools": list(PRIVATE_ASSISTANTS), "message_source": "wechat"}
         result = {"brief_mode": "daily", "brief_time": "09:00", **value}
+        if isinstance(result.get("tools"), list):
+            result["tools"] = normalize_assistant_keys(result["tools"])
         if result.get("brief_mode") not in {"daily", "wechat", "off"}:
             result["brief_mode"] = "daily"
         if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", str(result.get("brief_time") or "")):
@@ -99,6 +119,8 @@ def settings():
 
 def update_settings(**changes):
     with LOCK:
+        if "tools" in changes:
+            changes["tools"] = normalize_assistant_keys(changes["tools"])
         value = settings()
         value.update(changes)
         atomic_write_json(SETTINGS, value)
@@ -492,6 +514,31 @@ def save_step(step, body):
             update_settings(step=3, tools=selected, builtin_provider=builtin, builtin_model=model,
                             orca=bool(body.get("orca") is True and get_orca_bin()), **changes)
         return {}
+    if step == "orca":
+        # 设置页「连接 Orca」：只在本机确实存在 Orca CLI 时才启用派单通道；
+        # 同时读取 Orca 自有 status 接口，把运行时是否可达如实返回，避免把“已启用”当成“已连接”。
+        available = bool(get_orca_bin())
+        enabled = body.get("enabled") is True and available
+        update_settings(orca=enabled)
+        runtime = {}
+        compat = {}
+        if available:
+            try:
+                from orca_service import get_orca_agent_compat, get_orca_status
+                runtime = get_orca_status(force=True)
+                compat = get_orca_agent_compat(force=True)
+            except Exception:
+                runtime, compat = {}, {}
+        return {
+            "orca": enabled,
+            "orca_available": available,
+            "installed": available,
+            "runtime_running": bool(runtime.get("runtime_running")),
+            "version": str(runtime.get("version") or ""),
+            "bin_path": str(runtime.get("bin_path") or ""),
+            "warning": str(runtime.get("warning") or ""),
+            "agent_compat": compat,
+        }
     if step == "credential":
         provider, secret = body.get("provider"), body.get("key", "")
         if provider not in AI or not AI[provider][0] or not isinstance(secret, str):

@@ -1,0 +1,171 @@
+{
+  "batch": "feedback-19065-orca-channel-canary",
+  "instance": "http://127.0.0.1:18922/",
+  "mode": "test",
+  "profile": "private",
+  "data_dir": ".workbench-test/18922/",
+  "gate": "WORKBENCH_TEST_ORCA_CANARY=1，且 workspace_dir 必须在 .workbench-test 内",
+  "project_id": "CARD-ORCA-COMPAT",
+  "workspace_dir": ".workbench-test/18922/orca-canary-workspace",
+  "prompt_rule": "每条独立提示词，仅要求回复一行 CANARY-OK，禁止读写文件/项目/卡片/Google/外部数据",
+  "canaries": [
+    {
+      "agent": "Claude",
+      "run": "2026-11-30T23:42:46+08:00（上一轮，本次未重跑）",
+      "dispatch_id": "DSP-3485717",
+      "orca_agent_id": "claude",
+      "outcome_kind": "structured",
+      "session_handle": "structured-agent-session-c84064eb-fccc-4d80-b1d4-cc89a571f2e8",
+      "prompt_outcome": "journaled",
+      "launch_receipt": {
+        "mode": "structured",
+        "preferred": "structured",
+        "reason": "user_default"
+      },
+      "status_readback": {
+        "kind": "structured",
+        "state": "done",
+        "prompt_outcome": "journaled",
+        "output": "CANARY-OK",
+        "warning": ""
+      }
+    },
+    {
+      "agent": "Codex",
+      "run": "2026-12-01T00:01:26+08:00",
+      "dispatch_id": "DSP-4486296",
+      "orca_agent_id": "codex",
+      "outcome_kind": "structured",
+      "session_handle": "structured-agent-session-4030c5f1-3142-4585-b8e2-68a564355837",
+      "prompt_outcome": "journaled",
+      "launch_receipt": {
+        "mode": "structured",
+        "preferred": "structured",
+        "reason": "user_default",
+        "detail": "Started a structured chat session, the default for new agent tabs in your settings."
+      },
+      "status_readback": {
+        "kind": "structured",
+        "state": "done",
+        "prompt_outcome": "journaled",
+        "output": "CANARY-OK",
+        "warning": ""
+      }
+    },
+    {
+      "agent": "Antigravity",
+      "run": "2026-12-01T00:01:51+08:00",
+      "dispatch_id": "DSP-4511887",
+      "orca_agent_id": "antigravity",
+      "outcome_kind": "structured",
+      "session_handle": "structured-agent-session-bba395f0-c973-4428-976e-2d4300d14387",
+      "prompt_outcome": "journaled",
+      "launch_receipt": {
+        "mode": "structured",
+        "preferred": "structured",
+        "reason": "requested",
+        "detail": "Started a structured chat session, as requested."
+      },
+      "status_readback": {
+        "kind": "structured",
+        "state": "done",
+        "prompt_outcome": "journaled",
+        "output": "CANARY-OK",
+        "warning": ""
+      }
+    },
+    {
+      "agent": "DeepSeek",
+      "run": "2026-12-01T00:02:29+08:00",
+      "dispatch_id": "DSP-4549279",
+      "orca_agent_id": "dsh",
+      "outcome_kind": "terminal",
+      "session_handle": "term_a758f896-7ebc-402a-a3db-2ff062f0cd5d",
+      "prompt_outcome": "queued-for-startup",
+      "launch_receipt": null,
+      "status_readback": {
+        "kind": "terminal",
+        "state": "unknown",
+        "terminal_status": "running",
+        "output_contains": "CANARY-OK",
+        "output_note": "终端屏幕显示 dsh-TUI、提示词与 ● CANARY-OK；终端 surface 无结构化完成态"
+      },
+      "terminal_closed": true
+    }
+  ],
+  "gate_restored": {
+    "probe": "POST /api/dispatch/orca",
+    "http_status": 403,
+    "error": "隔离测试实例禁用 Orca 派单",
+    "preview_health": {
+      "ok": true,
+      "mode": "test",
+      "profile": "private",
+      "port": 18922,
+      "port_source": "env"
+    }
+  },
+  "cleanup": {
+    "terminal_closed": "term_a758f896-7ebc-402a-a3db-2ff062f0cd5d",
+    "terminal_close_mode": "tab",
+    "terminal_list_contains_handle": false,
+    "structured_sessions_state": "done",
+    "residual_agent_processes": "none",
+    "note": "Orca 1.4.280 CLI 无法删除 folder project 或 done 会话历史，注册记录继续隐藏，按残留处理"
+  },
+  "static_support_checks": {
+    "date": "2026-12-01",
+    "source": "C:/Users/<user>/AppData/Local/Programs/orca/resources/app.asar → src/shared/agent-launch/catalog/tui-agent-config.ts (TUI_AGENT_CONFIG_SOURCE)",
+    "orca_version": "1.4.280",
+    "agents": {
+      "Cursor": {
+        "orca_agent_id": "cursor",
+        "registry": {
+          "detectCmd": "cursor-agent",
+          "promptInjectionMode": "argv",
+          "preflightTrust": "cursor"
+        },
+        "installed_on_host": false,
+        "canary": "not_run_no_subscription",
+        "api_probe": {
+          "http_status": 400,
+          "error_contains": [
+            "Orca 与工作台已支持",
+            "本机当前未安装",
+            "本次没有启动任何 Agent"
+          ],
+          "agent_compat_state": "not_installed",
+          "launched": false,
+          "history_row_created": false,
+          "session_created": false
+        }
+      },
+      "Kimi": {
+        "orca_agent_id": "kimi",
+        "registry": {
+          "detectCmd": "kimi",
+          "detectCmdAliases": [
+            "kimi-code"
+          ],
+          "promptInjectionMode": "stdin-after-start",
+          "preflightTrust": "kimi"
+        },
+        "installed_on_host": false,
+        "canary": "not_run_no_subscription",
+        "api_probe": {
+          "http_status": 400,
+          "error_contains": [
+            "Orca 与工作台已支持",
+            "本机当前未安装",
+            "本次没有启动任何 Agent"
+          ],
+          "agent_compat_state": "not_installed",
+          "launched": false,
+          "history_row_created": false,
+          "session_created": false
+        }
+      }
+    },
+    "note": "仅静态核对与本机 API 拦截；未启动 Cursor/Kimi，未消耗订阅，未访问真实数据。"
+  }
+}

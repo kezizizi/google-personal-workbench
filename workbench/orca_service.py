@@ -5,6 +5,7 @@ Orca 本地执行底座状态探测与直发派单（支持 Git 仓库与普通�
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import shlex
@@ -17,11 +18,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from config import (
+    ALLOWED_AGENTS,
     BASE_DIR,
     CACHE_LOCK,
     LOGGER,
+    ORCA_AGENT_CLI_HINTS,
     ORCA_AGENT_ID_MAP,
     ORCA_CACHE,
+    ORCA_FALLBACK_CHANNELS,
     ORCA_MODELS_JSON,
     ORCA_SUPPORTED_AGENTS,
     PROJECTS_JSON,
@@ -379,6 +383,159 @@ def _ensure_orca_runtime(orca_bin: str) -> Optional[str]:
     return "Orca 运行时暂未就绪，请先手动双击打开桌面端 Orca 一次完成初始化后再试。"
 
 
+# --- Orca 直发兼容性（运行时判定，不写死本机状态） -------------------------
+# 产品能力由 config.ORCA_AGENT_ID_MAP 定义；能否真正唤起由 Orca 自己报告：
+# orca agent installed --json 会列出本机可启动的 agent id。探测失败或运行时未就绪
+# 一律按「无法确认」处理，绝不冒充可用。
+COMPAT_AVAILABLE = "available"
+COMPAT_UNAVAILABLE = "unavailable"
+COMPAT_NOT_INSTALLED = "not_installed"
+COMPAT_UNKNOWN = "unknown"
+COMPAT_UNSUPPORTED = "unsupported"
+COMPAT_TTL = 120.0
+_COMPAT_CACHE: Dict[str, Any] = {"at": 0.0, "bin": "", "data": {}}
+
+
+def _probe_installed_agents(orca_bin: str) -> Dict[str, Any]:
+    """只读探测 Orca 当前可启动的 Agent（orca agent installed --json）。"""
+    # Orca 的 IPC 在桌面端繁忙时会慢到 10s 以上；探测放 20s，失败仍然 fail-closed。
+    rc, out, err = run_cmd([orca_bin, "agent", "installed", "--json"], timeout=20)
+    parsed = _parse_orca_json(out)
+    if rc == 0 and parsed.get("ok"):
+        ids: List[str] = []
+        for item in (parsed.get("result") or {}).get("agents") or []:
+            if isinstance(item, dict) and item.get("id"):
+                ids.append(str(item["id"]))
+        return {"state": "ok", "ids": ids, "message": ""}
+    error = parsed.get("error") if isinstance(parsed.get("error"), dict) else {}
+    code = str(error.get("code") or "")
+    detail = error.get("message") or err or out or f"exit code {rc}"
+    # 运行时未就绪是最常见的失败，给一句用户能行动的中文，而不是英文 IPC 原文。
+    message = ("Orca 桌面端未连接或运行时未就绪"
+               if code == "runtime_unavailable" else str(detail).strip())
+    return {"state": "error", "ids": [], "message": message[:200], "code": code}
+
+
+def get_orca_agent_compat(force: bool = False) -> Dict[str, Any]:
+    """逐个工作台 Agent 给出 Orca 直发结论：可用 / 本机未安装 / 不可用 / 无法确认 / 未接入。
+
+    「已支持但本机没装」与「工作台没接入」是两件事：前者来自 Orca 的 agent 注册表
+    与工作台映射，只说明这台机器当前不能启动，装好登录后会自动变为可用。
+
+    返回结构同时给 UI 和验收报告使用；不包含凭据、账号信息。
+    """
+    orca_bin = get_orca_bin()
+    now = time.time()
+    with CACHE_LOCK:
+        cached = _COMPAT_CACHE.get("data")
+        if (not force and cached and _COMPAT_CACHE.get("bin") == orca_bin
+                and (now - float(_COMPAT_CACHE.get("at") or 0.0)) < COMPAT_TTL):
+            return json.loads(json.dumps(cached))
+
+    if not orca_bin:
+        probe = {"state": "not_installed", "ids": [], "message": "未检测到 Orca CLI"}
+        version = ""
+    else:
+        probe = _probe_installed_agents(orca_bin)
+        version = _ORCA_VERSION_CACHE.get(orca_bin, "")
+
+    installed_ids = [str(x) for x in probe.get("ids") or []]
+    if probe["state"] == "ok":
+        evidence = "orca agent installed --json → " + (", ".join(installed_ids) or "(无)")
+    else:
+        evidence = ("orca agent installed --json 未能给出结论："
+                    + str(probe.get("message") or probe["state"]))
+
+    agents: Dict[str, Any] = {}
+    available: List[str] = []
+    ordered = list(ORCA_SUPPORTED_AGENTS) + [a for a in ALLOWED_AGENTS if a not in ORCA_SUPPORTED_AGENTS]
+    for name in ordered:
+        orca_id = ORCA_AGENT_ID_MAP.get(name, "")
+        entry: Dict[str, Any] = {
+            "label": name,
+            "orca_agent_id": orca_id,
+            "alternative_channels": list(ORCA_FALLBACK_CHANNELS),
+            "evidence": [evidence],
+        }
+        if not orca_id:
+            entry["state"] = COMPAT_UNSUPPORTED
+            entry["reason"] = (
+                f"工作台还没有接入「{name}」的 Orca 直发命令；"
+                "可改用 本机 Agent 聊天框、复制任务包或 Pachat 派单。"
+            )
+        elif not orca_bin:
+            entry["state"] = COMPAT_UNAVAILABLE
+            entry["reason"] = (
+                f"未检测到本机 Orca CLI，无法直发 {name}；"
+                "请先安装 Orca，或改用 本机 Agent 聊天框。"
+            )
+        elif probe["state"] != "ok":
+            entry["state"] = COMPAT_UNKNOWN
+            detail = str(probe.get("message") or "探测失败")[:120].rstrip("。.")
+            entry["reason"] = (
+                f"无法确认 Orca 能否启动 {name}：{detail}。"
+                "打开 Orca 桌面端后重新检测，或改用 本机 Agent 聊天框。"
+            )
+        elif orca_id in installed_ids:
+            entry["state"] = COMPAT_AVAILABLE
+            entry["reason"] = f"Orca 已安装且报告可启动 {name}（agent id：{orca_id}）。"
+            entry["evidence"].append(f"工作台启动命令：orca agent launch --agent {orca_id}")
+            available.append(name)
+        else:
+            # Orca/工作台已支持该 ID，但这台机器没有安装、未登录或未在 Orca 里启用。
+            # 这不是「工作台未接入」，装好之后无需改代码即可变可用。
+            entry["state"] = COMPAT_NOT_INSTALLED
+            hint = ORCA_AGENT_CLI_HINTS.get(name, orca_id)
+            entry["reason"] = (
+                f"Orca 与工作台已支持 {name}（agent id：{orca_id}），但本机当前未安装、"
+                f"未授权或不可启动（orca agent installed 未列出 {orca_id}）。"
+                f"安装并登录 {hint}，再在 Orca 设置中启用，就会在此自动变为可用；"
+                "当前可改用 本机 Agent 聊天框、复制任务包或 Pachat。"
+            )
+            entry["evidence"].append(f"本机安装检测：需要 {hint}")
+        agents[name] = entry
+
+    result = {
+        "ok": True,
+        "checked_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "orca": {
+            "installed": bool(orca_bin),
+            "bin_path": orca_bin or "",
+            "version": version,
+            "probe_state": probe["state"],
+            "probe_message": str(probe.get("message") or ""),
+            "installed_agent_ids": installed_ids,
+        },
+        "agents": agents,
+        "available": available,
+        "supported": list(ORCA_SUPPORTED_AGENTS),
+    }
+    with CACHE_LOCK:
+        _COMPAT_CACHE.update({"at": now, "bin": orca_bin, "data": result})
+    return json.loads(json.dumps(result))
+
+
+def dispatch_block_reason(agent_name: str, compat: Optional[Dict[str, Any]] = None) -> str:
+    """派单前的最后一道门：只有 available 才放行，其余给出可执行的原因。"""
+    compat = compat or get_orca_agent_compat(force=True)
+    entry = (compat.get("agents") or {}).get(agent_name) or {}
+    if entry.get("state") == COMPAT_AVAILABLE:
+        return ""
+    reason = str(entry.get("reason") or f"{agent_name} 暂不可由 Orca 直发。")
+    return reason + " 本次没有启动任何 Agent。"
+
+
+def _test_canary_allowed(ws_dir: str) -> bool:
+    """隔离 test-mode 预览默认禁止真派单；仅显式开开关且工作区在测试数据目录内时放行。"""
+    if not TEST_MODE or os.environ.get("WORKBENCH_TEST_ORCA_CANARY", "").strip() != "1":
+        return False
+    try:
+        root = (Path(BASE_DIR) / ".workbench-test").resolve()
+        return Path(ws_dir).resolve().is_relative_to(root)
+    except (OSError, ValueError):
+        return False
+
+
 def _find_matching_worktree(orca_bin: str, norm_ws: str) -> Optional[Dict[str, Any]]:
     rc, out, _ = run_cmd([orca_bin, "worktree", "list", "--json"], timeout=15)
     parsed = _parse_orca_json(out)
@@ -504,8 +661,6 @@ def _launch_dsh(
 
 
 def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-    if TEST_MODE:
-        return 403, {"error": "隔离测试实例禁用 Orca 派单"}
     prompt = (body.get("prompt") or "").strip()
     if not prompt:
         return 400, {"error": "prompt is required"}
@@ -535,6 +690,14 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     ws_dir = str(ws_path.resolve())
     ws_mode = detect_workspace_mode(ws_dir)
 
+    # 隔离 test-mode 预览默认禁止真派单；canary 验收需显式打开开关，且工作区必须
+    # 落在本 worktree 的 .workbench-test 数据目录内，避免碰到真实项目与个人工作区。
+    canary = False
+    if TEST_MODE:
+        if not _test_canary_allowed(ws_dir):
+            return 403, {"error": "隔离测试实例禁用 Orca 派单"}
+        canary = True
+
     requested_agents = [str(a).strip() for a in (body.get("agents") or []) if str(a).strip()]
     target_agent, target_err = resolve_orca_target_agent(body.get("lead_agent") or "", requested_agents)
     if target_err or not target_agent:
@@ -561,6 +724,14 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     rt_err = _ensure_orca_runtime(orca_bin)
     if rt_err:
         return 503, {"error": rt_err}
+
+    # 只有 Orca 运行时确认该 Agent 有可启动运行时才继续；unknown 不算可用。
+    compat = get_orca_agent_compat(force=True)
+    compat_entry = (compat.get("agents") or {}).get(target_agent, {})
+    blocked = dispatch_block_reason(target_agent, compat)
+    if blocked:
+        status = 503 if compat_entry.get("state") == COMPAT_UNKNOWN else 400
+        return status, {"error": blocked, "agent_compat": compat_entry}
 
     wt_selector, reg_err = _ensure_workspace_registered(orca_bin, ws_dir, ws_mode)
     if reg_err or not wt_selector:
@@ -598,6 +769,8 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
                 "orca_outcome_kind": outcome_kind,
                 "orca_session_id": result.get("orcaSessionId") or outcome.get("orcaSessionId") or "",
                 "orca_prompt_outcome": (result.get("prompt") or {}).get("outcome", ""),
+                "orca_receipt": result.get("receipt") if isinstance(result.get("receipt"), dict) else {},
+                "test_canary": canary,
                 "group_name": f"Orca · {'Git' if ws_mode == 'git' else '普通目录'}",
                 "agents": [target_agent],
                 "lead_agent": target_agent,
@@ -628,6 +801,7 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
             "outcome_kind": outcome_kind,
             "prompt_delivery": result.get("prompt"),
             "launch_receipt": result.get("receipt"),
+            "test_canary": canary,
         }
 
     err_detail = (
