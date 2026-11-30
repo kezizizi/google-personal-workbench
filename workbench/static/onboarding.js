@@ -734,9 +734,10 @@ async function showSchedule() {
         dialog.close();
       } else {
         const result = await request("/api/schedules/create", {...common, client_key: scheduleClientKey});
-        if (result.google === false && result.sync_state === "pending_remote") {
+        if (result.google === false && result.warning) {
           // 远端失败但本地记录已保留，保持弹窗打开，用户可用同一幂等键重试。
-          byId("installation-status").textContent = "已保存到本机，Google 同步未完成，可再次点保存重试。";
+          byId("installation-status").textContent = result.warning;
+          if (result.retryable === false) button.hidden = true;
           document.dispatchEvent(new Event("workbench:installation-changed"));
           return;
         }

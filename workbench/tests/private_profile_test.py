@@ -7,8 +7,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
+from urllib.request import Request, urlopen
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -183,6 +185,9 @@ def exercise_case(case):
             code, payload = handler.send_json.call_args.args
             assert code == 200 and payload["google"] and payload["sync_state"] == "synced", payload
             assert created.call_args.args[0][:3] == ["mock-gcal", "mutate", "create"], created.call_args
+            argv = created.call_args.args[0]
+            assert "--time-zone" not in argv and "--timezone" not in argv
+            assert argv[argv.index("--start") + 1].endswith("+08:00")
             handler.send_json.reset_mock()
             server.WorkbenchHandler.handle_schedule_create(handler, {
                 "kind": "event", "name": "Google fixture", "category": "academic",
@@ -195,13 +200,14 @@ def exercise_case(case):
               patch.object(server, "get_gcalendar_bin", return_value="mock-gcal"),
               patch.object(server, "resolve_schedule_target",
                            return_value={"name": "学业/科研", "id": "cal-academic"}),
-              patch.object(server, "run_cmd", return_value=(1, "", "synthetic failure"))):
+              patch.object(server, "run_cmd", return_value=(1, "", "unknown flag: --time-zone"))):
             handler.send_json.reset_mock()
             server.WorkbenchHandler.handle_schedule_create(handler, {
                 "kind": "event", "name": "Fallback fixture", "category": "academic",
                 "start_at": today + "T11:00", "end_at": today + "T12:00", "client_key": "KEY-SYN-2"})
             code, payload = handler.send_json.call_args.args
             assert code == 200 and payload["google"] is False, payload
+            local_id = payload["local_item"]["id"]
             assert payload["sync_state"] == "pending_remote" and payload["retryable"], payload
             assert any(row.get("name") == "Fallback fixture" for row in server.load_local_schedules())
             with (patch.object(server, "google_available", return_value=True),
@@ -212,12 +218,63 @@ def exercise_case(case):
                   patch.object(server, "save_remote_cache_to_disk"),
                   patch.object(server, "run_cmd", return_value=(0, '{"id": "evt-2"}', ""))):
                 handler.send_json.reset_mock()
-                server.WorkbenchHandler.handle_schedule_create(handler, {
-                    "kind": "event", "name": "Fallback fixture", "category": "academic",
-                    "start_at": today + "T11:00", "end_at": today + "T12:00", "client_key": "KEY-SYN-2"})
+                server.WorkbenchHandler.handle_schedule_create(handler, {"retry_local_id": local_id})
                 code, payload = handler.send_json.call_args.args
                 assert code == 200 and payload["google"] and payload["sync_state"] == "synced", payload
             assert not any(row.get("name") == "Fallback fixture" for row in server.load_local_schedules())
+
+        for index, result in enumerate(((124, '{"id":"partial"}', ""),
+                                        (0, '[]', ""), (0, '{}', ""))):
+            with (patch.object(server, "google_tasks_available", return_value=True),
+                  patch.object(server, "run_cmd", return_value=result) as create):
+                body = {"kind": "task", "name": "Task fixture", "category": "academic",
+                        "start_at": today, "client_key": f"KEY-UNKNOWN-{index}"}
+                server.WorkbenchHandler.handle_schedule_create(handler, body)
+                code, payload = handler.send_json.call_args.args
+                assert code == 200 and payload["sync_state"] == "remote_unknown" and not payload["retryable"]
+                assert payload["local_item"]["kind"] == "task"
+                assert create.call_args.args[0][2:] == [
+                    "add", "--list", task_target["id"], "--title", "Task fixture",
+                    "--due", today, "--notes", "",
+                ]
+                server.WorkbenchHandler.handle_schedule_create(handler, body)
+                assert handler.send_json.call_args.args[1]["sync_state"] == "remote_unknown"
+                server.WorkbenchHandler.handle_schedule_create(handler, {"retry_local_id": payload["local_item"]["id"]})
+                assert handler.send_json.call_args.args[0] == 409
+                assert create.call_count == 1
+
+        # Exercise the real POST route and the private Tasks subprocess wrapper together.
+        fixture_process = Mock(returncode=0)
+        fixture_process.communicate.return_value = ('{"id":"fixture-task"}', "")
+        with server.ThreadingHTTPServer(("127.0.0.1", 0), server.WorkbenchHandler) as app:
+            port = app.server_port
+            serving = threading.Thread(target=app.serve_forever, daemon=True)
+            with (patch.object(server, "PORT", port),
+                  patch.object(server, "google_tasks_available", return_value=True),
+                  patch.object(config, "google_tasks_available", return_value=True),
+                  patch.object(config.subprocess, "Popen", return_value=fixture_process) as child):
+                serving.start()
+                try:
+                    body = {"kind": "task", "name": "HTTP fixture", "category": "academic",
+                            "deadline_at": today, "client_key": "KEY-HTTP-FIXTURE"}
+                    for _ in range(2):
+                        request = Request(f"http://127.0.0.1:{port}/api/schedules/create",
+                                          data=json.dumps(body).encode(),
+                                          headers={"Content-Type": "application/json"})
+                        with urlopen(request, timeout=5) as response:
+                            result = json.load(response)
+                        assert result["google"] and result["item"]["list_id"] == task_target["id"], result
+                    assert result["idempotent"]
+                    child.assert_called_once()
+                    argv = child.call_args.args[0]
+                    assert argv[:4] == [server.PYTHON_EXE, str(config.GTASKS_CLI),
+                                        "--data-dir", str(config.GTASKS_DATA_DIR)]
+                    assert argv[4:] == ["add", "--list", task_target["id"], "--title", "HTTP fixture",
+                                        "--due", today, "--notes", ""]
+                    assert child.call_args.kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
+                finally:
+                    app.shutdown()
+                    serving.join()
 
         # --- 项3：私用主力模型迁移（假密钥、临时路径） ---
         with tempfile.TemporaryDirectory(prefix="private-model-migration-") as tmpdir:
