@@ -115,10 +115,9 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 
 ### 3.5 多 Agent 派单与历史沉淀
 
-- **四条通道**：
+- **派单通道**：
   - `orca`（直发 Orca 本地执行底座：支持 `Codex`、`Antigravity`、`DeepSeek`，自动识别 Git 仓库与普通本地目录，不拷贝文件、不额外 `git init`。**直发目标以界面选定的「主导 Agent」为准，主导不受支持时直接报错提示，不再默认回落到 `Codex`**）
   - `direct_chat`（复制任务包直贴本机 Agent 聊天框，直读工作区）
-  - `web`（ChatGPT 网页端 / Muse 手动上传附件提示）
 - **Orca 启动模型与思考强度（逐 Agent）**：Orca 通道给每个已勾选且受支持的 Agent 各一行「启动模型 + 思考强度」，各自记住、切换主导不丢；直发时取主导 Agent 的设置拼成 `--model` / `--effort`（`--effort` 依赖 `--model`，未选模型时不传）。模型目录来自 `workbench/orca_models.json`，按 mtime 热加载，改完点「刷新模型目录」即时生效。
 - **强度归属按 Agent 区分**：`effort_mode=model` 表示强度已含在模型名里（Antigravity 的 `gemini-4-argon-medium`、DeepSeek），页面只给模型下拉、不再多一个强度框，也不传 `--effort`；`effort_mode=separate` 才会单独选强度（Codex 的 `supported_reasoning_levels`）。未配置时自动判断：模型都带 efforts 就分开选，否则随模型。
 - **模型自动发现**：`discover.type=command` 调 Agent 命令（Antigravity 走 `agy models`，默认缓存 6 小时）；`discover.type=file_json` 读本地模型缓存（Codex 读 `~/.codex/models_cache.json`，取 `slug` / `display_name` / `supported_reasoning_levels`）。都支持「自定义模型 ID」直接填新模型，不需要改代码或重启。目录见 `GET /api/orca/models?refresh=1`。

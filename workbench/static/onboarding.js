@@ -15,16 +15,28 @@ const milestones = [
   "已回收执行结果并写入卡片进展",
 ];
 const providers = ["DeepSeek", "Gemini", "OpenAI 兼容"];
+// 设置页只展示一次 Claude：Claude Code 是 Claude 的 CLI 入口，工作台侧两者是
+// 同一个规范标识（服务端 onboarding.normalize_assistant_keys 做同样的归一）。
 const assistants = {
   "Codex CLI": "Codex",
-  "Claude Code": "Claude Code",
+  "Claude": "Claude",
   "Gemini CLI": "Gemini",
   "Antigravity": "Antigravity",
   "Cursor": "Cursor",
   "DeepSeek": "DeepSeek",
   "Kimi": "Kimi",
-  "Claude": "Claude",
 };
+const assistantAliases = {"Claude Code": "Claude"};
+
+function normalizeAssistants(list) {
+  const out = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    const text = String(raw || "").trim();
+    const key = assistantAliases[text] || text;
+    if (key && assistants[key] && !out.includes(key)) out.push(key);
+  }
+  return out;
+}
 const tasks = {
   code: "写代码与改工程",
   writing: "写文案与做策划",
@@ -36,9 +48,13 @@ const googleAuthorization = "日历、Tasks 与 Drive 须一并授权，将在 G
 const siliconFlowPrompt = "请帮我在谷歌个人工作台配置硅基流动的 DeepSeek V4.1 Flash。请通过硅基流动官方文档和模型广场确认 OpenAI 兼容的接口地址与完整模型名称，再引导我在硅基流动控制台创建 API 密钥。我会亲自在工作台设置的主力模型区域输入密钥并点击测试并保存。请勿在对话中索取或回显密钥。";
 const googlePrompt = "请帮我创建一个谷歌桌面应用 OAuth 凭据：打开 https://console.cloud.google.com/apis/credentials，新建 OAuth 客户端 ID，应用类型选择桌面应用，启用 Google Calendar API、Tasks API 与 Drive API，然后下载 JSON 凭据文件发给我。";
 const sample = "ONBOARDING-MEETING";
+// Orca 官方下载页：orca.dev 页面发布者标注为 Stably AI；
+// 本机 Orca 的 resources/app-update.yml 也指向 stablyai/orca，可交叉印证。
+const ORCA_DOWNLOAD_URL = "https://orca.dev/download";
 let state;
 let drafts = {};
 let progress = 0;
+let orcaStatus = null;
 
 function escape(text) {
   return String(text ?? "").replace(/[&<>"']/g, (c) => ({
@@ -281,17 +297,17 @@ function ai(returnStep) {
     url: settings.custom_api || "",
     model: settings.builtin_model || "",
     disabled: routing._disabled_tasks || [],
-    assistants: (settings.tools || []).filter((key) => assistants[key]),
+    assistants: normalizeAssistants(settings.tools),
     assignments: Object.fromEntries(Object.keys(tasks).map((id) => {
       const row = routing[id] || {};
       const saved = row.agents || (row.agent && row.agent !== "手动选择" ? [row.agent] : []);
-      return [id, saved.filter((agent) => assistants[agent])];
+      return [id, normalizeAssistants(saved)];
     })),
     custom: Object.entries(customRoles).map(([id, name]) => ({id, name})),
     delivery: settings.orca && state.orca_available ? "orca" : "local",
   };
   for (const item of input.custom) {
-    input.assignments[item.id] = (routing[item.id]?.agents || []).filter((agent) => assistants[agent]);
+    input.assignments[item.id] = normalizeAssistants(routing[item.id]?.agents || []);
   }
   drafts.ai = input;
   const orcaDesc = state.orca_available
@@ -299,7 +315,7 @@ function ai(returnStep) {
     : "尚未检测到 Orca，可一键检测本机助手或下载 Orca";
   const orcaAction = state.orca_available ? ""
     : `<div class="paper-inline-actions"><button class="btn btn-subtle" id="detect-agents" type="button">检测本机助手</button>
-      <a class="btn btn-subtle" href="https://github.com/stablyai/orca/releases" target="_blank" rel="noopener noreferrer">下载 Orca</a></div>`;
+      <a class="btn btn-subtle" href="${ORCA_DOWNLOAD_URL}" target="_blank" rel="noopener noreferrer">下载 Orca</a></div>`;
   frame(2, "连接你的 AI 助手", "配置内置主力模型，并按习惯指定顺手的助手", `
     <section class="paper-section drawer-section">
       <h2>填入主力模型密钥</h2>
@@ -479,7 +495,7 @@ function ai(returnStep) {
 
 function scheduleStep() {
   const current = drafts.schedule || state.settings.schedule_mode || (state.google_linked ? "google" : "local");
-  const chosenAssistants = (drafts.ai?.assistants || (state.settings.tools || []).filter((key) => assistants[key]))
+  const chosenAssistants = (drafts.ai?.assistants || normalizeAssistants(state.settings.tools))
     .map((key) => assistants[key]);
   const copyMessage = () => {
     if (!chosenAssistants.length) return "已复制提示词，请直接发给你的常用助手代为获取";
@@ -550,9 +566,8 @@ function experience() {
     preview(4);
   };
   const assignedKeys = () => {
-    const assigned = [...new Set(Object.values(drafts.ai?.assignments || {}).flat())]
-      .filter((key) => assistants[key]);
-    const saved = (state.routing?.research?.agents || []).filter((key) => assistants[key]);
+    const assigned = normalizeAssistants([...new Set(Object.values(drafts.ai?.assignments || {}).flat())]);
+    const saved = normalizeAssistants(state.routing?.research?.agents || []);
     return assigned.length ? assigned : (saved.length ? saved : ["Codex CLI"]);
   };
   const routeAgents = () => {
@@ -798,6 +813,103 @@ function settingsTaskRows() {
     .map(([id, title]) => settingsTaskRow(id, title)).join("");
 }
 
+function orcaInstalled() {
+  if (orcaStatus && typeof orcaStatus.installed === "boolean") return orcaStatus.installed;
+  return state?.orca_available === true;
+}
+
+const ORCA_STATE_LABEL = {
+  available: "Orca 可直发",
+  not_installed: "本机未安装/未授权",
+  unavailable: "不可直发",
+  unknown: "无法确认",
+  unsupported: "未接入直发",
+};
+
+function renderOrcaAgentCompat() {
+  const compat = orcaStatus?.agent_compat;
+  const noteEl = byId("settings-assistant-compat");
+  const selected = settingsDraft?.assistants || [];
+  if (noteEl) {
+    if (!selected.length || !compat) {
+      noteEl.hidden = true;
+      noteEl.textContent = "";
+    } else {
+      const blocked = selected
+        .map((key) => [key, compat.agents?.[key]])
+        .filter(([, entry]) => entry && entry.state !== "available");
+      noteEl.hidden = !blocked.length;
+      noteEl.textContent = blocked.length
+        ? `Orca 直发不可用：${blocked.map(([key, entry]) =>
+          `${key}（${ORCA_STATE_LABEL[entry.state] || entry.state}）`).join("、")}。这些助手仍可用「本机 Agent 聊天框」或 Pachat 派单。`
+        : "";
+    }
+  }
+  const box = byId("settings-orca-agents");
+  if (!box) return;
+  if (!compat) {
+    box.innerHTML = "";
+    return;
+  }
+  const rows = (compat.supported || []).map((name) => {
+    const entry = compat.agents?.[name] || {};
+    const label = ORCA_STATE_LABEL[entry.state] || entry.state || "未知";
+    return `<li><strong>${escape(name)}</strong> · <span class="orca-agent-state is-${escape(entry.state || "unknown")}">${escape(label)}</span>
+      <span class="paper-note">${escape(entry.reason || "")}</span></li>`;
+  }).join("");
+  const summary = compat.available?.length
+    ? `当前可由 Orca 直发：${escape(compat.available.join("、"))}。`
+    : "当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」或 Pachat。";
+  box.innerHTML = `<p class="paper-note">${escape(summary)}</p><ul class="orca-agent-compat-list">${rows}</ul>`;
+}
+
+function renderOrcaPanel() {
+  const statusEl = byId("settings-orca-status");
+  if (!statusEl) return;
+  const installed = orcaInstalled();
+  const enabled = state?.settings?.orca === true;
+  // 运行时是否就绪：优先看 Orca 自己的探测；隔离 test-mode 不刷新 runtime_running，
+  // 此时若能列出可直发的 Agent，同样说明运行时可达（不能反过来谎称可用）。
+  const runtimeRunning = orcaStatus?.runtime_running === true
+    || orcaStatus?.agent_compat?.orca?.probe_state === "ok";
+  const connected = installed && enabled && runtimeRunning;
+  if (connected) {
+    statusEl.textContent = "Orca 已连接";
+    statusEl.className = "paper-note paper-success";
+  } else if (!installed) {
+    statusEl.textContent = "未检测到 Orca。安装后可以自动配置连接。";
+    statusEl.className = "paper-note";
+  } else if (enabled) {
+    statusEl.textContent = "已启用 Orca 派单；打开 Orca 桌面端后点击「重新检测」。";
+    statusEl.className = "paper-note";
+  } else {
+    statusEl.textContent = "已检测到 Orca，可自动配置连接。";
+    statusEl.className = "paper-note";
+  }
+  const configure = byId("settings-orca-configure");
+  if (configure) configure.disabled = !installed || connected;
+  const detail = byId("settings-orca-detail");
+  if (detail) {
+    const bits = [];
+    if (orcaStatus?.version) bits.push(`版本 ${orcaStatus.version}`);
+    if (orcaStatus?.bin_path) bits.push(orcaStatus.bin_path);
+    if (installed && orcaStatus?.warning) bits.push(orcaStatus.warning);
+    detail.textContent = bits.join(" · ");
+  }
+  renderOrcaAgentCompat();
+}
+
+async function refreshOrcaStatus() {
+  try {
+    orcaStatus = await request("/api/orca/status");
+    if (state && typeof orcaStatus.installed === "boolean") state.orca_available = orcaStatus.installed;
+  } catch (error) {
+    orcaStatus = null;
+  }
+  renderOrcaPanel();
+  return orcaStatus;
+}
+
 async function openSettings(initialPanel = "messages") {
   state = await request(preferencesEndpoint);
   const settings = state.settings || {};
@@ -807,10 +919,10 @@ async function openSettings(initialPanel = "messages") {
   for (const id of [...Object.keys(tasks), ...custom.map((item) => item.id)]) {
     const row = routing[id] || {};
     const saved = row.agents || (row.agent && row.agent !== "手动选择" ? [row.agent] : []);
-    assignments[id] = saved.filter((agent) => assistants[agent]);
+    assignments[id] = normalizeAssistants(saved);
   }
   settingsDraft = {
-    assistants: (settings.tools || []).filter((key) => assistants[key]),
+    assistants: normalizeAssistants(settings.tools),
     assignments, custom,
     disabled: routing._disabled_tasks || [],
     url: settings.custom_api || "",
@@ -835,6 +947,7 @@ async function openSettings(initialPanel = "messages") {
         <button type="button" data-settings-panel="brief" aria-controls="settings-panel-brief">每日简报</button>
         <button type="button" data-settings-panel="model" aria-controls="settings-panel-model">主力模型</button>
         <button type="button" data-settings-panel="assistants" aria-controls="settings-panel-assistants">助手与分工</button>
+        <button type="button" data-settings-panel="orca" aria-controls="settings-panel-orca">连接 Orca</button>
         <button type="button" data-settings-panel="schedule" aria-controls="settings-panel-schedule">日程与云盘</button>
         <button type="button" data-settings-panel="system" aria-controls="settings-panel-system">时区与更新</button>
       </nav>
@@ -900,6 +1013,7 @@ async function openSettings(initialPanel = "messages") {
             ${Object.entries(assistants).map(([key, label]) =>
               checkChip("settings-assistants", key, label, settingsDraft.assistants.includes(key))).join("")}
           </div>
+          <p class="paper-note" id="settings-assistant-compat" hidden></p>
           <div id="settings-task-rows" style="margin-top:10px">${settingsTaskRows()}</div>
           <form id="settings-custom-form" class="paper-inline-form">
             <input id="settings-custom-name" maxlength="40" placeholder="任务名称">
@@ -911,6 +1025,18 @@ async function openSettings(initialPanel = "messages") {
             <button class="paper-help" id="settings-skill-help-toggle" type="button" aria-expanded="false" aria-controls="settings-skill-help">?</button>
           </div>
           <p class="paper-help-text" id="settings-skill-help" hidden>工作台技能包含 workbench-ops 与 workbench-diagram，安装到本机助手目录后，本地助手即可直接操作卡片与日程。</p>
+        </section>
+        <section class="paper-section drawer-section" id="settings-panel-orca">
+          <h2>连接 Orca</h2>
+          <p class="paper-note">连接 Orca 后，可从工作台向本机 Agent 派单。</p>
+          <p class="paper-note" id="settings-orca-status" role="status"></p>
+          <div class="settings-actions">
+            <a class="btn btn-subtle" id="settings-orca-get" href="${ORCA_DOWNLOAD_URL}" target="_blank" rel="noopener noreferrer">获取 Orca</a>
+            <button class="btn btn-primary" id="settings-orca-configure" type="button">自动配置</button>
+            <button class="btn btn-subtle" id="settings-orca-detect" type="button">重新检测</button>
+          </div>
+          <p class="paper-note" id="settings-orca-detail"></p>
+          <div id="settings-orca-agents" class="settings-orca-agents"></div>
         </section>
         <section class="paper-section drawer-section" id="settings-panel-schedule">
           <h2>日程与云盘</h2>
@@ -982,6 +1108,9 @@ async function openSettings(initialPanel = "messages") {
   box.hidden = false;
   box.setAttribute("aria-hidden", "false");
   byId("settings-time-zone").value = settingsDraft.timeZone;
+  renderOrcaPanel();
+  // 打开设置时只做只读探测；安装/配置仍须用户点击按钮。
+  refreshOrcaStatus();
   setBackgroundInert(true);
   byId("settings-close").onclick = closeSettings;
   byId("settings-save-messages").onclick = async () => {
@@ -1124,6 +1253,51 @@ async function openSettings(initialPanel = "messages") {
       document.dispatchEvent(new Event("workbench:installation-changed"));
     } catch (error) {
       settingsStatus(error.message);
+    }
+  };
+  byId("settings-orca-detect").onclick = async () => {
+    const button = byId("settings-orca-detect");
+    button.disabled = true;
+    settingsStatus("");
+    try {
+      const result = await refreshOrcaStatus();
+      const installed = Boolean(result && result.installed);
+      const running = Boolean(result && result.runtime_running);
+      settingsStatus(!installed ? "未检测到 Orca。安装后可以自动配置连接。"
+        : running ? (state.settings.orca ? "Orca 已连接" : "已检测到 Orca，可自动配置连接。")
+          : "已检测到 Orca，但桌面端未运行；打开 Orca 后重试。", installed && running && state.settings.orca);
+    } catch (error) {
+      settingsStatus(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+  byId("settings-orca-configure").onclick = async () => {
+    const button = byId("settings-orca-configure");
+    button.disabled = true;
+    settingsStatus("");
+    try {
+      const result = await request(preferencesEndpoint + "/orca", {enabled: true});
+      state.settings.orca = result.orca === true;
+      if (typeof result.orca_available === "boolean") state.orca_available = result.orca_available;
+      orcaStatus = {
+        installed: result.installed === true || result.orca_available === true,
+        runtime_running: result.runtime_running === true,
+        version: result.version || "",
+        bin_path: result.bin_path || "",
+        warning: result.warning || "",
+        agent_compat: result.agent_compat || null,
+      };
+      renderOrcaPanel();
+      const connected = orcaStatus.installed && state.settings.orca && orcaStatus.runtime_running;
+      settingsStatus(!orcaStatus.installed ? "未检测到 Orca。安装后可以自动配置连接。"
+        : connected ? "Orca 已连接"
+          : "已启用 Orca 派单；打开 Orca 桌面端后点击「重新检测」。", connected);
+      if (state.settings.orca) document.dispatchEvent(new Event("workbench:installation-changed"));
+    } catch (error) {
+      settingsStatus(error.message);
+    } finally {
+      renderOrcaPanel();
     }
   };
   byId("settings-install-skill").onclick = async () => {

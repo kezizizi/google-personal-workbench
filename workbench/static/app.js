@@ -1216,15 +1216,18 @@ function openProjectDrawer(pid, defaultTab = "progress") {
     el.addEventListener("change", () => {
       if (id === "dispatch-channel") {
         if (el.value === "orca") {
-          const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
-          const hasOrcaAgent = STATE.selectedAgents.some((a) => orcaAgents.includes(a));
-          const pick = dispatchAssistants().find((agent) => orcaAgents.includes(agent));
-          if (!hasOrcaAgent && pick) {
-            STATE.selectedAgents = [pick];
-            renderDispatchTab();
-          } else {
-            updateDispatchChannelUI();
+          const orcaAgents = orcaAvailableAgents();
+          const kept = STATE.selectedAgents.filter((a) => orcaAgents.includes(a));
+          const dropped = STATE.selectedAgents.filter((a) => !orcaAgents.includes(a));
+          if (dropped.length || !kept.length) {
+            const pick = dispatchAssistants().find((agent) => orcaAgents.includes(agent));
+            STATE.selectedAgents = kept.length ? kept : (pick ? [pick] : []);
           }
+          if (dropped.length) {
+            const names = dropped.map((a) => `${a}（${compatStateLabel(agentCompat(a)?.state || "unknown")}）`);
+            showToast(`已移出不能由 Orca 直发的：${names.join("、")}；它们仍可用本机聊天框派单`, "warn");
+          }
+          renderDispatchTab();
         } else {
           updateDispatchChannelUI();
         }
@@ -1238,6 +1241,15 @@ function openProjectDrawer(pid, defaultTab = "progress") {
   }
 });
 
+
+$("dispatch-agent-compat")?.addEventListener("click", async (ev) => {
+  const button = ev.target.closest("[data-orca-compat-refresh]");
+  if (!button) return;
+  await withButtonBusy(button, "检测中…", async () => {
+    await loadOrcaCompat(true);
+    showToast("已重新检测 Orca Agent 兼容性", "success");
+  });
+});
 
 $("orca-model-rows")?.addEventListener("change", (ev) => {
   const row = ev.target.closest(".orca-agent-row");
@@ -1271,10 +1283,52 @@ function dispatchAssistants() {
   return STATE.overview?.assistant_agents || [];
 }
 
+// --- Orca 直发兼容性：只用运行时结论（overview.orca_agent_compat），不猜 -----------------
+function orcaCompatDoc() {
+  return STATE.orcaCompat || STATE.overview?.orca_agent_compat || null;
+}
+
+function agentCompat(name) {
+  return (orcaCompatDoc()?.agents || {})[name] || null;
+}
+
+function orcaAvailableAgents() {
+  const compat = orcaCompatDoc();
+  if (compat && Array.isArray(compat.available)) return compat.available;
+  return STATE.overview?.orca_agents || ["Codex"];
+}
+
+function compatStateLabel(state) {
+  return ({available: "可直发", not_installed: "本机未安装", unavailable: "不可直发",
+    unknown: "无法确认", unsupported: "未接入"})[state] || "未知";
+}
+
+function compatShortReason(entry) {
+  if (!entry) return "";
+  return entry.reason || compatStateLabel(entry.state);
+}
+
+async function loadOrcaCompat(force = false) {
+  try {
+    STATE.orcaCompat = await apiGet("/api/orca/compat" + (force ? "?refresh=1" : ""));
+  } catch {
+    STATE.orcaCompat = null;
+  }
+  renderDispatchTab();
+  renderOrcaModelRows();
+  return STATE.orcaCompat;
+}
+
 function renderDispatchTab() {
   const agents = dispatchAssistants();
+  const orcaMode = $("dispatch-channel")?.value === "orca";
+  const availableAgents = orcaMode ? orcaAvailableAgents() : agents;
   STATE.selectedAgents = STATE.selectedAgents.filter((agent) => agents.includes(agent));
-  if (!STATE.selectedAgents.length && agents.length) STATE.selectedAgents = [agents[0]];
+  if (!STATE.selectedAgents.length && agents.length) {
+    // Orca 通道下不要默认勾一个不能直发的 Agent：可用时才自动选中。
+    const fallback = agents.find((agent) => availableAgents.includes(agent));
+    STATE.selectedAgents = fallback ? [fallback] : [];
+  }
   const wrap = $("dispatch-agents");
   wrap.innerHTML = "";
   if (!agents.length) {
@@ -1284,10 +1338,20 @@ function renderDispatchTab() {
     const chip = document.createElement("button");
     chip.type = "button";
     const active = STATE.selectedAgents.includes(a);
-    chip.className = `agent-chip ${active ? "selected" : ""}`;
+    const blockedEntry = orcaMode ? agentCompat(a) : null;
+    const blocked = Boolean(blockedEntry && blockedEntry.state !== "available");
+    chip.className = `agent-chip ${active ? "selected" : ""} ${blocked ? "agent-chip-blocked" : ""}`;
     chip.setAttribute("aria-pressed", String(active));
-    chip.textContent = `${active ? "✓ " : ""}${a}`;
+    if (blocked) {
+      chip.setAttribute("aria-disabled", "true");
+      chip.title = compatShortReason(blockedEntry);
+    }
+    chip.textContent = `${active ? "✓ " : ""}${a}${blocked ? " · " + compatStateLabel(blockedEntry.state) : ""}`;
     chip.addEventListener("click", () => {
+      if (blocked) {
+        showToast(compatShortReason(blockedEntry), "warn");
+        return;
+      }
       if (active) {
         STATE.selectedAgents = STATE.selectedAgents.filter((x) => x !== a);
       } else {
@@ -1322,7 +1386,8 @@ function renderDispatchTab() {
 
 function resolveOrcaTarget() {
   // Orca 直发目标以「主导 Agent」为准，绝不静默改拉其他已勾选 Agent。
-  const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
+  // 可用与否只看运行时兼容结论：unknown/unsupported 都不能冒充可用。
+  const orcaAgents = orcaAvailableAgents();
   const lead = (STATE.selectedAgents.length > 1
     ? (STATE.dispatchLead || "")
     : (STATE.selectedAgents[0] || "")).trim();
@@ -1331,13 +1396,11 @@ function resolveOrcaTarget() {
     return { target: lead, lead, orcaAgents, supported, reason: "" };
   }
   if (lead) {
-    return {
-      target: "",
-      lead,
-      orcaAgents,
-      supported,
-      reason: `主导 Agent「${lead}」不在 Orca 支持列表。支持 ${orcaAgents.join("、")}，请改选主导 Agent 或改用其他通道`,
-    };
+    const entry = agentCompat(lead);
+    const reason = entry && entry.state !== "available"
+      ? `${compatShortReason(entry)} 可改用「本机 Agent 聊天框」或 Pachat。`
+      : `主导 Agent「${lead}」暂不可由 Orca 直发。当前可直发：${orcaAgents.join("、") || "暂无"}；可改用「本机 Agent 聊天框」或 Pachat。`;
+    return { target: "", lead, orcaAgents, supported, reason };
   }
   if (supported.length) {
     return { target: supported[0], lead, orcaAgents, supported, reason: "" };
@@ -1347,7 +1410,9 @@ function resolveOrcaTarget() {
     lead,
     orcaAgents,
     supported,
-    reason: `请先勾选 Orca 支持的助手：${orcaAgents.join("、")}`,
+    reason: orcaAgents.length
+      ? `请先勾选 Orca 可直发的助手：${orcaAgents.join("、")}`
+      : "当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」或 Pachat。",
   };
 }
 
@@ -1433,7 +1498,7 @@ function renderOrcaModelRows() {
   }
   const cat = STATE.orcaModels || STATE.overview?.orca_models || {};
   const globalEfforts = cat.efforts || [];
-  const orcaAgents = STATE.overview?.orca_agents || ["Codex"];
+  const orcaAgents = orcaAvailableAgents();
   const targets = STATE.selectedAgents.filter((a) => orcaAgents.includes(a) && dispatchAssistants().includes(a));
   const lead = resolveOrcaTarget().target;
   rowsEl.innerHTML = targets.map((agent) => {
@@ -1465,16 +1530,51 @@ function renderOrcaModelRows() {
   }).join("");
 }
 
+function renderOrcaCompatNote() {
+  const note = $("dispatch-agent-compat");
+  if (!note) return;
+  const ch = $("dispatch-channel").value;
+  if (ch !== "orca") {
+    note.textContent = "";
+    note.classList.add("hidden");
+    return;
+  }
+  const doc = orcaCompatDoc();
+  const available = orcaAvailableAgents();
+  const probeMessage = doc?.orca?.probe_message || "";
+  const blocked = STATE.selectedAgents.map((a) => [a, agentCompat(a)])
+    .filter(([, entry]) => entry && entry.state !== "available");
+  const parts = [];
+  if (!available.length) {
+    parts.push(`当前没有可由 Orca 直发的 Agent${probeMessage ? `（${probeMessage}）` : ""}。可改用「本机 Agent 聊天框」或 Pachat；先启动 Orca 桌面端后点「重新检测」。`);
+  } else {
+    parts.push(`Orca 可直接唤起：${available.join("、")}。其它 Agent 请改用「本机 Agent 聊天框」或 Pachat。`);
+  }
+  for (const [name, entry] of blocked) {
+    parts.push(`${name}：${compatShortReason(entry)}`);
+  }
+  note.innerHTML = `<span>${escapeHtml(parts.join(" "))}</span>
+    <button type="button" class="btn btn-subtle btn-sm" data-orca-compat-refresh>重新检测</button>`;
+  note.classList.remove("hidden");
+  note.classList.toggle("is-warn", !available.length || blocked.length > 0);
+}
+
 function updateDispatchChannelUI() {
   const ch = $("dispatch-channel").value;
-  $("btn-send-orca").classList.toggle("hidden", ch !== "orca");
-  $("web-warning").classList.toggle("hidden", ch !== "web");
+  const send = $("btn-send-orca");
+  send.classList.toggle("hidden", ch !== "orca");
   if (ch === "orca") {
     renderOrcaModelRows();
     if (!STATE.orcaModelsAt) loadOrcaModels(false);
+    const resolved = resolveOrcaTarget();
+    send.disabled = !resolved.target;
+    send.title = resolved.reason || "";
   } else {
+    send.disabled = false;
+    send.title = "";
     renderOrcaModelRows();
   }
+  renderOrcaCompatNote();
   $("btn-copy-prompt").textContent = (ch === "orca") ? "复制任务包" : "复制并记入派单历史";
   document.dispatchEvent(new Event("workbench:dispatch-channel"));
 }
@@ -1604,11 +1704,24 @@ function renderSimpleMarkdown(mdText) {
   return blocks.map((block) => (block.tree ? renderMarkdownList(block.tree) : block.html)).join("");
 }
 
+function briefTitleAndBody(content, filename) {
+  const text = String(content || "");
+  // 正文若以 H1 开头（如「# 每日简报｜2026-11-30」），把它提为抽屉标题并从正文移除；
+  // 只有文件名参与展示名兜底，底层文件名与写入路径保持原样。
+  const heading = /^\s*#\s+(.+?)\s*(?:\r?\n|$)/.exec(text);
+  if (heading) {
+    return { title: heading[1].trim(), body: text.slice(heading[0].length).replace(/^\s*\n+/, "") };
+  }
+  const date = String(filename || "").replace(/_human\.md$/i, "").replace(/\.md$/i, "");
+  return { title: date ? `每日简报｜${date}` : "今日简报", body: text };
+}
+
 function renderBrief() {
   const brief = STATE.overview?.human_brief;
-  $("brief-filename").textContent = brief?.filename || "暂无简报";
-  $("brief-content").innerHTML = brief?.content
-    ? renderSimpleMarkdown(brief.content)
+  const { title, body } = briefTitleAndBody(brief?.content || "", brief?.filename || "");
+  $("brief-title").textContent = title || "今日简报";
+  $("brief-content").innerHTML = body
+    ? renderSimpleMarkdown(body)
     : `<p class="meta-text">${STATE.overview?.messages_mode === "manual"
       ? "需要开启微信自动采集才能使用每日简报功能，可在「设置」中开启。"
       : "今日尚未生成简报。"}</p>`;
@@ -3416,19 +3529,29 @@ $("btn-run-paste-parse").addEventListener("click", async () => {
   });
 });
 
+// 工作台AI助手：只在当前页面会话的内存里累计近期 user/assistant 往返，
+// 随每次提问原样传给 /api/llm/chat。不写 localStorage、不跨刷新或 profile 共享。
+const CHAT_HISTORY_TURNS = 12;
+const CHAT_HISTORY_CHARS = 2000;
+let chatSessionHistory = [];
+
+function pushChatTurn(role, content) {
+  const text = String(content ?? "").trim().slice(0, CHAT_HISTORY_CHARS);
+  if (!text) return;
+  chatSessionHistory.push({ role, content: text });
+  if (chatSessionHistory.length > CHAT_HISTORY_TURNS) {
+    chatSessionHistory = chatSessionHistory.slice(-CHAT_HISTORY_TURNS);
+  }
+}
+
 async function sendChatMessage() {
   if ($("btn-send-chat").disabled) return;
   const input = $("chat-input");
   const msg = input.value.trim();
   if (!msg) return;
   const hist = $("chat-history");
-  const history = [...hist.querySelectorAll(".chat-msg")]
-    .map((node) => ({
-      role: node.classList.contains("chat-user") ? "user" : "assistant",
-      content: node.textContent.trim().slice(-2000),
-    }))
-    .filter((entry) => entry.content && !entry.content.startsWith("思考中…") && !entry.content.startsWith("出错："))
-    .slice(-12);
+  // 先取出本轮之前的往返，再把这轮提问追加进会话记忆。
+  const history = chatSessionHistory.map((entry) => ({ ...entry }));
   input.value = "";
   hist.innerHTML += `<div class="chat-msg chat-user">${escapeHtml(msg)}</div>`;
   const thinking = document.createElement("div");
@@ -3436,10 +3559,14 @@ async function sendChatMessage() {
   thinking.innerHTML = renderSimpleMarkdown("思考中…");
   hist.appendChild(thinking);
   hist.scrollTop = hist.scrollHeight;
+  pushChatTurn("user", msg);
   await withButtonBusy($("btn-send-chat"), "发送中…", async () => {
     try {
       const res = await apiPost("/api/llm/chat", { message: msg, history });
-      thinking.innerHTML = renderSimpleMarkdown(res.reply || "无响应");
+      const reply = res.reply || "无响应";
+      thinking.innerHTML = renderSimpleMarkdown(reply);
+      // 只有模型真正回答时才记住这一轮，避免把报错文案混进上下文。
+      if (res.ok !== false) pushChatTurn("assistant", reply);
     } catch (err) {
       thinking.innerHTML = renderSimpleMarkdown(`出错：${err.message}`);
     }
