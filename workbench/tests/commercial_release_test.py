@@ -282,7 +282,8 @@ def verify_optional_integrations(root):
     import server
     fixture_log = root / "data/inbox/wechat/fixture_wechat_raw.md"
     fixture_log.write_text("Synthetic inbox: schedule a fixture task on Jan 2.", encoding="utf-8")
-    onboarding.update_settings(wechat=True, wechat_automation=True, frequency="morning_evening")
+    onboarding.update_settings(wechat=True, wechat_automation=True, frequency="morning_evening",
+                             brief_mode="wechat")
     scope = dt.datetime(2030, 1, 1, 9)
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as model:
         thread = threading.Thread(target=model.serve_forever, daemon=True)
