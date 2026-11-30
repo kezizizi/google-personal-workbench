@@ -151,7 +151,9 @@ def http_api(method: str, url: str, token: str, payload: Optional[Dict[str, Any]
     if data is not None:
         headers["Content-Type"] = "application/json"
     last_exc: Optional[Exception] = None
-    for attempt in range(3):
+    # A lost response to tasks.insert cannot prove that the task was not created.
+    retries = 0 if method == "POST" else 2
+    for attempt in range(retries + 1):
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=20) as resp:
@@ -159,14 +161,14 @@ def http_api(method: str, url: str, token: str, payload: Optional[Dict[str, Any]
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
-            if exc.code in (429, 500, 502, 503, 504) and attempt < 2:
+            if exc.code in (429, 500, 502, 503, 504) and attempt < retries:
                 time.sleep(0.5 * (attempt + 1))
                 last_exc = exc
                 continue
             raise RuntimeError(f"HTTP {exc.code} {method} {url}: {detail}") from exc
         except (urllib.error.URLError, ssl.SSLError, OSError) as exc:
             last_exc = exc
-            if attempt < 2:
+            if attempt < retries:
                 time.sleep(0.5 * (attempt + 1))
                 continue
             raise RuntimeError(f"Network/TLS error {method} {url}: {exc}") from exc

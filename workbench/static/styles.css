@@ -1061,13 +1061,13 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color:
 }
 
 .field-label { display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
-input[type="text"], input[type="date"], input[type="datetime-local"], select, textarea {
+input[type="text"], input[type="date"], input[type="datetime-local"], #wechat-collect-days, select, textarea {
   width: 100%; padding: 7px var(--space-4); border: 1px solid var(--border);
   border-radius: var(--radius-sm); font-family: inherit; font-size: var(--fs-13);
   color: var(--text); background: var(--surface-input);
   transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
 }
-input[type="text"]:focus, input[type="date"]:focus, input[type="datetime-local"]:focus, select:focus, textarea:focus {
+input[type="text"]:focus, input[type="date"]:focus, input[type="datetime-local"]:focus, #wechat-collect-days:focus, select:focus, textarea:focus {
   outline: none; border-color: var(--accent); background: var(--surface);
   box-shadow: 0 0 0 3px var(--accent-ring);
 }

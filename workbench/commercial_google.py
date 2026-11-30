@@ -268,7 +268,7 @@ def tasks(args):
     if row is None:
         row = next((row for row in tasklists if ref in (row["title"], row["id"])), None)
     if row is None:
-        if action != "add":
+        if action != "add" or "--existing-list" in rest:
             raise ValueError("Google Tasks list unavailable.")
         row = call("tasks", "POST", lists, payload={"title": "Personal Workbench" if ref == "@preferred" else ref})
     path = "/lists/" + url.quote(row["id"], safe="") + "/tasks"
@@ -293,4 +293,6 @@ def run_adapter(cmd):
     try:
         return 0, json.dumps(handler(args), ensure_ascii=False), ""
     except (OSError, ValueError, KeyError) as exc:
+        if handler is tasks and str(exc) == "Google Tasks list unavailable.":
+            return 1, "", "Google Tasks list unavailable."
         return 1, "", f"Google API request failed ({getattr(exc, 'code', type(exc).__name__)})"
