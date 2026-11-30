@@ -30,26 +30,86 @@ from config import (
 
 _WRITE_LOCK = threading.Lock()
 
+# Windows 上目标文件常被外部进程短暂占用（杀毒、同步盘、编辑器），
+# 原来的 6 次 × 最多 300ms 太短，实测一晚丢 4 次写入。退避拉长到约 4.4s。
+_REPLACE_BACKOFF_SECONDS = (0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 1.2, 1.6)
+_TEMP_SUFFIX = ".tmp"
+_RECOVERY_SUFFIX = ".recovery.json"
+
+
+class StateWriteError(OSError):
+    """状态文件最终未能原子落盘：目标被外部进程长期占用。
+
+    recovery_path 指向同一份内容另存的副本，调用方据此提示用户，避免静默丢写。
+    """
+
+    def __init__(self, path: Path, attempts: int, last_error: Any, recovery_path: Optional[Path] = None) -> None:
+        self.path = Path(path)
+        self.attempts = attempts
+        self.last_error = str(last_error)
+        self.recovery_path = Path(recovery_path) if recovery_path else None
+        detail = f"{attempts} 次重试后仍被占用（{self.last_error}）"
+        if self.recovery_path:
+            detail += f"；本次内容已另存为 {self.recovery_path.name}"
+        super().__init__(f"状态文件写入失败：{path} {detail}")
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _write_json_file(path: Path, data: Dict[str, Any]) -> None:
+    with path.open("w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def _replace_with_retry(tmp_path: Path, path: Path) -> None:
+    last_error: Any = None
+    for delay in _REPLACE_BACKOFF_SECONDS:
+        try:
+            os.replace(tmp_path, path)
+            return
+        except PermissionError as exc:
+            last_error = exc
+            time.sleep(delay)
+    raise StateWriteError(path, len(_REPLACE_BACKOFF_SECONDS), last_error)
+
 
 def load_json(path: Path) -> Dict[str, Any]:
-    with path.open("r", encoding="utf-8") as f:
-        return json.load(f)
+    for attempt in range(3):
+        try:
+            with path.open("r", encoding="utf-8") as f:
+                return json.load(f)
+        except PermissionError:
+            if attempt == 2:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+    raise StateWriteError(path, 3, "读取被占用")
 
 
 def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    recovery_path = path.with_name(path.name + _RECOVERY_SUFFIX)
     with _WRITE_LOCK:
-        tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        with tmp_path.open("w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        for attempt in range(6):
+        tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}{_TEMP_SUFFIX}")
+        try:
+            _write_json_file(tmp_path, data)
+            _replace_with_retry(tmp_path, path)
+        except StateWriteError as exc:
+            _unlink_quietly(tmp_path)
             try:
-                os.replace(tmp_path, path)
-                return
-            except PermissionError:
-                if attempt == 5:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
+                _write_json_file(recovery_path, data)
+            except OSError:
+                recovery_path = None  # type: ignore[assignment]
+            raise StateWriteError(path, exc.attempts, exc.last_error, recovery_path) from None
+        except BaseException:
+            _unlink_quietly(tmp_path)
+            raise
+
 
 
 def get_categories(doc: Dict[str, Any]) -> List[Dict[str, Any]]:

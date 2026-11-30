@@ -409,15 +409,31 @@ def setup_logging() -> None:
     LOGGER.addHandler(fh)
 
 
-def cleanup_stale_tmp_files() -> None:
+def cleanup_stale_tmp_files(recovery_max_age_days: float = 7.0) -> int:
+    """清理 atomic_write_json 残留的临时文件与过期恢复副本，返回删除数量。
+
+    *.tmp 是写入中途的临时件，启动时一律清掉；
+    *.recovery.json 是最终落盘失败时另存的内容，保留给人工核对，超过保留期才删。
+    """
     state_dir = PROJECTS_JSON.parent
     if not state_dir.exists():
-        return
+        return 0
+    removed = 0
     for tmp in state_dir.glob(".*.tmp"):
         try:
             tmp.unlink(missing_ok=True)
+            removed += 1
         except OSError:
             pass
+    cutoff = time.time() - recovery_max_age_days * 24 * 3600.0
+    for recovery in state_dir.glob("*.recovery.json"):
+        try:
+            if recovery.is_file() and recovery.stat().st_mtime < cutoff:
+                recovery.unlink()
+                removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def resolve_bin(name: str, extra_paths: List[Path]) -> Optional[str]:

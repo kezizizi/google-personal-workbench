@@ -256,7 +256,17 @@ body {
   justify-content: space-between;
   gap: 12px;
 }
+.warnings-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .warnings-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.warnings-hint {
+  color: var(--text-muted);
+  font-size: var(--fs-11);
+  font-weight: var(--fw-regular);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.warnings-hint.hidden { display: none; }
 .warnings-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
 /* Main two-column layout */
