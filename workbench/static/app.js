@@ -1299,7 +1299,8 @@ function orcaAvailableAgents() {
 }
 
 function compatStateLabel(state) {
-  return ({available: "可直发", unavailable: "不可直发", unknown: "无法确认", unsupported: "未接入"})[state] || "未知";
+  return ({available: "可直发", not_installed: "本机未安装", unavailable: "不可直发",
+    unknown: "无法确认", unsupported: "未接入"})[state] || "未知";
 }
 
 function compatShortReason(entry) {

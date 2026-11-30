@@ -820,6 +820,7 @@ function orcaInstalled() {
 
 const ORCA_STATE_LABEL = {
   available: "Orca 可直发",
+  not_installed: "本机未安装/未授权",
   unavailable: "不可直发",
   unknown: "无法确认",
   unsupported: "未接入直发",
