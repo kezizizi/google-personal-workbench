@@ -171,6 +171,14 @@ def wechat_collection_start():
         return last_collection_start(WECHAT_DIR / "_watermark.json")
     return None
 
+
+def normalize_dispatch_channel(value: Any) -> str:
+    """只保留仍受支持的派单通道；历史值（如已下线的网页端任务包）安全回退到本机聊天框。"""
+    channel = str(value or "").strip()
+    if channel in {"orca", "direct_chat"} or (PRIVATE_DISPATCH and channel == PRIVATE_DISPATCH.CHANNEL):
+        return channel
+    return "direct_chat"
+
 __all__ = [
     "atomic_write_json",
     "build_overview",
@@ -1321,7 +1329,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if not COMMERCIAL and parsed.path.startswith("/api/settings/"):
             action = parsed.path.removeprefix("/api/settings/")
-            if not self.trusted_local() or action not in {"messages", "ai", "credential", "timezone", "brief", "install-skill"}:
+            if not self.trusted_local() or action not in {"messages", "ai", "orca", "credential", "timezone", "brief", "install-skill"}:
                 self.send_json(403, {"error": "私用设置不提供此操作"})
                 return
             self.handle_installation_request(parsed.path)
@@ -1333,6 +1341,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
             "/api/source/delete",
         }
+        # 隔离测试实例不调用真实模型（call_llm_with_meta 直接降级），放行会话接口以便核对多轮上下文请求体。
+        test_allowed.add("/api/llm/chat")
         # 本地预览调试时允许直接生成提示词（不写 Drive、不发外部消息）
         if os.environ.get("WORKBENCH_TEST_ALLOW_LLM", "").strip() == "1":
             test_allowed.add("/api/llm/generate-prompt")
@@ -2480,7 +2490,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "多 Agent 协作必须指定其中一位作为主导 Agent"})
             return
 
-        channel = body.get("channel") or "direct_chat"
+        channel = normalize_dispatch_channel(body.get("channel"))
         objective = body.get("objective") or ""
         blocked_skill_names = {n.lower() for n in channel_blocked_skills(channel)}
 
@@ -2575,20 +2585,13 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if len(agents) > 1
                 else "单 Agent 清晰交付。"
             )
-        elif channel == "direct_chat":
+        else:
+            # 本机 Agent 聊天框（normalize_dispatch_channel 保证只可能是 orca / direct_chat / 私用群聊）
             channel_rule = "面向本机 Agent 聊天框直接发送（不需要加 @ 前缀，可直接引用工作区与本机路径）"
             channel_constraint = "- 不得出现群聊 @ 唤醒流程。"
             collab_rule = (
                 f"多 Agent 硬规则：指定 **{lead_agent}** 为主导 Agent，负责汇总验收与最终写回；"
                 "非主导成员不越权改总状态，引用他 Agent 报告须标 `[他 Agent 报告]`。"
-                if len(agents) > 1
-                else "单 Agent 清晰交付。"
-            )
-        else:
-            channel_rule = "面向网页端粘贴，结构清晰"
-            channel_constraint = "- 面向网页端，不要出现群聊 @ 唤醒流程。"
-            collab_rule = (
-                f"多 Agent 硬规则：指定 **{lead_agent}** 为主导 Agent，负责汇总验收与最终写回。"
                 if len(agents) > 1
                 else "单 Agent 清晰交付。"
             )
@@ -2828,7 +2831,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                 "project_id": pid,
                 "project_name": body.get("project_name") or proj_meta.get("name", ""),
                 "category": body.get("category") or proj_meta.get("category", ""),
-                "channel": body.get("channel") or "direct_chat",
+                "channel": normalize_dispatch_channel(body.get("channel")),
                 "group_id": body.get("group_id") or "",
                 "group_name": body.get("group_name") or "",
                 "agents": body.get("agents") or [],

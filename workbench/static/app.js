@@ -1468,7 +1468,6 @@ function renderOrcaModelRows() {
 function updateDispatchChannelUI() {
   const ch = $("dispatch-channel").value;
   $("btn-send-orca").classList.toggle("hidden", ch !== "orca");
-  $("web-warning").classList.toggle("hidden", ch !== "web");
   if (ch === "orca") {
     renderOrcaModelRows();
     if (!STATE.orcaModelsAt) loadOrcaModels(false);
@@ -1604,11 +1603,24 @@ function renderSimpleMarkdown(mdText) {
   return blocks.map((block) => (block.tree ? renderMarkdownList(block.tree) : block.html)).join("");
 }
 
+function briefTitleAndBody(content, filename) {
+  const text = String(content || "");
+  // 正文若以 H1 开头（如「# 每日简报｜2026-11-30」），把它提为抽屉标题并从正文移除；
+  // 只有文件名参与展示名兜底，底层文件名与写入路径保持原样。
+  const heading = /^\s*#\s+(.+?)\s*(?:\r?\n|$)/.exec(text);
+  if (heading) {
+    return { title: heading[1].trim(), body: text.slice(heading[0].length).replace(/^\s*\n+/, "") };
+  }
+  const date = String(filename || "").replace(/_human\.md$/i, "").replace(/\.md$/i, "");
+  return { title: date ? `每日简报｜${date}` : "今日简报", body: text };
+}
+
 function renderBrief() {
   const brief = STATE.overview?.human_brief;
-  $("brief-filename").textContent = brief?.filename || "暂无简报";
-  $("brief-content").innerHTML = brief?.content
-    ? renderSimpleMarkdown(brief.content)
+  const { title, body } = briefTitleAndBody(brief?.content || "", brief?.filename || "");
+  $("brief-title").textContent = title || "今日简报";
+  $("brief-content").innerHTML = body
+    ? renderSimpleMarkdown(body)
     : `<p class="meta-text">${STATE.overview?.messages_mode === "manual"
       ? "需要开启微信自动采集才能使用每日简报功能，可在「设置」中开启。"
       : "今日尚未生成简报。"}</p>`;
@@ -3416,19 +3428,29 @@ $("btn-run-paste-parse").addEventListener("click", async () => {
   });
 });
 
+// 工作台AI助手：只在当前页面会话的内存里累计近期 user/assistant 往返，
+// 随每次提问原样传给 /api/llm/chat。不写 localStorage、不跨刷新或 profile 共享。
+const CHAT_HISTORY_TURNS = 12;
+const CHAT_HISTORY_CHARS = 2000;
+let chatSessionHistory = [];
+
+function pushChatTurn(role, content) {
+  const text = String(content ?? "").trim().slice(0, CHAT_HISTORY_CHARS);
+  if (!text) return;
+  chatSessionHistory.push({ role, content: text });
+  if (chatSessionHistory.length > CHAT_HISTORY_TURNS) {
+    chatSessionHistory = chatSessionHistory.slice(-CHAT_HISTORY_TURNS);
+  }
+}
+
 async function sendChatMessage() {
   if ($("btn-send-chat").disabled) return;
   const input = $("chat-input");
   const msg = input.value.trim();
   if (!msg) return;
   const hist = $("chat-history");
-  const history = [...hist.querySelectorAll(".chat-msg")]
-    .map((node) => ({
-      role: node.classList.contains("chat-user") ? "user" : "assistant",
-      content: node.textContent.trim().slice(-2000),
-    }))
-    .filter((entry) => entry.content && !entry.content.startsWith("思考中…") && !entry.content.startsWith("出错："))
-    .slice(-12);
+  // 先取出本轮之前的往返，再把这轮提问追加进会话记忆。
+  const history = chatSessionHistory.map((entry) => ({ ...entry }));
   input.value = "";
   hist.innerHTML += `<div class="chat-msg chat-user">${escapeHtml(msg)}</div>`;
   const thinking = document.createElement("div");
@@ -3436,10 +3458,14 @@ async function sendChatMessage() {
   thinking.innerHTML = renderSimpleMarkdown("思考中…");
   hist.appendChild(thinking);
   hist.scrollTop = hist.scrollHeight;
+  pushChatTurn("user", msg);
   await withButtonBusy($("btn-send-chat"), "发送中…", async () => {
     try {
       const res = await apiPost("/api/llm/chat", { message: msg, history });
-      thinking.innerHTML = renderSimpleMarkdown(res.reply || "无响应");
+      const reply = res.reply || "无响应";
+      thinking.innerHTML = renderSimpleMarkdown(reply);
+      // 只有模型真正回答时才记住这一轮，避免把报错文案混进上下文。
+      if (res.ok !== false) pushChatTurn("assistant", reply);
     } catch (err) {
       thinking.innerHTML = renderSimpleMarkdown(`出错：${err.message}`);
     }

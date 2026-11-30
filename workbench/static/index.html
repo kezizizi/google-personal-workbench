@@ -277,12 +277,8 @@
               <select id="dispatch-channel" title="选择派单通道">
                 <option value="orca">Orca 本地直发</option>
                 <option value="direct_chat">本机 Agent 聊天框</option>
-                <option value="web">网页端任务包</option>
               </select>
             </label>
-            <div id="web-warning" class="notice-warn hidden">
-              网页端无法访问本机文件。请在目标 AI 网页中手动上传原件。
-            </div>
           </section>
 
           <section class="drawer-section">
@@ -353,11 +349,9 @@
     <div class="drawer-panel">
       <div class="drawer-header">
         <div>
-          <h3 id="brief-filename">今日简报</h3>
+          <h3 id="brief-title">今日简报</h3>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <button class="btn-icon" data-close="brief-drawer" title="关闭 (Esc)">✕</button>
-        </div>
+        <button class="btn-icon" data-close="brief-drawer" title="关闭 (Esc)">✕</button>
       </div>
       <div id="brief-content" class="brief-markdown"></div>
     </div>
