@@ -99,6 +99,16 @@ def load_remote_cache_from_disk() -> None:
         if isinstance(g, dict):
             GOOGLE_CACHE["fetched_at"] = float(g.get("fetched_at") or 0.0)
             GOOGLE_CACHE["calendar_events"] = list(g.get("calendar_events") or [])
+            status = g.get("calendar_fetch_status")
+            GOOGLE_CACHE["calendar_fetch_status"] = (
+                {str(key): value is True for key, value in status.items()}
+                if isinstance(status, dict) else {}
+            )
+            deleted_ids = g.get("deleted_calendar_ids")
+            GOOGLE_CACHE["deleted_calendar_ids"] = (
+                list(dict.fromkeys(str(item) for item in deleted_ids if item))
+                if isinstance(deleted_ids, list) else []
+            )
             td = g.get("tasks_data")
             if isinstance(td, dict):
                 GOOGLE_CACHE["tasks_data"] = {
@@ -122,6 +132,8 @@ def save_remote_cache_to_disk() -> None:
             "google": {
                 "fetched_at": float(GOOGLE_CACHE.get("fetched_at") or 0.0),
                 "calendar_events": [dict(e) for e in (GOOGLE_CACHE.get("calendar_events") or [])],
+                "calendar_fetch_status": dict(GOOGLE_CACHE.get("calendar_fetch_status") or {}),
+                "deleted_calendar_ids": list(GOOGLE_CACHE.get("deleted_calendar_ids") or []),
                 "tasks_data": {
                     "counts": dict((GOOGLE_CACHE.get("tasks_data") or {}).get("counts") or {}),
                     "items": [dict(t) for t in ((GOOGLE_CACHE.get("tasks_data") or {}).get("items") or [])],
@@ -824,6 +836,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
 
         warnings: List[str] = []
         events: List[Dict[str, Any]] = []
+        calendar_fetch_status: Dict[str, bool] = {}
         gcal_bin = get_gcalendar_bin()
 
         today = workbench_now().date()
@@ -858,8 +871,19 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                 if rc == 0:
                     try:
                         rows = json.loads(out or "[]")
-                    except json.JSONDecodeError:
-                        rows = []
+                        if isinstance(rows, dict):
+                            if any(rows.get(key) for key in ("nextPageToken", "next_page_token", "nextToken")):
+                                raise ValueError("日历事件列表仍有未读取页面")
+                            rows = rows.get("items", rows.get("events"))
+                        if not isinstance(rows, list) or any(
+                            not isinstance(event, dict) or not event.get("id") for event in rows
+                        ):
+                            raise ValueError("event list has an invalid shape")
+                        if len(rows) >= 50:
+                            raise ValueError("日历事件列表达到读取上限，无法确认完整性")
+                    except (json.JSONDecodeError, ValueError):
+                        last_err = "日历返回了无法确认完整性的事件列表"
+                        continue
                     parsed_rows: List[Dict[str, Any]] = []
                     for e in rows:
                         s_obj = e.get("start") or {}
@@ -943,6 +967,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
             return {"counts": {}, "items": []}, f"Google Tasks 读取失败: {last_err}"
 
         task_names = {list_id: name for name, list_id in TASK_LISTS.items()}
+        calendar_inventory_ok = True
         if COMMERCIAL and gcal_bin and not CALENDARS:
             rc, out, err = run_cmd([gcal_bin, "readonly", "calendars", "--json"], timeout=20)
             try:
@@ -957,17 +982,19 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                     for cal in rows if cal.get("id") and not cal.get("deleted")
                 ]
             except (ValueError, TypeError, AttributeError) as exc:
+                calendar_inventory_ok = False
                 warnings.append(f"Google 日历列表读取失败: {exc}")
 
         with ThreadPoolExecutor(max_workers=9) as pool:
             cal_futures = [pool.submit(_fetch_one_cal, cal) for cal in CALENDARS] if gcal_bin else []
             tasks_future = pool.submit(_fetch_tasks)
 
-            for fut in cal_futures:
+            for cal, fut in zip(CALENDARS if gcal_bin else [], cal_futures):
                 cal_rows, warn = fut.result()
                 events.extend(cal_rows)
                 if warn:
                     warnings.append(warn)
+                calendar_fetch_status[str(cal["id"])] = bool(calendar_inventory_ok and not warn)
 
             tasks_data, t_warn = tasks_future.result()
             if t_warn:
@@ -977,6 +1004,8 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
 
         with CACHE_LOCK:
             # A write may complete while the remote reads are in flight.
+            deleted_ids = set(GOOGLE_CACHE.get("deleted_calendar_ids") or [])
+            events = [event for event in events if str(event.get("id") or "") not in deleted_ids]
             event_ids = {e["id"] for e in events}
             events.extend(e for e in GOOGLE_CACHE["calendar_events"]
                           if e.get("_added_at", 0) >= now and e["id"] not in event_ids)
@@ -988,6 +1017,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
             tasks_data["counts"] = _recompute_task_counts(tasks)
             GOOGLE_CACHE["fetched_at"] = time.time()
             GOOGLE_CACHE["calendar_events"] = events
+            GOOGLE_CACHE["calendar_fetch_status"] = calendar_fetch_status
             GOOGLE_CACHE["tasks_data"] = tasks_data
             GOOGLE_CACHE["warnings"] = warnings
 
