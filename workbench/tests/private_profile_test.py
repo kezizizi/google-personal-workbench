@@ -149,6 +149,117 @@ def exercise_case(case):
         assert command.call_args.args[0][-2:] == ["--mention", "Codex"]
         assert server.read_dispatch_history("P1")[0]["group_name"] == "Fixture"
 
+    # --- 项1：新建日程在已连接时写入 Google，失败保留本地记录且幂等 ---
+    import onboarding
+    event_target = server.resolve_schedule_target("event", "academic")
+    assert event_target and event_target["name"] == "科研工作" and event_target["id"], event_target
+    task_target = server.resolve_schedule_target("task", "academic")
+    assert task_target and task_target["name"] == "科研工作" and task_target["id"], task_target
+    fallback_target = server.resolve_schedule_target("event", "")
+    assert fallback_target and fallback_target["name"] == "个人安排", fallback_target
+
+    # 分服务连接能力必须互相独立，前端据此决定是否显示 Google 来源与「双向同步」。
+    for calendar_bin, tasks_ok, want in (
+        ("mock-gcal", False, {"calendar": True, "tasks": False}),
+        (None, True, {"calendar": False, "tasks": True}),
+        (None, False, {"calendar": False, "tasks": False}),
+    ):
+        with (patch.object(server, "get_gcalendar_bin", return_value=calendar_bin),
+              patch.object(server, "google_tasks_available", return_value=tasks_ok)):
+            caps = server.build_overview(local_only=True)["google_capabilities"]
+        assert caps["calendar"] is want["calendar"] and caps["tasks"] is want["tasks"], (caps, want)
+    if os.name == "nt":
+        with (patch.object(server, "google_available", return_value=True),
+              patch.object(server, "get_gcalendar_bin", return_value="mock-gcal"),
+              patch.object(server, "resolve_schedule_target",
+                           return_value={"name": "学业/科研", "id": "cal-academic"}),
+              patch.object(server, "patch_google_cache_item_add"),
+              patch.object(server, "save_remote_cache_to_disk"),
+              patch.object(server, "run_cmd", return_value=(0, '{"id": "evt-1"}', "")) as created):
+            handler.send_json.reset_mock()
+            server.WorkbenchHandler.handle_schedule_create(handler, {
+                "kind": "event", "name": "Google fixture", "category": "academic",
+                "start_at": today + "T09:00", "end_at": today + "T10:00", "client_key": "KEY-SYN-1"})
+            code, payload = handler.send_json.call_args.args
+            assert code == 200 and payload["google"] and payload["sync_state"] == "synced", payload
+            assert created.call_args.args[0][:3] == ["mock-gcal", "mutate", "create"], created.call_args
+            handler.send_json.reset_mock()
+            server.WorkbenchHandler.handle_schedule_create(handler, {
+                "kind": "event", "name": "Google fixture", "category": "academic",
+                "start_at": today + "T09:00", "end_at": today + "T10:00", "client_key": "KEY-SYN-1"})
+            code, payload = handler.send_json.call_args.args
+            assert code == 200 and payload.get("idempotent") is True, payload
+            assert created.call_count == 1, created.call_count
+
+        with (patch.object(server, "google_available", return_value=True),
+              patch.object(server, "get_gcalendar_bin", return_value="mock-gcal"),
+              patch.object(server, "resolve_schedule_target",
+                           return_value={"name": "学业/科研", "id": "cal-academic"}),
+              patch.object(server, "run_cmd", return_value=(1, "", "synthetic failure"))):
+            handler.send_json.reset_mock()
+            server.WorkbenchHandler.handle_schedule_create(handler, {
+                "kind": "event", "name": "Fallback fixture", "category": "academic",
+                "start_at": today + "T11:00", "end_at": today + "T12:00", "client_key": "KEY-SYN-2"})
+            code, payload = handler.send_json.call_args.args
+            assert code == 200 and payload["google"] is False, payload
+            assert payload["sync_state"] == "pending_remote" and payload["retryable"], payload
+            assert any(row.get("name") == "Fallback fixture" for row in server.load_local_schedules())
+            with (patch.object(server, "google_available", return_value=True),
+                  patch.object(server, "get_gcalendar_bin", return_value="mock-gcal"),
+                  patch.object(server, "resolve_schedule_target",
+                               return_value={"name": "学业/科研", "id": "cal-academic"}),
+                  patch.object(server, "patch_google_cache_item_add"),
+                  patch.object(server, "save_remote_cache_to_disk"),
+                  patch.object(server, "run_cmd", return_value=(0, '{"id": "evt-2"}', ""))):
+                handler.send_json.reset_mock()
+                server.WorkbenchHandler.handle_schedule_create(handler, {
+                    "kind": "event", "name": "Fallback fixture", "category": "academic",
+                    "start_at": today + "T11:00", "end_at": today + "T12:00", "client_key": "KEY-SYN-2"})
+                code, payload = handler.send_json.call_args.args
+                assert code == 200 and payload["google"] and payload["sync_state"] == "synced", payload
+            assert not any(row.get("name") == "Fallback fixture" for row in server.load_local_schedules())
+
+        # --- 项3：私用主力模型迁移（假密钥、临时路径） ---
+        with tempfile.TemporaryDirectory(prefix="private-model-migration-") as tmpdir:
+            fake_settings = Path(tmpdir) / "settings.json"
+            legacy = {"OPENAI_BASE_URL": "https://example.invalid/v1",
+                      "OPENAI_MODEL": "fixture-migrate-model",
+                      "OPENAI_API_KEY": "fixture-key-1234567890"}
+
+            def fake_lookup(names, _legacy=legacy):
+                return next((_legacy[name] for name in names if _legacy.get(name)), "")
+
+            with patch.object(onboarding, "_legacy_model_lookup", fake_lookup):
+                blocked = onboarding.migrate_private_model()
+                assert blocked["state"] == "unsupported_mode" and not blocked["ok"], blocked
+            with (patch.object(onboarding, "COMMERCIAL", True), patch.object(onboarding, "TEST_MODE", False),
+                  patch.object(onboarding, "_legacy_model_lookup", fake_lookup)):
+                blocked_profile = onboarding.migrate_private_model()
+                assert blocked_profile["state"] == "unsupported_profile", blocked_profile
+            with (patch.object(onboarding, "COMMERCIAL", False), patch.object(onboarding, "TEST_MODE", False),
+                  patch.object(onboarding, "SETTINGS", fake_settings),
+                  patch.object(onboarding, "CONFIG", Path(tmpdir)),
+                  patch.object(onboarding, "_legacy_model_lookup", lambda names: "")):
+                missing = onboarding.migrate_private_model()
+                assert missing["state"] == "no_legacy" and not missing["applied"], missing
+            with (patch.object(onboarding, "COMMERCIAL", False), patch.object(onboarding, "TEST_MODE", False),
+                  patch.object(onboarding, "SETTINGS", fake_settings),
+                  patch.object(onboarding, "CONFIG", Path(tmpdir)),
+                  patch.object(onboarding, "_legacy_model_lookup", fake_lookup)):
+                dry = onboarding.migrate_private_model(dry_run=True)
+                assert dry["state"] == "migrate" and dry["dry_run"] and not dry["applied"], dry
+                assert not fake_settings.exists()
+                applied = onboarding.migrate_private_model()
+                assert applied["applied"] and applied["provider"] == "OpenAI 兼容", applied
+                stored = json.loads(fake_settings.read_text(encoding="utf-8"))
+                assert stored["builtin_model"] == "fixture-migrate-model"
+                assert stored["custom_api"] == "https://example.invalid/v1"
+                assert onboarding.credential("OpenAI 兼容") == "fixture-key-1234567890"
+                assert applied["key_fingerprint"] == onboarding._key_fingerprint("fixture-key-1234567890")
+                again = onboarding.migrate_private_model()
+                assert again["state"] == "already_configured" and not again["applied"], again
+                assert json.loads(fake_settings.read_text(encoding="utf-8"))["builtin_model"] == "fixture-migrate-model"
+
 
 class Profiles(unittest.TestCase):
     def test_private_cases_and_profile_selection(self):
@@ -185,6 +296,100 @@ class Profiles(unittest.TestCase):
                                             capture_output=True)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(b"non-reserved", result.stderr)
+
+    def test_skill_discovery_from_simulated_home(self):
+        """派单技能从当前用户主目录自动发现；隔离实例只读自身有界 fixture。"""
+        with tempfile.TemporaryDirectory(prefix="skill-home-") as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home" / "user1"
+            skills = home / ".agents" / "skills"
+            for name in ("alpha-skill", "beta-skill"):
+                folder = skills / name
+                folder.mkdir(parents=True)
+                (folder / "SKILL.md").write_text(
+                    "---\nname: %s\ndescription: fixture %s role\n---\n" % (name, name), encoding="utf-8")
+            broken = skills / "broken-skill"
+            broken.mkdir()
+            (broken / "SKILL.md").write_bytes(b"\xff\xfe\x00not-utf8")
+            app = tmp_path / "app"
+            for name in ("workbench", "scripts"):
+                shutil.copytree(ROOT / name, app / name, ignore=shutil.ignore_patterns(
+                    "__pycache__", "google_config.json", "wechat_config.json"))
+            (app / "VERSION").write_text("0.2.4", encoding="utf-8")
+            # 旧配置 skills_dir 指向诱饵目录：新逻辑必须忽略它
+            decoy = tmp_path / "decoy-skills"
+            (decoy / "decoy-skill").mkdir(parents=True)
+            (decoy / "decoy-skill" / "SKILL.md").write_text(
+                "---\nname: decoy-skill\ndescription: must not be discovered\n---\n", encoding="utf-8")
+            data = json.loads((ROOT / "config/google_config.example.json").read_text(encoding="utf-8"))
+            for i, row in enumerate(data["calendars"]):
+                row["id"] = "fixture-cal-%d" % i
+            data["task_lists"] = {name: "fixture-list-%d" % i for i, name in enumerate(data["task_lists"])}
+            data["drive_ids"] = {name: "fixture-drive-%d" % i for i, name in enumerate(data["drive_ids"])}
+            data["skills_dir"] = str(decoy)
+            write_json(app / "config/google_config.json", data)
+            fixture_root = app / ".workbench-test/18796/skills/gamma-skill"
+            fixture_root.mkdir(parents=True)
+            (fixture_root / "SKILL.md").write_text(
+                "---\nname: gamma-skill\ndescription: isolated fixture\n---\n", encoding="utf-8")
+
+            base_env = {k: v for k, v in os.environ.items() if not k.startswith("WORKBENCH_")}
+            base_env["PYTHONPATH"] = os.pathsep.join(map(str, (app / "workbench", app)))
+            base_env["PYTHONUTF8"] = "1"
+            base_env["USERPROFILE"] = str(home)
+            base_env["HOME"] = str(home)
+
+            normal_code = (
+                "import pathlib, config, storage\n"
+                "assert config.SKILLS_DIR == pathlib.Path.home() / '.agents' / 'skills', config.SKILLS_DIR\n"
+                "names = {s['name'] for s in storage.load_local_skills(force=True)}\n"
+                "assert {'alpha-skill', 'beta-skill'} <= names, names\n"
+                "assert 'decoy-skill' not in names, names\n"
+                "print('SKILL_DISCOVERY_OK', len(names))\n"
+            )
+            for profile in ("private", "commercial"):
+                env = dict(base_env, WORKBENCH_PROFILE=profile, WORKBENCH_PORT="18795")
+                result = subprocess.run([sys.executable, "-c", normal_code], cwd=app, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, "%s: %s" % (profile, result.stderr))
+                self.assertIn("SKILL_DISCOVERY_OK", result.stdout)
+
+            isolated_code = (
+                "import pathlib, config, storage\n"
+                "assert str(config.SKILLS_DIR).startswith(str(config.DATA_DIR)), config.SKILLS_DIR\n"
+                "assert config.SKILLS_DIR != pathlib.Path.home() / '.agents' / 'skills'\n"
+                "names = {s['name'] for s in storage.load_local_skills(force=True)}\n"
+                "assert 'gamma-skill' in names, names\n"
+                "assert 'alpha-skill' not in names and 'decoy-skill' not in names, names\n"
+                "print('ISOLATED_SKILL_DISCOVERY_OK', len(names))\n"
+            )
+            env = dict(base_env, WORKBENCH_MODE="test", WORKBENCH_PORT="18796")
+            env.pop("WORKBENCH_PROFILE", None)
+            result = subprocess.run([sys.executable, "-c", isolated_code], cwd=app, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("ISOLATED_SKILL_DISCOVERY_OK", result.stdout)
+
+            cache_code = (
+                "import storage\n"
+                "first = {s['name'] for s in storage.load_local_skills(force=True)}\n"
+                "assert 'alpha-skill' in first, first\n"
+                "new = storage.SKILLS_DIR / 'delta-skill'\n"
+                "new.mkdir(parents=True, exist_ok=True)\n"
+                "new.joinpath('SKILL.md').write_text('---' + chr(10) + 'name: delta-skill' + chr(10) "
+                "+ 'description: added later' + chr(10) + '---' + chr(10), encoding='utf-8')\n"
+                "cached = {s['name'] for s in storage.load_local_skills()}\n"
+                "assert 'delta-skill' not in cached, cached\n"
+                "storage._SKILLS_CACHE['loaded_at'] = 0\n"
+                "refreshed = {s['name'] for s in storage.load_local_skills()}\n"
+                "assert 'delta-skill' in refreshed, refreshed\n"
+                "print('SKILL_CACHE_REFRESH_OK')\n"
+            )
+            env = dict(base_env, WORKBENCH_PROFILE="private", WORKBENCH_PORT="18795")
+            result = subprocess.run([sys.executable, "-c", cache_code], cwd=app, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("SKILL_CACHE_REFRESH_OK", result.stdout)
 
     def test_commercial_archive_allowlist(self):
         with tempfile.TemporaryDirectory(prefix="dual-profile-archive-") as tmp:
