@@ -54,9 +54,11 @@ from config import (
 )
 from storage import (
     atomic_write_json,
+    atomic_write_text,
     format_structured_notes,
     load_json,
     merge_projects_docs,
+    read_state_bytes,
     render_projects_markdown,
 )
 
@@ -83,7 +85,7 @@ def _is_retryable_output(out: str, err: str) -> bool:
 def _file_sha256(path: Path) -> str:
     if not path.exists():
         return ""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(read_state_bytes(path)).hexdigest()
 
 
 def load_remote_cache_from_disk() -> None:
@@ -648,7 +650,7 @@ def pull_projects_from_drive_if_newer() -> Optional[str]:
                 else:
                     merged_doc = merge_projects_docs(local_doc, remote_doc, remote_ts, local_ts)
                 atomic_write_json(PROJECTS_JSON, merged_doc)
-                PROJECTS_MD.write_text(render_projects_markdown(merged_doc), encoding="utf-8")
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(merged_doc))
             DRIVE_SYNC_STATUS.update({
                 "state": "synced",
                 "last_sync_at": dt.datetime.now().strftime("%H:%M:%S"),

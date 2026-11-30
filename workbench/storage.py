@@ -90,13 +90,13 @@ def _kernel32() -> Any:
     return _KERNEL32
 
 
-def _open_shared_reader(path: Path) -> TextIO:
+def _open_shared_reader(path: Path, mode: str = "r") -> Any:
     """打开状态文件供读取，并允许别的句柄同时删除/替换它。
 
     Python 默认的 open 不共享删除权限，只要句柄还开着，写入方的整体替换就必定被拒。
     """
     if os.name != "nt":
-        return path.open("r", encoding="utf-8")
+        return path.open(mode, **({} if "b" in mode else {"encoding": "utf-8"}))
     import ctypes
     import msvcrt
 
@@ -111,14 +111,15 @@ def _open_shared_reader(path: Path) -> TextIO:
     except OSError:
         _kernel32().CloseHandle(handle)
         raise
-    return os.fdopen(fd, "r", encoding="utf-8")
+    return os.fdopen(fd, mode, **({} if "b" in mode else {"encoding": "utf-8"}))
 
 
 @contextlib.contextmanager
-def open_state_file(path: Path, mode: str = "r") -> Iterator[TextIO]:
-    """按工作台的读取方式打开状态文件：与写入串行化，且不挡住别人的替换。"""
-    if mode != "r":
-        raise ValueError(f"状态文件只支持以文本方式读取，收到 {mode!r}")
+def open_state_file(path: Path) -> Iterator[TextIO]:
+    """按工作台的读取方式打开状态文件：与写入串行化，且不挡住别人的替换。
+
+    锁只圈住「打开到读完」，一次读取最多让写入的一次替换尝试等一个读盘的时间。
+    """
     with _STATE_LOCK:
         handle = _open_shared_reader(Path(path))
         try:
@@ -127,15 +128,29 @@ def open_state_file(path: Path, mode: str = "r") -> Iterator[TextIO]:
             handle.close()
 
 
+def read_state_text(path: Path) -> str:
+    with open_state_file(Path(path)) as handle:
+        return handle.read()
+
+
+def read_state_bytes(path: Path) -> bytes:
+    with _STATE_LOCK:
+        with _open_shared_reader(Path(path), "rb") as handle:
+            return handle.read()
+
+
 def _write_json_file(path: Path, data: Dict[str, Any]) -> None:
     with path.open("w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
 def _replace_file_winapi(tmp_path: Path, path: Path) -> bool:
-    """目标被「允许删除共享」的读取句柄占着时，os.replace 会被拒，改用 ReplaceFileW。
+    """目标被「允许删除共享」的读取句柄占着时，os.replace 一定被拒，只能改用 ReplaceFileW。
 
-    ReplaceFileW 会保留原文件的属性与权限，并删掉临时的替换文件。
+    实测（Windows）：读端以 FILE_SHARE_DELETE 打开时，os.replace 与
+    MoveFileEx(REPLACE_EXISTING|WRITE_THROUGH) 都返回拒绝访问，只有 ReplaceFileW 成功；
+    读端没共享删除时 ReplaceFileW 也失败（共享冲突），那种情况只能靠重试等它放手。
+    ReplaceFileW 会保留原文件的属性与权限，并在成功后删掉临时的替换文件。
     """
     if os.name != "nt" or not path.exists():
         return False
@@ -200,6 +215,19 @@ def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
         _unlink_quietly(tmp_path)
         raise
 
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """派生清单（Markdown 导出）的原子写入：同样整体替换，读端不会读到半截。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}{_TEMP_SUFFIX}")
+    try:
+        with tmp_path.open("w", encoding="utf-8") as f:
+            f.write(text)
+        _replace_with_retry(tmp_path, path)
+    except BaseException:
+        _unlink_quietly(tmp_path)
+        raise
 
 
 def get_categories(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
