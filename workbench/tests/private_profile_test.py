@@ -297,6 +297,100 @@ class Profiles(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(b"non-reserved", result.stderr)
 
+    def test_skill_discovery_from_simulated_home(self):
+        """派单技能从当前用户主目录自动发现；隔离实例只读自身有界 fixture。"""
+        with tempfile.TemporaryDirectory(prefix="skill-home-") as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home" / "user1"
+            skills = home / ".agents" / "skills"
+            for name in ("alpha-skill", "beta-skill"):
+                folder = skills / name
+                folder.mkdir(parents=True)
+                (folder / "SKILL.md").write_text(
+                    "---\nname: %s\ndescription: fixture %s role\n---\n" % (name, name), encoding="utf-8")
+            broken = skills / "broken-skill"
+            broken.mkdir()
+            (broken / "SKILL.md").write_bytes(b"\xff\xfe\x00not-utf8")
+            app = tmp_path / "app"
+            for name in ("workbench", "scripts"):
+                shutil.copytree(ROOT / name, app / name, ignore=shutil.ignore_patterns(
+                    "__pycache__", "google_config.json", "wechat_config.json"))
+            (app / "VERSION").write_text("0.2.4", encoding="utf-8")
+            # 旧配置 skills_dir 指向诱饵目录：新逻辑必须忽略它
+            decoy = tmp_path / "decoy-skills"
+            (decoy / "decoy-skill").mkdir(parents=True)
+            (decoy / "decoy-skill" / "SKILL.md").write_text(
+                "---\nname: decoy-skill\ndescription: must not be discovered\n---\n", encoding="utf-8")
+            data = json.loads((ROOT / "config/google_config.example.json").read_text(encoding="utf-8"))
+            for i, row in enumerate(data["calendars"]):
+                row["id"] = "fixture-cal-%d" % i
+            data["task_lists"] = {name: "fixture-list-%d" % i for i, name in enumerate(data["task_lists"])}
+            data["drive_ids"] = {name: "fixture-drive-%d" % i for i, name in enumerate(data["drive_ids"])}
+            data["skills_dir"] = str(decoy)
+            write_json(app / "config/google_config.json", data)
+            fixture_root = app / ".workbench-test/18796/skills/gamma-skill"
+            fixture_root.mkdir(parents=True)
+            (fixture_root / "SKILL.md").write_text(
+                "---\nname: gamma-skill\ndescription: isolated fixture\n---\n", encoding="utf-8")
+
+            base_env = {k: v for k, v in os.environ.items() if not k.startswith("WORKBENCH_")}
+            base_env["PYTHONPATH"] = os.pathsep.join(map(str, (app / "workbench", app)))
+            base_env["PYTHONUTF8"] = "1"
+            base_env["USERPROFILE"] = str(home)
+            base_env["HOME"] = str(home)
+
+            normal_code = (
+                "import pathlib, config, storage\n"
+                "assert config.SKILLS_DIR == pathlib.Path.home() / '.agents' / 'skills', config.SKILLS_DIR\n"
+                "names = {s['name'] for s in storage.load_local_skills(force=True)}\n"
+                "assert {'alpha-skill', 'beta-skill'} <= names, names\n"
+                "assert 'decoy-skill' not in names, names\n"
+                "print('SKILL_DISCOVERY_OK', len(names))\n"
+            )
+            for profile in ("private", "commercial"):
+                env = dict(base_env, WORKBENCH_PROFILE=profile, WORKBENCH_PORT="18795")
+                result = subprocess.run([sys.executable, "-c", normal_code], cwd=app, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, "%s: %s" % (profile, result.stderr))
+                self.assertIn("SKILL_DISCOVERY_OK", result.stdout)
+
+            isolated_code = (
+                "import pathlib, config, storage\n"
+                "assert str(config.SKILLS_DIR).startswith(str(config.DATA_DIR)), config.SKILLS_DIR\n"
+                "assert config.SKILLS_DIR != pathlib.Path.home() / '.agents' / 'skills'\n"
+                "names = {s['name'] for s in storage.load_local_skills(force=True)}\n"
+                "assert 'gamma-skill' in names, names\n"
+                "assert 'alpha-skill' not in names and 'decoy-skill' not in names, names\n"
+                "print('ISOLATED_SKILL_DISCOVERY_OK', len(names))\n"
+            )
+            env = dict(base_env, WORKBENCH_MODE="test", WORKBENCH_PORT="18796")
+            env.pop("WORKBENCH_PROFILE", None)
+            result = subprocess.run([sys.executable, "-c", isolated_code], cwd=app, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("ISOLATED_SKILL_DISCOVERY_OK", result.stdout)
+
+            cache_code = (
+                "import storage\n"
+                "first = {s['name'] for s in storage.load_local_skills(force=True)}\n"
+                "assert 'alpha-skill' in first, first\n"
+                "new = storage.SKILLS_DIR / 'delta-skill'\n"
+                "new.mkdir(parents=True, exist_ok=True)\n"
+                "new.joinpath('SKILL.md').write_text('---' + chr(10) + 'name: delta-skill' + chr(10) "
+                "+ 'description: added later' + chr(10) + '---' + chr(10), encoding='utf-8')\n"
+                "cached = {s['name'] for s in storage.load_local_skills()}\n"
+                "assert 'delta-skill' not in cached, cached\n"
+                "storage._SKILLS_CACHE['loaded_at'] = 0\n"
+                "refreshed = {s['name'] for s in storage.load_local_skills()}\n"
+                "assert 'delta-skill' in refreshed, refreshed\n"
+                "print('SKILL_CACHE_REFRESH_OK')\n"
+            )
+            env = dict(base_env, WORKBENCH_PROFILE="private", WORKBENCH_PORT="18795")
+            result = subprocess.run([sys.executable, "-c", cache_code], cwd=app, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("SKILL_CACHE_REFRESH_OK", result.stdout)
+
     def test_commercial_archive_allowlist(self):
         with tempfile.TemporaryDirectory(prefix="dual-profile-archive-") as tmp:
             archive = Path(tmp) / "commercial.zip"
