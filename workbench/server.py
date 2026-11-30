@@ -670,6 +670,13 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "drive_sync": sync_channel_status(bool(get_gdrive_bin()), DRIVE_SYNC_STATUS),
         "test_mode": TEST_MODE,
         "google_connected": has_google,
+        # 分服务连接能力：前端据此决定是否显示 Google 来源标签与「双向同步」，
+        # 避免离线/未连接时用卡片上的旧关联元数据冒充已连接。
+        "google_capabilities": {
+            "calendar": bool(get_gcalendar_bin()),
+            "tasks": google_tasks_available(),
+            "drive": bool(get_gdrive_bin()),
+        },
         "time_zone": getattr(effective_time_zone(), "key", None),
         "sync_meta": {
             "google_synced_at": google_ts,
