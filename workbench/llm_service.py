@@ -80,6 +80,39 @@ def get_coding_plan_api_key() -> str:
     return _get_env_or_hkcu(("CODING_PLAN_KEY", "WORKBENCH_CODING_PLAN_KEY")) or ""
 
 
+def effective_model_label() -> str:
+    """Return the display label of the model actually in use.
+
+    Reads configuration state only (provider/model names and the *names* of
+    stored credentials); never returns or logs credential material. Returns an
+    empty string when no usable model is configured so callers can fall back to
+    the neutral "unconfigured" state instead of guessing.
+    """
+    from onboarding import credential_names, settings
+
+    preferences = settings()
+    provider = str(preferences.get("builtin_provider") or preferences.get("provider") or "").strip()
+    model = str(preferences.get("builtin_model") or "").strip()
+    local_servers = {"Ollama", "LM Studio"}
+    if provider and model and (TEST_MODE or provider in credential_names() or provider in local_servers):
+        return f"{provider} · {model}"
+    if TEST_MODE:
+        return ""
+    if COMMERCIAL:
+        # 商业包只报告自己在设置页里配置的模型，不读取私用环境凭据。
+        return ""
+    if get_coding_plan_api_key():
+        configured = (os.environ.get("WORKBENCH_CODING_PLAN_MODEL") or "").strip()
+        return f"Bohrium · {configured or DEFAULT_CODING_PLAN_MODEL}"
+    if get_gemini_api_key():
+        gemini_model = (os.environ.get("WORKBENCH_GEMINI_MODEL") or "").strip() or "gemini-2.5-flash"
+        return f"Gemini · {gemini_model}"
+    openai_model = (os.environ.get("OPENAI_MODEL") or "").strip()
+    if openai_model and (os.environ.get("OPENAI_API_KEY") or os.environ.get("OPENAI_BASE_URL")):
+        return f"OpenAI 兼容 · {openai_model}"
+    return ""
+
+
 _GEMINI_COOLDOWN: Dict[str, Any] = {"key_hash": "", "until": 0.0, "reason": ""}
 
 
