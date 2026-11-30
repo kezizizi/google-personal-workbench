@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from ctypes import wintypes
 from pathlib import Path
 
-from config import BASE_DIR, DATA_DIR, INSTALL_DIR, PORT, TEST_MODE, get_orca_bin
+from config import BASE_DIR, DATA_DIR, INSTALL_DIR, PORT, TEST_MODE, effective_time_zone, get_orca_bin, named_time_zone
 from storage import atomic_write_json, load_json
 
 CONFIG = DATA_DIR / "config"
@@ -94,6 +94,11 @@ def update_settings(**changes):
 def _vault():
     path = CONFIG / "credentials.dpapi.json"
     return path, load_json(path) if path.exists() else {}
+
+
+def credential_names():
+    with LOCK:
+        return _vault()[1].keys()
 
 
 def credential(provider):
@@ -251,11 +256,16 @@ def install_skill(target_root=""):
 
 
 def status():
+    from commercial_google import linked
+
     with LOCK:
         _, credentials = _vault()
         routing = load_json(ROUTING) if ROUTING.exists() else {}
+        preferences = settings()
         return {
-            "settings": settings(), "catalog": {k: bool(v[0]) for k, v in AI.items()},
+            "settings": preferences, "catalog": {k: bool(v[0]) for k, v in AI.items()},
+            "google_linked": linked(preferences, credentials),
+            "time_zone": getattr(effective_time_zone(preferences), "key", None),
             "roles": ROLES, "preset": PRESET, "routing": routing,
             "keys": list(credentials), "wechat_available": bool(discover_wechat()),
             "orca_available": bool(get_orca_bin()), "orca_enabled": settings().get("orca", False),
@@ -357,22 +367,52 @@ def save_step(step, body):
             return {"saved": False}
         value = secret or credential(provider)
         endpoint = ""
+        connection = {}
         if provider == "OpenAI 兼容":
             endpoint = custom_endpoint(body.get("custom_api", settings().get("custom_api", "")))
+            if "custom_api" in body:
+                connection["custom_api"] = endpoint
+            if "builtin_model" in body:
+                model = str(body.get("builtin_model") or "").strip()
+                if not model or len(model) > 120:
+                    raise ValueError("请输入模型名称。")
+                connection.update(builtin_provider=provider, builtin_model=model, provider=provider)
         connected = probe_provider(provider, value, endpoint) if endpoint else probe_provider(provider, value)
         if not connected:
             raise ValueError("连接失败。请检查密钥、账号权限和网络。")
         if secret:
             save_credential(provider, secret)
-        if "custom_api" in body and provider == "OpenAI 兼容":
-            update_settings(custom_api=endpoint)
+        if connection:
+            update_settings(**connection)
         return {"connected": True, "saved": bool(value)}
     if step == "schedule":
         mode = body.get("mode")
         if mode not in {"local", "google"}:
             raise ValueError("Invalid schedule mode.")
+        if mode == "google":
+            from commercial_google import linked
+            if not linked():
+                raise ValueError("请先授权全部 Google 服务。")
         update_settings(step=4, schedule_mode=mode)
         return {}
+    if step == "timezone":
+        with LOCK:
+            current = settings()
+            changes = {}
+            for key in ("time_zone", "browser_time_zone"):
+                if key not in body:
+                    continue
+                name = body[key]
+                if not isinstance(name, str) or not name or len(name) > 100:
+                    raise ValueError("请选择有效时区。")
+                if key != "time_zone" or name != "auto":
+                    named_time_zone(name)
+                if current.get(key) != name:
+                    changes[key] = name
+            if changes:
+                update_settings(**changes)
+            zone = effective_time_zone({**current, **changes})
+        return {"time_zone": getattr(zone, "key", None)}
     if step == "complete":
         update_settings(step=4, complete=True)
         return {}
@@ -466,7 +506,7 @@ def generate_for_route(kind, prompt):
     return generate_for_provider(row.get("agent"), row.get("model"), prompt)
 
 
-def collect_wechat():
+def collect_wechat(*, hours=None, since_last=False, no_advance=False):
     if TEST_MODE or not settings().get("wechat"):
         return 1, "", "微信采集未启用。"
     if not COLLECT_LOCK.acquire(blocking=False):
@@ -485,8 +525,8 @@ def collect_wechat():
         collector.print = capture
         try:
             result = collector._run_collection(argparse.Namespace(
-                config=CONFIG / "wechat.json", hours=None, no_upload=True,
-                no_advance=False, no_bind=True,
+                config=CONFIG / "wechat.json", hours=hours, since_last=since_last, no_upload=True,
+                no_advance=no_advance, no_bind=True,
             ))
         finally:
             del collector.print

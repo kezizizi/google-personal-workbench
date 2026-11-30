@@ -12,8 +12,9 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -74,45 +75,201 @@ def verify_optional_integrations(root):
     assert onboarding.credential("Gemini") == "fixture-only"
     assert b"fixture-only" not in (root / "data/config/credentials.dpapi.json").read_bytes()
     assert "fixture-only" not in json.dumps(onboarding.status())
+    from urllib.parse import parse_qs, urlsplit
     client = {"installed": {"client_id": "fixture.apps.googleusercontent.com", "client_secret": "fixture-only"}}
-    for service in google.SCOPES:
-        opened = google.begin({"service": service, "enabled": True, "client": client})
-        from urllib.parse import parse_qs, urlsplit
+
+    def begin_attempt():
+        # A legacy caller requesting one service still receives the full bundle.
+        opened = google.begin({"service": "calendar", "enabled": True, "client": client})
         params = parse_qs(urlsplit(opened["url"]).query)
-        assert params["code_challenge_method"] == ["S256"] and params["scope"] == [google.SCOPES[service]]
-        assert not google.finish({"state": ["invalid"], "code": ["code"]})
-        with (
-            patch.object(google, "form", return_value={"refresh_token": "fixture-refresh", "access_token": "fixture-access"}),
-            patch.object(google, "ensure_calendar", return_value="fixture-calendar"),
-            patch.object(google, "ensure_drive", return_value="fixture-drive"),
-            patch.object(google, "call", return_value={}),
-        ):
-            assert google.finish({"state": params["state"], "code": ["code"]})
-            assert google.available(service)
-            assert google.access_token(service) == "fixture-access"
-        google.disable(service)
-        assert not google.available(service)
-    batch = google.begin({"services": list(google.SCOPES), "enabled": True, "client": client})
-    params = parse_qs(urlsplit(batch["url"]).query)
-    assert params["scope"] == [" ".join(google.SCOPES[service] for service in google.SCOPES)], params
+        assert params["code_challenge_method"] == ["S256"]
+        assert params["scope"] == [" ".join(google.SCOPES.values())], params
+        return {"state": params["state"], "code": ["code"]}
+
+    assert not google.finish({"state": ["invalid"], "code": ["code"]})
+    oauth_result = {"refresh_token": "batch-refresh", "access_token": "batch-access"}
+    preferred_task_list = {"id": "preferred-list", "title": "Fixture Tasks"}
     with (
-        patch.object(google, "form", return_value={"refresh_token": "batch-refresh", "access_token": "batch-access"}),
+        patch.object(google, "form", return_value=oauth_result),
         patch.object(google, "ensure_calendar", return_value="batch-calendar"),
-        patch.object(google, "ensure_drive", return_value="batch-drive"),
-        patch.object(google, "call", return_value={}),
+        patch.object(google, "list_items", return_value=[preferred_task_list]),
+        patch.object(google, "ensure_drive", side_effect=[OSError("fixture failure"), "batch-drive"]),
     ):
-        assert google.finish({"state": params["state"], "code": ["code"]})
-    for service in google.SCOPES:
-        assert google.available(service), service
+        assert not google.finish(begin_attempt())
+        assert not onboarding.status()["google_linked"]
+        assert all(not google.available(service) for service in google.SCOPES)
+        assert not onboarding.credential("google:bundle")
+        assert google.finish(begin_attempt())
+    assert onboarding.status()["google_linked"]
+    assert onboarding.settings()["schedule_mode"] == "google"
+    assert all(google.available(service) for service in google.SCOPES)
+    import google_sync
+
+    remote = {"name": "Fixture event", "linked_source": {
+        "kind": "event", "item_id": "fixture-event", "container_id": "batch-calendar",
+        "due_at": "2030-01-02T09:00:00+08:00", "end_at": "2030-01-02T10:00:00+08:00",
+        "location": "Fixture location", "sync_time_pending": True, "sync_location_pending": True,
+    }}
+    with (
+        patch.object(google_sync.threading, "Thread") as thread,
+        patch.object(google_sync, "_run_source_cmd_with_retry", return_value=(0, "", "")) as command,
+        patch.object(google_sync, "save_remote_cache_to_disk"),
+    ):
+        thread.side_effect = lambda target, **kwargs: Mock(start=target)
+        assert google_sync.sync_source_back_async(remote)
+        args = command.call_args.args[0]
+        assert args[:6] == ["workbench-calendar", "mutate", "update", "fixture-event", "--cal", "batch-calendar"]
+        assert args[args.index("--location") + 1] == "Fixture location"
+        assert args[args.index("--start") + 1] == remote["linked_source"]["due_at"]
+        assert not google_sync.sync_source_back_async(
+            dict(remote, linked_source=dict(remote["linked_source"], local=True)))
+    import server
+    from config import normalize_schedule_time
+
+    onboarding.save_step("timezone", {"browser_time_zone": "Asia/Shanghai"})
+    assert onboarding.status()["time_zone"] == "Asia/Shanghai"
+    onboarding.save_step("timezone", {"time_zone": "America/New_York"})
+    assert onboarding.status()["time_zone"] == "America/New_York"
+    assert normalize_schedule_time("2030-01-02T09:00").endswith("-05:00")
+    assert normalize_schedule_time("2030-07-02T09:00").endswith("-04:00")
+    try:
+        normalize_schedule_time("2030-03-10T02:30")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("A nonexistent DST time was accepted")
+
+    handler = Mock(spec=server.WorkbenchHandler)
+    paths = [server.PROJECTS_JSON, server.LOCAL_SCHEDULES_JSON]
+    original = {path: path.read_bytes() for path in paths}
+    common = {"name": "Calendar fixture", "background": "Context", "goal": "Result"}
+    with (
+        patch.object(google, "list_items", return_value=[preferred_task_list]),
+        patch.object(google, "call", side_effect=[{"id": "created-event"}, {"id": "created-task"}]) as call,
+    ):
+        server.WorkbenchHandler.handle_schedule_create(handler, dict(
+            common, kind="event", start_at="2030-07-02T09:00", end_at="2030-07-02T10:15", location="Fixture room"))
+        assert handler.send_json.call_args.args[0] == 200
+        server.WorkbenchHandler.handle_schedule_create(handler, dict(common, kind="task", deadline_at="2030-07-03"))
+        assert handler.send_json.call_args.args[0] == 200
+        event, task = call.call_args_list
+        assert event.args == ("calendar", "POST", "/calendars/batch-calendar/events")
+        assert event.kwargs["payload"] == {
+            "summary": "Calendar fixture", "description": "[背景] Context\n[目标] Result", "location": "Fixture room",
+            "start": {"dateTime": "2030-07-02T09:00:00-04:00", "timeZone": "America/New_York"},
+            "end": {"dateTime": "2030-07-02T10:15:00-04:00", "timeZone": "America/New_York"},
+        }
+        assert task.args == ("tasks", "POST", "/lists/preferred-list/tasks")
+        assert task.kwargs["payload"] == {
+            "title": "Calendar fixture", "notes": "[背景] Context\n[目标] Result", "due": "2030-07-03T00:00:00.000Z",
+        }
+    assert all(path.read_bytes() == content for path, content in original.items())
+    events, tasks, _, _ = google_sync.get_cached_google_data()
+    assert any(e["id"] == "created-event" and e["time_label"] == "09:00" for e in events)
+    assert any(t["id"] == "created-task" and t["due_date"] == "2030-07-03" for t in tasks["items"])
+    source_notes = "[背景] Context\n[目标] Result\n[进展]\n- Keep progress\n[卡点]\n- Keep blocker"
+    with (
+        patch.object(google, "list_items", return_value=[preferred_task_list]),
+        patch.object(google, "call", return_value={"id": "fixture"}) as call,
+    ):
+        server.WorkbenchHandler.handle_source_update(handler, {
+            "kind": "event", "item_id": "created-event", "container_id": "batch-calendar",
+            "title": "Updated event", "notes": source_notes, "location": "Updated room",
+            "start_at": "2030-07-04", "end_at": "2030-07-06",
+        })
+        assert handler.send_json.call_args.args[0] == 200
+        assert call.call_args.args == ("calendar", "PATCH", "/calendars/batch-calendar/events/created-event")
+        assert call.call_args.kwargs["payload"] == {
+            "summary": "Updated event", "description": source_notes, "location": "Updated room",
+            "start": {"date": "2030-07-04"}, "end": {"date": "2030-07-06"},
+        }
+        server.WorkbenchHandler.handle_source_update(handler, {
+            "kind": "task", "item_id": "created-task", "container_id": "preferred-list",
+            "title": "Updated task", "notes": source_notes, "due_at": "",
+        })
+        assert handler.send_json.call_args.args[0] == 200
+        assert call.call_args.args == ("tasks", "PATCH", "/lists/preferred-list/tasks/created-task")
+        assert call.call_args.kwargs["payload"] == {"title": "Updated task", "notes": source_notes, "due": None}
+        events, tasks, _, _ = google_sync.get_cached_google_data()
+        assert any(e["id"] == "created-event" and e["raw_end"] == "2030-07-06"
+                   and e["description"] == source_notes for e in events)
+        assert any(t["id"] == "created-task" and t["due_date"] is None
+                   and t["notes"] == source_notes for t in tasks["items"])
+        server.WorkbenchHandler.handle_task_complete(handler, {"list_id": "preferred-list", "task_id": "created-task"})
+        assert handler.send_json.call_args.args[0] == 200
+        assert call.call_args.kwargs["payload"] == {"status": "completed"}
+    print("COMMERCIAL_GOOGLE_SOURCE_UPDATE_AND_COMPLETE_OK", flush=True)
+    onboarding.save_step("timezone", {"time_zone": "auto"})
+    assert onboarding.status()["time_zone"] == "Asia/Shanghai"
+    print("COMMERCIAL_GOOGLE_CREATE_AND_TIME_ZONES_OK", flush=True)
+
+    from scripts import wechat_collector
+
+    def collect_fixture(args):
+        wechat_collector.print(json.dumps({"ok": True, "total_messages": 0}))
+        return 0
+
+    collector = Mock(side_effect=collect_fixture)
+    with (
+        patch.object(onboarding, "settings", return_value={"wechat": True}),
+        patch.object(wechat_collector, "_run_collection", collector),
+    ):
+        assert not server.wechat_collection_start()
+        server.WorkbenchHandler.handle_collect_wechat(handler, {})
+        handler.send_json.assert_called_with(200, {"ok": True, "total_messages": 0})
+        args = collector.call_args.args[0]
+        assert args.hours == 72 and args.no_advance and not args.since_last
+        archive = server.WECHAT_DIR / "2030-01-08_1200_wechat_raw.json"
+        archive.write_text('{"window":{"end":"2030-01-08 12:00:00"},"errors":[]}', encoding="utf-8")
+        assert server.wechat_collection_start() == "2030-01-08 12:00:00"
+        server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "since_last"})
+        handler.send_json.assert_called_with(200, {"ok": True, "total_messages": 0})
+        args = collector.call_args.args[0]
+        assert args.since_last and args.hours is None and not args.no_advance
+        server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 7})
+        handler.send_json.assert_called_with(200, {"ok": True, "total_messages": 0})
+        args = collector.call_args.args[0]
+        assert args.hours == 168 and args.no_advance and not args.since_last
+        for invalid in (0, True, 1.5, "7"):
+            server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": invalid})
+            assert handler.send_json.call_args.args[0] == 400
+        assert collector.call_count == 3
+
+    watermark = root / "collection-window-fixture.json"
+    watermark.write_text('{"last_end_time":"2030-01-08 12:00:00"}', encoding="utf-8")
+    now = dt.datetime(2030, 1, 10, 12)
+    start, _, _ = wechat_collector.compute_window(now, None, 1, 24, watermark, since_last=True)
+    assert start == dt.datetime(2030, 1, 8, 12)
+    start, _, _ = wechat_collector.compute_window(now, 168, 1, 24, watermark)
+    assert start == dt.datetime(2030, 1, 3, 12)
+    print("COMMERCIAL_WECHAT_COLLECTION_RANGE_OK", flush=True)
+
+    onboarding.save_step("schedule", {"mode": "local"})
+    assert all(not google.available(service) for service in google.SCOPES)
+    assert not google_sync.sync_source_back_async(remote)
+    with patch.object(server, "onboarding_settings", return_value={"wechat": False}):
+        overview = server.build_overview(local_only=True)
+        assert overview["messages_mode"] == "manual"
+        assert overview["wechat_has_collected"] and overview["wechat_last_collected_at"] == "2030-01-08 12:00:00"
+    with patch.object(server, "onboarding_settings", return_value={
+        "wechat": True, "wechat_automation": True, "frequency": "two_hours",
+    }):
+        assert server.build_overview(local_only=True)["messages_mode"] == "auto"
     print("COMMERCIAL_DPAPI_AND_MOCK_OAUTH_OK", flush=True)
 
     class Model(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
+        def do_GET(self):
+            authorized = self.path == "/v1/models" and self.headers.get("Authorization") == "Bearer fixture-openai-key"
+            self.send_response(200 if authorized else 401)
+            self.end_headers()
+
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert self.path == "/v1/chat/completions" and data["model"] == "fixture-model"
+            assert self.headers.get("Authorization") == "Bearer fixture-openai-key"
             content = data["messages"][0]["content"]
             answer = (json.dumps({"proposals": [{"summary": "Fixture task", "kind": "task", "due_at": "2030-01-02"}]})
                       if "proposals" in content else "Fixture daily briefing")
@@ -131,13 +288,23 @@ def verify_optional_integrations(root):
         thread = threading.Thread(target=model.serve_forever, daemon=True)
         thread.start()
         try:
-            with (
-                patch.dict(os.environ, {"OPENAI_BASE_URL": f"http://127.0.0.1:{model.server_port}/v1",
-                                        "OPENAI_MODEL": "fixture-model", "OPENAI_API_KEY": ""}),
-                patch.object(onboarding, "collect_wechat", return_value=(
-                    0, json.dumps({"total_messages": 1, "md_path": str(fixture_log)}), "",
-                )) as collector,
-            ):
+            url = f"http://127.0.0.1:{model.server_port}/v1"
+            configuration = {"provider": "OpenAI 兼容", "custom_api": url,
+                             "builtin_model": "fixture-model", "key": "fixture-openai-key"}
+            assert onboarding.save_step("credential", configuration)["saved"]
+            assert onboarding.settings()["custom_api"] == url
+            assert onboarding.settings()["builtin_model"] == "fixture-model"
+            try:
+                onboarding.save_step("credential", dict(configuration, key="invalid-key", builtin_model="bad-model"))
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Invalid credentials were accepted")
+            assert onboarding.settings()["builtin_model"] == "fixture-model"
+            assert onboarding.credential("OpenAI 兼容") == "fixture-openai-key"
+            with patch.object(onboarding, "collect_wechat", return_value=(
+                0, json.dumps({"total_messages": 1, "md_path": str(fixture_log)}), "",
+            )) as collector:
                 assert onboarding.run_scheduled_wechat(scope, server.run_wechat_follow_up) == 0
                 assert onboarding.run_scheduled_wechat(scope, server.run_wechat_follow_up) is None
                 assert collector.call_count == 1
@@ -150,6 +317,76 @@ def verify_optional_integrations(root):
                for path in (root / "data/briefs").glob("*_human.md"))
     onboarding.update_settings(wechat=False, wechat_automation=False)
     print("COMMERCIAL_SCHEDULER_AND_OPENAI_PROTOCOL_OK", flush=True)
+
+
+def verify_local_schedules(port):
+    def post(path, **body):
+        return request(port, f"/api/{path}", body)
+
+    def overview():
+        return request(port, "/api/overview?local_only=1")
+
+    projects = "projects/upsert"
+    schedules = "schedules/create"
+    day = dt.date.today().isoformat()
+    tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        events = list(pool.map(lambda i: post(
+            schedules, kind="event", name=f"Independent event {i}",
+            category="study", background="Fixture background", goal="Persist the goal",
+            start_at=day + "T09:00", end_at=day + "T10:00",
+        )["item"], range(12)))
+        state = overview()
+        assert not state["projects"], state["projects"]
+        assert {e["id"] for e in events} <= {e["id"] for e in state["calendar_events"]}
+        assert state["calendar_events"][0]["description"] == "[\u80cc\u666f] Fixture background\n[\u76ee\u6807] Persist the goal"
+
+        def bind(event, kind="event"):
+            return post(projects, action="create_from_source", kind=kind,
+                        item_id=event["id"], local=True, summary=event["name"])["project"]
+
+        duplicates = list(pool.map(bind, [events[0]] * 8))
+        assert len({card["id"] for card in duplicates}) == 1
+        other = list(pool.map(bind, events[1:]))
+        assert len({card["id"] for card in [duplicates[0], *other]}) == len(events)
+    card = duplicates[0]
+    assert card["goal"] == "Persist the goal" and card["category"] == "study"
+    saved = post(projects, id=card["id"], start_at=day + "T11:00", end_at=day + "T12:00",
+                 location="Updated location", add_progress="Fixture progress")
+    assert saved["drive_sync"] == "disabled" and saved["source_sync"] == "idle", saved
+    try:
+        post(projects, id=card["id"], start_at=day + "T13:00", end_at=day + "T12:00",
+             location="Invalid change")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 400
+    else:
+        raise AssertionError("An end time before the start was accepted")
+    event = next(e for e in overview()["calendar_events"] if e["id"] == events[0]["id"])
+    assert event["time_label"] == "11:00" and "T12:00" in event["end_at"] and event["location"] == "Updated location"
+    post(projects, action="delete", id=card["id"])
+    event = next(e for e in overview()["calendar_events"] if e["id"] == events[0]["id"])
+    assert event["bound_project_id"] is None and event["location"] == "Updated location"
+    task = post(schedules, kind="task", name="Independent task", deadline_at=day, background="Task context", goal="Task goal")["item"]
+    assert next(t for t in overview()["tasks"]["items"] if t["id"] == task["id"])["notes"] == "[\u80cc\u666f] Task context\n[\u76ee\u6807] Task goal"
+    card = bind(task, "task")
+    assert card["deadline_at"] == day
+    changed = post(projects, id=card["id"], due_at=tomorrow)["project"]
+    assert changed["linked_source"]["due_at"] == changed["deadline_at"] == tomorrow
+    assert next(t for t in overview()["tasks"]["items"] if t["id"] == task["id"])["due_date"] == tomorrow
+    completed = post("tasks/complete", list_id="local", task_id=task["id"])
+    assert completed["updated_projects"][0]["status"] == "done"
+    assert not post("tasks/complete", list_id="local", task_id=task["id"])["updated_projects"]
+    assert not any(t["id"] == task["id"] for t in overview()["tasks"]["items"])
+    ongoing = post(projects, action="create", name="Ongoing")["project"]
+    assert ongoing["linked_source"] is None
+    icon_choices = ("book", "briefcase", "users", "flag", "grid", "heart", "layers", "calendar",
+                    "clock", "target", "activity", "note", "file", "folder", "tag", "link", "pin",
+                    "sparkles", "archive", "check")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda icon: post("categories/upsert", action="create", name=f"Icon {icon}", icon=icon),
+                      icon_choices))
+    assert set(icon_choices) == {c.get("icon") for c in overview()["categories"] if c["name"].startswith("Icon ")}
+    print("COMMERCIAL_LOCAL_SCHEDULE_LIFECYCLE_OK", flush=True)
 
 
 def run(artifact):
@@ -213,6 +450,7 @@ def run(artifact):
             request(selected, "/api/setup/messages", {"wechat": False, "frequency": "manual"})
             request(selected, "/api/setup/schedule", {"mode": "local"})
             assert request(selected, "/api/setup")["settings"]["schedule_mode"] == "local"
+            verify_local_schedules(selected)
             event = request(selected, "/api/projects/upsert", {"action": "create", "id": "LOCAL-EVENT",
                     "name": "Local schedule fixture", "local_schedule": True,
                     "deadline_at": "2030-01-03", "start_at": "2030-01-03T09:30"})

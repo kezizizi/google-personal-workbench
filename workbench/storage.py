@@ -199,7 +199,7 @@ def render_projects_markdown(data: Dict[str, Any]) -> str:
             loc_str = f" ｜ 地点：{ls['location']}" if ls.get("location") else ""
             lines.append(f"- **绑定日程**：{kind_cn}（{ls.get('source_name', '')}）· {due_str}{loc_str}")
         if p.get("deadline_at"):
-            lines.append(f"- **工作台截止日期**：{p['deadline_at']}")
+            lines.append(f"- **截止日期**：{p['deadline_at']}")
         if p.get("workspace_dir") or p.get("local_file_path"):
             lines.append(f"- **工作区 / 本地路径**：`{p.get('workspace_dir') or p.get('local_file_path')}`")
         if p.get("background"):

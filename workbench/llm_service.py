@@ -24,6 +24,7 @@ from config import (
     AGENT_CAPABILITY_BRIEF,
     AGENT_ROUTING_MD,
     CALENDARS,
+    workbench_now,
     LIST_COLORS,
     LOCAL_AGENTS,
     LOGGER,
@@ -296,7 +297,7 @@ def call_llm_with_meta(
         return False, gemini_err, ""
 
     if not has_gemini_auth():
-        return False, "未检测到可用的 LLM API Key（GEMINI_API_KEY / CODING_PLAN_KEY）或 OAuth 凭据", ""
+        return False, "请配置主力模型凭据", ""
     appdata = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
     gemini_js = appdata / "npm" / "node_modules" / "@google" / "gemini-cli" / "bundle" / "gemini.js"
     node_bin = get_node22_bin()
@@ -310,7 +311,7 @@ def call_llm_with_meta(
     rc, out, err = run_cmd(cmd, timeout=timeout, stdin_text=prompt_text)
     combined = (out or "").strip()
     if rc == 0 and combined:
-        return True, combined, "Gemini CLI"
+        return True, combined, "Gemini"
     err_msg = (err or combined or f"exit code {rc}").strip()
     return False, err_msg, ""
 
@@ -532,7 +533,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
     existing_cal = [f"- {e.get('summary', '')} ({e.get('date', '')})" for e in cal_events[:30]]
     existing_tasks = [f"- {t.get('summary', '')} ({t.get('due_date', '')})" for t in tasks_data.get("items", [])[:30]]
 
-    now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    now_str = workbench_now().strftime("%Y-%m-%d %H:%M %Z")
     allowed_containers = [c["name"] for c in CALENDARS] + ["我的任务"]
     is_manual_paste = source_label == "手动粘贴文本"
     actor = "用户" if COMMERCIAL else "示例17"
@@ -547,7 +548,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
         else '如果没有任何值得新建或追加的事项，请返回 {"proposals": []}。'
     )
     prompt = f"""你是{actor}的个人工作台分析助手。
-当前时间：{now_str} (+08:00)。
+当前时间：{now_str}。
 请分析下面这份【{source_label}】，识别出{actor}需要跟进或参加的待办（task）、日程活动（event），或对【已有卡片】的最新进展补充。
 
 规则：
@@ -555,7 +556,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
 2. 一件事一张卡，不要把多件独立事项合并到一张卡里。
 3. 若某条消息属于以下【已有工作台卡片】的催办/进展补充，请将 `mode` 设为 `"append"` 并填写对应 `target_project_id`；若已在日历/Tasks 存在且无新增信息则跳过不要重复生成；若是全新事项则 `mode` 设为 `"create"`。
 4. 时间识别口径：
-   - 若是单日有明确日期和开始时间的会议/活动（如“明天下午三点开会”），`kind` 设为 `"event"`，`start_at` 设为 `YYYY-MM-DDTHH:MM:00+08:00`，`end_at` 未说明时默认在开始时间基础上加 1 小时。
+   - 若是单日有明确日期和开始时间的会议/活动（如“明天下午三点开会”），`kind` 设为 `"event"`，`start_at` 设为 `YYYY-MM-DDTHH:MM:SS`，`end_at` 未说明时默认在开始时间基础上加 1 小时。
    - 若是**跨多日的集中办理/截止窗口**（如“11月24日至11月27日 9:00—17:00”或“某日至某日办理”），优先将 `kind` 设为 `"task"`，`due_at` 取窗口截止日期（如 `YYYY-11-27`），并在 `background` 和 `goal` 中写明每日办理时段与地点、前置条件。
 现有工作台卡片：
 {chr(10).join(existing_cards) or '- 暂无'}
@@ -574,8 +575,8 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
       "summary": "简短清晰的任务或活动标题",
       "container_name": "必须从以下列表选一：{json.dumps(allowed_containers, ensure_ascii=False)}（注意：kind=event 时不要选我的任务）",
       "due_at": "仅 task 填 YYYY-MM-DD，无明确截止日期则空字符串",
-      "start_at": "仅 event 填 YYYY-MM-DDTHH:MM:00+08:00 或全天 YYYY-MM-DD，task 填空字符串",
-      "end_at": "仅 event 填 YYYY-MM-DDTHH:MM:00+08:00 或全天 YYYY-MM-DD，task 填空字符串",
+      "start_at": "仅 event 填 YYYY-MM-DDTHH:MM:SS 或全天 YYYY-MM-DD，task 填空字符串",
+      "end_at": "仅 event 填 YYYY-MM-DDTHH:MM:SS 或全天 YYYY-MM-DD，task 填空字符串",
       "location": "地点（无则空字符串）",
       "background": "一句话说明背景或来源",
       "goal": "本次要达成的具体动作或交付物（若 mode=append 则填要追加的进展摘要）",

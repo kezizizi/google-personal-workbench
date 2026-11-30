@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from config import LOGGER, PROJECTS_JSON, PROJECTS_MD, WECHAT_DIR
+from config import LOGGER, PROJECTS_JSON, PROJECTS_MD, WECHAT_DIR, workbench_now
 from storage import atomic_write_json, load_json, render_projects_markdown
 
 LEDGER_NAME = "_bindings.json"
@@ -42,7 +42,7 @@ REJUDGE_STATUS = {None, "archived", "deprecated"}
 
 
 def _now_iso() -> str:
-    return dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    return workbench_now().isoformat(timespec="seconds")
 
 
 def _clip(text: Any, limit: int, single_line: bool = True) -> str:
@@ -562,7 +562,7 @@ def run_binding(
     if not dry_run:
         ledger["files"] = known
         if changed_cards:
-            doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
             try:
                 atomic_write_json(target_json, doc)
                 target_md.write_text(render_projects_markdown(doc), encoding="utf-8")
@@ -748,7 +748,7 @@ def rollback_run(
         return result
 
     if changed_cards:
-        doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+        doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
         atomic_write_json(target_json, doc)
         target_md.write_text(render_projects_markdown(doc), encoding="utf-8")
         if sync_callback is not None:
@@ -850,7 +850,7 @@ def apply_manual_binding(
     local = str(entry.get("local_path") or "").strip()
     applied = apply_bindings(doc, local, [pid])
     if applied:
-        doc["updated_at"] = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+        doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
         atomic_write_json(target_json, doc)
         target_md.write_text(render_projects_markdown(doc), encoding="utf-8")
         if sync_callback is not None:

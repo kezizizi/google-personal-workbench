@@ -1,24 +1,23 @@
 """Local dispatch history and optional Drive synchronization."""
 from __future__ import annotations
 
-import datetime as dt
 import json
 import time
 from typing import Any, Dict, List, Optional
 
-from config import DISPATCH_LOGS_DIR, STATE_LOCK
+from config import DISPATCH_LOGS_DIR, STATE_LOCK, workbench_now
 from google_sync import sync_dispatch_logs_to_drive_async
 
 
 def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> Dict[str, Any]:
     DISPATCH_LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    now = dt.datetime.now()
+    now = workbench_now()
     gen_p = str(entry.get("generated_prompt") or "").strip()
     fin_p = str(entry.get("final_prompt") or "").strip()
     user_edited = bool(gen_p and fin_p and gen_p != fin_p)
     rec = {
         "id": entry.get("id") or f"DSP-{int(time.time() * 1000) % 10000000}",
-        "timestamp": entry.get("timestamp") or now.strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+        "timestamp": entry.get("timestamp") or now.isoformat(timespec="seconds"),
         "project_id": str(entry.get("project_id") or "").strip(),
         "project_name": str(entry.get("project_name") or "").strip(),
         "category": str(entry.get("category") or "").strip(),
