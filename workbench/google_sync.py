@@ -14,6 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import google_health
+
 from config import (
     CACHE_LOCK,
     COMMERCIAL,
@@ -837,6 +839,9 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
         warnings: List[str] = []
         events: List[Dict[str, Any]] = []
         calendar_fetch_status: Dict[str, bool] = {}
+        # 每个渠道的原始错误先攒着，汇总阶段一次性判定成败，
+        # 避免并发抓取时 record_ok 把别的渠道刚记下的失败清掉。
+        health_details: Dict[str, str] = {}
         gcal_bin = get_gcalendar_bin()
 
         today = workbench_now().date()
@@ -912,7 +917,9 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
 
             cached_for_cal = [e for e in prev_events if e.get("cal_id") == cal["id"]]
             suffix = "（已沿用缓存）" if cached_for_cal else ""
-            return cached_for_cal, f"日历 {cal['name']} 读取失败{suffix}: {last_err}"
+            health_details.setdefault("calendar", last_err)
+            diagnosed = google_health.classify_error("calendar", last_err)
+            return cached_for_cal, f"{diagnosed['label']}：{cal['name']}{suffix}"
 
         def _fetch_tasks() -> Tuple[Dict[str, Any], Optional[str]]:
             if not google_tasks_available():
@@ -962,9 +969,10 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                         last_err = f"Tasks JSON 解析失败: {exc}"
                 else:
                     last_err = (err or out).strip()[:120]
-            if prev_tasks.get("items"):
-                return prev_tasks, f"Google Tasks 暂不可读，已显示上次记录"
-            return {"counts": {}, "items": []}, f"Google Tasks 读取失败: {last_err}"
+            health_details["tasks"] = last_err
+            diagnosed = google_health.classify_error("tasks", last_err)
+            suffix = "（已显示上次记录）" if prev_tasks.get("items") else ""
+            return (prev_tasks if prev_tasks.get("items") else {"counts": {}, "items": []}), f"{diagnosed['label']}{suffix}"
 
         task_names = {list_id: name for name, list_id in TASK_LISTS.items()}
         calendar_inventory_ok = True
@@ -983,7 +991,9 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                 ]
             except (ValueError, TypeError, AttributeError) as exc:
                 calendar_inventory_ok = False
-                warnings.append(f"Google 日历列表读取失败: {exc}")
+                health_details.setdefault("calendar", str(exc))
+                diagnosed = google_health.classify_error("calendar", str(exc))
+                warnings.append(f"{diagnosed['label']}（日历列表）")
 
         with ThreadPoolExecutor(max_workers=9) as pool:
             cal_futures = [pool.submit(_fetch_one_cal, cal) for cal in CALENDARS] if gcal_bin else []
@@ -999,6 +1009,12 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
             tasks_data, t_warn = tasks_future.result()
             if t_warn:
                 warnings.append(t_warn)
+
+        if gcal_bin and CALENDARS:
+            calendar_ok = calendar_inventory_ok and all(calendar_fetch_status.values())
+            google_health.note("calendar", calendar_ok, health_details.get("calendar", ""))
+        if google_tasks_available():
+            google_health.note("tasks", not t_warn, health_details.get("tasks", ""))
 
         events.sort(key=lambda x: x["sort_ts"])
 
