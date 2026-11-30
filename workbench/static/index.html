@@ -432,20 +432,14 @@
           </div>
           <div id="itab-wechat" class="itab-body hidden">
             <div class="import-wechat-bar">
-              <div class="import-wechat-copy">
-                <span>自动扫描近期微信聊天，提取待办并生成候选卡片</span>
-              </div>
-              <div class="import-wechat-actions">
-                <label for="wechat-collect-mode">采集范围</label>
-                <select id="wechat-collect-mode">
-                  <option value="since_last" disabled>采集自上次采集开始到现在</option>
-                  <option value="days" selected>采集最近指定天数</option>
-                </select>
-                <label id="wechat-collect-days-field">天数
-                  <input id="wechat-collect-days" type="number" min="1" step="1" value="3">
-                </label>
-                <button id="btn-collect" class="btn btn-primary" type="button">立即采集并识别</button>
-              </div>
+              <select id="wechat-collect-mode" aria-label="采集范围">
+                <option value="since_last" disabled>采集自上次采集开始到现在</option>
+                <option value="days" selected>采集最近指定天数</option>
+              </select>
+              <label id="wechat-collect-days-field">天数
+                <input id="wechat-collect-days" type="number" min="1" step="1" value="3">
+              </label>
+              <button id="btn-collect" class="btn btn-primary" type="button">立即采集并识别</button>
             </div>
             <div id="wechat-collect-status" class="import-status-banner hidden"></div>
             <details id="wechat-logs-collapse" class="collapse-box wechat-logs-collapse">
@@ -541,6 +535,7 @@
         <button id="btn-src-complete" class="btn btn-ghost hidden">标记完成</button>
         <div class="source-detail-actions">
           <button id="btn-src-board" class="btn btn-subtle"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>上板</span></button>
+          <button id="btn-src-retry-sync" class="btn btn-subtle hidden" type="button">重试同步</button>
           <button id="btn-src-save" class="btn btn-primary">保存修改</button>
         </div>
       </div>

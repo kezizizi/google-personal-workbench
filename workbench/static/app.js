@@ -3240,10 +3240,32 @@ function openSourceDetailModal(item) {
   $("btn-src-save").textContent = !item.local && googleServiceConnected(item.kind)
     ? "保存修改到 Google" : "保存修改";
   $("btn-src-complete").classList.toggle("hidden", isEvent);
+  $("btn-src-retry-sync").classList.toggle("hidden",
+    !item.local || !item.google_retryable || !googleServiceConnected(item.kind));
   $("btn-src-board").querySelector("span").textContent = item.bound_project_id ? "打开已绑定卡片" : "上板";
   $("source-detail-modal").classList.remove("hidden");
   $("source-detail-modal").querySelector(".source-detail-layout").scrollTop = 0;
 }
+
+$("btn-src-retry-sync").addEventListener("click", async () => {
+  const item = STATE.selectedSourceItem;
+  if (!item?.local || !item.google_retryable) return;
+  await withButtonBusy($("btn-src-retry-sync"), "同步中…", async () => {
+    try {
+      const result = await apiPost("/api/schedules/create", {retry_local_id: item.id});
+      if (result.google) {
+        $("source-detail-modal").classList.add("hidden");
+        showToast("已同步到 Google", "success");
+      } else {
+        $("btn-src-retry-sync").classList.toggle("hidden", !result.retryable);
+        showToast(result.warning, "error");
+      }
+      await loadOverview();
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+  });
+});
 
 $("btn-src-save").addEventListener("click", async () => {
   const item = STATE.selectedSourceItem;
