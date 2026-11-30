@@ -356,13 +356,8 @@
           <h3 id="brief-filename">今日简报</h3>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
-          <button id="btn-refresh-brief" class="btn btn-subtle btn-sm">立即刷新简报</button>
           <button class="btn-icon" data-close="brief-drawer" title="关闭 (Esc)">✕</button>
         </div>
-      </div>
-      <div class="drawer-tabs">
-        <button class="btab active" data-btab="human">今日概览</button>
-        <button class="btab" data-btab="agent">完整明细</button>
       </div>
       <div id="brief-content" class="brief-markdown"></div>
     </div>
@@ -532,7 +527,10 @@
         </aside>
       </div>
       <div class="drawer-actions proposals-footer">
-        <button id="btn-src-complete" class="btn btn-ghost hidden">标记完成</button>
+        <div class="source-detail-leading-actions">
+          <button id="btn-src-delete" class="btn btn-ghost source-delete" type="button">删除</button>
+          <button id="btn-src-complete" class="btn btn-ghost hidden">标记完成</button>
+        </div>
         <div class="source-detail-actions">
           <button id="btn-src-board" class="btn btn-subtle"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>上板</span></button>
           <button id="btn-src-retry-sync" class="btn btn-subtle hidden" type="button">重试同步</button>

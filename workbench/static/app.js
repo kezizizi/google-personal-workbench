@@ -40,7 +40,6 @@ let STATE = {
   activeCat: "all",
   searchQuery: "",
   selectedProjectId: null,
-  briefMode: "human",
   selectedAgents: ["ChatGPT"],
   warningsDismissed: false,
   dragItem: null,
@@ -246,10 +245,10 @@ function saveLocalOverviewCache(ov) {
   const compact = {
     ...ov,
     human_brief: ov.human_brief ? { ...ov.human_brief, content: (ov.human_brief.content || "").slice(0, 12000) } : null,
-    agent_brief: null,
     attachments: (ov.attachments || []).slice(0, 40).map((a) => ({ ...a, preview: "" })),
     skills: [],
   };
+  delete compact.agent_brief;
   try {
     localStorage.setItem(OVERVIEW_CACHE_KEY, JSON.stringify(compact));
   } catch {
@@ -271,6 +270,7 @@ function hydrateFromLocalCache() {
     if (!raw) return false;
     const cached = JSON.parse(raw);
     if (!cached || !Array.isArray(cached.projects)) return false;
+    delete cached.agent_brief;
     cached.sync_meta = { ...(cached.sync_meta || {}), remote_refreshing: false };
     STATE.overview = cached;
     renderSyncBadge();
@@ -855,6 +855,9 @@ function createCardElement(p) {
   const orphanHtml = p.remote_missing
     ? `<div><button class="remote-missing-badge" type="button" data-archive-orphan>远端已完成或删除 · 标记完成</button></div>`
     : "";
+  const calendarDeletedHtml = p.linked_source?.kind === "event" && p.linked_source?.calendar_event_deleted
+    ? `<div class="card-source-warning" role="status">关联的 Google 日程已删除，事务卡仍保留。</div>`
+    : "";
   const isArchivedView = p.status === "archived" || p.status === "done";
   const doneOrRestoreBtn = isArchivedView
     ? `<button class="card-hover-btn" data-restore type="button">恢复进行中</button>`
@@ -867,6 +870,7 @@ function createCardElement(p) {
       <span class="pill pill-${escapeHtml(p.status)}">${escapeHtml(STATUS_LABEL[p.status] || p.status)}</span>
     </div>
     ${dueHtml}
+    ${calendarDeletedHtml}
     ${orphanHtml}
     <div class="card-next" title="起点步骤：没有任何其他步骤指向它">${nextHtml}</div>
     ${blockerHtml}
@@ -1601,7 +1605,7 @@ function renderSimpleMarkdown(mdText) {
 }
 
 function renderBrief() {
-  const brief = STATE.briefMode === "human" ? STATE.overview?.human_brief : STATE.overview?.agent_brief;
+  const brief = STATE.overview?.human_brief;
   $("brief-filename").textContent = brief?.filename || "暂无简报";
   $("brief-content").innerHTML = brief?.content
     ? renderSimpleMarkdown(brief.content)
@@ -2455,15 +2459,6 @@ $("btn-scope-clear").addEventListener("click", () => {
   renderDispatchScope();
 });
 
-document.querySelectorAll(".btab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".btab").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    STATE.briefMode = btn.dataset.btab;
-    renderBrief();
-  });
-});
-
 $("btn-sync-pill").addEventListener("click", () => triggerManualRefresh($("btn-sync-pill")));
 $("btn-retry-warnings").addEventListener("click", () => triggerManualRefresh($("btn-retry-warnings")));
 $("btn-dismiss-warnings").addEventListener("click", () => {
@@ -3097,7 +3092,8 @@ $("btn-copy-prompt").addEventListener("click", async () => {
 
 // Left timeline source detail modal
 for (const slot of $("source-detail-modal").querySelectorAll("[data-source-icon]")) {
-  slot.innerHTML = WB_ICON(slot.dataset.sourceIcon, "icon-sm");
+  slot.innerHTML = WB_ICON(slot.dataset.sourceIcon,
+    slot.closest("#src-title-trigger") ? "icon-source-title" : "icon-sm");
 }
 
 const sourceTitleTrigger = $("src-title-trigger");
@@ -3267,6 +3263,31 @@ $("btn-src-retry-sync").addEventListener("click", async () => {
   });
 });
 
+$("btn-src-delete").addEventListener("click", async () => {
+  const item = STATE.selectedSourceItem;
+  if (!item) return;
+  const title = item.summary || "未命名日程";
+  const confirmText = item.local
+    ? `确认从工作台删除「${title}」？`
+    : `确认从工作台和 Google 删除「${title}」？此操作无法撤销。`;
+  if (!window.confirm(confirmText)) return;
+  await withButtonBusy($("btn-src-delete"), "删除", async () => {
+    try {
+      await apiPost("/api/source/delete", {
+        kind: item.kind,
+        item_id: item.id,
+        container_id: item.kind === "event" ? item.cal_id : item.list_id,
+        local: item.local === true,
+        bound_project_id: item.bound_project_id || "",
+      });
+      $("source-detail-modal").classList.add("hidden");
+      await loadOverview(false, { localOnly: true });
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+  });
+});
+
 $("btn-src-save").addEventListener("click", async () => {
   const item = STATE.selectedSourceItem;
   if (!item) return;
@@ -3395,33 +3416,20 @@ $("btn-run-paste-parse").addEventListener("click", async () => {
   });
 });
 
-// Brief manual refresh
-$("btn-refresh-brief").addEventListener("click", async () => {
-  const btn = $("btn-refresh-brief");
-  await withButtonBusy(btn, "刷新简报中…", async () => {
-    try {
-      const res = await apiPost("/api/brief/refresh", {});
-      if (STATE.overview && res.human_brief) {
-        STATE.overview.human_brief = res.human_brief;
-      }
-      STATE.briefMode = "human";
-      document.querySelectorAll(".btab").forEach((b) => b.classList.toggle("active", b.dataset.btab === "human"));
-      renderBrief();
-      saveLocalOverviewCache(STATE.overview);
-      showToast(res.mode === "local_fallback" ? "已生成本地实时快照简报" : "已基于最新数据刷新实时简报", "success");
-    } catch (err) {
-      showToast(`刷新简报失败：${err.message}`, "error");
-    }
-  });
-});
-
 async function sendChatMessage() {
   if ($("btn-send-chat").disabled) return;
   const input = $("chat-input");
   const msg = input.value.trim();
   if (!msg) return;
-  input.value = "";
   const hist = $("chat-history");
+  const history = [...hist.querySelectorAll(".chat-msg")]
+    .map((node) => ({
+      role: node.classList.contains("chat-user") ? "user" : "assistant",
+      content: node.textContent.trim().slice(-2000),
+    }))
+    .filter((entry) => entry.content && !entry.content.startsWith("思考中…") && !entry.content.startsWith("出错："))
+    .slice(-12);
+  input.value = "";
   hist.innerHTML += `<div class="chat-msg chat-user">${escapeHtml(msg)}</div>`;
   const thinking = document.createElement("div");
   thinking.className = "chat-msg chat-ai";
@@ -3430,7 +3438,7 @@ async function sendChatMessage() {
   hist.scrollTop = hist.scrollHeight;
   await withButtonBusy($("btn-send-chat"), "发送中…", async () => {
     try {
-      const res = await apiPost("/api/llm/chat", { message: msg });
+      const res = await apiPost("/api/llm/chat", { message: msg, history });
       thinking.innerHTML = renderSimpleMarkdown(res.reply || "无响应");
     } catch (err) {
       thinking.innerHTML = renderSimpleMarkdown(`出错：${err.message}`);
