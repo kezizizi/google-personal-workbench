@@ -1561,6 +1561,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         except ValueError:
             self.send_json(400, {"error": "请检查日期与时间"})
             return
+        item.setdefault("category", "")
+        item.setdefault("location", "")
         notes = schedule_notes(item)
 
         if COMMERCIAL:
