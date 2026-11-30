@@ -37,6 +37,14 @@ _HOLD_SCRIPT = (
     "handle.close()\n"
 )
 
+_WRITE_ELSEWHERE = (
+    "import sys\n"
+    "sys.path.insert(0, sys.argv[2])\n"
+    "import storage\n"
+    "from pathlib import Path\n"
+    "storage.atomic_write_json(Path(sys.argv[1]), {'cards': [7]})\n"
+)
+
 
 class ReadHoldTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -97,6 +105,51 @@ class ReadHoldTests(unittest.TestCase):
         self.assertLess(elapsed, 5.0)
         self.assertEqual(json.loads(self.target.read_text(encoding="utf-8")), {"cards": [4]})
         self.assertEqual(self._leftovers(), [])
+
+    def test_concurrent_readers_do_not_block_write(self):
+        """6 个读取线程持续读（含解析耗时），写入 10 次必须全部成功，且读到的都是完整内容。"""
+        stop = threading.Event()
+        errors = []
+        reads = {"n": 0}
+
+        def reader():
+            while not stop.is_set():
+                try:
+                    with storage.open_state_file(self.target, "r") as handle:
+                        payload = json.load(handle)
+                        time.sleep(0.005)  # 模拟解析耗时，让句柄多握一会儿
+                        reads["n"] += 1
+                    if not isinstance(payload.get("cards"), list):
+                        errors.append(f"读到不完整内容：{payload!r}")
+                except BaseException as exc:  # noqa: BLE001 - 线程内的异常要带回主线程
+                    errors.append(repr(exc))
+
+        threads = [threading.Thread(target=reader) for _ in range(6)]
+        for t in threads:
+            t.start()
+        try:
+            for i in range(10):
+                storage.atomic_write_json(self.target, {"cards": [100 + i]})
+        finally:
+            stop.set()
+            for t in threads:
+                t.join(10)
+
+        self.assertEqual(errors, [])
+        self.assertGreater(reads["n"], 0)
+        self.assertEqual(json.loads(self.target.read_text(encoding="utf-8")), {"cards": [109]})
+
+    def test_other_writer_succeeds_while_we_hold_reader_handle(self):
+        """我们的读取句柄开着时，另一个进程（另一实例/脚本）的写入仍能完成。"""
+        with storage.open_state_file(self.target, "r") as handle:
+            self.assertIn("\"cards\"", handle.read())
+            child = subprocess.run(
+                [sys.executable, "-c", _WRITE_ELSEWHERE, str(self.target), str(ROOT / "workbench")],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(json.loads(self.target.read_text(encoding="utf-8")), {"cards": [7]})
 
 
 if __name__ == "__main__":
