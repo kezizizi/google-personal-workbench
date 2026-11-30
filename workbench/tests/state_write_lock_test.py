@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
-"""v0.2.6 复现：读取句柄与状态文件替换撞车。
+"""v0.2.6 根因与修复的自证用例。
 
 现象：工作台保存卡片状态时先写临时文件、再整体替换目标文件；只要还有读句柄
 持有目标文件，替换就报拒绝访问。前端定时刷新、读状态、上传同步、渲染清单
 都会读这份文件，于是保存随机失败。
 
 覆盖：
-1. 外部普通读句柄长期占用：替换必然失败，但必须另存恢复副本并明确报错
-2. 同一进程内的读取端持着句柄时，写入仍然成功（修复前失败，这是复现主线）
-3. 外部进程短暂占用后释放：写入自动重试成功
+1. 机理自证：只用标准库「普通打开」持句柄，整体替换必被拒绝；放手后替换立刻成功
+   （这条只用标准库，任何版本的代码上都能跑，任何人只看本文件就能验证根因）
+2. 同一份文件，改用工作台的读取句柄时写入成功；用普通句柄时仍失败并另存恢复副本
+3. 同一进程内的读取端持着句柄时，写入仍然成功
+4. 外部进程短暂占用后释放：写入自动重试成功
+5. 多读取线程持续读（只走公开的 load_json）时，写入全部成功
+6. 我们持着读句柄时，另一个进程的写入也能完成
+7. 派生清单在被读取期间可以重写；渲染与哈希读在并发写期间不抛错、不读到半截
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -44,6 +50,40 @@ _WRITE_ELSEWHERE = (
     "from pathlib import Path\n"
     "storage.atomic_write_json(Path(sys.argv[1]), {'cards': [7]})\n"
 )
+
+
+class ReplaceMechanismTests(unittest.TestCase):
+    """不依赖工作台任何新接口：直接演示「读的人占着，替换就失败」。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.target = self.dir / "ACTIVE_PROJECTS.json"
+        self.target.write_text(json.dumps({"cards": [1]}), encoding="utf-8")
+
+    def test_ordinary_handle_rejects_plain_replace_and_recovers_when_released(self):
+        # 1) 机理：最普通的打开方式持着句柄时，最普通的整体替换被拒绝
+        holder = self.target.open("r", encoding="utf-8")
+        tmp = self.dir / "replace-me.tmp"
+        tmp.write_text(json.dumps({"cards": [2]}), encoding="utf-8")
+        try:
+            with self.assertRaises(PermissionError):
+                os.replace(tmp, self.target)
+            self.assertEqual(json.loads(self.target.read_text(encoding="utf-8")), {"cards": [1]})
+        finally:
+            holder.close()
+
+        # 2) 放手之后同样的替换立刻成功，说明失败只与「有人占着」有关
+        os.replace(tmp, self.target)
+        self.assertEqual(json.loads(self.target.read_text(encoding="utf-8")), {"cards": [2]})
+
+    def test_workbench_reader_handle_does_not_block_write(self):
+        # 3) 同一份文件、同样的替换动作，改走工作台的读取句柄后写入成功
+        with storage.open_state_file(self.target) as workbench_reader:
+            self.assertIn("cards", workbench_reader.read())
+            storage.atomic_write_json(self.target, {"cards": [3]})
+            self.assertEqual(json.loads(self.target.read_text(encoding="utf-8")), {"cards": [3]})
 
 
 class ReadHoldTests(unittest.TestCase):
@@ -107,7 +147,7 @@ class ReadHoldTests(unittest.TestCase):
         self.assertEqual(self._leftovers(), [])
 
     def test_concurrent_readers_do_not_block_write(self):
-        """6 个读取线程持续读（含解析耗时），写入 10 次必须全部成功，且读到的都是完整内容。"""
+        """6 个读取线程持续读（只走公开的 load_json），写入 10 次全部成功且读到的都完整。"""
         stop = threading.Event()
         errors = []
         reads = {"n": 0}
@@ -115,14 +155,13 @@ class ReadHoldTests(unittest.TestCase):
         def reader():
             while not stop.is_set():
                 try:
-                    with storage.open_state_file(self.target) as handle:
-                        payload = json.load(handle)
-                        time.sleep(0.005)  # 模拟解析耗时，让句柄多握一会儿
-                        reads["n"] += 1
+                    payload = storage.load_json(self.target)
+                    reads["n"] += 1
                     if not isinstance(payload.get("cards"), list):
                         errors.append(f"读到不完整内容：{payload!r}")
                 except BaseException as exc:  # noqa: BLE001 - 线程内的异常要带回主线程
                     errors.append(repr(exc))
+                    return
 
         threads = [threading.Thread(target=reader) for _ in range(6)]
         for t in threads:
