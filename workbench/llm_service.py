@@ -446,6 +446,8 @@ def build_scoped_dispatch_context(
 ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[str]]:
     if not selected_node_ids:
         clean = dict(project)
+        for internal_key in ("wechat_auto", "last_wechat_auto", "local_schedule"):
+            clean.pop(internal_key, None)
         if isinstance(clean.get("linked_source"), dict):
             clean["linked_source"] = dict(clean["linked_source"])
             clean["linked_source"].pop("last_remote_notes", None)
@@ -479,6 +481,12 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
     has_local = any(a in LOCAL_AGENTS for a in agents)
     has_web = any(a in WEB_AGENTS for a in agents)
     status_names = {"todo": "\u5f85\u529e", "in_progress": "\u8fdb\u884c\u4e2d", "done": "\u5df2\u5b8c\u6210"}
+    card_status_names = {
+        "proposed": "待纳管候选", "in_progress": "进行中", "needs_decision": "待拍板",
+        "needs_verification": "待核验", "blocked": "卡住", "pending": "待启动",
+        "done": "已完成", "archived": "已归档", "deprecated": "已停用",
+    }
+    card_status_label = card_status_names.get(str(project.get("status") or ""), str(project.get("status") or "进行中"))
     owner_names = {"agent": "Agent\u8d1f\u8d23", "human": "\u4eba\u8d1f\u8d23"}
     blocked = {name.lower() for name in channel_blocked_skills(channel)}
     skills = [x for x in matched_skills if x.get("name", "").lower() not in blocked]
@@ -492,8 +500,17 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
     else:
         collaboration = "\n\u3010\u6267\u884c\u6210\u5458\u5b9a\u4f4d\u3011\n" + role_lines
     if has_local:
-        writeback = "\n\u3010\u5199\u56de\u5de5\u4f5c\u53f0\u89c4\u5219\uff08\u672c\u673a Agent \u76f4\u5199\uff09\u3011\n- \u5b8c\u6210\u540e\u4f7f\u7528 workbench-ops Skill \u6216 POST /api/projects/upsert\uff0c\u5199\u56de\u8fdb\u5c55\u3001\u4e0b\u4e00\u6b65\u4e0e\u5361\u70b9\uff0c\u5e76\u8bbe\u4e3a\u5f85\u9a8c\u6536\u3002\n- Agent \u4e0d\u5f97\u5c06\u5361\u7247\u76f4\u63a5\u8bbe\u4e3a done \u6216 archived\uff0c\u7b49\u5f85\u7528\u6237\u9a8c\u6536\u3002"
-        if scope_meta: writeback += "\n- \u8303\u56f4\u5199\u56de\u7ea6\u675f\uff1a\u4ec5\u8bb0\u5f55\u672c\u6b21\u9009\u5b9a\u6b65\u9aa4\u8fdb\u5c55\uff0c\u52ff\u8bef\u6e05\u5176\u4ed6\u672a\u6d3e\u53d1\u6b65\u9aa4\u3002"
+        writeback = (
+            "\n【写回与回执规范（本机 Agent）】\n"
+            "- 完成后优先通过工作台 MCP 工具或 `workbench-ops` Skill 回写进展、下一步与卡点，状态置为待核验；"
+            "若当前环境未接入上述工具，请直接输出下方结构化回执块供工作台回收。\n"
+            "- Agent 不得将卡片直接设为已完成或已归档，结束状态须由用户验收。\n"
+            "[回执｜卡片ID：%s｜Agent：%s]\n- 本次进展：<一句话结论>\n- 下一步：<更新后的动作，无则填暂无>\n- 卡点：<具体阻塞，无则填暂无>\n- 产出正文：<关键交付说明>"
+            % (pid, lead_agent)
+        )
+        if scope_meta:
+            node_ids_txt = "、".join(scope_meta.get("node_ids") or [])
+            writeback += f"\n- 范围写回约束：仅更新本次选定步骤（{node_ids_txt}）的状态与卡点，严禁覆盖或关闭未派发步骤。"
     else:
         writeback = "\n\u3010\u56fa\u5b9a\u683c\u5f0f\u56de\u6267\u6a21\u677f\u3011\n[\u56de\u6267\uff5c\u5361\u7247ID\uff1a%s\uff5cAgent\uff1a%s]\n- \u672c\u6b21\u8fdb\u5c55\uff1a<\u4e00\u53e5\u8bdd\u7ed3\u8bba>\n- \u4e0b\u4e00\u6b65\uff1a<\u66f4\u65b0\u540e\u7684\u52a8\u4f5c\uff0c\u65e0\u5219\u586b\u6682\u65e0>\n- \u5361\u70b9\uff1a<\u5177\u4f53\u963b\u585e\uff0c\u65e0\u5219\u586b\u6682\u65e0>\n- \u4ea7\u51fa\u6b63\u6587\uff1a<\u5b8c\u6574\u4ea4\u4ed8\u5185\u5bb9>" % (pid, lead_agent)
     channel_note = ""
@@ -505,7 +522,7 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
         if source.get("location"): calendar += "\uff08\u5730\u70b9\uff1a%s\uff09" % source["location"]
     workspace_dir = (project.get("workspace_dir") or "").strip()
     workspace = ""
-    if workspace_dir and has_local: workspace = "\n\u3010\u5de5\u4f5c\u533a\u4e0e\u4ea7\u51fa\u76ee\u5f55\u3011\n- \u5de5\u4f5c\u533a\uff1a%s\n- \u5728\u8be5\u76ee\u5f55\u5de5\u4f5c\u5e76\u4fdd\u5b58\u4ea7\u51fa\uff0c\u52ff\u5199\u5165 02_inbox/\u3002" % workspace_dir
+    if workspace_dir and has_local: workspace = "\n\u3010\u5de5\u4f5c\u533a\u4e0e\u4ea7\u51fa\u76ee\u5f55\u3011\n- \u5de5\u4f5c\u533a\uff1a%s\n- \u5728\u8be5\u76ee\u5f55\u5de5\u4f5c\u5e76\u4fdd\u5b58\u4ea7\u51fa\uff0c\u52ff\u5199\u5165\u5de5\u4f5c\u53f0\u6536\u4ef6\u7bb1\u76ee\u5f55\u3002" % workspace_dir
     elif workspace_dir: workspace = "\n- \u53c2\u8003\u672c\u5730\u5de5\u4f5c\u533a\u76ee\u5f55\uff1a%s" % workspace_dir
     if scope_meta:
         nodes = scope_meta.get("nodes", [])
@@ -532,7 +549,7 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
             ])
         core = "\n".join(["\u672c\u6b21\u9009\u5b9a\u6b65\u9aa4\uff1a", *steps, "\u6b65\u9aa4\u95f4\u5185\u90e8\u5173\u7cfb\uff1a"+relations, "\u672c\u6b21\u8865\u5145\u6307\u4ee4\uff1a"+(objective.strip() or "\u4e25\u683c\u53ea\u56f4\u7ed5 selected_steps \u63a8\u8fdb\u5e76\u4ea4\u4ed8\u7ed3\u679c"), "> **\u4efb\u52a1\u8303\u56f4\u8fb9\u754c\uff08\u4e25\u7981\u8d8a\u754c\uff09**\uff1a\u672c\u6b21\u6d3e\u5355\u4e25\u683c\u9650\u5b9a\u4ec5\u6267\u884c\u4ee5\u4e0a\u9009\u5b9a\u7684 %d \u4e2a\u6b65\u9aa4\uff0c\u4e0d\u8981\u81ea\u884c\u63a8\u8fdb\u3001\u5ef6\u5c55\u6216\u4ee3\u529e\u8be5\u5361\u7247\u4e0b\u4efb\u4f55\u672a\u5217\u51fa\u7684\u5176\u4ed6\u6b65\u9aa4\u3002" % len(nodes), assign_block])
         blockers = "\uff1b".join(dict.fromkeys(n.get("blocker", "") for n in nodes if n.get("blocker"))) or "\u65e0"
-        state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (project.get("status", ""), calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u5df2\u5b8c\u6210\u8fdb\u5c55\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u672c\u6b21\u9009\u5b9a\u6b65\u9aa4\uff1a%s" % "\uff1b".join(n.get("text", "") for n in nodes), "- \u9009\u5b9a\u6b65\u9aa4\u5173\u7cfb\uff1a%s" % relations, "- \u672c\u6b21\u6b65\u9aa4\u5835\u70b9\uff1a%s" % blockers]) + workspace
+        state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (card_status_label, calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u5df2\u5b8c\u6210\u8fdb\u5c55\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u672c\u6b21\u9009\u5b9a\u6b65\u9aa4\uff1a%s" % "\uff1b".join(n.get("text", "") for n in nodes), "- \u9009\u5b9a\u6b65\u9aa4\u5173\u7cfb\uff1a%s" % relations, "- \u672c\u6b21\u6b65\u9aa4\u5835\u70b9\uff1a%s" % blockers]) + workspace
     else:
         core = objective.strip() or project.get("goal") or "\u63a8\u8fdb\u8be5\u4e8b\u52a1\u7684\u4e0b\u4e00\u6b65\u52a8\u4f5c\u5e76\u5f62\u6210\u53ef\u4ea4\u4ed8\u7ed3\u679c\u3002"
         graph = normalize_action_graph(project.get("action_graph"), project.get("next_actions"), project.get("blockers"))
@@ -543,7 +560,7 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
                 *assign_lines,
                 "- \u4e0a\u8ff0\u6bcf\u4e00\u6b65\u53ea\u80fd\u7531\u8be5\u6b65\u5217\u51fa\u7684 Agent \u6267\u884c\uff1b\u672a\u88ab\u5217\u51fa\u7684 Agent \u4e0d\u5f97\u4ee3\u505a\u3002",
             ])
-        state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (project.get("status", ""), calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u76ee\u6807\uff1a%s" % (project.get("goal") or "\u65e0"), "- \u5df2\u5b8c\u6210\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u5f85\u63a8\u8fdb\u4e0b\u4e00\u6b65\uff1a%s" % ("\uff1b".join(project.get("next_actions") or []) or "\u65e0"), "- \u5df2\u77e5\u5361\u70b9\uff1a%s" % ("\uff1b".join(project.get("blockers") or []) or "\u65e0")]) + workspace
+        state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (card_status_label, calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u76ee\u6807\uff1a%s" % (project.get("goal") or "\u65e0"), "- \u5df2\u5b8c\u6210\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u5f85\u63a8\u8fdb\u4e0b\u4e00\u6b65\uff1a%s" % ("\uff1b".join(project.get("next_actions") or []) or "\u65e0"), "- \u5df2\u77e5\u5361\u70b9\uff1a%s" % ("\uff1b".join(project.get("blockers") or []) or "\u65e0")]) + workspace
     owner_label = owner_name()
     prefix = ""
     plan_banner = (

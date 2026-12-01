@@ -116,6 +116,7 @@ from llm_service import (  # noqa: E402
     build_fallback_dispatch_prompt,
     call_gemini_cli,
     call_llm_with_meta,
+    effective_model_label,
     prefilter_skills,
     sanitize_prompt_for_channel,
 )
@@ -127,7 +128,13 @@ from orca_service import (  # noqa: E402
     read_orca_dispatch,
     send_orca_dispatch,
 )
+from dispatch_adapters import (  # noqa: E402
+    dispatch_unified,
+    get_adapters_snapshot,
+    read_dispatch_status,
+)
 from dispatch_history import read_dispatch_history, record_dispatch_history
+from workbench_mcp import mcp_client_config  # noqa: E402
 from attachment_binder import (  # noqa: E402
     apply_manual_binding,
     list_binding_entries,
@@ -153,12 +160,15 @@ from storage import (  # noqa: E402
     resolve_selected_attachments,
 )
 from action_graph import (
+    append_handoff_to_graph,
+    apply_node_updates,
     format_graph_summary,
     materialize_graph_from_legacy,
     normalize_action_graph,
     project_graph_to_legacy_fields,
     reconcile_legacy_updates_into_graph,
 )
+from agent_catalog import assistant_to_agent_map, catalog_for_client
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog  # noqa: E402
 from onboarding import (detect_agents, generate_for_route, install_skill,
                         install_wechat_collector, private_status, routing_all, routing_for, save_step,
@@ -196,7 +206,7 @@ def wechat_collection_start():
 def normalize_dispatch_channel(value: Any) -> str:
     """只保留仍受支持的派单通道；历史值（如已下线的网页端任务包）安全回退到本机聊天框。"""
     channel = str(value or "").strip()
-    if channel in {"orca", "direct_chat"}:
+    if channel in {"orca", "local_cli", "direct_chat"}:
         return channel
     return "direct_chat"
 
@@ -679,9 +689,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             if msg and msg not in warnings:
                 warnings.append(msg)
 
-    assistant_map = {"Codex CLI": "Codex", "Claude Code": "Claude", "Gemini CLI": "Gemini",
-                     "Antigravity": "Antigravity", "Cursor": "Cursor", "DeepSeek": "DeepSeek",
-                     "Kimi": "Kimi", "Claude": "Claude"}
+    assistant_map = assistant_to_agent_map()
     preferences = onboarding_settings()
     assistant_agents = list(dict.fromkeys(
         assistant_map[key] for key in (preferences.get("tools") or []) if key in assistant_map))
@@ -716,10 +724,14 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "attachments": attachments,
         "skills": load_local_skills(),
         "agents": ALLOWED_AGENTS,
+        "agent_catalog": catalog_for_client(),
+        "model_configured": bool(effective_model_label()),
         "orca_agents": list(ORCA_SUPPORTED_AGENTS),
         "orca_agent_id_map": dict(ORCA_AGENT_ID_MAP),
         # 运行时兼容矩阵：可用 / 不可用 / 无法确认 / 未接入，UI 与验收报告共用。
         "orca_agent_compat": get_orca_agent_compat(),
+        "dispatch_adapters": get_adapters_snapshot(),
+        "mcp_config": mcp_client_config(),
         "orca_models": get_orca_model_catalog(allow_discovery=False),
         "orca_status": orca_status,
         "drive_sync": sync_channel_status(bool(get_gdrive_bin()), DRIVE_SYNC_STATUS),
@@ -1747,6 +1759,22 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             pid = (qs.get("project_id", [""])[0] or "").strip() or None
             self.send_json(200, {"ok": True, "items": read_dispatch_history(project_id=pid)})
             return
+        if parsed.path == "/api/dispatch/adapters":
+            self.send_json(200, get_adapters_snapshot())
+            return
+        if parsed.path == "/api/mcp/config":
+            self.send_json(200, {"ok": True, **mcp_client_config()})
+            return
+        if parsed.path == "/api/dispatch/status":
+            qs = urllib.parse.parse_qs(parsed.query)
+            pid = qs.get("project_id", [""])[0]
+            dispatch_id = qs.get("dispatch_id", [""])[0]
+            if not pid or not dispatch_id:
+                self.send_json(400, {"error": "project_id and dispatch_id are required"})
+                return
+            status, payload = read_dispatch_status(pid, dispatch_id)
+            self.send_json(status, payload)
+            return
         if parsed.path == "/api/orca/status":
             status = get_orca_status(force=True)
             status["agent_compat"] = get_orca_agent_compat(force=True)
@@ -1904,10 +1932,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/source/delete":
             self.handle_source_delete(body)
         elif parsed.path == "/api/dispatch/orca":
-            if PORTABLE and not onboarding_settings().get("orca"):
-                status, payload = 400, {"error": "请在配置向导中启用 Orca，或复制提示词。"}
-            else:
-                status, payload = send_orca_dispatch(body)
+            status, payload = send_orca_dispatch(body)
+            self.send_json(status, payload)
+        elif parsed.path == "/api/dispatch/send":
+            status, payload = dispatch_unified(body)
             self.send_json(status, payload)
         elif parsed.path == "/api/dispatch/log":
             self.handle_dispatch_log(body)
@@ -2741,6 +2769,20 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     if "action_graph" in body and isinstance(body["action_graph"], dict):
                         target["action_graph"] = normalize_action_graph(body["action_graph"])
                         target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(target["action_graph"])
+                    elif "node_updates" in body and isinstance(body["node_updates"], list):
+                        try:
+                            graph = apply_node_updates(
+                                target.get("action_graph"),
+                                body["node_updates"],
+                                strict=actor == "agent",
+                                fallback_next=target.get("next_actions"),
+                                fallback_blockers=target.get("blockers"),
+                            )
+                        except ValueError as exc:
+                            self.send_json(400, {"error": str(exc)})
+                            return
+                        target["action_graph"] = graph
+                        target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(graph)
                     elif (("next_actions" in body and isinstance(body["next_actions"], list)) or
                           ("blockers" in body and isinstance(body["blockers"], list))):
                         graph = reconcile_legacy_updates_into_graph(
@@ -2758,6 +2800,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     if "add_progress" in body and body.get("add_progress"):
                         stamp = workbench_now().strftime("%m-%d %H:%M")
                         target.setdefault("completed", []).append(f"{stamp} {body['add_progress'].strip()}")
+                        if actor == "agent" and body.get("verify_progress") is True and target.get("status") not in {"done", "archived"}:
+                            target["status"] = "needs_verification"
                     if "deadline_at" in body:
                         target["deadline_at"] = str(body.get("deadline_at") or "").strip()[:10]
                     if isinstance(target.get("linked_source"), dict):
@@ -3061,18 +3105,18 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         has_web = any(a in WEB_AGENTS for a in agents)
         ws_dir = (project.get("workspace_dir") or "").strip()
         ws_instr = (
-            f"6. **工作区与产出落盘规则**：本任务指定工作区目录为 `{ws_dir}`，必须在提示词中要求本机 Agent 直接在此目录内工作，所有新生成的产出直接保存到该目录，严禁将产出写入 `02_inbox/`。\n"
+            f"6. **工作区与产出落盘规则**：本任务指定工作区目录为 `{ws_dir}`，必须在提示词中要求本机 Agent 直接在此目录内工作，所有新生成的产出直接保存到该目录，严禁将产出写入工作台收件箱目录。\n"
             if ws_dir and has_local
             else ""
         )
-        writeback_port = PORT
         writeback_instr = (
-            f"本任务包含本机 Agent，必须在提示词末尾要求其完成后调用 `workbench-ops` Skill（或直接 POST `http://127.0.0.1:{writeback_port}/api/projects/upsert`，带入 `\"id\": \"{pid}\"`、`\"action\": \"update\"`、`\"actor\": \"agent\"`、`\"status\": \"needs_verification\"`）写回 `add_progress` / `next_actions` / `blockers`；严禁 Agent 擅自改为 `done`（已完成）或 `archived`（已归档），这两个结束状态必须留给用户验收。"
+            f"本任务包含本机 Agent，必须在提示词末尾要求其完成后优先通过工作台 MCP 工具或 `workbench-ops` Skill 回写进展、下一步与卡点并将卡片设为待核验（严禁直接设为已完成或已归档）；若未接入工具，则直接输出结构化回执 `[回执｜卡片ID：{pid}｜Agent：{lead_agent}]`（含 `- 本次进展：`、`- 下一步：`、`- 卡点：`、`- 产出正文：`）。不要在提示词里拼写任何 HTTP URL 或接口路径。"
             if has_local
             else f"本任务仅含网页端 Agent，必须在提示词末尾附上固定回执模板 `[回执｜卡片ID：{pid}｜Agent：{lead_agent}]`（含 `- 本次进展：`、`- 下一步：`、`- 卡点：`、`- 产出正文：`），方便用户粘贴回填。"
         )
         if scope_meta and has_local:
-            writeback_instr += "\n- **范围写回约束**：写回进展时仅记录本次选定步骤的完成情况，切勿覆盖或清空卡片上其他未派发步骤。"
+            scoped_ids_txt = "、".join(scope_meta.get("node_ids") or [])
+            writeback_instr += f"\n- **范围写回约束**：仅更新本次选定步骤（{scoped_ids_txt}）的完成情况，切勿覆盖或清空卡片上其他未派发步骤。"
         local_att_instr = (
             "若「已勾选参考附件」列表非空，**必须在提示词正文中明确列出每一份已勾选附件的文件名、来源会话与 `local_path` 本机绝对路径**（提示本机 Agent 直接读取原件，**不需要输出附件摘要**）；"
             if has_local
@@ -3169,7 +3213,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if body.get("local") is True or (PORTABLE and body.get("online") is not True):
             ok, llm_out, model_used = False, "已选择本地提示词", ""
         elif PORTABLE:
-            ok, llm_out, model_used = generate_for_route(task_type or "organize", meta_prompt)
+            ok, llm_out, model_used = call_llm_with_meta(meta_prompt, timeout=110)
         else:
             ok, llm_out, model_used = call_llm_with_meta(meta_prompt, timeout=110, prefer_model="deepseek-v4.1-flash-1017")
         if ok:
@@ -3580,10 +3624,10 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
             self.send_json(400, {"error": "content is required"})
             return
         HANDOFF_DIR.mkdir(parents=True, exist_ok=True)
-        stamp = workbench_now().strftime("%Y-%m-%d_%H%M")
+        stamp = workbench_now().strftime("%Y-%m-%d_%H%M%S")
         safe_agent = re.sub(r"[^A-Za-z0-9_-]", "", agent) or "Agent"
         handoff_root = HANDOFF_DIR.resolve()
-        fpath = (handoff_root / f"{stamp}_{pid}_{safe_agent}.md").resolve()
+        fpath = (handoff_root / f"{stamp}_{uuid.uuid4().hex[:6]}_{pid}_{safe_agent}.md").resolve()
         if not fpath.is_relative_to(handoff_root):
             self.send_json(400, {"error": "Invalid handoff path."})
             return
@@ -3631,14 +3675,10 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                 if target.get("status") in {"in_progress", "pending", "blocked", "needs_decision"}:
                     target["status"] = "needs_verification"
                 if next_action is not None or blocker is not None:
-                    graph = reconcile_legacy_updates_into_graph(
-                        target.get("action_graph"),
-                        next_actions=[next_action] if next_action and next_action not in {"无", "暂无"} else None,
-                        blockers=[blocker] if blocker and blocker not in {"无", "暂无"} else ([] if blocker is not None else None),
-                        replace_next=bool(next_action and next_action not in {"无", "暂无"}),
-                        replace_blockers=blocker is not None,
-                        fallback_next=target.get("next_actions"), fallback_blockers=target.get("blockers"),
+                    graph = normalize_action_graph(
+                        target.get("action_graph"), target.get("next_actions"), target.get("blockers"),
                     )
+                    graph = append_handoff_to_graph(graph, next_action, blocker)
                     target["action_graph"] = graph
                     target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(graph)
                 if isinstance(target.get("linked_source"), dict):
@@ -3764,6 +3804,10 @@ class WorkbenchServer(ThreadingHTTPServer):
 
 
 def main() -> None:
+    if "--mcp" in sys.argv:
+        import workbench_mcp
+
+        raise SystemExit(workbench_mcp.main())
     host = "127.0.0.1"
     try:
         server = WorkbenchServer((host, PORT), WorkbenchHandler)

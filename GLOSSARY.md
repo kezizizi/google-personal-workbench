@@ -39,3 +39,19 @@ _Avoid_: Unauthenticated local, open localhost
 **Dispatch**:
 Sending an Action Card's scoped context and prompt to a configured AI assistant or external runtime and recording its outcome.
 _Avoid_: Handoff job, prompt run
+
+**Agent Catalog**:
+The single authoritative registry of execution assistants, their canonical identifiers, aliases, and runtime capabilities.
+_Avoid_: Assistant map, agent list
+
+**Dispatch Adapter**:
+A pluggable execution backend (`local_cli`, `orca`, `direct_chat`, or `deeplink_envelope`) that delivers a Dispatch to a local CLI, IDE/clipboard envelope, or Orca runtime and reports status.
+_Avoid_: Channel hack, launcher script
+
+**Dispatch Receipt**:
+A structured completion or progress report returned by an external assistant or adapter and reconciled onto an Action Card or Action Graph.
+_Avoid_: Handoff text, raw log
+
+**Dispatch scope**
+
+The selected Action Graph steps and the relationships among them for a Dispatch.

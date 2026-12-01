@@ -28,6 +28,7 @@ from config import (
     ORCA_FALLBACK_CHANNELS,
     ORCA_MODELS_JSON,
     ORCA_SUPPORTED_AGENTS,
+    PORTABLE,
     PROJECTS_JSON,
     TEST_MODE,
     get_orca_bin,
@@ -656,11 +657,25 @@ def _launch_dsh(
     elif parsed.get("error"):
         Path(request.name).unlink(missing_ok=True)
     elif parsed.get("ok"):
+        Path(request.name).unlink(missing_ok=True)
         return 1, {}, "Orca did not return a terminal handle."
+    elif rc != 0:
+        Path(request.name).unlink(missing_ok=True)
     return rc, parsed, err or out
 
 
+def orca_dispatch_opt_in_error() -> str:
+    if PORTABLE:
+        from onboarding import settings as onboarding_settings
+
+        if not onboarding_settings().get("orca"):
+            return "请在配置向导中启用 Orca，或改用本机 CLI / 复制提示词。"
+    return ""
+
+
 def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    if error := orca_dispatch_opt_in_error():
+        return 400, {"error": error}
     prompt = (body.get("prompt") or "").strip()
     if not prompt:
         return 400, {"error": "prompt is required"}
@@ -682,7 +697,15 @@ def send_orca_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
 
     raw_ws = (body.get("workspace_dir") or proj_meta.get("workspace_dir") or "").strip()
     if not raw_ws:
-        raw_ws = str(BASE_DIR)
+        from config import COMPILED, FROZEN
+        if FROZEN or COMPILED or PORTABLE:
+            from onboarding import DEMO_WORKSPACE
+            if DEMO_WORKSPACE.is_dir():
+                raw_ws = str(DEMO_WORKSPACE)
+            else:
+                return 400, {"error": "请先在卡片上设置工作区目录（workspace_dir）。"}
+        else:
+            raw_ws = str(BASE_DIR)
 
     ws_path = Path(raw_ws)
     if not ws_path.exists() or not ws_path.is_dir():

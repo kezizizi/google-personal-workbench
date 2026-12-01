@@ -40,7 +40,13 @@ if WORKBENCH_PROFILE not in {"private", "portable"}:
 PORTABLE = WORKBENCH_PROFILE == "portable"
 INSTALL_DIR = APP_DIR.parent if PORTABLE and PORTABLE_INSTALL else APP_DIR
 INSTALL_DATA = INSTALL_DIR / "data"
-WORKBENCH_MODE = os.environ.get("WORKBENCH_MODE", "production")
+MCP_STDIO = "--mcp" in sys.argv or Path(sys.argv[0]).name == "workbench_mcp.py"
+MCP_DATA_DIR = os.environ.get("WORKBENCH_DATA_DIR", "").strip() if MCP_STDIO else ""
+mcp_test_dir = APP_DIR / ".workbench-test" / os.environ.get("WORKBENCH_PORT", "")
+WORKBENCH_MODE = (
+    "test" if MCP_DATA_DIR and Path(MCP_DATA_DIR) == mcp_test_dir
+    else os.environ.get("WORKBENCH_MODE", "production")
+)
 if WORKBENCH_MODE not in {"production", "test"}:
     raise SystemExit("WORKBENCH_MODE must be production or test")
 TEST_MODE = WORKBENCH_MODE == "test"
@@ -170,6 +176,8 @@ def _resolve_port() -> Tuple[int, str]:
 
 PORT, PORT_SOURCE = _resolve_port()
 DATA_DIR = APP_DIR / ".workbench-test" / str(PORT) if TEST_MODE else PRODUCTION_DATA_DIR
+if MCP_DATA_DIR and not TEST_MODE:
+    DATA_DIR = Path(MCP_DATA_DIR).expanduser().resolve()
 if TEST_MODE:
     if DATA_DIR.resolve() != DATA_DIR:
         raise SystemExit("The test data directory must not redirect outside its own path.")
@@ -318,44 +326,17 @@ DEFAULT_CATEGORIES = [
 
 SOURCE_CATEGORY_MAP = dict(GOOGLE_CONFIG.get("source_category_map", {}))
 
-ALLOWED_AGENTS = ["Antigravity", "Codex", "ChatGPT", "Muse", "WorkBuddy", "DeepSeek",
-                  "Claude", "Kimi", "Cursor", "Gemini"]
-LOCAL_AGENTS = {"Antigravity", "Codex", "WorkBuddy", "DeepSeek", "Claude"}
-WEB_AGENTS = {"ChatGPT", "Muse"}
-
-# 工作台侧「接入过 Orca 直发」的助手 → orca agent 标识。
-# 这里是产品能力边界（已审计过的启动命令拼装）；是否真能唤起还要由运行时
-# `orca agent installed --json` 判定，见 orca_service.get_orca_agent_compat。
-# 「Claude Code」在设置里合并为「Claude」：两者在工作台落到同一规范标识，
-# 旧设置在读取时由 onboarding.normalize_assistant_keys 归一。
-ORCA_SUPPORTED_AGENTS = ["Codex", "Antigravity", "DeepSeek", "Claude", "Cursor", "Kimi"]
-ORCA_AGENT_ID_MAP = {
-    "Codex": "codex",
-    "Antigravity": "antigravity",
-    "DeepSeek": "dsh",
-    "Claude": "claude",
-    "Cursor": "cursor",
-    "Kimi": "kimi",
-}
-# 证据：Orca 1.4.280 安装包 resources/app.asar 中
-# src/shared/agent-launch/catalog/tui-agent-config.ts 的 TUI_AGENT_CONFIG_SOURCE：
-#   cursor: {detectCmd: "cursor-agent", promptInjectionMode: "argv", preflightTrust: "cursor"}
-#   kimi:   {detectCmd: "kimi", detectCmdAliases: ["kimi-code"],
-#            promptInjectionMode: "stdin-after-start", preflightTrust: "kimi"}
-# 这里只用于「本机未安装」时给用户可执行的安装/登录提示，不参与可用性判定。
-ORCA_AGENT_CLI_HINTS = {
-    "Cursor": "cursor-agent",
-    "Kimi": "kimi（或 kimi-code）",
-}
+from agent_catalog import (  # noqa: E402
+    AGENT_CAPABILITY_BRIEF,
+    ALLOWED_AGENTS,
+    LOCAL_AGENTS,
+    ORCA_AGENT_CLI_HINTS,
+    ORCA_AGENT_ID_MAP,
+    ORCA_SUPPORTED_AGENTS,
+    WEB_AGENTS,
+)
 # 不走 Orca 直发时仍可用的渠道（禁用组合时不要丢掉这些选择）。
 ORCA_FALLBACK_CHANNELS = ["本机 Agent 聊天框", "复制任务包手动粘贴"]
-
-AGENT_CAPABILITY_BRIEF = {
-    "Antigravity": "本机工程与集成中枢：可读写本机文件、执行脚本/Skill、`todocx`/`pptx` 自动化、汇总验收并调用 `workbench-ops` 写回 Drive 与日历。",
-    "Codex": "本机代码工程与终端自动化执行（通过 Orca 本地直发驱动）：可直接读写工作区原路径文件、支持 Git 仓库与原生普通目录双模式，并在 Orca 桌面/手机端实时查看进度与审批。",
-    "WorkBuddy": "本机只读取证与规则化文档/表格执行：可直接读取本机绝对路径文件、调用已安装的业务 Skill，做长文/台账核对与表格产出。",
-    "Claude": "Anthropic Claude（含 Claude Code）：经 Orca 本地直发驱动，适合长文写作、代码审阅与第二意见；可通过 workbench-ops 写回卡片进展。",
-}
 
 CHANNEL_BLOCKED_SKILLS: Dict[str, set] = {
     "direct_chat": set(),

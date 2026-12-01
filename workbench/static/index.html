@@ -279,6 +279,7 @@
             <label>
               <span>通道</span>
               <select id="dispatch-channel" title="选择派单通道">
+                <option value="local_cli">本机 CLI 直发（免 Orca）</option>
                 <option value="orca">Orca 本地直发</option>
                 <option value="direct_chat">本机 Agent 聊天框</option>
               </select>
@@ -330,6 +331,15 @@
               <summary>本卡派单记录<span class="collapse-count" id="dispatch-history-count">0</span></summary>
               <div class="collapse-body">
                 <div id="dispatch-history-list" class="dispatch-history-list"></div>
+              </div>
+            </details>
+            <details id="handoff-paste-box" class="collapse-box" style="margin-top:8px;">
+              <summary>粘贴外部回执回填</summary>
+              <div class="collapse-body">
+                <textarea id="handoff-paste-input" rows="4" placeholder="粘贴助手输出的 [回执｜...] 或总结正文，自动归档并追加进展"></textarea>
+                <div class="inline-actions" style="margin-top:6px;">
+                  <button id="btn-handoff-save" class="btn btn-subtle btn-sm" type="button">解析并回填卡片</button>
+                </div>
               </div>
             </details>
           </section>
