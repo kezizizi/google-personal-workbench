@@ -128,10 +128,12 @@ from attachment_binder import (  # noqa: E402
     rollback_run,
 )
 import google_health  # noqa: E402
+import wechat_auto_apply  # noqa: E402
 
 from storage import (  # noqa: E402
     StateWriteError,
     atomic_write_json,
+    atomic_write_text,
     compute_att_id,
     format_structured_notes,
     get_categories,
@@ -179,6 +181,7 @@ def normalize_dispatch_channel(value: Any) -> str:
 
 __all__ = [
     "atomic_write_json",
+    "atomic_write_text",
     "build_overview",
     "fetch_google_data",
     "format_structured_notes",
@@ -305,6 +308,11 @@ def save_local_schedules(items: List[Dict[str, Any]]) -> None:
 def normalize_local_schedule(item: Dict[str, Any]) -> None:
     start = str(item.get("start_at") or item.get("due_at") or item.get("deadline_at") or "")
     if item["kind"] == "task":
+        if not start.strip():
+            # 无截止日期的待办是合法状态（左栏归入「无截止日期 Tasks」）。
+            # 只有真正写了一串日期却解析不了时才报错。
+            item.update(start_at="", due_at="", deadline_at="", end_at="", location="")
+            return
         day = dt.date.fromisoformat(start[:10]).isoformat()
         item.update(start_at=day, due_at=day, deadline_at=day, end_at="", location="")
         return
@@ -336,7 +344,7 @@ def write_schedule_and_projects(
         save_local_schedules(previous_items)
         raise
     try:
-        PROJECTS_MD.write_text(markdown, encoding="utf-8")
+        atomic_write_text(PROJECTS_MD, markdown)
     except OSError:
         LOGGER.exception("Could not refresh the projects Markdown export")
 
@@ -444,10 +452,13 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
         end_at = str(schedule.get("end_at") or "")
         date = start_at[:10] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_at[:10]) else str(schedule.get("deadline_at") or "")[:10]
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
-            continue
+            if kind != "task":
+                continue
+            # 待办允许没有截止日期：不丢条目，归入「无截止日期 Tasks」。
+            date = ""
         if kind == "task":
             try:
-                delta = (dt.date.fromisoformat(date) - workbench_now().date()).days
+                delta = (dt.date.fromisoformat(date) - workbench_now().date()).days if date else None
             except ValueError:
                 delta = None
             if delta is None:
@@ -606,7 +617,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         if dirty:
             proj_doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
             atomic_write_json(PROJECTS_JSON, proj_doc)
-            PROJECTS_MD.write_text(render_projects_markdown(proj_doc), encoding="utf-8")
+            atomic_write_text(PROJECTS_MD, render_projects_markdown(proj_doc))
 
     if dirty:
         sync_projects_to_drive_async()
@@ -710,6 +721,9 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             "source_sync": sync_channel_status(bool(get_gcalendar_bin() or google_tasks_available()), SOURCE_SYNC_STATUS),
         },
         "google_health": google_health.snapshot(),
+        # 最近一轮微信采集的自动落地回执：日报抽屉据此渲染「本次自动新增」清单，
+        # 与简报第五节用的是同一份数据，两者不会互相矛盾。
+        "wechat_auto_apply": wechat_auto_apply.latest_receipt(),
         "warnings": warnings,
     }
 
@@ -885,6 +899,53 @@ def _brief_context(now):
     return active_cards, events, tasks_data, cal_snip, task_snip, latest_wx_snip
 
 
+def _receipt_brief_lines(receipt) -> List[str]:
+    """把一轮自动落地回执写成确定性文字；没有可写内容时返回空列表。
+
+    这一段完全由数据生成，不让模型经手：新增几张、逐条列名、更新几张、
+    哪几项没落地和原因，都与回执文件一字不差。
+    """
+    if not isinstance(receipt, dict):
+        return []
+    created = receipt.get("created") if isinstance(receipt.get("created"), list) else []
+    updated = receipt.get("updated") if isinstance(receipt.get("updated"), list) else []
+    failures = receipt.get("failures") if isinstance(receipt.get("failures"), list) else []
+    if not created and not updated and not failures:
+        return []
+    lines = [f"- 本轮自动新增 {len(created)} 张待办"]
+    lines.extend(f"  - {str(row.get('name') or '').strip() or '未命名待办'}" for row in created)
+    if updated:
+        lines.append(f"- 本轮自动更新 {len(updated)} 张卡片")
+        lines.extend(f"  - {str(row.get('name') or '').strip() or '未命名卡片'}" for row in updated)
+    if failures:
+        lines.append(f"- {len(failures)} 项未能自动落地")
+        for row in failures:
+            name = str(row.get("summary") or "").strip()
+            reason = str(row.get("reason") or "原因未记录").strip()
+            lines.append(f"  - {name}：{reason}" if name else f"  - {reason}")
+    return lines
+
+
+def _apply_receipt_section(text: str) -> str:
+    """把最近一轮回执替换进「自动执行回执」区块，保持其余四节不动。"""
+    lines = _receipt_brief_lines(wechat_auto_apply.latest_receipt())
+    if not lines:
+        return text
+    title = BRIEF_SECTION_TITLES[4]
+    match = re.search(r"^##\s+" + re.escape(title) + r"\s*$", text, flags=re.MULTILINE)
+    if not match:
+        return text
+    head_end = match.end()
+    following = re.search(r"^##\s+", text[head_end:], flags=re.MULTILINE)
+    end = head_end + following.start() if following else len(text)
+    tail = text[end:]
+    prefix = text[:head_end].rstrip("\n")
+    body = "\n".join(lines)
+    if not tail.strip():
+        return prefix + "\n\n" + body + "\n"
+    return prefix + "\n\n" + body + "\n\n" + tail.lstrip("\n")
+
+
 def _build_brief_content(now):
     now_str = now.strftime("%Y-%m-%d %H:%M")
     active_cards, events, tasks_data, cal_snip, task_snip, latest_wx_snip = _brief_context(now)
@@ -897,7 +958,7 @@ def _build_brief_content(now):
 ## {BRIEF_SECTION_TITLES[3]}
 ## {BRIEF_SECTION_TITLES[4]}
 
-请依据以下最新实时数据，结论先行、每节简洁：第一节写今日与未来 48 小时硬日程、逾期/今日/48h Tasks；第二节给 2 至 3 项具体行动建议；第三节仅写需要用户拍板或回复的事项；第四节写新截止日、改期或改地点，没有证据时写“暂无”；第五节概括自动执行回执，没有自动执行时写“暂无”。
+请依据以下最新实时数据，结论先行、每节简洁：第一节写今日与未来 48 小时硬日程、逾期/今日/48h Tasks；第二节给 2 至 3 项具体行动建议；第三节仅写需要用户拍板或回复的事项；第四节写新截止日、改期或改地点，没有证据时写“暂无”；第五节概括自动执行回执，无法判断时写“暂无”（本轮若有自动落地，系统会用实际回执数据覆盖本节）。
 
 当前在推卡片：{json.dumps(active_cards, ensure_ascii=False)}
 未来 14 天日程：{json.dumps(cal_snip, ensure_ascii=False)}
@@ -906,7 +967,7 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
 
     ok, llm_out, _model_used = call_llm_with_meta(prompt, timeout=75)
     if ok and llm_out.strip():
-        return _normalize_brief_sections(llm_out), "llm"
+        return _apply_receipt_section(_normalize_brief_sections(llm_out)), "llm"
 
     urgent = [t for t in tasks_data.get("items", [])
               if t.get("bucket") in {"overdue", "today", "next_48h"}][:10]
@@ -920,9 +981,9 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
         "暂无",
         "暂无",
     ]
-    return _normalize_brief_sections("\n\n".join(
+    return _apply_receipt_section(_normalize_brief_sections("\n\n".join(
         f"## {title}\n{body}" for title, body in zip(BRIEF_SECTION_TITLES, sections)
-    )), "local_fallback"
+    ))), "local_fallback"
 
 
 def generate_daily_brief(mode: str, now=None):
@@ -1033,8 +1094,374 @@ def analyze_wechat_log(raw_path):
     return analyzed
 
 
+def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback: bool = False) -> Dict[str, Any]:
+    """把候选卡片落成工作台卡片：新建（落 Google 或本地）或向已有卡片追加进展。
+
+    这是界面「纳管选中卡片」与采集后自动落地共用的唯一写盘入口。
+    - allow_local_fallback：Google 未连接时允许落成本地卡片。界面手动纳管保持
+      原行为（不开启）；采集自动落地开启，保证离线也能落卡、且测试不触真实数据。
+    返回里多带一份按 idx 对齐的 `results`，供自动落地逐条核对结果与失败原因。
+    """
+    gcal_bin = get_gcalendar_bin()
+    cal_by_name = {c["name"]: c["id"] for c in CALENDARS}
+    cal_color_by_name = {c["name"]: c["color"] for c in CALENDARS}
+    doc_snapshot = load_json(PROJECTS_JSON)
+    categories = get_categories(doc_snapshot)
+
+    def _process_one(idx: int, item: Any) -> Dict[str, Any]:
+        if not isinstance(item, dict):
+            return {"idx": idx, "error": "候选格式不正确"}
+        mode_val = str(item.get("mode") or "create").strip().lower()
+        target_pid = str(item.get("target_project_id") or "").strip()
+        summary = str(item.get("summary") or "").strip()
+        goal = str(item.get("goal") or "").strip()
+        prog = item.get("progress") if isinstance(item.get("progress"), list) else []
+        blks = item.get("blockers") if isinstance(item.get("blockers"), list) else []
+        local_file_path = str(item.get("local_file_path") or "").strip()
+        auto_meta = item.get("_auto_apply") if isinstance(item.get("_auto_apply"), dict) else None
+        if auto_meta and not local_file_path:
+            # 自动落地的卡片把本轮来源日志记成本地文件路径，卡片与备注都能溯源。
+            local_file_path = str(auto_meta.get("log_path") or "").strip()
+
+        if mode_val == "append" and target_pid:
+            progress_line = goal or (str(prog[0]).strip() if prog else summary)
+            if not progress_line:
+                return {"idx": idx, "error": f"第 {idx + 1} 张卡缺少要追加的进展内容"}
+            return {
+                "idx": idx,
+                "append": {
+                    "target_pid": target_pid,
+                    "progress_line": progress_line,
+                    "blockers": [str(x).strip() for x in blks if str(x).strip()],
+                    "local_file_path": local_file_path,
+                    "auto_meta": auto_meta,
+                    "apply_key": str(item.get("_apply_key") or ""),
+                },
+                "adopted": {"id": target_pid, "summary": summary or target_pid, "kind": "append"},
+            }
+
+        kind = "event" if str(item.get("kind") or "").strip().lower() == "event" else "task"
+        if not summary:
+            return {"idx": idx, "error": f"第 {idx + 1} 张卡缺少标题"}
+        container_name = str(item.get("container_name") or "").strip()
+        background = str(item.get("background") or "").strip()
+        location = str(item.get("location") or "").strip()
+        due_at = str(item.get("due_at") or "").strip()
+        start_at = str(item.get("start_at") or "").strip()
+        end_at = str(item.get("end_at") or "").strip()
+
+        notes_text = format_structured_notes(
+            background,
+            goal,
+            prog,
+            blks,
+            local_file_path=local_file_path,
+            always_include_local_path=True,
+        )
+
+        item_id = ""
+        container_id = ""
+        due_for_card: Optional[str] = None
+        cache_item: Optional[Dict[str, Any]] = None
+        remote_available = bool(gcal_bin and cal_by_name) if kind == "event" else google_tasks_available()
+        local = (bool(item.get("local_only")) or not remote_available) and (COMMERCIAL or allow_local_fallback)
+        if GOOGLE_CONFIG_ERROR and not local:
+            return {"idx": idx, "error": GOOGLE_CONFIG_ERROR}
+
+        if local:
+            due_for_card = _normalize_iso_datetime(start_at) if kind == "event" else due_at[:10]
+            due_for_card = due_for_card or due_at[:10]
+        elif kind == "event":
+            if not gcal_bin:
+                return {"idx": idx, "error": f"{summary}: 未找到 gcalendar CLI"}
+            if container_name not in cal_by_name:
+                container_name = "个人安排" if "个人安排" in cal_by_name else next(iter(cal_by_name))
+            container_id = cal_by_name[container_name]
+            today_str = workbench_now().date().isoformat()
+            s_val = _normalize_iso_datetime(start_at) or _normalize_iso_datetime(f"{due_at[:10] if due_at else today_str}T09:00")
+            is_all_day = len(s_val) == 10
+            if is_all_day:
+                e_val = end_at[:10] if len(end_at) >= 10 else s_val
+                if e_val <= s_val:
+                    e_val = (dt.date.fromisoformat(s_val) + dt.timedelta(days=1)).isoformat()
+            else:
+                if end_at:
+                    e_val = _normalize_iso_datetime(end_at)
+                    if len(e_val) == 10:
+                        e_val = _normalize_iso_datetime(f"{e_val}T10:00")
+                else:
+                    try:
+                        sdt = dt.datetime.fromisoformat(s_val)
+                        e_val = (sdt + dt.timedelta(hours=1)).isoformat()
+                    except Exception:
+                        e_val = s_val
+            cmd = [
+                gcal_bin, "mutate", "create",
+                "--cal", container_id,
+                "--summary", summary,
+                "--start", s_val,
+                "--end", e_val,
+                "--description", notes_text,
+                "--json",
+            ]
+            if is_all_day:
+                cmd.append("--all-day")
+            if location:
+                cmd.extend(["--location", location])
+            rc, out, err = run_cmd(cmd, timeout=25)
+            if rc != 0:
+                return {"idx": idx, "error": f"{summary} (日历创建失败): {(err or out).strip()[:120]}"}
+            try:
+                created_obj = json.loads(out or "{}")
+                item_id = str(created_obj.get("id") or "")
+            except Exception:
+                item_id = ""
+            due_for_card = s_val
+        else:
+            allowed_lists = LIST_COLORS if COMMERCIAL else TASK_LISTS
+            if not google_tasks_available():
+                return {"idx": idx, "error": f"{summary}: Google Tasks 未连接"}
+            if container_name not in allowed_lists:
+                container_name = "我的任务" if "我的任务" in allowed_lists else next(iter(allowed_lists))
+            container_id = container_name if COMMERCIAL else TASK_LISTS[container_name]
+            cmd = [
+                PYTHON_EXE, str(GTASKS_CLI), "add",
+                "--list", container_id,
+                "--title", summary,
+                "--notes", notes_text,
+            ]
+            if due_at:
+                cmd.extend(["--due", due_at[:10]])
+            rc, out, err = run_cmd(cmd, timeout=25)
+            if rc != 0:
+                return {"idx": idx, "error": f"{summary} (Tasks 创建失败): {(err or out).strip()[:120]}"}
+            try:
+                created_obj = json.loads(out or "{}")
+                item_id = str(created_obj.get("id") or "")
+            except Exception:
+                item_id = ""
+            due_for_card = due_at[:10] if due_at else None
+
+        if not item_id and not local:
+            return {"idx": idx, "error": f"{summary}: 未返回远端 ID"}
+
+        source_key = str(item.get("source_key") or "") if local else ""
+        pid = "CARD-" + (hashlib.sha256(source_key.encode()).hexdigest()[:16] if source_key else uuid.uuid4().hex[:12])
+        provenance = ("微信采集智能识别·本地" if local else
+                      f"微信采集智能识别·{'Google 日历' if kind == 'event' else 'Google Tasks'}·{container_name}")
+        card = {
+            "id": pid,
+            "category": map_source_to_category(container_name, categories),
+            "name": summary,
+            "status": "in_progress",
+            "background": background,
+            "goal": goal,
+            "completed": [str(x).strip() for x in prog if str(x).strip()],
+            "next_actions": [goal] if goal else [],
+            "blockers": [str(x).strip() for x in blks if str(x).strip()],
+            "workspace_dir": local_file_path if (local_file_path and Path(local_file_path).is_dir()) else "",
+            "local_file_path": local_file_path,
+            "attachments": [local_file_path] if local_file_path else [],
+            "linked_source": None if local else {
+                "kind": kind,
+                "item_id": item_id,
+                "container_id": container_id,
+                "source_name": container_name,
+                "due_at": due_for_card,
+                "location": location,
+                "last_remote_notes": notes_text,
+            },
+            "owners": ["Boss", "Antigravity"],
+            "provenance": provenance,
+        }
+        if auto_meta:
+            # 「微信自动」来源标注 + 本轮标识 + 来源日志路径。
+            card["provenance"] = f"微信自动·{provenance}"
+            apply_key = str(item.get("_apply_key") or "")
+            card["wechat_auto"] = {
+                "run_id": str(auto_meta.get("run_id") or ""),
+                "source_log": str(auto_meta.get("source_log") or ""),
+                "log_path": str(auto_meta.get("log_path") or ""),
+                "source_ref": str(auto_meta.get("source_ref") or ""),
+                "applied_at": str(auto_meta.get("applied_at") or ""),
+                # 卡片自带的幂等清单：账本丢失时仍能拦住重复落地。
+                "applied_keys": [apply_key] if apply_key else [],
+            }
+        if local:
+            card["deadline_at"] = (due_for_card or "")[:10]
+            card["local_schedule"] = {"kind": kind, "start_at": due_for_card, "end_at": end_at, "location": location}
+        card["action_graph"] = materialize_graph_from_legacy(card["next_actions"], card["blockers"])
+        card["next_actions"], card["blockers"] = project_graph_to_legacy_fields(card["action_graph"])
+        if local:
+            return {"idx": idx, "card": card,
+                    "adopted": {"id": pid, "summary": summary, "kind": kind, "local": True}}
+        if kind == "event":
+            cache_item = {
+                "kind": "event",
+                "id": item_id,
+                "cal_id": container_id,
+                "cal_name": container_name,
+                "color": cal_color_by_name.get(container_name, "#0284C7"),
+                "summary": summary,
+                "raw_start": due_for_card or "",
+                "raw_end": e_val,
+                "location": location,
+                "description": notes_text,
+                "htmlLink": "",
+            }
+        else:
+            cache_item = {
+                "kind": "task",
+                "id": item_id,
+                "list_id": container_id,
+                "list_title": container_name,
+                "color": LIST_COLORS.get(container_name, "#475569"),
+                "summary": summary,
+                "due_date": due_for_card,
+                "notes": notes_text,
+            }
+        return {
+            "idx": idx,
+            "card": card,
+            "adopted": {"id": pid, "summary": summary, "kind": kind, "remote_id": item_id},
+            "cache_pair": (kind, cache_item),
+        }
+
+    if len(items) == 1:
+        results = [_process_one(0, items[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
+            futs = [pool.submit(_process_one, idx, item) for idx, item in enumerate(items)]
+            results = [fut.result() for fut in futs]
+
+    adopted: List[Dict[str, Any]] = []
+    errors: List[str] = []
+    created_cards: List[Dict[str, Any]] = []
+    appended_targets: List[Dict[str, Any]] = []
+    created_cache_items: List[tuple] = []
+
+    for r in results:
+        if r.get("error"):
+            errors.append(r["error"])
+        if r.get("adopted"):
+            adopted.append(r["adopted"])
+        if r.get("card"):
+            created_cards.append(r["card"])
+        if r.get("append"):
+            appended_targets.append(r["append"])
+        if r.get("cache_pair"):
+            created_cache_items.append(r["cache_pair"])
+
+    sync_targets: List[Dict[str, Any]] = []
+    updated_cards_objs: List[Dict[str, Any]] = []
+    inserted_ids: set = set()
+    appended_progress: List[Dict[str, Any]] = []
+    if created_cards or appended_targets:
+        with STATE_LOCK:
+            doc = load_json(PROJECTS_JSON)
+            doc["categories"] = get_categories(doc)
+            projects = doc.setdefault("projects", [])
+            existing_ids = {p["id"] for p in projects}
+            previous_items = load_local_schedules()
+            local_items = [dict(item) for item in previous_items]
+            schedules_changed = False
+            for c in reversed(created_cards):
+                if c["id"] not in existing_ids:
+                    if detach_legacy_schedule(c, local_items):
+                        schedules_changed = True
+                    projects.insert(0, c)
+                    existing_ids.add(c["id"])
+                    inserted_ids.add(c["id"])
+            stamp = workbench_now().strftime("%m-%d %H:%M")
+            for app in appended_targets:
+                tcard = next((p for p in projects if p.get("id") == app["target_pid"]), None)
+                if not tcard:
+                    errors.append(f"找不到要追加进展的卡片：{app['target_pid']}")
+                    continue
+                tcard.setdefault("completed", []).append(f"{stamp} {app['progress_line']}")
+                appended_progress.append({"target_pid": app["target_pid"], "progress_line": app["progress_line"]})
+                if app.get("auto_meta"):
+                    tcard["last_wechat_auto"] = {
+                        "run_id": str(app["auto_meta"].get("run_id") or ""),
+                        "log_path": str(app["auto_meta"].get("log_path") or ""),
+                        "applied_at": str(app["auto_meta"].get("applied_at") or ""),
+                        "progress_line": app["progress_line"],
+                    }
+                    auto = tcard.setdefault("wechat_auto", {})
+                    if isinstance(auto, dict):
+                        auto.setdefault("run_id", str(app["auto_meta"].get("run_id") or ""))
+                        auto.setdefault("log_path", str(app["auto_meta"].get("log_path") or ""))
+                        auto["applied_at"] = str(app["auto_meta"].get("applied_at") or "")
+                        keys = auto.get("applied_keys") if isinstance(auto.get("applied_keys"), list) else []
+                        if app.get("apply_key") and app["apply_key"] not in keys:
+                            keys.append(app["apply_key"])
+                        auto["applied_keys"] = keys
+                if app.get("blockers") is not None:
+                    graph = reconcile_legacy_updates_into_graph(tcard.get("action_graph"), blockers=app["blockers"], replace_blockers=True, fallback_next=tcard.get("next_actions"), fallback_blockers=tcard.get("blockers"))
+                    tcard["action_graph"] = graph
+                    tcard["next_actions"], tcard["blockers"] = project_graph_to_legacy_fields(graph)
+                if app.get("local_file_path") and not tcard.get("local_file_path"):
+                    tcard["local_file_path"] = app["local_file_path"]
+                if isinstance(tcard.get("linked_source"), dict):
+                    ls = tcard["linked_source"]
+                    eff_lp = (tcard.get("workspace_dir") or tcard.get("local_file_path") or "").strip()
+                    ls["last_remote_notes"] = format_structured_notes(
+                        tcard.get("background", ""),
+                        tcard.get("goal", ""),
+                        tcard.get("completed") or [],
+                        tcard.get("blockers") or [],
+                        local_file_path=eff_lp,
+                        always_include_local_path=bool(eff_lp),
+                    )
+                    ls["last_synced_at"] = time.time()
+                    sync_targets.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
+                updated_cards_objs.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
+            doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
+            if schedules_changed:
+                write_schedule_and_projects(local_items, previous_items, doc)
+            else:
+                atomic_write_json(PROJECTS_JSON, doc)
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
+            sync_projects_to_drive_async()
+        for st in sync_targets:
+            sync_source_back_async(st)
+        for kind_c, citem in created_cache_items:
+            patch_google_cache_item_add(kind_c, citem)
+        save_remote_cache_to_disk()
+
+    progress_by_pid = {row["target_pid"]: row["progress_line"] for row in appended_progress}
+    normalized_results: List[Dict[str, Any]] = []
+    for r in results:
+        row: Dict[str, Any] = {"idx": r.get("idx"), "error": str(r.get("error") or "")}
+        if r.get("card"):
+            row["action"] = "create"
+            row["card"] = r["card"]
+            row["inserted"] = r["card"].get("id") in inserted_ids
+        elif r.get("append"):
+            row["action"] = "append"
+            row["target_pid"] = r["append"]["target_pid"]
+            row["progress_line"] = progress_by_pid.get(r["append"]["target_pid"], r["append"]["progress_line"])
+        normalized_results.append(row)
+
+    return {
+        "ok": len(adopted) > 0 or not errors,
+        "adopted": adopted,
+        "adopted_indices": [r["idx"] for r in results if r.get("adopted")],
+        "created_projects": created_cards,
+        "updated_projects": updated_cards_objs,
+        "errors": errors,
+        "results": normalized_results,
+    }
+
+
+def _auto_apply_items(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """采集后自动落地的写盘回调：允许 Google 不可用时落成本地卡片。"""
+    return apply_wechat_proposals(items, allow_local_fallback=True)
+
+
 def run_wechat_follow_up(collection):
     if onboarding_settings().get("wechat_automation"):
+        source: Optional[Path] = None
         try:
             if collection.get("total_messages") and collection.get("md_path"):
                 source = Path(collection["md_path"])
@@ -1043,8 +1470,11 @@ def run_wechat_follow_up(collection):
                     atomic_write_json(wechat_proposals_path(source), proposals)
                 else:
                     LOGGER.info("Scheduled proposal analysis could not obtain model output.")
-        except (OSError, ValueError, KeyError):
+                wechat_auto_apply.execute(proposals, source, _auto_apply_items)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
             LOGGER.info("Scheduled proposal analysis could not process the collected log.")
+            if source is not None:
+                wechat_auto_apply.record_failure(source, f"本轮分析或落地未能完成：{type(exc).__name__}")
     maybe_generate_brief_from_collection(collection)
 
 
@@ -1608,7 +2038,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         suggested_workspace = ""
                     doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                     atomic_write_json(PROJECTS_JSON, doc)
-                    PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                    atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
                     sync_projects_to_drive_async()
 
         self.send_json(200, {"ok": True, "added": added, "suggested_workspace_dir": suggested_workspace})
@@ -1668,7 +2098,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         atts.append(str(dest_path))
                         doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                         atomic_write_json(PROJECTS_JSON, doc)
-                        PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                        atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
                         sync_projects_to_drive_async()
 
         self.send_json(200, {"ok": True, "attachment": entry})
@@ -1727,7 +2157,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 write_schedule_and_projects(items, previous_items, doc)
             else:
                 atomic_write_json(PROJECTS_JSON, doc)
-                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
 
         sync_projects_to_drive_async()
         self.send_json(200, {"ok": True, "categories": cats})
@@ -2349,7 +2779,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 write_schedule_and_projects(local_items, previous_local_items, doc)
             else:
                 atomic_write_json(PROJECTS_JSON, doc)
-                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
 
         sync_projects_to_drive_async()
         if not TEST_MODE and isinstance(saved_project_copy, dict):
@@ -2469,7 +2899,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if updated_cards:
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
-                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
 
         if updated_cards:
             sync_projects_to_drive_async()
@@ -2948,7 +3378,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
             if updated_cards:
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
-                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
         if updated_cards:
             sync_projects_to_drive_async()
         patch_google_cache_item_update(
@@ -3028,7 +3458,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                     if _mark_calendar_binding_deleted(projects, item_id, container_id):
                         current["updated_at"] = workbench_now().isoformat(timespec="seconds")
                         atomic_write_json(PROJECTS_JSON, current)
-                        PROJECTS_MD.write_text(render_projects_markdown(current), encoding="utf-8")
+                        atomic_write_text(PROJECTS_MD, render_projects_markdown(current))
             except OSError as exc:
                 LOGGER.error("Google Calendar deletion succeeded but card warning could not be saved: %s",
                              type(exc).__name__)
@@ -3139,7 +3569,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                     sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
-                PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
                 sync_projects_to_drive_async()
         if sync_source_target:
             target_source = sync_source_target.get("linked_source") if isinstance(sync_source_target, dict) else None
@@ -3224,299 +3654,14 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
             self.send_json(400, {"error": "proposals list is required"})
             return
 
-        gcal_bin = get_gcalendar_bin()
-        cal_by_name = {c["name"]: c["id"] for c in CALENDARS}
-        cal_color_by_name = {c["name"]: c["color"] for c in CALENDARS}
-        doc_snapshot = load_json(PROJECTS_JSON)
-        categories = get_categories(doc_snapshot)
-
-        def _process_one(idx: int, item: Any) -> Dict[str, Any]:
-            if not isinstance(item, dict):
-                return {"idx": idx}
-            mode_val = str(item.get("mode") or "create").strip().lower()
-            target_pid = str(item.get("target_project_id") or "").strip()
-            summary = str(item.get("summary") or "").strip()
-            goal = str(item.get("goal") or "").strip()
-            prog = item.get("progress") if isinstance(item.get("progress"), list) else []
-            blks = item.get("blockers") if isinstance(item.get("blockers"), list) else []
-            local_file_path = str(item.get("local_file_path") or "").strip()
-
-            if mode_val == "append" and target_pid:
-                progress_line = goal or (str(prog[0]).strip() if prog else summary)
-                if not progress_line:
-                    return {"idx": idx, "error": f"第 {idx + 1} 张卡缺少要追加的进展内容"}
-                return {
-                    "idx": idx,
-                    "append": {
-                        "target_pid": target_pid,
-                        "progress_line": progress_line,
-                        "blockers": [str(x).strip() for x in blks if str(x).strip()],
-                        "local_file_path": local_file_path,
-                    },
-                    "adopted": {"id": target_pid, "summary": summary or target_pid, "kind": "append"},
-                }
-
-            kind = "event" if str(item.get("kind") or "").strip().lower() == "event" else "task"
-            if not summary:
-                return {"idx": idx, "error": f"第 {idx + 1} 张卡缺少标题"}
-            container_name = str(item.get("container_name") or "").strip()
-            background = str(item.get("background") or "").strip()
-            location = str(item.get("location") or "").strip()
-            due_at = str(item.get("due_at") or "").strip()
-            start_at = str(item.get("start_at") or "").strip()
-            end_at = str(item.get("end_at") or "").strip()
-
-            notes_text = format_structured_notes(
-                background,
-                goal,
-                prog,
-                blks,
-                local_file_path=local_file_path,
-                always_include_local_path=True,
-            )
-
-            item_id = ""
-            container_id = ""
-            due_for_card: Optional[str] = None
-            cache_item: Optional[Dict[str, Any]] = None
-            remote_available = bool(gcal_bin and cal_by_name) if kind == "event" else google_tasks_available()
-            local = COMMERCIAL and (bool(item.get("local_only")) or not remote_available)
-            if GOOGLE_CONFIG_ERROR:
-                return {"idx": idx, "error": GOOGLE_CONFIG_ERROR}
-
-            if local:
-                due_for_card = _normalize_iso_datetime(start_at) if kind == "event" else due_at[:10]
-                due_for_card = due_for_card or due_at[:10]
-            elif kind == "event":
-                if not gcal_bin:
-                    return {"idx": idx, "error": f"{summary}: 未找到 gcalendar CLI"}
-                if container_name not in cal_by_name:
-                    container_name = "个人安排" if "个人安排" in cal_by_name else next(iter(cal_by_name))
-                container_id = cal_by_name[container_name]
-                today_str = workbench_now().date().isoformat()
-                s_val = _normalize_iso_datetime(start_at) or _normalize_iso_datetime(f"{due_at[:10] if due_at else today_str}T09:00")
-                is_all_day = len(s_val) == 10
-                if is_all_day:
-                    e_val = end_at[:10] if len(end_at) >= 10 else s_val
-                    if e_val <= s_val:
-                        e_val = (dt.date.fromisoformat(s_val) + dt.timedelta(days=1)).isoformat()
-                else:
-                    if end_at:
-                        e_val = _normalize_iso_datetime(end_at)
-                        if len(e_val) == 10:
-                            e_val = _normalize_iso_datetime(f"{e_val}T10:00")
-                    else:
-                        try:
-                            sdt = dt.datetime.fromisoformat(s_val)
-                            e_val = (sdt + dt.timedelta(hours=1)).isoformat()
-                        except Exception:
-                            e_val = s_val
-                cmd = [
-                    gcal_bin, "mutate", "create",
-                    "--cal", container_id,
-                    "--summary", summary,
-                    "--start", s_val,
-                    "--end", e_val,
-                    "--description", notes_text,
-                    "--json",
-                ]
-                if is_all_day:
-                    cmd.append("--all-day")
-                if location:
-                    cmd.extend(["--location", location])
-                rc, out, err = run_cmd(cmd, timeout=25)
-                if rc != 0:
-                    return {"idx": idx, "error": f"{summary} (日历创建失败): {(err or out).strip()[:120]}"}
-                try:
-                    created_obj = json.loads(out or "{}")
-                    item_id = str(created_obj.get("id") or "")
-                except Exception:
-                    item_id = ""
-                due_for_card = s_val
-            else:
-                allowed_lists = LIST_COLORS if COMMERCIAL else TASK_LISTS
-                if not google_tasks_available():
-                    return {"idx": idx, "error": f"{summary}: Google Tasks 未连接"}
-                if container_name not in allowed_lists:
-                    container_name = "我的任务" if "我的任务" in allowed_lists else next(iter(allowed_lists))
-                container_id = container_name if COMMERCIAL else TASK_LISTS[container_name]
-                cmd = [
-                    PYTHON_EXE, str(GTASKS_CLI), "add",
-                    "--list", container_id,
-                    "--title", summary,
-                    "--notes", notes_text,
-                ]
-                if due_at:
-                    cmd.extend(["--due", due_at[:10]])
-                rc, out, err = run_cmd(cmd, timeout=25)
-                if rc != 0:
-                    return {"idx": idx, "error": f"{summary} (Tasks 创建失败): {(err or out).strip()[:120]}"}
-                try:
-                    created_obj = json.loads(out or "{}")
-                    item_id = str(created_obj.get("id") or "")
-                except Exception:
-                    item_id = ""
-                due_for_card = due_at[:10] if due_at else None
-
-            if not item_id and not local:
-                return {"idx": idx, "error": f"{summary}: 未返回远端 ID"}
-
-            source_key = str(item.get("source_key") or "") if local else ""
-            pid = "CARD-" + (hashlib.sha256(source_key.encode()).hexdigest()[:16] if source_key else uuid.uuid4().hex[:12])
-            card = {
-                "id": pid,
-                "category": map_source_to_category(container_name, categories),
-                "name": summary,
-                "status": "in_progress",
-                "background": background,
-                "goal": goal,
-                "completed": [str(x).strip() for x in prog if str(x).strip()],
-                "next_actions": [goal] if goal else [],
-                "blockers": [str(x).strip() for x in blks if str(x).strip()],
-                "workspace_dir": local_file_path if (local_file_path and Path(local_file_path).is_dir()) else "",
-                "local_file_path": local_file_path,
-                "attachments": [local_file_path] if local_file_path else [],
-                "linked_source": None if local else {
-                    "kind": kind,
-                    "item_id": item_id,
-                    "container_id": container_id,
-                    "source_name": container_name,
-                    "due_at": due_for_card,
-                    "location": location,
-                    "last_remote_notes": notes_text,
-                },
-                "owners": ["Boss", "Antigravity"],
-                "provenance": ("微信采集智能识别·本地" if local else
-                               f"微信采集智能识别·{'Google 日历' if kind == 'event' else 'Google Tasks'}·{container_name}"),
-            }
-            if local:
-                card["deadline_at"] = (due_for_card or "")[:10]
-                card["local_schedule"] = {"kind": kind, "start_at": due_for_card, "end_at": end_at, "location": location}
-            card["action_graph"] = materialize_graph_from_legacy(card["next_actions"], card["blockers"])
-            card["next_actions"], card["blockers"] = project_graph_to_legacy_fields(card["action_graph"])
-            if local:
-                return {"idx": idx, "card": card, "adopted": {"id": pid, "summary": summary, "kind": kind, "local": True}}
-            if kind == "event":
-                cache_item = {
-                    "kind": "event",
-                    "id": item_id,
-                    "cal_id": container_id,
-                    "cal_name": container_name,
-                    "color": cal_color_by_name.get(container_name, "#0284C7"),
-                    "summary": summary,
-                    "raw_start": due_for_card or "",
-                    "raw_end": e_val,
-                    "location": location,
-                    "description": notes_text,
-                    "htmlLink": "",
-                }
-            else:
-                cache_item = {
-                    "kind": "task",
-                    "id": item_id,
-                    "list_id": container_id,
-                    "list_title": container_name,
-                    "color": LIST_COLORS.get(container_name, "#475569"),
-                    "summary": summary,
-                    "due_date": due_for_card,
-                    "notes": notes_text,
-                }
-            return {
-                "idx": idx,
-                "card": card,
-                "adopted": {"id": pid, "summary": summary, "kind": kind, "remote_id": item_id},
-                "cache_pair": (kind, cache_item),
-            }
-
-        if len(items) == 1:
-            results = [_process_one(0, items[0])]
-        else:
-            with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
-                futs = [pool.submit(_process_one, idx, item) for idx, item in enumerate(items)]
-                results = [fut.result() for fut in futs]
-
-        adopted: List[Dict[str, Any]] = []
-        errors: List[str] = []
-        created_cards: List[Dict[str, Any]] = []
-        appended_targets: List[Dict[str, Any]] = []
-        created_cache_items: List[tuple] = []
-
-        for r in results:
-            if r.get("error"):
-                errors.append(r["error"])
-            if r.get("adopted"):
-                adopted.append(r["adopted"])
-            if r.get("card"):
-                created_cards.append(r["card"])
-            if r.get("append"):
-                appended_targets.append(r["append"])
-            if r.get("cache_pair"):
-                created_cache_items.append(r["cache_pair"])
-
-        sync_targets: List[Dict[str, Any]] = []
-        updated_cards_objs: List[Dict[str, Any]] = []
-        if created_cards or appended_targets:
-            with STATE_LOCK:
-                doc = load_json(PROJECTS_JSON)
-                doc["categories"] = get_categories(doc)
-                projects = doc.setdefault("projects", [])
-                existing_ids = {p["id"] for p in projects}
-                previous_items = load_local_schedules() if COMMERCIAL else []
-                items = [dict(item) for item in previous_items]
-                schedules_changed = False
-                for c in reversed(created_cards):
-                    if c["id"] not in existing_ids:
-                        if COMMERCIAL and detach_legacy_schedule(c, items):
-                            schedules_changed = True
-                        projects.insert(0, c)
-                        existing_ids.add(c["id"])
-                stamp = workbench_now().strftime("%m-%d %H:%M")
-                for app in appended_targets:
-                    tcard = next((p for p in projects if p.get("id") == app["target_pid"]), None)
-                    if not tcard:
-                        errors.append(f"找不到要追加进展的卡片：{app['target_pid']}")
-                        continue
-                    tcard.setdefault("completed", []).append(f"{stamp} {app['progress_line']}")
-                    if app.get("blockers") is not None:
-                        graph = reconcile_legacy_updates_into_graph(tcard.get("action_graph"), blockers=app["blockers"], replace_blockers=True, fallback_next=tcard.get("next_actions"), fallback_blockers=tcard.get("blockers"))
-                        tcard["action_graph"] = graph
-                        tcard["next_actions"], tcard["blockers"] = project_graph_to_legacy_fields(graph)
-                    if app.get("local_file_path") and not tcard.get("local_file_path"):
-                        tcard["local_file_path"] = app["local_file_path"]
-                    if isinstance(tcard.get("linked_source"), dict):
-                        ls = tcard["linked_source"]
-                        eff_lp = (tcard.get("workspace_dir") or tcard.get("local_file_path") or "").strip()
-                        ls["last_remote_notes"] = format_structured_notes(
-                            tcard.get("background", ""),
-                            tcard.get("goal", ""),
-                            tcard.get("completed") or [],
-                            tcard.get("blockers") or [],
-                            local_file_path=eff_lp,
-                            always_include_local_path=bool(eff_lp),
-                        )
-                        ls["last_synced_at"] = time.time()
-                        sync_targets.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
-                    updated_cards_objs.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
-                doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-                if schedules_changed:
-                    write_schedule_and_projects(items, previous_items, doc)
-                else:
-                    atomic_write_json(PROJECTS_JSON, doc)
-                    PROJECTS_MD.write_text(render_projects_markdown(doc), encoding="utf-8")
-                sync_projects_to_drive_async()
-            for st in sync_targets:
-                sync_source_back_async(st)
-            for kind_c, citem in created_cache_items:
-                patch_google_cache_item_add(kind_c, citem)
-            save_remote_cache_to_disk()
-
+        result = apply_wechat_proposals(items)
         self.send_json(200, {
-            "ok": len(adopted) > 0 or not errors,
-            "adopted": adopted,
-            "adopted_indices": [r["idx"] for r in results if r.get("adopted")],
-            "created_projects": created_cards,
-            "updated_projects": updated_cards_objs,
-            "errors": errors,
+            "ok": result["ok"],
+            "adopted": result["adopted"],
+            "adopted_indices": result["adopted_indices"],
+            "created_projects": result["created_projects"],
+            "updated_projects": result["updated_projects"],
+            "errors": result["errors"],
         })
 
 
@@ -3557,7 +3702,7 @@ def main() -> None:
             if not TEST_MODE and not COMMERCIAL and PROJECTS_SAMPLE_JSON.is_file():
                 initial_state = load_json(PROJECTS_SAMPLE_JSON)
             atomic_write_json(PROJECTS_JSON, initial_state)
-            PROJECTS_MD.write_text(render_projects_markdown(initial_state), encoding="utf-8")
+            atomic_write_text(PROJECTS_MD, render_projects_markdown(initial_state))
         if COMMERCIAL:
             try:
                 with STATE_LOCK:
