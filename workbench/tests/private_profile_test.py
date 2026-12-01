@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -31,10 +32,11 @@ def exercise_case(case):
     handler.trusted_local.return_value = True
     handler.headers = Mock()
     handler.headers.get_content_type.return_value = "application/json"
-    handler.headers.get.return_value = "128"
+    handler.headers.get.side_effect = lambda name, default=None: (
+        server.CSRF_TOKEN if name == "X-CSRF-Token" else "128" if name == "Content-Length" else default)
     handler.read_body_json.return_value = {}
-    handler.handle_installation_request.side_effect = lambda path: (
-        server.WorkbenchHandler.handle_installation_request(handler, path))
+    handler.handle_installation_request.side_effect = lambda path, body: (
+        server.WorkbenchHandler.handle_installation_request(handler, path, body))
 
     def call(method, path):
         handler.path = path
@@ -253,12 +255,16 @@ def exercise_case(case):
                   patch.object(config.subprocess, "Popen", return_value=fixture_process) as child):
                 serving.start()
                 try:
+                    with urlopen(f"http://127.0.0.1:{port}/", timeout=5) as response:
+                        csrf = re.search(rb'name="workbench-csrf" content="([^"]+)"', response.read())
+                        assert csrf, "Missing CSRF meta tag"
                     body = {"kind": "task", "name": "HTTP fixture", "category": "academic",
                             "deadline_at": today, "client_key": "KEY-HTTP-FIXTURE"}
                     for _ in range(2):
                         request = Request(f"http://127.0.0.1:{port}/api/schedules/create",
                                           data=json.dumps(body).encode(),
-                                          headers={"Content-Type": "application/json"})
+                                          headers={"Content-Type": "application/json",
+                                                   "X-CSRF-Token": csrf[1].decode("ascii")})
                         with urlopen(request, timeout=5) as response:
                             result = json.load(response)
                         assert result["google"] and result["item"]["list_id"] == task_target["id"], result

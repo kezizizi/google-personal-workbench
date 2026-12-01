@@ -16,6 +16,7 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import socket
 import sys
 import threading
@@ -168,6 +169,21 @@ from commercial_google import begin as begin_google, finish as finish_google
 if COMMERCIAL:
     sys.path.insert(0, str(INSTALL_DIR))
     sys.path.insert(0, str(BASE_DIR))
+
+CSRF_TOKEN = secrets.token_urlsafe(32)
+MAX_JSON_BODY_BYTES = 12 * 1024 * 1024
+MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
+MAX_SETTINGS_BODY_BYTES = 64 * 1024
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+        "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    ),
+}
 
 
 def wechat_collection_start():
@@ -1588,6 +1604,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 
+    def end_headers(self) -> None:
+        for name, value in SECURITY_HEADERS.items():
+            self.send_header(name, value)
+        super().end_headers()
+
     def send_json(self, status: int, payload: Any) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         try:
@@ -1600,18 +1621,32 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
             LOGGER.debug("Client disconnected during send_json: %s", self.path)
 
-    def read_body_json(self) -> Dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0"))
+    def read_body_json(self, max_bytes: int = MAX_JSON_BODY_BYTES) -> Dict[str, Any]:
+        lengths = self.headers.get_all("Content-Length", [])
+        if "Transfer-Encoding" in self.headers or len(lengths) != 1:
+            raise ValueError("Expected one Content-Length and no Transfer-Encoding")
+        length = int(lengths[0])
+        if length > max_bytes:
+            raise OverflowError("Request body too large")
         if length <= 0:
-            return {}
-        raw = self.rfile.read(length).decode("utf-8")
-        return json.loads(raw)
+            raise ValueError("Expected a JSON body")
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise ValueError("Incomplete request body")
+        body = json.loads(raw.decode("utf-8"))
+        if not isinstance(body, dict):
+            raise ValueError("Expected a JSON object")
+        return body
 
-    def trusted_local(self):
+    def trusted_local(self) -> bool:
         hosts = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
-        origin = self.headers.get("Origin")
-        return (self.is_loopback_client() and self.headers.get("Host") in hosts
-                and (origin is None or origin in {"http://" + host for host in hosts}))
+        request_hosts = self.headers.get_all("Host", [])
+        origins = self.headers.get_all("Origin", [])
+        fetch_sites = self.headers.get_all("Sec-Fetch-Site", [])
+        if any(site.strip().lower() == "cross-site" for site in fetch_sites):
+            return False
+        return (self.is_loopback_client() and len(request_hosts) == 1 and request_hosts[0] in hosts
+                and (not origins or origins == ["http://" + request_hosts[0]]))
 
     def is_loopback_client(self) -> bool:
         return self.client_address[0] in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
@@ -1647,10 +1682,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         })
 
     def do_GET(self) -> None:  # noqa: N802
-        parsed = urllib.parse.urlparse(self.path)
-        if COMMERCIAL and not self.trusted_local():
+        if not self.trusted_local():
             self.send_json(403, {"error": "Use the installation's loopback address."})
             return
+        parsed = urllib.parse.urlparse(self.path)
         if not COMMERCIAL and (
             parsed.path == "/api/setup" or parsed.path.startswith("/api/setup/")
             or parsed.path == "/api/update"
@@ -1661,16 +1696,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(200, onboarding_status())
             return
         if not COMMERCIAL and parsed.path == "/api/settings":
-            if not self.trusted_local():
-                self.send_json(403, {"error": "请通过本机工作台打开设置"})
-            else:
-                self.send_json(200, private_status())
+            self.send_json(200, private_status())
             return
         if COMMERCIAL and parsed.path == "/api/setup/google-callback":
             connected = finish_google(urllib.parse.parse_qs(parsed.query))
             self.send_response(303)
             self.send_header("Location", "/?google=" + ("connected" if connected else "failed"))
-            self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             if connected:
                 CALENDARS.clear()
@@ -1757,9 +1788,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.wfile.write(b"Not found")
             return
 
-        ctype, _ = mimetypes.guess_type(str(target))
+        ctype = "text/javascript" if target.suffix == ".js" else mimetypes.guess_type(str(target))[0]
         content = target.read_bytes()
-        if rel == "index.html":
+        is_index = target == (STATIC_DIR / "index.html").resolve()
+        if is_index:
+            csrf_meta = f'<meta name="workbench-csrf" content="{CSRF_TOKEN}">'.encode("ascii")
+            content = content.replace(b"</head>", csrf_meta + b"\n</head>", 1)
             if COMMERCIAL:
                 content = content.replace(b"<body>", b'<body data-commercial="true" data-profile="commercial">', 1)
             else:
@@ -1769,15 +1803,36 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
             self.send_header("Content-Length", str(len(content)))
+            if is_index:
+                self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(content)
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
             LOGGER.debug("Client disconnected during static send: %s", self.path)
 
     def do_POST(self) -> None:  # noqa: N802
-        parsed = urllib.parse.urlparse(self.path)
-        if COMMERCIAL and not self.trusted_local():
+        if not self.trusted_local():
             self.send_json(403, {"error": "Use the installation's loopback address."})
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.send_json(415, {"error": "Expected application/json."})
+            return
+        token = self.headers.get("X-CSRF-Token", "")
+        if not secrets.compare_digest(token.encode("latin-1"), CSRF_TOKEN.encode("ascii")):
+            self.send_json(403, {"error": "Invalid CSRF token."})
+            return
+        parsed = urllib.parse.urlparse(self.path)
+        installation_route = (
+            parsed.path.startswith("/api/setup/") or parsed.path == "/api/update"
+            if COMMERCIAL else parsed.path.startswith("/api/settings/")
+        )
+        try:
+            body = self.read_body_json(MAX_SETTINGS_BODY_BYTES if installation_route else MAX_JSON_BODY_BYTES)
+        except OverflowError:
+            self.send_json(413, {"error": "Request body too large."})
+            return
+        except (ValueError, RecursionError):
+            self.send_json(400, {"error": "无法读取请求"})
             return
         if not COMMERCIAL and (
             parsed.path == "/api/setup" or parsed.path.startswith("/api/setup/")
@@ -1788,18 +1843,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if GOOGLE_CONFIG_ERROR and parsed.path == "/api/source/update":
             self.send_json(503, {"error": GOOGLE_CONFIG_ERROR})
             return
-        if COMMERCIAL and self.headers.get_content_type() != "application/json":
-            self.send_json(415, {"error": "Expected application/json."})
+        if COMMERCIAL and installation_route:
+            self.handle_installation_request(parsed.path, body)
             return
-        if COMMERCIAL and (parsed.path.startswith("/api/setup/") or parsed.path == "/api/update"):
-            self.handle_installation_request(parsed.path)
-            return
-        if not COMMERCIAL and parsed.path.startswith("/api/settings/"):
+        if installation_route:
             action = parsed.path.removeprefix("/api/settings/")
-            if not self.trusted_local() or action not in {"messages", "ai", "orca", "credential", "timezone", "brief", "install-skill"}:
+            if action not in {"messages", "ai", "orca", "credential", "timezone", "brief", "install-skill"}:
                 self.send_json(403, {"error": "私用设置不提供此操作"})
                 return
-            self.handle_installation_request(parsed.path)
+            self.handle_installation_request(parsed.path, body)
             return
         test_allowed = {
             "/api/projects/upsert", "/api/categories/upsert", "/api/dispatch/log",
@@ -1818,15 +1870,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if TEST_MODE and parsed.path not in test_allowed:
             self.send_json(403, {"error": "该操作在隔离测试实例中不可用。"})
             return
-        try:
-            body = self.read_body_json()
-            if not isinstance(body, dict):
-                self.send_json(400, {"error": "请求格式不正确"})
-                return
-        except Exception:
-            self.send_json(400, {"error": "无法读取请求"})
-            return
-
         state_handlers = {
             "/api/projects/upsert": self.handle_project_upsert,
             "/api/local-schedules/upsert": self.handle_local_schedule_upsert,
@@ -1894,16 +1937,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         else:
             self.send_json(404, {"error": "Unknown API endpoint"})
 
-    def handle_installation_request(self, path):
-        if self.headers.get_content_type() != "application/json":
-            self.send_json(415, {"error": "Expected application/json."})
-            return
+    def handle_installation_request(self, path: str, body: Dict[str, Any]) -> None:
         try:
-            if not 0 < int(self.headers.get("Content-Length", "0")) <= 65536:
-                raise ValueError("Invalid request size.")
-            body = self.read_body_json()
-            if not isinstance(body, dict):
-                raise ValueError("Expected a JSON object.")
             action = path.rsplit("/", 1)[-1]
             if action == "update":
                 if TEST_MODE:
@@ -2094,6 +2129,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             raw_bytes = base64.b64decode(b64_data)
         except Exception as exc:
             self.send_json(400, {"error": f"Base64 解码失败: {exc}"})
+            return
+        if len(raw_bytes) > MAX_ATTACHMENT_BYTES:
+            self.send_json(413, {"error": "Attachment exceeds the 8 MiB limit."})
             return
 
         safe_pid = re.sub(r"[^A-Za-z0-9_-]", "", pid) or "COMMON"
@@ -2496,6 +2534,13 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     def handle_project_upsert(self, body: Dict[str, Any]) -> None:
         action = body.get("action", "update")
+        if action == "create":
+            pid = body["id"] if "id" in body else f"TASK-{uuid.uuid4().hex[:10]}"
+            if not isinstance(pid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", pid):
+                self.send_json(400, {"error": "Invalid project id."})
+                return
+        else:
+            pid = (body.get("id") or "").strip()
         actor = (body.get("actor") or "user").strip().lower()
         coerced_to_verify = False
         sync_source_target: Optional[Dict[str, Any]] = None
@@ -2511,7 +2556,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             categories = get_categories(doc)
             doc["categories"] = categories
             projects = doc.setdefault("projects", [])
-            pid = (body.get("id") or "").strip()
 
             if action == "create_from_source":
                 kind = (body.get("kind") or "").strip()
@@ -2603,8 +2647,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 projects.insert(0, new_item)
                 saved_project_copy = json.loads(json.dumps(new_item, ensure_ascii=False))
             elif action == "create":
-                if not pid:
-                    pid = f"TASK-{uuid.uuid4().hex[:10]}"
                 existing = next((project for project in projects if project.get("id") == pid), None)
                 if existing:
                     self.send_json(200, {"ok": True, "id": pid, "project": existing})
@@ -3526,18 +3568,24 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
         self.send_json(200, {"ok": True, "kind": kind, "id": item_id, "remote_deleted": True})
 
     def handle_handoff_save(self, body: Dict[str, Any]) -> None:
-        pid = (body.get("project_id") or "GENERAL").strip()
+        pid = body.get("project_id", "GENERAL")
+        if not isinstance(pid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pid):
+            self.send_json(400, {"error": "Invalid project_id."})
+            return
         agent = (body.get("agent") or "External").strip()
         content = (body.get("content") or "").strip()
         append_progress = bool(body.get("append_progress", True))
         if not content:
             self.send_json(400, {"error": "content is required"})
             return
-
         HANDOFF_DIR.mkdir(parents=True, exist_ok=True)
         stamp = workbench_now().strftime("%Y-%m-%d_%H%M")
         safe_agent = re.sub(r"[^A-Za-z0-9_-]", "", agent) or "Agent"
-        fpath = HANDOFF_DIR / f"{stamp}_{pid}_{safe_agent}.md"
+        handoff_root = HANDOFF_DIR.resolve()
+        fpath = (handoff_root / f"{stamp}_{pid}_{safe_agent}.md").resolve()
+        if not fpath.is_relative_to(handoff_root):
+            self.send_json(400, {"error": "Invalid handoff path."})
+            return
         fpath.write_text(f"# \u5916\u90e8 Agent \u56de\u586b\u5f52\u6863\uff5c{pid}\uff08{agent}\uff09\n\n> \u65f6\u95f4\uff1a{workbench_now().strftime('%Y-%m-%d %H:%M:%S')}\n\n{content}\n", encoding="utf-8")
 
         upload_note = "仅本地保存"

@@ -63,8 +63,9 @@ function escape(text) {
 }
 
 async function request(path, body) {
+  const csrf = document.querySelector('meta[name="workbench-csrf"]')?.content || "";
   const response = await fetch(path, body === undefined ? {} : {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+    method: "POST", headers: {"Content-Type": "application/json", "X-CSRF-Token": csrf}, body: JSON.stringify(body),
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.error || response.statusText);

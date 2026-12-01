@@ -211,9 +211,10 @@ async function apiGet(url) {
 }
 
 async function apiPost(url, body) {
+  const csrf = document.querySelector('meta[name="workbench-csrf"]')?.content || "";
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
     body: JSON.stringify(body),
   });
   const data = await res.json();
@@ -717,8 +718,8 @@ function renderProposed() {
         <span class="meta-text"> · ${escapeHtml(p.provenance || "")}</span>
       </div>
       <div style="display:flex;gap:6px;">
-        <button class="btn btn-primary btn-sm" data-accept="${p.id}">纳管</button>
-        <button class="btn btn-ghost btn-sm" data-dismiss="${p.id}">忽略</button>
+        <button class="btn btn-primary btn-sm" data-accept="${escapeHtml(p.id)}">纳管</button>
+        <button class="btn btn-ghost btn-sm" data-dismiss="${escapeHtml(p.id)}">忽略</button>
       </div>
     `;
     row.querySelector(`[data-accept]`).addEventListener("click", (ev) => {
