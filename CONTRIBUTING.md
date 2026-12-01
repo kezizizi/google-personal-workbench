@@ -15,8 +15,9 @@ From the repository root, start the local server with:
 python workbench/server.py
 ```
 
-The default server address is `http://127.0.0.1:19065/`. Keep it bound to
-loopback; do not expose it to a network.
+Open the loopback address printed at startup. The portable profile selects an
+available port by default. See [DEVELOPMENT.md](DEVELOPMENT.md) for repository
+workflows and isolated test instances.
 
 ## Tests and release validation
 
@@ -24,7 +25,7 @@ Build and test the source archive from the repository root:
 
 ```powershell
 python scripts/package_release.py .\dist\source.zip
-python workbench/tests/commercial_release_test.py .\dist\source.zip
+python workbench/tests/release_acceptance_test.py .\dist\source.zip
 python workbench/tests/private_profile_test.py
 ```
 
@@ -35,8 +36,8 @@ For full Windows binary packaging and validation, use Python 3.10 or later and
 the selected packager in the same environment:
 
 ```powershell
-.\build_commercial_release.ps1 -Packager PyInstaller -Python C:\path\to\python.exe -OutputPath .\dist\commercial.zip
-python workbench/tests/commercial_release_test.py .\dist\commercial.zip
+.\build_compiled_release.ps1 -Packager PyInstaller -Python C:\path\to\python.exe -OutputPath .\dist\compiled.zip
+python workbench/tests/release_acceptance_test.py .\dist\compiled.zip
 ```
 
 Replace `PyInstaller` with `Nuitka` when validating the Nuitka build.

@@ -315,17 +315,17 @@ def exercise_case(case):
             with patch.object(onboarding, "_legacy_model_lookup", fake_lookup):
                 blocked = onboarding.migrate_private_model()
                 assert blocked["state"] == "unsupported_mode" and not blocked["ok"], blocked
-            with (patch.object(onboarding, "COMMERCIAL", True), patch.object(onboarding, "TEST_MODE", False),
+            with (patch.object(onboarding, "PORTABLE", True), patch.object(onboarding, "TEST_MODE", False),
                   patch.object(onboarding, "_legacy_model_lookup", fake_lookup)):
                 blocked_profile = onboarding.migrate_private_model()
                 assert blocked_profile["state"] == "unsupported_profile", blocked_profile
-            with (patch.object(onboarding, "COMMERCIAL", False), patch.object(onboarding, "TEST_MODE", False),
+            with (patch.object(onboarding, "PORTABLE", False), patch.object(onboarding, "TEST_MODE", False),
                   patch.object(onboarding, "SETTINGS", fake_settings),
                   patch.object(onboarding, "CONFIG", Path(tmpdir)),
                   patch.object(onboarding, "_legacy_model_lookup", lambda names: "")):
                 missing = onboarding.migrate_private_model()
                 assert missing["state"] == "no_legacy" and not missing["applied"], missing
-            with (patch.object(onboarding, "COMMERCIAL", False), patch.object(onboarding, "TEST_MODE", False),
+            with (patch.object(onboarding, "PORTABLE", False), patch.object(onboarding, "TEST_MODE", False),
                   patch.object(onboarding, "SETTINGS", fake_settings),
                   patch.object(onboarding, "CONFIG", Path(tmpdir)),
                   patch.object(onboarding, "_legacy_model_lookup", fake_lookup)):
@@ -359,9 +359,16 @@ class Profiles(unittest.TestCase):
                 subprocess.run([sys.executable, str(runner), "missing"], cwd=app,
                                env={**env, **private_selector}, check=True)
             (app / "VERSION").write_text("0.2.4", encoding="utf-8")
+            for selector in ({"WORKBENCH_PROFILE": "commercial"}, {"WORKBENCH_COMMERCIAL": "1"}):
+                subprocess.run([sys.executable, "-c", (
+                    "import config; assert config.WORKBENCH_PROFILE == 'portable'; "
+                    "assert config.DATA_DIR == config.APP_DIR.parent / 'data'; "
+                    "assert config.BRIEFS_DIR == config.DATA_DIR / 'briefs'; "
+                    "assert config.WECHAT_DIR == config.DATA_DIR / 'inbox/wechat'"
+                )], cwd=app, env={**env, **selector}, check=True)
             env["WORKBENCH_MODE"] = "test"
             subprocess.run([sys.executable, "-c", (
-                "import config, server; assert config.COMMERCIAL; "
+                "import config, server; assert config.PORTABLE; "
                 "assert config.DATA_DIR == config.APP_DIR / '.workbench-test' / str(config.PORT); "
                 "assert server.normalize_dispatch_channel('group_chat') == 'direct_chat'"
             )], cwd=app, env=env, check=True)
@@ -373,7 +380,7 @@ class Profiles(unittest.TestCase):
                 data[key] = {name: f"synthetic-{key}-{i}" for i, name in enumerate(data[key])}
             write_json(app / ".workbench-test/18785/config/google_config.json", data)
             subprocess.run([sys.executable, str(runner), "configured"], cwd=app, env=env, check=True)
-            for profile in ("commercial", "private"):
+            for profile in ("portable", "private"):
                 env["WORKBENCH_PROFILE"] = profile
                 for port in ("18765", "19065", "12131"):
                     env["WORKBENCH_PORT"] = port
@@ -432,7 +439,7 @@ class Profiles(unittest.TestCase):
                 "assert 'decoy-skill' not in names, names\n"
                 "print('SKILL_DISCOVERY_OK', len(names))\n"
             )
-            for profile in ("private", "commercial"):
+            for profile in ("private", "portable"):
                 env = dict(base_env, WORKBENCH_PROFILE=profile, WORKBENCH_PORT="18795")
                 result = subprocess.run([sys.executable, "-c", normal_code], cwd=app, env=env,
                                         capture_output=True, text=True)
@@ -476,9 +483,9 @@ class Profiles(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("SKILL_CACHE_REFRESH_OK", result.stdout)
 
-    def test_commercial_archive_allowlist(self):
+    def test_portable_archive_allowlist(self):
         with tempfile.TemporaryDirectory(prefix="dual-profile-archive-") as tmp:
-            archive = Path(tmp) / "commercial.zip"
+            archive = Path(tmp) / "portable.zip"
             subprocess.run([sys.executable, "scripts/package_release.py", str(archive)], cwd=ROOT, check=True)
             for path in Path(tmp).glob("*.zip"):
                 with zipfile.ZipFile(path) as package:
@@ -487,7 +494,8 @@ class Profiles(unittest.TestCase):
                     if path.name.startswith("workbench-app-"):
                         assert {"licenses/LICENSE", "licenses/NOTICE"}.issubset(names)
                     else:
-                        assert {"LICENSE", "NOTICE", "app/licenses/LICENSE", "app/licenses/NOTICE",
+                        assert {"LICENSE", "NOTICE", "launcher.py", "app/licenses/LICENSE", "app/licenses/NOTICE",
+                                "app/workbench/google_oauth.py",
                                 "app/workbench/google_health.py",
                                 "app/workbench/wechat_auto_apply.py"}.issubset(names)
                         result = subprocess.run(

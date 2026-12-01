@@ -1,7 +1,7 @@
 param(
     [ValidateSet("Nuitka", "PyInstaller")][string]$Packager = "Nuitka",
     [string]$Python = "python",
-    [string]$OutputPath = (Join-Path $PSScriptRoot "dist\workbench-commercial.zip")
+    [string]$OutputPath = (Join-Path $PSScriptRoot "dist\workbench-compiled.zip")
 )
 
 $ErrorActionPreference = "Stop"

@@ -1,0 +1,56 @@
+name: Windows CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile Python sources
+        shell: pwsh
+        run: |
+          $sources = git ls-files -- '*.py'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m py_compile @sources
+
+      - name: Run local unit and integration tests
+        shell: pwsh
+        env:
+          WORKBENCH_MODE: test
+          WORKBENCH_PROFILE: private
+        run: |
+          $tests = @(
+            "default_profile_test.py",
+            "private_profile_test.py",
+            "security_hardening_test.py",
+            "google_health_test.py",
+            "state_write_lock_test.py",
+            "updater_sources_test.py",
+            "orca_agent_compat_test.py",
+            "wechat_auto_apply_test.py",
+            "wechat_chunked_analysis_test.py",
+            "daily_brief_test.py",
+            "feedback_19065_test.py"
+          )
+          foreach ($test in $tests) {
+            Write-Host "Running $test"
+            python "workbench/tests/$test"
+            if ($LASTEXITCODE -ne 0) { throw "Failed: $test" }
+          }
+
+      - name: Verify the portable source package
+        shell: pwsh
+        run: |
+          python scripts/package_release.py dist/source.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python workbench/tests/release_acceptance_test.py dist/source.zip

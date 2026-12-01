@@ -18,7 +18,7 @@ import google_health
 
 from config import (
     CACHE_LOCK,
-    COMMERCIAL,
+    PORTABLE,
     effective_time_zone,
     normalize_schedule_time,
     workbench_now,
@@ -737,7 +737,7 @@ def sync_source_back_async(project: Dict[str, Any]) -> bool:
                                 cmd.extend(["--end", e_val])
                             if s_val and len(s_val) == 10:
                                 cmd.append("--all-day")
-                            elif COMMERCIAL and (zone := getattr(effective_time_zone(), "key", None)):
+                            elif PORTABLE and (zone := getattr(effective_time_zone(), "key", None)):
                                 cmd.extend(["--time-zone", zone])
                         rc, out, err = _run_source_cmd_with_retry(cmd, timeout=25, retries=2)
                         if rc != 0:
@@ -752,7 +752,7 @@ def sync_source_back_async(project: Dict[str, Any]) -> bool:
                                 end_at=str(ls.get("end_at") or "") if ls.get("sync_time_pending") else None,
                                 location=str(ls.get("location") or "") if ls.get("sync_location_pending") else None,
                             )
-                elif kind == "task" and (COMMERCIAL or GTASKS_CLI.exists()):
+                elif kind == "task" and (PORTABLE or GTASKS_CLI.exists()):
                     cmd = [PYTHON_EXE, str(GTASKS_CLI), "update", "--list", container_id, "--task-id", item_id, "--notes", notes_text]
                     if title:
                         cmd.extend(["--title", title])
@@ -942,9 +942,9 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                         for raw_bucket in ["overdue", "today", "next_48h", "within_14d", "within_7d", "no_due"]:
                             for t in raw_t.get("buckets", {}).get(raw_bucket, []):
                                 ltitle = t.get("list_title") or "我的任务"
-                                if not COMMERCIAL and t.get("list_id") not in task_names:
+                                if not PORTABLE and t.get("list_id") not in task_names:
                                     continue
-                                if not COMMERCIAL:
+                                if not PORTABLE:
                                     ltitle = task_names[t["list_id"]]
                                 due_d = t.get("due_date")
                                 bucket = raw_bucket
@@ -965,7 +965,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                                     "due_date": due_d,
                                     "notes": t.get("notes") or "",
                                 })
-                        counts = raw_t.get("counts", {}) if COMMERCIAL else _recompute_task_counts(flat_items)
+                        counts = raw_t.get("counts", {}) if PORTABLE else _recompute_task_counts(flat_items)
                         return {"counts": counts, "items": flat_items}, None
                     except json.JSONDecodeError as exc:
                         last_err = f"Tasks JSON 解析失败: {exc}"
@@ -978,7 +978,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
 
         task_names = {list_id: name for name, list_id in TASK_LISTS.items()}
         calendar_inventory_ok = True
-        if COMMERCIAL and gcal_bin and not CALENDARS:
+        if PORTABLE and gcal_bin and not CALENDARS:
             rc, out, err = run_cmd([gcal_bin, "readonly", "calendars", "--json"], timeout=20)
             try:
                 if rc:

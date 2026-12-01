@@ -1,4 +1,4 @@
-"""Exercise a fresh source checkout with no workbench environment variables."""
+"""Exercise a fresh source checkout without workbench settings or external CLIs."""
 
 import http.client
 import json
@@ -44,8 +44,9 @@ class DefaultProfile(unittest.TestCase):
                                                           "GEMINI_DAILY_BRIEF_SOP.md"))
             before = set(checkout.rglob("*"))
             env = {key: value for key, value in os.environ.items()
-                   if key.upper() in {"SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP"}}
-            env.update(HOME=str(home), USERPROFILE=str(home))
+                   if key.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP"}}
+            # Use an empty search directory so host-installed tools stay out of the fixture.
+            env.update(HOME=str(home), USERPROFILE=str(home), PATH=str(home))
             log = root / "server.log"
             with log.open("wb") as output, subprocess.Popen(
                 [sys.executable, "workbench/server.py"], cwd=checkout,
@@ -65,12 +66,15 @@ class DefaultProfile(unittest.TestCase):
                     status, body = request(port, "/api/health")
                     self.assertEqual(status, 200, body)
                     self.assertEqual(json.loads(body), {
-                        "ok": True, "mode": "production", "profile": "commercial",
+                        "ok": True, "mode": "production", "profile": "portable",
                         "port": port, "port_source": "auto",
                     })
                     status, body = request(port, "/api/setup")
                     self.assertEqual(status, 200, body)
                     setup = json.loads(body)
+                    self.assertIs(setup["google_linked"], False)
+                    self.assertIs(setup["orca_available"], False)
+                    self.assertIs(setup["wechat_available"], False)
                     self.assertEqual(setup["settings"]["message_source"], "manual")
                     self.assertEqual(setup["settings"]["owner_name"], "\u7528\u6237")
                     self.assertFalse(setup["settings"].get("complete", False))

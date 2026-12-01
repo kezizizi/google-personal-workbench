@@ -18,13 +18,13 @@ from urllib.parse import urlsplit
 from ctypes import wintypes
 from pathlib import Path
 
-from config import (BASE_DIR, COMMERCIAL, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, INSTALL_DIR, PORT, PORTABLE_INSTALL,
+from config import (BASE_DIR, PORTABLE, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, INSTALL_DIR, PORT, PORTABLE_INSTALL,
                     SOURCE_CATEGORY_MAP, TEST_MODE, WECHAT_COLLECTOR, SCRIPTS_DIR, effective_time_zone,
                     get_gcalendar_bin, get_gdrive_bin, get_orca_bin, google_tasks_available, named_time_zone)
 from storage import atomic_write_json, load_json
 
-CONFIG = DATA_DIR / ("config" if COMMERCIAL else "01_state/preferences")
-SETTINGS = CONFIG / ("onboarding.json" if COMMERCIAL else "settings.json")
+CONFIG = DATA_DIR / ("config" if PORTABLE else "01_state/preferences")
+SETTINGS = CONFIG / ("onboarding.json" if PORTABLE else "settings.json")
 ROUTING = CONFIG / "agent_routing.json"
 DEMO_WORKSPACE = (INSTALL_DIR if PORTABLE_INSTALL else DATA_DIR) / "demo-workspace"
 # 设置页展示的助手（规范标识）。Claude Code 是 Claude 的 CLI 入口，工作台侧两者
@@ -105,11 +105,11 @@ def dpapi(raw, decrypt=False):
 def settings(*, include_env=True):
     with LOCK:
         defaults = {"brief_mode": "daily", "brief_time": "09:00", "owner_name": "用户",
-                    "message_source": "manual" if COMMERCIAL else "wechat"}
+                    "message_source": "manual" if PORTABLE else "wechat"}
         if SETTINGS.exists():
             value = load_json(SETTINGS)
         else:
-            value = {} if COMMERCIAL else {"tools": list(PRIVATE_ASSISTANTS)}
+            value = {} if PORTABLE else {"tools": list(PRIVATE_ASSISTANTS)}
         result = {**defaults, **value}
         configured_owner = os.environ.get("WORKBENCH_OWNER", "").strip() if include_env else ""
         saved_owner = result["owner_name"]
@@ -233,11 +233,11 @@ def plan_private_model_migration(lookup=None, current=None, stored_keys=None):
 def migrate_private_model(*, dry_run=False, lookup=None):
     """Idempotently migrate the legacy private model config into the settings page.
 
-    Private profile only; commercial packages and isolated previews never touch
+    Private profile only; portable packages and isolated previews never touch
     private credentials. The raw key is written through DPAPI and is never
     returned, logged or printed — reports carry only a fingerprint.
     """
-    if COMMERCIAL:
+    if PORTABLE:
         return {"ok": False, "state": "unsupported_profile",
                 "error": "私用主力模型迁移仅适用于私用档位"}
     if TEST_MODE:
@@ -397,7 +397,7 @@ def install_skill(target_root=""):
 
 
 def status():
-    from commercial_google import linked
+    from google_oauth import linked
     from llm_service import effective_model_label
 
     with LOCK:
@@ -407,10 +407,10 @@ def status():
         return {
             "settings": preferences, "catalog": {k: bool(v[0]) for k, v in AI.items()},
             "model_label": effective_model_label(),
-            "google_linked": COMMERCIAL and linked(preferences, credentials),
+            "google_linked": PORTABLE and linked(preferences, credentials),
             "time_zone": getattr(effective_time_zone(preferences), "key", None),
             "roles": ROLES, "preset": PRESET, "routing": routing,
-            "keys": list(credentials), "wechat_available": (bool(discover_wechat()) if COMMERCIAL
+            "keys": list(credentials), "wechat_available": (bool(discover_wechat()) if PORTABLE
                 else not TEST_MODE and WECHAT_COLLECTOR.with_name("wechat_config.json").is_file()),
             "orca_available": bool(get_orca_bin()), "orca_enabled": settings().get("orca", False),
             "demo_workspace": str(DEMO_WORKSPACE),
@@ -471,7 +471,7 @@ def save_step(step, body):
         requested = body.get("wechat") is True
         wants_automation = body.get("automation") is True
         warning = ""
-        if COMMERCIAL:
+        if PORTABLE:
             # 发行版必须探测外置采集工具；工具缺失时如实降级为手动，并给出明确提示，
             # 不能把用户勾选的自动化静默存成 false。
             cli = discover_wechat() if requested else None
@@ -485,7 +485,7 @@ def save_step(step, body):
             elif requested:
                 warning = "未找到本机微信采集工具，已改为手动建卡；安装采集工具后可重新开启自动整理。"
         else:
-            # 私用档沿用本机微信采集脚本，不走 commercial 的外置 CLI 探测。
+            # 私用档沿用本机微信采集脚本，不走 portable 的外置 CLI 探测。
             # 旧逻辑用 cli（此处恒为 None）参与判断，导致用户勾选的自动化永远存成 false。
             wechat_enabled = requested
             automation = bool(requested and wants_automation)
@@ -496,7 +496,7 @@ def save_step(step, body):
         result = {
             "wechat": wechat_enabled,
             "automation": automation,
-            "fallback": bool(COMMERCIAL and requested and not cli),
+            "fallback": bool(PORTABLE and requested and not cli),
         }
         if warning:
             result["warning"] = warning
@@ -574,7 +574,7 @@ def save_step(step, body):
         if len(secret) > 4096 or any(not 32 < ord(char) < 127 for char in secret):
             raise ValueError("密钥格式无效。")
         if TEST_MODE:
-            if not COMMERCIAL and provider == "OpenAI 兼容" and not secret:
+            if not PORTABLE and provider == "OpenAI 兼容" and not secret:
                 model = str(body.get("builtin_model") or "").strip()
                 if not model or len(model) > 120:
                     raise ValueError("请输入模型名称。")
@@ -610,7 +610,7 @@ def save_step(step, body):
         if mode not in {"local", "google"}:
             raise ValueError("Invalid schedule mode.")
         if mode == "google":
-            from commercial_google import linked
+            from google_oauth import linked
             if not linked():
                 raise ValueError("请先授权全部 Google 服务。")
         update_settings(step=4, schedule_mode=mode)

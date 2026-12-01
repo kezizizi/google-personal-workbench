@@ -10,9 +10,9 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BOOTSTRAP = ("setup.py", "updater.py", "初始化配置.bat", "检查更新.bat")
+BOOTSTRAP = ("launcher.py", "updater.py", "初始化配置.bat", "检查更新.bat")
 TEMPLATES = ("config/agent_routing.example.json", "config/dispatch_prompt.md")
-MODULES = ("action_graph", "attachment_binder", "commercial_google", "config", "dispatch_history",
+MODULES = ("action_graph", "attachment_binder", "google_oauth", "config", "dispatch_history",
            "dsh_dispatch", "google_health", "google_sync", "llm_service", "onboarding", "orca_service",
            "server", "storage", "system_picker", "wechat_auto_apply")
 STATIC = ("action_canvas.js", "app.js", "icons.js", "index.html", "onboarding.css", "onboarding.js", "styles.css", "time_zone.js")
@@ -30,7 +30,7 @@ def add_file(entries, source, name, root):
     if (PRIVATE_FILES.intersection(parts)
             or {"tests", ".workbench-test", "00_profile", "01_state", "02_inbox",
                 "03_daily_briefs", "05_dispatch_logs"}.intersection(parts)):
-        raise ValueError(f"Private file in commercial archive: {name}")
+        raise ValueError(f"Private file in portable archive: {name}")
     if not source.is_file() or not source.resolve().is_relative_to(root.resolve()):
         raise ValueError(f"Invalid archive input: {source}")
     for item in (source, *source.parents):
@@ -92,12 +92,14 @@ def main():
     add_file(entries, ROOT / "workbench/register_startup.ps1", "register_startup.ps1", ROOT)
     write_zip(args.output, entries, ("data",))
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    flavor = "compiled" if args.binary else "source"
-    update = args.output.with_name(f"workbench-app-{version}-{flavor}.zip")
+    channel = "compiled" if args.binary else "source"
+    update = args.output.with_name(f"workbench-app-{version}-{channel}.zip")
     write_zip(update, app)
-    manifest = {"version": version, "url": update.name, "sha256": hashlib.sha256(update.read_bytes()).hexdigest()}
-    args.output.with_name("version.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"Release ZIP: {args.output}\nUpdate ZIP: {update}")
+    manifest = {"version": version, "channel": channel, "url": update.name,
+                "sha256": hashlib.sha256(update.read_bytes()).hexdigest()}
+    feed = args.output.with_name(f"version-{channel}.json")
+    feed.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(f"Release ZIP: {args.output}\nUpdate ZIP: {update}\nUpdate manifest: {feed}")
 
 
 if __name__ == "__main__":

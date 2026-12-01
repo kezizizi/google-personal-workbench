@@ -26,11 +26,17 @@ def app_root(tmp: Path) -> Path:
     return tmp
 
 
-def check_defaults() -> None:
-    assert len(updater.DEFAULT_SOURCES) >= 2, updater.DEFAULT_SOURCES
-    first, second = updater.DEFAULT_SOURCES[:2]
-    assert "github.com" in first and first.endswith("/releases/latest/download/version.json"), first
-    assert "gh-proxy.com" in second and second.endswith("/releases/latest/download/version.json"), second
+def check_defaults(tmp: Path) -> None:
+    base = "https://github.com/kezizizi/google-personal-workbench/releases/latest/download/"
+    executable = tmp / "app/workbench.exe"
+    with patch.dict(os.environ, {"WORKBENCH_UPDATE_URL": "", "WORKBENCH_UPDATE_MIRROR": "0"}):
+        assert updater.feed_urls(tmp) == (base + "version-source.json",)
+        executable.touch()
+        compiled = base + "version-compiled.json"
+        assert updater.feed_urls(tmp) == (compiled,)
+        with patch.dict(os.environ, {"WORKBENCH_UPDATE_MIRROR": "1"}):
+            assert updater.feed_urls(tmp) == (compiled, "https://gh-proxy.com/" + compiled)
+        executable.unlink()
 
 
 def check_override(tmp: Path) -> None:
@@ -42,12 +48,29 @@ def check_override(tmp: Path) -> None:
         assert updater.feed_urls(tmp) == ("https://a.invalid/version.json", "https://b.invalid/version.json")
     with patch.dict(os.environ, {"WORKBENCH_UPDATE_URL": "https://c.invalid/version.json"}):
         assert updater.feed_urls(tmp) == ("https://c.invalid/version.json",)
+    env_file.write_text("WORKBENCH_UPDATE_MIRROR=1\n", encoding="utf-8")
+    with patch.dict(os.environ, {"WORKBENCH_UPDATE_URL": "", "WORKBENCH_UPDATE_MIRROR": ""}):
+        primary, mirror = updater.feed_urls(tmp)
+        assert mirror == "https://gh-proxy.com/" + primary
+    with patch.dict(os.environ, {"WORKBENCH_UPDATE_URL": "", "WORKBENCH_UPDATE_MIRROR": "0"}):
+        assert updater.feed_urls(tmp) == (primary,)
+
+
+def check_mismatched_channel(tmp: Path) -> None:
+    for release in ({"channel": "compiled"}, {}):
+        with patch.object(updater, "fetch", return_value=json.dumps(release).encode()) as fetch:
+            result = updater.check(tmp, manifest=PRIMARY, stage=True, daily=True)
+        assert result["available"] is False and result["staged"] is False, result
+        fetch.assert_called_once()
+        assert not (tmp / "data/.update-pending").exists()
+        assert not (tmp / "data/.update-notified").exists()
 
 
 def check_fallback(tmp: Path) -> None:
     archive = b"mock update archive"
     digest = hashlib.sha256(archive).hexdigest()
-    release = {"version": "0.3.0", "url": "workbench-app-0.3.0-source.zip", "sha256": digest}
+    release = {"version": "0.3.0", "channel": "source",
+               "url": "workbench-app-0.3.0-source.zip", "sha256": digest}
     calls = []
 
     def fake_fetch(url, limit, allow_file=False):
@@ -81,10 +104,11 @@ def check_fallback(tmp: Path) -> None:
 
 
 def main() -> int:
-    check_defaults()
     with tempfile.TemporaryDirectory(prefix="wb-updater-sources-") as folder:
         tmp = app_root(Path(folder))
+        check_defaults(tmp)
         check_override(tmp)
+        check_mismatched_channel(tmp)
         check_fallback(tmp)
     print("UPDATER_SOURCES_OK", flush=True)
     return 0

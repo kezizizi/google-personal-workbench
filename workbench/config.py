@@ -29,13 +29,16 @@ COMPILED = "__compiled__" in globals()
 APP_DIR = Path(sys.argv[0]).resolve().parent if FROZEN or COMPILED else WORKBENCH_DIR.parent
 BASE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 PORTABLE_INSTALL = APP_DIR.name.lower() == "app" and (APP_DIR / "VERSION").is_file()
+# Legacy WORKBENCH_COMMERCIAL=1 installations already use the default profile.
 WORKBENCH_PROFILE = os.environ.get("WORKBENCH_PROFILE") or (
-    "private" if os.environ.get("WORKBENCH_PRIVATE") == "1" else "commercial"
+    "private" if os.environ.get("WORKBENCH_PRIVATE") == "1" else "portable"
 )
-if WORKBENCH_PROFILE not in {"private", "commercial"}:
-    raise SystemExit("WORKBENCH_PROFILE must be private or commercial")
-COMMERCIAL = WORKBENCH_PROFILE == "commercial"
-INSTALL_DIR = APP_DIR.parent if COMMERCIAL and PORTABLE_INSTALL else APP_DIR
+if WORKBENCH_PROFILE == "commercial":
+    WORKBENCH_PROFILE = "portable"
+if WORKBENCH_PROFILE not in {"private", "portable"}:
+    raise SystemExit("WORKBENCH_PROFILE must be private or portable")
+PORTABLE = WORKBENCH_PROFILE == "portable"
+INSTALL_DIR = APP_DIR.parent if PORTABLE and PORTABLE_INSTALL else APP_DIR
 INSTALL_DATA = INSTALL_DIR / "data"
 WORKBENCH_MODE = os.environ.get("WORKBENCH_MODE", "production")
 if WORKBENCH_MODE not in {"production", "test"}:
@@ -86,7 +89,7 @@ def normalize_schedule_time(value: str) -> str:
     return value.isoformat(timespec="seconds")
 
 
-if not COMMERCIAL:
+if not PORTABLE:
     PRODUCTION_DATA_DIR = APP_DIR
 elif PORTABLE_INSTALL:
     PRODUCTION_DATA_DIR = INSTALL_DATA
@@ -97,7 +100,7 @@ else:
 
 
 # Process variables take precedence over the optional installation-local .env.
-env_path = (PRODUCTION_DATA_DIR if COMMERCIAL else BASE_DIR) / ".env"
+env_path = (PRODUCTION_DATA_DIR if PORTABLE else BASE_DIR) / ".env"
 if not TEST_MODE and env_path.is_file():
     for line in env_path.read_text(encoding="utf-8-sig").splitlines():
         key, sep, value = line.strip().partition("=")
@@ -144,15 +147,15 @@ def _resolve_port() -> Tuple[int, str]:
             raise SystemExit("WORKBENCH_PORT must be between 1 and 65535")
         if TEST_MODE and (requested_port < TEST_PORT_RANGE_START or requested_port in RESERVED_PORTS):
             raise SystemExit("Test instances require a non-reserved port from 18766 upward.")
-        if COMMERCIAL and requested_port in RESERVED_PORTS:
-            raise SystemExit("The commercial installation requires a separate port.")
+        if PORTABLE and requested_port in RESERVED_PORTS:
+            raise SystemExit("The portable installation requires a separate port.")
         return requested_port, "env"
-    if COMMERCIAL and not TEST_MODE:
+    if PORTABLE and not TEST_MODE:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             candidate = probe.getsockname()[1]
         if candidate in RESERVED_PORTS:
-            raise SystemExit("Set WORKBENCH_PORT to a free commercial port.")
+            raise SystemExit("Set WORKBENCH_PORT to a free portable port.")
         return candidate, "auto"
     if not TEST_MODE:
         return DEFAULT_PORT, "default"
@@ -185,8 +188,8 @@ LOG_FILE = DATA_DIR / "01_state" / "workbench.log"
 REMOTE_CACHE_JSON = DATA_DIR / "01_state" / ".remote_cache.json"
 USER_PROFILE_MD = DATA_DIR / "00_profile" / "USER_PROFILE.md"
 AGENT_ROUTING_MD = DATA_DIR / "00_profile" / "AGENT_ROUTING.md"
-BRIEFS_DIR = DATA_DIR / ("briefs" if COMMERCIAL else "03_daily_briefs")
-WECHAT_DIR = DATA_DIR / ("inbox" if COMMERCIAL else "02_inbox") / "wechat"
+BRIEFS_DIR = DATA_DIR / ("briefs" if PORTABLE else "03_daily_briefs")
+WECHAT_DIR = DATA_DIR / ("inbox" if PORTABLE else "02_inbox") / "wechat"
 MANUAL_UPLOADS_DIR = DATA_DIR / "02_inbox" / "manual_uploads"
 HANDOFF_DIR = DATA_DIR / "04_handoff"
 DISPATCH_LOGS_DIR = DATA_DIR / "05_dispatch_logs"
@@ -198,7 +201,7 @@ PYTHON_EXE = sys.executable
 ORCA_MODELS_JSON = BASE_DIR / "workbench" / "orca_models.json"
 
 def load_google_config() -> Tuple[Dict[str, Any], str]:
-    if COMMERCIAL:
+    if PORTABLE:
         data = (json.loads(GOOGLE_CONFIG_PATH.read_text(encoding="utf-8-sig"))
                 if not TEST_MODE and GOOGLE_CONFIG_PATH.is_file() else {})
         return data, ""
@@ -258,7 +261,7 @@ GOOGLE_TOOLS = GOOGLE_CONFIG.get("tools", {}) if not TEST_MODE else {}
 def _resolve_skills_dir() -> Path:
     """Resolve the dispatch-skill discovery root.
 
-    Normal runtime - private and commercial alike - always reads the *current*
+    Normal runtime - private and portable alike - always reads the *current*
     user's .agents/skills under the home directory. Path.home() is resolved by
     the OS, so no drive, username or developer path is hardcoded and no other
     Windows user directory is ever scanned. Isolated test/preview instances
@@ -291,8 +294,8 @@ def owner_name() -> str:
 
 
 def google_tasks_available() -> bool:
-    if COMMERCIAL:
-        from commercial_google import available
+    if PORTABLE:
+        from google_oauth import available
         return available("tasks")
     return GOOGLE_ENABLED and GTASKS_CLI.is_file() and all(
         (GTASKS_DATA_DIR / name).is_file() for name in ("client_secret.json", "token.json")
@@ -479,15 +482,15 @@ def _get_google_bin(name: str) -> Optional[str]:
 
 
 def get_gdrive_bin() -> Optional[str]:
-    if COMMERCIAL:
-        from commercial_google import available
+    if PORTABLE:
+        from google_oauth import available
         return "workbench-drive" if available("drive") else None
     return _get_google_bin("gdrive")
 
 
 def get_gcalendar_bin() -> Optional[str]:
-    if COMMERCIAL:
-        from commercial_google import available
+    if PORTABLE:
+        from google_oauth import available
         return "workbench-calendar" if available("calendar") else None
     return _get_google_bin("gcalendar")
 
@@ -645,8 +648,8 @@ def refresh_proxy_env_if_needed(force: bool = False) -> Optional[str]:
 
 
 def run_cmd(cmd: List[str], timeout: int = 45, stdin_text: Optional[str] = None) -> Tuple[int, str, str]:
-    if COMMERCIAL:
-        from commercial_google import run_adapter
+    if PORTABLE:
+        from google_oauth import run_adapter
         adapter_result = run_adapter(cmd)
         if adapter_result is not None:
             return adapter_result
