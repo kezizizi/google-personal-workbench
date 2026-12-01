@@ -1405,8 +1405,8 @@ function resolveOrcaTarget() {
   if (lead) {
     const entry = agentCompat(lead);
     const reason = entry && entry.state !== "available"
-      ? `${compatShortReason(entry)} 可改用「本机 Agent 聊天框」或 Pachat。`
-      : `主导 Agent「${lead}」暂不可由 Orca 直发。当前可直发：${orcaAgents.join("、") || "暂无"}；可改用「本机 Agent 聊天框」或 Pachat。${orcaProbeHint()}`;
+      ? `${compatShortReason(entry)} 可改用「本机 Agent 聊天框」。`
+      : `主导 Agent「${lead}」暂不可由 Orca 直发。当前可直发：${orcaAgents.join("、") || "暂无"}；可改用「本机 Agent 聊天框」。${orcaProbeHint()}`;
     return { target: "", lead, orcaAgents, supported, reason };
   }
   if (supported.length) {
@@ -1419,7 +1419,7 @@ function resolveOrcaTarget() {
     supported,
     reason: orcaAgents.length
       ? `请先勾选 Orca 可直发的助手：${orcaAgents.join("、")}`
-      : `当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」或 Pachat。${orcaProbeHint()}`,
+      : `当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」。${orcaProbeHint()}`,
   };
 }
 
@@ -1562,9 +1562,9 @@ function renderOrcaCompatNote() {
     .filter(([, entry]) => entry && entry.state !== "available");
   const parts = [];
   if (!available.length) {
-    parts.push(`当前没有可由 Orca 直发的 Agent${probeMessage ? `（${probeMessage}）` : ""}。可改用「本机 Agent 聊天框」或 Pachat；先启动 Orca 桌面端后点「重新检测」。`);
+    parts.push(`当前没有可由 Orca 直发的 Agent${probeMessage ? `（${probeMessage}）` : ""}。可改用「本机 Agent 聊天框」；先启动 Orca 桌面端后点「重新检测」。`);
   } else {
-    parts.push(`Orca 可直接唤起：${available.join("、")}。其它 Agent 请改用「本机 Agent 聊天框」或 Pachat。`);
+    parts.push(`Orca 可直接唤起：${available.join("、")}。其它 Agent 请改用「本机 Agent 聊天框」。`);
   }
   for (const [name, entry] of blocked) {
     parts.push(`${name}：${compatShortReason(entry)}`);

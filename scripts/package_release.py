@@ -27,7 +27,7 @@ PRIVATE_FILES = {"google_config.json", "google_config.example.json", "wechat_con
 
 def add_file(entries, source, name, root):
     parts = Path(name.lower()).parts
-    if (any("pachat" in part for part in parts) or PRIVATE_FILES.intersection(parts)
+    if (PRIVATE_FILES.intersection(parts)
             or {"tests", ".workbench-test", "00_profile", "01_state", "02_inbox",
                 "03_daily_briefs", "05_dispatch_logs"}.intersection(parts)):
         raise ValueError(f"Private file in commercial archive: {name}")

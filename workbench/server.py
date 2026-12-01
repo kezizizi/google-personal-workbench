@@ -158,12 +158,6 @@ from onboarding import (detect_agents, generate_for_route, install_skill,
                         status as onboarding_status)
 from commercial_google import begin as begin_google, finish as finish_google
 
-ENABLE_PACHAT = not COMMERCIAL
-PRIVATE_DISPATCH = None
-if ENABLE_PACHAT:
-    import importlib
-    PRIVATE_DISPATCH = importlib.import_module("pachat_service")
-
 if COMMERCIAL:
     sys.path.insert(0, str(INSTALL_DIR))
     sys.path.insert(0, str(BASE_DIR))
@@ -179,7 +173,7 @@ def wechat_collection_start():
 def normalize_dispatch_channel(value: Any) -> str:
     """只保留仍受支持的派单通道；历史值（如已下线的网页端任务包）安全回退到本机聊天框。"""
     channel = str(value or "").strip()
-    if channel in {"orca", "direct_chat"} or (PRIVATE_DISPATCH and channel == PRIVATE_DISPATCH.CHANNEL):
+    if channel in {"orca", "direct_chat"}:
         return channel
     return "direct_chat"
 
@@ -1198,12 +1192,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         ):
             self.send_json(403, {"error": "私用档位禁用安装向导与自动更新"})
             return
-        if PRIVATE_DISPATCH and parsed.path == PRIVATE_DISPATCH.GROUPS_ROUTE:
-            if not self.trusted_local():
-                self.send_json(403, {"error": "请通过本机工作台查看群聊"})
-            else:
-                self.send_json(200, PRIVATE_DISPATCH.list_groups())
-            return
         if COMMERCIAL and parsed.path == "/api/setup":
             self.send_json(200, onboarding_status())
             return
@@ -1298,8 +1286,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         rel = parsed.path.lstrip("/") or "index.html"
         target = (STATIC_DIR / rel).resolve()
-        if (not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file()
-                or (COMMERCIAL and target.name == "pachat.js")):
+        if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
             self.send_response(404)
             self.end_headers()
             self.wfile.write(b"Not found")
@@ -1313,8 +1300,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             else:
                 content = content.replace(b"<body>", b'<body data-profile="private">', 1)
                 content = re.sub(rb'<section id="setup-screen"[^>]*></section>', b"", content)
-                if PRIVATE_DISPATCH:
-                    content = content.replace(b"</body>", PRIVATE_DISPATCH.PAGE_SCRIPT + b"</body>", 1)
         try:
             self.send_response(200)
             self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
@@ -1338,8 +1323,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if GOOGLE_CONFIG_ERROR and parsed.path == "/api/source/update":
             self.send_json(503, {"error": GOOGLE_CONFIG_ERROR})
             return
-        if (COMMERCIAL or (PRIVATE_DISPATCH and parsed.path == PRIVATE_DISPATCH.SEND_ROUTE)
-                ) and self.headers.get_content_type() != "application/json":
+        if COMMERCIAL and self.headers.get_content_type() != "application/json":
             self.send_json(415, {"error": "Expected application/json."})
             return
         if COMMERCIAL and (parsed.path.startswith("/api/setup/") or parsed.path == "/api/update"):
@@ -1366,11 +1350,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             test_allowed.add("/api/llm/generate-prompt")
         if COMMERCIAL:
             test_allowed.add("/api/llm/generate-prompt")
-        if PRIVATE_DISPATCH and parsed.path == PRIVATE_DISPATCH.SEND_ROUTE:
-            if not self.trusted_local():
-                self.send_json(403, {"error": "请通过本机工作台派单"})
-                return
-            test_allowed.add(PRIVATE_DISPATCH.SEND_ROUTE)
         if TEST_MODE and parsed.path not in test_allowed:
             self.send_json(403, {"error": "该操作在隔离测试实例中不可用。"})
             return
@@ -1381,11 +1360,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return
         except Exception:
             self.send_json(400, {"error": "无法读取请求"})
-            return
-
-        if PRIVATE_DISPATCH and parsed.path == PRIVATE_DISPATCH.SEND_ROUTE:
-            status, payload = PRIVATE_DISPATCH.send_pachat_dispatch(body)
-            self.send_json(status, payload)
             return
 
         state_handlers = {
@@ -2593,9 +2567,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if has_local
             else "若「已勾选参考附件」列表非空，**必须在提示词正文中列出每一份已勾选附件的文件名、来源会话与 `local_path`（供 Boss 手动上传网页端用，不需要输出附件摘要）**；"
         )
-        if PRIVATE_DISPATCH and channel == PRIVATE_DISPATCH.CHANNEL:
-            channel_rule, channel_constraint, collab_rule = PRIVATE_DISPATCH.prompt_rules(lead_agent)
-        elif channel == "orca":
+        if channel == "orca":
             channel_rule = (
                 f"面向 Orca 本地直发执行：Orca 将在工作区原路径拉起**主导 Agent {lead_agent}** 执行本提示词"
                 "（无需 @ 前缀，提示词即该 Agent 的初始指令）"
@@ -2611,7 +2583,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 else "单 Agent 清晰交付。"
             )
         else:
-            # 本机 Agent 聊天框（normalize_dispatch_channel 保证只可能是 orca / direct_chat / 私用群聊）
+            # 本机 Agent 聊天框（normalize_dispatch_channel 保证只可能是 orca / direct_chat）
             channel_rule = "面向本机 Agent 聊天框直接发送（不需要加 @ 前缀，可直接引用工作区与本机路径）"
             channel_constraint = "- 不得出现群聊 @ 唤醒流程。"
             collab_rule = (
