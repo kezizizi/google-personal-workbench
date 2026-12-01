@@ -1206,6 +1206,7 @@ function openProjectDrawer(pid, defaultTab = "progress") {
       if (id === "dispatch-objective" || id === "dispatch-prompt-text") {
         saveCurrentDispatchDraft();
       }
+      if (id === "dispatch-prompt-text") renderSendOrcaButton();
     });
   }
 });
@@ -1465,9 +1466,28 @@ function renderOrcaModelRows() {
   }).join("");
 }
 
+function sendOrcaDisabledReason() {
+  const resolved = resolveOrcaTarget();
+  if (!resolved.target) {
+    return resolved.reason || "请先勾选 Orca 支持的执行 Agent";
+  }
+  if (!$("dispatch-prompt-text").value.trim()) {
+    return "请先生成或填写派单提示词";
+  }
+  return "";
+}
+
+function renderSendOrcaButton() {
+  const btn = $("btn-send-orca");
+  if (!btn) return;
+  const reason = sendOrcaDisabledReason();
+  btn.disabled = Boolean(reason);
+  btn.title = reason || "";
+}
+
 function updateDispatchChannelUI() {
   const ch = $("dispatch-channel").value;
-  $("btn-send-orca").classList.toggle("hidden", ch !== "orca");
+  renderSendOrcaButton();
   $("web-warning").classList.toggle("hidden", ch !== "web");
   if (ch === "orca") {
     renderOrcaModelRows();
@@ -2400,29 +2420,9 @@ document.querySelectorAll(".dtab").forEach((btn) => {
 $("btn-canvas-add-agent").addEventListener("click", () => ACTION_CANVAS?.add("agent"));
 $("btn-canvas-add-human").addEventListener("click", () => ACTION_CANVAS?.add("human"));
 $("btn-canvas-layout").addEventListener("click", () => {
-  if (!ACTION_CANVAS) return;
-  const g = ACTION_CANVAS.graph;
-  const incoming = new Map(g.nodes.map(n => [n.id, 0]));
-  const outgoing = new Map(g.nodes.map(n => [n.id, []]));
-  for (const edge of g.edges) if (["arrow", "dashed"].includes(edge.style) && incoming.has(edge.from) && incoming.has(edge.to)) {
-    incoming.set(edge.to, incoming.get(edge.to) + 1);
-    outgoing.get(edge.from).push(edge.to);
-  }
-  const depth = new Map(g.nodes.map(n => [n.id, 0]));
-  const queue = g.nodes.filter(n => incoming.get(n.id) === 0).map(n => n.id);
-  let visited = 0;
-  while (queue.length) {
-    const id = queue.shift(); visited++;
-    for (const next of outgoing.get(id)) {
-      depth.set(next, Math.max(depth.get(next), depth.get(id) + 1));
-      incoming.set(next, incoming.get(next) - 1);
-      if (incoming.get(next) === 0) queue.push(next);
-    }
-  }
-  if (visited !== g.nodes.length) g.nodes.forEach((n, i) => depth.set(n.id, i % 3));
-  const rowAtDepth = new Map();
-  g.nodes.forEach(n => { const col = depth.get(n.id) || 0, row = rowAtDepth.get(col) || 0; n.x = 28 + col * 256; n.y = 28 + row * 128; rowAtDepth.set(col, row + 1); });
-  ACTION_CANVAS.changed();
+  // 分层与按实测尺寸排布统一由画布模块负责；这里原先另有一份坐标算法（写死 256×128），
+  // 与模块里的那份各算各的，是节点叠字的一个来源，已删掉，只保留这一处入口。
+  ACTION_CANVAS?.autoLayout();
 });
 // 画布上方的「对此派单」：把选中步骤带进智能派单页
 $("btn-canvas-dispatch").addEventListener("click", () => {
@@ -2446,6 +2446,7 @@ function syncDispatchScopeFromCanvas() {
     prior.lastGeneratedPrompt = "";
     prior.lastGeneratedNodeIds = [];
     saveCurrentDispatchDraft(STATE.selectedProjectId, prior);
+    renderSendOrcaButton();
   }
   STATE.dispatchSelectedNodeIds = ids;
   saveCurrentDispatchDraft(STATE.selectedProjectId, { selectedNodeIds: ids });
@@ -2457,6 +2458,7 @@ $("btn-scope-clear").addEventListener("click", () => {
   $("dispatch-prompt-text").value = "";
   saveCurrentDispatchDraft(STATE.selectedProjectId, { selectedNodeIds: [], lastGeneratedPrompt: "", lastGeneratedNodeIds: [] });
   renderDispatchScope();
+  renderSendOrcaButton();
 });
 
 $("btn-sync-pill").addEventListener("click", () => triggerManualRefresh($("btn-sync-pill")));
@@ -2900,6 +2902,7 @@ $("btn-gen-prompt").addEventListener("click", async () => {
       });
       $("dispatch-prompt-text").value = res.prompt || "";
       autoResizeTextarea($("dispatch-prompt-text"));
+      renderSendOrcaButton();
       const modelLabel = res.model_used || (res.mode === "gemini_cli" ? "Gemini" : "本地标准模板");
       const meta = res.mode === "gemini_cli"
         ? `${modelLabel} 生成 · 匹配技能: ${(res.matched_skills || []).join(", ") || "无"}`
@@ -3475,10 +3478,35 @@ async function refreshChatModelLabel() {
   }
 }
 
+// 深链：用查询参数直接打开某块界面（?card=、?tab=、?drawer=）。
+// 只读参数，不写入任何状态；参数非法（卡片编号不存在、抽屉名不认识）时安静地什么都不做。
+let deepLinksApplied = false;
+function applyDeepLinksOnce() {
+  if (deepLinksApplied) return;
+  deepLinksApplied = true;
+  const params = new URLSearchParams(location.search);
+  const card = params.get("card");
+  const drawer = params.get("drawer");
+  if (card) {
+    const p = (STATE.overview?.projects || []).find((x) => x.id === card);
+    if (p) {
+      openProjectDrawer(card, params.get("tab") === "dispatch" ? "dispatch" : "progress");
+      return;
+    }
+  }
+  if (drawer === "brief") {
+    $("brief-drawer").classList.remove("hidden");
+  } else if (drawer === "chat") {
+    $("chat-drawer").classList.remove("hidden");
+  } else if (drawer === "import") {
+    $("import-modal").classList.remove("hidden");
+  }
+}
+
 // Boot: instant local cache paint -> background-safe server hydration
 if (!hydrateFromLocalCache()) {
   renderInitialSkeletons();
 }
-loadOverview(false);
+loadOverview(false).then(applyDeepLinksOnce).catch(() => {});
 refreshChatModelLabel();
 document.addEventListener("workbench:installation-changed", refreshChatModelLabel);
