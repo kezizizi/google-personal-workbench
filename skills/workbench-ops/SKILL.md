@@ -28,6 +28,8 @@ description: 在个人工作台里新建、更新事务卡，按四段式写入�
 
 基础地址：`http://127.0.0.1:PORT`
 
+> **安全头与 CSRF 令牌**：所有 `POST` 请求必须携带 `Content-Type: application/json` 与 `X-CSRF-Token`。先请求 `GET http://127.0.0.1:PORT/` 从 `<meta name="workbench-csrf" content="...">` 提取本次进程令牌后再发起写回。
+
 ### 读取总览
 
 `GET /api/overview?local_only=1`
@@ -60,14 +62,15 @@ description: 在个人工作台里新建、更新事务卡，按四段式写入�
 {
   "action": "update",
   "id": "卡片ID",
-  "add_progress": ["本次进展"],
+  "actor": "agent",
+  "add_progress": "本次进展",
   "next_actions": ["下一步"],
   "blockers": ["卡点"],
   "status": "needs_verification"
 }
 ```
 
-也可直接传 `action_graph` 更新步骤图。写入后再次读取总览确认结果。
+局部步骤派单时，可改传 `node_updates: [{"id": "节点ID", "status": "done", "blocker": ""}]` 只更新指定步骤，避免误改卡片上其他未派发步骤。写入后再次读取总览确认结果。
 
 ### 写回要求
 

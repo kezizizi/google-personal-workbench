@@ -18,6 +18,13 @@ from urllib.parse import urlsplit
 from ctypes import wintypes
 from pathlib import Path
 
+from agent_catalog import (
+    AGENT_COMMANDS,
+    PUBLIC_ASSISTANTS,
+    SELECTABLE_ASSISTANTS,
+    SETTINGS_KEY_ALIASES as ASSISTANT_ALIASES,
+    assistant_to_agent_map,
+)
 from config import (BASE_DIR, PORTABLE, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, INSTALL_DIR, PORT, PORTABLE_INSTALL,
                     SOURCE_CATEGORY_MAP, TEST_MODE, WECHAT_COLLECTOR, SCRIPTS_DIR, effective_time_zone,
                     get_gcalendar_bin, get_gdrive_bin, get_orca_bin, google_tasks_available, named_time_zone)
@@ -27,11 +34,6 @@ CONFIG = DATA_DIR / ("config" if PORTABLE else "01_state/preferences")
 SETTINGS = CONFIG / ("onboarding.json" if PORTABLE else "settings.json")
 ROUTING = CONFIG / "agent_routing.json"
 DEMO_WORKSPACE = (INSTALL_DIR if PORTABLE_INSTALL else DATA_DIR) / "demo-workspace"
-# 设置页展示的助手（规范标识）。Claude Code 是 Claude 的 CLI 入口，工作台侧两者
-# 落到同一规范标识，因此只展示一次；旧设置里的「Claude Code」由
-# normalize_assistant_keys 读时归一，不会丢用户的勾选。
-ASSISTANT_ALIASES = {"Claude Code": "Claude"}
-PUBLIC_ASSISTANTS = ["Codex CLI", "Claude", "Gemini CLI", "Antigravity", "DeepSeek"]
 PRIVATE_ASSISTANTS = list(PUBLIC_ASSISTANTS)
 
 
@@ -133,8 +135,13 @@ def update_settings(**changes):
         atomic_write_json(SETTINGS, value)
 
 
+def _use_dpapi() -> bool:
+    return os.name == "nt"
+
+
 def _vault():
-    path = CONFIG / "credentials.dpapi.json"
+    filename = "credentials.dpapi.json" if _use_dpapi() else "credentials.local.json"
+    path = CONFIG / filename
     return path, load_json(path) if path.exists() else {}
 
 
@@ -147,17 +154,31 @@ def credential(provider):
     with LOCK:
         _, contents = _vault()
         sealed = contents.get(provider)
-    return dpapi(base64.b64decode(sealed), decrypt=True).decode() if sealed else ""
+    if not sealed:
+        return ""
+    if _use_dpapi():
+        return dpapi(base64.b64decode(sealed), decrypt=True).decode()
+    if isinstance(sealed, str) and sealed.startswith("b64:"):
+        return base64.b64decode(sealed[4:]).decode("utf-8")
+    return str(sealed)
 
 
 def save_credential(provider, value):
     with LOCK:
         path, contents = _vault()
         if value:
-            contents[provider] = base64.b64encode(dpapi(value.encode())).decode()
+            if _use_dpapi():
+                contents[provider] = base64.b64encode(dpapi(value.encode())).decode()
+            else:
+                contents[provider] = "b64:" + base64.b64encode(value.encode("utf-8")).decode("ascii")
         else:
             contents.pop(provider, None)
         atomic_write_json(path, contents)
+        if not _use_dpapi() and path.exists():
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
 
 
 # --- 私用主力模型迁移（只在本机私用档位手动执行） ---------------------------
@@ -305,16 +326,6 @@ def discover_wechat():
     return shutil.which("wechat-cli.exe") or shutil.which("wechat-cli")
 
 
-AGENT_COMMANDS = {
-    "Codex": ("codex",),
-    "Claude Code": ("claude",),
-    "Gemini CLI": ("gemini",),
-    "Antigravity": ("antigravity",),
-    "Cursor": ("cursor",),
-    "Orca": ("orca",),
-}
-
-
 def detect_agents():
     """Report local CLI agents found on PATH without launching them."""
     found = []
@@ -406,6 +417,8 @@ def status():
         preferences = settings()
         return {
             "settings": preferences, "catalog": {k: bool(v[0]) for k, v in AI.items()},
+            "assistants_catalog": SELECTABLE_ASSISTANTS,
+            "agent_aliases": assistant_to_agent_map(),
             "model_label": effective_model_label(),
             "google_linked": PORTABLE and linked(preferences, credentials),
             "time_zone": getattr(effective_time_zone(preferences), "key", None),
