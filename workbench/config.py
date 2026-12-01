@@ -304,12 +304,20 @@ def owner_name() -> str:
 
 
 def google_tasks_available() -> bool:
-    if PORTABLE:
-        from google_oauth import available
-        return available("tasks")
-    return GOOGLE_ENABLED and GTASKS_CLI.is_file() and all(
+    if uses_google_oauth():
+        return True
+    return not PORTABLE and GOOGLE_ENABLED and GTASKS_CLI.is_file() and all(
         (GTASKS_DATA_DIR / name).is_file() for name in ("client_secret.json", "token.json")
     )
+
+
+def uses_google_oauth() -> bool:
+    from google_oauth import available
+    return available("calendar")
+
+
+def google_sync_config_error() -> str:
+    return GOOGLE_CONFIG_ERROR if GOOGLE_CONFIG_ERROR and not uses_google_oauth() else ""
 
 
 LIST_COLORS = {
@@ -366,6 +374,7 @@ GOOGLE_CACHE: Dict[str, Any] = {
     "calendar_fetch_status": {},
     "deleted_calendar_ids": [],
     "tasks_data": {"counts": {}, "items": []},
+    "sync_tokens": {"calendar": {}, "tasks": ""},
     "warnings": [],
 }
 DRIVE_SYNC_STATUS: Dict[str, Any] = {
@@ -465,17 +474,15 @@ def _get_google_bin(name: str) -> Optional[str]:
 
 
 def get_gdrive_bin() -> Optional[str]:
-    if PORTABLE:
-        from google_oauth import available
-        return "workbench-drive" if available("drive") else None
-    return _get_google_bin("gdrive")
+    if uses_google_oauth():
+        return "workbench-drive"
+    return None if PORTABLE else _get_google_bin("gdrive")
 
 
 def get_gcalendar_bin() -> Optional[str]:
-    if PORTABLE:
-        from google_oauth import available
-        return "workbench-calendar" if available("calendar") else None
-    return _get_google_bin("gcalendar")
+    if uses_google_oauth():
+        return "workbench-calendar"
+    return None if PORTABLE else _get_google_bin("gcalendar")
 
 
 def google_available() -> bool:
@@ -631,16 +638,18 @@ def refresh_proxy_env_if_needed(force: bool = False) -> Optional[str]:
 
 
 def run_cmd(cmd: List[str], timeout: int = 45, stdin_text: Optional[str] = None) -> Tuple[int, str, str]:
-    if PORTABLE:
+    is_tasks = cmd[:2] == [PYTHON_EXE, str(GTASKS_CLI)]
+    if cmd[0] in {"workbench-drive", "workbench-calendar"} or (is_tasks and uses_google_oauth()):
         from google_oauth import run_adapter
-        adapter_result = run_adapter(cmd)
-        if adapter_result is not None:
-            return adapter_result
+        return run_adapter(cmd)
+    if PORTABLE:
+        if is_tasks:
+            return 1, "", "Google Tasks 未连接"
         if cmd[:2] == [PYTHON_EXE, str(WECHAT_COLLECTOR)]:
             from onboarding import collect_wechat
             hours = float(cmd[cmd.index("--hours") + 1]) if "--hours" in cmd else None
             return collect_wechat(hours=hours, since_last="--since-last" in cmd, no_advance="--no-advance" in cmd)
-    elif cmd[:2] == [PYTHON_EXE, str(GTASKS_CLI)]:
+    elif is_tasks:
         if not google_tasks_available():
             return 1, "", GOOGLE_CONFIG_ERROR or "Google Tasks 未连接"
         if "--list" in cmd:

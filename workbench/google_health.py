@@ -14,7 +14,8 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from config import GTASKS_DATA_DIR, workbench_now
+import google_oauth
+from config import GTASKS_DATA_DIR, PORTABLE, workbench_now
 
 _LOCK = threading.Lock()
 _LAST: Dict[str, Dict[str, Any]] = {}
@@ -26,6 +27,7 @@ CHANNEL_LABELS = {
 }
 
 _REAUTH_ACTION = "python scripts/gtasks_cli.py auth login"
+_IN_APP_REAUTH_ACTION = "/api/setup/google"
 
 # 顺序即优先级：命中越具体的原因越靠前。
 _RULES: List[Dict[str, Any]] = [
@@ -33,7 +35,7 @@ _RULES: List[Dict[str, Any]] = [
         "code": "auth_revoked",
         "needles": ("invalid_grant", "expired or revoked", "token has been expired"),
         "label": "{channel} 授权已失效",
-        "hint": "OAuth 测试态下 refresh token 约 7 天过期，重新授权后即可恢复",
+        "hint": "请重新授权。若 Google Cloud OAuth 应用仍处于 Testing，请先发布为 In Production，解除新令牌的 7 天限制。",
         "action": _REAUTH_ACTION,
     },
     {
@@ -188,6 +190,19 @@ def snapshot() -> Dict[str, Any]:
     """给 /api/overview 用的结构化健康快照。"""
     with _LOCK:
         channels = {name: dict(value) for name, value in _LAST.items()}
+    bundle_token = (google_oauth.bundle_token_status()
+                    if PORTABLE or "google:bundle" in google_oauth.credential_names() else None)
+    if bundle_token and bundle_token["in_app_reauth"]:
+        for item in channels.values():
+            if item["code"] in {"auth_revoked", "auth_required"}:
+                item["action"] = _IN_APP_REAUTH_ACTION
+    expiring_soon = None
+    if (bundle_token and bundle_token["expiring_soon"]
+            and not any(item["code"] == "auth_revoked" for item in channels.values())):
+        expiring_soon = {
+            "label": "Google 授权已满 5 天",
+            "hint": "若 OAuth 应用仍处于 Testing，刷新令牌会在第 7 天过期。请在 Google Cloud 发布为 In Production 后重新授权。",
+        }
     actionable = [
         {
             "channel": item["channel"],
@@ -203,5 +218,7 @@ def snapshot() -> Dict[str, Any]:
         "channels": channels,
         "actionable": actionable,
         "tasks_token": tasks_token_status(),
+        "bundle_token": bundle_token,
+        "expiring_soon": expiring_soon,
         "checked_at": workbench_now().isoformat(timespec="seconds"),
     }

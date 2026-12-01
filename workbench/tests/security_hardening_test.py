@@ -22,7 +22,8 @@ with patch.dict(os.environ, {"WORKBENCH_MODE": "test", "WORKBENCH_PORT": "",
 
 class SecurityHardeningTest(unittest.TestCase):
     def setUp(self):
-        stack = self.enterContext(ExitStack())
+        stack = ExitStack()
+        self.addCleanup(stack.close)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.projects = root / "projects.json"
         self.projects.write_text('{"projects":[]}', encoding="utf-8")
@@ -41,13 +42,20 @@ class SecurityHardeningTest(unittest.TestCase):
         stack.callback(app.shutdown)
 
     def request(self, method, path, *, body=None, headers=None):
-        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
-        try:
-            conn.request(method, path, body=body, headers=headers or {})
-            response = conn.getresponse()
-            return response.status, response.headers, response.read()
-        finally:
-            conn.close()
+        # A rejected POST still carries a body the server never reads. Closing
+        # that connection on Windows can race the 403 response and surface as
+        # WSAECONNABORTED, so retry the read once on a fresh connection.
+        for attempt in range(2):
+            conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+            try:
+                conn.request(method, path, body=body, headers=headers or {})
+                response = conn.getresponse()
+                return response.status, response.headers, response.read()
+            except (ConnectionAbortedError, ConnectionResetError):
+                if attempt:
+                    raise
+            finally:
+                conn.close()
 
     def token(self):
         status, headers, html = self.request("GET", "/")
