@@ -857,9 +857,13 @@ function renderOrcaAgentCompat() {
     return `<li><strong>${escape(name)}</strong> · <span class="orca-agent-state is-${escape(entry.state || "unknown")}">${escape(label)}</span>
       <span class="paper-note">${escape(entry.reason || "")}</span></li>`;
   }).join("");
-  const summary = compat.available?.length
+  // 探测未成功（probe_state 非 ok）时在摘要行补一句下一步；判定仍只看既有兼容结论。
+  const probeHint = compat.orca?.probe_state === "ok"
+    ? ""
+    : "打开 Orca 桌面端后点「重新检测」。";
+  const summary = (compat.available?.length
     ? `当前可由 Orca 直发：${escape(compat.available.join("、"))}。`
-    : "当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」或 Pachat。";
+    : "当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」或 Pachat。") + probeHint;
   box.innerHTML = `<p class="paper-note">${escape(summary)}</p><ul class="orca-agent-compat-list">${rows}</ul>`;
 }
 

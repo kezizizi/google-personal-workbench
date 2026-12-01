@@ -1309,6 +1309,12 @@ function compatShortReason(entry) {
   return entry.reason || compatStateLabel(entry.state);
 }
 
+// 探测未成功（probe_state 非 ok）时给出可执行的下一步提示；判定仍只看既有兼容结论。
+function orcaProbeHint() {
+  const state = orcaCompatDoc()?.orca?.probe_state;
+  return state === "ok" ? "" : "打开 Orca 桌面端后点「重新检测」。";
+}
+
 async function loadOrcaCompat(force = false) {
   try {
     STATE.orcaCompat = await apiGet("/api/orca/compat" + (force ? "?refresh=1" : ""));
@@ -1400,7 +1406,7 @@ function resolveOrcaTarget() {
     const entry = agentCompat(lead);
     const reason = entry && entry.state !== "available"
       ? `${compatShortReason(entry)} 可改用「本机 Agent 聊天框」或 Pachat。`
-      : `主导 Agent「${lead}」暂不可由 Orca 直发。当前可直发：${orcaAgents.join("、") || "暂无"}；可改用「本机 Agent 聊天框」或 Pachat。`;
+      : `主导 Agent「${lead}」暂不可由 Orca 直发。当前可直发：${orcaAgents.join("、") || "暂无"}；可改用「本机 Agent 聊天框」或 Pachat。${orcaProbeHint()}`;
     return { target: "", lead, orcaAgents, supported, reason };
   }
   if (supported.length) {
@@ -1413,7 +1419,7 @@ function resolveOrcaTarget() {
     supported,
     reason: orcaAgents.length
       ? `请先勾选 Orca 可直发的助手：${orcaAgents.join("、")}`
-      : "当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」或 Pachat。",
+      : `当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」或 Pachat。${orcaProbeHint()}`,
   };
 }
 
@@ -1535,12 +1541,21 @@ function renderOrcaCompatNote() {
   const note = $("dispatch-agent-compat");
   if (!note) return;
   const ch = $("dispatch-channel").value;
+  const doc = orcaCompatDoc();
+  const probeNotReady = (doc?.orca?.probe_state || "") !== "ok";
   if (ch !== "orca") {
-    note.textContent = "";
-    note.classList.add("hidden");
+    // 非「Orca 直发」通道：探测未成功时也提示打开 Orca 桌面端，但不改变当前通道选择。
+    if (!probeNotReady) {
+      note.textContent = "";
+      note.classList.add("hidden");
+      return;
+    }
+    note.innerHTML = `<span>${escapeHtml("Orca 桌面端当前未连接；如需 Orca 直发，请打开 Orca 桌面端后点「重新检测」。")}</span>
+    <button type="button" class="btn btn-subtle btn-sm" data-orca-compat-refresh>重新检测</button>`;
+    note.classList.remove("hidden");
+    note.classList.add("is-warn");
     return;
   }
-  const doc = orcaCompatDoc();
   const available = orcaAvailableAgents();
   const probeMessage = doc?.orca?.probe_message || "";
   const blocked = STATE.selectedAgents.map((a) => [a, agentCompat(a)])
