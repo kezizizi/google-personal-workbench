@@ -11,6 +11,7 @@ import os
 import re
 import socket
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -36,6 +37,7 @@ from config import (
     channel_preferred_skill_names,
     get_gemini_bin,
     get_node22_bin,
+    normalize_schedule_time,
     run_cmd,
     owner_name,
 )
@@ -43,6 +45,10 @@ from google_sync import fetch_google_data
 from config import PORTABLE, TEST_MODE
 from storage import load_json
 from wechat_auto_apply import failure_kind, normalize_name
+from llm_protocol import (
+    ModelReply, chat_messages, claude_payload, claude_reply, gemini_payload, gemini_reply,
+    openai_payload, openai_reply, provider_error, tool_rejection, tools_rejected,
+)
 
 
 def _get_env_or_hkcu(var_names: Tuple[str, ...]) -> Optional[str]:
@@ -90,13 +96,13 @@ def effective_model_label() -> str:
     empty string when no usable model is configured so callers can fall back to
     the neutral "unconfigured" state instead of guessing.
     """
-    from onboarding import credential_names, settings
+    from onboarding import credential_names, model_key_optional, settings
 
     preferences = settings()
     provider = str(preferences.get("builtin_provider") or preferences.get("provider") or "").strip()
     model = str(preferences.get("builtin_model") or "").strip()
-    local_servers = {"Ollama", "LM Studio"}
-    if provider and model and (TEST_MODE or provider in credential_names() or provider in local_servers):
+    if provider and model and (TEST_MODE or provider in credential_names()
+                               or model_key_optional(provider, preferences.get("custom_api"))):
         return f"{provider} · {model}"
     if TEST_MODE:
         return ""
@@ -119,7 +125,9 @@ _GEMINI_COOLDOWN: Dict[str, Any] = {"key_hash": "", "until": 0.0, "reason": ""}
 
 
 def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 65,
-                                 opener=urllib.request.urlopen, model_name: str = "") -> Tuple[bool, str, str]:
+                                 opener=urllib.request.urlopen, model_name: str = "", *,
+                                 messages=None, tools=None,
+                                 endpoint="https://generativelanguage.googleapis.com/v1beta") -> Tuple[bool, str, str]:
     key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
     if _GEMINI_COOLDOWN["key_hash"] == key_hash and time.time() < _GEMINI_COOLDOWN["until"]:
         return False, _GEMINI_COOLDOWN["reason"], ""
@@ -130,11 +138,14 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
         if m and m not in models:
             models.append(m)
 
-    payload = json.dumps({"contents": [{"parts": [{"text": prompt_text}]}]}).encode("utf-8")
+    pinned = next((item["_gemini_model"] for item in reversed(messages or []) if "_gemini_model" in item), "")
+    if pinned:
+        models = [pinned]
+    payload = json.dumps(gemini_payload(prompt_text, messages, tools)).encode("utf-8")
     per_req_timeout = max(25, min(timeout, 65))
     last_err = "未知错误"
     for model in models:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model)}:generateContent"
+        url = f"{endpoint}/models/{urllib.parse.quote(model.removeprefix('models/'), safe='')}:generateContent"
         for attempt in range(2):
             req = urllib.request.Request(
                 url,
@@ -148,16 +159,16 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
             try:
                 with opener(req, timeout=per_req_timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8", errors="replace"))
-                candidates = data.get("candidates") or []
-                parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
-                texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
-                joined = "\n".join(texts).strip()
-                if joined:
-                    return True, joined, f"Gemini · {model}"
+                reply = gemini_reply(data, model)
+                if reply or reply.tool_calls:
+                    return True, reply, f"Gemini · {model}"
                 last_err = f"{model} 返回空响应"
                 break
             except urllib.error.HTTPError as exc:
-                last_err = f"HTTP {exc.code} ({model})"
+                body = exc.read().decode("utf-8", errors="replace")[:300]
+                if tools and tools_rejected(exc.code, body):
+                    return False, tool_rejection(), ""
+                last_err = f"{provider_error(exc.code)} ({model})"
                 if exc.code == 403 and "free tier is not available" in body.lower():
                     _GEMINI_COOLDOWN.update({"key_hash": key_hash, "until": time.time() + 600, "reason": last_err})
                     return False, last_err, ""
@@ -186,16 +197,16 @@ def _call_coding_plan_with_model(
     api_key: str,
     timeout: int = 65,
     preferred_model: Optional[str] = None,
+    *,
+    messages=None,
+    tools=None,
 ) -> Tuple[bool, str, str]:
     env_pref = os.environ.get("WORKBENCH_CODING_PLAN_MODEL", "").strip()
     model = (preferred_model or env_pref or DEFAULT_CODING_PLAN_MODEL).strip()
     url = os.environ.get("WORKBENCH_CODING_PLAN_URL", "").strip() or DEFAULT_CODING_PLAN_URL
     per_req_timeout = max(30, min(timeout, 120))
-    req_body: Dict[str, Any] = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt_text}],
-        "temperature": 0.2,
-    }
+    req_body = openai_payload(model, prompt_text, messages, tools)
+    req_body["temperature"] = 0.2
     if os.environ.get("WORKBENCH_CODING_PLAN_THINKING", "").strip() != "1":
         req_body["thinking"] = {"type": "disabled"}
     payload = json.dumps(req_body).encode("utf-8")
@@ -214,15 +225,15 @@ def _call_coding_plan_with_model(
         direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with direct_opener.open(req, timeout=per_req_timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
-        choices = data.get("choices") or []
-        msg = (choices[0].get("message") or {}) if choices else {}
-        content = str(msg.get("content") or "").strip()
-        if content:
-            return True, content, f"CodingPlan · {model}"
+        reply = openai_reply(data)
+        if reply or reply.tool_calls:
+            return True, reply, f"CodingPlan · {model}"
         return False, f"CodingPlan ({model}) 返回空响应", ""
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")[:300]
-        return False, f"HTTP {exc.code} ({model}): {body}", ""
+        if tools and tools_rejected(exc.code, body):
+            return False, tool_rejection(), ""
+        return False, f"{provider_error(exc.code)} ({model})", ""
     except Exception as exc:
         return False, f"CodingPlan ({model}) 请求失败: {exc}", ""
 
@@ -239,8 +250,7 @@ def has_gemini_auth() -> bool:
     return (gemini_dir / "oauth_creds.json").exists()
 
 
-def call_openai_compatible(prompt, base_url, model, api_key, timeout):
-    from onboarding import NoRedirect
+def call_openai_compatible(prompt, base_url, model, api_key, timeout, *, messages=None, tools=None):
     try:
         base = urllib.parse.urlsplit(base_url)
         _ = base.port
@@ -253,27 +263,32 @@ def call_openai_compatible(prompt, base_url, model, api_key, timeout):
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
-    payload = {"model": model, "messages": [{"role": "user", "content": prompt}]}
+    payload = openai_payload(model, prompt, messages, tools)
     endpoint = base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         endpoint += "/chat/completions"
-    handlers = [NoRedirect()]
-    if loopback:
-        handlers.append(urllib.request.ProxyHandler({}))
+    return _call_chat_endpoint(endpoint, headers, payload, timeout, model, openai_reply)
+
+
+def call_claude(prompt, endpoint, model, api_key, timeout, *, messages=None, tools=None):
+    headers = {"Content-Type": "application/json", "x-api-key": api_key, "anthropic-version": "2023-06-01"}
+    return _call_chat_endpoint(endpoint, headers, claude_payload(model, prompt, messages, tools),
+                               timeout, f"Claude · {model}", claude_reply)
+
+
+def _call_chat_endpoint(endpoint, headers, payload, timeout, label, parse_reply):
+    from onboarding import provider_opener
+
     try:
         request = urllib.request.Request(endpoint, json.dumps(payload).encode(), headers=headers)
-        with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as response:
-            data = json.loads(response.read().decode("utf-8", errors="replace"))
+        with provider_opener(endpoint).open(request, timeout=timeout) as response:
+            reply = parse_reply(json.load(response))
     except urllib.error.HTTPError as exc:
-        messages = {
-            401: "模型认证失败，请在设置中检查主力模型密钥。",
-            403: "模型服务拒绝了请求，请检查密钥权限或账户额度。",
-            404: "模型接口地址或模型名称不存在，请检查设置中的接口地址和模型名称。",
-            429: "模型服务限流或额度不足，请稍后重试或检查账户额度。",
-        }
+        if payload.get("tools") and tools_rejected(exc.code, exc.read(4096).decode("utf-8", errors="replace")):
+            return False, tool_rejection(), ""
         if exc.code >= 500:
             return False, f"模型服务暂时异常（HTTP {exc.code}），请稍后重试。", ""
-        return False, messages.get(exc.code, f"模型服务返回 HTTP {exc.code}，请检查主力模型配置。"), ""
+        return False, provider_error(exc.code), ""
     except (TimeoutError, socket.timeout):
         return False, "连接主力模型超时，请检查网络后重试。", ""
     except urllib.error.URLError as exc:
@@ -289,75 +304,109 @@ def call_openai_compatible(prompt, base_url, model, api_key, timeout):
         return False, "与主力模型建立安全连接失败，请检查网络或接口地址。", ""
     except OSError:
         return False, "无法连接主力模型服务，请检查接口地址和网络。", ""
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, AttributeError, TypeError, KeyError, IndexError):
         return False, "模型服务返回了无法解析的响应，请检查接口地址是否指向兼容的聊天接口。", ""
     except ValueError:
         return False, "模型接口地址无效，请检查设置中的主力模型接口地址。", ""
-    choices = data.get("choices") if isinstance(data, dict) else None
-    message = (choices[0].get("message") or {}) if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
-    output = message.get("content") if isinstance(message, dict) else None
-    if isinstance(output, list):
-        output = "".join(str(part.get("text") or "") for part in output if isinstance(part, dict))
-    if isinstance(output, str) and output.strip():
-        return True, output.strip(), model
+    if reply or reply.tool_calls:
+        return True, reply, label
     return False, "模型服务已响应，但没有返回可识别的正文；请检查模型名称与接口兼容性。", ""
 
 
+_last_llm_status: Dict[str, Any] = {}
+_LLM_STATUS_LOCK = threading.Lock()
+
+
+def get_last_llm_status() -> Dict[str, Any]:
+    with _LLM_STATUS_LOCK:
+        return dict(_last_llm_status)
+
+
 def call_llm_with_meta(
-    prompt_text: str,
+    prompt_text: str = "",
     timeout: int = 90,
     prefer_model: Optional[str] = None,
+    *,
+    messages=None,
+    tools=None,
 ) -> Tuple[bool, str, str]:
+    """Call the configured model. Tool turns and capability errors use ModelReply."""
+    global _last_llm_status
+    started = time.monotonic()
+    target = {"provider": "", "model": ""}
+    options = {}
+    if messages is not None:
+        options["messages"] = messages
+    if tools:
+        options["tools"] = tools
+    try:
+        ok, output, label = _route_llm(prompt_text, timeout, prefer_model, target, **options)
+    except (OSError, ValueError):
+        ok, output, label = False, "无法读取模型配置或凭据，请检查设置", ""
+    if label:
+        target["model"] = label.split(" · ", 1)[-1]
+    status = {**target, "ok": ok, "error": "" if ok else str(output),
+              "duration_ms": round((time.monotonic() - started) * 1000),
+              "at": workbench_now().isoformat(timespec="seconds")}
+    with _LLM_STATUS_LOCK:
+        _last_llm_status = status
+    return ok, output, label
+
+
+def _route_llm(prompt_text, timeout, prefer_model, target, **options):
     if TEST_MODE:
         return False, "使用隔离实例的本地模板", ""
     provider = os.environ.get("WORKBENCH_LLM_PROVIDER", "").strip().lower()
     openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
     openai_model = os.environ.get("OPENAI_MODEL", "").strip()
     openai_base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip()
-    from onboarding import NoRedirect, credential_names, generate_for_provider, settings
+    from onboarding import credential_names, generate_for_provider, model_key_optional, settings
     preferences = settings()
-    chosen = preferences.get("builtin_provider")
+    chosen = preferences.get("builtin_provider") or preferences.get("provider")
     model = preferences.get("builtin_model") or ""
-    if not PORTABLE and model and chosen in credential_names():
-        return generate_for_provider(chosen, model, prompt_text, min(timeout, 65))
+    if chosen and model and (PORTABLE or chosen in credential_names()
+                             or model_key_optional(chosen, preferences.get("custom_api"))):
+        target.update(provider=chosen, model=model)
+        return generate_for_provider(chosen, model, prompt_text, min(timeout, 65), **options)
     if PORTABLE:
-        if chosen == "Gemini":
-            api_key = get_gemini_api_key()
-            if api_key:
-                return _call_gemini_rest_with_model(
-                    prompt_text, api_key, timeout=min(timeout, 75), model_name=model,
-                    opener=urllib.request.build_opener(NoRedirect()).open)
-        elif chosen:
-            return generate_for_provider(chosen, model, prompt_text, min(timeout, 65))
         if openai_model and (openai_key or os.environ.get("OPENAI_BASE_URL")):
-            return call_openai_compatible(prompt_text, openai_base, openai_model, openai_key, timeout)
-        return False, "使用安装实例的本地模板", ""
+            target.update(provider="OpenAI 兼容", model=openai_model)
+            return call_openai_compatible(prompt_text, openai_base, openai_model, openai_key, timeout, **options)
+        return False, "请在设置中配置主力模型", ""
+    openai_failure = None
     if provider in {"", "openai"} and openai_model and (openai_key or os.environ.get("OPENAI_BASE_URL")):
-        result = call_openai_compatible(prompt_text, openai_base, openai_model, openai_key, timeout)
-        if result[0] or provider == "openai":
+        target.update(provider="OpenAI 兼容", model=openai_model)
+        result = call_openai_compatible(prompt_text, openai_base, openai_model, openai_key, timeout, **options)
+        if result[0] or provider == "openai" or options:
             return result
+        openai_failure = result
     api_key = get_gemini_api_key()
     cp_key = get_coding_plan_api_key()
 
     if provider != "gemini" and cp_key:
-        ok, res, model_label = _call_coding_plan_with_model(prompt_text, cp_key, timeout=min(timeout, 120), preferred_model=prefer_model)
+        target.update(provider="Bohrium", model=prefer_model or os.environ.get("WORKBENCH_CODING_PLAN_MODEL") or DEFAULT_CODING_PLAN_MODEL)
+        ok, res, model_label = _call_coding_plan_with_model(prompt_text, cp_key, timeout=min(timeout, 120), preferred_model=prefer_model, **options)
         if ok:
             return True, res, model_label
         cp_err = res
         LOGGER.warning("Bohrium Coding Plan 失败: %s", cp_err[:200])
-        if not api_key:
+        if not api_key or options:
             return False, cp_err, ""
 
     gemini_err = ""
     if api_key:
-        ok, res, model_label = _call_gemini_rest_with_model(prompt_text, api_key, timeout=min(timeout, 75))
+        target.update(provider="Gemini", model=os.environ.get("WORKBENCH_GEMINI_MODEL") or "gemini-2.5-flash")
+        ok, res, model_label = _call_gemini_rest_with_model(prompt_text, api_key, timeout=min(timeout, 75), **options)
         if ok:
             return True, res, model_label
         gemini_err = res
+        if options:
+            return False, res, ""
         LOGGER.warning("Gemini REST API 失败，准备切换 Bohrium Coding Plan: %s", gemini_err[:200])
 
     if provider == "gemini" and cp_key:
-        ok, res, model_label = _call_coding_plan_with_model(prompt_text, cp_key, timeout=min(timeout, 120), preferred_model=prefer_model)
+        target.update(provider="Bohrium", model=prefer_model or os.environ.get("WORKBENCH_CODING_PLAN_MODEL") or DEFAULT_CODING_PLAN_MODEL)
+        ok, res, model_label = _call_coding_plan_with_model(prompt_text, cp_key, timeout=min(timeout, 120), preferred_model=prefer_model, **options)
         if ok:
             return True, res, model_label
         if gemini_err:
@@ -368,7 +417,12 @@ def call_llm_with_meta(
         return False, gemini_err, ""
 
     if not has_gemini_auth():
-        return False, "请配置主力模型凭据", ""
+        return openai_failure or (False, "请配置主力模型凭据", "")
+    target.update(provider="Gemini CLI", model="")
+    if options.get("tools"):
+        return False, tool_rejection(), ""
+    if options.get("messages") is not None:
+        prompt_text = "\n\n".join(f"{item['role']}: {item['content']}" for item in chat_messages(prompt_text, options["messages"]))
     appdata = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
     gemini_js = appdata / "npm" / "node_modules" / "@google" / "gemini-cli" / "bundle" / "gemini.js"
     node_bin = get_node22_bin()
@@ -382,7 +436,7 @@ def call_llm_with_meta(
     rc, out, err = run_cmd(cmd, timeout=timeout, stdin_text=prompt_text)
     combined = (out or "").strip()
     if rc == 0 and combined:
-        return True, combined, "Gemini"
+        return True, combined, "Gemini CLI"
     err_msg = (err or combined or f"exit code {rc}").strip()
     return False, err_msg, ""
 
@@ -608,7 +662,7 @@ def looks_like_message_line(line: str) -> bool:
     return bool(_MESSAGE_LINE_RE.match(str(line or "").strip()))
 
 
-def split_log_chunks(source_text: str) -> List[str]:
+def split_log_chunks(source_text: str, *, manual: bool = False) -> List[str]:
     """把一份采集记录切成若干片，每片不超过设定的字符数与消息条数。
 
     切点落在消息行与标题行的边界上，不把一个会话的一份通知劈成两半；
@@ -617,32 +671,36 @@ def split_log_chunks(source_text: str) -> List[str]:
     text = (source_text or "").strip()
     if not text:
         return []
-    if len(text) > ANALYSIS_INPUT_CHAR_CAP:
+    if not manual and len(text) > ANALYSIS_INPUT_CHAR_CAP:
         text = text[-ANALYSIS_INPUT_CHAR_CAP:]
     lines = text.splitlines()
-    header_end = next((index for index, line in enumerate(lines) if line.startswith("## ")), 0)
+    collected = not manual and any(looks_like_message_line(line) for line in lines)
+    header_end = next((index for index, line in enumerate(lines) if line.startswith("## ")), 0) if collected else 0
     header = "\n".join(lines[:header_end]).strip()
 
     blocks: List[List[str]] = []
     for raw in lines[header_end:]:
         line = raw.rstrip()
-        if not line.strip():
-            continue
-        if line.startswith("#") or looks_like_message_line(line):
+        if not collected or line.startswith("#") or looks_like_message_line(line):
             blocks.append([line])
-        elif blocks:
+        elif blocks and line.strip():
             blocks[-1].append(line)
-        else:
+        elif line.strip():
             blocks.append([line])
 
     chunks: List[str] = []
     current: List[str] = []
     chars = 0
     messages = 0
-    for block in blocks:
-        block_text = "\n".join(block)
+    parts = (
+        (line[index:index + ANALYSIS_CHUNK_MAX_CHARS], 0)
+        for block in blocks for line in block
+        for index in range(0, max(len(line), 1), ANALYSIS_CHUNK_MAX_CHARS)
+    ) if not collected else (
+        ("\n".join(block), int(looks_like_message_line(block[0]))) for block in blocks
+    )
+    for block_text, block_messages in parts:
         block_chars = len(block_text) + 1
-        block_messages = 1 if looks_like_message_line(block[0]) else 0
         if current and (chars + block_chars > ANALYSIS_CHUNK_MAX_CHARS
                         or messages + block_messages > ANALYSIS_CHUNK_MAX_MESSAGES):
             chunks.append("\n".join(current))
@@ -652,7 +710,7 @@ def split_log_chunks(source_text: str) -> List[str]:
         messages += block_messages
     if current:
         chunks.append("\n".join(current))
-    return [f"{header}\n\n{chunk}" if header else chunk for chunk in chunks]
+    return [f"{header}\n\n{chunk.strip()}" if header else chunk.strip() for chunk in chunks if chunk.strip()]
 
 
 def merge_chunk_proposals(proposals: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -682,6 +740,7 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
     doc = load_json(PROJECTS_JSON)
     existing_cards = [
         f"- [{p.get('id', '')}] {p.get('name', '')} ({p.get('status', '')})"
+        f" 目标：{str(p.get('goal') or '')[:160]} 背景：{str(p.get('background') or '')[:160]}"
         for p in doc.get("projects", [])
         if p.get("status") not in {"done", "archived", "deprecated"}
     ][:40]
@@ -697,7 +756,7 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
         "existing_cards": existing_cards,
         "existing_cal": existing_cal,
         "existing_tasks": existing_tasks,
-        "allowed_containers": list(dict.fromkeys(
+        "allowed_containers": list(LIST_COLORS) if PORTABLE else list(dict.fromkeys(
             [c["name"] for c in CALENDARS] + (list(TASK_LISTS) or ["我的任务"]))),
     }
 
@@ -766,6 +825,27 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
 {log_text}
 ---"""
 
+def _proposal_times(item, kind):
+    def parse(field):
+        try:
+            return normalize_schedule_time(str(item.get(field) or "").strip())
+        except (ValueError, OverflowError):
+            return ""
+
+    if kind == "task":
+        return parse("due_at")[:10], "", ""
+    start, end = parse("start_at"), parse("end_at")
+    if not start:
+        return "", "", ""
+    if len(start) == 10:
+        return "", start, end if len(end) == 10 and end > start else (
+            dt.date.fromisoformat(start) + dt.timedelta(days=1)).isoformat()
+    start_dt = dt.datetime.fromisoformat(start)
+    if len(end) <= 10 or dt.datetime.fromisoformat(end) <= start_dt:
+        end = (start_dt + dt.timedelta(hours=1)).isoformat(timespec="seconds")
+    return "", start, end
+
+
 def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, List[Dict[str, Any]], str]:
     """把模型返回的正文解析成候选列表；解析不了就返回原因，交给上层重试。"""
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", llm_out.strip(), flags=re.MULTILINE).strip()
@@ -780,11 +860,13 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
         except json.JSONDecodeError:
             return False, [], "LLM JSON 解析失败"
 
-    raw_list = parsed.get("proposals") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+    raw_list = parsed.get("proposals") if isinstance(parsed, dict) else parsed
+    if not isinstance(raw_list, list):
+        return False, [], "LLM 未返回候选数组"
     proposals: List[Dict[str, Any]] = []
-    valid_cals = {c["name"] for c in CALENDARS}
-    valid_lists = TASK_LISTS.keys() if not PORTABLE and TASK_LISTS else LIST_COLORS.keys()
-    for idx, item in enumerate(raw_list[:10]):
+    valid_cals = list(LIST_COLORS) if PORTABLE else [c["name"] for c in CALENDARS]
+    valid_lists = list(TASK_LISTS) if not PORTABLE and TASK_LISTS else list(LIST_COLORS)
+    for item in raw_list:
         if not isinstance(item, dict):
             continue
         summary = str(item.get("summary") or "").strip()
@@ -794,9 +876,11 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
         kind = "event" if str(item.get("kind") or "").strip().lower() == "event" else "task"
         cname = str(item.get("container_name") or "").strip()
         if kind == "event" and cname not in valid_cals:
-            cname = "个人安排"
+            preferred = "个人生活" if PORTABLE else "个人安排"
+            cname = preferred if preferred in valid_cals or not valid_cals else valid_cals[0]
         if kind == "task" and cname not in valid_lists:
-            cname = "我的任务"
+            cname = "我的任务" if "我的任务" in valid_lists else valid_lists[0]
+        due_at, start_at, end_at = _proposal_times(item, kind)
         prog = item.get("progress")
         if not isinstance(prog, list):
             prog = [str(prog)] if prog else []
@@ -804,15 +888,15 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
         if not isinstance(blks, list):
             blks = [str(blks)] if blks else []
         proposals.append({
-            "temp_id": f"PROP-{offset + idx + 1}",
+            "temp_id": f"PROP-{offset + len(proposals) + 1}",
             "mode": mode_val,
             "target_project_id": str(item.get("target_project_id") or "").strip(),
             "kind": kind,
             "summary": summary,
             "container_name": cname,
-            "due_at": str(item.get("due_at") or "").strip()[:10],
-            "start_at": str(item.get("start_at") or "").strip(),
-            "end_at": str(item.get("end_at") or "").strip(),
+            "due_at": due_at,
+            "start_at": start_at,
+            "end_at": end_at,
             "location": str(item.get("location") or "").strip(),
             "background": str(item.get("background") or "").strip(),
             "goal": str(item.get("goal") or "").strip(),
@@ -857,7 +941,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
     再合并去重。这样一份几万字的大包不会压成一次超时请求；
     单片失败也不至于让整轮白跑，回执里按「全部成功 / 部分成功 / 失败」如实记录。
     """
-    chunks = split_log_chunks(source_text)
+    chunks = split_log_chunks(source_text, manual=source_label == "手动粘贴文本")
     if not chunks:
         return {
             "ok": False, "status": "failed", "proposals": [],
