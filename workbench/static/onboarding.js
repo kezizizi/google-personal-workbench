@@ -1118,13 +1118,14 @@ async function openSettings(initialPanel = "messages") {
     const frequency = settingsChecked("settings-frequency");
     try {
       const times = byId("settings-custom-times").value.split(",").map((item) => item.trim()).filter(Boolean);
-      await request(preferencesEndpoint + "/messages", {
+      const saved = await request(preferencesEndpoint + "/messages", {
         wechat: source === "wechat", frequency, automation: true,
         custom_mode: settingsChecked("settings-custom-mode") || "hours",
         custom_hours: Number(byId("settings-custom-hours").value || 0),
         custom_times: times,
       });
-      settingsStatus("已保存", true);
+      // 采集工具缺失时服务端会明确回报降级原因，不能只显示「已保存」。
+      settingsStatus(saved.warning || "已保存", !saved.warning);
       const refreshed = await request(preferencesEndpoint);
       state = refreshed;
       document.dispatchEvent(new Event("workbench:installation-changed"));
