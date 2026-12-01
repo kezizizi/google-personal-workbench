@@ -743,12 +743,22 @@ def run_auto_binding(
     from attachment_binder import default_sync_callback, run_binding  # noqa: WPS433
 
     state_dir = BASE_DIR / "01_state"
+    projects_json = state_dir / "ACTIVE_PROJECTS.json"
+    projects_md = state_dir / "ACTIVE_PROJECTS.md"
+    # 工作台已按档案/测试目录解析出 01_state 时优先跟随，避免写死 BASE_DIR 导致
+    # 便携版或隔离测试实例把绑定结果落到错误的数据目录。
+    try:
+        from config import PROJECTS_JSON as config_projects_json, PROJECTS_MD as config_projects_md
+        projects_json = Path(config_projects_json)
+        projects_md = Path(config_projects_md)
+    except ImportError:
+        pass
     summary = run_binding(
         att_records,
         tiers,
         inbox_dir=INBOX_DIR,
-        projects_json=state_dir / "ACTIVE_PROJECTS.json",
-        projects_md=state_dir / "ACTIVE_PROJECTS.md",
+        projects_json=projects_json,
+        projects_md=projects_md,
         run_id=stamp,
         excluded_chats=isolated_names,
         sync_callback=default_sync_callback if allow_sync else None,

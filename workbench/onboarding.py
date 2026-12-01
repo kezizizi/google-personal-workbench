@@ -25,9 +25,10 @@ from agent_catalog import (
     SETTINGS_KEY_ALIASES as ASSISTANT_ALIASES,
     assistant_to_agent_map,
 )
-from config import (BASE_DIR, PORTABLE, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, INSTALL_DIR, PORT, PORTABLE_INSTALL,
-                    SOURCE_CATEGORY_MAP, TEST_MODE, WECHAT_COLLECTOR, SCRIPTS_DIR, effective_time_zone,
-                    get_gcalendar_bin, get_gdrive_bin, get_orca_bin, google_tasks_available, named_time_zone)
+from config import (BASE_DIR, PORTABLE, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, GOOGLE_ENABLED, INSTALL_DIR,
+                    PORT, PORTABLE_INSTALL, SOURCE_CATEGORY_MAP, TEST_MODE, WECHAT_COLLECTOR, WECHAT_DIR, SCRIPTS_DIR,
+                    effective_time_zone, get_gcalendar_bin, get_gdrive_bin, get_orca_bin, google_tasks_available,
+                    named_time_zone)
 from storage import atomic_write_json, load_json
 
 CONFIG = DATA_DIR / ("config" if PORTABLE else "01_state/preferences")
@@ -226,7 +227,7 @@ def plan_private_model_migration(lookup=None, current=None, stored_keys=None):
         "target_settings": str(SETTINGS),
         "target_credentials": str(SETTINGS.parent / "credentials.dpapi.json"),
     }
-    if provider and model and (provider in keys or provider in LOCAL_MODEL_PROVIDERS):
+    if provider and model and (provider in keys or model_key_optional(provider, current.get("custom_api"))):
         return {**base, "state": "already_configured", "write": False,
                 "provider": provider, "model": model,
                 "custom_api": str(current.get("custom_api") or ""), "key_fingerprint": ""}
@@ -296,17 +297,35 @@ def custom_endpoint(value):
     return endpoint.geturl().rstrip("/").removesuffix("/chat/completions")
 
 
+def model_key_optional(provider, endpoint=""):
+    if not endpoint:
+        return provider in LOCAL_MODEL_PROVIDERS
+    return urlsplit(endpoint).hostname in {"localhost", "127.0.0.1", "::1"}
+
+
+def provider_opener(url):
+    handlers = [NoRedirect()]
+    if model_key_optional(None, url):
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
+
+
 def probe_provider(provider, value, endpoint=""):
     url, header = AI[provider]
     if endpoint:
+        endpoint = custom_endpoint(endpoint)
         url = endpoint + "/models"
+        if provider == "Ollama" and not endpoint.endswith("/v1"):
+            url = endpoint + "/api/tags"
     if not url:
         raise ValueError("此工具使用本机客户端，请在客户端完成登录。")
+    if not value and not model_key_optional(provider, endpoint):
+        return False
     headers = {"anthropic-version": "2023-06-01"} if provider == "Claude" else {}
     if header and value:
         headers[header] = f"Bearer {value}" if header == "Authorization" else value
     try:
-        with urllib.request.build_opener(NoRedirect()).open(
+        with provider_opener(url).open(
             urllib.request.Request(url, headers=headers), timeout=8
         ) as response:
             return 200 <= response.status < 300
@@ -316,14 +335,118 @@ def probe_provider(provider, value, endpoint=""):
 
 def discover_wechat():
     candidates = [os.environ.get("WECHAT_CLI_PATH", ""), settings().get("wechat_cli_path", "")]
-    try:
-        candidates.append(load_json(CONFIG / "wechat.json").get("wechat_cli", ""))
-    except (OSError, ValueError):
-        pass
+    for cfg_path in (CONFIG / "wechat.json", WECHAT_COLLECTOR.with_name("wechat_config.json")):
+        if not PORTABLE or cfg_path == CONFIG / "wechat.json":
+            try:
+                candidates.append(load_json(cfg_path).get("wechat_cli", ""))
+            except (OSError, ValueError):
+                pass
     for path in candidates:
         if path and Path(path).is_file():
             return path
     return shutil.which("wechat-cli.exe") or shutil.which("wechat-cli")
+
+
+def wechat_config_path():
+    target = CONFIG / "wechat.json"
+    if PORTABLE or TEST_MODE or target.is_file():
+        return target
+    legacy = WECHAT_COLLECTOR.with_name("wechat_config.json")
+    return legacy if legacy.is_file() else target
+
+
+def _parse_csv_list(raw):
+    if isinstance(raw, list):
+        items = [str(item).strip() for item in raw]
+    elif isinstance(raw, str):
+        items = [part.strip() for part in re.split(r"[,，\n]+", raw)]
+    else:
+        items = []
+    return list(dict.fromkeys(item for item in items if item))
+
+
+def wechat_filter_config():
+    cfg_path = wechat_config_path()
+    try:
+        doc = load_json(cfg_path) if cfg_path.is_file() else {}
+    except (OSError, ValueError):
+        doc = {}
+    if not isinstance(doc, dict):
+        doc = {}
+    dyn_groups = doc.get("dynamic_groups") if isinstance(doc.get("dynamic_groups"), dict) else {}
+    dyn_ctx = doc.get("dynamic_context") if isinstance(doc.get("dynamic_context"), dict) else {}
+    return {
+        "dynamic_groups": bool(dyn_groups.get("enabled", True)),
+        "dynamic_context": bool(dyn_ctx.get("enabled", True)),
+        "exclude_group_keywords": _parse_csv_list(dyn_groups.get("exclude_group_keywords")),
+        "sessions": _parse_csv_list(doc.get("sessions")),
+        "scheduled_auto_bind": bool(settings().get("scheduled_auto_bind", False)),
+    }
+
+
+def save_wechat_filters(body, cli_path=None):
+    cfg_path = wechat_config_path()
+    try:
+        doc = load_json(cfg_path) if cfg_path.is_file() else {}
+    except (OSError, ValueError):
+        doc = {}
+    if not isinstance(doc, dict):
+        doc = {}
+    if cli_path:
+        doc["wechat_cli"] = cli_path
+    elif not doc.get("wechat_cli"):
+        found = discover_wechat()
+        if found:
+            doc["wechat_cli"] = found
+    dyn_groups = dict(doc.get("dynamic_groups") or {}) if isinstance(doc.get("dynamic_groups"), dict) else {}
+    dyn_ctx = dict(doc.get("dynamic_context") or {}) if isinstance(doc.get("dynamic_context"), dict) else {}
+    if "dynamic_groups" in body:
+        dyn_groups["enabled"] = body["dynamic_groups"] is True
+    else:
+        dyn_groups.setdefault("enabled", True)
+    if "exclude_group_keywords" in body:
+        dyn_groups["exclude_group_keywords"] = _parse_csv_list(body.get("exclude_group_keywords"))
+    if "dynamic_context" in body:
+        dyn_ctx["enabled"] = body["dynamic_context"] is True
+    else:
+        dyn_ctx.setdefault("enabled", True)
+    if "sessions" in body:
+        doc["sessions"] = _parse_csv_list(body.get("sessions"))
+    doc["dynamic_groups"] = dyn_groups
+    doc["dynamic_context"] = dyn_ctx
+    atomic_write_json(cfg_path, doc)
+
+
+def probe_wechat_runtime(cli_path=None):
+    """Verify not just that wechat-cli exists on disk, but that it can read local WeChat sessions."""
+    cli = cli_path or discover_wechat()
+    if not cli or not Path(cli).is_file():
+        return {"available": False, "ready": False, "tool": "",
+                "reason": "未找到 wechat-cli 工具；可先使用「粘贴文本」建卡，或在安装工具后重试。"}
+    try:
+        proc = subprocess.run(
+            [cli, "sessions", "--limit", "1", "--format", "json"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6,
+        )
+    except subprocess.TimeoutExpired:
+        return {"available": True, "ready": False, "tool": cli,
+                "reason": "wechat-cli 响应超时，请确认本机微信已登录并处于运行状态。"}
+    except OSError as exc:
+        return {"available": True, "ready": False, "tool": cli,
+                "reason": f"无法启动 wechat-cli（{exc}）。"}
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()[:120]
+        return {"available": True, "ready": False, "tool": cli,
+                "reason": f"检测到工具，但当前无法读取微信会话：{detail or f'退出码 {proc.returncode}'}"}
+    try:
+        items = json.loads(proc.stdout or "[]")
+        if isinstance(items, list):
+            return {"available": True, "ready": True, "tool": cli,
+                    "reason": "已连接到本机微信，可正常读取会话。"}
+    except ValueError:
+        pass
+    return {"available": True, "ready": False, "tool": cli,
+            "reason": "wechat-cli 返回了不可识别的会话格式，请检查微信版本兼容性。"}
 
 
 def detect_agents():
@@ -424,7 +547,9 @@ def status():
             "time_zone": getattr(effective_time_zone(preferences), "key", None),
             "roles": ROLES, "preset": PRESET, "routing": routing,
             "keys": list(credentials), "wechat_available": (bool(discover_wechat()) if PORTABLE
-                else not TEST_MODE and WECHAT_COLLECTOR.with_name("wechat_config.json").is_file()),
+                else not TEST_MODE and wechat_config_path().is_file()),
+            "wechat_filters": wechat_filter_config(),
+            "wechat_last_schedule": preferences.get("wechat_last_schedule"),
             "orca_available": bool(get_orca_bin()), "orca_enabled": settings().get("orca", False),
             "demo_workspace": str(DEMO_WORKSPACE),
             "data": str(DATA_DIR), "python": ".".join(map(str, sys.version_info[:3])), "port": PORT,
@@ -484,28 +609,35 @@ def save_step(step, body):
         requested = body.get("wechat") is True
         wants_automation = body.get("automation") is True
         warning = ""
+        cli = None
+        has_filters = any(k in body for k in ("dynamic_groups", "dynamic_context",
+                                              "exclude_group_keywords", "sessions",
+                                              "scheduled_auto_bind"))
         if PORTABLE:
             # 发行版必须探测外置采集工具；工具缺失时如实降级为手动，并给出明确提示，
             # 不能把用户勾选的自动化静默存成 false。
             cli = discover_wechat() if requested else None
             wechat_enabled = bool(cli)
             automation = bool(cli and wants_automation)
-            if cli:
-                atomic_write_json(CONFIG / "wechat.json", {
-                    "wechat_cli": cli, "dynamic_groups": {"enabled": True},
-                    "dynamic_context": {"enabled": True},
-                })
-            elif requested:
+            # 即使工具尚未安装，也保留用户填写的过滤配置，安装后可直接生效。
+            if requested or has_filters:
+                save_wechat_filters(body, cli_path=cli)
+            if requested and not cli:
                 warning = "未找到本机微信采集工具，已改为手动建卡；安装采集工具后可重新开启自动整理。"
         else:
             # 私用档沿用本机微信采集脚本，不走 portable 的外置 CLI 探测。
             # 旧逻辑用 cli（此处恒为 None）参与判断，导致用户勾选的自动化永远存成 false。
             wechat_enabled = requested
             automation = bool(requested and wants_automation)
+            if has_filters:
+                save_wechat_filters(body)
+        filter_updates = {}
+        if "scheduled_auto_bind" in body:
+            filter_updates["scheduled_auto_bind"] = body.get("scheduled_auto_bind") is True
         update_settings(step=2, message_source="wechat" if wechat_enabled else "manual",
                         wechat=wechat_enabled, frequency=frequency, custom_mode=custom_mode,
                         custom_hours=custom_hours, custom_times=custom_times,
-                        wechat_automation=automation)
+                        wechat_automation=automation, **filter_updates)
         result = {
             "wechat": wechat_enabled,
             "automation": automation,
@@ -536,7 +668,7 @@ def save_step(step, body):
                                       if isinstance(kind, str) and kind in ROLES]
         current = settings()
         builtin = body.get("builtin_provider", current.get("builtin_provider", ""))
-        builtin = builtin if builtin in selected and AI.get(builtin, ("", ""))[0] else ""
+        builtin = builtin if AI.get(builtin, ("", ""))[0] else ""
         model = str(body.get("builtin_model", current.get("builtin_model", ""))).strip()[:100]
         changes = {}
         if "provider" in body and AI.get(body["provider"], ("", ""))[0]:
@@ -586,30 +718,27 @@ def save_step(step, body):
             raise ValueError("请选择可测试的 API 服务。")
         if len(secret) > 4096 or any(not 32 < ord(char) < 127 for char in secret):
             raise ValueError("密钥格式无效。")
+        preferences = settings()
+        configured = preferences.get("builtin_provider") or preferences.get("provider")
+        endpoint = custom_endpoint(body.get("custom_api", preferences.get("custom_api") or ""
+                                            if configured == provider else ""))
+        connection = {}
+        if "builtin_model" in body:
+            model = str(body.get("builtin_model") or "").strip()
+            if not model or len(model) > 120:
+                raise ValueError("请输入模型名称。")
+            connection.update(builtin_provider=provider, builtin_model=model, provider=provider, custom_api=endpoint)
         if TEST_MODE:
-            if not PORTABLE and provider == "OpenAI 兼容" and not secret:
-                model = str(body.get("builtin_model") or "").strip()
-                if not model or len(model) > 120:
-                    raise ValueError("请输入模型名称。")
-                update_settings(builtin_provider=provider, builtin_model=model,
-                                custom_api=custom_endpoint(body.get("custom_api", "")))
+            if connection and not secret and body.get("remove") is not True:
+                update_settings(**connection)
                 return {"saved": True}
             raise ValueError("隔离预览禁用真实服务连接。")
         if body.get("remove") is True:
             save_credential(provider, "")
             return {"saved": False}
         value = secret or credential(provider)
-        endpoint = ""
-        connection = {}
-        if provider == "OpenAI 兼容":
-            endpoint = custom_endpoint(body.get("custom_api", settings().get("custom_api", "")))
-            if "custom_api" in body:
-                connection["custom_api"] = endpoint
-            if "builtin_model" in body:
-                model = str(body.get("builtin_model") or "").strip()
-                if not model or len(model) > 120:
-                    raise ValueError("请输入模型名称。")
-                connection.update(builtin_provider=provider, builtin_model=model, provider=provider)
+        if not value and not model_key_optional(provider, endpoint):
+            raise ValueError("请填写 API 密钥。")
         connected = probe_provider(provider, value, endpoint) if endpoint else probe_provider(provider, value)
         if not connected:
             raise ValueError("连接失败。请检查密钥、账号权限和网络。")
@@ -617,7 +746,7 @@ def save_step(step, body):
             save_credential(provider, secret)
         if connection:
             update_settings(**connection)
-        return {"connected": True, "saved": bool(value)}
+        return {"connected": True, "saved": bool(value or connection)}
     if step == "schedule":
         mode = body.get("mode")
         if mode not in {"local", "google"}:
@@ -701,37 +830,28 @@ def routing_for(kind, scoped=False):
     return "\n".join(lines)
 
 
-def generate_for_provider(provider, model, prompt, timeout=55):
-    if provider == "Gemini" and not TEST_MODE:
-        from llm_service import _call_gemini_rest_with_model
-        value = credential(provider)
-        if value:
-            return _call_gemini_rest_with_model(prompt, value, timeout, model_name=model,
-                                               opener=urllib.request.build_opener(NoRedirect()).open)
-    endpoint = CHAT_ENDPOINTS.get(provider)
-    if provider == "OpenAI 兼容":
-        custom = settings().get("custom_api")
-        if custom:
-            endpoint = custom + "/chat/completions"
-    if not model or not endpoint or TEST_MODE:
-        return False, "请在分工矩阵中为该任务配置可用模型", ""
+def generate_for_provider(provider, model, prompt, timeout=55, **options):
+    from llm_service import _call_gemini_rest_with_model, call_claude, call_openai_compatible
+
+    if not model or (provider not in CHAT_ENDPOINTS and provider != "Gemini") or TEST_MODE:
+        return False, "请在设置中配置可用的主力模型", ""
+    preferences = settings()
+    chosen = preferences.get("builtin_provider") or preferences.get("provider") or "OpenAI 兼容"
+    custom = custom_endpoint(preferences.get("custom_api") or "") if chosen == provider else ""
     value = credential(provider)
-    if not value and provider not in {"Ollama", "LM Studio"}:
+    if not value and not model_key_optional(provider, custom):
         return False, "该服务尚未配置 API 密钥", ""
-    if provider != "Claude":
-        from llm_service import call_openai_compatible
-        return call_openai_compatible(prompt, endpoint.removesuffix("/chat/completions"),
-                                      model, value, timeout)
-    headers = {"Content-Type": "application/json", "x-api-key": value, "anthropic-version": "2023-06-01"}
-    payload = {"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 4096}
-    request = urllib.request.Request(endpoint, json.dumps(payload).encode(), headers=headers)
-    try:
-        with urllib.request.build_opener(NoRedirect()).open(request, timeout=timeout) as response:
-            data = json.load(response)
-        output = "\n".join(item["text"] for item in data["content"] if item.get("type") == "text")
-        return bool(output), output or "模型未返回正文", f"{provider} · {model}"
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
-        return False, "模型暂不可用", ""
+    if provider == "Gemini":
+        endpoint = custom or "https://generativelanguage.googleapis.com/v1beta"
+        return _call_gemini_rest_with_model(prompt, value, timeout, model_name=model,
+                                           endpoint=endpoint, opener=provider_opener(endpoint).open, **options)
+    if provider == "Claude":
+        endpoint = custom + "/messages" if custom else CHAT_ENDPOINTS[provider]
+        return call_claude(prompt, endpoint, model, value, timeout, **options)
+    endpoint = custom or CHAT_ENDPOINTS[provider].removesuffix("/chat/completions")
+    if custom and provider == "Ollama" and not custom.endswith("/v1"):
+        endpoint += "/v1"
+    return call_openai_compatible(prompt, endpoint, model, value, timeout, **options)
 
 
 def generate_for_route(kind, prompt):
@@ -739,34 +859,63 @@ def generate_for_route(kind, prompt):
     return generate_for_provider(row.get("agent"), row.get("model"), prompt)
 
 
-def collect_wechat(*, hours=None, since_last=False, no_advance=False):
-    if TEST_MODE or not settings().get("wechat"):
+def collect_wechat(*, hours=None, since_last=False, no_advance=False, no_bind=None,
+                   require_enabled=True, allow_in_test=False):
+    """在工作台进程内跑一次微信采集。
+
+    统一使用 WECHAT_DIR 与 wechat_config_path()，让便携版和私用版落到同一套
+    水位线、附件台账与锁文件上；no_bind=None 时跟随 scheduled_auto_bind 设置。
+    """
+    if (TEST_MODE and not allow_in_test) or (require_enabled and not settings().get("wechat")):
         return 1, "", "微信采集未启用。"
     if not COLLECT_LOCK.acquire(blocking=False):
         return 1, "", "采集正在运行。"
+    output = io.StringIO()
+    lock_acquired = False
     try:
+        # 私用档以 `python workbench/server.py` 启动时，仓库根不在 sys.path，
+        # `from scripts import wechat_collector` 会报 No module named 'scripts'。
+        # 这里幂等补上，与测试/启动方式无关。
+        if str(BASE_DIR) not in sys.path:
+            sys.path.insert(0, str(BASE_DIR))
         from scripts import wechat_collector as collector
-        collector.INBOX_DIR = DATA_DIR / "inbox/wechat"
-        collector.WATERMARK_PATH = collector.INBOX_DIR / "_watermark.json"
-        collector.ATTACHMENTS_LEDGER_PATH = collector.INBOX_DIR / "_attachments_ledger.json"
-        collector.LOCK_PATH = collector.INBOX_DIR / ".collector.lock"
+        collector.INBOX_DIR = WECHAT_DIR
+        collector.WATERMARK_PATH = WECHAT_DIR / "_watermark.json"
+        collector.ATTACHMENTS_LEDGER_PATH = WECHAT_DIR / "_attachments_ledger.json"
+        collector.LOCK_PATH = WECHAT_DIR / ".collector.lock"
         collector.INBOX_DIR.mkdir(parents=True, exist_ok=True)
-        output = io.StringIO()
+        # 与独立 CLI 共用同一把跨进程 .collector.lock，避免定时采集和命令行采集
+        # 同时改写水位线/台账。
+        if not collector.acquire_collector_lock():
+            return 1, "", "已有另一个微信采集进程正在运行，请稍候再试"
+        lock_acquired = True
+        if no_bind is None:
+            no_bind = not settings().get("scheduled_auto_bind", False)
+
         def capture(*args, **kwargs):
             kwargs.pop("file", None)
             print(*args, **kwargs, file=output)
+
+        previous_print = getattr(collector, "print", None)
         collector.print = capture
         try:
             result = collector._run_collection(argparse.Namespace(
-                config=CONFIG / "wechat.json", hours=hours, since_last=since_last, no_upload=True,
-                no_advance=no_advance, no_bind=True,
+                config=wechat_config_path(), hours=hours, since_last=since_last,
+                # 便携版固定只落本地；私用版跟随 Google 配置决定是否上传。
+                no_upload=True if PORTABLE else not GOOGLE_ENABLED,
+                no_advance=no_advance, no_bind=bool(no_bind),
             ))
         finally:
-            del collector.print
+            if previous_print is None:
+                del collector.print
+            else:
+                collector.print = previous_print
         return result, output.getvalue(), ""
-    except (OSError, ValueError, KeyError):
-        return 1, "", "采集失败。请检查本机微信采集工具配置。"
+    except Exception as exc:  # noqa: BLE001 - 采集失败必须回结构化中文原因
+        return 1, output.getvalue(), f"采集失败：{exc}"
     finally:
+        if lock_acquired:
+            collector.release_collector_lock()
         COLLECT_LOCK.release()
 
 
@@ -784,11 +933,35 @@ def run_scheduled_wechat(now, follow_up):
     slot = now.strftime("%Y-%m-%d %H")
     if not value.get("wechat") or not due or slot == value.get("wechat_schedule_slot"):
         return None
-    code, output, _ = collect_wechat()
-    if code == 0:
+    code, output, error = collect_wechat()
+    payload: dict = {}
+    if output.strip():
+        try:
+            parsed = json.loads(output)
+            if isinstance(parsed, dict):
+                payload = parsed
+        except ValueError:
+            payload = {}
+    total_messages = int(payload.get("total_messages") or 0)
+    errors_count = payload.get("errors_count")
+    if not isinstance(errors_count, int):
+        errors = payload.get("errors")
+        errors_count = len(errors) if isinstance(errors, list) else 0
+    reason = payload.get("error") or error
+    if code != 0 and not reason and errors_count:
+        reason = f"有 {errors_count} 个会话采集失败"
+    update_settings(wechat_last_schedule={
+        "at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "code": code,
+        "total_messages": total_messages,
+        "errors_count": errors_count,
+        "error": reason or "",
+    })
+    # 单个群拉取异常不应让整轮白跑：只要本轮确有消息落盘，仍推进档位并触发后续链路。
+    if code == 0 or (code == 1 and total_messages > 0):
         update_settings(wechat_schedule_slot=slot)
         if value.get("wechat_automation") or value.get("brief_mode", "daily") == "wechat":
-            follow_up(json.loads(output))
+            follow_up(payload)
     return code
 
 
