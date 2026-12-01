@@ -61,8 +61,8 @@ class SecurityHardeningTest(unittest.TestCase):
         return {"Content-Type": "application/json", "X-CSRF-Token": self.token()}
 
     def test_trusted_local_on_get_and_post_in_both_profiles(self):
-        for commercial in (False, True):
-            with patch.object(server, "COMMERCIAL", commercial):
+        for portable in (False, True):
+            with patch.object(server, "PORTABLE", portable):
                 headers = self.post_headers()
                 for denied in (
                     {"Host": "example.invalid"},
@@ -70,7 +70,7 @@ class SecurityHardeningTest(unittest.TestCase):
                     {"Origin": f"http://localhost:{self.port}"},
                     {"Sec-Fetch-Site": "cross-site"},
                 ):
-                    with self.subTest(commercial=commercial, denied=denied):
+                    with self.subTest(portable=portable, denied=denied):
                         self.assertEqual(self.request("GET", "/", headers=denied)[0], 403)
                         self.assertEqual(self.request(
                             "POST", "/api/projects/upsert", body=b"{}", headers=headers | denied,
@@ -95,12 +95,12 @@ class SecurityHardeningTest(unittest.TestCase):
 
     def test_oversized_bodies_and_attachment(self):
         headers = self.post_headers()
-        for commercial, path, limit in (
+        for portable, path, limit in (
             (False, "/api/projects/upsert", server.MAX_JSON_BODY_BYTES),
             (False, "/api/settings/messages", server.MAX_SETTINGS_BODY_BYTES),
             (True, "/api/setup/messages", server.MAX_SETTINGS_BODY_BYTES),
         ):
-            with self.subTest(path=path), patch.object(server, "COMMERCIAL", commercial):
+            with self.subTest(path=path), patch.object(server, "PORTABLE", portable):
                 oversized = headers | {"Content-Length": str(limit + 1)}
                 self.assertEqual(self.request("POST", path, body=b"", headers=oversized)[0], 413)
         attachment = base64.b64encode(b"x" * (server.MAX_ATTACHMENT_BYTES + 1)).decode("ascii")

@@ -65,7 +65,8 @@ def fixture(app, destination, version, crash=False):
                 else:
                     archive.write(path, name)
         archive.writestr("VERSION", version + "\n")
-    return {"version": version, "url": destination.name,
+    return {"version": version, "channel": "compiled" if (app / "workbench.exe").is_file() else "source",
+            "url": destination.name,
             "sha256": hashlib.sha256(destination.read_bytes()).hexdigest()}
 
 
@@ -73,7 +74,7 @@ def verify_optional_integrations(root):
     if os.name != "nt" or not (root / "app/workbench/server.py").exists():
         return
     sys.path.insert(0, str(root / "app/workbench"))
-    import commercial_google as google
+    import google_oauth as google
     import onboarding
 
     with patch.object(onboarding, "probe_provider", return_value=True):
@@ -204,10 +205,10 @@ def verify_optional_integrations(root):
         server.WorkbenchHandler.handle_task_complete(handler, {"list_id": "preferred-list", "task_id": "created-task"})
         assert handler.send_json.call_args.args[0] == 200
         assert call.call_args.kwargs["payload"] == {"status": "completed"}
-    print("COMMERCIAL_GOOGLE_SOURCE_UPDATE_AND_COMPLETE_OK", flush=True)
+    print("PORTABLE_GOOGLE_SOURCE_UPDATE_AND_COMPLETE_OK", flush=True)
     onboarding.save_step("timezone", {"time_zone": "auto"})
     assert onboarding.status()["time_zone"] == "Asia/Shanghai"
-    print("COMMERCIAL_GOOGLE_CREATE_AND_TIME_ZONES_OK", flush=True)
+    print("PORTABLE_GOOGLE_CREATE_AND_TIME_ZONES_OK", flush=True)
 
     from scripts import wechat_collector
 
@@ -248,7 +249,7 @@ def verify_optional_integrations(root):
     assert start == dt.datetime(2030, 1, 8, 12)
     start, _, _ = wechat_collector.compute_window(now, 168, 1, 24, watermark)
     assert start == dt.datetime(2030, 1, 3, 12)
-    print("COMMERCIAL_WECHAT_COLLECTION_RANGE_OK", flush=True)
+    print("PORTABLE_WECHAT_COLLECTION_RANGE_OK", flush=True)
 
     onboarding.save_step("schedule", {"mode": "local"})
     assert all(not google.available(service) for service in google.SCOPES)
@@ -261,7 +262,7 @@ def verify_optional_integrations(root):
         "wechat": True, "wechat_automation": True, "frequency": "two_hours",
     }):
         assert server.build_overview(local_only=True)["messages_mode"] == "auto"
-    print("COMMERCIAL_DPAPI_AND_MOCK_OAUTH_OK", flush=True)
+    print("PORTABLE_DPAPI_AND_MOCK_OAUTH_OK", flush=True)
 
     class Model(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -323,7 +324,7 @@ def verify_optional_integrations(root):
     assert any("Fixture daily briefing" in path.read_text(encoding="utf-8")
                for path in (root / "data/briefs").glob("*_human.md"))
     onboarding.update_settings(wechat=False, wechat_automation=False)
-    print("COMMERCIAL_SCHEDULER_AND_OPENAI_PROTOCOL_OK", flush=True)
+    print("PORTABLE_SCHEDULER_AND_OPENAI_PROTOCOL_OK", flush=True)
 
 
 def verify_local_schedules(port):
@@ -393,11 +394,11 @@ def verify_local_schedules(port):
         list(pool.map(lambda icon: post("categories/upsert", action="create", name=f"Icon {icon}", icon=icon),
                       icon_choices))
     assert set(icon_choices) == {c.get("icon") for c in overview()["categories"] if c["name"].startswith("Icon ")}
-    print("COMMERCIAL_LOCAL_SCHEDULE_LIFECYCLE_OK", flush=True)
+    print("PORTABLE_LOCAL_SCHEDULE_LIFECYCLE_OK", flush=True)
 
 
 def run(artifact):
-    with tempfile.TemporaryDirectory(prefix="workbench-commercial-acceptance-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="workbench-portable-acceptance-") as tmp:
         root = Path(tmp)
         with zipfile.ZipFile(artifact) as archive:
             assert "data/" in archive.namelist()
@@ -418,11 +419,11 @@ def run(artifact):
         with socket.socket() as occupied:
             occupied.bind(("127.0.0.1", 0))
             taken = occupied.getsockname()[1]
-            subprocess.run([sys.executable, "setup.py", "--initialize-only", "--port", str(taken)],
+            subprocess.run([sys.executable, "launcher.py", "--initialize-only", "--port", str(taken)],
                            cwd=root, env=env, check=True)
         selected = int((root / "data/.env").read_text().split("=")[1])
         assert selected != taken and selected != 18765
-        args = [sys.executable, "setup.py", "--no-browser", "--port", str(selected)]
+        args = [sys.executable, "launcher.py", "--no-browser", "--port", str(selected)]
 
         def start():
             return subprocess.Popen(args, cwd=root, env=env, start_new_session=os.name != "nt")
@@ -488,7 +489,7 @@ def run(artifact):
             for service in ("calendar", "tasks", "drive"):
                 request(selected, "/api/setup/google", {"service": service, "enabled": False})
             request(selected, "/api/projects/upsert", {"action": "create", "id": "ONBOARDING-SAMPLE",
-                    "name": "Commercial fixture", "deadline_at": "2030-01-01"})
+                    "name": "Portable fixture", "deadline_at": "2030-01-01"})
             prompt = request(selected, "/api/llm/generate-prompt", {
                 "project_id": "ONBOARDING-SAMPLE", "agents": ["Codex"], "local": True,
             })["prompt"]
@@ -525,8 +526,8 @@ def run(artifact):
         if (root / "data/config/credentials.dpapi.json").is_file():
             protected.append("config/credentials.dpapi.json")
         original = {name: (root / "data" / name).read_bytes() for name in protected}
-        manifest = root / "version.json"
         release = fixture(root / "app", root / "fixture.zip", "99.0.0")
+        manifest = root / f"version-{release['channel']}.json"
         manifest.write_text(json.dumps(dict(release, sha256="0" * 64)), encoding="utf-8")
         try:
             updater.check(root, manifest.as_uri(), stage=True, allow_file=True)
@@ -557,7 +558,7 @@ def run(artifact):
             assert failure.returncode != 0
             assert (root / "app/VERSION").read_text().strip() == "99.0.0"
             assert (root / "data/config/onboarding.json").read_bytes() == original["config/onboarding.json"]
-        print("COMMERCIAL_INSTALL_SETUP_SAMPLE_UPDATE_OK", artifact.name, flush=True)
+        print("PORTABLE_INSTALL_SETUP_SAMPLE_UPDATE_OK", artifact.name, flush=True)
 
 
 if __name__ == "__main__":

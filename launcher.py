@@ -21,7 +21,7 @@ def initialize(root, requested=0):
     if sys.version_info < (3, 10):
         raise RuntimeError("Python 3.10 or later is required.")
     if not (root / "app" / "VERSION").is_file():
-        raise RuntimeError("Extract the release ZIP before running setup.")
+        raise RuntimeError("Extract the release ZIP before running the launcher.")
     data = root / "data"
     for name in ("config", "inbox/wechat", "briefs", "01_state", "logs"):
         (data / name).mkdir(parents=True, exist_ok=True)
@@ -58,7 +58,7 @@ def launch(root, args):
     app = root / "app"
     exe = app / "workbench.exe"
     command = [str(exe)] if exe.exists() else [sys.executable, str(app / "workbench/server.py")]
-    env = dict(os.environ, WORKBENCH_PORT=str(port), WORKBENCH_MODE="production", WORKBENCH_PROFILE="commercial")
+    env = dict(os.environ, WORKBENCH_PORT=str(port), WORKBENCH_MODE="production", WORKBENCH_PROFILE="portable")
     url = f"http://127.0.0.1:{port}"
     with (root / "data/logs/launcher.log").open("ab") as log:
         for attempt in range(5):
@@ -122,7 +122,7 @@ def main():
                 pythonw = Path(sys.executable).with_name("pythonw.exe")
                 subprocess.run([
                     "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                    str(ROOT / "register_startup.ps1"), "-Profile", "commercial",
+                    str(ROOT / "register_startup.ps1"), "-Profile", "portable",
                     "-PythonExecutable", str(pythonw if pythonw.is_file() else Path(sys.executable)),
                 ], check=True, creationflags=subprocess.CREATE_NO_WINDOW)
             elif args.initialize_only:

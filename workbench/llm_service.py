@@ -40,7 +40,7 @@ from config import (
     owner_name,
 )
 from google_sync import fetch_google_data
-from config import COMMERCIAL, TEST_MODE
+from config import PORTABLE, TEST_MODE
 from storage import load_json
 from wechat_auto_apply import failure_kind, normalize_name
 
@@ -68,7 +68,7 @@ def _get_env_or_hkcu(var_names: Tuple[str, ...]) -> Optional[str]:
 
 
 def get_gemini_api_key() -> Optional[str]:
-    if COMMERCIAL:
+    if PORTABLE:
         from onboarding import credential
         return credential("Gemini")
     return _get_env_or_hkcu(("GEMINI_API_KEY", "GOOGLE_API_KEY"))
@@ -100,7 +100,7 @@ def effective_model_label() -> str:
         return f"{provider} · {model}"
     if TEST_MODE:
         return ""
-    if COMMERCIAL:
+    if PORTABLE:
         # 商业包只报告自己在设置页里配置的模型，不读取私用环境凭据。
         return ""
     if get_coding_plan_api_key():
@@ -318,9 +318,9 @@ def call_llm_with_meta(
     preferences = settings()
     chosen = preferences.get("builtin_provider")
     model = preferences.get("builtin_model") or ""
-    if not COMMERCIAL and model and chosen in credential_names():
+    if not PORTABLE and model and chosen in credential_names():
         return generate_for_provider(chosen, model, prompt_text, min(timeout, 65))
-    if COMMERCIAL:
+    if PORTABLE:
         if chosen == "Gemini":
             api_key = get_gemini_api_key()
             if api_key:
@@ -783,7 +783,7 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
     raw_list = parsed.get("proposals") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
     proposals: List[Dict[str, Any]] = []
     valid_cals = {c["name"] for c in CALENDARS}
-    valid_lists = TASK_LISTS.keys() if not COMMERCIAL and TASK_LISTS else LIST_COLORS.keys()
+    valid_lists = TASK_LISTS.keys() if not PORTABLE and TASK_LISTS else LIST_COLORS.keys()
     for idx, item in enumerate(raw_list[:10]):
         if not isinstance(item, dict):
             continue
@@ -823,26 +823,26 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
     return True, proposals, ""
 
 
-def _analyze_chunk(prompt: str, *, offset: int = 0) -> Tuple[bool, List[Dict[str, Any]], str]:
-    """单片分析：模型调用 + JSON 解析，失败按指数退避重试，返回最后一次失败原因。
+def _analyze_chunk(prompt: str, *, offset: int = 0) -> Tuple[bool, List[Dict[str, Any]], str, str]:
+    """单片分析：成功时返回候选和模型名，失败时按指数退避重试并返回最后一次失败原因。
 
     解析失败也算这一片失败（模型偶尔会返回带解释的文本），同样重试。
     """
     attempts = max(1, int(ANALYSIS_CHUNK_MAX_ATTEMPTS))
     reason = "模型未返回可用结果"
     for attempt in range(1, attempts + 1):
-        ok, output, _model = call_llm_with_meta(prompt, timeout=75)
+        ok, output, model = call_llm_with_meta(prompt, timeout=75)
         if ok:
             parsed_ok, proposals, error = _parse_proposal_payload(output, offset=offset)
             if parsed_ok:
-                return True, proposals, ""
+                return True, proposals, "", model
             reason = error
         else:
             reason = str(output or reason)
         if attempt >= attempts or not _is_retryable(reason):
             break
         time.sleep(ANALYSIS_RETRY_BASE_SECONDS * (2 ** (attempt - 1)))
-    return False, [], reason
+    return False, [], reason, ""
 
 
 def _is_retryable(reason: str) -> bool:
@@ -871,7 +871,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
     model_used = ""
     succeeded = 0
     for index, chunk in enumerate(chunks):
-        ok, proposals, reason = _analyze_chunk(
+        ok, proposals, reason, model = _analyze_chunk(
             _proposal_prompt(context, source_label, chunk), offset=len(collected))
         if not ok:
             failures.append({
@@ -881,6 +881,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
             })
             continue
         succeeded += 1
+        model_used = model_used or model
         collected.extend(proposals)
 
     result: Dict[str, Any] = {

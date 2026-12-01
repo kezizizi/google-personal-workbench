@@ -21,8 +21,12 @@ The explicit user-confirmed action of linking a Schedule Source to an Action Car
 _Avoid_: Auto-sync, auto-import
 
 **Profile**:
-The runtime mode that selects public open-source behavior (`commercial` / portable) versus the author's local opt-in mode (`private`).
+The runtime mode used by a workbench, either the public guided profile (`portable`) or the opt-in in-place profile (`private`).
 _Avoid_: Flavor, build type
+
+**Update Channel**:
+A feed of updates for one installation format, either source or compiled.
+_Avoid_: Profile
 
 **Data Dir**:
 The installation-isolated directory holding runtime state, logs, credentials, and preferences outside the source checkout.

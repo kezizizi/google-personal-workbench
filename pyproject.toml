@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "personal-workbench"
+dynamic = ["version"]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["playwright", "edge-tts"]
+
+# The app runs from a checkout or a release ZIP. This project exposes dev extras.
+[tool.setuptools]
+packages = []
+py-modules = []
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}

@@ -205,9 +205,15 @@ def main():
     model_thread.start()
     try:
         endpoint = f"http://127.0.0.1:{model_server.server_port}/v1"
+        fixture_settings = {
+            **onboarding.settings(),
+            "builtin_provider": "OpenAI 兼容",
+            "provider": "OpenAI 兼容",
+            "builtin_model": ModelFixture.model,
+            "custom_api": endpoint,
+        }
         with patch.object(onboarding, "TEST_MODE", False), \
-                patch.object(onboarding, "settings", return_value={"builtin_provider": "OpenAI 兼容",
-                    "provider": "OpenAI 兼容", "builtin_model": ModelFixture.model, "custom_api": endpoint}), \
+                patch.object(onboarding, "settings", return_value=fixture_settings), \
                 patch.object(onboarding, "credential_names", return_value={"OpenAI 兼容"}), \
                 patch.object(onboarding, "credential", return_value="synthetic-secret-fixture"), \
                 patch.object(llm_service, "TEST_MODE", False), \

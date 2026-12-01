@@ -40,7 +40,7 @@ from config import (  # noqa: E402
     AGENT_ROUTING_MD,
     ALLOWED_AGENTS,
     BASE_DIR,
-    COMMERCIAL,
+    PORTABLE,
     INSTALL_DIR,
     BRIEFS_DIR,
     CACHE_LOCK,
@@ -164,9 +164,9 @@ from onboarding import (detect_agents, generate_for_route, install_skill,
                         install_wechat_collector, private_status, routing_all, routing_for, save_step,
                         settings as onboarding_settings, start_wechat_schedule,
                         status as onboarding_status)
-from commercial_google import begin as begin_google, finish as finish_google
+from google_oauth import begin as begin_google, finish as finish_google
 
-if COMMERCIAL:
+if PORTABLE:
     sys.path.insert(0, str(INSTALL_DIR))
     sys.path.insert(0, str(BASE_DIR))
 
@@ -187,7 +187,7 @@ SECURITY_HEADERS = {
 
 
 def wechat_collection_start():
-    if COMMERCIAL:
+    if PORTABLE:
         from scripts.wechat_collector import last_collection_start
         return last_collection_start(WECHAT_DIR / "_watermark.json")
     return None
@@ -225,7 +225,7 @@ def _execute_remote_refresh_body(include_drive: bool, force: bool) -> List[str]:
             f_drive = pool.submit(pull_projects_from_drive_if_newer) if include_drive else None
             f_google = pool.submit(fetch_google_data, force)
             f_orca = (pool.submit(get_orca_status, force)
-                      if not COMMERCIAL or onboarding_settings().get("orca") else None)
+                      if not PORTABLE or onboarding_settings().get("orca") else None)
 
             if f_drive is not None:
                 try:
@@ -549,13 +549,13 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
                 orca_has = isinstance(ORCA_CACHE.get("status"), dict)
             is_stale = (
                 (has_google and (now - google_ts) >= 180.0)
-                or ((not COMMERCIAL or onboarding_settings().get("orca"))
+                or ((not PORTABLE or onboarding_settings().get("orca"))
                     and (not orca_has or (now - orca_ts) >= 180.0))
             )
             if is_stale:
                 trigger_remote_refresh_async(include_drive=(google_ts == 0.0))
 
-    if COMMERCIAL:
+    if PORTABLE:
         if not get_gcalendar_bin():
             events = []
         if not google_tasks_available():
@@ -687,7 +687,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         assistant_map[key] for key in (preferences.get("tools") or []) if key in assistant_map))
     human_brief = read_latest_matching(BRIEFS_DIR, "*_human.md")
     today = workbench_now().date().isoformat()
-    if COMMERCIAL:
+    if PORTABLE:
         if human_brief and not human_brief["filename"].startswith(today):
             human_brief = None
     collection_start = wechat_collection_start()
@@ -699,7 +699,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "projects_updated_at": proj_doc.get("updated_at"),
         "categories": categories,
         "proposal_containers": ({"event": [c["name"] for c in CALENDARS], "task": list(TASK_LISTS)}
-                                if not COMMERCIAL else {"event": list(LIST_COLORS), "task": list(LIST_COLORS)}),
+                                if not PORTABLE else {"event": list(LIST_COLORS), "task": list(LIST_COLORS)}),
         "projects": out_projects,
         "assistant_agents": assistant_agents,
         "calendar_events": events,
@@ -707,10 +707,10 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "human_brief": human_brief,
         "messages_mode": "auto" if (
             (preferences.get("wechat") and preferences.get("wechat_automation")
-             and preferences.get("frequency") != "manual") if COMMERCIAL
+             and preferences.get("frequency") != "manual") if PORTABLE
             else preferences.get("message_source", "wechat") == "wechat"
         ) else "manual",
-        "wechat_has_collected": bool(collection_start) if COMMERCIAL else True,
+        "wechat_has_collected": bool(collection_start) if PORTABLE else True,
         "wechat_last_collected_at": collection_start,
         "attachments_file": att_raw["filename"] if att_raw else None,
         "attachments": attachments,
@@ -1185,7 +1185,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
         due_for_card: Optional[str] = None
         cache_item: Optional[Dict[str, Any]] = None
         remote_available = bool(gcal_bin and cal_by_name) if kind == "event" else google_tasks_available()
-        local = (bool(item.get("local_only")) or not remote_available) and (COMMERCIAL or allow_local_fallback)
+        local = (bool(item.get("local_only")) or not remote_available) and (PORTABLE or allow_local_fallback)
         if GOOGLE_CONFIG_ERROR and not local:
             return {"idx": idx, "error": GOOGLE_CONFIG_ERROR}
 
@@ -1239,12 +1239,12 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
                 item_id = ""
             due_for_card = s_val
         else:
-            allowed_lists = LIST_COLORS if COMMERCIAL else TASK_LISTS
+            allowed_lists = LIST_COLORS if PORTABLE else TASK_LISTS
             if not google_tasks_available():
                 return {"idx": idx, "error": f"{summary}: Google Tasks 未连接"}
             if container_name not in allowed_lists:
                 container_name = "我的任务" if "我的任务" in allowed_lists else next(iter(allowed_lists))
-            container_id = container_name if COMMERCIAL else TASK_LISTS[container_name]
+            container_id = container_name if PORTABLE else TASK_LISTS[container_name]
             cmd = [
                 PYTHON_EXE, str(GTASKS_CLI), "add",
                 "--list", container_id,
@@ -1683,23 +1683,23 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
-        allow_oauth_callback = COMMERCIAL and parsed.path == "/api/setup/google-callback"
+        allow_oauth_callback = PORTABLE and parsed.path == "/api/setup/google-callback"
         if not self.trusted_local(allow_cross_site=allow_oauth_callback):
             self.send_json(403, {"error": "请通过本机工作台地址访问"})
             return
-        if not COMMERCIAL and (
+        if not PORTABLE and (
             parsed.path == "/api/setup" or parsed.path.startswith("/api/setup/")
             or parsed.path == "/api/update"
         ):
             self.send_json(403, {"error": "私用档位禁用安装向导与自动更新"})
             return
-        if COMMERCIAL and parsed.path == "/api/setup":
+        if PORTABLE and parsed.path == "/api/setup":
             self.send_json(200, onboarding_status())
             return
-        if not COMMERCIAL and parsed.path == "/api/settings":
+        if not PORTABLE and parsed.path == "/api/settings":
             self.send_json(200, private_status())
             return
-        if COMMERCIAL and parsed.path == "/api/setup/google-callback":
+        if PORTABLE and parsed.path == "/api/setup/google-callback":
             connected = finish_google(urllib.parse.parse_qs(parsed.query))
             self.send_response(303)
             self.send_header("Location", "/?google=" + ("connected" if connected else "failed"))
@@ -1795,8 +1795,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if is_index:
             csrf_meta = f'<meta name="workbench-csrf" content="{CSRF_TOKEN}">'.encode("ascii")
             content = content.replace(b"</head>", csrf_meta + b"\n</head>", 1)
-            if COMMERCIAL:
-                content = content.replace(b"<body>", b'<body data-commercial="true" data-profile="commercial">', 1)
+            if PORTABLE:
+                content = content.replace(b"<body>", b'<body data-portable="true" data-profile="portable">', 1)
             else:
                 content = content.replace(b"<body>", b'<body data-profile="private">', 1)
                 content = re.sub(rb'<section id="setup-screen"[^>]*></section>', b"", content)
@@ -1825,7 +1825,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         installation_route = (
             parsed.path.startswith("/api/setup/") or parsed.path == "/api/update"
-            if COMMERCIAL else parsed.path.startswith("/api/settings/")
+            if PORTABLE else parsed.path.startswith("/api/settings/")
         )
         try:
             body = self.read_body_json(MAX_SETTINGS_BODY_BYTES if installation_route else MAX_JSON_BODY_BYTES)
@@ -1835,7 +1835,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             self.send_json(400, {"error": "无法读取请求"})
             return
-        if not COMMERCIAL and (
+        if not PORTABLE and (
             parsed.path == "/api/setup" or parsed.path.startswith("/api/setup/")
             or parsed.path == "/api/update"
         ):
@@ -1844,7 +1844,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if GOOGLE_CONFIG_ERROR and parsed.path == "/api/source/update":
             self.send_json(503, {"error": GOOGLE_CONFIG_ERROR})
             return
-        if COMMERCIAL and installation_route:
+        if PORTABLE and installation_route:
             self.handle_installation_request(parsed.path, body)
             return
         if installation_route:
@@ -1866,7 +1866,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         # 本地预览调试时允许直接生成提示词（不写 Drive、不发外部消息）
         if os.environ.get("WORKBENCH_TEST_ALLOW_LLM", "").strip() == "1":
             test_allowed.add("/api/llm/generate-prompt")
-        if COMMERCIAL:
+        if PORTABLE:
             test_allowed.add("/api/llm/generate-prompt")
         if TEST_MODE and parsed.path not in test_allowed:
             self.send_json(403, {"error": "该操作在隔离测试实例中不可用。"})
@@ -1904,7 +1904,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/source/delete":
             self.handle_source_delete(body)
         elif parsed.path == "/api/dispatch/orca":
-            if COMMERCIAL and not onboarding_settings().get("orca"):
+            if PORTABLE and not onboarding_settings().get("orca"):
                 status, payload = 400, {"error": "请在配置向导中启用 Orca，或复制提示词。"}
             else:
                 status, payload = send_orca_dispatch(body)
@@ -1994,7 +1994,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "md_path": str(f),
                     "size_bytes": st.st_size,
                     "mtime": dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
-                    "proposals_ready": COMMERCIAL and wechat_proposals_path(f).is_file(),
+                    "proposals_ready": PORTABLE and wechat_proposals_path(f).is_file(),
                 })
         self.send_json(200, {"ok": True, "logs": logs})
 
@@ -2319,7 +2319,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         item.setdefault("location", "")
         notes = schedule_notes(item)
 
-        if COMMERCIAL:
+        if PORTABLE:
             targets = onboarding_settings()["google"]
             if kind == "event":
                 container_id = str(targets["calendar"])
@@ -2356,14 +2356,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                    "--description", notes, "--location", item["location"], "--json"]
             if len(start_at) == 10:
                 cmd.append("--all-day")
-            elif COMMERCIAL:
+            elif PORTABLE:
                 zone = getattr(effective_time_zone(), "key", None)
                 if zone:
                     cmd.extend(["--time-zone", zone])
         else:
             cmd = [PYTHON_EXE, str(GTASKS_CLI), "add", "--list", container_id,
                    "--title", item["name"], "--due", item["deadline_at"], "--notes", notes]
-            if COMMERCIAL:
+            if PORTABLE:
                 cmd.append("--existing-list")
 
         request = {"kind": kind, "name": item["name"], "category": item["category"], "notes": notes,
@@ -2672,7 +2672,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "provenance": body.get("provenance") or "Web 工作台新建",
                     "deadline_at": str(body.get("deadline_at") or "")[:10],
                 }
-                if COMMERCIAL and body.get("local_schedule") is True:
+                if PORTABLE and body.get("local_schedule") is True:
                     date = new_item["deadline_at"]
                     start = str(body.get("start_at") or date)
                     end = str(body.get("end_at") or "")
@@ -3052,7 +3052,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         fallback = build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel, scope_meta=scope_meta, plan_mode=plan_mode)
         if matrix:
             fallback += "\n\n【分工偏好】\n" + matrix
-        if COMMERCIAL:
+        if PORTABLE:
             prompt_template = INSTALL_DIR / "config/dispatch_prompt.md"
             if prompt_template.is_file():
                 fallback += "\n\n【交付与验收】\n" + prompt_template.read_text(encoding="utf-8")[:3000]
@@ -3166,9 +3166,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 用户画像核心摘录：
 {profile_snip}"""
 
-        if body.get("local") is True or (COMMERCIAL and body.get("online") is not True):
+        if body.get("local") is True or (PORTABLE and body.get("online") is not True):
             ok, llm_out, model_used = False, "已选择本地提示词", ""
-        elif COMMERCIAL:
+        elif PORTABLE:
             ok, llm_out, model_used = generate_for_route(task_type or "organize", meta_prompt)
         else:
             ok, llm_out, model_used = call_llm_with_meta(meta_prompt, timeout=110, prefer_model="deepseek-v4.1-flash-1017")
@@ -3408,7 +3408,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                 cmd.extend(["--end", e_val])
             if len(start_at) == 10:
                 cmd.append("--all-day")
-            elif COMMERCIAL and (zone := getattr(effective_time_zone(), "key", None)):
+            elif PORTABLE and (zone := getattr(effective_time_zone(), "key", None)):
                 cmd.extend(["--time-zone", zone])
             rc, out, err = run_cmd(cmd, timeout=25)
             if rc != 0:
@@ -3664,7 +3664,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                 sync_source_back_async(sync_source_target)
 
     def handle_collect_wechat(self, body: Dict[str, Any]) -> None:
-        if not COMMERCIAL and not WECHAT_COLLECTOR.exists():
+        if not PORTABLE and not WECHAT_COLLECTOR.exists():
             self.send_json(404, {"error": "wechat_collector.py not found"})
             return
         mode = body.get("mode", "since_last")
@@ -3675,11 +3675,11 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
         if mode == "days" and (type(days) is not int or not 1 <= days < dt.date.today().toordinal()):
             self.send_json(400, {"ok": False, "error": "请输入有效的采集天数"})
             return
-        if COMMERCIAL and mode == "since_last" and not wechat_collection_start():
+        if PORTABLE and mode == "since_last" and not wechat_collection_start():
             mode, days = "days", 3
         try:
             command = [PYTHON_EXE, str(WECHAT_COLLECTOR)]
-            if COMMERCIAL:
+            if PORTABLE:
                 command.append("--no-bind")
             if mode == "days":
                 command.extend(["--hours", str(days * 24), "--no-advance"])
@@ -3723,7 +3723,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
 
         try:
             previous = wechat_proposals_path(md_path)
-            res = (load_json(previous) if COMMERCIAL and previous.is_file()
+            res = (load_json(previous) if PORTABLE and previous.is_file()
                    and md_path.name.endswith("_wechat_raw.md") else analyze_wechat_log(md_path))
         except (ValueError, OSError):
             self.send_json(404, {"error": "微信采集记录不存在。"})
@@ -3783,17 +3783,17 @@ def main() -> None:
         cleanup_stale_tmp_files()
         if not PROJECTS_JSON.exists():
             initial_state = {"version": "2.0", "categories": get_categories({}), "projects": []}
-            if COMMERCIAL:
+            if PORTABLE:
                 initial_state["categories"] = [
                     {"id": "study", "name": "学习", "color": "#1F7A53"},
                     {"id": "work", "name": "工作", "color": "#C83E2B"},
                     {"id": "life", "name": "个人生活", "color": "#B45309"},
                 ]
-            if not TEST_MODE and not COMMERCIAL and PROJECTS_SAMPLE_JSON.is_file():
+            if not TEST_MODE and not PORTABLE and PROJECTS_SAMPLE_JSON.is_file():
                 initial_state = load_json(PROJECTS_SAMPLE_JSON)
             atomic_write_json(PROJECTS_JSON, initial_state)
             atomic_write_text(PROJECTS_MD, render_projects_markdown(initial_state))
-        if COMMERCIAL:
+        if PORTABLE:
             try:
                 with STATE_LOCK:
                     doc = load_json(PROJECTS_JSON)
@@ -3822,7 +3822,7 @@ def main() -> None:
         )
         LOGGER.info(msg)
         print(msg, flush=True)
-        if COMMERCIAL:
+        if PORTABLE:
             start_wechat_schedule(run_wechat_follow_up)
         start_brief_schedule()
         server.serve_forever()

@@ -4,8 +4,8 @@ import { showToast } from "/app.js";
 const byId = (id) => document.getElementById(id);
 const dialog = byId("installation-dialog");
 const screen = byId("setup-screen");
-const commercial = document.body.dataset.profile !== "private";
-const preferencesEndpoint = commercial ? "/api/setup" : "/api/settings";
+const portable = document.body.dataset.profile !== "private";
+const preferencesEndpoint = portable ? "/api/setup" : "/api/settings";
 const steps = ["欢迎", "1 消息来源", "2 AI 与分工", "3 日程与云盘", "4 首次体验"];
 const meeting = "周三项目复盘会准备";
 const notice = "周三下午两点开项目复盘会，请提前整理上周数据对比，会后把结论发到群里。";
@@ -709,7 +709,7 @@ async function showSchedule() {
     byId("local-location-field").hidden = kind !== "activity";
     byId("local-date").required = !isOngoing;
     byId("local-date-label-text").textContent = isTask ? "截止日期" : "日期";
-    byId("schedule-organization").hidden = commercial && googleConnected && !isOngoing;
+    byId("schedule-organization").hidden = portable && googleConnected && !isOngoing;
     byId("local-ongoing-hint").hidden = !isOngoing;
   };
   syncKind();
@@ -976,7 +976,7 @@ async function openSettings(initialPanel = "messages") {
           </fieldset>
           <div class="settings-actions">
             <button class="btn btn-primary" id="settings-save-messages" type="button">保存消息来源</button>
-            ${!commercial ? '<span class="paper-note">沿用本机微信采集配置</span>' : state.wechat_available
+            ${!portable ? '<span class="paper-note">沿用本机微信采集配置</span>' : state.wechat_available
               ? '<span class="paper-success">微信采集工具已就绪</span>'
               : '<button class="btn btn-subtle" id="settings-install-wechat" type="button">一键安装并配置采集工具</button>'}
           </div>
@@ -1007,7 +1007,7 @@ async function openSettings(initialPanel = "messages") {
           <form id="settings-key-form" class="paper-key-form">
             <label>API 密钥<input type="password" id="settings-key" autocomplete="off" maxlength="4096"></label>
             <div class="settings-actions">
-              <button class="btn btn-primary" type="submit">${!commercial && state.test_mode ? "保存模型设置" : "测试并保存"}</button>
+              <button class="btn btn-primary" type="submit">${!portable && state.test_mode ? "保存模型设置" : "测试并保存"}</button>
               <button class="btn btn-subtle" id="settings-copy-model-prompt" type="button">复制获取接口与密钥提示词</button>
             </div>
           </form>
@@ -1026,7 +1026,7 @@ async function openSettings(initialPanel = "messages") {
           </form>
           <div class="settings-actions">
             <button class="btn btn-primary" id="settings-save-ai" type="button">保存助手与分工</button>
-            <button class="btn btn-subtle" id="settings-install-skill" type="button" ${!commercial && state.test_mode ? "disabled" : ""}>一键安装工作台技能到本机助手</button>
+            <button class="btn btn-subtle" id="settings-install-skill" type="button" ${!portable && state.test_mode ? "disabled" : ""}>一键安装工作台技能到本机助手</button>
             <button class="paper-help" id="settings-skill-help-toggle" type="button" aria-expanded="false" aria-controls="settings-skill-help">?</button>
           </div>
           <p class="paper-help-text" id="settings-skill-help" hidden>工作台技能包含 workbench-ops 与 workbench-diagram，安装到本机助手目录后，本地助手即可直接操作卡片与日程。</p>
@@ -1045,7 +1045,7 @@ async function openSettings(initialPanel = "messages") {
         </section>
         <section class="paper-section drawer-section" id="settings-panel-schedule">
           <h2>日程与云盘</h2>
-          ${commercial ? `<div class="paper-two">
+          ${portable ? `<div class="paper-two">
             ${option("settings-schedule", "local", settingsDraft.schedule, "本地日程", "日程和待办保存在本机")}
             ${option("settings-schedule", "google", settingsDraft.schedule, "连接 Google", "同步日历、Tasks 和 Drive")}
           </div>
@@ -1086,7 +1086,7 @@ async function openSettings(initialPanel = "messages") {
               <button class="btn btn-primary" id="settings-save-time-zone" type="button">保存时区</button>
             </div>
           </section>
-          ${commercial ? `<section class="paper-section drawer-section">
+          ${portable ? `<section class="paper-section drawer-section">
             <h2>检查更新</h2>
             <div class="settings-actions">
               <button class="btn btn-primary" id="settings-check-update" type="button">检查更新</button>
@@ -1339,7 +1339,7 @@ async function openSettings(initialPanel = "messages") {
       byId("settings-custom-times-field").hidden = mode !== "times";
     }
   };
-  if (commercial) byId("settings-copy-prompt").onclick = async () => {
+  if (portable) byId("settings-copy-prompt").onclick = async () => {
     const names = settingsDraft.assistants.map((key) => assistants[key]);
     const message = names.length === 0
       ? "已复制提示词，请直接发给你的常用助手代为获取"
@@ -1353,7 +1353,7 @@ async function openSettings(initialPanel = "messages") {
       settingsStatus("复制失败");
     }
   };
-  if (commercial) byId("settings-authorize").onclick = async () => {
+  if (portable) byId("settings-authorize").onclick = async () => {
     const input = byId("settings-oauth");
     if (!input.files.length) { input.reportValidity(); return; }
     try {
@@ -1364,7 +1364,7 @@ async function openSettings(initialPanel = "messages") {
       settingsStatus(error.message);
     }
   };
-  if (commercial) byId("settings-save-schedule").onclick = async () => {
+  if (portable) byId("settings-save-schedule").onclick = async () => {
     try {
       await request("/api/setup/schedule", {mode: settingsChecked("settings-schedule")});
       settingsStatus("已保存", true);
@@ -1382,7 +1382,7 @@ async function openSettings(initialPanel = "messages") {
     settingsStatus("时区已保存", true);
     document.dispatchEvent(new Event("workbench:installation-changed"));
   }, "settings-status");
-  if (commercial) byId("settings-check-update").onclick = async () => {
+  if (portable) byId("settings-check-update").onclick = async () => {
     try {
       const result = await request("/api/update", {});
       settingsStatus(result.available ? `可更新到 ${result.latest}` : "暂无可用更新", !result.available);
@@ -1414,7 +1414,7 @@ function closeSettings() {
   byId("btn-settings").onclick = () => openSettings();
   byId("installation-schedule").onclick = showSchedule;
 }
-if (commercial) {
+if (portable) {
   const google = new URLSearchParams(location.search).get("google");
   if (google) {
     history.replaceState(null, "", "/");

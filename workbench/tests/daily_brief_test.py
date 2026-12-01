@@ -8,7 +8,6 @@ from pathlib import Path
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
-from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "workbench"))
@@ -29,7 +28,7 @@ def main():
     profile = os.environ.get("WORKBENCH_PROFILE", "private")
     assert config.TEST_MODE and config.WORKBENCH_PROFILE == profile
     assert config.DATA_DIR == ROOT / ".workbench-test" / str(config.PORT)
-    expected_brief_dir = config.DATA_DIR / ("briefs" if profile == "commercial" else "03_daily_briefs")
+    expected_brief_dir = config.DATA_DIR / ("briefs" if profile == "portable" else "03_daily_briefs")
     assert server.BRIEFS_DIR == expected_brief_dir
     assert onboarding.SETTINGS.is_relative_to(config.DATA_DIR)
     server.BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
@@ -67,14 +66,14 @@ def main():
     with patch.object(server, "_brief_context", return_value=empty_context), \
             patch.object(server, "call_llm_with_meta", return_value=(True, model_text, "fixture-model")):
         model_content, generation_mode = server._build_brief_content(
-            dt.datetime(2031, 4, 5, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai")))
+            dt.datetime(2031, 4, 5, 10, 0, tzinfo=config.named_time_zone("Asia/Shanghai")))
     assert generation_mode == "llm"
     assert_five_sections(model_content, server.BRIEF_SECTION_TITLES)
     assert "暂无" in model_content
     with patch.object(server, "_brief_context", return_value=empty_context), \
             patch.object(server, "call_llm_with_meta", return_value=(False, "fixture unavailable", "")):
         fallback_content, generation_mode = server._build_brief_content(
-            dt.datetime(2031, 4, 5, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai")))
+            dt.datetime(2031, 4, 5, 10, 0, tzinfo=config.named_time_zone("Asia/Shanghai")))
     assert generation_mode == "local_fallback"
     assert_five_sections(fallback_content, server.BRIEF_SECTION_TITLES)
     assert all(f"## {title}\n\n暂无" in fallback_content for title in server.BRIEF_SECTION_TITLES)
@@ -88,15 +87,15 @@ def main():
         return model_content, "llm"
 
     with patch.object(server, "_build_brief_content", side_effect=fixture_build):
-        before_target = dt.datetime(2031, 4, 6, 8, 59, tzinfo=ZoneInfo("Asia/Shanghai"))
+        before_target = dt.datetime(2031, 4, 6, 8, 59, tzinfo=config.named_time_zone("Asia/Shanghai"))
         assert server.run_daily_brief_schedule(before_target, startup=True)["skipped"] == "not_due"
-        missed_start = dt.datetime(2031, 4, 6, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+        missed_start = dt.datetime(2031, 4, 6, 10, 0, tzinfo=config.named_time_zone("Asia/Shanghai"))
         first = server.run_daily_brief_schedule(missed_start, startup=True)
         second = server.run_daily_brief_schedule(missed_start, startup=True)
         assert first["ok"] and second["skipped"] == "already_generated"
-        at_target = dt.datetime(2031, 4, 7, 9, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+        at_target = dt.datetime(2031, 4, 7, 9, 0, tzinfo=config.named_time_zone("Asia/Shanghai"))
         assert server.run_daily_brief_schedule(at_target)["ok"]
-        concurrent_target = dt.datetime(2031, 4, 8, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+        concurrent_target = dt.datetime(2031, 4, 8, 10, 0, tzinfo=config.named_time_zone("Asia/Shanghai"))
         with ThreadPoolExecutor(max_workers=6) as pool:
             concurrent = list(pool.map(
                 lambda _index: server.run_daily_brief_schedule(concurrent_target, startup=True), range(6)))
@@ -145,7 +144,7 @@ def main():
     before_files = {p.name: p.read_bytes() for p in server.BRIEFS_DIR.glob("*_human.md")}
     with patch.object(server, "_build_brief_content", side_effect=AssertionError("off mode generated")):
         assert server.run_daily_brief_schedule(
-            dt.datetime(2031, 4, 8, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai")), startup=True)["skipped"] == "mode"
+            dt.datetime(2031, 4, 8, 10, 0, tzinfo=config.named_time_zone("Asia/Shanghai")), startup=True)["skipped"] == "mode"
         assert server.maybe_generate_brief_from_collection(base)["skipped"] == "mode"
     after_files = {p.name: p.read_bytes() for p in server.BRIEFS_DIR.glob("*_human.md")}
     assert before_files == after_files

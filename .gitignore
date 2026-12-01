@@ -3,6 +3,9 @@
 /*
 !/.gitignore
 !/README.md
+!/CHANGELOG.md
+!/DEVELOPMENT.md
+!/pyproject.toml
 !/PLAN.md
 !/STYLE.md
 !/AGENTS.md
@@ -29,9 +32,9 @@ credentials*.json
 !/一键启动.bat
 !/环境检测.bat
 !/build_release.ps1
-!/build_commercial_release.ps1
+!/build_compiled_release.ps1
 !/VERSION
-!/setup.py
+!/launcher.py
 !/updater.py
 !/初始化配置.bat
 !/检查更新.bat

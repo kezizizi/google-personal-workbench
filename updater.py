@@ -15,14 +15,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent
-# 公开商业发布结构：GitHub Releases 的 latest 资产目录，可直接配合
-# scripts/package_release.py 生成的 version.json 使用。第二个地址是国内加速镜像，
-# 前一个源不可达时自动回退，维护者可用 WORKBENCH_UPDATE_URL 覆盖。
 RELEASE_REPO = "https://github.com/kezizizi/google-personal-workbench"
-DEFAULT_SOURCES = (
-    f"{RELEASE_REPO}/releases/latest/download/version.json",
-    f"https://gh-proxy.com/{RELEASE_REPO}/releases/latest/download/version.json",
-)
 MAX_ARCHIVE = 300 * 1024 * 1024
 WINDOWS_DEVICES = {"nul", "con", "prn", "aux", "conin$", "conout$",
                    *(f"com{i}" for i in "0123456789¹²³"), *(f"lpt{i}" for i in "0123456789¹²³")}
@@ -67,17 +60,26 @@ def installation_lock(root):
         yield
 
 
+def update_channel(root):
+    return "compiled" if (root / "app/workbench.exe").is_file() else "source"
+
+
 def feed_urls(root):
-    """Return update manifests in priority order: env, .env, then built-in sources."""
-    configured = os.environ.get("WORKBENCH_UPDATE_URL", "").strip()
+    """Use explicit URLs or the installation's GitHub feed and optional mirror."""
+    settings = {}
     env_file = root / "data/.env"
-    if not configured and env_file.exists():
-        for line in env_file.read_text(encoding="utf-8").splitlines():
-            if line.startswith("WORKBENCH_UPDATE_URL="):
-                configured = line.partition("=")[2].strip()
-                break
+    if env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8-sig").splitlines():
+            key, separator, value = line.partition("=")
+            if separator and key.strip() in {"WORKBENCH_UPDATE_URL", "WORKBENCH_UPDATE_MIRROR"}:
+                settings.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+    configured = os.environ.get("WORKBENCH_UPDATE_URL", "").strip() or settings.get("WORKBENCH_UPDATE_URL", "")
     sources = [part.strip() for part in configured.split(",") if part.strip()]
-    return tuple(dict.fromkeys(sources)) or DEFAULT_SOURCES
+    if sources:
+        return tuple(dict.fromkeys(sources))
+    primary = f"{RELEASE_REPO}/releases/latest/download/version-{update_channel(root)}.json"
+    mirror = os.environ.get("WORKBENCH_UPDATE_MIRROR", "").strip() or settings.get("WORKBENCH_UPDATE_MIRROR")
+    return (primary, f"https://gh-proxy.com/{primary}") if mirror == "1" else (primary,)
 
 
 def version_key(value):
@@ -112,16 +114,26 @@ def check(root, manifest=None, stage=False, daily=False, allow_file=False):
     today = dt.date.today().isoformat()
     if daily and marker.exists() and marker.read_text(encoding="utf-8") == today:
         return {"current": current, "available": False}
+    channel = update_channel(root)
     sources = (manifest,) if manifest else feed_urls(root)
     release, source, failures = None, "", []
+    mismatched_source = None
     for candidate in sources:
         try:
-            release = json.loads(fetch(candidate, 65536, allow_file))
+            payload = json.loads(fetch(candidate, 65536, allow_file))
+            if not isinstance(payload, dict):
+                raise ValueError("Update manifest must be a JSON object.")
+            if payload.get("channel") != channel:
+                mismatched_source = candidate
+                continue
+            release = payload
             source = candidate
             break
         except (OSError, ValueError, KeyError, TypeError) as exc:
             failures.append(f"{candidate} ({exc})")
     if release is None:
+        if mismatched_source is not None:
+            return {"current": current, "available": False, "staged": False, "source": mismatched_source}
         raise ValueError("No update source is reachable: " + "; ".join(failures))
     latest = release["version"]
     available = version_key(latest) > version_key(current)

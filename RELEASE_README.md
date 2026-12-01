@@ -8,8 +8,9 @@
 2. 勾选常用 AI，配置各任务类型的 Agent 和模型，并为候选卡片与简报选择内置模型。分工文件位于 `data/config/agent_routing.json`，通用验收提示词位于 `config/dispatch_prompt.md`。API Key 经本地网页测试，使用 Windows DPAPI 按当前用户加密。用户可在生成提示词时明确勾选模型优化，也可使用离线模板。启用 Orca 前，请在其桌面端完成 Agent 登录和模型配置。
 3. 按需连接 Google Calendar、Tasks、Drive。先在 Google Cloud 启用需要的 API，并下载「桌面应用」OAuth 客户端 JSON。每项服务单独授权，回环回调使用 PKCE。本地日程与看板随时可用。日历接入后会寻找或创建 Personal Workbench 日历，Drive 接入后会寻找或创建 Personal_Workbench 文件夹。
 
-如需登录时自动运行，在解压目录执行 `python setup.py --register-startup`。商业实例使用独立快捷方式，并保留自己的监听端口设置。
 4. 生成示例卡提示词，复制给常用 AI，或派给 Orca 并读回回执。验收后将结果写回卡片。
+
+如需登录时自动运行，在解压目录执行 `python launcher.py --register-startup`。便携实例使用独立快捷方式，并保留自己的监听端口设置。从旧版迁移后可删除已经指向旧安装的启动快捷方式。
 
 `data/` 包含卡片、历史、配置及加密凭据。复制到另一台电脑或另一个 Windows 用户时，请在新环境重新录入密钥和授权。将不同安装实例放在不同目录。
 
@@ -19,20 +20,28 @@
 
 在网页点击「检查更新」，或运行 `检查更新.bat`。工作台每天最多主动提示一次。下载通过 SHA-256 校验后暂存，下次启动时备份 `app/` 与 `data/` 到 `backups/`，替换 `app/`，并检查后端能否启动。若新版启动失败，启动器恢复旧版 app，并显示安全模式提示。可通过 `data/logs/launcher.log` 检查启动错误。
 
-维护者每次递增 `VERSION` 并构建。把同一种发行包生成的 `version.json` 和对应的 `workbench-app-…zip` 上传到同一 GitHub Releases 的 latest 资产。默认先请求 GitHub Releases 的 `version.json`，不可达时自动回退到国内加速镜像的同名地址；可在 `data/.env` 设置 `WORKBENCH_UPDATE_URL` 覆盖，多个地址用英文逗号分隔并按顺序尝试。源码包与可执行包使用各自的更新源。`version.json` 的 `url` 可写同目录文件名，解析时会基于当前生效的源补全。SHA-256 保护传输与文件完整性，发布身份由 HTTPS 发行源提供。
+更新器根据 `app/workbench.exe` 选择通道。有该文件的安装读取 `version-compiled.json`，源码安装读取 `version-source.json`。清单的 `channel` 必须与安装匹配才会暂存更新。
+
+默认只使用 GitHub Releases。在进程环境或 `data/.env` 设置 `WORKBENCH_UPDATE_MIRROR=1`，可在直连失败时回退到 `gh-proxy.com`。设置 `WORKBENCH_UPDATE_URL` 可替换整个源列表，多个 URL 用英文逗号分隔并按顺序尝试。清单中的相对 `url` 以实际使用的清单位置为基准。更新器通过 SHA-256 核对 ZIP，清单的可信度取决于所选 HTTPS 源。
+
+0.3.0 之前的启动器使用旧清单地址。迁移时先关闭旧实例，将同类型的 0.3.0 发行包解压到独立目录，再整体复制原 `data/`，包括原有子目录。若 `data/.env` 指向旧清单，请更新或移除该 URL。旧环境变量 `WORKBENCH_PROFILE=commercial` 和 `WORKBENCH_COMMERCIAL=1` 仍兼容，新配置使用 `WORKBENCH_PROFILE=portable`。
+
+手动回滚时先关闭应用，从 `backups/` 中恢复所选版本的 `app/` 并保留当前 `data/`。如需恢复卡片或配置，再从备份中单独还原相应数据。
 
 ## Windows 构建与验收
+
+更新 `VERSION` 后重新构建，把每个通道的清单及对应的 `workbench-app-…zip` 与完整安装包上传到同一 GitHub Release。两个完整安装包使用不同资产名。
 
 使用隔离 venv。源码发行包不需要 pip 或 npm 运行时依赖。
 
 ```powershell
 py -3.12 -m venv .venv
 $releasePython = (Resolve-Path .venv/Scripts/python.exe).Path
-./build_release.ps1 -Python $releasePython -OutputPath dist/source/workbench.zip
+./build_release.ps1 -Python $releasePython -OutputPath dist/workbench-source.zip
 & $releasePython -m pip install 'PyInstaller==6.22.3'
-./build_commercial_release.ps1 -Packager PyInstaller -Python $releasePython -OutputPath dist/compiled/workbench.zip
-& $releasePython workbench/tests/commercial_release_test.py dist/source/workbench.zip
-& $releasePython workbench/tests/commercial_release_test.py dist/compiled/workbench.zip
+./build_compiled_release.ps1 -Packager PyInstaller -Python $releasePython -OutputPath dist/workbench-compiled.zip
+& $releasePython workbench/tests/release_acceptance_test.py dist/workbench-source.zip
+& $releasePython workbench/tests/release_acceptance_test.py dist/workbench-compiled.zip
 ```
 
 Nuitka 路径需要安装 Visual Studio Build Tools 的 C++ 桌面开发组件。在单独的 venv 中安装 `Nuitka==2.6.9`，使用 `-Packager Nuitka` 构建。选用 Apache 2.0 版本的 Nuitka 时，在发包前复核编译产物和附带组件的许可证。新版 Nuitka 的 AGPL 与 PyInstaller 的 GPL 属于构建工具许可，需按各自的二进制例外评估。两款打包器的工具包均不作为应用依赖随包附送。PyInstaller 会在可执行文件中使用带发行例外的启动程序。

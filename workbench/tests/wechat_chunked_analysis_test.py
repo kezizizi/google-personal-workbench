@@ -25,7 +25,6 @@ import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
-from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "workbench"))
@@ -40,7 +39,7 @@ import wechat_auto_apply  # noqa: E402
 RUN_STAMP = "2030-01-06_0900"
 RUN_ID = RUN_STAMP
 LOG_NAME = f"{RUN_STAMP}_wechat_raw.md"
-NOW = dt.datetime(2030, 1, 6, 9, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+NOW = dt.datetime(2030, 1, 6, 9, 0, tzinfo=config.named_time_zone("Asia/Shanghai"))
 
 
 def write_json(path: Path, data) -> None:
