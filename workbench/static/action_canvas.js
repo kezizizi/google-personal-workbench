@@ -272,5 +272,22 @@ export class ActionCanvas
       this.setSelectedIds(this.graph.nodes.filter(node => node.owner === "agent").map(node => node.id));
     };
     const clear=this.shell.querySelector("#btn-canvas-clear-sel");if(clear)clear.onclick=()=>{this.selectedIds.clear();this.render()};const expand=this.shell.querySelector("#btn-canvas-expand");if(expand)expand.onclick=()=>{this.shell.classList.toggle("canvas-fullscreen");expand.textContent=this.shell.classList.contains("canvas-fullscreen")?"\u9000\u51fa\u5168\u5c4f":"\u653e\u5927\u753b\u5e03";this.render()}}
-  autoLayout(){const ids=this.graph.nodes.map(n=>n.id),deg=new Map(ids.map(i=>[i,0])),out=new Map(ids.map(i=>[i,[]]));for(const e of this.graph.edges.filter(e=>["arrow","dashed"].includes(e.style)))if(out.has(e.from)&&deg.has(e.to)){out.get(e.from).push(e.to);deg.set(e.to,deg.get(e.to)+1)}const q=ids.filter(i=>!deg.get(i)),level=new Map(q.map(i=>[i,0]));while(q.length){const i=q.shift();for(const j of out.get(i)){level.set(j,Math.max(level.get(j)||0,(level.get(i)||0)+1));deg.set(j,deg.get(j)-1);if(!deg.get(j))q.push(j)}}for(const i of ids){const n=this.graph.nodes.find(x=>x.id===i),col=level.get(i)||0,row=this.graph.nodes.filter(x=>(level.get(x.id)||0)===col).indexOf(n);n.x=28+col*280;n.y=28+row*132}this.changed()}
+  autoLayout(){const ids=this.graph.nodes.map(n=>n.id),deg=new Map(ids.map(i=>[i,0])),out=new Map(ids.map(i=>[i,[]]));for(const e of this.graph.edges.filter(e=>["arrow","dashed"].includes(e.style)))if(out.has(e.from)&&deg.has(e.to)){out.get(e.from).push(e.to);deg.set(e.to,deg.get(e.to)+1)}const q=ids.filter(i=>!deg.get(i)),level=new Map(q.map(i=>[i,0]));
+    let visited=0;
+    while(q.length){const i=q.shift();visited++;for(const j of out.get(i)){level.set(j,Math.max(level.get(j)||0,(level.get(i)||0)+1));deg.set(j,deg.get(j)-1);if(!deg.get(j))q.push(j)}}
+    /* 连线成环时算不出层级，退回按卡片顺序分行（与工具条原行为一致） */
+    if(visited!==ids.length)ids.forEach((i,idx)=>level.set(i,idx%3));
+    /* 按实测尺寸排布，不再写死列行间距：
+       列横坐标 = 前面各列实测最大宽度累加 + GAP_X；
+       行纵坐标 = 同列前面各节点实测高度累加 + GAP_Y。
+       原先的 280 / 132 是按节点最小尺寸（216×86）定的间距，而节点宽度由内容撑开、
+       高度随文案折行变化，只要同列节点比 132 高或同排节点比 280 宽就必然叠在一起。
+       间隙取现有视觉节奏里的两档：列 56、行 48。 */
+    const GAP_X=56,GAP_Y=48,PAD=28;
+    const measure=n=>{const el=this.shell.querySelector('[data-node="'+CSS.escape(n.id)+'"]'),w=el?el.offsetWidth:0,h=el?el.offsetHeight:0;return{w:w||n.w||216,h:h||86}};
+    const cols=new Map();
+    for(const n of this.graph.nodes){const c=level.get(n.id)||0;if(!cols.has(c))cols.set(c,[]);cols.get(c).push(n)}
+    let x=PAD;
+    for(const c of [...cols.keys()].sort((a,b)=>a-b)){let y=PAD,colW=0;for(const n of cols.get(c)){const s=measure(n);n.x=x;n.y=y;y+=s.h+GAP_Y;if(s.w>colW)colW=s.w}x+=colW+GAP_X}
+    this.changed()}
 }
