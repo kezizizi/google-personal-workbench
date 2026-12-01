@@ -1454,28 +1454,58 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
     }
 
 
+def _auto_apply_api_summary(outcome: Dict[str, Any]) -> Dict[str, Any]:
+    """回执里的自动落地结果，压成界面用的小结（新增 / 更新 / 是否失败）。"""
+    receipt = outcome.get("receipt") if isinstance(outcome.get("receipt"), dict) else {}
+    return {
+        "automation": True,
+        "analyzed": bool(outcome.get("analyzed")),
+        "status": str(receipt.get("status") or outcome.get("status") or ""),
+        "new_count": int(receipt.get("new_count") or 0),
+        "updated_count": int(receipt.get("updated_count") or 0),
+        "created": [str(row.get("name") or "") for row in (receipt.get("created") or []) if isinstance(row, dict)],
+        "updated": [str(row.get("name") or "") for row in (receipt.get("updated") or []) if isinstance(row, dict)],
+        "failures": [{"reason": str(row.get("reason") or ""),
+                      "kind": str(row.get("kind") or "other")}
+                     for row in (receipt.get("failures") or []) if isinstance(row, dict)],
+        "skipped_count": len(receipt.get("skipped") or []),
+        "chunks": receipt.get("chunks") or {},
+    }
+
+
 def _auto_apply_items(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     """采集后自动落地的写盘回调：允许 Google 不可用时落成本地卡片。"""
     return apply_wechat_proposals(items, allow_local_fallback=True)
 
 
 def run_wechat_follow_up(collection):
+    """采集成功后的完整链条：分析（分片）→ 自动落地 → 日报。
+
+    定时任务与界面「立即采集」共用这一条路径，所以开关判断、幂等与失败兜底
+    只写一份。返回值给界面用：本轮有没有跑、分析结果、自动落地回执。
+    """
+    outcome: Dict[str, Any] = {"automation": False, "analyzed": False, "status": "", "receipt": None}
     if onboarding_settings().get("wechat_automation"):
+        outcome["automation"] = True
         source: Optional[Path] = None
         try:
             if collection.get("total_messages") and collection.get("md_path"):
                 source = Path(collection["md_path"])
                 proposals = analyze_wechat_log(source)
+                outcome["analyzed"] = bool(proposals.get("ok"))
+                outcome["status"] = str(proposals.get("status") or "")
                 if proposals.get("ok"):
                     atomic_write_json(wechat_proposals_path(source), proposals)
                 else:
                     LOGGER.info("Scheduled proposal analysis could not obtain model output.")
-                wechat_auto_apply.execute(proposals, source, _auto_apply_items)
+                outcome["receipt"] = wechat_auto_apply.execute(proposals, source, _auto_apply_items)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             LOGGER.info("Scheduled proposal analysis could not process the collected log.")
             if source is not None:
-                wechat_auto_apply.record_failure(source, f"本轮分析或落地未能完成：{type(exc).__name__}")
+                outcome["receipt"] = wechat_auto_apply.record_failure(
+                    source, f"本轮分析或落地未能完成：{type(exc).__name__}")
     maybe_generate_brief_from_collection(collection)
+    return outcome
 
 
 def store_schedule_fallback(item: Dict[str, Any], client_key: str,
@@ -3612,7 +3642,10 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
             } else "采集失败，请检查采集工具配置"})
             return
         if rc == 0:
-            maybe_generate_brief_from_collection(data)
+            # 手动采集走与定时任务同一条链条：归档 → 自动更新/新建卡片 → 日报。
+            outcome = run_wechat_follow_up(data)
+            if isinstance(data, dict) and outcome.get("receipt"):
+                data = {**data, "wechat_auto_apply": _auto_apply_api_summary(outcome)}
         self.send_json(200 if rc == 0 else 500, data)
 
     def handle_wechat_analyze_proposals(self, body: Dict[str, Any]) -> None:
