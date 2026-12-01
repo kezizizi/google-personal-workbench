@@ -41,6 +41,7 @@ from config import (
 from google_sync import fetch_google_data
 from config import COMMERCIAL, TEST_MODE
 from storage import load_json
+from wechat_auto_apply import failure_kind, normalize_name
 
 
 def _get_env_or_hkcu(var_names: Tuple[str, ...]) -> Optional[str]:
@@ -586,11 +587,97 @@ def sanitize_prompt_for_channel(prompt: str, channel: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
-def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, Any]:
-    log_text = (source_text or "").strip()
-    if len(log_text) > 24000:
-        log_text = log_text[-24000:]
+# --- 候选卡分析：分片 / 重试 / 合并 ---------------------------------------
+# 一轮采集记录可能有好几万字，一次性塞进一个请求会把主力模型拖到超时。
+# 这里按消息边界切片，逐片分析，最后合并去重。
+ANALYSIS_INPUT_CHAR_CAP = 24000      # 单轮分析的输入上限（沿用 v0.2.7 口径，只留最近的部分）
+ANALYSIS_CHUNK_MAX_CHARS = 3000      # 单片正文字符上限
+ANALYSIS_CHUNK_MAX_MESSAGES = 20     # 单片消息条数上限
+ANALYSIS_CHUNK_MAX_ATTEMPTS = 3      # 单片最多尝试几次（含第一次）
+ANALYSIS_RETRY_BASE_SECONDS = 0.4    # 重试退避基数：0.4s、0.8s
 
+_MESSAGE_LINE_RE = re.compile(r"^(?:[-*]\s|\d+[.、]\s)")
+# 这些原因重试也没用，没必要把同一份配置错误再打三遍。
+_NON_RETRYABLE_HINTS = (
+    "认证", "密钥", "凭据", "未配置", "接口地址", "权限", "不存在", "本地模板", "额度",
+)
+
+
+def looks_like_message_line(line: str) -> bool:
+    return bool(_MESSAGE_LINE_RE.match(str(line or "").strip()))
+
+
+def split_log_chunks(source_text: str) -> List[str]:
+    """把一份采集记录切成若干片，每片不超过设定的字符数与消息条数。
+
+    切点落在消息行与标题行的边界上，不把一个会话的一份通知劈成两半；
+    采集记录开头的窗口说明作为公共抬头，每片都带上，让模型知道这批消息的时间范围。
+    """
+    text = (source_text or "").strip()
+    if not text:
+        return []
+    if len(text) > ANALYSIS_INPUT_CHAR_CAP:
+        text = text[-ANALYSIS_INPUT_CHAR_CAP:]
+    lines = text.splitlines()
+    header_end = next((index for index, line in enumerate(lines) if line.startswith("## ")), 0)
+    header = "\n".join(lines[:header_end]).strip()
+
+    blocks: List[List[str]] = []
+    for raw in lines[header_end:]:
+        line = raw.rstrip()
+        if not line.strip():
+            continue
+        if line.startswith("#") or looks_like_message_line(line):
+            blocks.append([line])
+        elif blocks:
+            blocks[-1].append(line)
+        else:
+            blocks.append([line])
+
+    chunks: List[str] = []
+    current: List[str] = []
+    chars = 0
+    messages = 0
+    for block in blocks:
+        block_text = "\n".join(block)
+        block_chars = len(block_text) + 1
+        block_messages = 1 if looks_like_message_line(block[0]) else 0
+        if current and (chars + block_chars > ANALYSIS_CHUNK_MAX_CHARS
+                        or messages + block_messages > ANALYSIS_CHUNK_MAX_MESSAGES):
+            chunks.append("\n".join(current))
+            current, chars, messages = [], 0, 0
+        current.append(block_text)
+        chars += block_chars
+        messages += block_messages
+    if current:
+        chunks.append("\n".join(current))
+    return [f"{header}\n\n{chunk}" if header else chunk for chunk in chunks]
+
+
+def merge_chunk_proposals(proposals: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """合并各片候选：同一条候选在多片里重复出现时只留最先出现的那条。
+
+    去重键与自动落地的幂等键同源（模式 + 目标卡 + 归一标题），
+    所以跨片重复不会变成两张卡。
+    """
+    merged: List[Dict[str, Any]] = []
+    seen: set = set()
+    for proposal in proposals:
+        if not isinstance(proposal, dict):
+            continue
+        mode = "append" if (str(proposal.get("mode") or "").strip().lower() == "append"
+                            and str(proposal.get("target_project_id") or "").strip()) else "create"
+        target = str(proposal.get("target_project_id") or "").strip() if mode == "append" else ""
+        identity = f"{mode}|{target}|{normalize_name(proposal.get('summary'))}"
+        if identity in seen:
+            continue
+        seen.add(identity)
+        merged.append(proposal)
+    return merged
+
+
+def _proposal_context(source_label: str) -> Dict[str, Any]:
+    """分析用的共享上下文：每片复用，避免重复拉取卡片与日程。"""
     doc = load_json(PROJECTS_JSON)
     existing_cards = [
         f"- [{p.get('id', '')}] {p.get('name', '')} ({p.get('status', '')})"
@@ -602,10 +689,26 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
     existing_cal = [f"- {e.get('summary', '')} ({e.get('date', '')})" for e in cal_events[:30]]
     existing_tasks = [f"- {t.get('summary', '')} ({t.get('due_date', '')})" for t in tasks_data.get("items", [])[:30]]
 
-    now_str = workbench_now().strftime("%Y-%m-%d %H:%M %Z")
-    allowed_containers = list(dict.fromkeys([c["name"] for c in CALENDARS] + (list(TASK_LISTS) or ["我的任务"])))
-    is_manual_paste = source_label == "手动粘贴文本"
     actor = "用户" if COMMERCIAL else "高梓凯"
+    return {
+        "actor": actor,
+        "now_str": workbench_now().strftime("%Y-%m-%d %H:%M %Z"),
+        "existing_cards": existing_cards,
+        "existing_cal": existing_cal,
+        "existing_tasks": existing_tasks,
+        "allowed_containers": list(dict.fromkeys(
+            [c["name"] for c in CALENDARS] + (list(TASK_LISTS) or ["我的任务"]))),
+    }
+
+
+def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) -> str:
+    actor = context["actor"]
+    now_str = context["now_str"]
+    existing_cards = context["existing_cards"]
+    existing_cal = context["existing_cal"]
+    existing_tasks = context["existing_tasks"]
+    allowed_containers = context["allowed_containers"]
+    is_manual_paste = source_label == "手动粘贴文本"
     rule_1 = (
         f"用户主动粘贴的文本默认包含需要办理的日程、会议、提醒或待办意图。群发公告和公共办事通知即使未点名{actor}，也请拆出对应的候选卡片。"
         if is_manual_paste
@@ -616,7 +719,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
         if is_manual_paste
         else '如果没有任何值得新建或追加的事项，请返回 {"proposals": []}。'
     )
-    prompt = f"""你是{actor}的个人工作台分析助手。
+    return f"""你是{actor}的个人工作台分析助手。
 当前时间：{now_str}。
 请分析下面这份【{source_label}】，识别出{actor}需要跟进或参加的待办（task）、日程活动（event），或对【已有卡片】的最新进展补充。
 
@@ -662,21 +765,19 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
 {log_text}
 ---"""
 
-    ok, llm_out, model_used = call_llm_with_meta(prompt, timeout=75)
-    if not ok:
-        return {"ok": False, "proposals": [], "error": llm_out[:240]}
-
+def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, List[Dict[str, Any]], str]:
+    """把模型返回的正文解析成候选列表；解析不了就返回原因，交给上层重试。"""
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", llm_out.strip(), flags=re.MULTILINE).strip()
     try:
         parsed = json.loads(cleaned)
     except json.JSONDecodeError:
         m = re.search(r"\{[\s\S]*\}", cleaned)
         if not m:
-            return {"ok": False, "proposals": [], "error": "LLM 未返回合法 JSON"}
+            return False, [], "LLM 未返回合法 JSON"
         try:
             parsed = json.loads(m.group(0))
         except json.JSONDecodeError:
-            return {"ok": False, "proposals": [], "error": "LLM JSON 解析失败"}
+            return False, [], "LLM JSON 解析失败"
 
     raw_list = parsed.get("proposals") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
     proposals: List[Dict[str, Any]] = []
@@ -702,7 +803,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
         if not isinstance(blks, list):
             blks = [str(blks)] if blks else []
         proposals.append({
-            "temp_id": f"PROP-{idx + 1}",
+            "temp_id": f"PROP-{offset + idx + 1}",
             "mode": mode_val,
             "target_project_id": str(item.get("target_project_id") or "").strip(),
             "kind": kind,
@@ -718,4 +819,78 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
             "blockers": [str(x).strip() for x in blks if str(x).strip()],
             "local_file_path": str(item.get("local_file_path") or "").strip(),
         })
-    return {"ok": True, "proposals": proposals, "model_used": model_used}
+    return True, proposals, ""
+
+
+def _analyze_chunk(prompt: str, *, offset: int = 0) -> Tuple[bool, List[Dict[str, Any]], str]:
+    """单片分析：模型调用 + JSON 解析，失败按指数退避重试，返回最后一次失败原因。
+
+    解析失败也算这一片失败（模型偶尔会返回带解释的文本），同样重试。
+    """
+    attempts = max(1, int(ANALYSIS_CHUNK_MAX_ATTEMPTS))
+    reason = "模型未返回可用结果"
+    for attempt in range(1, attempts + 1):
+        ok, output, _model = call_llm_with_meta(prompt, timeout=75)
+        if ok:
+            parsed_ok, proposals, error = _parse_proposal_payload(output, offset=offset)
+            if parsed_ok:
+                return True, proposals, ""
+            reason = error
+        else:
+            reason = str(output or reason)
+        if attempt >= attempts or not _is_retryable(reason):
+            break
+        time.sleep(ANALYSIS_RETRY_BASE_SECONDS * (2 ** (attempt - 1)))
+    return False, [], reason
+
+
+def _is_retryable(reason: str) -> bool:
+    text = str(reason or "")
+    return not any(hint in text for hint in _NON_RETRYABLE_HINTS)
+
+
+def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, Any]:
+    """分析一份记录，产出候选卡片。
+
+    记录先按消息边界分片（见 split_log_chunks），每片单独请求模型并各自重试，
+    再合并去重。这样一份几万字的大包不会压成一次超时请求；
+    单片失败也不至于让整轮白跑，回执里按「全部成功 / 部分成功 / 失败」如实记录。
+    """
+    chunks = split_log_chunks(source_text)
+    if not chunks:
+        return {
+            "ok": False, "status": "failed", "proposals": [],
+            "model_used": "", "chunks": {"total": 0, "succeeded": 0, "failed": 0},
+            "chunk_failures": [], "error": "没有可分析的内容", "failure_kind": "other",
+        }
+
+    context = _proposal_context(source_label)
+    collected: List[Dict[str, Any]] = []
+    failures: List[Dict[str, Any]] = []
+    model_used = ""
+    succeeded = 0
+    for index, chunk in enumerate(chunks):
+        ok, proposals, reason = _analyze_chunk(
+            _proposal_prompt(context, source_label, chunk), offset=len(collected))
+        if not ok:
+            failures.append({
+                "chunk": index + 1,
+                "reason": str(reason or "模型未返回可用结果")[:240],
+                "kind": failure_kind(reason),
+            })
+            continue
+        succeeded += 1
+        collected.extend(proposals)
+
+    result: Dict[str, Any] = {
+        "ok": succeeded > 0,
+        "status": "success" if not failures else ("partial" if succeeded else "failed"),
+        "proposals": merge_chunk_proposals(collected),
+        "model_used": model_used,
+        "chunks": {"total": len(chunks), "succeeded": succeeded, "failed": len(failures)},
+        "chunk_failures": failures,
+    }
+    if not result["ok"]:
+        result["error"] = failures[0]["reason"] if failures else "模型未返回可用结果"
+        result["failure_kind"] = failures[0]["kind"] if failures else "other"
+    return result

@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""v0.2.8 回归：手动采集接上与定时任务同一条链条 + 微信记录分片分析。
+
+覆盖：
+1. 界面「立即采集」成功后会跑完整链条：归档 → 自动更新/新建卡片 → 日报，
+   并把自动落地结果（新增几张、更新几张、是否失败）放进接口返回
+2. 自动整理开关关着时，手动采集保持原行为（只有归档与日报，不建卡）
+3. 采集失败（非 0 退出）时不触发后续链条
+4. 大包按消息边界分片：每片不超过设定的条数/字符数，消息不丢不重
+5. 分片结果合并：各片候选都进最终结果，同一条候选跨片重复只留一条
+6. 单片失败按指数退避重试，重试成功则整轮算全部成功
+7. 单片重试仍失败时整轮记「部分成功」：好片照常落地，坏片原因分清超时与其他错误
+8. 所有分片都失败时整轮记「失败」，不建卡但回执如实留痕
+9. 跨片重复的候选在自动落地这一层也不会重复建卡
+
+全部使用合成夹具，落在隔离测试目录内，不触碰真实卡片 / 日历 / 微信资料，
+也不读取 02_inbox/wechat/zhaoqing/。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "workbench"))
+sys.path.insert(0, str(ROOT))
+
+import config  # noqa: E402
+import llm_service  # noqa: E402
+import onboarding  # noqa: E402
+import server  # noqa: E402
+import wechat_auto_apply  # noqa: E402
+
+RUN_STAMP = "2030-01-06_0900"
+RUN_ID = RUN_STAMP
+LOG_NAME = f"{RUN_STAMP}_wechat_raw.md"
+NOW = dt.datetime(2030, 1, 6, 9, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+
+def write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def create_proposal(summary="提交学年材料", goal="把学年材料交到学工办", index=0, **overrides):
+    proposal = {
+        "mode": "create",
+        "kind": "task",
+        "summary": summary,
+        "container_name": "我的任务",
+        "due_at": "2030-01-08",
+        "start_at": "",
+        "end_at": "",
+        "location": "",
+        "background": "微信群里通知",
+        "goal": goal,
+        "progress": [],
+        "blockers": [],
+        "local_file_path": "",
+        "source_key": f"{LOG_NAME}:{index}",
+    }
+    proposal.update(overrides)
+    return proposal
+
+
+def build_log(chats=(("班群", 22), ("课题组群", 22)), message_chars=60):
+    """造一份与采集器同形的增量归档：抬头 + 扫描统计 + 每会话一段消息原文。"""
+    total = sum(count for _, count in chats)
+    lines = [
+        "# 微信原始聊天增量归档（不脱敏）",
+        "",
+        "- **实际窗口**：`2030-01-06 08:00:00` ~ `2030-01-06 09:00:00`（跨度 1 小时）",
+        f"- **消息总数**：{total} 条",
+        "- **检索异常数**：0",
+        "",
+        "## 会话扫描统计",
+        "| 层级 | 会话名 | 新消息数 | 状态 |",
+        "| :--- | :--- | ---: | :--- |",
+    ]
+    for tier, (chat, count) in zip(("L1", "L2"), chats):
+        lines.append(f"| {tier} | {chat} | {count} | 正常 |")
+    lines.append("")
+    marker = 0
+    for tier, (chat, count) in zip(("L1", "L2"), chats):
+        lines.append(f"## {tier}消息原文")
+        lines.append("")
+        lines.append(f"### {chat}（{count} 条）")
+        lines.append("")
+        for _ in range(count):
+            marker += 1
+            filler = "请在本周内处理并回复" * 4
+            lines.append(f"- 2030-01-06 08:10:00 张三：第{marker}条通知，{filler}"[:message_chars + 40])
+        lines.append("")
+    return "\n".join(lines), marker
+
+
+def message_markers(text: str):
+    """取出文本里每条消息的编号，用来核对分片有没有丢消息或重复。"""
+    markers = []
+    for line in text.splitlines():
+        if line.startswith("- ") and "第" in line and "条通知" in line:
+            markers.append(line.split("第", 1)[1].split("条通知", 1)[0])
+    return markers
+
+
+class WechatChunkedAnalysisTests(unittest.TestCase):
+    def setUp(self):
+        assert config.TEST_MODE and config.WORKBENCH_PROFILE == "private"
+        assert onboarding.SETTINGS.is_relative_to(config.DATA_DIR)
+        self.log = config.WECHAT_DIR / LOG_NAME
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        self.log.write_text("合成夹具：群里通知周六前把学年材料交到学工办。", encoding="utf-8")
+        self._reset_state()
+        for name in ("sync_projects_to_drive_async", "sync_source_back_async"):
+            patcher = patch.object(server, name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self._reset_state()
+
+    def _reset_state(self):
+        write_json(config.PROJECTS_JSON, {"projects": []})
+        server.LOCAL_SCHEDULES_JSON.unlink(missing_ok=True)
+        wechat_auto_apply.ledger_path().unlink(missing_ok=True)
+        if config.WECHAT_DIR.exists():
+            for pattern in ("*_auto_apply.json", f"{RUN_STAMP}_wechat_raw*"):
+                for path in config.WECHAT_DIR.glob(pattern):
+                    path.unlink(missing_ok=True)
+
+    def _cards(self):
+        return server.load_json(config.PROJECTS_JSON).get("projects", [])
+
+    def _execute(self, analyzed):
+        return wechat_auto_apply.execute(analyzed, self.log, server._auto_apply_items, now=NOW)
+
+    # --- 1~3. 手动采集接链 ------------------------------------------------
+    def test_manual_collect_runs_the_full_chain(self):
+        handler = Mock(spec=server.WorkbenchHandler)
+        collected = {"ok": True, "total_messages": 68, "md_path": str(self.log)}
+        analyzed = {"ok": True, "status": "success", "proposals": [create_proposal()],
+                    "chunks": {"total": 1, "succeeded": 1, "failed": 0}, "chunk_failures": []}
+        with (patch.object(server, "run_cmd", return_value=(0, json.dumps(collected), "")),
+              patch.object(server, "analyze_wechat_log", return_value=analyzed) as analyzed_call,
+              patch.object(server, "onboarding_settings", return_value={"wechat_automation": True}),
+              patch.object(server, "maybe_generate_brief_from_collection") as brief):
+            server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
+
+        analyzed_call.assert_called_once_with(Path(self.log))
+        brief.assert_called_once()
+        status, body = handler.send_json.call_args.args
+        self.assertEqual(status, 200)
+        self.assertEqual(body["total_messages"], 68)
+        applied = body["wechat_auto_apply"]
+        self.assertTrue(applied["automation"])
+        self.assertEqual(applied["status"], "success")
+        self.assertEqual(applied["new_count"], 1)
+        self.assertEqual(applied["updated_count"], 0)
+        self.assertEqual(applied["created"], ["提交学年材料"])
+        self.assertEqual(applied["failures"], [])
+        self.assertEqual([card["name"] for card in self._cards()], ["提交学年材料"])
+        receipt = server.load_json(wechat_auto_apply.receipt_path(self.log))
+        self.assertEqual(receipt["new_count"], 1)
+        self.assertEqual(receipt["status"], "success")
+
+    def test_manual_collect_keeps_old_behaviour_when_automation_off(self):
+        handler = Mock(spec=server.WorkbenchHandler)
+        collected = {"ok": True, "total_messages": 68, "md_path": str(self.log)}
+        with (patch.object(server, "run_cmd", return_value=(0, json.dumps(collected), "")),
+              patch.object(server, "analyze_wechat_log") as analyzed_call,
+              patch.object(server, "onboarding_settings", return_value={"wechat_automation": False}),
+              patch.object(server, "maybe_generate_brief_from_collection") as brief):
+            server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
+
+        analyzed_call.assert_not_called()
+        brief.assert_called_once()
+        status, body = handler.send_json.call_args.args
+        self.assertEqual(status, 200)
+        self.assertNotIn("wechat_auto_apply", body)
+        self.assertEqual(self._cards(), [])
+
+    def test_failed_collect_does_not_run_the_chain(self):
+        handler = Mock(spec=server.WorkbenchHandler)
+        with (patch.object(server, "run_cmd", return_value=(1, json.dumps({"ok": False}), "")),
+              patch.object(server, "run_wechat_follow_up") as follow_up):
+            server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
+        follow_up.assert_not_called()
+        self.assertEqual(handler.send_json.call_args.args[0], 500)
+
+    def test_collect_response_reports_partial_landing(self):
+        handler = Mock(spec=server.WorkbenchHandler)
+        collected = {"ok": True, "total_messages": 68, "md_path": str(self.log)}
+        analyzed = {"ok": True, "status": "partial", "proposals": [create_proposal()],
+                    "chunks": {"total": 2, "succeeded": 1, "failed": 1},
+                    "chunk_failures": [{"chunk": 2, "reason": "连接主力模型超时，请检查网络后重试。",
+                                        "kind": "timeout"}]}
+        with (patch.object(server, "run_cmd", return_value=(0, json.dumps(collected), "")),
+              patch.object(server, "analyze_wechat_log", return_value=analyzed),
+              patch.object(server, "onboarding_settings", return_value={"wechat_automation": True}),
+              patch.object(server, "maybe_generate_brief_from_collection")):
+            server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
+
+        applied = handler.send_json.call_args.args[1]["wechat_auto_apply"]
+        self.assertEqual(applied["status"], "partial")
+        self.assertEqual(applied["new_count"], 1)
+        self.assertEqual(applied["chunks"], {"total": 2, "succeeded": 1, "failed": 1})
+        self.assertEqual(applied["failures"][0]["kind"], "timeout")
+
+    # --- 4. 分片规则 -------------------------------------------------------
+    def test_split_respects_limits_and_keeps_every_message(self):
+        text, total = build_log()
+        chunks = llm_service.split_log_chunks(text)
+        self.assertGreater(len(chunks), 1)
+        markers = []
+        for chunk in chunks:
+            self.assertLessEqual(len(message_markers(chunk)), llm_service.ANALYSIS_CHUNK_MAX_MESSAGES)
+            self.assertLessEqual(len(chunk), llm_service.ANALYSIS_CHUNK_MAX_CHARS + 600)
+            self.assertIn("微信原始聊天增量归档", chunk)  # 每片都带上窗口抬头
+            markers.extend(message_markers(chunk))
+        self.assertEqual(sorted(markers, key=int), [str(i) for i in range(1, total + 1)])
+
+    def test_short_text_stays_one_chunk(self):
+        self.assertEqual(llm_service.split_log_chunks("只有一条消息"), ["只有一条消息"])
+
+    # --- 5. 分片合并与跨片去重 --------------------------------------------
+    def test_chunk_proposals_are_merged_and_deduplicated(self):
+        text, _ = build_log()
+        calls = []
+
+        def fake_llm(prompt, timeout=75):
+            calls.append(prompt)
+            index = len(calls)
+            return True, json.dumps({"proposals": [
+                create_proposal(summary=f"第{index}件新事项", goal=f"处理第{index}件", index=index - 1),
+                create_proposal(summary="跨度片都出现的同一件事", goal="只该建一张卡", index=index - 1),
+            ]}, ensure_ascii=False), "fixture"
+
+        with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
+            result = llm_service.analyze_text_to_proposals(text, "微信增量采集记录")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["chunks"]["total"], len(calls))
+        self.assertGreater(len(calls), 1)
+        summaries = [row["summary"] for row in result["proposals"]]
+        self.assertEqual(summaries.count("跨度片都出现的同一件事"), 1)
+        self.assertEqual(len(summaries), len(calls) + 1)
+        self.assertEqual(result["chunk_failures"], [])
+
+    def test_duplicate_candidate_across_chunks_creates_one_card(self):
+        text, _ = build_log()
+        same = {"proposals": [create_proposal(index=0)]}
+
+        def fake_llm(prompt, timeout=75):
+            return True, json.dumps(same, ensure_ascii=False), "fixture"
+
+        # 走 server 的分析入口，source_key 才和真实链路一致。
+        big_log = config.WECHAT_DIR / "fixture_chunked_wechat_raw.md"
+        big_log.write_text(text, encoding="utf-8")
+        try:
+            with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
+                analyzed = server.analyze_wechat_log(big_log)
+            self.assertEqual(len(analyzed["proposals"]), 1)
+            receipt = wechat_auto_apply.execute(analyzed, big_log, server._auto_apply_items, now=NOW)
+            self.assertEqual(receipt["new_count"], 1)
+            self.assertEqual(len(self._cards()), 1)
+        finally:
+            for pattern in ("fixture_chunked_wechat_raw*", "fixture_chunked_wechat_raw_auto_apply.json"):
+                for path in config.WECHAT_DIR.glob(pattern):
+                    path.unlink(missing_ok=True)
+
+    def test_plan_level_dedupes_same_candidate_from_different_chunks(self):
+        first = create_proposal(index=0, source_key=f"{LOG_NAME}:0")
+        second = create_proposal(index=7, source_key=f"{LOG_NAME}:7")
+        receipt = self._execute({"ok": True, "status": "success", "proposals": [first, second]})
+        self.assertEqual(receipt["new_count"], 1)
+        self.assertEqual(len(self._cards()), 1)
+        self.assertIn("跨片重复", " ".join(row["reason"] for row in receipt["skipped"]))
+
+    # --- 6. 单片重试 -------------------------------------------------------
+    def test_failed_chunk_is_retried_with_backoff(self):
+        text, _ = build_log()
+        attempts = []
+
+        def flaky(prompt, timeout=75):
+            attempts.append(prompt)
+            if len(attempts) == 1:
+                return False, "连接主力模型超时，请检查网络后重试。", ""
+            return True, json.dumps({"proposals": [create_proposal()]}, ensure_ascii=False), "fixture"
+
+        with (patch.object(llm_service, "call_llm_with_meta", side_effect=flaky),
+              patch("time.sleep") as sleeper):
+            result = llm_service.analyze_text_to_proposals(text, "微信增量采集记录")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["chunk_failures"], [])
+        slept = [call.args[0] for call in sleeper.call_args_list]
+        self.assertEqual(slept, [llm_service.ANALYSIS_RETRY_BASE_SECONDS])
+
+    def test_retry_stops_at_the_attempt_cap(self):
+        text, _ = build_log()
+        attempts = []
+
+        def always_timeout(prompt, timeout=75):
+            attempts.append(prompt)
+            return False, "连接主力模型超时，请检查网络后重试。", ""
+
+        chunks = len(llm_service.split_log_chunks(text))
+        with (patch.object(llm_service, "call_llm_with_meta", side_effect=always_timeout),
+              patch("time.sleep") as sleeper):
+            result = llm_service.analyze_text_to_proposals(text, "微信增量采集记录")
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(len(attempts), chunks * llm_service.ANALYSIS_CHUNK_MAX_ATTEMPTS)
+        self.assertEqual(len(sleeper.call_args_list), chunks * (llm_service.ANALYSIS_CHUNK_MAX_ATTEMPTS - 1))
+        self.assertEqual(result["failure_kind"], "timeout")
+
+    def test_non_retryable_error_is_not_retried(self):
+        text, _ = build_log()
+        attempts = []
+
+        def bad_config(prompt, timeout=75):
+            attempts.append(prompt)
+            return False, "模型认证失败，请在设置中检查主力模型密钥。", ""
+
+        chunks = len(llm_service.split_log_chunks(text))
+        with (patch.object(llm_service, "call_llm_with_meta", side_effect=bad_config),
+              patch("time.sleep") as sleeper):
+            result = llm_service.analyze_text_to_proposals(text, "微信增量采集记录")
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(len(attempts), chunks)
+        sleeper.assert_not_called()
+        self.assertEqual(result["failure_kind"], "other")
+
+    # --- 7. 部分成功 -------------------------------------------------------
+    def test_partial_success_lands_good_chunks_and_marks_bad_one(self):
+        text, _ = build_log()
+        chunks = len(llm_service.split_log_chunks(text))
+        self.assertGreaterEqual(chunks, 2)
+        seen = []
+
+        def half_broken(prompt, timeout=75):
+            seen.append(prompt)
+            # 第一片正常，其余片第一次成功；把第二片的前三次打成超时。
+            if len(seen) in {2, 3, 4}:
+                return False, "连接主力模型超时，请检查网络后重试。", ""
+            return True, json.dumps({"proposals": [create_proposal(summary=f"事项{len(seen)}",
+                                                                   goal="处理通知",
+                                                                   index=len(seen))]},
+                                    ensure_ascii=False), "fixture"
+
+        with (patch.object(llm_service, "call_llm_with_meta", side_effect=half_broken),
+              patch("time.sleep")):
+            result = llm_service.analyze_text_to_proposals(text, "微信增量采集记录")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["chunks"]["failed"], 1)
+        self.assertEqual(result["chunk_failures"][0]["chunk"], 2)
+        self.assertEqual(result["chunk_failures"][0]["kind"], "timeout")
+        self.assertEqual(len(result["proposals"]), chunks - 1)
+
+        receipt = self._execute(result)
+        self.assertEqual(receipt["status"], "partial")
+        self.assertEqual(receipt["model_ok"], True)
+        self.assertEqual(receipt["new_count"], chunks - 1)
+        self.assertEqual(receipt["failures"][0]["kind"], "timeout")
+        self.assertIn("超时", receipt["failures"][0]["reason"])
+        self.assertEqual(receipt["chunks"], {"total": chunks, "succeeded": chunks - 1, "failed": 1})
+        self.assertEqual(len(self._cards()), chunks - 1)
+
+    def test_other_error_kind_is_recorded_separately(self):
+        analyzed = {"ok": True, "status": "partial", "proposals": [],
+                    "chunks": {"total": 2, "succeeded": 1, "failed": 1},
+                    "chunk_failures": [{"chunk": 2,
+                                        "reason": "模型服务限流或额度不足，请稍后重试或检查账户额度。",
+                                        "kind": "other"}]}
+        receipt = self._execute(analyzed)
+        self.assertEqual(receipt["status"], "partial")
+        self.assertEqual(receipt["failures"][0]["kind"], "other")
+
+    # --- 8. 全部失败 -------------------------------------------------------
+    def test_all_chunks_failed_creates_nothing_but_records_status(self):
+        analyzed = {"ok": False, "status": "failed", "proposals": [],
+                    "chunks": {"total": 3, "succeeded": 0, "failed": 3},
+                    "chunk_failures": [{"chunk": 1, "reason": "连接主力模型超时，请检查网络后重试。",
+                                        "kind": "timeout"},
+                                       {"chunk": 2, "reason": "连接主力模型超时，请检查网络后重试。",
+                                        "kind": "timeout"},
+                                       {"chunk": 3, "reason": "连接主力模型超时，请检查网络后重试。",
+                                        "kind": "timeout"}],
+                    "error": "连接主力模型超时，请检查网络后重试。", "failure_kind": "timeout"}
+        receipt = self._execute(analyzed)
+        self.assertFalse(receipt["model_ok"])
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt["new_count"], 0)
+        self.assertEqual(self._cards(), [])
+        self.assertEqual(receipt["chunks"], {"total": 3, "succeeded": 0, "failed": 3})
+        self.assertTrue(all(row["kind"] == "timeout" for row in receipt["failures"]))
+
+    def test_record_failure_classifies_reason(self):
+        timed_out = wechat_auto_apply.record_failure(self.log, "本轮分析或落地未能完成：TimeoutError")
+        self.assertEqual(timed_out["status"], "failed")
+        self.assertEqual(timed_out["failures"][0]["kind"], "timeout")
+        other = wechat_auto_apply.record_failure(self.log, "本轮分析或落地未能完成：ValueError")
+        self.assertEqual(other["failures"][0]["kind"], "other")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
