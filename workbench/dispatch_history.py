@@ -68,7 +68,7 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
     return rec
 
 
-def read_dispatch_history(project_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+def read_dispatch_history(project_id: Optional[str] = None, limit: Optional[int] = 50) -> List[Dict[str, Any]]:
     jsonl_path = DISPATCH_LOGS_DIR / "dispatch_history.jsonl"
     if not jsonl_path.exists():
         return []

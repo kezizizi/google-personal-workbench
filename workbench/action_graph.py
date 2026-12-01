@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 try:  # 允许单独复用本模块（无 config 时退化为不过滤）
@@ -230,6 +231,80 @@ def reconcile_legacy_updates_into_graph(existing_graph: Any, *, next_actions: Op
                 x, y = _next_position(nodes)
                 nodes.append({"id": "n_%d" % (idx + 1), "text": blocker, "owner": "human", "status": "todo", "blocker": blocker, "x": x, "y": y, "w": 216, "updated_at": ""})
     graph["updated_at"] = __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds")
+    return normalize_action_graph(graph)
+
+
+def append_handoff_to_graph(
+    graph: Dict[str, Any], next_action: Optional[str], blocker: Optional[str],
+) -> Dict[str, Any]:
+    nodes = graph["nodes"]
+    stamp = __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds")
+
+    def append_node(text: str, owner: str, block: str = "") -> Dict[str, Any]:
+        x, y = _next_position(nodes)
+        node = {"id": f"n_{uuid.uuid4().hex[:12]}", "text": text, "owner": owner,
+                "status": "todo", "blocker": block, "x": x, "y": y, "w": 216,
+                "updated_at": stamp}
+        nodes.append(node)
+        return node
+
+    next_action = (next_action or "").strip()
+    blocker = (blocker or "").strip()
+    if next_action and next_action not in {"无", "暂无"} and not any(
+        _norm_text(n["text"]) == _norm_text(next_action) for n in nodes
+    ):
+        tail = next((n for n in reversed(nodes) if n["status"] != "done"), None)
+        node = append_node(next_action, infer_node_owner(next_action))
+        if tail:
+            graph["edges"].append({"id": f"e_{uuid.uuid4().hex[:12]}", "from": tail["id"],
+                                   "to": node["id"], "style": "arrow", "label": ""})
+        graph["updated_at"] = stamp
+    if blocker and blocker not in {"无", "暂无"}:
+        active = [n for n in nodes if n["status"] != "done"]
+        _, existing = project_graph_to_legacy_fields(graph)
+        if blocker not in existing:
+            if active:
+                node = max(active, key=lambda n: _similarity(blocker, n["text"]))
+                node["blocker"] = "；".join(filter(None, [node["blocker"], blocker]))
+                node["updated_at"] = stamp
+            else:
+                append_node(blocker, "human", blocker)
+            graph["updated_at"] = stamp
+    return normalize_action_graph(graph)
+
+
+def apply_node_updates(
+    existing_graph: Any,
+    updates: List[Dict[str, Any]],
+    *,
+    strict: bool = False,
+    fallback_next: Optional[List[str]] = None,
+    fallback_blockers: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Patch specific nodes by id without altering or closing unselected nodes."""
+    graph = normalize_action_graph(existing_graph, fallback_next, fallback_blockers)
+    by_id = {n["id"]: n for n in graph["nodes"]}
+    now_iso = __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds")
+    for item in updates or []:
+        if not isinstance(item, dict):
+            continue
+        nid = str(item.get("id") or "").strip()
+        node = by_id.get(nid)
+        if not node:
+            if strict:
+                raise ValueError(f"Unknown action node: {nid}")
+            continue
+        if "status" in item:
+            status = item["status"]
+            if isinstance(status, str) and status in VALID_NODE_STATUSES:
+                node["status"] = status
+            elif strict:
+                raise ValueError(f"Invalid action node status: {status!r}")
+        if "blocker" in item and item["blocker"] is not None:
+            blk = str(item["blocker"]).strip()
+            node["blocker"] = "" if blk in {"暂无", "无"} else blk
+        node["updated_at"] = now_iso
+    graph["updated_at"] = now_iso
     return normalize_action_graph(graph)
 
 
