@@ -1200,6 +1200,34 @@ textarea { resize: vertical; }
 .brief-markdown code { background: var(--surface-alt); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
 .brief-markdown hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
 
+/* 日报·本次自动新增：条目点开后走与左栏来源详情完全一致的抽屉 */
+.brief-auto {
+  margin: var(--space-5) 0 var(--space-1);
+  padding: var(--space-5) var(--space-6);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+}
+.brief-auto-title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--fs-12);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+  letter-spacing: var(--track-label);
+}
+.brief-auto-list { display: flex; flex-direction: column; gap: var(--space-2); }
+.brief-auto-item {
+  display: flex; align-items: center; gap: var(--space-3);
+  width: 100%; padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border-soft); border-radius: var(--radius-xs);
+  background: var(--surface); color: var(--text);
+  font-size: var(--fs-13); text-align: left; cursor: pointer;
+  transition: border-color var(--dur-2) var(--ease), background var(--dur-2) var(--ease);
+}
+.brief-auto-item:hover { border-color: var(--accent); background: var(--surface-alt); }
+.brief-auto-item:focus-visible { outline: none; box-shadow: var(--shadow-ring); }
+.brief-auto-meta { margin-left: auto; color: var(--text-faint); font-size: var(--fs-11); white-space: nowrap; }
+
 .chat-history { flex: 1; overflow-y: auto; margin: 12px 0; display: flex; flex-direction: column; gap: 10px; }
 .chat-msg { padding: 9px 12px; border-radius: 8px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-user { background: var(--accent-soft); align-self: flex-end; max-width: 85%; }
