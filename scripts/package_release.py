@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BOOTSTRAP = ("launcher.py", "updater.py", "初始化配置.bat", "检查更新.bat")
 TEMPLATES = ("config/agent_routing.example.json", "config/dispatch_prompt.md")
 MODULES = ("action_graph", "agent_catalog", "attachment_binder", "google_oauth", "config", "dispatch_adapters",
-           "dispatch_history", "dsh_dispatch", "google_health", "google_sync", "llm_service", "onboarding",
-           "orca_service", "server", "storage", "system_picker", "wechat_auto_apply", "workbench_mcp")
+           "dispatch_history", "dsh_dispatch", "google_health", "google_sync", "llm_protocol", "llm_service",
+           "onboarding", "orca_service", "server", "storage", "system_picker", "wechat_auto_apply", "workbench_mcp")
 STATIC = ("action_canvas.js", "app.js", "icons.js", "index.html", "onboarding.css", "onboarding.js", "styles.css", "time_zone.js")
 PUBLIC_APP = ("workbench/orca_models.json", "workbench/timezones.zip",
               *("workbench/static/" + name for name in STATIC))

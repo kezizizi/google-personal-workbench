@@ -15,6 +15,22 @@ const milestones = [
   "已回收执行结果并写入卡片进展",
 ];
 const providers = ["DeepSeek", "Gemini", "OpenAI 兼容"];
+const BUILTIN_PROVIDERS = {
+  "OpenAI 兼容": { endpoint: "", placeholder: "https://api.openai.com/v1", modelHint: "例如 deepseek-chat", local: false, showEndpoint: true },
+  "DeepSeek": { endpoint: "https://api.deepseek.com/v1", placeholder: "https://api.deepseek.com/v1", modelHint: "例如 deepseek-chat", local: false, showEndpoint: false },
+  "Gemini": { endpoint: "", placeholder: "", modelHint: "例如 gemini-2.5-flash", local: false, showEndpoint: false },
+  "Claude": { endpoint: "", placeholder: "", modelHint: "例如 claude-3-5-sonnet-latest", local: false, showEndpoint: false },
+  "Ollama": { endpoint: "http://127.0.0.1:11434/v1", placeholder: "http://127.0.0.1:11434/v1", modelHint: "例如 qwen2.5:14b", local: true, showEndpoint: false },
+  "LM Studio": { endpoint: "http://127.0.0.1:1234/v1", placeholder: "http://127.0.0.1:1234/v1", modelHint: "例如 local-model", local: true, showEndpoint: false },
+};
+function providerOptionsHtml(selected) {
+  return Object.keys(BUILTIN_PROVIDERS).map((name) =>
+    `<option value="${escape(name)}" ${name === selected ? "selected" : ""}>${escape(name)}</option>`
+  ).join("");
+}
+function isLocalEndpoint(url) {
+  return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(\/|$)/i.test(String(url || "").trim());
+}
 // 设置页只展示一次 Claude：Claude Code 是 Claude 的 CLI 入口，工作台侧两者是
 // 同一个规范标识（服务端 onboarding.normalize_assistant_keys 做同样的归一）。
 const fallbackAssistants = {
@@ -107,6 +123,56 @@ function option(name, value, current, title, description, disabled = false) {
   return `<label class="paper-option"><input type="radio" name="${name}" value="${value}"
     ${current === value ? "checked" : ""} ${disabled ? "disabled" : ""}>
     <span><strong>${title}</strong>${description ? `<span class="paper-option-copy">${description}</span>` : ""}</span></label>`;
+}
+
+function wechatFilterFields(prefix, filters = {}) {
+  const source = filters || {};
+  const flag = (key, fallback) => (typeof source[key] === "boolean" ? source[key] : fallback);
+  const csv = (items) => (Array.isArray(items) ? items.join(", ") : "");
+  return `<fieldset class="paper-section wechat-filter-fields">
+    <legend>采集过滤</legend>
+    <div class="paper-chips">
+      ${checkChip(`${prefix}-dynamic-groups`, "1", "动态群聊", flag("dynamic_groups", true))}
+      ${checkChip(`${prefix}-dynamic-context`, "1", "动态私聊", flag("dynamic_context", true))}
+      ${checkChip(`${prefix}-scheduled-bind`, "1", "定时采集自动绑定附件", flag("scheduled_auto_bind", false))}
+    </div>
+    <label class="paper-field">排除群聊关键词（逗号分隔）
+      <input id="${prefix}-exclude-keywords" maxlength="300" placeholder="例如 广告, 通知"
+        value="${escape(csv(source.exclude_group_keywords))}"></label>
+    <label class="paper-field">固定重点监控会话（逗号分隔）
+      <input id="${prefix}-sessions" maxlength="500" placeholder="例如 项目群, 家人群"
+        value="${escape(csv(source.sessions))}"></label>
+  </fieldset>`;
+}
+
+function wechatFilterPayload(prefix, root) {
+  const checked = (suffix) => Boolean(root.querySelector(`[name="${prefix}-${suffix}"]`)?.checked);
+  return {
+    dynamic_groups: checked("dynamic-groups"),
+    dynamic_context: checked("dynamic-context"),
+    scheduled_auto_bind: checked("scheduled-bind"),
+    exclude_group_keywords: byId(`${prefix}-exclude-keywords`).value,
+    sessions: byId(`${prefix}-sessions`).value,
+  };
+}
+
+async function probeWechat(button, target) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "正在检测";
+  if (target) target.textContent = "正在检测微信会话…";
+  try {
+    const result = await request(preferencesEndpoint + "/probe-wechat", {});
+    if (target) {
+      target.textContent = result.ready ? `已连接：${result.reason}` : `未就绪：${result.reason}`;
+      target.className = result.ready ? "paper-success" : "paper-option-status";
+    }
+  } catch (error) {
+    if (target) target.textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
 }
 
 function value(name) {
@@ -223,6 +289,11 @@ function messages() {
             <label class="paper-field" id="custom-times-field" hidden>每天整点<input id="custom-times" maxlength="80" placeholder="09, 18" value="${escape((settings.custom_times || []).join(", "))}"></label>
           </div>
           <p class="paper-option-status">${status}</p>
+          <div class="paper-inline-actions">
+            <button class="btn btn-subtle" id="probe-wechat" type="button">检测微信连接</button>
+            <span id="probe-wechat-status" class="paper-option-status" role="status"></span>
+          </div>
+          ${wechatFilterFields("setup-wechat", state.wechat_filters)}
         </div>
       </div>
       ${option("source", "manual", current, "先用手动建卡与粘贴", "不连微信，直接粘贴聊天记录让 AI 提取待办")}
@@ -266,6 +337,8 @@ function messages() {
       }
     };
   }
+  const probe = byId("probe-wechat");
+  if (probe) probe.onclick = () => probeWechat(probe, byId("probe-wechat-status"));
   action("setup-next", async () => {
     const times = byId("custom-times").value.split(",").map((item) => item.trim()).filter(Boolean);
     await request("/api/setup/messages", {
@@ -273,6 +346,7 @@ function messages() {
       custom_mode: value("custom-mode") || "hours",
       custom_hours: Number(byId("custom-hours").value || 0),
       custom_times: times,
+      ...wechatFilterPayload("setup-wechat", screen),
     });
     render(2);
   });
@@ -300,6 +374,7 @@ function ai(returnStep) {
   const routing = state.routing || {};
   const customRoles = routing._roles || {};
   const input = drafts.ai || {
+    provider: settings.builtin_provider || settings.provider || "OpenAI 兼容",
     url: settings.custom_api || "",
     model: settings.builtin_model || "",
     disabled: routing._disabled_tasks || [],
@@ -326,12 +401,14 @@ function ai(returnStep) {
     <section class="paper-section drawer-section">
       <h2>填入主力模型密钥</h2>
       <p class="paper-note">内置主力模型用于把粘贴的聊天或邮件整理成事务卡、定时分析微信消息，并生成每日简报。</p>
-      <label class="paper-field">接口地址
+      <label class="paper-field">模型服务商
+        <select id="setup-provider">${providerOptionsHtml(input.provider)}</select></label>
+      <label class="paper-field" id="setup-endpoint-field">接口地址
         <input id="setup-endpoint" type="url" maxlength="300" placeholder="填写服务商提供的接口地址" value="${escape(input.url)}"></label>
       <label class="paper-field">模型名称
         <input id="setup-model" maxlength="120" placeholder="例如 deepseek-chat" value="${escape(input.model)}"></label>
       <form id="setup-key-form" class="paper-key-form">
-        <label>API 密钥<input type="password" id="setup-key" autocomplete="off" maxlength="4096"></label>
+        <label>API 密钥<span class="paper-note" id="setup-key-hint"></span><input type="password" id="setup-key" autocomplete="off" maxlength="4096"></label>
         <button class="btn btn-subtle" id="setup-test" type="submit">测试并保存</button>
       </form>
       <button class="paper-link" id="setup-skip-key" type="button">先跳过，稍后再填</button>
@@ -447,23 +524,40 @@ function ai(returnStep) {
       if (result.orca_available) byId("setup-status").textContent = "已检测到 Orca，可直接自动派单";
     });
   }
+  const syncSetupProvider = (resetUrl = false) => {
+    const prov = byId("setup-provider").value || "OpenAI 兼容";
+    const meta = BUILTIN_PROVIDERS[prov] || BUILTIN_PROVIDERS["OpenAI 兼容"];
+    input.provider = prov;
+    byId("setup-endpoint-field").hidden = !meta.showEndpoint;
+    if (resetUrl && meta.endpoint) byId("setup-endpoint").value = meta.endpoint;
+    byId("setup-endpoint").placeholder = meta.placeholder || "填写服务商提供的接口地址";
+    byId("setup-model").placeholder = meta.modelHint;
+    const keyOptional = meta.local || isLocalEndpoint(byId("setup-endpoint").value);
+    byId("setup-key-hint").textContent = keyOptional ? "（本机服务可留空）" : "";
+  };
+  syncSetupProvider(false);
+  byId("setup-provider").onchange = () => syncSetupProvider(true);
+  byId("setup-endpoint").oninput = () => syncSetupProvider(false);
   byId("setup-key-form").onsubmit = async (event) => {
     event.preventDefault();
     collectAssignments();
-    input.url = byId("setup-endpoint").value.trim();
+    const prov = byId("setup-provider").value || "OpenAI 兼容";
+    const meta = BUILTIN_PROVIDERS[prov] || BUILTIN_PROVIDERS["OpenAI 兼容"];
+    input.provider = prov;
+    input.url = meta.showEndpoint ? byId("setup-endpoint").value.trim() : "";
     input.model = byId("setup-model").value.trim();
     input.delivery = value("delivery") || input.delivery;
-    if (!byId("setup-endpoint").reportValidity()) return;
+    if (meta.showEndpoint && !byId("setup-endpoint").reportValidity()) return;
     if (!input.model) { byId("setup-status").textContent = "请输入模型名称"; return; }
     const key = byId("setup-key");
     const button = byId("setup-test");
     button.disabled = true;
     try {
       const result = await request("/api/setup/credential", {
-        provider: "OpenAI 兼容", key: key.value.trim(), custom_api: input.url, builtin_model: input.model,
+        provider: prov, key: key.value.trim(), custom_api: input.url, builtin_model: input.model,
       });
       key.value = "";
-      byId("setup-status").textContent = result.saved ? "已就绪" : "";
+      byId("setup-status").textContent = result.saved || result.connected ? "已就绪" : "";
     } catch (error) {
       byId("setup-status").textContent = error.message;
     } finally {
@@ -479,7 +573,10 @@ function ai(returnStep) {
   action("setup-back", () => { collectAssignments(); render(returnStep ?? 1); });
   action("setup-next", async () => {
     collectAssignments();
-    input.url = byId("setup-endpoint").value.trim();
+    const prov = byId("setup-provider").value || "OpenAI 兼容";
+    const meta = BUILTIN_PROVIDERS[prov] || BUILTIN_PROVIDERS["OpenAI 兼容"];
+    input.provider = prov;
+    input.url = meta.showEndpoint ? byId("setup-endpoint").value.trim() : "";
     input.model = byId("setup-model").value.trim();
     input.delivery = value("delivery") || input.delivery;
     while (input.url.endsWith("/")) input.url = input.url.slice(0, -1);
@@ -489,10 +586,10 @@ function ai(returnStep) {
       model: "",
     }]));
     await request("/api/setup/ai", {
-      provider: "OpenAI 兼容",
-      selected: [...new Set(["OpenAI 兼容", ...input.assistants])],
+      provider: prov,
+      selected: [...new Set([prov, ...input.assistants])],
       routing, roles: Object.fromEntries(input.custom.map((item) => [item.id, item.name])),
-      disabled_tasks: input.disabled, builtin_provider: "OpenAI 兼容", builtin_model: input.model,
+      disabled_tasks: input.disabled, builtin_provider: prov, builtin_model: input.model,
       preserve_routes: true, custom_api: input.url, orca: input.delivery === "orca",
     });
     render(returnStep ?? 3);
@@ -938,6 +1035,7 @@ async function openSettings(initialPanel = "messages") {
     assistants: normalizeAssistants(settings.tools),
     assignments, custom,
     disabled: routing._disabled_tasks || [],
+    provider: settings.builtin_provider || settings.provider || "OpenAI 兼容",
     url: settings.custom_api || "",
     model: settings.builtin_model || "",
     source: settings.message_source || (settings.wechat ? "wechat" : "manual"),
@@ -982,6 +1080,11 @@ async function openSettings(initialPanel = "messages") {
                 <input id="settings-custom-times" maxlength="80" placeholder="09, 18" value="${escape(settingsDraft.customTimes)}"></label>
             </div>
           </fieldset>
+          <div class="paper-inline-actions">
+            <button class="btn btn-subtle" id="settings-probe-wechat" type="button">检测微信连接</button>
+            <span id="settings-probe-status" class="paper-note" role="status"></span>
+          </div>
+          ${wechatFilterFields("settings-wechat", state.wechat_filters)}
           <div class="settings-actions">
             <button class="btn btn-primary" id="settings-save-messages" type="button">保存消息来源</button>
             ${!portable ? '<span class="paper-note">沿用本机微信采集配置</span>' : state.wechat_available
@@ -1008,12 +1111,14 @@ async function openSettings(initialPanel = "messages") {
         <section class="paper-section drawer-section" id="settings-panel-model">
           <h2>主力模型</h2>
           <p class="paper-note">内置主力模型用于把粘贴的聊天或邮件整理成事务卡、定时分析微信消息，并生成每日简报。</p>
-          <label class="paper-field">接口地址
+          <label class="paper-field">模型服务商
+            <select id="settings-provider">${providerOptionsHtml(settingsDraft.provider)}</select></label>
+          <label class="paper-field" id="settings-endpoint-field">接口地址
             <input id="settings-endpoint" type="url" maxlength="300" placeholder="填写服务商提供的接口地址" value="${escape(settingsDraft.url)}"></label>
           <label class="paper-field">模型名称
             <input id="settings-model" maxlength="120" placeholder="例如 deepseek-chat" value="${escape(settingsDraft.model)}"></label>
           <form id="settings-key-form" class="paper-key-form">
-            <label>API 密钥<input type="password" id="settings-key" autocomplete="off" maxlength="4096"></label>
+            <label>API 密钥<span class="paper-note" id="settings-key-hint"></span><input type="password" id="settings-key" autocomplete="off" maxlength="4096"></label>
             <div class="settings-actions">
               <button class="btn btn-primary" type="submit">${!portable && state.test_mode ? "保存模型设置" : "测试并保存"}</button>
               <button class="btn btn-subtle" id="settings-copy-model-prompt" type="button">复制获取接口与密钥提示词</button>
@@ -1136,6 +1241,7 @@ async function openSettings(initialPanel = "messages") {
         custom_mode: settingsChecked("settings-custom-mode") || "hours",
         custom_hours: Number(byId("settings-custom-hours").value || 0),
         custom_times: times,
+        ...wechatFilterPayload("settings-wechat", byId("settings-screen")),
       });
       // 采集工具缺失时服务端会明确回报降级原因，不能只显示「已保存」。
       settingsStatus(saved.warning || "已保存", !saved.warning);
@@ -1177,21 +1283,42 @@ async function openSettings(initialPanel = "messages") {
       installWechat.disabled = false;
     }
   };
+  const probeWechatButton = byId("settings-probe-wechat");
+  if (probeWechatButton) {
+    probeWechatButton.onclick = () => probeWechat(probeWechatButton, byId("settings-probe-status"));
+  }
+  const syncSettingsProvider = (resetUrl = false) => {
+    const prov = byId("settings-provider").value || "OpenAI 兼容";
+    const meta = BUILTIN_PROVIDERS[prov] || BUILTIN_PROVIDERS["OpenAI 兼容"];
+    settingsDraft.provider = prov;
+    byId("settings-endpoint-field").hidden = !meta.showEndpoint;
+    if (resetUrl && meta.endpoint) byId("settings-endpoint").value = meta.endpoint;
+    byId("settings-endpoint").placeholder = meta.placeholder || "填写服务商提供的接口地址";
+    byId("settings-model").placeholder = meta.modelHint;
+    const keyOptional = meta.local || isLocalEndpoint(byId("settings-endpoint").value);
+    byId("settings-key-hint").textContent = keyOptional ? "（本机服务可留空）" : "";
+  };
+  syncSettingsProvider(false);
+  byId("settings-provider").onchange = () => syncSettingsProvider(true);
+  byId("settings-endpoint").oninput = () => syncSettingsProvider(false);
   byId("settings-key-form").onsubmit = async (event) => {
     event.preventDefault();
-    settingsDraft.url = byId("settings-endpoint").value.trim();
+    const prov = byId("settings-provider").value || "OpenAI 兼容";
+    const meta = BUILTIN_PROVIDERS[prov] || BUILTIN_PROVIDERS["OpenAI 兼容"];
+    settingsDraft.provider = prov;
+    settingsDraft.url = meta.showEndpoint ? byId("settings-endpoint").value.trim() : "";
     settingsDraft.model = byId("settings-model").value.trim();
-    if (!byId("settings-endpoint").reportValidity()) return;
+    if (meta.showEndpoint && !byId("settings-endpoint").reportValidity()) return;
     if (!settingsDraft.model) { settingsStatus("请输入模型名称"); return; }
     const button = event.target.querySelector("button");
     button.disabled = true;
     try {
       const result = await request(preferencesEndpoint + "/credential", {
-        provider: "OpenAI 兼容", key: byId("settings-key").value.trim(),
+        provider: prov, key: byId("settings-key").value.trim(),
         custom_api: settingsDraft.url, builtin_model: settingsDraft.model,
       });
       byId("settings-key").value = "";
-      settingsStatus(result.saved ? "已就绪" : "", result.saved);
+      settingsStatus(result.saved || result.connected ? "已就绪" : "", result.saved || result.connected);
       document.dispatchEvent(new Event("workbench:installation-changed"));
     } catch (error) {
       settingsStatus(error.message);
@@ -1254,12 +1381,13 @@ async function openSettings(initialPanel = "messages") {
       agent: settingsDraft.assignments[id][0] || "", agents: settingsDraft.assignments[id], model: "",
     }]));
     try {
+      const prov = settingsDraft.provider || "OpenAI 兼容";
       await request(preferencesEndpoint + "/ai", {
-        provider: "OpenAI 兼容",
-        selected: [...new Set(["OpenAI 兼容", ...settingsDraft.assistants])],
+        provider: prov,
+        selected: [...new Set([prov, ...settingsDraft.assistants])],
         routing: routingPayload,
         roles: Object.fromEntries(settingsDraft.custom.map((item) => [item.id, item.name])),
-        disabled_tasks: settingsDraft.disabled, builtin_provider: "OpenAI 兼容",
+        disabled_tasks: settingsDraft.disabled, builtin_provider: prov,
         builtin_model: settingsDraft.model,
         preserve_routes: true, custom_api: settingsDraft.url,
         orca: state.settings.orca === true,

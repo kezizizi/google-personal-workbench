@@ -1811,13 +1811,22 @@ function renderBriefAuto() {
 
 function renderBrief() {
   const brief = STATE.overview?.human_brief;
+  const gen = STATE.overview?.brief_generation;
+  const metaEl = $("brief-gen-meta");
+  if (metaEl) {
+    if (gen && gen.mode === "llm") {
+      metaEl.textContent = `AI 生成 · ${gen.model_used || "主力模型"}${gen.generated_at ? " · " + gen.generated_at.slice(11, 16) : ""}`;
+    } else if (gen && gen.mode === "local_fallback") {
+      metaEl.textContent = `本地兜底模板${gen.error ? "（" + gen.error + "）" : ""}`;
+    } else {
+      metaEl.textContent = "";
+    }
+  }
   const { title, body } = briefTitleAndBody(brief?.content || "", brief?.filename || "");
   $("brief-title").textContent = title || "今日简报";
   $("brief-content").innerHTML = body
     ? renderSimpleMarkdown(body)
-    : `<p class="meta-text">${STATE.overview?.messages_mode === "manual"
-      ? "需要开启微信自动采集才能使用每日简报功能，可在「设置」中开启。"
-      : "今日尚未生成简报。"}</p>`;
+    : `<p class="meta-text">今日尚未生成简报，可点击右上角「重新生成」或在「设置 → 每日简报」中配置定时生成。</p>`;
   renderBriefAuto();
 }
 
@@ -2496,8 +2505,27 @@ function wechatAutoApplyText(auto) {
   return parts.join("");
 }
 
-function setWechatCollectStatus(msg, type = "info") {
-  const box = $("wechat-collect-status");
+function wechatScheduleHint() {
+  const last = STATE.overview?.wechat_last_schedule;
+  if (!last || typeof last !== "object") return null;
+  const code = Number(last.code);
+  const errors = Number(last.errors_count || 0);
+  if (code === 0 && !errors) return null;
+  const at = last.at ? `最近一次定时采集（${last.at}）` : "最近一次定时采集";
+  const total = Number(last.total_messages || 0);
+  if (code === 1 && total > 0) {
+    return {
+      text: `${at}部分会话失败：已采集 ${total} 条，${errors || 1} 个会话异常，可稍后手动重试。`,
+      type: "info",
+    };
+  }
+  return {
+    text: `${at}失败：${last.error || "请检查微信采集工具与网络后重试。"}`,
+    type: "error",
+  };
+}
+
+function setWechatCollectStatus(msg, type = "info") {  const box = $("wechat-collect-status");
   if (!box) return;
   if (!msg) {
     box.textContent = "";
@@ -2908,6 +2936,11 @@ function syncWechatCollectionRange() {
   if (!hasHistory) mode.value = "days";
   else if (previouslyDisabled) mode.value = "since_last";
   $("wechat-collect-days-field").hidden = mode.value !== "days";
+  const hint = wechatScheduleHint();
+  const statusBox = $("wechat-collect-status");
+  if (hint && statusBox?.classList.contains("hidden")) {
+    setWechatCollectStatus(hint.text, hint.type);
+  }
 }
 
 $("wechat-collect-mode").addEventListener("change", (event) => {
@@ -2973,7 +3006,30 @@ $("btn-collect").addEventListener("click", async () => {
 });
 
 $("btn-brief").addEventListener("click", () => $("brief-drawer").classList.remove("hidden"));
-$("btn-ai-chat").addEventListener("click", () => $("chat-drawer").classList.remove("hidden"));
+$("btn-refresh-brief")?.addEventListener("click", async () => {
+  const btn = $("btn-refresh-brief");
+  await withButtonBusy(btn, "生成中…", async () => {
+    try {
+      const res = await apiPost("/api/brief/refresh", {});
+      if (res.skipped === "recent_attempt") {
+        showToast("刚刚已刷新过简报，请稍后再试", "warn");
+        return;
+      }
+      if (res.ok && STATE.overview) {
+        if (res.human_brief) STATE.overview.human_brief = res.human_brief;
+        if (res.brief_generation) STATE.overview.brief_generation = res.brief_generation;
+        renderBrief();
+        showToast(res.mode === "llm" ? "已重新生成今日简报" : "主力模型暂不可用，已用本地兜底模板刷新", res.mode === "llm" ? "success" : "warn");
+      }
+    } catch (err) {
+      showToast(`刷新简报失败：${err.message}`, "error");
+    }
+  });
+});
+$("btn-ai-chat").addEventListener("click", () => {
+  $("chat-drawer").classList.remove("hidden");
+  loadChatHistory();
+});
 $("btn-manage-cats").addEventListener("click", () => {
   renderCategoryModalList();
   renderCatIconPicker();
@@ -3677,10 +3733,9 @@ $("btn-run-paste-parse").addEventListener("click", async () => {
   });
 });
 
-// 工作台AI助手：只在当前页面会话的内存里累计近期 user/assistant 往返，
-// 随每次提问原样传给 /api/llm/chat。不写 localStorage、不跨刷新或 profile 共享。
-const CHAT_HISTORY_TURNS = 12;
-const CHAT_HISTORY_CHARS = 2000;
+// 工作台AI助手：多轮会话由服务端持久化到 DATA_DIR/01_state/chat_history.json，按当前 Profile 隔离。
+const CHAT_HISTORY_TURNS = 30;
+const CHAT_HISTORY_CHARS = 4000;
 let chatSessionHistory = [];
 
 function pushChatTurn(role, content) {
@@ -3692,16 +3747,62 @@ function pushChatTurn(role, content) {
   }
 }
 
+function renderChatHistoryMessages(messages) {
+  const hist = $("chat-history");
+  if (!hist) return;
+  hist.replaceChildren();
+  chatSessionHistory = [];
+  for (const item of Array.isArray(messages) ? messages : []) {
+    if (!item || !item.content) continue;
+    pushChatTurn(item.role, item.content);
+    const el = document.createElement("div");
+    el.className = item.role === "user" ? "chat-msg chat-user" : "chat-msg chat-ai";
+    if (item.role === "user") el.textContent = item.content;
+    else el.innerHTML = renderSimpleMarkdown(item.content);
+    hist.appendChild(el);
+  }
+  hist.scrollTop = hist.scrollHeight;
+}
+
+function updateChatStatusNote(res) {
+  const note = $("chat-status-note");
+  if (!note) return;
+  const st = res?.last_llm_status;
+  const errText = res?.error || (st && st.ok === false ? st.error : "");
+  if (errText) {
+    note.textContent = `最近模型状态：${errText}`;
+    note.classList.remove("hidden");
+  } else {
+    note.textContent = "";
+    note.classList.add("hidden");
+  }
+  if (res?.model_label && $("chat-model-label")) {
+    $("chat-model-label").textContent = res.model_label;
+  }
+}
+
+async function loadChatHistory() {
+  try {
+    const res = await apiGet("/api/llm/chat/history");
+    renderChatHistoryMessages(res.messages || []);
+    updateChatStatusNote(res);
+  } catch {
+    // 忽略初始化读取失败，保持当前会话可用
+  }
+}
+
 async function sendChatMessage() {
   if ($("btn-send-chat").disabled) return;
   const input = $("chat-input");
   const msg = input.value.trim();
   if (!msg) return;
   const hist = $("chat-history");
-  // 先取出本轮之前的往返，再把这轮提问追加进会话记忆。
   const history = chatSessionHistory.map((entry) => ({ ...entry }));
   input.value = "";
-  hist.innerHTML += `<div class="chat-msg chat-user">${escapeHtml(msg)}</div>`;
+  const userEl = document.createElement("div");
+  userEl.className = "chat-msg chat-user";
+  userEl.textContent = msg;
+  hist.appendChild(userEl);
   const thinking = document.createElement("div");
   thinking.className = "chat-msg chat-ai";
   thinking.innerHTML = renderSimpleMarkdown("思考中…");
@@ -3711,9 +3812,9 @@ async function sendChatMessage() {
   await withButtonBusy($("btn-send-chat"), "发送中…", async () => {
     try {
       const res = await apiPost("/api/llm/chat", { message: msg, history });
-      const reply = res.reply || "无响应";
-      thinking.innerHTML = renderSimpleMarkdown(reply);
-      // 只有模型真正回答时才记住这一轮，避免把报错文案混进上下文。
+      const reply = res.reply || res.error || "无响应";
+      thinking.innerHTML = renderSimpleMarkdown(res.ok === false && res.error ? `调用失败：${res.error}` : reply);
+      updateChatStatusNote(res);
       if (res.ok !== false) pushChatTurn("assistant", reply);
     } catch (err) {
       thinking.innerHTML = renderSimpleMarkdown(`出错：${err.message}`);
@@ -3721,6 +3822,47 @@ async function sendChatMessage() {
   });
   hist.scrollTop = hist.scrollHeight;
 }
+
+$("btn-chat-clear")?.addEventListener("click", async () => {
+  try {
+    await apiPost("/api/llm/chat/clear", {});
+    renderChatHistoryMessages([]);
+    showToast("已清空对话记录", "success");
+  } catch (err) {
+    showToast(`清空失败：${err.message}`, "error");
+  }
+});
+
+$("btn-chat-memory")?.addEventListener("click", async () => {
+  const panel = $("chat-memory-panel");
+  if (!panel) return;
+  const willShow = panel.classList.contains("hidden");
+  panel.classList.toggle("hidden", !willShow);
+  if (willShow) {
+    $("chat-memory-status").textContent = "读取中…";
+    try {
+      const res = await apiGet("/api/memory");
+      $("chat-memory-text").value = res.content || "";
+      $("chat-memory-status").textContent = "";
+    } catch (err) {
+      $("chat-memory-status").textContent = `读取失败：${err.message}`;
+    }
+  }
+});
+
+$("btn-save-memory")?.addEventListener("click", async () => {
+  const btn = $("btn-save-memory");
+  await withButtonBusy(btn, "保存中…", async () => {
+    try {
+      await apiPost("/api/memory", { content: $("chat-memory-text").value });
+      $("chat-memory-status").textContent = "已保存";
+      showToast("用户记忆已保存", "success");
+    } catch (err) {
+      $("chat-memory-status").textContent = err.message;
+      showToast(`保存失败：${err.message}`, "error");
+    }
+  });
+});
 
 $("btn-send-chat").addEventListener("click", sendChatMessage);
 $("chat-input").addEventListener("keydown", (ev) => {
@@ -3770,6 +3912,7 @@ function applyDeepLinksOnce() {
     $("brief-drawer").classList.remove("hidden");
   } else if (drawer === "chat") {
     $("chat-drawer").classList.remove("hidden");
+    loadChatHistory();
   } else if (drawer === "import") {
     $("import-modal").classList.remove("hidden");
   }
@@ -3781,4 +3924,5 @@ if (!hydrateFromLocalCache()) {
 }
 loadOverview(false).then(applyDeepLinksOnce).catch(() => {});
 refreshChatModelLabel();
+loadChatHistory();
 document.addEventListener("workbench:installation-changed", refreshChatModelLabel);

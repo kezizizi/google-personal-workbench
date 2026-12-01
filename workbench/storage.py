@@ -493,10 +493,27 @@ def merge_projects_docs(
     return out
 
 
+def safe_wechat_file(path: Path, directory: Path) -> bool:
+    if path.parent != directory or "示例7" in str(path).casefold():
+        return False
+    try:
+        resolved = path.resolve(strict=True)
+        return (resolved.parent == directory.resolve() and "示例7" not in str(resolved).casefold()
+                and resolved.is_file())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def recent_wechat_files(directory: Path, pattern: str) -> List[Path]:
+    return sorted((path for path in directory.glob(pattern) if safe_wechat_file(path, directory)),
+                  key=lambda path: path.stat().st_mtime, reverse=True)
+
+
 def read_latest_matching(directory: Path, pattern: str) -> Optional[Dict[str, str]]:
     if not directory.exists():
         return None
-    files = sorted(directory.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
+    files = (recent_wechat_files(directory, pattern) if directory == WECHAT_DIR else
+             sorted(directory.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True))
     if not files:
         return None
     f = files[0]
@@ -591,7 +608,7 @@ def load_manual_uploads() -> List[Dict[str, str]]:
         return []
 
 
-def load_all_attachments(max_files: int = 10) -> List[Dict[str, str]]:
+def load_all_attachments(max_files: int = 10, *, resolve_paths: bool = True) -> List[Dict[str, str]]:
     merged: List[Dict[str, str]] = []
     seen = set()
 
@@ -602,11 +619,11 @@ def load_all_attachments(max_files: int = 10) -> List[Dict[str, str]]:
             merged.append(item)
 
     if WECHAT_DIR.exists():
-        files = sorted(WECHAT_DIR.glob("*_attachments.md"), key=lambda p: p.stat().st_mtime, reverse=True)[:max_files]
+        files = recent_wechat_files(WECHAT_DIR, "*_attachments.md")[:max_files]
         for f in files:
             content = f.read_text(encoding="utf-8", errors="replace")
             for item in parse_attachments_preview({"filename": f.name, "path": str(f), "content": content}):
-                if not item.get("local_path"):
+                if resolve_paths and not item.get("local_path"):
                     item["local_path"] = resolve_wechat_local_path(item["filename"], item["time"])
                 aid = compute_att_id(item["filename"], item["chat"], item["time"], item.get("local_path", ""))
                 item["att_id"] = aid

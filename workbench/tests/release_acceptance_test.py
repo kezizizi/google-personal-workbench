@@ -73,6 +73,10 @@ def fixture(app, destination, version, crash=False):
 def verify_optional_integrations(root):
     if os.name != "nt" or not (root / "app/workbench/server.py").exists():
         return
+    # 这里验证的是发行包内的生产模块；调用方可能带着 WORKBENCH_MODE=test 跑验收，
+    # 但测试态的 DATA_DIR/连接策略会污染安装目录断言，因此先摘掉进程级覆盖。
+    for name in ("WORKBENCH_MODE", "WORKBENCH_PROFILE", "WORKBENCH_DATA_DIR"):
+        os.environ.pop(name, None)
     sys.path.insert(0, str(root / "app/workbench"))
     import google_oauth as google
     import onboarding
