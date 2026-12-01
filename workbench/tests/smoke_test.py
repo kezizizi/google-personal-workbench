@@ -27,6 +27,7 @@ WORKBENCH_DIR = BASE_DIR / "workbench"
 SCRIPTS_DIR = BASE_DIR / "scripts"
 PORT = int(os.environ.get("WORKBENCH_PORT", "18767"))
 BASE_URL = f"http://127.0.0.1:{PORT}"
+CSRF_TOKEN = ""
 
 
 def get_json(path: str):
@@ -38,7 +39,7 @@ def post_json(path: str, payload: dict):
     req = urllib.request.Request(
         f"{BASE_URL}{path}",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=120) as resp:
@@ -46,8 +47,13 @@ def post_json(path: str, payload: dict):
 
 
 def main() -> int:
+    global CSRF_TOKEN
     st, health = get_json("/api/health")
     assert st == 200 and health.get("mode") == "test" and health.get("port") == PORT, health
+    with urllib.request.urlopen(f"{BASE_URL}/", timeout=10) as resp:
+        match = re.search(rb'name="workbench-csrf" content="([^"]+)"', resp.read())
+        assert match, "index.html did not contain CSRF meta"
+        CSRF_TOKEN = match.group(1).decode("ascii")
     # 1. Compile check all .py files
     py_files = sorted(list(WORKBENCH_DIR.glob("*.py")) + [SCRIPTS_DIR / "wechat_collector.py", SCRIPTS_DIR / "gtasks_cli.py"])
     for pf in py_files:
@@ -400,7 +406,7 @@ def main() -> int:
         invalid_req = urllib.request.Request(
             f"{BASE_URL}/api/llm/generate-prompt",
             data=json.dumps({"project_id": temp_pid, "agents": ["Antigravity"], "channel": "direct_chat", "selected_node_ids": ["NOT_EXIST"]}).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST",
+            headers={"Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN}, method="POST",
         )
         try:
             urllib.request.urlopen(invalid_req, timeout=20)

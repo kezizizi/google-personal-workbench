@@ -3,6 +3,7 @@ import hashlib
 import datetime as dt
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -20,6 +21,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 def request(port, path, body=None, origin=None):
     headers = {"Content-Type": "application/json"}
+    if body is not None:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as response:
+            csrf = re.search(rb'name="workbench-csrf" content="([^"]+)"', response.read())
+        assert csrf, "Missing CSRF meta tag"
+        headers["X-CSRF-Token"] = csrf[1].decode("ascii")
     if origin:
         headers["Origin"] = origin
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
