@@ -162,20 +162,22 @@ class AtomicWriteTests(unittest.TestCase):
             self.assertEqual(temps, [])
 
     def test_load_json_survives_transient_lock(self):
-        real_open = Path.open
+        real_open = storage._open_shared_reader
         calls = {"n": 0}
 
-        def flaky_open(self_path, *args, **kwargs):
+        def flaky_open(path, mode="r"):
             calls["n"] += 1
             if calls["n"] == 1:
                 raise PermissionError("[WinError 32] 另一个程序正在使用此文件")
-            return real_open(self_path, *args, **kwargs)
+            return real_open(path, mode)
 
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "STATE.json"
             target.write_text(json.dumps({"d": 4}), encoding="utf-8")
-            with patch.object(Path, "open", flaky_open), patch.object(storage.time, "sleep", return_value=None):
+            with patch.object(storage, "_open_shared_reader", flaky_open), \
+                 patch.object(storage.time, "sleep", return_value=None):
                 self.assertEqual(storage.load_json(target), {"d": 4})
+        self.assertEqual(calls["n"], 2)
 
 
 class FetchIntegrationTests(unittest.TestCase):

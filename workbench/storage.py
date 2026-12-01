@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -11,7 +13,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, TextIO
 
 from action_graph import (
     format_graph_summary,
@@ -28,13 +30,23 @@ from config import (
     WECHAT_DIR,
 )
 
-_WRITE_LOCK = threading.Lock()
+# 状态文件读写共用的锁：读取只持有一小段（打开到解析完），写入等它放伞再替换，
+# 同一进程里不会再出现「自己的读取句柄把替换顶掉」。
+# 必须是可重入的叶子锁：写入常在外层别的锁里被调用，这里不再去拿任何别的锁，避免锁序成环。
+_STATE_LOCK = threading.RLock()
 
 # Windows 上目标文件常被外部进程短暂占用（杀毒、同步盘、编辑器），
 # 原来的 6 次 × 最多 300ms 太短，实测一晚丢 4 次写入。退避拉长到约 4.4s。
 _REPLACE_BACKOFF_SECONDS = (0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 1.2, 1.6)
 _TEMP_SUFFIX = ".tmp"
 _RECOVERY_SUFFIX = ".recovery.json"
+
+_WIN_GENERIC_READ = 0x80000000
+_WIN_SHARE_ALL = 0x00000007  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+_WIN_OPEN_EXISTING = 3
+_WIN_FILE_ATTRIBUTE_NORMAL = 0x80
+_WIN_ERRNO = {2: errno.ENOENT, 3: errno.ENOENT, 5: errno.EACCES, 32: errno.EACCES, 33: errno.EACCES}
+_KERNEL32: Any = None
 
 
 class StateWriteError(OSError):
@@ -61,55 +73,161 @@ def _unlink_quietly(path: Path) -> None:
         pass
 
 
+def _kernel32() -> Any:
+    global _KERNEL32
+    if _KERNEL32 is None:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        lib = ctypes.WinDLL("kernel32", use_last_error=True)
+        lib.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.LPVOID, wt.DWORD, wt.DWORD, wt.HANDLE]
+        lib.CreateFileW.restype = ctypes.c_void_p
+        lib.ReplaceFileW.argtypes = [wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, wt.LPVOID, wt.LPVOID]
+        lib.ReplaceFileW.restype = wt.BOOL
+        lib.CloseHandle.argtypes = [wt.HANDLE]
+        lib.CloseHandle.restype = wt.BOOL
+        _KERNEL32 = lib
+    return _KERNEL32
+
+
+def _open_shared_reader(path: Path, mode: str = "r") -> Any:
+    """打开状态文件供读取，并允许别的句柄同时删除/替换它。
+
+    Python 默认的 open 不共享删除权限，只要句柄还开着，写入方的整体替换就必定被拒。
+    """
+    if os.name != "nt":
+        return path.open(mode, **({} if "b" in mode else {"encoding": "utf-8"}))
+    import ctypes
+    import msvcrt
+
+    handle = _kernel32().CreateFileW(
+        str(path), _WIN_GENERIC_READ, _WIN_SHARE_ALL, None, _WIN_OPEN_EXISTING, _WIN_FILE_ATTRIBUTE_NORMAL, None
+    )
+    if handle in (None, ctypes.c_void_p(-1).value):
+        code = ctypes.get_last_error()
+        raise OSError(_WIN_ERRNO.get(code, errno.EIO), f"无法打开状态文件（Windows 错误码 {code}）", str(path))
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except OSError:
+        _kernel32().CloseHandle(handle)
+        raise
+    return os.fdopen(fd, mode, **({} if "b" in mode else {"encoding": "utf-8"}))
+
+
+@contextlib.contextmanager
+def open_state_file(path: Path) -> Iterator[TextIO]:
+    """按工作台的读取方式打开状态文件：与写入串行化，且不挡住别人的替换。
+
+    锁只圈住「打开到读完」，一次读取最多让写入的一次替换尝试等一个读盘的时间。
+    """
+    with _STATE_LOCK:
+        handle = _open_shared_reader(Path(path))
+        try:
+            yield handle
+        finally:
+            handle.close()
+
+
+def read_state_text(path: Path) -> str:
+    with open_state_file(Path(path)) as handle:
+        return handle.read()
+
+
+def read_state_bytes(path: Path) -> bytes:
+    with _STATE_LOCK:
+        with _open_shared_reader(Path(path), "rb") as handle:
+            return handle.read()
+
+
 def _write_json_file(path: Path, data: Dict[str, Any]) -> None:
     with path.open("w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
+def _replace_file_winapi(tmp_path: Path, path: Path) -> bool:
+    """目标被「允许删除共享」的读取句柄占着时，os.replace 一定被拒，只能改用 ReplaceFileW。
+
+    实测（Windows）：读端以 FILE_SHARE_DELETE 打开时，os.replace 与
+    MoveFileEx(REPLACE_EXISTING|WRITE_THROUGH) 都返回拒绝访问，只有 ReplaceFileW 成功；
+    读端没共享删除时 ReplaceFileW 也失败（共享冲突），那种情况只能靠重试等它放手。
+    ReplaceFileW 会保留原文件的属性与权限，并在成功后删掉临时的替换文件。
+    """
+    if os.name != "nt" or not path.exists():
+        return False
+    try:
+        return bool(_kernel32().ReplaceFileW(str(path), str(tmp_path), None, 0, None, None))
+    except OSError:
+        return False
+
+
+def _replace_once(tmp_path: Path, path: Path) -> None:
+    try:
+        os.replace(tmp_path, path)
+    except PermissionError:
+        if not _replace_file_winapi(tmp_path, path):
+            raise
+
+
 def _replace_with_retry(tmp_path: Path, path: Path) -> None:
+    # 锁只圈住一次替换尝试，读取方最多等一个系统调用的时间，不必陪整段退避
     last_error: Any = None
     for delay in _REPLACE_BACKOFF_SECONDS:
-        try:
-            os.replace(tmp_path, path)
-            return
-        except PermissionError as exc:
-            last_error = exc
-            time.sleep(delay)
+        with _STATE_LOCK:
+            try:
+                _replace_once(tmp_path, path)
+                return
+            except PermissionError as exc:
+                last_error = exc
+        time.sleep(delay)
     raise StateWriteError(path, len(_REPLACE_BACKOFF_SECONDS), last_error)
 
 
 def load_json(path: Path) -> Dict[str, Any]:
+    last_error: Any = None
     for attempt in range(3):
         try:
-            with path.open("r", encoding="utf-8") as f:
+            with open_state_file(path) as f:
                 return json.load(f)
-        except PermissionError:
+        except PermissionError as exc:
+            last_error = exc
             if attempt == 2:
                 raise
             time.sleep(0.05 * (attempt + 1))
-    raise StateWriteError(path, 3, "读取被占用")
+    raise StateWriteError(path, 3, last_error or "读取被占用")
 
 
 def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     recovery_path = path.with_name(path.name + _RECOVERY_SUFFIX)
-    with _WRITE_LOCK:
-        tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}{_TEMP_SUFFIX}")
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}{_TEMP_SUFFIX}")
+    try:
+        _write_json_file(tmp_path, data)
+        _replace_with_retry(tmp_path, path)
+    except StateWriteError as exc:
+        _unlink_quietly(tmp_path)
         try:
-            _write_json_file(tmp_path, data)
-            _replace_with_retry(tmp_path, path)
-        except StateWriteError as exc:
-            _unlink_quietly(tmp_path)
-            try:
-                _write_json_file(recovery_path, data)
-            except OSError:
-                recovery_path = None  # type: ignore[assignment]
-            raise StateWriteError(path, exc.attempts, exc.last_error, recovery_path) from None
-        except BaseException:
-            _unlink_quietly(tmp_path)
-            raise
+            _write_json_file(recovery_path, data)
+        except OSError:
+            recovery_path = None  # type: ignore[assignment]
+        raise StateWriteError(path, exc.attempts, exc.last_error, recovery_path) from None
+    except BaseException:
+        _unlink_quietly(tmp_path)
+        raise
 
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """派生清单（Markdown 导出）的原子写入：同样整体替换，读端不会读到半截。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}{_TEMP_SUFFIX}")
+    try:
+        with tmp_path.open("w", encoding="utf-8") as f:
+            f.write(text)
+        _replace_with_retry(tmp_path, path)
+    except BaseException:
+        _unlink_quietly(tmp_path)
+        raise
 
 
 def get_categories(doc: Dict[str, Any]) -> List[Dict[str, Any]]:

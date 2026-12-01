@@ -1748,6 +1748,51 @@ function briefTitleAndBody(content, filename) {
   return { title: date ? `每日简报｜${date}` : "今日简报", body: text };
 }
 
+function briefAutoSourceItem(entry) {
+  const ov = STATE.overview || {};
+  const itemId = String(entry?.item_id || "");
+  if (!itemId) return null;
+  const local = Boolean(entry?.local);
+  if (entry?.kind === "event") {
+    return (ov.calendar_events || []).find((row) => row.id === itemId && Boolean(row.local) === local) || null;
+  }
+  return (ov.tasks?.items || []).find((row) => row.id === itemId && Boolean(row.local) === local) || null;
+}
+
+// 日报里的「本次自动新增」：点条目打开与左栏来源详情同一个抽屉，不另造一套展示。
+function renderBriefAuto() {
+  const receipt = STATE.overview?.wechat_auto_apply;
+  const section = $("brief-auto-section");
+  const list = $("brief-auto-list");
+  const created = Array.isArray(receipt?.created) ? receipt.created : [];
+  list.replaceChildren();
+  if (!created.length) {
+    section.classList.add("hidden");
+    return;
+  }
+  for (const entry of created) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "brief-auto-item";
+    const name = document.createElement("span");
+    name.textContent = entry.name || "未命名待办";
+    const meta = document.createElement("span");
+    meta.className = "brief-auto-meta";
+    meta.textContent = entry.due_at ? `截止 ${entry.due_at}` : "无截止日期";
+    button.append(name, meta);
+    button.addEventListener("click", () => {
+      const item = briefAutoSourceItem(entry);
+      if (!item) {
+        showToast("这条待办暂不在当前列表，可能还没同步完成。", "warn");
+        return;
+      }
+      openSourceDetailModal(item);
+    });
+    list.append(button);
+  }
+  section.classList.remove("hidden");
+}
+
 function renderBrief() {
   const brief = STATE.overview?.human_brief;
   const { title, body } = briefTitleAndBody(brief?.content || "", brief?.filename || "");
@@ -1757,6 +1802,7 @@ function renderBrief() {
     : `<p class="meta-text">${STATE.overview?.messages_mode === "manual"
       ? "需要开启微信自动采集才能使用每日简报功能，可在「设置」中开启。"
       : "今日尚未生成简报。"}</p>`;
+  renderBriefAuto();
 }
 
 function formatShortTime(tsStrOrEpoch) {

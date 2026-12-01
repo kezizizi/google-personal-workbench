@@ -462,17 +462,38 @@ def save_step(step, body):
                 if not custom_times:
                     raise ValueError("请填写每天采集的整点。")
         requested = body.get("wechat") is True
-        cli = discover_wechat() if requested and COMMERCIAL else None
-        if cli:
-            atomic_write_json(CONFIG / "wechat.json", {
-                "wechat_cli": cli, "dynamic_groups": {"enabled": True},
-                "dynamic_context": {"enabled": True},
-            })
-        update_settings(step=2, message_source="wechat" if requested else "manual",
-                        wechat=bool(cli) if COMMERCIAL else requested, frequency=frequency, custom_mode=custom_mode,
+        wants_automation = body.get("automation") is True
+        warning = ""
+        if COMMERCIAL:
+            # 发行版必须探测外置采集工具；工具缺失时如实降级为手动，并给出明确提示，
+            # 不能把用户勾选的自动化静默存成 false。
+            cli = discover_wechat() if requested else None
+            wechat_enabled = bool(cli)
+            automation = bool(cli and wants_automation)
+            if cli:
+                atomic_write_json(CONFIG / "wechat.json", {
+                    "wechat_cli": cli, "dynamic_groups": {"enabled": True},
+                    "dynamic_context": {"enabled": True},
+                })
+            elif requested:
+                warning = "未找到本机微信采集工具，已改为手动建卡；安装采集工具后可重新开启自动整理。"
+        else:
+            # 私用档沿用本机微信采集脚本，不走 commercial 的外置 CLI 探测。
+            # 旧逻辑用 cli（此处恒为 None）参与判断，导致用户勾选的自动化永远存成 false。
+            wechat_enabled = requested
+            automation = bool(requested and wants_automation)
+        update_settings(step=2, message_source="wechat" if wechat_enabled else "manual",
+                        wechat=wechat_enabled, frequency=frequency, custom_mode=custom_mode,
                         custom_hours=custom_hours, custom_times=custom_times,
-                        wechat_automation=bool(cli and body.get("automation") is True))
-        return {"wechat": bool(cli) if COMMERCIAL else requested, "fallback": COMMERCIAL and requested and not cli}
+                        wechat_automation=automation)
+        result = {
+            "wechat": wechat_enabled,
+            "automation": automation,
+            "fallback": bool(COMMERCIAL and requested and not cli),
+        }
+        if warning:
+            result["warning"] = warning
+        return result
     if step == "ai":
         selected = [name for name in AI if name in body.get("selected", [])]
         matrix = body.get("routing", {})
