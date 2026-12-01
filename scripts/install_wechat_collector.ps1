@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$DryRun,
     [switch]$Json,
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'PersonalWorkbench\tools'),
@@ -92,7 +92,7 @@ try {
         Copy-Item -LiteralPath $goBinary -Destination $tool -Force
         Write-Status -State 'ready' -Message '微信采集工具已就绪' -Tool $tool
     }
-    Write-Status -State 'manual' -Message '未找到可用的安装方式，请先安装 Go 或配置 WECHAT_CLI_INSTALL_URL' -Tool ''
+    Write-Status -State 'manual' -Message ("未找到可用的安装方式。你可以继续使用工作台「粘贴文本」直接建卡；或自行下载 wechat-cli.exe 放入 {0}，再回到工作台点「检测微信连接」。" -f $InstallDir) -Tool ''
 } catch {
     Write-Status -State 'error' -Message ('安装未完成：' + $_.Exception.Message) -Tool ''
 }

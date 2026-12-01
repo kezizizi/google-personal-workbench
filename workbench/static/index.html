@@ -350,8 +350,12 @@
       <div class="drawer-header">
         <div>
           <h3 id="brief-title">今日简报</h3>
+          <span id="brief-gen-meta" class="meta-text"></span>
         </div>
-        <button class="btn-icon" data-close="brief-drawer" title="关闭 (Esc)">✕</button>
+        <div class="drawer-header-actions">
+          <button id="btn-refresh-brief" class="btn btn-subtle btn-sm" type="button">重新生成</button>
+          <button class="btn-icon" data-close="brief-drawer" title="关闭 (Esc)">✕</button>
+        </div>
       </div>
       <section id="brief-auto-section" class="brief-auto hidden" aria-label="本次自动新增">
         <h4 class="brief-auto-title">本次自动新增</h4>
@@ -370,9 +374,24 @@
           <span class="code-tag" id="chat-model-label">未配置主力模型</span>
           <h3>工作台AI助手</h3>
         </div>
-        <button class="btn-icon" data-close="chat-drawer" title="关闭 (Esc)">✕</button>
+        <div class="drawer-header-actions">
+          <button id="btn-chat-memory" class="btn btn-subtle btn-sm" type="button">记忆</button>
+          <button id="btn-chat-clear" class="btn btn-subtle btn-sm" type="button">清空对话</button>
+          <button class="btn-icon" data-close="chat-drawer" title="关闭 (Esc)">✕</button>
+        </div>
       </div>
-      <p class="panel-sub">可询问事务、近 14 天日程和最新附件。</p>
+      <p class="panel-sub">可按需读取事务卡片、近 14 天日程、微信记录、附件与每日简报。</p>
+      <p id="chat-status-note" class="meta-text hidden" role="status"></p>
+      <section id="chat-memory-panel" class="chat-memory-panel hidden" aria-label="用户记忆">
+        <div class="chat-memory-head">
+          <strong>长期记忆（MEMORY.md）</strong>
+          <span id="chat-memory-status" class="meta-text"></span>
+        </div>
+        <textarea id="chat-memory-text" rows="5" maxlength="16000" aria-label="长期记忆内容" placeholder="记录长期偏好、身份背景或工作习惯（也可在对话中说「请记住：…」）"></textarea>
+        <div class="chat-memory-actions">
+          <button id="btn-save-memory" class="btn btn-primary btn-sm" type="button">保存记忆</button>
+        </div>
+      </section>
       <div id="chat-history" class="chat-history"></div>
       <div class="chat-input-bar">
         <textarea id="chat-input" rows="2" placeholder="例如：未来几天哪几件事最紧？或总结某份文件要点…"></textarea>

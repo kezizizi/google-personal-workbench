@@ -294,7 +294,7 @@ def build_items(plan: Dict[str, Any], *, run_id: str, source_log: str, log_path:
             "summary": entry["summary"] or entry["target_name"],
             "goal": "",
             "progress": [line],
-            "blockers": entry["blockers"],
+            **({"blockers": entry["blockers"]} if entry["blockers"] else {}),
             "local_file_path": entry["local_file_path"],
             "source_key": entry["source_key"],
             "_apply_key": entry["candidate_key"],

@@ -1,0 +1,318 @@
+"""Phase 1 regressions using isolated data and synthetic provider responses."""
+
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+
+ROOT = Path(__file__).resolve().parents[2]
+os.environ.update(WORKBENCH_MODE="test", WORKBENCH_PROFILE="private", WORKBENCH_PORT="19126")
+sys.path[:0] = [str(ROOT / "workbench"), str(ROOT)]
+
+import llm_service as llm
+import onboarding
+import server
+
+
+class ProviderTests(unittest.TestCase):
+    def test_gemini_403_returns_error_and_cools_down(self):
+        error = HTTPError("https://example.test", 403, "Forbidden", {}, io.BytesIO(b"Free tier is not available"))
+        with patch.dict(llm._GEMINI_COOLDOWN), patch("urllib.request.urlopen", side_effect=error) as opener:
+            def call():
+                return llm._call_gemini_rest_with_model("fixture", "synthetic-key", opener=opener)
+
+            self.assertIn("HTTP 403", call()[1])
+            self.assertFalse(call()[0])
+            opener.assert_called_once()
+
+    def test_private_local_provider_routes_without_key_and_records_status(self):
+        for provider, endpoint in (("Ollama", ""), ("LM Studio", ""), ("OpenAI 兼容", "http://localhost:9000/v1")):
+            with (
+                self.subTest(provider=provider),
+                patch.object(llm, "TEST_MODE", False),
+                patch.dict(os.environ, {"OPENAI_MODEL": "", "WORKBENCH_LLM_PROVIDER": ""}),
+                patch.object(llm, "get_gemini_api_key", return_value=""),
+                patch.object(llm, "get_coding_plan_api_key", return_value=""),
+                patch.object(llm, "has_gemini_auth", return_value=False),
+                patch.object(onboarding, "settings", return_value={
+                    "builtin_provider": provider, "builtin_model": "fixture-model", "custom_api": endpoint}),
+                patch.object(onboarding, "credential_names", return_value=[]),
+                patch.object(onboarding, "generate_for_provider", return_value=(True, "回答", "fixture-model")) as generate,
+            ):
+                self.assertEqual(llm.call_llm_with_meta("问题"), (True, "回答", "fixture-model"))
+                generate.assert_called_once()
+                self.assertEqual(llm.effective_model_label(), f"{provider} · fixture-model")
+                status = llm.get_last_llm_status()
+                self.assertEqual((status["provider"], status["model"], status["ok"]), (provider, "fixture-model", True))
+                self.assertGreaterEqual(status["duration_ms"], 0)
+                self.assertTrue(status["at"])
+
+    def test_local_credentials_probe_and_save_without_key(self):
+        for provider, endpoint in (("Ollama", ""), ("LM Studio", ""), ("OpenAI 兼容", "http://127.0.0.1:9000/v1")):
+            with (
+                self.subTest(provider=provider),
+                patch.object(onboarding, "TEST_MODE", False),
+                patch.object(onboarding, "credential", return_value=""),
+                patch.object(onboarding, "save_credential") as save_key,
+                patch.object(onboarding, "update_settings") as save_config,
+                patch("urllib.request.build_opener") as opener,
+            ):
+                response = opener.return_value.open.return_value.__enter__.return_value
+                response.status = 200
+                result = onboarding.save_step("credential", {
+                    "provider": provider, "builtin_model": "fixture-model", "custom_api": endpoint})
+                self.assertTrue(result["saved"])
+                self.assertEqual(save_config.call_args.kwargs["builtin_provider"], provider)
+                self.assertIsNone(opener.return_value.open.call_args.args[0].get_header("Authorization"))
+                save_key.assert_not_called()
+
+    def test_native_tool_round_trip_for_each_protocol(self):
+        tools = [{"type": "function", "function": {"name": "list_cards", "parameters": {"type": "object"}}}]
+        messages = [{"role": "system", "content": "规则"}, {"role": "user", "content": "列出卡片"}]
+        cases = {
+            "OpenAI 兼容": ({"choices": [{"message": {"tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "list_cards", "arguments": "{}"}}]}}]},
+                {"choices": [{"message": {"content": "卡片一"}}]}),
+            "Claude": ({"content": [{"type": "tool_use", "id": "call_1", "name": "list_cards", "input": {}}]},
+                {"content": [{"type": "text", "text": "卡片一"}]}),
+            "Gemini": ({"candidates": [{"content": {"role": "model", "parts": [
+                {"functionCall": {"name": "list_cards", "args": {}}, "thoughtSignature": "fixture"}]}}]},
+                {"candidates": [{"content": {"parts": [{"text": "卡片一"}]}}]}),
+        }
+        for provider, (first, second) in cases.items():
+            with (
+                self.subTest(provider=provider),
+                patch.object(llm, "TEST_MODE", False),
+                patch.object(onboarding, "TEST_MODE", False),
+                patch.object(onboarding, "settings", return_value={
+                    "builtin_provider": provider, "builtin_model": "fixture-model"}),
+                patch.object(onboarding, "credential_names", return_value=[provider]),
+                patch.object(onboarding, "credential", return_value="fixture-key"),
+                patch("urllib.request.build_opener") as opener,
+            ):
+                send = opener.return_value.open
+                send.return_value.__enter__.side_effect = [
+                    io.BytesIO(json.dumps(payload).encode()) for payload in (first, second)]
+                ok, reply, _ = llm.call_llm_with_meta(messages=messages, tools=tools)
+                self.assertTrue(ok, reply)
+                call = reply.tool_calls[0]
+                self.assertEqual(call["function"]["name"], "list_cards")
+                ok, answer, _ = llm.call_llm_with_meta(messages=[
+                    *messages, reply.message,
+                    {"role": "tool", "tool_call_id": call["id"], "content": "{\"cards\": []}"},
+                ], tools=tools)
+                self.assertTrue(ok, answer)
+                self.assertEqual(answer, "卡片一")
+                payload = json.loads(send.call_args.args[0].data)
+                if provider == "Gemini":
+                    self.assertEqual(payload["contents"][1]["parts"][0]["thoughtSignature"], "fixture")
+                    self.assertEqual(payload["contents"][2]["parts"][0]["functionResponse"]["name"], "list_cards")
+                elif provider == "Claude":
+                    self.assertEqual(payload["system"], "规则")
+                    self.assertEqual(payload["messages"][-1]["content"][0]["tool_use_id"], "call_1")
+                else:
+                    self.assertEqual(payload["messages"][-1]["tool_call_id"], "call_1")
+
+    def test_explicit_tools_rejection_is_marked_separately_from_auth_error(self):
+        for code, body, supported in (
+            (400, b"This model does not support tools", False),
+            (401, b"Invalid token", True),
+        ):
+            error = HTTPError("https://example.test", code, "fixture", {}, io.BytesIO(body))
+            with self.subTest(code=code), patch("urllib.request.build_opener") as opener:
+                opener.return_value.open.side_effect = error
+                ok, reply, _ = llm.call_openai_compatible(
+                    "", "https://example.test/v1", "fixture", "", 1,
+                    messages=[{"role": "user", "content": "fixture"}], tools=[{"type": "function"}])
+                self.assertFalse(ok)
+                self.assertEqual(getattr(reply, "tools_supported", True), supported)
+                if code == 401:
+                    self.assertIn("认证", reply)
+
+
+class ProposalTests(unittest.TestCase):
+    def test_manual_text_chunks_keep_all_lines_and_split_long_single_line(self):
+        lines = ["普通事项" + str(i) + "字" * 450 for i in range(16)]
+        chunks = llm.split_log_chunks("\n\n".join(lines))
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(len(chunk) <= llm.ANALYSIS_CHUNK_MAX_CHARS for chunk in chunks))
+        for line in lines:
+            self.assertEqual(sum(line in chunk for chunk in chunks), 1)
+        long_line = "字" * (llm.ANALYSIS_CHUNK_MAX_CHARS + 20)
+        self.assertEqual("".join(llm.split_log_chunks(long_line)), long_line)
+
+    def test_portable_keeps_all_candidates_and_normalizes_schedule_values(self):
+        rows = [{"summary": f"事项{i}", "due_at": "2031-04-06T10:00:00+08:00"} for i in range(12)]
+        rows.extend([
+            {"summary": "会议", "kind": "event", "container_name": "个人安排", "start_at": "2031-04-06 10:30",
+             "end_at": "2031-04-06 09:00"},
+            {"summary": "无效日期", "due_at": "2031-02-30"},
+        ])
+        with patch.object(llm, "PORTABLE", True):
+            ok, proposals, error = llm._parse_proposal_payload(json.dumps({"proposals": rows}))
+        self.assertTrue(ok, error)
+        self.assertEqual(len(proposals), 14)
+        self.assertEqual(proposals[0]["due_at"], "2031-04-06")
+        event = proposals[-2]
+        self.assertIn(event["container_name"], llm.LIST_COLORS)
+        self.assertTrue(event["start_at"].startswith("2031-04-06T10:30:00"))
+        self.assertTrue(event["end_at"].startswith("2031-04-06T11:30:00"))
+        self.assertEqual(proposals[-1]["due_at"], "")
+
+    def test_analysis_sees_goal_and_background_for_append(self):
+        with (
+            patch.object(llm, "load_json", return_value={"projects": [
+                {"id": "fixture", "name": "提交材料", "status": "active", "goal": "核对名单", "background": "学院通知"}]}),
+            patch.object(llm, "fetch_google_data", return_value=([], {}, [])),
+            patch.object(llm, "call_llm_with_meta", return_value=(True, '{"proposals":[]}', "fixture")) as call,
+        ):
+            self.assertTrue(llm.analyze_text_to_proposals("提交周报", "手动粘贴文本")["ok"])
+        self.assertIn("核对名单", call.call_args.args[0])
+        self.assertIn("学院通知", call.call_args.args[0])
+
+    def test_append_preserves_existing_blockers_and_adds_new_ones(self):
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            path = Path(temp) / "projects.json"
+            server.atomic_write_json(path, {"projects": [{
+                "id": "fixture", "name": "例会", "status": "in_progress",
+                "progress": [], "next_actions": ["准备议程"], "blockers": ["等待审批"],
+            }]})
+            stack.enter_context(patch.object(server, "PROJECTS_JSON", path))
+            stack.enter_context(patch.object(server, "sync_projects_to_drive_async"))
+            stack.enter_context(patch.object(server, "sync_source_back_async"))
+            item = {"mode": "append", "target_project_id": "fixture", "goal": "议程已起草"}
+            server.apply_wechat_proposals([{**item, "blockers": []}])
+            self.assertEqual(server.load_json(path)["projects"][0]["blockers"], ["等待审批"])
+            server.apply_wechat_proposals([{**item, "blockers": ["等待回执"]}])
+            self.assertEqual(server.load_json(path)["projects"][0]["blockers"], ["等待审批", "等待回执"])
+
+
+class AssistantTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.data = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        for name, path in {
+            "DATA_DIR": self.data, "BRIEFS_DIR": self.data / "briefs",
+            "WECHAT_DIR": self.data / "wechat", "PROJECTS_JSON": self.data / "projects.json",
+            "USER_PROFILE_MD": self.data / "00_profile" / "USER_PROFILE.md",
+            "CHAT_HISTORY_JSON": self.data / "01_state" / "chat_history.json",
+            "MEMORY_MD": self.data / "00_profile" / "MEMORY.md",
+        }.items():
+            stack.enter_context(patch.object(server, name, path))
+        settings = self.data / "settings.json"
+        stack.enter_context(patch.object(onboarding, "SETTINGS", settings))
+        self.handler = Mock(spec=server.WorkbenchHandler)
+
+    def test_chat_tool_round_trip_persists_visible_turns_and_uses_history(self):
+        server.atomic_write_json(server.PROJECTS_JSON, {"projects": [{"id": "fixture", "name": "示例事项"}]})
+        tool = {"id": "c1", "type": "function", "function": {"name": "list_cards", "arguments": "{}"}}
+        native = llm.ModelReply("", message={"role": "assistant", "content": None, "tool_calls": [tool]})
+        with patch.object(server, "call_llm_with_meta", side_effect=[
+            (True, native, "fixture"), (True, "查到了", "fixture"), (True, "上一件事", "fixture"),
+        ]) as call:
+            server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "有哪些卡片？"})
+            tool_result = call.call_args_list[1].kwargs["messages"][-1]
+            self.assertEqual(tool_result["role"], "tool")
+            self.assertIn("示例事项", tool_result["content"])
+            server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "上一件是什么？"})
+        history = server.load_json(self.data / "01_state/chat_history.json")["messages"]
+        self.assertEqual([row["role"] for row in history], ["user", "assistant", "user", "assistant"])
+        self.assertEqual(call.call_args.kwargs["messages"][-2]["content"], "查到了")
+        server.WorkbenchHandler.handle_chat_clear(self.handler, {})
+        self.assertEqual(server.load_json(self.data / "01_state/chat_history.json")["messages"], [])
+
+    def test_chat_falls_back_with_brief_and_safe_latest_wechat_then_reports_errors(self):
+        server.BRIEFS_DIR.mkdir()
+        (server.BRIEFS_DIR / "2030-01-01_human.md").write_text("合成简报", encoding="utf-8")
+        server.WECHAT_DIR.mkdir()
+        (server.WECHAT_DIR / "fixture_wechat_raw.md").write_text("合成微信摘要", encoding="utf-8")
+        with patch.object(server, "call_llm_with_meta", side_effect=[
+            (False, llm.tool_rejection(), ""), (True, "回答", "fixture"), (False, "模型请求超时", ""),
+        ]) as call:
+            server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "今天如何？"})
+            reply = self.handler.send_json.call_args.args[1]
+            self.assertEqual(reply["mode"], "context_fallback")
+            context = call.call_args.kwargs["messages"][0]["content"]
+            self.assertIn("合成简报", context)
+            self.assertIn("合成微信摘要", context)
+            self.assertFalse(call.call_args.kwargs.get("tools"))
+            server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "再查一下"})
+            self.assertIn("超时", self.handler.send_json.call_args.args[1]["error"])
+
+    def test_memory_endpoint_and_tool_share_profile_file_and_preserve_legacy_profile(self):
+        server.USER_PROFILE_MD.parent.mkdir(parents=True)
+        server.USER_PROFILE_MD.write_text("# 旧画像", encoding="utf-8")
+        server.WorkbenchHandler.handle_memory_save(self.handler, {"content": "# 我的记忆"})
+        self.assertTrue(self.handler.send_json.call_args.args[1]["ok"])
+        tool = {"id": "c1", "type": "function", "function": {
+            "name": "save_memory", "arguments": '{"content":"周五整理周报"}'}}
+        native = llm.ModelReply("", message={"role": "assistant", "content": None, "tool_calls": [tool]})
+        with patch.object(server, "call_llm_with_meta", side_effect=[
+            (True, native, "fixture"), (True, "已保存", "fixture"),
+        ]) as call:
+            server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "请记住：周五整理周报"})
+        doc = (self.data / "00_profile/MEMORY.md").read_text(encoding="utf-8")
+        self.assertIn("我的记忆", doc)
+        self.assertIn("周五整理周报", doc)
+        self.assertEqual(server.USER_PROFILE_MD.read_text(encoding="utf-8"), "# 旧画像")
+        self.assertIn("旧画像", call.call_args.kwargs["messages"][0]["content"])
+
+    def test_wechat_tool_rejects_protected_absolute_and_traversal_paths_before_read(self):
+        original_open = Path.open
+
+        def guarded_open(path, *args, **kwargs):
+            """Allow normal IO, but fail loudly if a protected wechat path is opened."""
+            if "wechat_raw" in str(path):
+                raise AssertionError("invalid path was opened")
+            return original_open(path, *args, **kwargs)
+
+        for filename in ("zhaoqing/private_wechat_raw.md", "../outside_wechat_raw.md",
+                         str(self.data / "outside_wechat_raw.md")):
+            with self.subTest(filename=filename):
+                tool = {"id": "c1", "type": "function", "function": {
+                    "name": "read_wechat_log", "arguments": json.dumps({"filename": filename})}}
+                native = llm.ModelReply("", message={"role": "assistant", "content": None, "tool_calls": [tool]})
+                with (
+                    patch.object(server, "call_llm_with_meta", side_effect=[
+                        (True, native, "fixture"), (True, "没有该记录", "fixture"),
+                    ]) as call,
+                    patch.object(Path, "open", autospec=True, side_effect=guarded_open) as opened,
+                ):
+                    server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "读记录"})
+                    self.assertIn("error", json.loads(call.call_args.kwargs["messages"][-1]["content"]))
+                    # Only the atomic persistence path can open a file in this turn.
+                    self.assertFalse(any("wechat_raw" in str(entry) for entry in opened.call_args_list))
+
+    def test_manual_brief_refresh_replaces_today_keeps_source_and_is_debounced(self):
+        server.atomic_write_json(server.PROJECTS_JSON, {"projects": []})
+        onboarding.update_settings(brief_mode="off")
+        server.BRIEFS_DIR.mkdir()
+        filename = server.workbench_now().date().isoformat() + "_human.md"
+        today = server.BRIEFS_DIR / filename
+        today.write_text("旧简报", encoding="utf-8")
+        empty_context = ([], [], {"items": []}, [], [], "")
+        with (
+            patch.object(server, "_brief_context", return_value=empty_context),
+            patch.object(server, "call_llm_with_meta", return_value=(False, "模型限流", "")) as call,
+        ):
+            server.WorkbenchHandler.handle_brief_refresh(self.handler, {})
+            response = self.handler.send_json.call_args.args[1]
+            self.assertTrue(response["ok"])
+            self.assertEqual(response["brief_generation"]["mode"], "local_fallback")
+            self.assertEqual(response["brief_generation"]["error"], "模型限流")
+            server.WorkbenchHandler.handle_brief_refresh(self.handler, {})
+            self.assertEqual(self.handler.send_json.call_args.args[1]["skipped"], "recent_attempt")
+            call.assert_called_once()
+        self.assertIn("## ", today.read_text(encoding="utf-8"))
+        self.assertEqual(server.build_overview(local_only=True)["brief_generation"], response["brief_generation"])
+
+
+if __name__ == "__main__":
+    unittest.main()
