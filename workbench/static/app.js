@@ -2668,16 +2668,7 @@ $("btn-dismiss-warnings").addEventListener("click", () => {
   $("warnings-bar").classList.add("hidden");
 });
 
-const PROPOSAL_CONTAINERS = [
-  "党支部工作",
-  "科研工作",
-  "学习备忘",
-  "兼职辅导员工作",
-  "新生辅导员工作",
-  "实习工作",
-  "个人安排",
-  "我的任务",
-];
+const PROPOSAL_CONTAINERS = ["工作", "学习", "个人生活", "我的任务"];
 
 function syncProposalInputsToState() {
   const cards = $("wechat-proposals-list").querySelectorAll(".proposal-card");

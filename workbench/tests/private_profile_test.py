@@ -152,11 +152,11 @@ def exercise_case(case):
     # --- 项1：新建日程在已连接时写入 Google，失败保留本地记录且幂等 ---
     import onboarding
     event_target = server.resolve_schedule_target("event", "academic")
-    assert event_target and event_target["name"] == "科研工作" and event_target["id"], event_target
+    assert event_target and event_target["name"] == "学习" and event_target["id"], event_target
     task_target = server.resolve_schedule_target("task", "academic")
-    assert task_target and task_target["name"] == "科研工作" and task_target["id"], task_target
+    assert task_target and task_target["name"] == "学习" and task_target["id"], task_target
     fallback_target = server.resolve_schedule_target("event", "")
-    assert fallback_target and fallback_target["name"] == "个人安排", fallback_target
+    assert fallback_target and fallback_target["name"] == "个人生活", fallback_target
 
     # 分服务连接能力必须互相独立，前端据此决定是否显示 Google 来源与「双向同步」。
     for calendar_bin, tasks_ok, want in (
@@ -349,7 +349,9 @@ class Profiles(unittest.TestCase):
             env.update(PYTHONPATH=os.pathsep.join(map(str, (app / "workbench", app))), PYTHONUTF8="1")
             env["WORKBENCH_PORT"] = "18785"
             runner = app / "workbench/tests/private_profile_test.py"
-            subprocess.run([sys.executable, str(runner), "missing"], cwd=app, env=env, check=True)
+            for private_selector in ({"WORKBENCH_PROFILE": "private"}, {"WORKBENCH_PRIVATE": "1"}):
+                subprocess.run([sys.executable, str(runner), "missing"], cwd=app,
+                               env={**env, **private_selector}, check=True)
             (app / "VERSION").write_text("0.2.4", encoding="utf-8")
             env["WORKBENCH_MODE"] = "test"
             subprocess.run([sys.executable, "-c", (
