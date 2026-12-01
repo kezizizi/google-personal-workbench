@@ -28,6 +28,7 @@ from config import (
     SKILLS_DIR,
     SOURCE_CATEGORY_MAP,
     WECHAT_DIR,
+    owner_name,
 )
 
 # 状态文件读写共用的锁：读取只持有一小段（打开到解析完），写入等它放伞再替换，
@@ -529,7 +530,14 @@ def parse_attachments_preview(att_file: Optional[Dict[str, str]]) -> List[Dict[s
 
 
 def resolve_wechat_local_path(filename: str, time_str: str) -> str:
-    msg_file_root = Path(r"D:\xwechat_files\wxid_example8\msg\file")
+    configured_root = (os.environ.get("WECHAT_FILE_ROOT") or "").strip()
+    if not configured_root:
+        from onboarding import settings
+
+        configured_root = str(settings().get("wechat_file_root") or "").strip()
+    if not configured_root:
+        return ""
+    msg_file_root = Path(configured_root).expanduser()
     if not msg_file_root.exists() or not filename:
         return ""
     ym = time_str[:7] if len(time_str) >= 7 and re.match(r"^\d{4}-\d{2}$", time_str[:7]) else ""
@@ -571,7 +579,7 @@ def load_manual_uploads() -> List[Dict[str, str]]:
                     "att_id": aid,
                     "filename": fname,
                     "chat": chat,
-                    "sender": str(it.get("sender") or "Boss"),
+                    "sender": str(it.get("sender") or owner_name()),
                     "time": tstr,
                     "local_path": lp,
                     "source": str(it.get("source") or "manual_upload"),

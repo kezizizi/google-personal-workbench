@@ -74,3 +74,5 @@ credentials*.json
 !/skills/
 !/skills/workbench-ops/
 !/skills/workbench-ops/SKILL.md
+
+/scripts/GEMINI_DAILY_BRIEF_SOP.md

@@ -37,6 +37,7 @@ from config import (
     get_gemini_bin,
     get_node22_bin,
     run_cmd,
+    owner_name,
 )
 from google_sync import fetch_google_data
 from config import COMMERCIAL, TEST_MODE
@@ -491,7 +492,7 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
     else:
         collaboration = "\n\u3010\u6267\u884c\u6210\u5458\u5b9a\u4f4d\u3011\n" + role_lines
     if has_local:
-        writeback = "\n\u3010\u5199\u56de\u5de5\u4f5c\u53f0\u89c4\u5219\uff08\u672c\u673a Agent \u76f4\u5199\uff09\u3011\n- \u5b8c\u6210\u540e\u4f7f\u7528 workbench-ops Skill \u6216 POST /api/projects/upsert\uff0c\u5199\u56de\u8fdb\u5c55\u3001\u4e0b\u4e00\u6b65\u4e0e\u5361\u70b9\uff0c\u5e76\u8bbe\u4e3a\u5f85\u9a8c\u6536\u3002\n- Agent \u4e0d\u5f97\u5c06\u5361\u7247\u76f4\u63a5\u8bbe\u4e3a done \u6216 archived\uff0c\u7b49\u5f85 Boss \u9a8c\u6536\u3002"
+        writeback = "\n\u3010\u5199\u56de\u5de5\u4f5c\u53f0\u89c4\u5219\uff08\u672c\u673a Agent \u76f4\u5199\uff09\u3011\n- \u5b8c\u6210\u540e\u4f7f\u7528 workbench-ops Skill \u6216 POST /api/projects/upsert\uff0c\u5199\u56de\u8fdb\u5c55\u3001\u4e0b\u4e00\u6b65\u4e0e\u5361\u70b9\uff0c\u5e76\u8bbe\u4e3a\u5f85\u9a8c\u6536\u3002\n- Agent \u4e0d\u5f97\u5c06\u5361\u7247\u76f4\u63a5\u8bbe\u4e3a done \u6216 archived\uff0c\u7b49\u5f85\u7528\u6237\u9a8c\u6536\u3002"
         if scope_meta: writeback += "\n- \u8303\u56f4\u5199\u56de\u7ea6\u675f\uff1a\u4ec5\u8bb0\u5f55\u672c\u6b21\u9009\u5b9a\u6b65\u9aa4\u8fdb\u5c55\uff0c\u52ff\u8bef\u6e05\u5176\u4ed6\u672a\u6d3e\u53d1\u6b65\u9aa4\u3002"
     else:
         writeback = "\n\u3010\u56fa\u5b9a\u683c\u5f0f\u56de\u6267\u6a21\u677f\u3011\n[\u56de\u6267\uff5c\u5361\u7247ID\uff1a%s\uff5cAgent\uff1a%s]\n- \u672c\u6b21\u8fdb\u5c55\uff1a<\u4e00\u53e5\u8bdd\u7ed3\u8bba>\n- \u4e0b\u4e00\u6b65\uff1a<\u66f4\u65b0\u540e\u7684\u52a8\u4f5c\uff0c\u65e0\u5219\u586b\u6682\u65e0>\n- \u5361\u70b9\uff1a<\u5177\u4f53\u963b\u585e\uff0c\u65e0\u5219\u586b\u6682\u65e0>\n- \u4ea7\u51fa\u6b63\u6587\uff1a<\u5b8c\u6574\u4ea4\u4ed8\u5185\u5bb9>" % (pid, lead_agent)
@@ -543,14 +544,14 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
                 "- \u4e0a\u8ff0\u6bcf\u4e00\u6b65\u53ea\u80fd\u7531\u8be5\u6b65\u5217\u51fa\u7684 Agent \u6267\u884c\uff1b\u672a\u88ab\u5217\u51fa\u7684 Agent \u4e0d\u5f97\u4ee3\u505a\u3002",
             ])
         state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (project.get("status", ""), calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u76ee\u6807\uff1a%s" % (project.get("goal") or "\u65e0"), "- \u5df2\u5b8c\u6210\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u5f85\u63a8\u8fdb\u4e0b\u4e00\u6b65\uff1a%s" % ("\uff1b".join(project.get("next_actions") or []) or "\u65e0"), "- \u5df2\u77e5\u5361\u70b9\uff1a%s" % ("\uff1b".join(project.get("blockers") or []) or "\u65e0")]) + workspace
-    owner_label = "用户" if COMMERCIAL else "示例17"
+    owner_label = owner_name()
     prefix = ""
     plan_banner = (
         "\n\n> ⚠️ **【执行约束：Plan 先行模式】**：先做 Plan，人工审批通过后再正式执行；在方案获批前严禁擅自修改文件、提交代码或调用任何产生实际副作用的操作。"
         if plan_mode else ""
     )
     plan_rule_item = (
-        "\n- **【Plan 先行约束】**：接单后必须先梳理并输出实施方案（Plan），明确改动范围与交付标准，等待 Boss 审批；获批前严禁直接动工。"
+        "\n- **【Plan 先行约束】**：接单后必须先梳理并输出实施方案（Plan），明确改动范围与交付标准，等待用户审批；获批前严禁直接动工。"
         if plan_mode else ""
     )
     return f"""{prefix}\u3010\u4efb\u52a1\u6d3e\u5355\uff5c{pid} {project.get('name', '')}\u3011{plan_banner}
@@ -561,9 +562,9 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
 \u4e8c\u3001\u4e8b\u52a1\u5f53\u524d\u72b6\u6001\u4e0e\u80cc\u666f
 {state}
 
-\u4e09\u3001{owner_label}\uff08Boss\uff09\u5de5\u4f5c\u8981\u6c42\u4e0e\u6267\u884c\u6743\u9650
+\u4e09\u3001{owner_label}\u5de5\u4f5c\u8981\u6c42\u4e0e\u6267\u884c\u6743\u9650
 - \u4f7f\u7528\u4e2d\u6587\u8868\u8fbe\uff0c\u7ed3\u8bba\u5148\u884c\uff0c\u8bf4\u660e\u53ef\u6838\u9a8c\u7ed3\u679c\u4e0e\u672a\u5b8c\u6210\u9879\u3002
-- \u5bf9\u5916\u53d1\u9001\u3001\u4ed8\u6b3e\u3001\u6b63\u5f0f\u63d0\u4ea4\u987b\u5148\u7ecf Boss \u786e\u8ba4\uff1b\u5176\u4ed6\u68c0\u7d22\u3001\u5206\u6790\u3001\u8349\u62df\u548c\u6574\u7406\u6309\u6307\u4ee4\u6267\u884c\u3002{plan_rule_item}
+- \u5bf9\u5916\u53d1\u9001\u3001\u4ed8\u6b3e\u3001\u6b63\u5f0f\u63d0\u4ea4\u987b\u5148\u7ecf\u7528\u6237\u786e\u8ba4\uff1b\u5176\u4ed6\u68c0\u7d22\u3001\u5206\u6790\u3001\u8349\u62df\u548c\u6574\u7406\u6309\u6307\u4ee4\u6267\u884c\u3002{plan_rule_item}
 
 \u56db\u3001\u5efa\u8bae\u5173\u8054 Skills
 {skill_lines}
@@ -689,7 +690,7 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
     existing_cal = [f"- {e.get('summary', '')} ({e.get('date', '')})" for e in cal_events[:30]]
     existing_tasks = [f"- {t.get('summary', '')} ({t.get('due_date', '')})" for t in tasks_data.get("items", [])[:30]]
 
-    actor = "用户" if COMMERCIAL else "示例17"
+    actor = owner_name()
     return {
         "actor": actor,
         "now_str": workbench_now().strftime("%Y-%m-%d %H:%M %Z"),

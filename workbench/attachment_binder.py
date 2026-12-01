@@ -3,7 +3,7 @@
 
 调用方：scripts/wechat_collector.py（采集收尾）与服务端 /api/attachments/bindings*。
 
-设计约束（已与 Boss 对齐）：
+设计约束：
 - 只处理本轮有本机路径（eligible）的文件；隔离会话永不参与。
 - 每个候选卡独立判定：confidence >= 0.80 自动绑定，单文件最多 3 张卡，多余降为待审。
 - 只写 project["attachments"]（本机路径），不动 workspace_dir、不写进展。
@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from config import LOGGER, PROJECTS_JSON, PROJECTS_MD, WECHAT_DIR, workbench_now
+from config import LOGGER, PROJECTS_JSON, PROJECTS_MD, WECHAT_DIR, workbench_now, owner_name
 from storage import atomic_write_json, atomic_write_text, load_json, render_projects_markdown
 
 LEDGER_NAME = "_bindings.json"
@@ -224,7 +224,7 @@ def build_binding_prompt(
     contexts: Dict[str, List[str]],
     preview_chars: int = PREVIEW_CHARS,
 ) -> str:
-    header = """你是示例17个人工作台的文件归档助手。下面是一次微信采集窗口内收到的文件清单，以及当前在推进的事务卡。
+    header = f"你是{owner_name()}的" + """个人工作台的文件归档助手。下面是一次微信采集窗口内收到的文件清单，以及当前在推进的事务卡。
 请判断每个文件属于哪张（或哪几张）事务卡，依据只有：文件名、正文预览、所在会话、发送人、前后聊天上下文。
 
 规则：
@@ -232,7 +232,7 @@ def build_binding_prompt(
 2. project_id 只能从【事务卡清单】里选，不得编造。
 3. confidence 是 0~1 的浮点数：人名、项目名、编号、单位名与卡片的背景/目标明确对应，才给 0.8 以上。
 4. 如果唯一依据只是“同属某项目 / 主题相近”，而文件所在会话、发送单位与卡片的项目名、工作目录没有直接重合，confidence 不得高于 0.6。同一文件在两张卡之间摇摆时取更低值。
-5. 空白模板、纯通知、别人之间流转且与示例17当前事务无关的文件，返回空候选数组。
+5. 空白模板、纯通知、别人之间流转且与用户当前事务无关的文件，返回空候选数组。
 6. 一个文件最多给 3 个候选，按 confidence 从高到低排列；reason 要写出具体依据的实体（人名、项目名、文件名、编号）。
 7. 每个文件的 file_ref 都必须出现在输出里，没有候选就给 "candidates": []。
 8. 严格输出 JSON，不要输出解释文字、不要加代码块标记。

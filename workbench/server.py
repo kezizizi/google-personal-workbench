@@ -27,6 +27,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# Keep direct launches from creating Python cache files in the source checkout.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 WORKBENCH_DIR = Path(__file__).resolve().parent
 if str(WORKBENCH_DIR) not in sys.path:
     sys.path.insert(0, str(WORKBENCH_DIR))
@@ -76,6 +80,7 @@ from config import (  # noqa: E402
     WECHAT_DIR,
     WORKBENCH_MODE,
     WORKBENCH_PROFILE,
+    owner_name,
     channel_blocked_skills,
     cleanup_stale_tmp_files,
     ensure_proxy_env,
@@ -407,8 +412,8 @@ def resolve_schedule_target(kind: str, category: str = "", container_name: str =
         name = next((source for source, cat in SOURCE_CATEGORY_MAP.items()
                      if cat == wanted and source in allowed), "")
     if name not in allowed:
-        fallback = "个人安排" if kind == "event" else "我的任务"
-        name = fallback if fallback in allowed else allowed[0]
+        fallbacks = ("个人安排", "个人生活") if kind == "event" else ("我的任务",)
+        name = next((fallback for fallback in fallbacks if fallback in allowed), allowed[0])
     if kind == "event":
         container_id = next((c["id"] for c in CALENDARS if c["name"] == name), "")
     else:
@@ -678,7 +683,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "projects_updated_at": proj_doc.get("updated_at"),
         "categories": categories,
         "proposal_containers": ({"event": [c["name"] for c in CALENDARS], "task": list(TASK_LISTS)}
-                                if not COMMERCIAL else None),
+                                if not COMMERCIAL else {"event": list(LIST_COLORS), "task": list(LIST_COLORS)}),
         "projects": out_projects,
         "assistant_agents": assistant_agents,
         "calendar_events": events,
@@ -949,7 +954,7 @@ def _apply_receipt_section(text: str) -> str:
 def _build_brief_content(now):
     now_str = now.strftime("%Y-%m-%d %H:%M")
     active_cards, events, tasks_data, cal_snip, task_snip, latest_wx_snip = _brief_context(now)
-    actor = "用户" if COMMERCIAL else "示例17（Boss）"
+    actor = owner_name()
     prompt = f"""你是{actor}的个人工作台简报官。现在时间是 {now_str} {now.strftime("%z")}。
 只生成用户阅读的人看版 Markdown，不生成 Agent 证据版。严格使用以下五个二级标题，标题文字必须逐字一致、顺序固定；每节即使没有内容也必须保留标题并写“暂无”。不要增加其他标题，不要编造。
 ## {BRIEF_SECTION_TITLES[0]}
@@ -1271,7 +1276,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
                 "location": location,
                 "last_remote_notes": notes_text,
             },
-            "owners": ["Boss", "Antigravity"],
+            "owners": [owner_name(), "Antigravity"],
             "provenance": provenance,
         }
         if auto_meta:
@@ -1934,6 +1939,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, **result})
         except (ValueError, TypeError, AttributeError, OSError, KeyError):
             self.send_json(400, {"error": "操作失败。请核对配置、服务授权或网络连接。"})
+        except Exception:
+            LOGGER.exception("Installation request failed: %s", path)
+            self.send_json(500, {"error": "操作失败，请查看工作台日志。"})
 
     def handle_wechat_recent_logs(self) -> None:
         logs: List[Dict[str, Any]] = []
@@ -2033,7 +2041,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "att_id": aid,
                     "filename": fname,
                     "chat": "本机原路径",
-                    "sender": "Boss",
+                    "sender": owner_name(),
                     "time": now_str,
                     "local_path": lp,
                     "size_bytes": Path(lp).stat().st_size if Path(lp).is_file() else 0,
@@ -2101,7 +2109,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             "att_id": aid,
             "filename": safe_name,
             "chat": "手动上传",
-            "sender": "Boss",
+            "sender": owner_name(),
             "time": now_str,
             "local_path": str(dest_path),
             "size_bytes": len(raw_bytes),
@@ -2584,7 +2592,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         "last_remote_notes": raw_notes,
                     },
                     "attachments": [],
-                    "owners": ["Boss", "Antigravity"],
+                    "owners": [owner_name(), "Antigravity"],
                     "provenance": "本地日程" if is_local else f"{'Google 日历' if kind == 'event' else 'Google Tasks'}·{source_name}",
                 }
                 if kind == "task" and local is not None:
@@ -2617,7 +2625,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "local_file_path": lp_val,
                     "linked_source": None,
                     "attachments": [str(x).strip() for x in body.get("attachments", []) if str(x).strip()],
-                    "owners": body.get("owners") or ["Boss", "Antigravity"],
+                    "owners": body.get("owners") or [owner_name(), "Antigravity"],
                     "provenance": body.get("provenance") or "Web 工作台新建",
                     "deadline_at": str(body.get("deadline_at") or "")[:10],
                 }
@@ -3016,16 +3024,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         )
         writeback_port = PORT
         writeback_instr = (
-            f"本任务包含本机 Agent，必须在提示词末尾要求其完成后调用 `workbench-ops` Skill（或直接 POST `http://127.0.0.1:{writeback_port}/api/projects/upsert`，带入 `\"id\": \"{pid}\"`、`\"action\": \"update\"`、`\"actor\": \"agent\"`、`\"status\": \"needs_verification\"`）写回 `add_progress` / `next_actions` / `blockers`；严禁 Agent 擅自改为 `done`（已完成）或 `archived`（已归档），这两个结束状态必须留给 Boss 验收。"
+            f"本任务包含本机 Agent，必须在提示词末尾要求其完成后调用 `workbench-ops` Skill（或直接 POST `http://127.0.0.1:{writeback_port}/api/projects/upsert`，带入 `\"id\": \"{pid}\"`、`\"action\": \"update\"`、`\"actor\": \"agent\"`、`\"status\": \"needs_verification\"`）写回 `add_progress` / `next_actions` / `blockers`；严禁 Agent 擅自改为 `done`（已完成）或 `archived`（已归档），这两个结束状态必须留给用户验收。"
             if has_local
-            else f"本任务仅含网页端 Agent，必须在提示词末尾附上固定回执模板 `[回执｜卡片ID：{pid}｜Agent：{lead_agent}]`（含 `- 本次进展：`、`- 下一步：`、`- 卡点：`、`- 产出正文：`），方便 Boss 粘贴回填。"
+            else f"本任务仅含网页端 Agent，必须在提示词末尾附上固定回执模板 `[回执｜卡片ID：{pid}｜Agent：{lead_agent}]`（含 `- 本次进展：`、`- 下一步：`、`- 卡点：`、`- 产出正文：`），方便用户粘贴回填。"
         )
         if scope_meta and has_local:
             writeback_instr += "\n- **范围写回约束**：写回进展时仅记录本次选定步骤的完成情况，切勿覆盖或清空卡片上其他未派发步骤。"
         local_att_instr = (
             "若「已勾选参考附件」列表非空，**必须在提示词正文中明确列出每一份已勾选附件的文件名、来源会话与 `local_path` 本机绝对路径**（提示本机 Agent 直接读取原件，**不需要输出附件摘要**）；"
             if has_local
-            else "若「已勾选参考附件」列表非空，**必须在提示词正文中列出每一份已勾选附件的文件名、来源会话与 `local_path`（供 Boss 手动上传网页端用，不需要输出附件摘要）**；"
+            else "若「已勾选参考附件」列表非空，**必须在提示词正文中列出每一份已勾选附件的文件名、来源会话与 `local_path`（供用户手动上传网页端用，不需要输出附件摘要）**；"
         )
         if channel == "orca":
             channel_rule = (
@@ -3072,22 +3080,22 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         plan_rule = (
             "0b. **Plan 先行模式（核心约束）**：当前已开启 Plan 模式。在提示词标题行之后、正文最开头，必须输出严格声明：\n"
             "> ⚠️ **【执行约束：Plan 先行模式】**：先做 Plan，人工审批通过后再正式执行；在方案获批前严禁擅自修改文件、提交代码或调用任何产生实际副作用的操作。\n"
-            "并在各章节中要求 Agent 首先输出完整分析与实施方案供 Boss 审批确认。\n"
+            "并在各章节中要求 Agent 首先输出完整分析与实施方案供用户审批确认。\n"
             if plan_mode else ""
         )
 
-        meta_prompt = f"""你是示例17（Boss）的个人工作台任务编排助手。请根据下方真实数据，**只输出一个合法 JSON 对象**，结构严格为：
+        meta_prompt = f"""你是{owner_name()}的个人工作台任务编排助手。请根据下方真实数据，**只输出一个合法 JSON 对象**，结构严格为：
 {{"selected_skills": ["skill1", "skill2"], "prompt": "最终可直接发送的中文任务提示词"}}
 
 编排要求（极其重要，务必逐条遵守）：
-{scope_rule}{plan_rule}1. **严格按下方【标准模板骨架】完整输出**：`prompt` 必须保留 `【任务派单｜...】` 标题行以及 `一、`、`二、`、`三、`、`四、`、`五、`（含权限边界与写回/回执规范）完整五段结构，结合 Boss 补充指令与事务内容逐条细化；**严禁压缩成几句话的一段摘要，严禁删减任何章节！**
+{scope_rule}{plan_rule}1. **严格按下方【标准模板骨架】完整输出**：`prompt` 必须保留 `【任务派单｜...】` 标题行以及 `一、`、`二、`、`三、`、`四、`、`五、`（含权限边界与写回/回执规范）完整五段结构，结合用户补充指令与事务内容逐条细化；**严禁压缩成几句话的一段摘要，严禁删减任何章节！**
 2. **精准挑选 Skills**：从「候选 Skills 目录」中按语义严格挑选 0～4 个真正相关的 Skill 名称放入 `selected_skills`（宁缺毋滥，严禁硬凑无关领域的 Skill！），并在 `四、建议关联 Skills` 中写出对应 Skill 名称与适用用途。本通道候选目录已按通道过滤，**禁止挑选目录外的 Skill，禁止建议与本通道无关的 Skill**。
 3. **多 Agent 协作分工**：严格参照下面 `AGENT_ROUTING` 能力矩阵为选定 Agent（{agents}）分配各自子任务：
    - {channel_rule}
    - {collab_rule}
    - {channel_constraint}
-   - {"网页端限制提醒：ChatGPT 网页端与 Muse 无法读取本机文件与聊天附件，图片/PPT/文档原件须由 Boss 在网页端手动上传。" if has_web else ""}
-4. **Boss 权限边界**：明确写明「仅 **对外发送 / 付款 / 正式提交** 三件事须先由 Boss 本人确认；其余检索、分析、草稿、表格、代码与状态整理，接到指令后直接开做，无需请示确认。」
+   - {"网页端限制提醒：ChatGPT 网页端与 Muse 无法读取本机文件与聊天附件，图片/PPT/文档原件须由用户在网页端手动上传。" if has_web else ""}
+4. **用户权限边界**：明确写明「仅 **对外发送 / 付款 / 正式提交** 三件事须先由用户本人确认；其余检索、分析、草稿、表格、代码与状态整理，接到指令后直接开做，无需请示确认。」
 5. **附件与写回**：{local_att_instr}{writeback_instr}
 6. **严禁编造**：不要编造未出现的路径、人名或数字。
 {ws_instr}
@@ -3099,7 +3107,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 事务 JSON：
 {json.dumps(project_for_llm, ensure_ascii=False, indent=2)}
 
-Boss 补充指令：{scope_objective}
+用户补充指令：{scope_objective}
 目标通道：{channel}
 选定 Agent：{agents}（主导：{lead_agent}）
 

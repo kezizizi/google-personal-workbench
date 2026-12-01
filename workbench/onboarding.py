@@ -18,14 +18,15 @@ from urllib.parse import urlsplit
 from ctypes import wintypes
 from pathlib import Path
 
-from config import (BASE_DIR, COMMERCIAL, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, INSTALL_DIR, PORT,
-                    SOURCE_CATEGORY_MAP, TEST_MODE, WECHAT_COLLECTOR, effective_time_zone,
+from config import (BASE_DIR, COMMERCIAL, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, INSTALL_DIR, PORT, PORTABLE_INSTALL,
+                    SOURCE_CATEGORY_MAP, TEST_MODE, WECHAT_COLLECTOR, SCRIPTS_DIR, effective_time_zone,
                     get_gcalendar_bin, get_gdrive_bin, get_orca_bin, google_tasks_available, named_time_zone)
 from storage import atomic_write_json, load_json
 
 CONFIG = DATA_DIR / ("config" if COMMERCIAL else "01_state/preferences")
 SETTINGS = CONFIG / ("onboarding.json" if COMMERCIAL else "settings.json")
 ROUTING = CONFIG / "agent_routing.json"
+DEMO_WORKSPACE = (INSTALL_DIR if PORTABLE_INSTALL else DATA_DIR) / "demo-workspace"
 # 设置页展示的助手（规范标识）。Claude Code 是 Claude 的 CLI 入口，工作台侧两者
 # 落到同一规范标识，因此只展示一次；旧设置里的「Claude Code」由
 # normalize_assistant_keys 读时归一，不会丢用户的勾选。
@@ -101,13 +102,19 @@ def dpapi(raw, decrypt=False):
         ctypes.windll.kernel32.LocalFree(ctypes.cast(result.data, ctypes.c_void_p))
 
 
-def settings():
+def settings(*, include_env=True):
     with LOCK:
+        defaults = {"brief_mode": "daily", "brief_time": "09:00", "owner_name": "用户",
+                    "message_source": "manual" if COMMERCIAL else "wechat"}
         if SETTINGS.exists():
             value = load_json(SETTINGS)
         else:
-            value = {} if COMMERCIAL else {"tools": list(PRIVATE_ASSISTANTS), "message_source": "wechat"}
-        result = {"brief_mode": "daily", "brief_time": "09:00", **value}
+            value = {} if COMMERCIAL else {"tools": list(PRIVATE_ASSISTANTS)}
+        result = {**defaults, **value}
+        configured_owner = os.environ.get("WORKBENCH_OWNER", "").strip() if include_env else ""
+        saved_owner = result["owner_name"]
+        result["owner_name"] = configured_owner or (
+            saved_owner.strip() if isinstance(saved_owner, str) else "") or defaults["owner_name"]
         if isinstance(result.get("tools"), list):
             result["tools"] = normalize_assistant_keys(result["tools"])
         if result.get("brief_mode") not in {"daily", "wechat", "off"}:
@@ -121,7 +128,7 @@ def update_settings(**changes):
     with LOCK:
         if "tools" in changes:
             changes["tools"] = normalize_assistant_keys(changes["tools"])
-        value = settings()
+        value = settings(include_env=False)
         value.update(changes)
         atomic_write_json(SETTINGS, value)
 
@@ -406,7 +413,7 @@ def status():
             "keys": list(credentials), "wechat_available": (bool(discover_wechat()) if COMMERCIAL
                 else not TEST_MODE and WECHAT_COLLECTOR.with_name("wechat_config.json").is_file()),
             "orca_available": bool(get_orca_bin()), "orca_enabled": settings().get("orca", False),
-            "demo_workspace": str(INSTALL_DIR / "demo-workspace"),
+            "demo_workspace": str(DEMO_WORKSPACE),
             "data": str(DATA_DIR), "python": ".".join(map(str, sys.version_info[:3])), "port": PORT,
             "proxy": bool(urllib.request.getproxies()),
         }
@@ -630,7 +637,7 @@ def save_step(step, body):
         update_settings(step=4, complete=True)
         return {}
     if step == "demo":
-        (INSTALL_DIR / "demo-workspace").mkdir(exist_ok=True)
+        DEMO_WORKSPACE.mkdir(parents=True, exist_ok=True)
         return {}
     raise ValueError("Unknown onboarding step.")
 

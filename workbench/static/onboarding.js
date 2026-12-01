@@ -4,7 +4,7 @@ import { showToast } from "/app.js";
 const byId = (id) => document.getElementById(id);
 const dialog = byId("installation-dialog");
 const screen = byId("setup-screen");
-const commercial = document.body.dataset.profile === "commercial";
+const commercial = document.body.dataset.profile !== "private";
 const preferencesEndpoint = commercial ? "/api/setup" : "/api/settings";
 const steps = ["欢迎", "1 消息来源", "2 AI 与分工", "3 日程与云盘", "4 首次体验"];
 const meeting = "周三项目复盘会准备";
@@ -202,7 +202,7 @@ function welcome() {
 
 function messages() {
   const settings = state.settings;
-  const current = drafts.source || settings.message_source || (settings.step && !settings.wechat ? "manual" : "wechat");
+  const current = drafts.source || settings.message_source || (settings.wechat ? "wechat" : "manual");
   const status = state.wechat_available
     ? '<span class="paper-success">微信采集工具已就绪</span>'
     : '<span id="wechat-status"><span class="paper-status-text">尚未安装微信采集工具</span><button class="btn btn-subtle" id="install-wechat" type="button">一键安装并配置采集工具</button><span id="install-wechat-status" role="status"></span></span>';

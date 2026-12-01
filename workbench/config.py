@@ -30,7 +30,7 @@ APP_DIR = Path(sys.argv[0]).resolve().parent if FROZEN or COMPILED else WORKBENC
 BASE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 PORTABLE_INSTALL = APP_DIR.name.lower() == "app" and (APP_DIR / "VERSION").is_file()
 WORKBENCH_PROFILE = os.environ.get("WORKBENCH_PROFILE") or (
-    "commercial" if PORTABLE_INSTALL or os.environ.get("WORKBENCH_COMMERCIAL") == "1" else "private"
+    "private" if os.environ.get("WORKBENCH_PRIVATE") == "1" else "commercial"
 )
 if WORKBENCH_PROFILE not in {"private", "commercial"}:
     raise SystemExit("WORKBENCH_PROFILE must be private or commercial")
@@ -84,13 +84,26 @@ def normalize_schedule_time(value: str) -> str:
             raise ValueError("所选时区没有这个时间")
         value = local
     return value.isoformat(timespec="seconds")
+
+
+if not COMMERCIAL:
+    PRODUCTION_DATA_DIR = APP_DIR
+elif PORTABLE_INSTALL:
+    PRODUCTION_DATA_DIR = INSTALL_DATA
+else:
+    configured_data_dir = os.environ.get("WORKBENCH_DATA_DIR", "").strip()
+    PRODUCTION_DATA_DIR = (Path(configured_data_dir).expanduser().resolve()
+                           if configured_data_dir else Path.home() / ".personal-workbench")
+
+
 # Process variables take precedence over the optional installation-local .env.
-env_path = (INSTALL_DATA if COMMERCIAL else BASE_DIR) / ".env"
+env_path = (PRODUCTION_DATA_DIR if COMMERCIAL else BASE_DIR) / ".env"
 if not TEST_MODE and env_path.is_file():
     for line in env_path.read_text(encoding="utf-8-sig").splitlines():
         key, sep, value = line.strip().partition("=")
         if sep and key.strip().isidentifier() and key.strip() not in {
-            "WORKBENCH_PROFILE", "WORKBENCH_COMMERCIAL", "WORKBENCH_MODE",
+            "WORKBENCH_PROFILE", "WORKBENCH_PRIVATE", "WORKBENCH_COMMERCIAL",
+            "WORKBENCH_MODE", "WORKBENCH_DATA_DIR",
         }:
             os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
@@ -153,9 +166,7 @@ def _resolve_port() -> Tuple[int, str]:
 
 
 PORT, PORT_SOURCE = _resolve_port()
-DATA_DIR = (APP_DIR / ".workbench-test" / str(PORT)) if TEST_MODE else (
-    INSTALL_DATA if COMMERCIAL else APP_DIR
-)
+DATA_DIR = APP_DIR / ".workbench-test" / str(PORT) if TEST_MODE else PRODUCTION_DATA_DIR
 if TEST_MODE:
     if DATA_DIR.resolve() != DATA_DIR:
         raise SystemExit("The test data directory must not redirect outside its own path.")
@@ -273,6 +284,12 @@ if GOOGLE_TOOLS.get("gtasks_cli"):
     GTASKS_CLI = configured_path(GOOGLE_TOOLS["gtasks_cli"])
 
 
+def owner_name() -> str:
+    from onboarding import settings
+
+    return settings()["owner_name"]
+
+
 def google_tasks_available() -> bool:
     if COMMERCIAL:
         from commercial_google import available
@@ -283,21 +300,15 @@ def google_tasks_available() -> bool:
 
 
 LIST_COLORS = {
-    "党支部工作": "#DC2626",
-    "科研工作": "#16A34A",
-    "学习备忘": "#92400E",
-    "兼职辅导员工作": "#2563EB",
-    "新生辅导员工作": "#9333EA",
-    "实习工作": "#C026D3",
-    "个人安排": "#65A30D",
+    "工作": "#2563EB",
+    "学习": "#16A34A",
+    "个人生活": "#65A30D",
     "我的任务": "#475569",
 }
 
 DEFAULT_CATEGORIES = [
-    {"id": "party_affairs", "name": "党务", "color": "#DC2626"},
-    {"id": "academic", "name": "学业/科研", "color": "#16A34A"},
-    {"id": "student_work", "name": "兼辅/团学", "color": "#2563EB"},
-    {"id": "career", "name": "求职实习", "color": "#C026D3"},
+    {"id": "work", "name": "工作", "color": "#2563EB"},
+    {"id": "academic", "name": "学习", "color": "#16A34A"},
     {"id": "workbench", "name": "工作台", "color": "#1F5EFF"},
     {"id": "life", "name": "个人生活", "color": "#65A30D"},
 ]
@@ -339,7 +350,7 @@ ORCA_FALLBACK_CHANNELS = ["本机 Agent 聊天框", "复制任务包手动粘贴
 AGENT_CAPABILITY_BRIEF = {
     "Antigravity": "本机工程与集成中枢：可读写本机文件、执行脚本/Skill、`todocx`/`pptx` 自动化、汇总验收并调用 `workbench-ops` 写回 Drive 与日历。",
     "Codex": "本机代码工程与终端自动化执行（通过 Orca 本地直发驱动）：可直接读写工作区原路径文件、支持 Git 仓库与原生普通目录双模式，并在 Orca 桌面/手机端实时查看进度与审批。",
-    "WorkBuddy": "本机只读取证与规则化文档/表格执行：可直接读取本机绝对路径文件、调用党务/学工/公益既有 Skill，做长文/台账核对与表格产出。",
+    "WorkBuddy": "本机只读取证与规则化文档/表格执行：可直接读取本机绝对路径文件、调用已安装的业务 Skill，做长文/台账核对与表格产出。",
     "Claude": "Anthropic Claude（含 Claude Code）：经 Orca 本地直发驱动，适合长文写作、代码审阅与第二意见；可通过 workbench-ops 写回卡片进展。",
 }
 
