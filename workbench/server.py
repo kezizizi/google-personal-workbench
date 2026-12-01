@@ -727,6 +727,9 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             "source_sync": sync_channel_status(bool(get_gcalendar_bin() or google_tasks_available()), SOURCE_SYNC_STATUS),
         },
         "google_health": google_health.snapshot(),
+        # 最近一轮微信采集的自动落地回执：日报抽屉据此渲染「本次自动新增」清单，
+        # 与简报第五节用的是同一份数据，两者不会互相矛盾。
+        "wechat_auto_apply": wechat_auto_apply.latest_receipt(),
         "warnings": warnings,
     }
 
@@ -902,6 +905,53 @@ def _brief_context(now):
     return active_cards, events, tasks_data, cal_snip, task_snip, latest_wx_snip
 
 
+def _receipt_brief_lines(receipt) -> List[str]:
+    """把一轮自动落地回执写成确定性文字；没有可写内容时返回空列表。
+
+    这一段完全由数据生成，不让模型经手：新增几张、逐条列名、更新几张、
+    哪几项没落地和原因，都与回执文件一字不差。
+    """
+    if not isinstance(receipt, dict):
+        return []
+    created = receipt.get("created") if isinstance(receipt.get("created"), list) else []
+    updated = receipt.get("updated") if isinstance(receipt.get("updated"), list) else []
+    failures = receipt.get("failures") if isinstance(receipt.get("failures"), list) else []
+    if not created and not updated and not failures:
+        return []
+    lines = [f"- 本轮自动新增 {len(created)} 张待办"]
+    lines.extend(f"  - {str(row.get('name') or '').strip() or '未命名待办'}" for row in created)
+    if updated:
+        lines.append(f"- 本轮自动更新 {len(updated)} 张卡片")
+        lines.extend(f"  - {str(row.get('name') or '').strip() or '未命名卡片'}" for row in updated)
+    if failures:
+        lines.append(f"- {len(failures)} 项未能自动落地")
+        for row in failures:
+            name = str(row.get("summary") or "").strip()
+            reason = str(row.get("reason") or "原因未记录").strip()
+            lines.append(f"  - {name}：{reason}" if name else f"  - {reason}")
+    return lines
+
+
+def _apply_receipt_section(text: str) -> str:
+    """把最近一轮回执替换进「自动执行回执」区块，保持其余四节不动。"""
+    lines = _receipt_brief_lines(wechat_auto_apply.latest_receipt())
+    if not lines:
+        return text
+    title = BRIEF_SECTION_TITLES[4]
+    match = re.search(r"^##\s+" + re.escape(title) + r"\s*$", text, flags=re.MULTILINE)
+    if not match:
+        return text
+    head_end = match.end()
+    following = re.search(r"^##\s+", text[head_end:], flags=re.MULTILINE)
+    end = head_end + following.start() if following else len(text)
+    tail = text[end:]
+    prefix = text[:head_end].rstrip("\n")
+    body = "\n".join(lines)
+    if not tail.strip():
+        return prefix + "\n\n" + body + "\n"
+    return prefix + "\n\n" + body + "\n\n" + tail.lstrip("\n")
+
+
 def _build_brief_content(now):
     now_str = now.strftime("%Y-%m-%d %H:%M")
     active_cards, events, tasks_data, cal_snip, task_snip, latest_wx_snip = _brief_context(now)
@@ -914,7 +964,7 @@ def _build_brief_content(now):
 ## {BRIEF_SECTION_TITLES[3]}
 ## {BRIEF_SECTION_TITLES[4]}
 
-请依据以下最新实时数据，结论先行、每节简洁：第一节写今日与未来 48 小时硬日程、逾期/今日/48h Tasks；第二节给 2 至 3 项具体行动建议；第三节仅写需要用户拍板或回复的事项；第四节写新截止日、改期或改地点，没有证据时写“暂无”；第五节概括自动执行回执，没有自动执行时写“暂无”。
+请依据以下最新实时数据，结论先行、每节简洁：第一节写今日与未来 48 小时硬日程、逾期/今日/48h Tasks；第二节给 2 至 3 项具体行动建议；第三节仅写需要用户拍板或回复的事项；第四节写新截止日、改期或改地点，没有证据时写“暂无”；第五节概括自动执行回执，无法判断时写“暂无”（本轮若有自动落地，系统会用实际回执数据覆盖本节）。
 
 当前在推卡片：{json.dumps(active_cards, ensure_ascii=False)}
 未来 14 天日程：{json.dumps(cal_snip, ensure_ascii=False)}
@@ -923,7 +973,7 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
 
     ok, llm_out, _model_used = call_llm_with_meta(prompt, timeout=75)
     if ok and llm_out.strip():
-        return _normalize_brief_sections(llm_out), "llm"
+        return _apply_receipt_section(_normalize_brief_sections(llm_out)), "llm"
 
     urgent = [t for t in tasks_data.get("items", [])
               if t.get("bucket") in {"overdue", "today", "next_48h"}][:10]
@@ -937,9 +987,9 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
         "暂无",
         "暂无",
     ]
-    return _normalize_brief_sections("\n\n".join(
+    return _apply_receipt_section(_normalize_brief_sections("\n\n".join(
         f"## {title}\n{body}" for title, body in zip(BRIEF_SECTION_TITLES, sections)
-    )), "local_fallback"
+    ))), "local_fallback"
 
 
 def generate_daily_brief(mode: str, now=None):
