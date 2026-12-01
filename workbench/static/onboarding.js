@@ -215,7 +215,7 @@ function messages() {
           <div id="custom-frequency" class="paper-section" hidden>
             <div class="paper-chips">${chips("custom-mode", {hours: "每 X 小时", times: "每日固定时点"}, settings.custom_mode || "hours")}</div>
             <label class="paper-field" id="custom-hours-field">小时数<input id="custom-hours" type="number" min="1" max="23" value="${settings.custom_hours || 4}"></label>
-            <label class="paper-field" id="custom-times-field" hidden>每天整点<input id="custom-times" maxlength="80" placeholder="09, 18" value="${(settings.custom_times || []).join(", ")}"></label>
+            <label class="paper-field" id="custom-times-field" hidden>每天整点<input id="custom-times" maxlength="80" placeholder="09, 18" value="${escape((settings.custom_times || []).join(", "))}"></label>
           </div>
           <p class="paper-option-status">${status}</p>
         </div>

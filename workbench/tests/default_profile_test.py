@@ -15,12 +15,15 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def request(port, path, payload=None):
+def request(port, path, payload=None, csrf_token=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         method = "POST" if payload is not None else "GET"
         body = json.dumps(payload) if payload is not None else None
-        connection.request(method, path, body, {"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        if csrf_token:
+            headers["X-CSRF-Token"] = csrf_token
+        connection.request(method, path, body, headers)
         response = connection.getresponse()
         return response.status, response.read()
     finally:
@@ -80,15 +83,20 @@ class DefaultProfile(unittest.TestCase):
                     status, body = request(port, "/")
                     self.assertEqual(status, 200)
                     self.assertIn(b'id="setup-screen"', body)
+                    csrf_match = re.search(rb'<meta name="workbench-csrf" content="([^"]+)"', body)
+                    self.assertIsNotNone(csrf_match)
+                    csrf = csrf_match[1].decode("ascii")
                     status, body = request(port, "/api/setup/messages",
-                                           {"wechat": False, "frequency": "manual"})
+                                           {"wechat": False, "frequency": "manual"}, csrf_token=csrf)
                     self.assertEqual(status, 200, body)
                     self.assertFalse(json.loads(body)["wechat"])
                     status, body = request(port, "/api/projects/upsert",
-                                           {"action": "create", "id": "DEMO", "title": "\u793a\u4f8b\u4efb\u52a1", "category": "\u5de5\u4f5c"})
+                                           {"action": "create", "id": "DEMO", "title": "\u793a\u4f8b\u4efb\u52a1", "category": "\u5de5\u4f5c"},
+                                           csrf_token=csrf)
                     self.assertEqual(status, 200, body)
                     status, body = request(port, "/api/llm/generate-prompt",
-                                           {"project_id": "DEMO", "agents": ["Claude"]})
+                                           {"project_id": "DEMO", "agents": ["Claude"]},
+                                           csrf_token=csrf)
                     self.assertEqual(status, 200, body)
                     prompt_text = body.decode("utf-8")
                     for forbidden in ("\u9ad8\u6893\u51ef", "Boss"):
