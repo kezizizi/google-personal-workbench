@@ -6,12 +6,13 @@ import json
 import secrets
 import threading
 import time
+import urllib.error
 import urllib.parse as url
 import urllib.request
 import uuid
 from pathlib import Path
 
-from config import GTASKS_CLI, PORT, TEST_MODE, workbench_now
+from config import GTASKS_CLI, LOGGER, PORT, PORTABLE, TEST_MODE, workbench_now
 from onboarding import credential, credential_names, save_credential, settings, update_settings, NoRedirect
 
 SCOPES = {
@@ -24,19 +25,48 @@ ROOTS = {
     "tasks": "https://tasks.googleapis.com/tasks/v1",
     "drive": "https://www.googleapis.com/drive/v3",
 }
-REDIRECT = f"http://127.0.0.1:{PORT}/api/setup/google-callback"
+CALLBACK_PATH = "/api/setup/google-callback" if PORTABLE else "/api/settings/google-callback"
+REDIRECT = f"http://127.0.0.1:{PORT}{CALLBACK_PATH}"
 PENDING = {}
 TOKENS = {}
+CONTAINERS = {}
 LOCK = threading.RLock()
 AUTH_GENERATION = 0
+
+
+class GoogleHTTPError(OSError):
+    def __init__(self, error):
+        self.code = getattr(error, "code", 0)
+        message = f"Google API request failed ({error.code})"
+        with error:
+            try:
+                body = error.read(4096).decode("utf-8", errors="replace").strip()
+            except OSError:
+                body = ""
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            detail = body
+        else:
+            payload = payload if isinstance(payload, dict) else {}
+            code = payload.get("error")
+            if isinstance(code, dict):
+                fields = (code.get("status"), code.get("message"))
+            else:
+                fields = (code, payload.get("error_description"))
+            detail = ": ".join(field for field in fields if isinstance(field, str) and field)
+        super().__init__(f"{message}: {detail}" if detail else message)
 
 
 def form(data):
     req = urllib.request.Request(
         "https://oauth2.googleapis.com/token", data=url.urlencode(data).encode(),
     )
-    with urllib.request.build_opener(NoRedirect()).open(req, timeout=12) as response:
-        return json.load(response)
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=12) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        raise GoogleHTTPError(exc) from exc
 
 
 def linked(preferences=None, credentials=None):
@@ -46,10 +76,80 @@ def linked(preferences=None, credentials=None):
     return "google:bundle" in keys and all(choices.get(service) for service in SCOPES)
 
 
+def _saved_bundle():
+    try:
+        raw = credential("google:bundle")
+        if not raw:
+            return None
+        bundle = json.loads(raw)
+        return bundle if isinstance(bundle, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def bundle_token_status():
+    saved = _saved_bundle()
+    bundle = saved or {}
+    authorized_at = bundle.get("authorized_at")
+    age_days = None
+    if isinstance(authorized_at, str):
+        try:
+            parsed = dt.datetime.fromisoformat(authorized_at.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=dt.timezone.utc)
+            age_days = (workbench_now().astimezone(dt.timezone.utc) - parsed).total_seconds() / 86400
+        except ValueError:
+            pass
+    else:
+        authorized_at = None
+    has_refresh_token = bool(bundle.get("refresh_token"))
+    return {
+        "present": saved is not None,
+        "has_client_creds": bool(bundle.get("client_id") and bundle.get("client_secret")),
+        "has_refresh_token": has_refresh_token,
+        "authorized_at": authorized_at,
+        "age_days": age_days,
+        "expiring_soon": age_days is not None and age_days >= 5.0,
+        "in_app_reauth": True,
+    }
+
+
 def available(service):
     config = settings()
     return (not TEST_MODE and service in SCOPES
             and config.get("schedule_mode") != "local" and linked(config))
+
+
+def container_rows(service, read, *, refresh=False, cached_only=False):
+    with LOCK:
+        generation = AUTH_GENERATION
+        expires, rows = CONTAINERS.get(service, (0, []))
+        if cached_only or (not refresh and expires > time.monotonic()):
+            return [dict(row) for row in rows]
+    rows = read()
+    with LOCK:
+        if generation != AUTH_GENERATION:
+            raise ValueError("Google authorization changed.")
+        CONTAINERS[service] = (time.monotonic() + 60, rows)
+    return [dict(row) for row in rows]
+
+
+def list_calendars(*, refresh=False, cached_only=False):
+    def read():
+        return [
+            {"id": item["id"], "name": item.get("summaryOverride") or item.get("summary") or item["id"],
+             "color": item.get("backgroundColor") or "#0284C7"}
+            for item in list_items("calendar", "/users/me/calendarList")
+            if item.get("id") and not item.get("deleted")
+        ]
+    return container_rows("calendar", read, refresh=refresh, cached_only=cached_only)
+
+
+def list_tasklists(*, refresh=False, cached_only=False):
+    def read():
+        return [{"id": item["id"], "title": item["title"]}
+                for item in list_items("tasks", "/users/@me/lists")]
+    return container_rows("tasks", read, refresh=refresh, cached_only=cached_only)
 
 
 def disable():
@@ -58,6 +158,7 @@ def disable():
         AUTH_GENERATION += 1
         PENDING.clear()
         TOKENS.clear()
+        CONTAINERS.clear()
         update_settings(google={}, schedule_mode="local")
         save_credential("google:bundle", "")
         for service in SCOPES:
@@ -73,10 +174,16 @@ def begin(body):
         raise ValueError("请选择授权或断开 Google 服务。")
     if TEST_MODE:
         raise ValueError("隔离预览禁用 Google 授权。")
-    client = body.get("client", {}).get("installed", {})
-    client_id = str(client.get("client_id", ""))
-    secret = str(client.get("client_secret", ""))
-    if not client_id.endswith(".apps.googleusercontent.com") or not secret:
+    if "client" in body:
+        uploaded = body["client"]
+        client = uploaded.get("installed") if isinstance(uploaded, dict) else None
+    else:
+        client = _saved_bundle()
+    client = client if isinstance(client, dict) else {}
+    client_id = client.get("client_id")
+    secret = client.get("client_secret")
+    if not isinstance(client_id, str) or not client_id.endswith(".apps.googleusercontent.com") \
+            or not isinstance(secret, str) or not secret:
         raise ValueError("请选择 Google Cloud 创建的桌面应用 OAuth 客户端 JSON。")
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -95,6 +202,7 @@ def begin(body):
 
 
 def finish(query):
+    global AUTH_GENERATION
     with LOCK:
         attempt = PENDING.pop(query.get("state", [""])[0], None)
     if not attempt or attempt["expires"] <= time.monotonic() or not query.get("code"):
@@ -119,9 +227,19 @@ def finish(query):
             if not all(choices.values()):
                 return False
             expires = time.monotonic() + int(response.get("expires_in", 3600)) - 60
+            creds["authorized_at"] = workbench_now().astimezone(dt.timezone.utc).isoformat(timespec="seconds")
             save_credential("google:bundle", json.dumps(creds))
             update_settings(google=choices, schedule_mode="google")
+            AUTH_GENERATION += 1
+            CONTAINERS.clear()
             TOKENS.update({service: (access, expires) for service in SCOPES})
+    except GoogleHTTPError as exc:
+        # Surface invalid_grant on one-click reauth instead of collapsing to
+        # /?google=failed: record the diagnosis for /api/overview.
+        import google_health
+        google_health.record_error("calendar", str(exc))
+        LOGGER.warning("Google 授权回调失败: %s", str(exc)[:200])
+        return False
     except (OSError, ValueError, KeyError):
         return False
     return True
@@ -135,7 +253,10 @@ def access_token(service):
         if current and current[1] > time.monotonic():
             return current[0]
         creds = json.loads(credential("google:bundle"))
-        response = form(dict(creds, grant_type="refresh_token"))
+        response = form(dict(
+            {key: creds[key] for key in ("client_id", "client_secret", "refresh_token")},
+            grant_type="refresh_token",
+        ))
         token = response["access_token"]
         TOKENS[service] = token, time.monotonic() + int(response.get("expires_in", 3600)) - 60
         return token
@@ -159,8 +280,11 @@ def call(service, method, path, params=None, payload=None, token=None, raw=False
         data = None
     address = host + path + ("?" + url.urlencode(params) if params else "")
     request = urllib.request.Request(address, headers=headers, data=data, method=method)
-    with urllib.request.build_opener(NoRedirect()).open(request, timeout=15) as response:
-        result = response.read()
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(request, timeout=15) as response:
+            result = response.read()
+    except urllib.error.HTTPError as exc:
+        raise GoogleHTTPError(exc) from exc
     return result if raw else json.loads(result) if result else {}
 
 
@@ -200,11 +324,30 @@ def calendar(args):
     mode, action, *rest = args
     flags = options(rest)
     if action == "calendars":
-        return [{"id": settings()["google"]["calendar"], "summary": "Personal Workbench"}]
+        return [{"id": row["id"], "summary": row["name"], "backgroundColor": row["color"]}
+                for row in list_calendars(refresh="--refresh" in rest)]
     path = "/calendars/" + url.quote(flags["--cal"], safe="") + "/events"
     if action == "events":
-        return list_items("calendar", path, {"timeMin": flags["--start"], "timeMax": flags["--end"],
-                                              "singleEvents": "true", "maxResults": flags["--max"]})
+        sync_token = (flags.get("--sync-token") or "").strip()
+        params = {"maxResults": flags.get("--max") or "250"}
+        if sync_token:
+            # Google rejects timeMin/timeMax/singleEvents together with syncToken.
+            params["syncToken"] = sync_token
+        else:
+            params.update(timeMin=flags.get("--start", ""), timeMax=flags.get("--end", ""),
+                          singleEvents="true")
+        if "--with-sync-token" in rest:
+            try:
+                return _calendar_event_page(path, params)
+            except GoogleHTTPError as exc:
+                if exc.code == 410:
+                    return {"sync_token_expired": True, "items": []}
+                raise
+        if not sync_token:
+            params.pop("syncToken", None)
+        return list_items("calendar", path, params)
+    if action == "delete":
+        return call("calendar", "DELETE", path + "/" + url.quote(rest[0], safe=""))
     values = {key: flags["--" + key] for key in ("summary", "description", "location") if "--" + key in flags}
     for field in ("start", "end"):
         value = flags.get("--" + field)
@@ -214,6 +357,62 @@ def calendar(args):
                 values[field]["timeZone"] = flags["--time-zone"]
     return call("calendar", "POST" if action == "create" else "PATCH",
                 path if action == "create" else path + "/" + url.quote(rest[0], safe=""), payload=values)
+
+
+def _calendar_event_page(path, params):
+    rows = []
+    page_params = dict(params)
+    while True:
+        page = call("calendar", "GET", path, page_params)
+        rows.extend(page.get("items", []))
+        if not page.get("nextPageToken"):
+            return {"items": rows, "nextSyncToken": page.get("nextSyncToken") or ""}
+        page_params["pageToken"] = page["nextPageToken"]
+
+
+def drive_child(parent, name, *, folder=False, token=None):
+    mime = "application/vnd.google-apps.folder"
+    quoted = name.replace("\\", "\\\\").replace("'", "\\'")
+    query = f"'{parent}' in parents and trashed = false and name = '{quoted}'"
+    if folder:
+        query += f" and mimeType = '{mime}'"
+    rows = list_items("drive", "/files", {
+        "q": query, "fields": "files(id,name,mimeType,webViewLink)", "pageSize": "10",
+    }, "files", token)
+    return rows[0] if rows else None
+
+
+def ensure_drive_folder(parent, name):
+    existing = drive_child(parent, name, folder=True)
+    if existing:
+        return existing["id"]
+    return call("drive", "POST", "/files", payload={
+        "name": name, "mimeType": "application/vnd.google-apps.folder", "parents": [parent],
+    })["id"]
+
+
+def ensure_attachment_folder(card_id):
+    root = settings()["google"]["drive"]
+    attachments = ensure_drive_folder(root, "06_attachments")
+    return ensure_drive_folder(attachments, str(card_id))
+
+
+def upload_attachment(card_id, local_path, name=None):
+    path = Path(local_path)
+    if not path.is_file():
+        raise ValueError("Attachment file not found.")
+    remote_name = (name or "").strip() or path.name
+    folder = ensure_attachment_folder(card_id)
+    existing = drive_child(folder, remote_name)
+    if existing:
+        result = call("drive", "PATCH", "/files/" + url.quote(existing["id"], safe=""),
+                      {"uploadType": "multipart", "fields": "id,name,webViewLink"}, {}, media=path)
+    else:
+        result = call("drive", "POST", "/files",
+                      {"uploadType": "multipart", "fields": "id,name,webViewLink"},
+                      {"name": remote_name, "parents": [folder]}, media=path)
+    return {"id": result.get("id", ""), "name": result.get("name", remote_name),
+            "webViewLink": result.get("webViewLink", "")}
 
 
 def drive(args):
@@ -231,6 +430,11 @@ def drive(args):
     if action == "mkdir":
         return call("drive", "POST", "/files", payload={"name": rest[0], "mimeType": mime,
                                                           "parents": [flags["--parent"]]})
+    if action == "ensure-folder":
+        parent, name = rest[0], rest[1]
+        return {"id": ensure_drive_folder(parent, name), "name": name}
+    if action == "upload-attachment":
+        return upload_attachment(rest[0], rest[1], name=flags.get("--name"))
     if action == "upload":
         path = Path(rest[0])
         return call("drive", "POST", "/files", {"uploadType": "multipart"},
@@ -248,13 +452,19 @@ def tasks(args):
     action, *rest = args
     flags = options(rest)
     lists = "/users/@me/lists"
-    tasklists = list_items("tasks", lists)
+    tasklists = list_tasklists()
     if action == "upcoming":
         buckets = {}
         today = workbench_now().date()
+        show_completed = "--show-completed" in rest or "--updated-min" in flags
+        task_params = {"showCompleted": "true" if show_completed else "false"}
+        if show_completed:
+            task_params["showHidden"] = "true"
+        if flags.get("--updated-min"):
+            task_params["updatedMin"] = flags["--updated-min"]
         for item in tasklists:
             for task in list_items("tasks", "/lists/" + url.quote(item["id"], safe="") + "/tasks",
-                                   {"showCompleted": "false"}):
+                                   task_params):
                 due = task.get("due", "")[:10]
                 gap = (dt.date.fromisoformat(due) - today).days if due else None
                 if gap is not None and gap > int(flags["--days"]):
@@ -264,21 +474,30 @@ def tasks(args):
                 buckets.setdefault(bucket, []).append(dict(task, list_id=item["id"], list_title=item["title"], due_date=due))
         return {"buckets": buckets}
     ref = flags["--list"]
-    row = (tasklists[0] if ref == "@preferred" and tasklists else None)
+    preferred = (settings().get("google") or {}).get("tasks")
+    row = next((row for row in tasklists if row["id"] == (preferred if ref == "@preferred" else ref)), None)
+    if row is None and ref == "@preferred" and tasklists:
+        row = tasklists[0]
     if row is None:
-        row = next((row for row in tasklists if ref in (row["title"], row["id"])), None)
+        row = next((row for row in tasklists if ref == row["title"]), None)
     if row is None:
         if action != "add" or "--existing-list" in rest:
             raise ValueError("Google Tasks list unavailable.")
         row = call("tasks", "POST", lists, payload={"title": "Personal Workbench" if ref == "@preferred" else ref})
+        with LOCK:
+            CONTAINERS.pop("tasks", None)
     path = "/lists/" + url.quote(row["id"], safe="") + "/tasks"
     values = {key: flags["--" + key] for key in ("title", "notes") if "--" + key in flags}
     if "--due" in flags:
         values["due"] = flags["--due"] + "T00:00:00.000Z" if flags["--due"] else None
     if action == "complete":
         values["status"] = "completed"
+    elif action == "reopen":
+        values["status"] = "needsAction"
     if action != "add":
         path += "/" + url.quote(flags["--task-id"], safe="")
+    if action == "delete":
+        return call("tasks", "DELETE", path)
     result = call("tasks", "POST" if action == "add" else "PATCH", path, payload=values)
     return dict(result, list_id=row["id"], list_title=row["title"])
 
@@ -292,6 +511,10 @@ def run_adapter(cmd):
         return None
     try:
         return 0, json.dumps(handler(args), ensure_ascii=False), ""
+    except urllib.error.HTTPError as exc:
+        return 1, "", str(GoogleHTTPError(exc))
+    except GoogleHTTPError as exc:
+        return 1, "", str(exc)
     except (OSError, ValueError, KeyError) as exc:
         if handler is tasks and str(exc) == "Google Tasks list unavailable.":
             return 1, "", "Google Tasks list unavailable."

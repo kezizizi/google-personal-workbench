@@ -20,8 +20,20 @@ _Avoid_: Event item, reminder
 The explicit user-confirmed action of linking a Schedule Source to an Action Card without deleting or mutating the source on removal.
 _Avoid_: Auto-sync, auto-import
 
+**Unlink Source** (取消上版):
+Removing an Action Card from the board while leaving its Schedule Source intact, recorded so a later merge cannot promote it back.
+_Avoid_: Delete, detach, unsync
+
+**Tombstone**:
+A time-limited deletion marker that prevents a removed or unlinked Action Card from returning through a remote merge.
+_Avoid_: Trash, soft delete, archive flag
+
+**Google Sync Runtime**:
+The shared Google integration that performs Calendar, Tasks, and Drive operations for every Profile while preserving the installation's existing port, data directory, and configuration contract.
+_Avoid_: Google plugin, gcal wrapper, gtasks wrapper
+
 **Profile**:
-The runtime mode used by a workbench, either the public guided profile (`portable`) or the opt-in in-place profile (`private`).
+The runtime mode used by a workbench, either the public guided profile (`portable`) or the opt-in in-place profile (`private`); both share the Google Sync Runtime.
 _Avoid_: Flavor, build type
 
 **Update Channel**:

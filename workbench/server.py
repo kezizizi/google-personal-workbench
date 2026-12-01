@@ -50,7 +50,8 @@ from config import (  # noqa: E402
     DRIVE_SYNC_STATUS,
     GOOGLE_CACHE,
     GTASKS_CLI,
-    GOOGLE_CONFIG_ERROR,
+    google_sync_config_error,
+    uses_google_oauth,
     HANDOFF_DIR,
     LIST_COLORS,
     LOCAL_AGENTS,
@@ -107,6 +108,7 @@ from google_sync import (  # noqa: E402
     pull_projects_from_drive_if_newer,
     save_remote_cache_to_disk,
     sync_handoff_file_to_drive_async,
+    sync_card_attachments_to_drive_async,
     sync_projects_to_drive_async,
     sync_source_back_async,
 )
@@ -146,9 +148,11 @@ from storage import (  # noqa: E402
     load_all_attachments,
     load_json,
     load_local_skills,
+    configured_source_category,
     map_source_to_category,
     parse_structured_notes,
     read_latest_matching,
+    record_project_deletion,
     render_projects_markdown,
     resolve_selected_attachments,
 )
@@ -160,11 +164,11 @@ from action_graph import (
     reconcile_legacy_updates_into_graph,
 )
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog  # noqa: E402
-from onboarding import (detect_agents, generate_for_route, install_skill,
+from onboarding import (google_containers, detect_agents, generate_for_route, install_skill,
                         install_wechat_collector, private_status, routing_all, routing_for, save_step,
                         settings as onboarding_settings, start_wechat_schedule,
                         status as onboarding_status)
-from google_oauth import begin as begin_google, finish as finish_google
+from google_oauth import CALLBACK_PATH, begin as begin_google, finish as finish_google
 
 if PORTABLE:
     sys.path.insert(0, str(INSTALL_DIR))
@@ -412,31 +416,97 @@ def save_schedule_requests(entries: Dict[str, Any]) -> None:
     atomic_write_json(SCHEDULE_REQUESTS_JSON, {"version": "1.0", "entries": entries})
 
 
-def resolve_schedule_target(kind: str, category: str = "", container_name: str = "") -> Optional[Dict[str, str]]:
-    """Map a schedule's category onto an existing Google container.
-
-    Private profile reuses the configured 8 calendars / 8 task lists and the
-    existing source→category map (inverted here) so a new schedule lands in the
-    same container its card would be classified under.
-    """
-    allowed = [c["name"] for c in CALENDARS] if kind == "event" else list(TASK_LISTS)
-    if not allowed:
-        return None
-    name = (container_name or "").strip()
-    if name not in allowed:
-        wanted = (category or "").strip()
-        name = next((source for source, cat in SOURCE_CATEGORY_MAP.items()
-                     if cat == wanted and source in allowed), "")
-    if name not in allowed:
-        fallbacks = ("个人安排", "个人生活") if kind == "event" else ("我的任务",)
-        name = next((fallback for fallback in fallbacks if fallback in allowed), allowed[0])
+def delete_google_source(kind: str, item_id: str, container_id: str) -> Tuple[int, str]:
+    if TEST_MODE:
+        return 403, "隔离预览禁止删除 Google 记录。"
+    if error := google_sync_config_error():
+        return 503, error
     if kind == "event":
-        container_id = next((c["id"] for c in CALENDARS if c["name"] == name), "")
+        gcal_bin = get_gcalendar_bin()
+        if not gcal_bin:
+            return 409, "Google Calendar 未连接"
+        cmd = [gcal_bin, "mutate", "delete", item_id, "--cal", container_id]
+        failure = "Google Calendar 删除失败，卡片和本地状态均已保留。请核对 Google 记录。"
     else:
-        container_id = str(TASK_LISTS.get(name) or "")
-    if not container_id:
-        return None
-    return {"name": name, "id": container_id}
+        if not google_tasks_available():
+            return 409, "Google Tasks 未连接"
+        cmd = [PYTHON_EXE, str(GTASKS_CLI), "delete", "--list", container_id, "--task-id", item_id]
+        failure = "Google Tasks 删除失败，卡片和本地状态均已保留。请核对 Google 记录。"
+    try:
+        rc, out, err = run_cmd(cmd, timeout=30)
+    except OSError as exc:
+        LOGGER.warning("Google source delete command could not start: %s", type(exc).__name__)
+        return 502, failure
+    if rc != 0:
+        # 404/410 means the Event/Task is already gone: treat the delete as
+        # successful. Match only real HTTP status shapes so that IDs or
+        # timestamps containing "404"/"410" are not misread as deleted.
+        if re.search(
+            r"(?:http\s*(?:error\s*)?(?:404|410)\b"
+            r"|status[\"']?\s*[:=]\s*(?:404|410)\b"
+            r"|failed\s*\((?:404|410)\))",
+            f"{out} {err}", re.I,
+        ):
+            return 200, ""
+        return 502, failure
+
+    return 200, ""
+
+
+def remove_cached_google_source(kind: str, item_id: str, container_id: str) -> None:
+    with CACHE_LOCK:
+        if kind == "event":
+            deleted_ids = GOOGLE_CACHE.setdefault("deleted_calendar_ids", [])
+            if item_id not in deleted_ids:
+                deleted_ids.append(item_id)
+            GOOGLE_CACHE["calendar_events"] = [
+                row for row in GOOGLE_CACHE.get("calendar_events", [])
+                if str(row.get("id") or "") != item_id
+            ]
+        else:
+            task_data = GOOGLE_CACHE.setdefault("tasks_data", {"counts": {}, "items": []})
+            task_data["items"] = [row for row in task_data.get("items", [])
+                                   if (str(row.get("id") or ""), str(row.get("list_id") or "")) != (item_id, container_id)]
+            task_data["counts"] = _recompute_task_counts(task_data["items"])
+    save_remote_cache_to_disk()
+
+
+def resolve_schedule_target(kind: str, category: str = "", container_name: str = "",
+                            container_id: str = "") -> Optional[Dict[str, str]]:
+    """Use an explicit Google destination or reverse the source-category mapping."""
+    preferences = onboarding_settings()
+    containers = google_containers(preferences)
+    rows = (containers["calendars"] if kind == "event" else
+            [{"id": row["id"], "name": row["title"]} for row in containers["tasklists"]])
+    targets = [{"id": row["id"], "name": row["name"]} for row in rows]
+    if container_id or container_name:
+        key, value = ("id", container_id) if container_id else ("name", container_name)
+        return next((row for row in targets if row[key] == value), None)
+
+    mapping = preferences["google_source_category_map"]
+    user_categories = [(row, configured_source_category(row["name"], mapping,
+                                                         container_id=row["id"], kind=kind))
+                       for row in targets]
+    if category:
+        for row, mapped in user_categories:
+            if mapped == category:
+                return row
+        for row, mapped in user_categories:
+            if not mapped and SOURCE_CATEGORY_MAP.get(row["name"]) == category:
+                return row
+
+    if uses_google_oauth():
+        default_id = containers.get("default_calendar_id" if kind == "event" else "preferred_tasklist_id")
+        default_name = "Personal Workbench" if kind == "event" else "首选清单"
+        target = next((row for row in targets if row["id"] == default_id), None)
+        if target:
+            return target
+        if kind == "task":
+            return {"id": "@preferred", "name": default_name}
+        return next((row for row in targets if row["name"] == default_name), None)
+    fallbacks = ("个人安排", "个人生活") if kind == "event" else ("我的任务",)
+    return next((row for name in fallbacks for row in targets if row["name"] == name),
+                targets[0] if targets else None)
 
 
 def schedule_row_from_record(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -525,8 +595,20 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
     items.extend(local_tasks)
 
 
+def _google_updated_ts(value: Any) -> float:
+    if not isinstance(value, str) or not value.strip():
+        return 0.0
+    try:
+        parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.timestamp()
+
+
 def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dict[str, Any]:
-    warnings: List[str] = [GOOGLE_CONFIG_ERROR] if GOOGLE_CONFIG_ERROR else []
+    warnings: List[str] = [google_sync_config_error()] if google_sync_config_error() else []
     has_google = google_available()
     if TEST_MODE:
         events: List[Dict[str, Any]] = []
@@ -553,7 +635,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
                     and (not orca_has or (now - orca_ts) >= 180.0))
             )
             if is_stale:
-                trigger_remote_refresh_async(include_drive=(google_ts == 0.0))
+                trigger_remote_refresh_async(include_drive=True)
 
     if PORTABLE:
         if not get_gcalendar_bin():
@@ -581,6 +663,27 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             calendar_fetch_status = {}
         dirty = False
 
+        stamp = workbench_now().strftime("%m-%d %H:%M")
+
+        def _note_once(project: Dict[str, Any], text: str) -> None:
+            text = (text or "").strip()
+            if not text:
+                return
+            done = project.setdefault("completed", [])
+            if text not in done:
+                done.append(text)
+
+        def _resolve_text(local_value: Any, remote_value: Any, *, remote_newer: bool):
+            local_text = str(local_value or "").strip()
+            remote_text = str(remote_value or "").strip()
+            if not remote_text:
+                return local_text, ""
+            if not local_text or local_text == remote_text:
+                return remote_text, ""
+            if remote_newer:
+                return remote_text, local_text
+            return local_text, remote_text
+
         for p in projects:
             ls = p.get("linked_source")
             if not isinstance(ls, dict) or ls.get("local") or p.get("status") in {"archived", "deprecated"}:
@@ -595,6 +698,27 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             remote_notes = (src.get("description") or "") if kind == "event" else (src.get("notes") or "")
             remote_loc = src.get("location", "") if kind == "event" else ""
             remote_src_name = src.get("cal_name", "") if kind == "event" else src.get("list_title", "")
+            last_synced = float(ls.get("last_synced_at") or 0.0)
+            remote_updated = _google_updated_ts(src.get("updated"))
+            remote_newer = remote_updated > last_synced
+
+            remote_summary = str(src.get("summary") or "").strip()
+            if (remote_summary and remote_summary != "(无标题)"
+                    and (remote_newer or not last_synced)
+                    and remote_summary != p.get("name")):
+                p["name"] = remote_summary
+                dirty = True
+
+            if kind == "task":
+                due_day = str(remote_due or "")[:10]
+                if due_day != str(p.get("deadline_at") or ""):
+                    p["deadline_at"] = due_day
+                    dirty = True
+            else:
+                remote_end = str(src.get("raw_end") or "")
+                if remote_end and remote_end != str(ls.get("end_at") or ""):
+                    ls["end_at"] = remote_end
+                    dirty = True
 
             if (
                 remote_due != ls.get("due_at")
@@ -606,27 +730,57 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
                 ls["source_name"] = remote_src_name
                 dirty = True
 
-            if (time.time() - float(ls.get("last_synced_at") or 0.0)) < 20.0:
+            if kind == "task" and src.get("status") == "completed" and not ls.get("reopen_remote_pending"):
+                if p.get("status") not in {"done", "archived", "deprecated"}:
+                    p["status"] = "done"
+                    _note_once(p, f"{stamp} Google Tasks 已完成，自动标记完成")
+                    dirty = True
+                if not ls.get("remote_completed"):
+                    ls["remote_completed"] = True
+                    dirty = True
+
+            if (time.time() - last_synced) < 20.0:
                 continue
 
             if remote_notes.strip() and remote_notes != ls.get("last_remote_notes", ""):
                 parsed = parse_structured_notes(remote_notes)
-                if parsed["background"]:
-                    p["background"] = parsed["background"]
-                if parsed["goal"]:
-                    p["goal"] = parsed["goal"]
+                new_background, lost_background = _resolve_text(
+                    p.get("background"), parsed["background"], remote_newer=remote_newer)
+                if lost_background:
+                    _note_once(p, f"{stamp} Google 端更新，覆盖前的背景：{lost_background}")
+                if new_background != (p.get("background") or ""):
+                    p["background"] = new_background
+                    dirty = True
+                new_goal, lost_goal = _resolve_text(
+                    p.get("goal"), parsed["goal"], remote_newer=remote_newer)
+                if lost_goal:
+                    _note_once(p, f"{stamp} Google 端更新，覆盖前的目标：{lost_goal}")
+                if new_goal != (p.get("goal") or ""):
+                    p["goal"] = new_goal
+                    dirty = True
                 comp = p.setdefault("completed", [])
                 for item in parsed["progress"]:
                     if item not in comp:
                         comp.append(item)
-                if parsed["blockers"] and parsed["blockers"] != (p.get("blockers") or []):
-                    graph = reconcile_legacy_updates_into_graph(p.get("action_graph"), blockers=parsed["blockers"], replace_blockers=True, fallback_next=p.get("next_actions"), fallback_blockers=p.get("blockers"))
-                    p["action_graph"] = graph
-                    p["next_actions"], p["blockers"] = project_graph_to_legacy_fields(graph)
+                        dirty = True
+                local_blockers = [str(b).strip() for b in (p.get("blockers") or []) if str(b).strip()]
+                remote_blockers = [str(b).strip() for b in (parsed["blockers"] or []) if str(b).strip()]
+                if remote_blockers and remote_blockers != local_blockers:
+                    if not local_blockers or remote_newer:
+                        overwritten = "；".join(local_blockers)
+                        if overwritten:
+                            _note_once(p, f"{stamp} Google 端更新，覆盖前的卡点：{overwritten}")
+                        graph = reconcile_legacy_updates_into_graph(p.get("action_graph"), blockers=remote_blockers, replace_blockers=True, fallback_next=p.get("next_actions"), fallback_blockers=p.get("blockers"))
+                        p["action_graph"] = graph
+                        p["next_actions"], p["blockers"] = project_graph_to_legacy_fields(graph)
+                        dirty = True
+                    else:
+                        _note_once(p, f"{stamp} Google 端卡点已保留在 Google：{'；'.join(remote_blockers)}")
                 if parsed.get("local_file_path") and not p.get("local_file_path"):
                     p["local_file_path"] = parsed["local_file_path"]
                     if not p.get("workspace_dir") and Path(parsed["local_file_path"]).is_dir():
                         p["workspace_dir"] = parsed["local_file_path"]
+                    dirty = True
                 ls["last_remote_notes"] = remote_notes
                 dirty = True
 
@@ -703,6 +857,11 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "projects": out_projects,
         "assistant_agents": assistant_agents,
         "calendar_events": events,
+        "google_containers": google_containers(preferences, cached_only=local_only),
+        "google_source_category_map": preferences["google_source_category_map"],
+        "skip_delete_remote_confirm": preferences["skip_delete_remote_confirm"],
+        "drive_upload_attachments": preferences["drive_upload_attachments"],
+        "drive_attachment_max_mb": preferences["drive_attachment_max_mb"],
         "tasks": tasks_data,
         "human_brief": human_brief,
         "messages_mode": "auto" if (
@@ -1186,8 +1345,8 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
         cache_item: Optional[Dict[str, Any]] = None
         remote_available = bool(gcal_bin and cal_by_name) if kind == "event" else google_tasks_available()
         local = (bool(item.get("local_only")) or not remote_available) and (PORTABLE or allow_local_fallback)
-        if GOOGLE_CONFIG_ERROR and not local:
-            return {"idx": idx, "error": GOOGLE_CONFIG_ERROR}
+        if google_sync_config_error() and not local:
+            return {"idx": idx, "error": google_sync_config_error()}
 
         if local:
             due_for_card = _normalize_iso_datetime(start_at) if kind == "event" else due_at[:10]
@@ -1665,8 +1824,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         _, _, g_warnings, google_ts = get_cached_google_data()
         warnings: List[str] = list(g_warnings)
-        if GOOGLE_CONFIG_ERROR and GOOGLE_CONFIG_ERROR not in warnings:
-            warnings.append(GOOGLE_CONFIG_ERROR)
+        if google_sync_config_error() and google_sync_config_error() not in warnings:
+            warnings.append(google_sync_config_error())
         with CACHE_LOCK:
             for msg in SYNC_ERRORS.values():
                 if msg and msg not in warnings:
@@ -1683,7 +1842,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
-        allow_oauth_callback = PORTABLE and parsed.path == "/api/setup/google-callback"
+        allow_oauth_callback = parsed.path == CALLBACK_PATH
         if not self.trusted_local(allow_cross_site=allow_oauth_callback):
             self.send_json(403, {"error": "请通过本机工作台地址访问"})
             return
@@ -1693,19 +1852,18 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         ):
             self.send_json(403, {"error": "私用档位禁用安装向导与自动更新"})
             return
-        if PORTABLE and parsed.path == "/api/setup":
+        if PORTABLE and parsed.path in {"/api/setup", "/api/settings"}:
             self.send_json(200, onboarding_status())
             return
         if not PORTABLE and parsed.path == "/api/settings":
             self.send_json(200, private_status())
             return
-        if PORTABLE and parsed.path == "/api/setup/google-callback":
+        if allow_oauth_callback:
             connected = finish_google(urllib.parse.parse_qs(parsed.query))
             self.send_response(303)
             self.send_header("Location", "/?google=" + ("connected" if connected else "failed"))
             self.end_headers()
             if connected:
-                CALENDARS.clear()
                 trigger_remote_refresh_async(include_drive=True)
             return
         if parsed.path == "/api/health":
@@ -1823,7 +1981,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(403, {"error": "Invalid CSRF token."})
             return
         parsed = urllib.parse.urlparse(self.path)
-        installation_route = (
+        google_preferences_route = parsed.path in {"/api/setup/google-preferences", "/api/settings/google-preferences"}
+        installation_route = google_preferences_route or (
             parsed.path.startswith("/api/setup/") or parsed.path == "/api/update"
             if PORTABLE else parsed.path.startswith("/api/settings/")
         )
@@ -1835,21 +1994,21 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             self.send_json(400, {"error": "无法读取请求"})
             return
-        if not PORTABLE and (
+        if not PORTABLE and not google_preferences_route and (
             parsed.path == "/api/setup" or parsed.path.startswith("/api/setup/")
             or parsed.path == "/api/update"
         ):
             self.send_json(403, {"error": "私用档位禁用安装向导与自动更新"})
             return
-        if GOOGLE_CONFIG_ERROR and parsed.path == "/api/source/update":
-            self.send_json(503, {"error": GOOGLE_CONFIG_ERROR})
+        if google_sync_config_error() and parsed.path == "/api/source/update":
+            self.send_json(503, {"error": google_sync_config_error()})
             return
-        if PORTABLE and installation_route:
+        if google_preferences_route or (PORTABLE and installation_route):
             self.handle_installation_request(parsed.path, body)
             return
         if installation_route:
             action = parsed.path.removeprefix("/api/settings/")
-            if action not in {"messages", "ai", "orca", "credential", "timezone", "brief", "install-skill"}:
+            if action not in {"messages", "ai", "orca", "credential", "timezone", "brief", "install-skill", "google-oauth"}:
                 self.send_json(403, {"error": "私用设置不提供此操作"})
                 return
             self.handle_installation_request(parsed.path, body)
@@ -1954,8 +2113,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         raise
                     # 每日静默检查属于尽力而为，源不可达时降级为无更新，不报错。
                     result = {"available": False, "source_error": str(exc)[:200]}
-            elif action == "google":
+            elif action in {"google", "google-oauth"}:
                 result = begin_google(body)
+                if body.get("enabled") is False:
+                    trigger_remote_refresh_async(include_drive=True)
             elif action == "install-wechat-collector":
                 if TEST_MODE:
                     self.send_json(403, {"error": "隔离测试实例禁用工具安装"})
@@ -1970,6 +2131,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 result = install_skill(str(body.get("target_root") or ""))
             else:
                 result = save_step(action, body)
+                if action == "google-preferences" and result.get("drive_upload_attachments") is True:
+                    sync_projects_to_drive_async()
                 if action == "schedule" and body.get("mode") == "google":
                     trigger_remote_refresh_async(include_drive=True)
             self.send_json(200, {"ok": True, **result})
@@ -2319,24 +2482,21 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         item.setdefault("location", "")
         notes = schedule_notes(item)
 
-        if PORTABLE:
-            targets = onboarding_settings()["google"]
-            if kind == "event":
-                container_id = str(targets["calendar"])
-                container_name = "Personal Workbench"
-            else:
-                preferred = targets["tasks"]
-                container_id = str(preferred) if isinstance(preferred, str) and preferred else "@preferred"
-                container_name = "我的任务"
+        pinned = previous.get("request")
+        if pinned:
+            container_id, container_name = pinned["container_id"], pinned["container_name"]
         else:
-            target = resolve_schedule_target(kind, item["category"],
-                                             "" if retry_local_id else str(body.get("container_name") or ""))
-            if (retry_local_id and not previous.get("request") and
-                    target and SOURCE_CATEGORY_MAP.get(target["name"]) != item["category"]):
+            container_id = "" if retry_local_id else str(body.get("container_id") or "").strip()
+            container_name = "" if retry_local_id else str(body.get("container_name") or "").strip()
+            target = resolve_schedule_target(kind, item["category"], container_name, container_id)
+            if (retry_local_id and target and map_source_to_category(
+                    target["name"], get_categories(load_json(PROJECTS_JSON)),
+                    container_id=target["id"], kind=kind) != item["category"]):
                 self.send_json(409, {"error": "请先核对原分类对应的 Google 写入目标"})
                 return
             if not target:
-                self.send_json(503, {"error": "未找到可写入的 Google 目标，请检查同步配置后重试"})
+                self.send_json(409 if container_id or container_name else 503,
+                               {"error": "未找到可写入的 Google 目标，请检查同步配置后重试"})
                 return
             container_id, container_name = target["id"], target["name"]
 
@@ -2356,14 +2516,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                    "--description", notes, "--location", item["location"], "--json"]
             if len(start_at) == 10:
                 cmd.append("--all-day")
-            elif PORTABLE:
+            elif uses_google_oauth():
                 zone = getattr(effective_time_zone(), "key", None)
                 if zone:
                     cmd.extend(["--time-zone", zone])
         else:
             cmd = [PYTHON_EXE, str(GTASKS_CLI), "add", "--list", container_id,
                    "--title", item["name"], "--due", item["deadline_at"], "--notes", notes]
-            if PORTABLE:
+            if uses_google_oauth():
                 cmd.append("--existing-list")
 
         request = {"kind": kind, "name": item["name"], "category": item["category"], "notes": notes,
@@ -2550,6 +2710,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         sync_location_pending = False
         saved_project_copy: Optional[Dict[str, Any]] = None
         deleted_id: Optional[str] = None
+        deleted_remote = None
         local_items = previous_local_items = None
         updated_at = ""
         with STATE_LOCK:
@@ -2614,7 +2775,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 lp_val = (body.get("workspace_dir") or body.get("local_file_path") or parsed.get("local_file_path") or "").strip()
                 new_item = {
                     "id": pid,
-                    "category": (body.get("category") or "").strip() or map_source_to_category(source_name, categories),
+                    "category": (body.get("category") or "").strip() or map_source_to_category(
+                        source_name, categories, container_id=container_id, kind=kind),
                     "name": summary,
                     "status": (body.get("status") or "in_progress"),
                     "background": str(body.get("background") or parsed["background"]),
@@ -2652,6 +2814,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if existing:
                     self.send_json(200, {"ok": True, "id": pid, "project": existing})
                     return
+                if isinstance(doc.get("deleted_projects"), dict):
+                    doc["deleted_projects"].pop(pid, None)
                 ws_dir = str(body.get("workspace_dir") or "").strip()
                 lp_val = str(body.get("local_file_path") or ws_dir).strip()
                 new_item = {
@@ -2707,13 +2871,48 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 target = next((p for p in projects if p.get("id") == pid), None)
                 if not target:
                     if action == "delete":
+                        record_project_deletion(doc, pid)
+                        doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
+                        atomic_write_json(PROJECTS_JSON, doc)
+                        atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
                         self.send_json(200, {"ok": True, "id": pid, "deleted_id": pid})
                         return
                     self.send_json(404, {"error": f"Project not found: {pid}"})
                     return
-                if action in {"dismiss_proposed", "delete"}:
+                previous_status = target.get("status")
+                if action in {"dismiss_proposed", "delete", "unlink_source"}:
+                    if action == "delete":
+                        source = target.get("linked_source") or {}
+                        kind, item_id, container_id = (source.get(key) for key in ("kind", "item_id", "container_id"))
+                        remote_bound = (
+                            isinstance(source, dict) and not source.get("local")
+                            and not source.get("calendar_event_deleted")
+                            and kind in {"event", "task"} and item_id and container_id
+                        )
+                        if remote_bound:
+                            if body.get("delete_google_source") is True and body.get("google_source") \
+                                    and body.get("google_source") != [kind, item_id, container_id]:
+                                self.send_json(409, {"error": "卡片关联的 Google 来源已变化，请刷新后重试。"})
+                                return
+                            if kind == "task" and any(
+                                project.get("id") != pid and
+                                all((project.get("linked_source") or {}).get(key) == source[key]
+                                    for key in ("kind", "item_id", "container_id"))
+                                for project in projects
+                            ):
+                                self.send_json(409, {"error": "该待办仍关联其他卡片，请先解除关联。"})
+                                return
+                            status_code, error = delete_google_source(kind, item_id, container_id)
+                            if error and body.get("force_local_only") is not True:
+                                self.send_json(502, {"error": error, "remote_delete_failed": True})
+                                return
+                            if not error:
+                                if kind == "event":
+                                    _mark_calendar_binding_deleted(projects, item_id, container_id)
+                                deleted_remote = kind, item_id, container_id
                     projects[:] = [p for p in projects if p.get("id") != pid]
                     deleted_id = pid
+                    record_project_deletion(doc, pid)
                 else:
                     if "name" in body and body["name"]:
                         target["name"] = body["name"].strip()
@@ -2723,6 +2922,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                             req_status = "needs_verification"
                             coerced_to_verify = True
                         target["status"] = req_status
+                        req_source = target.get("linked_source")
+                        if (
+                            isinstance(req_source, dict) and not req_source.get("local")
+                            and req_source.get("kind") == "task"
+                            and previous_status in {"done", "archived"}
+                            and req_status not in {"done", "archived", "deprecated"}
+                        ):
+                            req_source["remote_completed"] = False
+                            req_source["reopen_remote_pending"] = True
                     if "category" in body and body["category"]:
                         target["category"] = body["category"]
                     if "background" in body and body["background"] is not None:
@@ -2803,6 +3011,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         )
                         if complete_pending:
                             ls["remote_completed"] = True
+                            ls["reopen_remote_pending"] = False
                         sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
                         if complete_pending:
                             sync_source_target["linked_source"]["complete_remote_pending"] = True
@@ -2862,7 +3071,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 atomic_write_json(PROJECTS_JSON, doc)
                 atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
 
+        if deleted_remote:
+            remove_cached_google_source(*deleted_remote)
         sync_projects_to_drive_async()
+        if saved_project_copy is not None and onboarding_settings().get("drive_upload_attachments"):
+            sync_card_attachments_to_drive_async(saved_project_copy)
         if not TEST_MODE and isinstance(saved_project_copy, dict):
             ls_saved = saved_project_copy.get("linked_source")
             if isinstance(ls_saved, dict) and ls_saved.get("item_id") and not ls_saved.get("local"):
@@ -2947,9 +3160,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if list_id == "local":
             self.complete_local_schedule_task(str(task_id))
             return
-        if TEST_MODE or GOOGLE_CONFIG_ERROR:
+        if TEST_MODE or google_sync_config_error():
             self.send_json(403 if TEST_MODE else 503, {
-                "error": GOOGLE_CONFIG_ERROR or "隔离测试实例禁用远端任务操作"})
+                "error": google_sync_config_error() or "隔离测试实例禁用远端任务操作"})
             return
         if not google_tasks_available():
             self.send_json(409, {"error": "Google Tasks 未连接"})
@@ -3408,7 +3621,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                 cmd.extend(["--end", e_val])
             if len(start_at) == 10:
                 cmd.append("--all-day")
-            elif PORTABLE and (zone := getattr(effective_time_zone(), "key", None)):
+            elif uses_google_oauth() and (zone := getattr(effective_time_zone(), "key", None)):
                 cmd.extend(["--time-zone", zone])
             rc, out, err = run_cmd(cmd, timeout=25)
             if rc != 0:
@@ -3491,8 +3704,8 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
         if TEST_MODE:
             self.send_json(403, {"error": "隔离预览禁止删除 Google 记录。"})
             return
-        if GOOGLE_CONFIG_ERROR:
-            self.send_json(503, {"error": GOOGLE_CONFIG_ERROR})
+        if google_sync_config_error():
+            self.send_json(503, {"error": google_sync_config_error()})
             return
 
         # Calendar 日程允许删除，但保留卡片与来源关系并显示删除提示；Tasks
@@ -3508,27 +3721,9 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
             self.send_json(409, {"error": "请先在已绑定的卡片中解除日程关联，再删除来源记录。"})
             return
 
-        if kind == "event":
-            gcal_bin = get_gcalendar_bin()
-            if not gcal_bin:
-                self.send_json(409, {"error": "Google Calendar 未连接，远端记录未删除。"})
-                return
-            cmd = [gcal_bin, "mutate", "delete", item_id, "--cal", container_id]
-            failure = "Google Calendar 删除失败，远端记录和工作台状态均已保留。请检查连接与权限后重试。"
-        else:
-            if not google_tasks_available():
-                self.send_json(409, {"error": "Google Tasks 未连接，远端记录未删除。"})
-                return
-            cmd = [PYTHON_EXE, str(GTASKS_CLI), "delete", "--list", container_id, "--task-id", item_id]
-            failure = "Google Tasks 删除失败，远端记录和工作台状态均已保留。请检查连接与权限后重试。"
-        try:
-            rc, _out, _err = run_cmd(cmd, timeout=30)
-        except OSError as exc:
-            LOGGER.warning("Google source delete command could not start: %s", type(exc).__name__)
-            self.send_json(502, {"error": failure})
-            return
-        if rc != 0:
-            self.send_json(502, {"error": failure})
+        status_code, error = delete_google_source(kind, item_id, container_id)
+        if error:
+            self.send_json(status_code, {"error": error})
             return
 
         if kind == "event" and bound:
@@ -3546,21 +3741,7 @@ Google Tasks：{json.dumps(compact_tasks, ensure_ascii=False)}
                 self.send_json(500, {"error": "Google 日程已删除，但关联卡片提示未能保存；请刷新同步状态后重试。"})
                 return
 
-        with CACHE_LOCK:
-            if kind == "event":
-                deleted_ids = GOOGLE_CACHE.setdefault("deleted_calendar_ids", [])
-                if item_id not in deleted_ids:
-                    deleted_ids.append(item_id)
-                GOOGLE_CACHE["calendar_events"] = [
-                    row for row in GOOGLE_CACHE.get("calendar_events", [])
-                    if str(row.get("id") or "") != item_id
-                ]
-            else:
-                task_data = GOOGLE_CACHE.setdefault("tasks_data", {"counts": {}, "items": []})
-                task_data["items"] = [row for row in task_data.get("items", [])
-                                       if str(row.get("id") or "") != item_id]
-                task_data["counts"] = _recompute_task_counts(task_data["items"])
-        save_remote_cache_to_disk()
+        remove_cached_google_source(kind, item_id, container_id)
         if kind == "event" and bound:
             try:
                 sync_projects_to_drive_async()
@@ -3778,8 +3959,8 @@ def main() -> None:
         raise SystemExit(f"Cannot bind {host}:{PORT}: {reason}. {hint}") from exc
     with server:
         setup_logging()
-        if GOOGLE_CONFIG_ERROR:
-            LOGGER.error("%s", GOOGLE_CONFIG_ERROR)
+        if google_sync_config_error():
+            LOGGER.error("%s", google_sync_config_error())
         cleanup_stale_tmp_files()
         if not PROJECTS_JSON.exists():
             initial_state = {"version": "2.0", "categories": get_categories({}), "projects": []}
