@@ -34,6 +34,14 @@ LEDGER_VERSION = "1.0"
 INACTIVE_STATUSES = {"done", "archived", "deprecated"}
 
 _NORMALIZE_RE = re.compile(r"[\s\u3000,，.。、;；:：!！?？\-—_/\\()（）\[\]【】\"'“”‘’]+")
+# 失败原因分类：回执要能一眼分清「模型超时」和「别的错误」，不能都写成超时。
+_TIMEOUT_HINTS = ("超时", "timeout", "timed out")
+
+
+def failure_kind(reason: Any) -> str:
+    """把失败原因归成 timeout / other，供回执与界面区分展示。"""
+    text = str(reason or "").lower()
+    return "timeout" if any(hint in text for hint in _TIMEOUT_HINTS) else "other"
 
 
 def receipt_path(raw_path: Path) -> Path:
@@ -167,6 +175,9 @@ def plan_actions(
 
     plan: Dict[str, Any] = {"append": [], "create": [], "skipped": []}
     seen_keys: Set[str] = set()
+    # 跨片去重：同一条候选可能在两片里各出现一次，source_key 不同但仍是同一件事。
+    # 这里按「模式 + 目标卡 + 归一标题」再拦一道，避免分片把同一件事建成两张卡。
+    seen_identities: Set[str] = set()
 
     for index, proposal in enumerate(proposals):
         if not isinstance(proposal, dict):
@@ -176,6 +187,8 @@ def plan_actions(
         kind = "event" if str(proposal.get("kind") or "").strip().lower() == "event" else "task"
         mode = ("append" if str(proposal.get("mode") or "").strip().lower() == "append"
                 and str(proposal.get("target_project_id") or "").strip() else "create")
+        identity = f"{mode}|{str(proposal.get('target_project_id') or '').strip() if mode == 'append' else ''}" \
+                   f"|{normalize_name(summary)}"
 
         def skip(reason: str) -> None:
             key = candidate_key(source_key, summary)
@@ -193,10 +206,14 @@ def plan_actions(
                 skip("指定的目标卡片不存在或已归档，改动留待人工处理")
                 continue
             key = candidate_key(source_key, summary)
+            if identity in seen_identities:
+                skip("同轮重复候选（含跨片重复），跳过重复")
+                continue
             if key in applied_keys or key in _card_applied_keys(target) or key in seen_keys:
                 skip("同轮已落地，跳过重复")
                 continue
             seen_keys.add(key)
+            seen_identities.add(identity)
             plan["append"].append(_append_entry(proposal, target, source_key, "明确指代"))
             continue
 
@@ -221,10 +238,14 @@ def plan_actions(
             continue
 
         key = candidate_key(source_key, summary)
+        if identity in seen_identities:
+            skip("同轮重复候选（含跨片重复），跳过重复建卡")
+            continue
         if key in applied_keys or key in seen_keys:
             skip("同轮已落地，跳过重复建卡")
             continue
         seen_keys.add(key)
+        seen_identities.add(identity)
         plan["create"].append({
             "action": "create",
             "candidate_key": key,
@@ -304,6 +325,28 @@ def _write_receipt(raw_path: Path, receipt: Dict[str, Any]) -> None:
     atomic_write_json(receipt_path(raw_path), receipt)
 
 
+def _analysis_receipt_fields(analyzed: Dict[str, Any]) -> Dict[str, Any]:
+    """把「分片分析」的结果整理进回执：整体状态 + 每片成败 + 失败属于超时还是别的错误。"""
+    chunks = analyzed.get("chunks") if isinstance(analyzed.get("chunks"), dict) else {}
+    failures = [row for row in (analyzed.get("chunk_failures") or []) if isinstance(row, dict)]
+    return {
+        "status": str(analyzed.get("status") or ("success" if analyzed.get("ok") else "failed")),
+        "chunks": {
+            "total": int(chunks.get("total") or 0),
+            "succeeded": int(chunks.get("succeeded") or 0),
+            "failed": int(chunks.get("failed") or 0),
+        },
+        "chunk_failures": [
+            {
+                "chunk": row.get("chunk"),
+                "reason": str(row.get("reason") or "")[:200],
+                "kind": str(row.get("kind") or failure_kind(row.get("reason"))),
+            }
+            for row in failures
+        ],
+    }
+
+
 def record_failure(raw_path: Path, reason: str, *, now: Optional[dt.datetime] = None) -> Dict[str, Any]:
     """分析或落地整体失败时的兜底回执：不建卡不改卡，但如实留下原因。"""
     raw_path = Path(raw_path)
@@ -315,8 +358,12 @@ def record_failure(raw_path: Path, reason: str, *, now: Optional[dt.datetime] = 
         "md_path": str(raw_path),
         "source_log": log_label(raw_path),
         "model_ok": False,
+        "status": "failed",
+        "chunks": {"total": 0, "succeeded": 0, "failed": 0},
+        "chunk_failures": [],
         "created": [], "updated": [], "skipped": [],
-        "failures": [{"source_key": "", "summary": "", "reason": str(reason or "未知原因")[:200]}],
+        "failures": [{"source_key": "", "summary": "", "reason": str(reason or "未知原因")[:200],
+                      "kind": failure_kind(reason)}],
         "new_count": 0, "updated_count": 0,
     }
     _write_receipt(raw_path, receipt)
@@ -350,11 +397,20 @@ def execute(
         "failures": [],
         "new_count": 0, "updated_count": 0,
     }
+    receipt.update(_analysis_receipt_fields(analyzed))
+    # 分片里失败的那几片要先于逐条失败展示：它们是这轮「部分成功」的原因。
+    receipt["failures"] = [
+        {"source_key": "", "summary": "", "reason": row["reason"], "kind": row["kind"],
+         "chunk": row["chunk"]}
+        for row in receipt["chunk_failures"]
+    ]
 
     if not analyzed.get("ok"):
+        receipt["status"] = "failed"
         receipt["failures"].append({
             "source_key": "", "summary": "",
             "reason": str(analyzed.get("error") or "模型未返回可用结果")[:200],
+            "kind": str(analyzed.get("failure_kind") or failure_kind(analyzed.get("error"))),
         })
         _write_receipt(raw_path, receipt)
         return receipt
@@ -377,9 +433,11 @@ def execute(
     try:
         result = apply(items) or {}
     except Exception as exc:  # noqa: BLE001 - 落地失败只记账，不打断采集与日报
+        receipt["status"] = "failed"
         receipt["failures"].append({
             "source_key": "", "summary": "",
             "reason": f"自动落地整体失败：{type(exc).__name__}",
+            "kind": "other",
         })
         _write_receipt(raw_path, receipt)
         return receipt
