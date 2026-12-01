@@ -2466,6 +2466,20 @@ function showImportProposals(proposals, message, session) {
   }
 }
 
+function wechatAutoApplyText(auto) {
+  const parts = [`采集完成：主归档已整理，自动新增 ${auto.new_count} 张、更新 ${auto.updated_count} 张卡片。`];
+  if (auto.skipped_count) parts.push(`另有 ${auto.skipped_count} 条候选留待人工确认。`);
+  const failures = Array.isArray(auto.failures) ? auto.failures : [];
+  if (failures.length) {
+    const timeout = failures.filter((row) => row.kind === "timeout").length;
+    const detail = failures[0].reason || "原因未记录";
+    parts.push(timeout
+      ? `有 ${failures.length} 段记录因模型超时未能分析（${detail}），其余记录已落地。`
+      : `有 ${failures.length} 段记录分析失败（${detail}）。`);
+  }
+  return parts.join("");
+}
+
 function setWechatCollectStatus(msg, type = "info") {
   const box = $("wechat-collect-status");
   if (!box) return;
@@ -2916,7 +2930,18 @@ $("btn-collect").addEventListener("click", async () => {
       await loadOverview(false, { localOnly: true });
       syncWechatCollectionRange();
       await loadWechatLogsIntoImportModal();
-      if (res.total_messages > 0 && res.md_path) {
+      const auto = res.wechat_auto_apply;
+      if (auto && auto.automation) {
+        // 服务端已按定时任务同一条链条自动落地，卡片此刻就在板上；
+        // 这里不再弹候选清单，免得同一件事被人工再纳管一遍。
+        setWechatCollectStatus(wechatAutoApplyText(auto), auto.status === "failed" ? "error" : "success");
+        showToast(
+          auto.new_count || auto.updated_count
+            ? `已自动新增 ${auto.new_count} 张、更新 ${auto.updated_count} 张卡片`
+            : "自动整理已完成：本轮无需新增卡片",
+          auto.status === "failed" ? "warn" : "success",
+        );
+      } else if (res.total_messages > 0 && res.md_path) {
         setWechatCollectStatus(`已采集 ${res.total_messages} 条消息，正在识别候选卡…`, "info");
         btn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>AI 分析中…`;
         const aiRes = await apiPost("/api/wechat/analyze-proposals", { md_path: res.md_path });
