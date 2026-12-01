@@ -841,7 +841,7 @@ function renderOrcaAgentCompat() {
       noteEl.hidden = !blocked.length;
       noteEl.textContent = blocked.length
         ? `Orca 直发不可用：${blocked.map(([key, entry]) =>
-          `${key}（${ORCA_STATE_LABEL[entry.state] || entry.state}）`).join("、")}。这些助手仍可用「本机 Agent 聊天框」或 Pachat 派单。`
+          `${key}（${ORCA_STATE_LABEL[entry.state] || entry.state}）`).join("、")}。这些助手仍可用「本机 Agent 聊天框」派单。`
         : "";
     }
   }
@@ -859,7 +859,7 @@ function renderOrcaAgentCompat() {
   }).join("");
   const summary = compat.available?.length
     ? `当前可由 Orca 直发：${escape(compat.available.join("、"))}。`
-    : "当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」或 Pachat。";
+    : "当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」。";
   box.innerHTML = `<p class="paper-note">${escape(summary)}</p><ul class="orca-agent-compat-list">${rows}</ul>`;
 }
 

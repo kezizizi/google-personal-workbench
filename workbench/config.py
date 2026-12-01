@@ -334,7 +334,7 @@ ORCA_AGENT_CLI_HINTS = {
     "Kimi": "kimi（或 kimi-code）",
 }
 # 不走 Orca 直发时仍可用的渠道（禁用组合时不要丢掉这些选择）。
-ORCA_FALLBACK_CHANNELS = ["本机 Agent 聊天框", "复制任务包手动粘贴", "Pachat 群聊"]
+ORCA_FALLBACK_CHANNELS = ["本机 Agent 聊天框", "复制任务包手动粘贴"]
 
 AGENT_CAPABILITY_BRIEF = {
     "Antigravity": "本机工程与集成中枢：可读写本机文件、执行脚本/Skill、`todocx`/`pptx` 自动化、汇总验收并调用 `workbench-ops` 写回 Drive 与日历。",
