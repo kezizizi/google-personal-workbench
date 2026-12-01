@@ -1541,21 +1541,12 @@ function renderOrcaCompatNote() {
   const note = $("dispatch-agent-compat");
   if (!note) return;
   const ch = $("dispatch-channel").value;
-  const doc = orcaCompatDoc();
-  const probeNotReady = (doc?.orca?.probe_state || "") !== "ok";
   if (ch !== "orca") {
-    // 非「Orca 直发」通道：探测未成功时也提示打开 Orca 桌面端，但不改变当前通道选择。
-    if (!probeNotReady) {
-      note.textContent = "";
-      note.classList.add("hidden");
-      return;
-    }
-    note.innerHTML = `<span>${escapeHtml("Orca 桌面端当前未连接；如需 Orca 直发，请打开 Orca 桌面端后点「重新检测」。")}</span>
-    <button type="button" class="btn btn-subtle btn-sm" data-orca-compat-refresh>重新检测</button>`;
-    note.classList.remove("hidden");
-    note.classList.add("is-warn");
+    note.textContent = "";
+    note.classList.add("hidden");
     return;
   }
+  const doc = orcaCompatDoc();
   const available = orcaAvailableAgents();
   const probeMessage = doc?.orca?.probe_message || "";
   const blocked = STATE.selectedAgents.map((a) => [a, agentCompat(a)])
