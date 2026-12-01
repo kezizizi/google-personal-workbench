@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BOOTSTRAP = ("setup.py", "updater.py", "初始化配置.bat", "检查更新.bat")
 TEMPLATES = ("config/agent_routing.example.json", "config/dispatch_prompt.md")
 MODULES = ("action_graph", "attachment_binder", "commercial_google", "config", "dispatch_history",
-           "dsh_dispatch", "google_sync", "llm_service", "onboarding", "orca_service",
-           "server", "storage", "system_picker")
+           "dsh_dispatch", "google_health", "google_sync", "llm_service", "onboarding", "orca_service",
+           "server", "storage", "system_picker", "wechat_auto_apply")
 STATIC = ("action_canvas.js", "app.js", "icons.js", "index.html", "onboarding.css", "onboarding.js", "styles.css", "time_zone.js")
 PUBLIC_APP = ("workbench/orca_models.json", "workbench/timezones.zip",
               *("workbench/static/" + name for name in STATIC))
@@ -81,8 +81,12 @@ def main():
     else:
         for name in SOURCE_APP:
             add_file(app, ROOT / name, name, ROOT)
+    add_file(app, ROOT / "LICENSE", "licenses/LICENSE", ROOT)
+    add_file(app, ROOT / "NOTICE", "licenses/NOTICE", ROOT)
     add_file(app, ROOT / "VERSION", "VERSION", ROOT)
     entries = {"app/" + name: path for name, path in app.items()}
+    for name in ("LICENSE", "NOTICE"):
+        add_file(entries, ROOT / name, name, ROOT)
     for name in (*BOOTSTRAP, *TEMPLATES, "RELEASE_README.md"):
         add_file(entries, ROOT / name, "README.md" if name == "RELEASE_README.md" else name, ROOT)
     add_file(entries, ROOT / "workbench/register_startup.ps1", "register_startup.ps1", ROOT)

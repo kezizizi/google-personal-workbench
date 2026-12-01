@@ -1,0 +1,24 @@
+Personal Workbench
+Copyright 2026 the Personal Workbench contributors
+
+This product includes or is distributed with the following third-party
+components. Their respective licenses and notices apply to those components.
+
+Python
+  Python Software Foundation License (PSF License).
+  https://docs.python.org/3/license.html
+
+PyInstaller
+  GPL-2.0-or-later. PyInstaller's bootloader is distributed under a special
+  exception permitting distribution of applications bundled with the
+  bootloader without applying the GPL to the bundled application. See the
+  PyInstaller license and bootloader exception:
+  https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt
+
+Nuitka
+  Apache License 2.0.
+  https://github.com/Nuitka/Nuitka/blob/develop/LICENSE.txt
+
+IANA time zone database (tzdata)
+  Distributed in workbench/timezones.zip. Public Domain.
+  https://www.iana.org/time-zones
