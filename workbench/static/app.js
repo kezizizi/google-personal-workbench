@@ -40,7 +40,7 @@ let STATE = {
   activeCat: "all",
   searchQuery: "",
   selectedProjectId: null,
-  selectedAgents: ["ChatGPT"],
+  selectedAgents: [],
   warningsDismissed: false,
   dragItem: null,
   wechatProposals: [],
@@ -1177,7 +1177,7 @@ function openProjectDrawer(pid, defaultTab = "progress") {
   }
 
   const draft = STATE.dispatchDrafts[pid] || {};
-  STATE.selectedAgents = Array.isArray(draft.agents) ? [...draft.agents] : ["ChatGPT"];
+  STATE.selectedAgents = Array.isArray(draft.agents) ? [...draft.agents] : [];
   const channel = $("dispatch-channel");
   channel.value = Array.from(channel.options).some(option => option.value === draft.channel)
     ? draft.channel : "direct_chat";
@@ -1389,6 +1389,12 @@ function renderDispatchTab() {
   }
 
 
+  const onlineWrap = $("dispatch-online");
+  if (onlineWrap) {
+    const canOptimize = Boolean(STATE.overview?.model_configured);
+    onlineWrap.classList.toggle("hidden", !canOptimize);
+    if (!canOptimize && $("dispatch-online-opt")) $("dispatch-online-opt").checked = false;
+  }
   updateDispatchChannelUI();
 }
 
@@ -1421,6 +1427,24 @@ function resolveOrcaTarget() {
     reason: orcaAgents.length
       ? `请先勾选 Orca 可直发的助手：${orcaAgents.join("、")}`
       : `当前没有可由 Orca 直发的 Agent；可改用「本机 Agent 聊天框」。${orcaProbeHint()}`,
+  };
+}
+
+function localCliAvailableAgents() {
+  return STATE.overview?.dispatch_adapters?.local_cli?.available || [];
+}
+
+function resolveLocalCliTarget() {
+  const available = localCliAvailableAgents();
+  const lead = STATE.selectedAgents.length > 1 ? STATE.dispatchLead : STATE.selectedAgents[0];
+  if (STATE.selectedAgents.includes(lead) && available.includes(lead)) {
+    return { target: lead, reason: "" };
+  }
+  return {
+    target: "",
+    reason: available.length
+      ? `请选择可用的本机 CLI 主导助手（${available.join("、")}）`
+      : "未检测到可用的本机 CLI，可使用「复制任务包」",
   };
 }
 
@@ -1568,7 +1592,11 @@ function renderOrcaCompatNote() {
 }
 
 function sendOrcaDisabledReason() {
-  const resolved = resolveOrcaTarget();
+  const channel = $("dispatch-channel").value;
+  if (channel !== "orca" && channel !== "local_cli") {
+    return "请选择本机 CLI 或 Orca 直发，也可使用「复制任务包」";
+  }
+  const resolved = channel === "local_cli" ? resolveLocalCliTarget() : resolveOrcaTarget();
   if (!resolved.target) {
     return resolved.reason || "请先勾选 Orca 支持的执行 Agent";
   }
@@ -1580,7 +1608,10 @@ function sendOrcaDisabledReason() {
 
 function renderSendOrcaButton() {
   const btn = $("btn-send-orca");
-  if (!btn) return;
+  if (!btn || btn.dataset.busy === "1") return;
+  const channel = $("dispatch-channel").value;
+  const labels = { local_cli: "发送到本机 CLI", orca: "发送到 Orca", direct_chat: "直发需选 CLI/Orca" };
+  btn.textContent = labels[channel] || labels.direct_chat;
   const reason = sendOrcaDisabledReason();
   btn.disabled = Boolean(reason);
   btn.title = reason || "";
@@ -1588,27 +1619,11 @@ function renderSendOrcaButton() {
 
 function updateDispatchChannelUI() {
   const ch = $("dispatch-channel").value;
-  const send = $("btn-send-orca");
-  // 「网页端任务包」这条通道在 v0.2.5 已被精简掉（选项只剩 Orca 直发与本机 Agent 聊天框），
-  // 对应的提示条元素也随之移除，这里不能再引用它。
-  if (ch === "orca") {
-    renderOrcaModelRows();
-    if (!STATE.orcaModelsAt) loadOrcaModels(false);
-    const resolved = resolveOrcaTarget();
-    send.disabled = !resolved.target;
-    send.title = resolved.reason || "";
-  } else {
-    send.disabled = false;
-    send.title = "";
-    renderOrcaModelRows();
-  }
-  // 合并说明（两个分支都改到这一处）：
-  // v0.2.5 的写法是按通道把按钮藏起来（hidden 切换），本分支的改动是「按钮常显 + 不可用时禁用并说明原因」，
-  // 所以不再隐藏；最终可用性统一交给下面这一句，它同时判「有没有可直发的目标」和「提示词是否为空」，
-  // 是上面按通道那条判定的超集，放在最后确保以它为准。
+  renderOrcaModelRows();
+  if (ch === "orca" && !STATE.orcaModelsAt) loadOrcaModels(false);
   renderSendOrcaButton();
   renderOrcaCompatNote();
-  $("btn-copy-prompt").textContent = (ch === "orca") ? "复制任务包" : "复制并记入派单历史";
+  $("btn-copy-prompt").textContent = "复制任务包";
   document.dispatchEvent(new Event("workbench:dispatch-channel"));
 }
 
@@ -3146,8 +3161,8 @@ async function loadProjectDispatchHistory(pid) {
           <summary class="meta-text" style="cursor:pointer;">查看发出终稿</summary>
           <pre>${escapeHtml(it.final_prompt || "")}</pre>
         </details>
-        ${it.channel === "orca" && it.group_id ? `
-          <button class="btn" type="button" data-orca-dispatch="${escapeHtml(it.id)}">读取 Orca 会话</button>
+        ${it.channel === "local_cli" || (it.channel === "orca" && it.group_id) ? `
+          <button class="btn" type="button" data-orca-dispatch="${escapeHtml(it.id)}" data-channel="${escapeHtml(it.channel)}">${it.channel === "local_cli" ? "读取 CLI 状态" : "读取 Orca 会话"}</button>
           <div class="orca-dispatch-result"></div>
         ` : ""}
       </div>
@@ -3162,24 +3177,32 @@ async function loadProjectDispatchHistory(pid) {
 
 async function loadOrcaDispatchResult(pid, btn) {
   const box = btn.nextElementSibling;
+  const source = btn.dataset.channel === "local_cli" ? "本机 CLI" : "Orca";
   const query = new URLSearchParams({ project_id: pid, dispatch_id: btn.dataset.orcaDispatch });
   await withButtonBusy(btn, "读取中…", async () => {
     try {
-      const res = await apiGet(`/api/orca/dispatch-status?${query}`);
-      const states = { working: "运行中", blocked: "受阻", waiting: "等待输入", done: "本轮结束", unknown: "未知" };
+      const res = await apiGet(`/api/dispatch/status?${query}`);
+      const states = { working: "运行中", running: "运行中", blocked: "受阻", waiting: "等待输入", done: "本轮结束", failed: "失败", unknown: "未知" };
       const terminals = { running: "终端运行中", exited: "终端已退出", unknown: "终端状态未知" };
       const info = [states[res.state] || res.state, terminals[res.terminal_status], res.warning].filter(Boolean);
       box.innerHTML = `
         <p class="meta-text">${escapeHtml(info.join(" · "))}</p>
-        ${res.output ? `<pre tabindex="0" aria-label="Orca 会话输出">${escapeHtml(res.output)}</pre>` : ""}
+        ${res.output ? `<pre tabindex="0" aria-label="${source} 输出">${escapeHtml(res.output)}</pre>` : ""}
         <form>
           <label>回填进展<textarea rows="3" placeholder="核对会话输出后填写本次进展" required></textarea></label>
           <button class="btn" type="submit">追加到卡片</button>
         </form>`;
       const form = box.querySelector("form");
+      const receipt = res.parsed_receipt || {};
+      const field = form.querySelector("textarea");
+      field.value = [
+        ["本次进展", receipt.progress],
+        ["下一步", receipt.next_action],
+        ["卡点", receipt.blocker],
+        ["产出正文", receipt.output_body],
+      ].filter(([, value]) => value).map(([label, value]) => `${label}：${value}`).join("\n");
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        const field = form.querySelector("textarea");
         const progress = field.value.trim();
         if (!progress) return;
         const submit = form.querySelector("button");
@@ -3189,7 +3212,7 @@ async function loadOrcaDispatchResult(pid, btn) {
               action: "update",
               actor: "agent",
               id: pid,
-              add_progress: `Orca ${btn.dataset.orcaDispatch}：${progress}`,
+              add_progress: `${source} ${btn.dataset.orcaDispatch}：${progress}`,
             });
             field.value = "";
             if (up.project) upsertLocalProject(up.project);
@@ -3207,17 +3230,18 @@ async function loadOrcaDispatchResult(pid, btn) {
         });
       });
     } catch (err) {
-      box.textContent = `读取 Orca 会话失败：${err.message}`;
+      box.textContent = `读取${source}状态失败：${err.message}`;
     }
   });
 }
 
 
 $("btn-send-orca").addEventListener("click", async () => {
+  const reason = sendOrcaDisabledReason();
+  if (reason) return showToast(reason, "warn");
+  const localCli = $("dispatch-channel").value === "local_cli";
   const prompt = $("dispatch-prompt-text").value.trim();
-  if (!prompt) return showToast("请先生成或填写提示词", "warn");
-  const resolved = resolveOrcaTarget();
-  if (!resolved.target) return showToast(resolved.reason || "无法确定 Orca 直发目标 Agent", "warn");
+  const { target } = localCli ? resolveLocalCliTarget() : resolveOrcaTarget();
   const pid = STATE.selectedProjectId;
   const draft = STATE.dispatchDrafts[pid] || {};
   const checkedAtts = Array.from(document.querySelectorAll("#detail-attachments input[type='checkbox']:checked"))
@@ -3225,15 +3249,17 @@ $("btn-send-orca").addEventListener("click", async () => {
     .filter(Boolean);
   const wsDir = ($("edit-workspace-dir")?.value || "").trim();
   const btn = $("btn-send-orca");
-  await withButtonBusy(btn, "正在拉起 Orca…", async () => {
+  await withButtonBusy(btn, localCli ? "正在启动本机 CLI…" : "正在拉起 Orca…", async () => {
     try {
-      const res = await apiPost("/api/dispatch/orca", {
+      const res = await apiPost(localCli ? "/api/dispatch/send" : "/api/dispatch/orca", {
         project_id: pid,
         workspace_dir: wsDir,
-        agents: [resolved.target],
-        lead_agent: resolved.target,
-        model: selectedOrcaModelFor(resolved.target),
-        effort: selectedOrcaEffortFor(resolved.target),
+        agents: [target],
+        lead_agent: target,
+        ...(localCli ? { channel: "local_cli" } : {
+          model: selectedOrcaModelFor(target),
+          effort: selectedOrcaEffortFor(target),
+        }),
         selected_skills: draft.lastSelectedSkills || [],
         attachments: checkedAtts,
         generated_prompt: draft.lastGeneratedPrompt || "",
@@ -3241,12 +3267,41 @@ $("btn-send-orca").addEventListener("click", async () => {
         selected_node_ids: [...(STATE.dispatchSelectedNodeIds || [])],
         selected_node_texts: ACTION_CANVAS?.getGraph().nodes.filter(n => STATE.dispatchSelectedNodeIds.includes(n.id)).map(n => n.text) || [],
       });
-      const modeLabel = res.workspace_mode === "git" ? "Git 仓库" : "原生普通目录";
-      const modelLabel = res.model ? ` · ${res.model}${res.effort ? " · " + res.effort : ""}` : "";
-      showToast(`已通过 Orca 拉起 ${res.agent} · ${modeLabel}${modelLabel} · ${res.dispatch_id}`, "success");
-      loadProjectDispatchHistory(pid);
+      if (localCli) {
+        showToast(`已提交本机 CLI 派单 · ${res.agent} · ${res.dispatch_id}`, "success");
+      } else {
+        const modeLabel = res.workspace_mode === "git" ? "Git 仓库" : "原生普通目录";
+        const modelLabel = res.model ? ` · ${res.model}${res.effort ? " · " + res.effort : ""}` : "";
+        showToast(`已通过 Orca 拉起 ${res.agent} · ${modeLabel}${modelLabel} · ${res.dispatch_id}`, "success");
+      }
+      if (STATE.selectedProjectId === pid) await loadProjectDispatchHistory(pid);
     } catch (err) {
-      showToast(`Orca 派单失败：${err.message}`, "error");
+      showToast(`${localCli ? "本机 CLI" : "Orca"} 派单失败：${err.message}`, "error");
+    }
+  });
+  renderSendOrcaButton();
+});
+
+$("btn-handoff-save").addEventListener("click", async () => {
+  const pid = STATE.selectedProjectId;
+  const field = $("handoff-paste-input");
+  const content = field.value.trim();
+  if (!pid || !content) return showToast("请先粘贴回执或总结正文", "warn");
+  const agent = STATE.dispatchLead || STATE.selectedAgents[0] || "External";
+  await withButtonBusy($("btn-handoff-save"), "保存中…", async () => {
+    try {
+      await apiPost("/api/handoff/save", {
+        project_id: pid,
+        agent,
+        content,
+        append_progress: true,
+      });
+      if (STATE.selectedProjectId === pid && field.value.trim() === content) field.value = "";
+      await loadOverview(false, { localOnly: true });
+      if (STATE.selectedProjectId === pid) openProjectDrawer(pid, "progress");
+      showToast("已保存回执并追加卡片进展", "success");
+    } catch (err) {
+      showToast(`回填失败：${err.message}`, "error");
     }
   });
 });

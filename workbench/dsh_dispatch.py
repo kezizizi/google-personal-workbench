@@ -11,7 +11,6 @@ from pathlib import Path
 
 def main(request_path: Path) -> int:
     request = json.loads(request_path.read_text(encoding="utf-8"))
-    request_path.unlink()
     launcher = shutil.which("dsh-tui")
     if not launcher:
         raise SystemExit("dsh-tui was not found on PATH")
@@ -26,14 +25,20 @@ def main(request_path: Path) -> int:
 
     with tempfile.TemporaryDirectory(prefix="workbench-dsh-") as directory:
         command += ["--backend", "dsh"]
-        if request["model"]:
+        if request.get("model"):
             overlay = Path(directory) / "model.json"
             overlay.write_text(json.dumps([{
                 "id": "agent-default-model",
-                "config": {"provider": request["provider"], "model": request["model"]},
+                "config": {"provider": request.get("provider", ""), "model": request["model"]},
             }]), encoding="utf-8")
             command += ["--patch", str(overlay)]
-        return subprocess.call([*command, "--", request["prompt"]])
+        final_cmd = [*command, "--", request["prompt"]]
+        if os.name == "nt":
+            command_units = len(subprocess.list2cmdline(final_cmd).encode("utf-16-le")) // 2
+            if command_units >= 32767:
+                raise SystemExit("DSH prompt exceeds Windows command-line length limit")
+        request_path.unlink(missing_ok=True)
+        return subprocess.call(final_cmd)
 
 
 if __name__ == "__main__":

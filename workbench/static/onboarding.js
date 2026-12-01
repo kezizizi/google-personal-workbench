@@ -17,7 +17,7 @@ const milestones = [
 const providers = ["DeepSeek", "Gemini", "OpenAI 兼容"];
 // 设置页只展示一次 Claude：Claude Code 是 Claude 的 CLI 入口，工作台侧两者是
 // 同一个规范标识（服务端 onboarding.normalize_assistant_keys 做同样的归一）。
-const assistants = {
+const fallbackAssistants = {
   "Codex CLI": "Codex",
   "Claude": "Claude",
   "Gemini CLI": "Gemini",
@@ -26,14 +26,17 @@ const assistants = {
   "DeepSeek": "DeepSeek",
   "Kimi": "Kimi",
 };
-const assistantAliases = {"Claude Code": "Claude"};
 
 function normalizeAssistants(list) {
+  const catalog = assistantCatalog();
+  const aliases = agentAliases();
   const out = [];
   for (const raw of Array.isArray(list) ? list : []) {
     const text = String(raw || "").trim();
-    const key = assistantAliases[text] || text;
-    if (key && assistants[key] && !out.includes(key)) out.push(key);
+    const canonical = aliases[text] || text;
+    const key = Object.hasOwn(catalog, text) ? text
+      : Object.keys(catalog).find((key) => catalog[key] === canonical);
+    if (key && !out.includes(key)) out.push(key);
   }
   return out;
 }
@@ -42,7 +45,7 @@ const tasks = {
   writing: "写文案与做策划",
   research: "查资料与整理汇总",
 };
-const agentAlias = {"Codex CLI": "Codex", "Claude Code": "Claude", "Gemini CLI": "Gemini"};
+const fallbackAgentAliases = {"Codex CLI": "Codex", "Claude Code": "Claude", "Gemini CLI": "Gemini"};
 const frequencies = {manual: "仅手动", two_hours: "每两小时", morning_evening: "早晚各一次", custom: "自定义"};
 const googleAuthorization = "日历、Tasks 与 Drive 须一并授权，将在 Google Drive 新建 Personal_Workbench 文件夹，仅用 Drive、无法读取本地文件的 AI 助手也可同步看板进度。";
 const siliconFlowPrompt = "请帮我在谷歌个人工作台配置硅基流动的 DeepSeek V4.1 Flash。请通过硅基流动官方文档和模型广场确认 OpenAI 兼容的接口地址与完整模型名称，再引导我在硅基流动控制台创建 API 密钥。我会亲自在工作台设置的主力模型区域输入密钥并点击测试并保存。请勿在对话中索取或回显密钥。";
@@ -52,6 +55,8 @@ const sample = "ONBOARDING-MEETING";
 // 本机 Orca 的 resources/app-update.yml 也指向 stablyai/orca，可交叉印证。
 const ORCA_DOWNLOAD_URL = "https://orca.dev/download";
 let state;
+const assistantCatalog = () => state?.assistants_catalog ?? fallbackAssistants;
+const agentAliases = () => state?.agent_aliases ?? fallbackAgentAliases;
 let drafts = {};
 let progress = 0;
 let orcaStatus = null;
@@ -140,7 +145,7 @@ function preview(step) {
         const assigned = Object.entries(input.assignments)
           .filter(([, agents]) => agents.includes(key))
           .map(([id]) => tasks[id] || input.custom.find((item) => item.id === id)?.name || "");
-        return [assistants[key], assigned.filter(Boolean).join("、") || "—"];
+        return [assistantCatalog()[key], assigned.filter(Boolean).join("、") || "—"];
       })
       : [["助手", "—"]];
     content = paperCard("一键派单效果预览", rows);
@@ -276,7 +281,7 @@ function messages() {
 function assignmentChips(id) {
   const chosen = drafts.ai.assignments[id] || [];
   return drafts.ai.assistants.map((key) =>
-    checkChip("task-" + id, key, assistants[key], chosen.includes(key))).join("");
+    checkChip("task-" + id, key, assistantCatalog()[key], chosen.includes(key))).join("");
 }
 
 function activeTaskEntries(input) {
@@ -336,7 +341,7 @@ function ai(returnStep) {
       <fieldset>
         <legend>先选你常用的 AI 助手</legend>
         <div class="paper-chips" id="setup-assistants">
-          ${Object.entries(assistants).map(([key, label]) =>
+          ${Object.entries(assistantCatalog()).map(([key, label]) =>
             checkChip("assistants", key, label, input.assistants.includes(key))).join("")}
         </div>
       </fieldset>
@@ -354,7 +359,7 @@ function ai(returnStep) {
         <button class="btn btn-subtle" id="install-skill" type="button">一键安装工作台技能到本机助手</button>
         <button class="paper-help" id="skill-help-toggle" type="button" aria-expanded="false" aria-controls="skill-help">?</button>
       </div>
-      <p class="paper-help-text" id="skill-help" hidden>工作台技能包含 workbench-ops 与 workbench-diagram，安装到本机助手目录后，本地助手即可直接操作卡片与日程。</p>
+      <p class="paper-help-text" id="skill-help" hidden>工作台技能包含 workbench-ops，安装到本机助手目录后，本地助手即可直接操作卡片与日程。</p>
       <p class="paper-hint" id="single-hint" ${input.assistants.length === 1 ? "" : "hidden"}>只用单个助手时，工作台会自动生成结构化派单提示词</p>
     </section>
     <section class="paper-section drawer-section">
@@ -497,7 +502,7 @@ function ai(returnStep) {
 function scheduleStep() {
   const current = drafts.schedule || state.settings.schedule_mode || (state.google_linked ? "google" : "local");
   const chosenAssistants = (drafts.ai?.assistants || normalizeAssistants(state.settings.tools))
-    .map((key) => assistants[key]);
+    .map((key) => assistantCatalog()[key]);
   const copyMessage = () => {
     if (!chosenAssistants.length) return "已复制提示词，请直接发给你的常用助手代为获取";
     if (chosenAssistants.length === 1) return `已复制，可直接发给 ${chosenAssistants[0]} 代为获取`;
@@ -572,10 +577,10 @@ function experience() {
     return assigned.length ? assigned : (saved.length ? saved : ["Codex CLI"]);
   };
   const routeAgents = () => {
-    const names = assignedKeys().map((key) => agentAlias[key] || assistants[key] || key);
+    const names = assignedKeys().map((key) => agentAliases()[key] || assistantCatalog()[key] || key);
     return [...new Set(names)].slice(0, 3);
   };
-  const recommendation = () => assignedKeys().map((key) => assistants[key] || key).join("、");
+  const recommendation = () => assignedKeys().map((key) => assistantCatalog()[key] || key).join("、");
   action("sample-generate", async () => {
     if (progress === 3) return;
     const channel = drafts.ai?.delivery === "orca" || (!drafts.ai && state.orca_enabled) ? "orca" : "direct_chat";
@@ -802,7 +807,7 @@ function settingsStatus(text, ok = false) {
 function settingsTaskRow(id, title) {
   const chosen = settingsDraft.assignments[id] || [];
   const chipsHtml = settingsDraft.assistants.map((key) =>
-    checkChip("settings-task-" + id, key, assistants[key], chosen.includes(key))).join("");
+    checkChip("settings-task-" + id, key, assistantCatalog()[key], chosen.includes(key))).join("");
   return `<fieldset><legend><span>${escape(title)}</span>
     <button class="paper-remove" type="button" data-remove-settings-task="${id}" aria-label="删除任务">×</button></legend>
     <div class="paper-chips">${chipsHtml}</div></fieldset>`;
@@ -837,7 +842,10 @@ function renderOrcaAgentCompat() {
       noteEl.textContent = "";
     } else {
       const blocked = selected
-        .map((key) => [key, compat.agents?.[key]])
+        .map((key) => {
+          const canon = agentAliases()[key] || assistantCatalog()[key] || key;
+          return [assistantCatalog()[key] || key, compat.agents?.[canon]];
+        })
         .filter(([, entry]) => entry && entry.state !== "available");
       noteEl.hidden = !blocked.length;
       noteEl.textContent = blocked.length
@@ -1015,7 +1023,7 @@ async function openSettings(initialPanel = "messages") {
         <section class="paper-section drawer-section" id="settings-panel-assistants">
           <h2>常用助手与任务分工</h2>
           <div class="paper-chips" id="settings-assistants">
-            ${Object.entries(assistants).map(([key, label]) =>
+            ${Object.entries(assistantCatalog()).map(([key, label]) =>
               checkChip("settings-assistants", key, label, settingsDraft.assistants.includes(key))).join("")}
           </div>
           <p class="paper-note" id="settings-assistant-compat" hidden></p>
@@ -1029,7 +1037,7 @@ async function openSettings(initialPanel = "messages") {
             <button class="btn btn-subtle" id="settings-install-skill" type="button" ${!portable && state.test_mode ? "disabled" : ""}>一键安装工作台技能到本机助手</button>
             <button class="paper-help" id="settings-skill-help-toggle" type="button" aria-expanded="false" aria-controls="settings-skill-help">?</button>
           </div>
-          <p class="paper-help-text" id="settings-skill-help" hidden>工作台技能包含 workbench-ops 与 workbench-diagram，安装到本机助手目录后，本地助手即可直接操作卡片与日程。</p>
+          <p class="paper-help-text" id="settings-skill-help" hidden>工作台技能包含 workbench-ops，安装到本机助手目录后，本地助手即可直接操作卡片与日程。</p>
         </section>
         <section class="paper-section drawer-section" id="settings-panel-orca">
           <h2>连接 Orca</h2>
@@ -1205,6 +1213,7 @@ async function openSettings(initialPanel = "messages") {
       settingsDraft.assignments[id] = settingsDraft.assignments[id].filter((agent) => settingsDraft.assistants.includes(agent));
     }
     byId("settings-task-rows").innerHTML = settingsTaskRows();
+    renderOrcaAgentCompat();
   };
   byId("settings-task-rows").onchange = () => {
     for (const id of Object.keys(settingsDraft.assignments)) {
@@ -1340,7 +1349,7 @@ async function openSettings(initialPanel = "messages") {
     }
   };
   if (portable) byId("settings-copy-prompt").onclick = async () => {
-    const names = settingsDraft.assistants.map((key) => assistants[key]);
+    const names = settingsDraft.assistants.map((key) => assistantCatalog()[key]);
     const message = names.length === 0
       ? "已复制提示词，请直接发给你的常用助手代为获取"
       : names.length === 1
