@@ -461,7 +461,7 @@ def get_orca_agent_compat(force: bool = False) -> Dict[str, Any]:
             entry["state"] = COMPAT_UNSUPPORTED
             entry["reason"] = (
                 f"工作台还没有接入「{name}」的 Orca 直发命令；"
-                "可改用 本机 Agent 聊天框、复制任务包或 Pachat 派单。"
+                "可改用 本机 Agent 聊天框或复制任务包。"
             )
         elif not orca_bin:
             entry["state"] = COMPAT_UNAVAILABLE
@@ -490,7 +490,7 @@ def get_orca_agent_compat(force: bool = False) -> Dict[str, Any]:
                 f"Orca 与工作台已支持 {name}（agent id：{orca_id}），但本机当前未安装、"
                 f"未授权或不可启动（orca agent installed 未列出 {orca_id}）。"
                 f"安装并登录 {hint}，再在 Orca 设置中启用，就会在此自动变为可用；"
-                "当前可改用 本机 Agent 聊天框、复制任务包或 Pachat。"
+                "当前可改用 本机 Agent 聊天框或复制任务包。"
             )
             entry["evidence"].append(f"本机安装检测：需要 {hint}")
         agents[name] = entry

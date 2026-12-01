@@ -71,14 +71,14 @@ def exercise_case(case):
 
     history = config.DISPATCH_LOGS_DIR / "dispatch_history.jsonl"
     history.parent.mkdir(parents=True)
-    history.write_text('{"project_id":"P1","channel":"pachat","group_name":"Fixture group"}\nnull\n',
+    history.write_text('{"project_id":"P1","channel":"direct_chat","group_name":"Fixture group"}\nnull\n',
                        encoding="utf-8-sig")
     new = server.record_dispatch_history({"project_id": "P1", "channel": "orca", "final_prompt": "Fixture"},
                                          sync_drive=False)
     handler.path = "/api/dispatch/history?project_id=P1"
     code, response = call(server.WorkbenchHandler.do_GET, handler.path)
     assert code == 200
-    assert [row["channel"] for row in response["items"]] == ["orca", "pachat"]
+    assert [row["channel"] for row in response["items"]] == ["orca", "direct_chat"]
     assert response["items"][0]["id"] == new["id"]
 
     watermark = config.WECHAT_DIR / "_watermark.json"
@@ -137,23 +137,17 @@ def exercise_case(case):
     server.WorkbenchHandler.handle_local_schedule_upsert(handler, args)
     assert any(row["summary"] == "Local fixture"
                for row in server.build_overview(local_only=True)["calendar_events"])
-    assert server.ENABLE_PACHAT
-    service = server.PRIVATE_DISPATCH
-    assert call(server.WorkbenchHandler.do_GET, service.GROUPS_ROUTE) == (
-        200, {"groups": [], "warning": "测试实例禁用群聊连接"})
-    with patch.object(service, "run_cmd") as command:
-        assert call(server.WorkbenchHandler.do_POST, service.SEND_ROUTE)[0] == 403
-        command.assert_not_called()
-    with (patch.object(service, "TEST_MODE", False),
-          patch.object(service, "fetch_pachat_groups", return_value=([{"id": "fake", "name": "Fixture"}], None)),
-          patch.object(service, "get_node22_bin", return_value="mock-node"),
-          patch.object(service, "run_cmd", return_value=(0, '{"sent":true,"seq":7}', "")) as command):
-        handler.read_body_json.return_value = {
-            "project_id": "P1", "group_id": "fake", "prompt": "Fixture only", "agents": ["Codex"]}
-        code, response = call(server.WorkbenchHandler.do_POST, service.SEND_ROUTE)
-        assert code == 200 and response["seq"] == 7
-        assert command.call_args.args[0][-2:] == ["--mention", "Codex"]
-        assert server.read_dispatch_history("P1")[0]["group_name"] == "Fixture"
+    # 派单通道只保留 Orca 直发与本机聊天框；历史遗留值一律回退到本机聊天框。
+    assert server.normalize_dispatch_channel("orca") == "orca"
+    assert server.normalize_dispatch_channel("direct_chat") == "direct_chat"
+    assert server.normalize_dispatch_channel("web_pack") == "direct_chat"
+    assert server.normalize_dispatch_channel("group_chat") == "direct_chat"
+    # 未注册的接口按未知路径处理，不会因为历史功能残留而复活。
+    handler.wfile = Mock()
+    handler.send_response.reset_mock()
+    handler.path = "/api/unknown-route"
+    server.WorkbenchHandler.do_GET(handler)
+    assert handler.send_response.call_args.args[0] == 404
 
     # --- 项1：新建日程在已连接时写入 Google，失败保留本地记录且幂等 ---
     import onboarding
@@ -359,9 +353,9 @@ class Profiles(unittest.TestCase):
             (app / "VERSION").write_text("0.2.4", encoding="utf-8")
             env["WORKBENCH_MODE"] = "test"
             subprocess.run([sys.executable, "-c", (
-                "import config, server; assert config.COMMERCIAL and not server.ENABLE_PACHAT; "
+                "import config, server; assert config.COMMERCIAL; "
                 "assert config.DATA_DIR == config.APP_DIR / '.workbench-test' / str(config.PORT); "
-                "assert 'pachat_service' not in __import__('sys').modules"
+                "assert server.normalize_dispatch_channel('group_chat') == 'direct_chat'"
             )], cwd=app, env=env, check=True)
             env["WORKBENCH_PROFILE"] = "private"
             data = json.loads((ROOT / "config/google_config.example.json").read_text(encoding="utf-8"))
@@ -482,7 +476,6 @@ class Profiles(unittest.TestCase):
                 with zipfile.ZipFile(path) as package:
                     package.extractall(Path(tmp) / path.stem)
                     names = package.namelist()
-                    assert all("pachat" not in name.lower() for name in names)
                     assert all(not name.endswith(("google_config.json", "wechat_config.json", "dispatch_history.jsonl",
                                                   "_watermark.json", "_attachments_ledger.json")) for name in names)
                     assert "data/" not in names or not any(name.startswith("data/") for name in names if name != "data/")
