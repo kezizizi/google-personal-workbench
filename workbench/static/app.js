@@ -463,7 +463,7 @@ async function sendSourceToBoard(item, triggerBtn = null) {
       } else {
         showToast(`已生成卡片：${item.summary}`, "success");
       }
-      const cardEl = document.querySelector(`[data-pid="${res.id}"]`);
+      const cardEl = document.querySelector(`[data-pid="${CSS.escape(res.id)}"]`);
       if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
     } catch (err) {
       showToast(`上板失败：${err.message}`, "error");
@@ -631,7 +631,7 @@ function buildTimelineRow(item) {
     selectTimelineRow(item);
     if (item.bound_project_id) {
       openProjectDrawer(item.bound_project_id, "progress");
-      const cardEl = document.querySelector(`[data-pid="${item.bound_project_id}"]`);
+      const cardEl = document.querySelector(`[data-pid="${CSS.escape(item.bound_project_id)}"]`);
       if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
     } else {
       openSourceDetailModal(item);

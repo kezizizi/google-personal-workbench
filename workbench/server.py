@@ -1638,12 +1638,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             raise ValueError("Expected a JSON object")
         return body
 
-    def trusted_local(self) -> bool:
+    def trusted_local(self, allow_cross_site: bool = False) -> bool:
         hosts = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
         request_hosts = self.headers.get_all("Host", [])
         origins = self.headers.get_all("Origin", [])
         fetch_sites = self.headers.get_all("Sec-Fetch-Site", [])
-        if any(site.strip().lower() == "cross-site" for site in fetch_sites):
+        if not allow_cross_site and any(site.strip().lower() == "cross-site" for site in fetch_sites):
             return False
         return (self.is_loopback_client() and len(request_hosts) == 1 and request_hosts[0] in hosts
                 and (not origins or origins == ["http://" + request_hosts[0]]))
@@ -1682,10 +1682,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         })
 
     def do_GET(self) -> None:  # noqa: N802
-        if not self.trusted_local():
-            self.send_json(403, {"error": "Use the installation's loopback address."})
-            return
         parsed = urllib.parse.urlparse(self.path)
+        allow_oauth_callback = COMMERCIAL and parsed.path == "/api/setup/google-callback"
+        if not self.trusted_local(allow_cross_site=allow_oauth_callback):
+            self.send_json(403, {"error": "请通过本机工作台地址访问"})
+            return
         if not COMMERCIAL and (
             parsed.path == "/api/setup" or parsed.path.startswith("/api/setup/")
             or parsed.path == "/api/update"
