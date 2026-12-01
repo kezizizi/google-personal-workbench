@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -18,9 +19,10 @@ from urllib.parse import urlsplit
 from ctypes import wintypes
 from pathlib import Path
 
-from config import (BASE_DIR, PORTABLE, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, INSTALL_DIR, PORT, PORTABLE_INSTALL,
+from config import (BASE_DIR, CALENDARS, TASK_LISTS, PORTABLE, DATA_DIR, GOOGLE_CONFIG, INSTALL_DIR, PORT, PORTABLE_INSTALL,
                     SOURCE_CATEGORY_MAP, TEST_MODE, WECHAT_COLLECTOR, SCRIPTS_DIR, effective_time_zone,
-                    get_gcalendar_bin, get_gdrive_bin, get_orca_bin, google_tasks_available, named_time_zone)
+                    get_gcalendar_bin, get_gdrive_bin, get_orca_bin, google_sync_config_error,
+                    google_tasks_available, named_time_zone)
 from storage import atomic_write_json, load_json
 
 CONFIG = DATA_DIR / ("config" if PORTABLE else "01_state/preferences")
@@ -80,6 +82,8 @@ CHAT_ENDPOINTS = {
 }
 LOCK = threading.RLock()
 COLLECT_LOCK = threading.Lock()
+GOOGLE_PREFERENCE_KEYS = ("drive_upload_attachments", "drive_attachment_max_mb",
+                          "skip_delete_remote_confirm", "google_source_category_map")
 
 
 class Blob(ctypes.Structure):
@@ -105,7 +109,9 @@ def dpapi(raw, decrypt=False):
 def settings(*, include_env=True):
     with LOCK:
         defaults = {"brief_mode": "daily", "brief_time": "09:00", "owner_name": "用户",
-                    "message_source": "manual" if PORTABLE else "wechat"}
+                    "message_source": "manual" if PORTABLE else "wechat",
+                    "drive_upload_attachments": False, "drive_attachment_max_mb": 10,
+                    "skip_delete_remote_confirm": False, "google_source_category_map": {}}
         if SETTINGS.exists():
             value = load_json(SETTINGS)
         else:
@@ -121,7 +127,23 @@ def settings(*, include_env=True):
             result["brief_mode"] = "daily"
         if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", str(result.get("brief_time") or "")):
             result["brief_time"] = "09:00"
+        for key in ("drive_upload_attachments", "skip_delete_remote_confirm"):
+            result[key] = result[key] is True
+        limit = result["drive_attachment_max_mb"]
+        result["drive_attachment_max_mb"] = attachment_limit(limit) if valid_attachment_limit(limit) else 10
+        mapping = result["google_source_category_map"]
+        result["google_source_category_map"] = (
+            {key: value for key, value in mapping.items() if isinstance(value, str)}
+            if isinstance(mapping, dict) else {})
         return result
+
+
+def valid_attachment_limit(value):
+    return type(value) in {int, float} and (type(value) is int or math.isfinite(value))
+
+
+def attachment_limit(value):
+    return min(100, max(1, value))
 
 
 def update_settings(**changes):
@@ -396,18 +418,43 @@ def install_skill(target_root=""):
     return {"state": "ready", "message": "工作台技能已安装", "target": str(target)}
 
 
+def google_containers(preferences=None, *, cached_only=False):
+    from google_oauth import available, list_calendars, list_tasklists
+
+    if not available("calendar"):
+        return {"calendars": [dict(row) for row in CALENDARS],
+                "tasklists": [{"id": ident, "title": name} for name, ident in TASK_LISTS.items()]}
+
+    choices = (settings() if preferences is None else preferences).get("google") or {}
+
+    def inventory(read, fallback):
+        try:
+            rows = read(cached_only=cached_only)
+        except (OSError, ValueError, KeyError):
+            rows = read(cached_only=True)
+        return rows or fallback
+
+    calendar_id, tasklist_id = choices.get("calendar"), choices.get("tasks")
+    calendars = inventory(list_calendars, [{"id": calendar_id, "name": "Personal Workbench",
+                                            "color": "#0284C7"}] if calendar_id else [])
+    tasklists = inventory(list_tasklists, [{"id": tasklist_id, "title": "首选清单"}] if tasklist_id else [])
+    return {"calendars": calendars, "tasklists": tasklists,
+            "default_calendar_id": calendar_id, "preferred_tasklist_id": tasklist_id}
+
+
 def status():
-    from google_oauth import linked
+    from google_oauth import bundle_token_status, linked
     from llm_service import effective_model_label
 
     with LOCK:
         _, credentials = _vault()
         routing = load_json(ROUTING) if ROUTING.exists() else {}
         preferences = settings()
-        return {
+        result = {
             "settings": preferences, "catalog": {k: bool(v[0]) for k, v in AI.items()},
             "model_label": effective_model_label(),
-            "google_linked": PORTABLE and linked(preferences, credentials),
+            "google_linked": linked(preferences, credentials),
+            "google_has_client": "google:bundle" in credentials and bundle_token_status()["has_client_creds"],
             "time_zone": getattr(effective_time_zone(preferences), "key", None),
             "roles": ROLES, "preset": PRESET, "routing": routing,
             "keys": list(credentials), "wechat_available": (bool(discover_wechat()) if PORTABLE
@@ -417,6 +464,9 @@ def status():
             "data": str(DATA_DIR), "python": ".".join(map(str, sys.version_info[:3])), "port": PORT,
             "proxy": bool(urllib.request.getproxies()),
         }
+    result.update({key: preferences[key] for key in GOOGLE_PREFERENCE_KEYS},
+                  google_containers=google_containers(preferences))
+    return result
 
 
 def private_status():
@@ -424,7 +474,7 @@ def private_status():
     result["test_mode"] = TEST_MODE
     result["google_config"] = {
         "configured": bool(GOOGLE_CONFIG),
-        "error": GOOGLE_CONFIG_ERROR,
+        "error": google_sync_config_error(),
         "calendar": bool(get_gcalendar_bin()),
         "tasks": google_tasks_available(),
         "drive": bool(get_gdrive_bin()),
@@ -434,6 +484,27 @@ def private_status():
 
 
 def save_step(step, body):
+    if step == "google-preferences":
+        changes = {key: body[key] for key in GOOGLE_PREFERENCE_KEYS if key in body}
+        for key in ("drive_upload_attachments", "skip_delete_remote_confirm"):
+            if key in changes and not isinstance(changes[key], bool):
+                raise ValueError("请选择有效的 Google 同步选项。")
+        if "drive_attachment_max_mb" in changes:
+            value = changes["drive_attachment_max_mb"]
+            if not valid_attachment_limit(value):
+                raise ValueError("请输入有效的附件大小上限。")
+            changes["drive_attachment_max_mb"] = attachment_limit(value)
+        if "google_source_category_map" in changes:
+            mapping = changes["google_source_category_map"]
+            if not isinstance(mapping, dict) or not all(
+                isinstance(key, str) and key.strip() and isinstance(value, str) and value.strip()
+                for key, value in mapping.items()
+            ):
+                raise ValueError("请选择有效的 Google 来源分类。")
+            changes["google_source_category_map"] = {key.strip(): value.strip() for key, value in mapping.items()}
+        if changes:
+            update_settings(**changes)
+        return changes
     if step == "brief":
         mode = body.get("mode")
         time_value = str(body.get("time") or "").strip()

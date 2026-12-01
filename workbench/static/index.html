@@ -35,6 +35,7 @@
       <span id="warnings-hint" class="warnings-hint hidden"></span>
     </div>
     <div class="warnings-actions">
+      <button id="btn-google-reauth" class="btn-link hidden" type="button">一键重新授权</button>
       <button id="btn-retry-warnings" class="btn-link">重试</button>
       <button id="btn-dismiss-warnings" class="btn-icon-sm" title="收起提示">×</button>
     </div>
@@ -48,7 +49,7 @@
           <h2><svg class="icon panel-title-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17"/></svg>未来 14 天日程与待办</h2>
           <div class="panel-title-actions">
             <span id="timeline-summary" class="meta-text">加载中…</span>
-            <button id="installation-schedule" class="btn btn-ghost btn-sm hidden" type="button"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建日程</button>
+            <button id="installation-schedule" aria-haspopup="dialog" class="btn btn-ghost btn-sm hidden" type="button"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建日程</button>
           </div>
         </div>
       </div>
@@ -534,6 +535,28 @@
           <button id="btn-src-retry-sync" class="btn btn-subtle hidden" type="button">重试同步</button>
           <button id="btn-src-save" class="btn btn-primary">保存修改</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 删除卡片（同时删除 Google 原记录）确认弹窗 -->
+  <div id="delete-source-modal" class="modal hidden">
+    <div class="drawer-backdrop" data-delete-cancel></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="delete-source-heading">
+      <div class="drawer-header">
+        <h3 id="delete-source-heading">删除卡片</h3>
+        <button class="btn-icon" id="btn-delete-source-close" type="button" title="关闭">✕</button>
+      </div>
+      <p id="delete-source-message" class="panel-sub" style="margin-top:12px;"></p>
+      <p id="delete-source-error" class="notice-warn hidden" role="alert"></p>
+      <label id="delete-source-skip-row" class="source-all-day" style="margin-top:12px;">
+        <input id="delete-source-skip" type="checkbox" />
+        <span>不再提示</span>
+      </label>
+      <div class="drawer-actions proposals-footer">
+        <button id="btn-delete-source-cancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="btn-delete-source-confirm" class="btn btn-primary" type="button">删除卡片和 Google 记录</button>
+        <button id="btn-delete-source-local" class="btn btn-ghost hidden" type="button">仅删除本地卡片</button>
       </div>
     </div>
   </div>

@@ -46,7 +46,7 @@ const agentAlias = {"Codex CLI": "Codex", "Claude Code": "Claude", "Gemini CLI":
 const frequencies = {manual: "仅手动", two_hours: "每两小时", morning_evening: "早晚各一次", custom: "自定义"};
 const googleAuthorization = "日历、Tasks 与 Drive 须一并授权，将在 Google Drive 新建 Personal_Workbench 文件夹，仅用 Drive、无法读取本地文件的 AI 助手也可同步看板进度。";
 const siliconFlowPrompt = "请帮我在谷歌个人工作台配置硅基流动的 DeepSeek V4.1 Flash。请通过硅基流动官方文档和模型广场确认 OpenAI 兼容的接口地址与完整模型名称，再引导我在硅基流动控制台创建 API 密钥。我会亲自在工作台设置的主力模型区域输入密钥并点击测试并保存。请勿在对话中索取或回显密钥。";
-const googlePrompt = "请帮我创建一个谷歌桌面应用 OAuth 凭据：打开 https://console.cloud.google.com/apis/credentials，新建 OAuth 客户端 ID，应用类型选择桌面应用，启用 Google Calendar API、Tasks API 与 Drive API，然后下载 JSON 凭据文件发给我。";
+const googlePrompt = "请引导我在自己的 Google Cloud 项目中启用 Google Calendar API、Google Tasks API 和 Google Drive API。在 Google Auth Platform 的 Audience（受众）页面配置 External（外部）OAuth 同意屏幕，将发布状态从 Testing（测试）改为 In Production（正式发布），点击 Publish app（发布应用）并确认。这样新授权的刷新令牌就不会受 Testing 的 7 天有效期限制。然后在 https://console.cloud.google.com/apis/credentials 创建桌面应用 OAuth 客户端 ID。我会自行下载 JSON 并在工作台上传。已有客户端凭据时，发布后直接在工作台重新授权。";
 const sample = "ONBOARDING-MEETING";
 // Orca 官方下载页：orca.dev 页面发布者标注为 Stably AI；
 // 本机 Orca 的 resources/app-update.yml 也指向 stablyai/orca，可交叉印证。
@@ -494,6 +494,20 @@ function ai(returnStep) {
   });
 }
 
+async function authorizeGoogle(input) {
+  const payload = {enabled: true};
+  if (input.files.length) {
+    payload.client = JSON.parse(await input.files[0].text());
+  } else if (state.google_has_client) {
+    payload.reuse_saved = true;
+  } else {
+    input.reportValidity();
+    return;
+  }
+  const result = await request(portable ? "/api/setup/google" : "/api/settings/google-oauth", payload);
+  if (result.url) location.assign(result.url);
+}
+
 function scheduleStep() {
   const current = drafts.schedule || state.settings.schedule_mode || (state.google_linked ? "google" : "local");
   const chosenAssistants = (drafts.ai?.assistants || normalizeAssistants(state.settings.tools))
@@ -510,11 +524,11 @@ function scheduleStep() {
     </div>
     <div id="google-settings" class="paper-section">
       <div class="paper-file-row">
-        <label>上传谷歌桌面应用凭据文件<input type="file" id="setup-oauth" accept=".json,application/json" required></label>
+        <label>上传谷歌桌面应用凭据文件<input type="file" id="setup-oauth" accept=".json,application/json" ${state.google_has_client ? "" : "required"}></label>
         <button class="btn btn-subtle" id="copy-google-prompt" type="button">复制获取凭据提示词</button>
       </div>
       <p>${googleAuthorization}</p>
-      <button class="btn btn-primary" id="google-authorize" type="button">${state.google_linked ? "重新授权三项服务" : "授权三项服务"}</button>
+      <button class="btn btn-primary" id="google-authorize" type="button">${state.google_has_client ? "重新授权三项服务" : "授权三项服务"}</button>
       ${state.google_linked ? '<span class="paper-success">三项服务已授权</span>' : ""}
     </div>`, "下一步，体验首张卡片", "上一步");
   const update = () => {
@@ -533,13 +547,7 @@ function scheduleStep() {
       byId("setup-status").textContent = "复制失败";
     }
   };
-  action("google-authorize", async () => {
-    const input = byId("setup-oauth");
-    if (!input.files.length) { input.reportValidity(); return; }
-    const client = JSON.parse(await input.files[0].text());
-    const result = await request("/api/setup/google", {enabled: true, client});
-    if (result.url) location.assign(result.url);
-  });
+  action("google-authorize", () => authorizeGoogle(byId("setup-oauth")));
   action("setup-back", () => render(2));
   action("setup-next", async () => {
     await request("/api/setup/schedule", {mode: drafts.schedule});
@@ -656,8 +664,23 @@ function timeSelect(id, options, selected, label) {
     `<option value="${value}" ${value === selected ? "selected" : ""}>${value}</option>`).join("")}</select>`;
 }
 
+function googleRows(containers, kind) {
+  const rows = kind === "event" ? containers?.calendars : containers?.tasklists;
+  return (rows || []).map(row => ({
+    id: row.id, name: row.name || row.title, key: `${kind}:${row.id}`,
+  }));
+}
+
+function mappedCategory(mapping, row) {
+  return Object.hasOwn(mapping, row.key) ? mapping[row.key]
+    : Object.hasOwn(mapping, row.id) ? mapping[row.id]
+    : Object.hasOwn(mapping, row.name) ? mapping[row.name] : "";
+}
+
 async function showSchedule() {
-  const {categories, google_connected: googleConnected, time_zone: zone} = await request("/api/overview?local_only=1");
+  const {categories, google_capabilities: capabilities = {}, time_zone: zone,
+    google_containers: containers, google_source_category_map: mapping = {}} =
+    await request("/api/overview?local_only=1");
   const categoryOptions = categories.map(category =>
     `<option value="${escape(category.id)}">${escape(category.name)}</option>`).join("");
   const hours = Array.from({length: 24}, (_, index) => String(index).padStart(2, "0"));
@@ -671,6 +694,7 @@ async function showSchedule() {
         <div class="paper-chips" id="schedule-kind">${chips("schedule-kind", {activity: "活动", task: "Tasks", ongoing: "持续推进"}, "activity")}</div>
         <div class="schedule-organization" id="schedule-organization">
           <label><span>所属分类</span><select id="local-category">${categoryOptions}</select></label>
+          <label id="schedule-target-field" hidden><span>目标日历 / 任务清单</span><select id="schedule-target"></select></label>
         </div>
       </div>
       <div id="local-date-fieldset" class="schedule-time-strip">
@@ -709,11 +733,29 @@ async function showSchedule() {
     byId("local-location-field").hidden = kind !== "activity";
     byId("local-date").required = !isOngoing;
     byId("local-date-label-text").textContent = isTask ? "截止日期" : "日期";
-    byId("schedule-organization").hidden = portable && googleConnected && !isOngoing;
+    const remote = !isOngoing && (isTask ? capabilities.tasks : capabilities.calendar);
+    byId("schedule-target-field").hidden = !remote;
+    if (remote) {
+      const rows = googleRows(containers, isTask ? "task" : "event");
+      const category = byId("local-category").value;
+      const fallback = isTask ? containers?.preferred_tasklist_id : containers?.default_calendar_id;
+      const legacyMapping = containers?.source_category_map || {};
+      const defaultRow = rows.find(row => mappedCategory(mapping, row) === category)
+        || rows.find(row => !mappedCategory(mapping, row) && Object.hasOwn(legacyMapping, row.name)
+          && legacyMapping[row.name] === category)
+        || rows.find(row => row.id === fallback)
+        || rows.find(row => row.name === (isTask ? "我的任务" : "Personal Workbench"))
+        || rows[0];
+      const target = byId("schedule-target");
+      target.replaceChildren(...rows.map(row => new Option(row.name, row.id)));
+      if (defaultRow) target.value = defaultRow.id;
+      else target.add(new Option(isTask ? "首选清单" : "Personal Workbench", ""));
+    }
     byId("local-ongoing-hint").hidden = !isOngoing;
   };
   syncKind();
   byId("schedule-kind").onchange = syncKind;
+  byId("local-category").onchange = syncKind;
   byId("installation-close").onclick = () => dialog.close();
   byId("schedule-form").onsubmit = async (event) => {
     event.preventDefault();
@@ -742,6 +784,11 @@ async function showSchedule() {
       common.start_at = kind === "task" ? date : date + "T" + startHour + ":" + startMinute;
       common.end_at = kind === "task" ? "" : date + "T" + endHour + ":" + endMinute;
       common.location = kind === "task" ? "" : byId("local-location").value;
+      const target = byId("schedule-target");
+      if (!byId("schedule-target-field").hidden && target.value) {
+        common.container_id = target.value;
+        common.container_name = target.selectedOptions[0].textContent;
+      }
     }
     button.disabled = true;
     try {
@@ -915,8 +962,38 @@ async function refreshOrcaStatus() {
   return orcaStatus;
 }
 
+function googlePreferencesFields(categories, canMap) {
+  const {google_containers: containers, google_source_category_map: mapping = {},
+    drive_upload_attachments: upload, drive_attachment_max_mb: limit,
+    skip_delete_remote_confirm: skipConfirm} = state;
+  const groups = [["event", "日历"], ["task", "任务清单"]];
+  return `
+    <label class="paper-field"><span><input id="settings-drive-attachments" type="checkbox" ${upload ? "checked" : ""}> 同步卡片关联附件到 Google Drive</span></label>
+    <label class="paper-field">单文件上限 (MB)
+      <input id="settings-drive-max-mb" type="number" min="1" max="100" step="any" value="${escape(limit ?? 10)}" required>
+    </label>
+    <label class="paper-field"><span><input id="settings-skip-delete-remote-confirm" type="checkbox" ${skipConfirm ? "checked" : ""}> 删卡时同时删除 Google 原日程/待办不再提示</span></label>
+    ${canMap ? `
+      <h3>日历与清单分类映射</h3>
+      ${groups.map(([kind, label]) => googleRows(containers, kind).map(row => {
+        const selected = mappedCategory(mapping, row);
+        const legacyMap = containers?.source_category_map || {};
+        const legacy = Object.hasOwn(legacyMap, row.name) ? legacyMap[row.name] : "";
+        const defaultName = categories.find(category => category.id === legacy)?.name;
+        return `<label class="paper-field">${label} · ${escape(row.name)}
+          <select data-google-mapping="${escape(row.key)}" data-google-container-id="${escape(row.id)}" data-google-container-name="${escape(row.name)}">
+            <option value="">${defaultName ? "默认 · " + escape(defaultName) : "按默认规则"}</option>
+            ${categories.map(category => `<option value="${escape(category.id)}" ${selected === category.id ? "selected" : ""}>${escape(category.name)}</option>`).join("")}
+          </select></label>`;
+      }).join("")).join("")}` : ""}
+    <div class="settings-actions"><button class="btn btn-primary" id="settings-save-google-preferences" type="button">保存同步偏好</button></div>`;
+}
+
 async function openSettings(initialPanel = "messages") {
-  state = await request(preferencesEndpoint);
+  const [preferences, overview] = await Promise.all([
+    request(preferencesEndpoint), request("/api/overview?local_only=1"),
+  ]);
+  state = preferences;
   const settings = state.settings || {};
   const routing = state.routing || {};
   const custom = Object.entries(routing._roles || {}).map(([id, name]) => ({id, name}));
@@ -943,6 +1020,16 @@ async function openSettings(initialPanel = "messages") {
     briefTime: settings.brief_time || "09:00",
   };
   const box = byId("settings-screen");
+  const googleForm = `          <div id="settings-google" ${!portable || settingsDraft.schedule === "google" ? "" : "hidden"}>
+            <div class="paper-file-row">
+              <label>上传谷歌桌面应用凭据文件<input type="file" id="settings-oauth" accept=".json,application/json" ${state.google_has_client ? "" : "required"}></label>
+              <button class="btn btn-subtle" id="settings-copy-prompt" type="button">复制获取凭据提示词</button>
+            </div>
+            <p>${googleAuthorization}</p>
+            <button class="btn btn-primary" id="settings-authorize" type="button">${state.google_has_client ? "重新授权三项服务" : "授权三项服务"}</button>
+            ${state.google_linked ? '<span class="paper-success">三项服务已授权</span>' : ""}
+          </div>
+`;
   const google = state.google_config || {};
   box.innerHTML = `<div class="settings-header"><h2>设置</h2>
       <button class="btn-icon settings-close" id="settings-close" type="button" title="关闭设置">✕</button></div>
@@ -1049,16 +1136,7 @@ async function openSettings(initialPanel = "messages") {
             ${option("settings-schedule", "local", settingsDraft.schedule, "本地日程", "日程和待办保存在本机")}
             ${option("settings-schedule", "google", settingsDraft.schedule, "连接 Google", "同步日历、Tasks 和 Drive")}
           </div>
-          <div id="settings-google" ${settingsDraft.schedule === "google" ? "" : "hidden"}>
-            <div class="paper-file-row">
-              <label>上传谷歌桌面应用凭据文件<input type="file" id="settings-oauth" accept=".json,application/json"></label>
-              <button class="btn btn-subtle" id="settings-copy-prompt" type="button">复制获取凭据提示词</button>
-            </div>
-            <p>${googleAuthorization}</p>
-            <button class="btn btn-primary" id="settings-authorize" type="button">${state.google_linked ? "重新授权三项服务" : "授权三项服务"}</button>
-            ${state.google_linked ? '<span class="paper-success">三项服务已授权</span>' : ""}
-          </div>
-          <div class="settings-actions">
+${googleForm}          <div class="settings-actions">
             <button class="btn btn-primary" id="settings-save-schedule" type="button" ${settingsDraft.schedule === "google" && !state.google_linked ? "disabled" : ""}>保存日程方式</button>
           </div>` : `
           <p>${escape(google.error || (google.configured ? "已读取私用 Google 配置" : "当前使用本地日程"))}</p>
@@ -1067,8 +1145,8 @@ async function openSettings(initialPanel = "messages") {
             <li>任务清单 · ${google.tasks ? "已连接" : "未连接"}</li>
             <li>云盘 · ${google.drive ? "已连接" : "未连接"}</li>
           </ul>
-          <p class="paper-note">私用同步使用既有的七类来源映射。此处新建的日程默认保存在本机。</p>
-          ${google.sources?.length ? `<p>${escape(google.sources.join(" · "))}</p>` : ""}`}
+          ${googleForm}`}
+          ${googlePreferencesFields(overview.categories, state.google_linked || google.calendar || google.tasks)}
         </section>
         <div id="settings-panel-system">
           <section class="paper-section drawer-section">
@@ -1339,7 +1417,7 @@ async function openSettings(initialPanel = "messages") {
       byId("settings-custom-times-field").hidden = mode !== "times";
     }
   };
-  if (portable) byId("settings-copy-prompt").onclick = async () => {
+  byId("settings-copy-prompt").onclick = async () => {
     const names = settingsDraft.assistants.map((key) => assistants[key]);
     const message = names.length === 0
       ? "已复制提示词，请直接发给你的常用助手代为获取"
@@ -1353,17 +1431,7 @@ async function openSettings(initialPanel = "messages") {
       settingsStatus("复制失败");
     }
   };
-  if (portable) byId("settings-authorize").onclick = async () => {
-    const input = byId("settings-oauth");
-    if (!input.files.length) { input.reportValidity(); return; }
-    try {
-      const client = JSON.parse(await input.files[0].text());
-      const result = await request("/api/setup/google", {enabled: true, client});
-      if (result.url) location.assign(result.url);
-    } catch (error) {
-      settingsStatus(error.message);
-    }
-  };
+  action("settings-authorize", () => authorizeGoogle(byId("settings-oauth")), "settings-status");
   if (portable) byId("settings-save-schedule").onclick = async () => {
     try {
       await request("/api/setup/schedule", {mode: settingsChecked("settings-schedule")});
@@ -1373,6 +1441,29 @@ async function openSettings(initialPanel = "messages") {
       settingsStatus(error.message);
     }
   };
+  action("settings-save-google-preferences", async () => {
+    const limit = byId("settings-drive-max-mb");
+    if (!limit.reportValidity()) return;
+    const mapping = {...state.google_source_category_map};
+    const selects = [...box.querySelectorAll("[data-google-mapping]")];
+    for (const select of selects) {
+      delete mapping[select.dataset.googleContainerId];
+      delete mapping[select.dataset.googleContainerName];
+      delete mapping[select.dataset.googleMapping];
+    }
+    for (const select of selects) {
+      if (select.value) mapping[select.dataset.googleMapping] = select.value;
+    }
+    const result = await request(preferencesEndpoint + "/google-preferences", {
+      drive_upload_attachments: byId("settings-drive-attachments").checked,
+      drive_attachment_max_mb: limit.valueAsNumber,
+      skip_delete_remote_confirm: byId("settings-skip-delete-remote-confirm").checked,
+      google_source_category_map: mapping,
+    });
+    Object.assign(state, result);
+    settingsStatus("已保存", true);
+    document.dispatchEvent(new Event("workbench:installation-changed"));
+  }, "settings-status");
   action("settings-save-time-zone", async () => {
     const result = await request(preferencesEndpoint + "/timezone", {
       time_zone: byId("settings-time-zone").value, browser_time_zone: browserTimeZone,
@@ -1414,16 +1505,22 @@ function closeSettings() {
   byId("btn-settings").onclick = () => openSettings();
   byId("installation-schedule").onclick = showSchedule;
 }
-if (portable) {
-  const google = new URLSearchParams(location.search).get("google");
+export async function openGoogleSettings() {
+  await openSettings("schedule");
+  const choice = byId("settings-screen").querySelector('[name="settings-schedule"][value="google"]');
+  if (choice) {
+    choice.checked = true;
+    choice.dispatchEvent(new Event("change", {bubbles: true}));
+  }
+  byId("settings-google").scrollIntoView({block: "nearest"});
+}
+
+const google = new URLSearchParams(location.search).get("google");
+if (portable || google) {
   if (google) {
     history.replaceState(null, "", "/");
-    if (state.settings.complete) {
-      await openSettings("schedule");
-      const choice = byId("settings-screen").querySelector('[name="settings-schedule"][value="google"]');
-      choice.checked = true;
-      choice.dispatchEvent(new Event("change", {bubbles: true}));
-      byId("settings-google").scrollIntoView({block: "nearest"});
+    if (!portable || state.settings.complete) {
+      await openGoogleSettings();
       settingsStatus(google === "connected" ? "三项服务已连接" : "授权未完成，请重试", google === "connected");
     } else {
       drafts.schedule = "google";

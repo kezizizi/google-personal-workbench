@@ -1,0 +1,995 @@
+#!/usr/bin/env python3
+"""Permanent regression coverage for the unified Google sync runtime.
+
+The suite is fully offline: every Google CLI/HTTP call, every Drive call and
+every background thread is replaced with an in-process fake, and all state
+files are redirected into a temporary directory.
+
+Covered:
+1. ``storage.py`` placeholder-free structured notes, deletion tombstones,
+   90-day pruning, and Drive merge resurrection guards.
+2. ``google_oauth.py`` Calendar ``syncToken`` / ``410`` handling, Tasks
+   ``updatedMin`` + ``showCompleted``, and Drive attachment folders/uploads.
+3. ``google_sync.py`` incremental Calendar/Tasks merge, attachment upload
+   toggles/size limits/sha256 dedup, and ``local_schedules.json`` merging.
+4. ``server.py`` overview reconciliation (name/end/deadline/completed and
+   timestamp-based conflict preservation) plus card delete/unlink/reopen.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import io
+import json
+import sys
+import tempfile
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import call, patch
+from urllib.error import HTTPError
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "workbench"))
+sys.path.insert(0, str(ROOT))
+
+import google_health  # noqa: E402
+import google_oauth  # noqa: E402
+import google_sync  # noqa: E402
+import onboarding  # noqa: E402
+import server  # noqa: E402
+import storage  # noqa: E402
+
+UTC = dt.timezone.utc
+
+
+def _write_json(path: Path, data: dict) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def _http_error(code: int, body: bytes = b"{}") -> HTTPError:
+    return HTTPError("https://example.invalid/", code, "error", {}, io.BytesIO(body))
+
+
+class StructuredNotesTests(unittest.TestCase):
+    PLACEHOLDERS = ("无补充背景", "推进完成该事项", "待启动")
+
+    def test_empty_render_emits_no_placeholder(self):
+        for background, goal, completed, blockers in (
+            ("", "", [], []),
+            ("   ", "  ", ["", " "], ["", " "]),
+        ):
+            notes = storage.format_structured_notes(background, goal, completed, blockers)
+            self.assertEqual(notes, "")
+            for placeholder in self.PLACEHOLDERS:
+                self.assertNotIn(placeholder, notes)
+
+    def test_render_parse_round_trip_never_leaks_placeholders(self):
+        notes = storage.format_structured_notes(
+            "背景正文", "目标正文", ["第一条进展", "第二条进展"], ["卡点一"], "")
+        self.assertNotIn("本地文件路径", notes)
+        parsed = storage.parse_structured_notes(notes)
+        self.assertEqual(parsed["background"], "背景正文")
+        self.assertEqual(parsed["goal"], "目标正文")
+        self.assertEqual(parsed["progress"], ["第一条进展", "第二条进展"])
+        self.assertEqual(parsed["blockers"], ["卡点一"])
+        for placeholder in self.PLACEHOLDERS:
+            self.assertNotIn(placeholder, json.dumps(parsed, ensure_ascii=False))
+
+    def test_parse_drops_legacy_placeholders(self):
+        legacy = "\n".join([
+            "[背景] 无补充背景",
+            "[目标] 推进完成该事项",
+            "[进展]",
+            "- 待启动",
+            "[卡点]",
+            "- 待启动",
+        ])
+        parsed = storage.parse_structured_notes(legacy)
+        self.assertEqual(parsed, {
+            "background": "", "goal": "", "progress": [], "blockers": [],
+            "local_file_path": "",
+        })
+
+    def test_local_path_is_kept_only_when_present(self):
+        notes = storage.format_structured_notes("", "", [], [], local_file_path="E:/tmp/x")
+        self.assertEqual(notes, "本地文件路径：E:/tmp/x")
+        self.assertEqual(storage.parse_structured_notes(notes)["local_file_path"], "E:/tmp/x")
+
+
+class TombstoneTests(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    def test_record_and_prune_at_ninety_days(self):
+        doc: dict = {}
+        tombstones = storage.record_project_deletion(doc, "CARD-DEL", now=self.NOW)
+        self.assertEqual(tombstones["CARD-DEL"], "2026-12-01T12:00:00+00:00")
+        self.assertEqual(doc["deleted_projects"]["CARD-DEL"], "2026-12-01T12:00:00+00:00")
+
+        kept = storage.prune_deleted_projects(
+            doc["deleted_projects"], now=self.NOW + dt.timedelta(days=89))
+        self.assertIn("CARD-DEL", kept)
+        dropped = storage.prune_deleted_projects(
+            doc["deleted_projects"], now=self.NOW + dt.timedelta(days=91))
+        self.assertEqual(dropped, {})
+
+    def test_invalid_tombstone_values_are_dropped(self):
+        self.assertEqual(storage.prune_deleted_projects({"A": "not-a-date", "": "x"}), {})
+
+    def test_merge_does_not_resurrect_deleted_card(self):
+        now = self.NOW.isoformat(timespec="seconds")
+        remote = {
+            "categories": [{"id": "work", "name": "工作"}],
+            "projects": [
+                {"id": "CARD-DEL", "name": "远端又出现了", "status": "in_progress"},
+                {"id": "CARD-KEEP", "name": "保留", "status": "in_progress"},
+            ],
+            "deleted_projects": {},
+        }
+        local = {"projects": [], "deleted_projects": {"CARD-DEL": now}}
+        merged = storage.merge_projects_docs(local, remote, remote_ts=1000.0, local_ts=1000.0)
+        self.assertEqual([p["id"] for p in merged["projects"]], ["CARD-KEEP"])
+        self.assertIn("CARD-DEL", merged["deleted_projects"])
+
+    def test_merge_keeps_newest_tombstone_from_either_side(self):
+        now = dt.datetime.now(UTC)
+        day = lambda n: (now - dt.timedelta(days=n)).isoformat(timespec="seconds")
+        remote = {"projects": [], "deleted_projects": {"A": day(3), "B": day(2)}}
+        local = {"projects": [], "deleted_projects": {"A": day(1), "C": day(4)}}
+        merged = storage.merge_projects_docs(local, remote, remote_ts=1000.0, local_ts=1000.0)
+        self.assertEqual(merged["deleted_projects"]["A"], day(1))
+        self.assertIn("B", merged["deleted_projects"])
+        self.assertIn("C", merged["deleted_projects"])
+
+    def test_expired_tombstone_allows_remote_card_again(self):
+        stale = (self.NOW - dt.timedelta(days=120)).isoformat(timespec="seconds")
+        remote = {"projects": [{"id": "CARD-OLD", "name": "重新出现"}]}
+        local = {"projects": [], "deleted_projects": {"CARD-OLD": stale}}
+        merged = storage.merge_projects_docs(local, remote, remote_ts=1000.0, local_ts=1000.0)
+        self.assertEqual([p["id"] for p in merged["projects"]], ["CARD-OLD"])
+        self.assertNotIn("CARD-OLD", merged["deleted_projects"])
+
+
+class CalendarOAuthTests(unittest.TestCase):
+    def test_incremental_events_request_uses_sync_token_only(self):
+        captured = {}
+
+        def fake_call(service, method, path, params=None, **kwargs):
+            captured.update(service=service, method=method, path=path, params=dict(params or {}))
+            return {"items": [{"id": "e1"}], "nextSyncToken": "tok-2"}
+
+        with patch.object(google_oauth, "call", side_effect=fake_call):
+            result = google_oauth.calendar([
+                "readonly", "events", "--cal", "cal1", "--with-sync-token",
+                "--sync-token", "tok-1",
+            ])
+        self.assertEqual(captured["params"]["syncToken"], "tok-1")
+        self.assertNotIn("timeMin", captured["params"])
+        self.assertNotIn("timeMax", captured["params"])
+        self.assertNotIn("singleEvents", captured["params"])
+        self.assertEqual(result["nextSyncToken"], "tok-2")
+        self.assertEqual([row["id"] for row in result["items"]], ["e1"])
+
+    def test_calendar_410_returns_sync_token_expired_marker(self):
+        error = google_oauth.GoogleHTTPError(_http_error(410, b'{"error":{"status":"GONE"}}'))
+        with patch.object(google_oauth, "call", side_effect=error):
+            result = google_oauth.calendar([
+                "readonly", "events", "--cal", "cal1", "--with-sync-token",
+                "--sync-token", "stale",
+            ])
+        self.assertEqual(result, {"sync_token_expired": True, "items": []})
+
+    def test_non_410_error_is_not_swallowed(self):
+        error = google_oauth.GoogleHTTPError(_http_error(403, b'{"error":{"status":"PERMISSION_DENIED"}}'))
+        with patch.object(google_oauth, "call", side_effect=error):
+            with self.assertRaises(google_oauth.GoogleHTTPError):
+                google_oauth.calendar([
+                    "readonly", "events", "--cal", "cal1", "--with-sync-token",
+                    "--sync-token", "tok",
+                ])
+
+
+class TasksOAuthTests(unittest.TestCase):
+    def test_upcoming_updated_min_requests_completed_and_hidden(self):
+        captured = []
+
+        def fake_list(service, path, params=None, field="items", token=None):
+            captured.append(dict(params or {}))
+            return []
+
+        with patch.object(google_oauth, "list_tasklists",
+                          return_value=[{"id": "L1", "title": "工作"}]), \
+                patch.object(google_oauth, "list_items", side_effect=fake_list):
+            result = google_oauth.tasks(["upcoming", "--updated-min", "2026-01-01T00:00:00Z"])
+
+        self.assertEqual(result, {"buckets": {}})
+        self.assertTrue(captured)
+        params = captured[0]
+        self.assertEqual(params["updatedMin"], "2026-01-01T00:00:00Z")
+        self.assertEqual(params["showCompleted"], "true")
+        self.assertEqual(params["showHidden"], "true")
+
+    def test_upcoming_without_incremental_token_stays_lightweight(self):
+        captured = []
+
+        def fake_list(service, path, params=None, field="items", token=None):
+            captured.append(dict(params or {}))
+            return []
+
+        with patch.object(google_oauth, "list_tasklists",
+                          return_value=[{"id": "L1", "title": "工作"}]), \
+                patch.object(google_oauth, "list_items", side_effect=fake_list):
+            google_oauth.tasks(["upcoming"])
+        self.assertEqual(captured[0]["showCompleted"], "false")
+        self.assertNotIn("showHidden", captured[0])
+        self.assertNotIn("updatedMin", captured[0])
+
+
+class DriveOAuthTests(unittest.TestCase):
+    def test_ensure_attachment_folder_is_stable(self):
+        with patch.object(google_oauth, "settings",
+                          return_value={"google": {"drive": "ROOT-ID"}}), \
+                patch.object(google_oauth, "ensure_drive_folder",
+                             side_effect=["ATTACH-ROOT", "CARD-FOLDER"]) as ensure:
+            folder = google_oauth.ensure_attachment_folder("CARD-1")
+        self.assertEqual(folder, "CARD-FOLDER")
+        self.assertEqual(ensure.call_args_list, [
+            call("ROOT-ID", "06_attachments"),
+            call("ATTACH-ROOT", "CARD-1"),
+        ])
+
+    def test_upload_attachment_creates_then_updates_same_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "证据.txt"
+            path.write_text("payload", encoding="utf-8")
+
+            with patch.object(google_oauth, "ensure_attachment_folder", return_value="FOLDER"), \
+                    patch.object(google_oauth, "drive_child", return_value=None), \
+                    patch.object(google_oauth, "call", return_value={
+                        "id": "NEW", "name": "证据.txt", "webViewLink": "https://drive/NEW",
+                    }) as drive_call:
+                created = google_oauth.upload_attachment("CARD-1", str(path))
+            self.assertEqual(created, {
+                "id": "NEW", "name": "证据.txt", "webViewLink": "https://drive/NEW"})
+            args, kwargs = drive_call.call_args
+            self.assertEqual(args[:3], ("drive", "POST", "/files"))
+            self.assertEqual(args[3], {"uploadType": "multipart", "fields": "id,name,webViewLink"})
+            self.assertEqual(args[4], {"name": "证据.txt", "parents": ["FOLDER"]})
+            self.assertEqual(kwargs["media"], path)
+
+            with patch.object(google_oauth, "ensure_attachment_folder", return_value="FOLDER"), \
+                    patch.object(google_oauth, "drive_child",
+                                 return_value={"id": "EXISTING", "name": "证据.txt"}), \
+                    patch.object(google_oauth, "call", return_value={
+                        "id": "EXISTING", "name": "证据.txt", "webViewLink": "https://drive/E",
+                    }) as drive_call:
+                updated = google_oauth.upload_attachment("CARD-1", str(path))
+            self.assertEqual(updated["id"], "EXISTING")
+            self.assertEqual(drive_call.call_args.args[:3], ("drive", "PATCH", "/files/EXISTING"))
+
+    def test_upload_missing_file_is_rejected(self):
+        with self.assertRaises(ValueError):
+            google_oauth.upload_attachment("CARD-1", "E:/definitely/missing.bin")
+
+
+class IncrementalFetchTests(unittest.TestCase):
+    def setUp(self):
+        google_health.forget_all()
+        self.calendars = [{"id": "cal1", "name": "工作", "color": "#2563EB"}]
+
+    def tearDown(self):
+        google_health.forget_all()
+
+    def _cache(self):
+        return {
+            "fetched_at": 0.0,
+            "calendar_events": [
+                {"id": "e1", "cal_id": "cal1", "cal_name": "工作", "summary": "旧事件",
+                 "raw_start": "2026-12-01T09:00:00+08:00", "raw_end": "", "sort_ts": "",
+                 "date": "2026-12-01", "time_label": "09:00", "status": "confirmed"},
+                {"id": "e2", "cal_id": "cal1", "cal_name": "工作", "summary": "保持不变",
+                 "raw_start": "2026-12-02T09:00:00+08:00", "raw_end": "", "sort_ts": "",
+                 "date": "2026-12-02", "time_label": "09:00", "status": "confirmed"},
+            ],
+            "calendar_fetch_status": {},
+            "deleted_calendar_ids": [],
+            "tasks_data": {"counts": {}, "items": [
+                {"id": "t1", "summary": "旧任务", "list_id": "L1", "list_title": "工作",
+                 "due_date": "2026-12-03", "bucket": "within_14d", "status": "needsAction"},
+                {"id": "t2", "summary": "未变化任务", "list_id": "L1", "list_title": "工作",
+                 "due_date": "2026-12-04", "bucket": "within_14d", "status": "needsAction"},
+            ]},
+            "sync_tokens": {
+                "calendar": {"cal1": "cal-token-1"},
+                "tasks": "2026-01-01T00:00:00Z",
+            },
+            "warnings": [],
+        }
+
+    def _patches(self, cache, fake_run):
+        return [
+            patch.object(google_sync, "TEST_MODE", False),
+            patch.object(google_sync, "PORTABLE", False),
+            patch.object(google_sync, "GOOGLE_CACHE", cache),
+            patch.object(google_sync, "CALENDARS", list(self.calendars)),
+            patch.object(google_sync, "get_gcalendar_bin", return_value="workbench-calendar"),
+            patch.object(google_sync, "google_tasks_available", return_value=True),
+            patch.object(google_sync, "uses_google_oauth", return_value=True),
+            patch.object(google_sync, "refresh_proxy_env_if_needed", return_value=None),
+            patch.object(google_sync, "run_cmd", side_effect=fake_run),
+            patch.object(google_oauth, "list_calendars", return_value=list(self.calendars)),
+        ]
+
+    def _run(self, cache, fake_run):
+        patches = self._patches(cache, fake_run)
+        for item in patches:
+            item.start()
+        try:
+            return google_sync.fetch_google_data(force=True)
+        finally:
+            for item in reversed(patches):
+                item.stop()
+
+    def test_calendar_and_tasks_incremental_merge(self):
+        commands = []
+
+        def fake_run(cmd, *args, **kwargs):
+            commands.append(list(cmd))
+            if "upcoming" in cmd:
+                return 0, json.dumps({"buckets": {"today": [{
+                    "id": "t1", "list_id": "L1", "list_title": "工作", "title": "已更新任务",
+                    "due_date": "2026-12-03", "status": "completed",
+                    "updated": "2026-12-03T08:00:00Z", "completed": "2026-12-03T08:00:00Z",
+                    "notes": "[背景] 远端",
+                }]}}), ""
+            return 0, json.dumps({
+                "items": [{
+                    "id": "e1", "summary": "增量更新", "status": "confirmed",
+                    "updated": "2026-12-01T02:00:00Z",
+                    "start": {"dateTime": "2026-12-01T09:00:00+08:00"},
+                    "end": {"dateTime": "2026-12-01T10:00:00+08:00"},
+                }],
+                "nextSyncToken": "cal-token-2",
+            }), ""
+
+        cache = self._cache()
+        events, tasks, warnings = self._run(cache, fake_run)
+
+        self.assertEqual(warnings, [])
+        by_id = {event["id"]: event for event in events}
+        self.assertEqual(by_id["e1"]["summary"], "增量更新")
+        self.assertEqual(by_id["e2"]["summary"], "保持不变")
+        self.assertEqual(cache["sync_tokens"]["calendar"]["cal1"], "cal-token-2")
+
+        cal_cmd = next(cmd for cmd in commands if "events" in cmd)
+        self.assertIn("--sync-token", cal_cmd)
+        self.assertIn("cal-token-1", cal_cmd)
+        task_cmd = next(cmd for cmd in commands if "upcoming" in cmd)
+        self.assertIn("--updated-min", task_cmd)
+        self.assertIn("2026-01-01T00:00:00Z", task_cmd)
+        self.assertIn("--show-completed", task_cmd)
+
+        task_by_id = {task["id"]: task for task in tasks["items"]}
+        self.assertEqual(task_by_id["t1"]["summary"], "已更新任务")
+        self.assertEqual(task_by_id["t1"]["status"], "completed")
+        self.assertEqual(task_by_id["t2"]["summary"], "未变化任务")
+        self.assertTrue(cache["sync_tokens"]["tasks"])
+        self.assertNotEqual(cache["sync_tokens"]["tasks"], "2026-01-01T00:00:00Z")
+
+    def test_expired_sync_token_refetches_window_and_rotates_token(self):
+        commands = []
+
+        def fake_run(cmd, *args, **kwargs):
+            commands.append(list(cmd))
+            if "upcoming" in cmd:
+                return 0, json.dumps({"buckets": {}}), ""
+            if "--sync-token" in cmd:
+                return 0, json.dumps({"sync_token_expired": True, "items": []}), ""
+            return 0, json.dumps({
+                "items": [{
+                    "id": "e9", "summary": "全量回补", "status": "confirmed",
+                    "updated": "2026-12-01T02:00:00Z",
+                    "start": {"dateTime": "2026-12-01T09:00:00+08:00"},
+                    "end": {"dateTime": "2026-12-01T10:00:00+08:00"},
+                }],
+                "nextSyncToken": "cal-token-3",
+            }), ""
+
+        cache = self._cache()
+        events, _, warnings = self._run(cache, fake_run)
+
+        self.assertEqual(warnings, [])
+        self.assertEqual([event["id"] for event in events], ["e9"])
+        self.assertEqual(cache["sync_tokens"]["calendar"]["cal1"], "cal-token-3")
+        cal_calls = [cmd for cmd in commands if "events" in cmd]
+        self.assertEqual(len(cal_calls), 2)
+        self.assertIn("--sync-token", cal_calls[0])
+        self.assertNotIn("--sync-token", cal_calls[1])
+
+
+class AttachmentDriveTests(unittest.TestCase):
+    class ImmediateThread:
+        def __init__(self, target=None, daemon=None, **kwargs):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    def setUp(self):
+        self.stack = []
+        self.addCleanup(self._cleanup)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.projects = _write_json(self.root / "ACTIVE_PROJECTS.json", {"projects": []})
+
+    def _cleanup(self):
+        for patcher in reversed(self.stack):
+            patcher.stop()
+
+    def _patch(self, obj, name, value=None, **kwargs):
+        if value is not None:
+            kwargs["new"] = value
+        patcher = patch.object(obj, name, **kwargs)
+        patcher.start()
+        self.stack.append(patcher)
+        return patcher
+
+    def _settings(self, upload=True, max_mb=10):
+        self._patch(onboarding, "settings", return_value={
+            "drive_upload_attachments": upload, "drive_attachment_max_mb": max_mb})
+
+    def _prepare(self, project, upload=True, max_mb=10):
+        _write_json(self.projects, {"projects": [project]})
+        self._patch(google_sync, "TEST_MODE", False)
+        self._patch(google_sync, "PROJECTS_JSON", self.projects)
+        self._patch(google_sync, "get_gdrive_bin", return_value="workbench-drive")
+        self._patch(google_sync, "load_all_attachments", return_value=[])
+        self._patch(google_sync, "sync_projects_to_drive_async", return_value=None)
+        self._patch(google_sync.threading, "Thread", self.ImmediateThread)
+        self._settings(upload=upload, max_mb=max_mb)
+
+    def test_toggle_off_skips_all_drive_work(self):
+        path = self.root / "a.txt"
+        path.write_text("x", encoding="utf-8")
+        self._prepare({"id": "CARD-1", "attachments": [str(path)]}, upload=False)
+        with patch.object(google_sync, "_drive_json") as drive:
+            self.assertFalse(google_sync.sync_card_attachments_to_drive_async(
+                {"id": "CARD-1", "attachments": [str(path)]}))
+        drive.assert_not_called()
+
+    def test_size_limit_skips_oversized_file(self):
+        path = self.root / "big.bin"
+        path.write_bytes(b"x" * (1024 * 1024 + 1))
+        self._prepare({"id": "CARD-1", "attachments": [str(path)]}, max_mb=1)
+        with patch.object(google_sync, "_drive_json") as drive:
+            self.assertTrue(google_sync.sync_card_attachments_to_drive_async(
+                {"id": "CARD-1", "attachments": [str(path)]}))
+        drive.assert_not_called()
+
+    def test_sha256_dedup_skips_already_uploaded_file(self):
+        path = self.root / "a.txt"
+        path.write_text("dedup", encoding="utf-8")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        project = {"id": "CARD-1", "attachments": [str(path)],
+                   "drive_attachments": [{"file_id": "OLD", "name": "a.txt", "sha256": digest}]}
+        self._prepare(project)
+        with patch.object(google_sync, "_drive_json") as drive:
+            self.assertTrue(google_sync.sync_card_attachments_to_drive_async(project))
+        drive.assert_not_called()
+
+    def test_successful_upload_records_sha256_metadata(self):
+        path = self.root / "report.txt"
+        path.write_text("drive me", encoding="utf-8")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        project = {"id": "CARD-9", "attachments": [str(path)]}
+        self._prepare(project)
+        with patch.object(google_sync, "_drive_json", return_value={
+                "id": "DRIVE-1", "name": path.name, "webViewLink": "https://drive/1"}) as drive:
+            self.assertTrue(google_sync.sync_card_attachments_to_drive_async(project))
+
+        self.assertEqual(drive.call_args.args,
+                         ("workbench-drive", "mutate", "upload-attachment", "CARD-9", str(path)))
+        doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        rows = doc["projects"][0]["drive_attachments"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["sha256"], digest)
+        self.assertEqual(rows[0]["file_id"], "DRIVE-1")
+        self.assertEqual(rows[0]["webViewLink"], "https://drive/1")
+
+    def test_duplicate_basename_with_different_content_is_disambiguated(self):
+        first = self.root / "one" / "report.txt"
+        second = self.root / "two" / "report.txt"
+        first.parent.mkdir(parents=True, exist_ok=True)
+        second.parent.mkdir(parents=True, exist_ok=True)
+        first.write_text("first payload", encoding="utf-8")
+        second.write_text("second payload", encoding="utf-8")
+        digests = {
+            hashlib.sha256(first.read_bytes()).hexdigest(),
+            hashlib.sha256(second.read_bytes()).hexdigest(),
+        }
+        project = {"id": "CARD-DUP", "attachments": [str(first), str(second)]}
+        self._prepare(project)
+        calls = []
+
+        def fake_drive(_bin, *args):
+            calls.append(args)
+            remote = args[args.index("--name") + 1] if "--name" in args else Path(args[3]).name
+            return {"id": f"ID-{len(calls)}", "name": remote, "webViewLink": ""}
+
+        with patch.object(google_sync, "_drive_json", side_effect=fake_drive):
+            self.assertTrue(google_sync.sync_card_attachments_to_drive_async(project))
+
+        names = [
+            args[args.index("--name") + 1] if "--name" in args else Path(args[3]).name
+            for args in calls
+        ]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(set(names)), 2)
+        for name in names:
+            self.assertRegex(name, r"^report_[0-9a-f]{8}\.txt$")
+        doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        rows = doc["projects"][0]["drive_attachments"]
+        self.assertEqual({row["sha256"] for row in rows}, digests)
+        self.assertEqual(len({row["name"] for row in rows}), 2)
+
+
+class LocalSchedulesMergeTests(unittest.TestCase):
+    def test_remote_wins_and_only_newer_local_edits_survive(self):
+        remote_ts = dt.datetime(2026, 12, 1, 0, 0, tzinfo=UTC).timestamp()
+        remote = {"version": "1.0", "items": [
+            {"id": "LS-1", "name": "远端改名", "updated_at": "2026-12-01T01:00:00+00:00"},
+        ]}
+        local = {"version": "1.0", "items": [
+            {"id": "LS-1", "name": "本地旧值", "updated_at": "2026-11-30T00:00:00+00:00"},
+            {"id": "LS-NEW", "name": "远端快照后新增", "updated_at": "2026-12-02T00:00:00+00:00"},
+            {"id": "LS-OLD", "name": "远端已删且未再改", "updated_at": "2026-11-01T00:00:00+00:00"},
+        ]}
+        merged = google_sync._merge_schedule_docs(local, remote, remote_ts)
+        by_id = {item["id"]: item for item in merged["items"]}
+        self.assertEqual(by_id["LS-1"]["name"], "远端改名")
+        self.assertIn("LS-NEW", by_id)
+        self.assertNotIn("LS-OLD", by_id)
+        self.assertEqual(merged["version"], "1.0")
+
+    def test_drive_pull_merges_remote_and_local_schedules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local_path = Path(tmp) / "local_schedules.json"
+            now = dt.datetime.now(UTC)
+            remote_ts = now - dt.timedelta(hours=1)
+            os_style_ts = (now - dt.timedelta(hours=2)).timestamp()
+            _write_json(local_path, {"version": "1.0", "items": [
+                {"id": "LS-1", "name": "本地被覆盖", "updated_at": (now - dt.timedelta(hours=3)).isoformat()},
+                {"id": "LS-LOCAL", "name": "本地刚改", "updated_at": (now - dt.timedelta(minutes=10)).isoformat()},
+            ]})
+            local_path.touch()
+            import os
+            os.utime(local_path, (os_style_ts, os_style_ts))
+            remote = {"version": "1.0", "items": [
+                {"id": "LS-1", "name": "Drive 版本", "updated_at": (now - dt.timedelta(hours=2)).isoformat()},
+                {"id": "LS-REMOTE", "name": "Drive 新增", "updated_at": (now - dt.timedelta(hours=2)).isoformat()},
+            ]}
+
+            def fake_run(cmd, *args, **kwargs):
+                if "info" in cmd:
+                    return 0, json.dumps({"modifiedTime": remote_ts.isoformat().replace("+00:00", "Z")}), ""
+                out_path = Path(cmd[cmd.index("--out") + 1])
+                out_path.write_text(json.dumps(remote), encoding="utf-8")
+                return 0, "", ""
+
+            with patch.object(google_sync, "TEST_MODE", False), \
+                    patch.object(google_sync, "LOCAL_SCHEDULES_JSON", local_path), \
+                    patch.object(google_sync, "get_gdrive_bin", return_value="workbench-drive"), \
+                    patch.object(google_sync, "_drive_project_id", return_value="FILE-ID"), \
+                    patch.object(google_sync, "drive_context", return_value=(("oauth", "root"), {})), \
+                    patch.object(google_sync, "run_cmd", side_effect=fake_run):
+                error = google_sync._pull_local_schedules_from_drive()
+
+            self.assertIsNone(error)
+            merged = json.loads(local_path.read_text(encoding="utf-8"))
+            by_id = {item["id"]: item for item in merged["items"]}
+            self.assertEqual(by_id["LS-1"]["name"], "Drive 版本")
+            self.assertIn("LS-REMOTE", by_id)
+            self.assertEqual(by_id["LS-LOCAL"]["name"], "本地刚改")
+
+
+
+class OverviewSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.projects = self.root / "ACTIVE_PROJECTS.json"
+        self.markdown = self.root / "ACTIVE_PROJECTS.md"
+        self.google_ts = time.time()
+
+    def _card(self, **overrides):
+        card = {
+            "id": "CARD-1", "category": "work", "name": "本地旧标题",
+            "status": "in_progress", "background": "本地背景", "goal": "本地目标",
+            "completed": [], "next_actions": [], "blockers": [],
+            "linked_source": {
+                "kind": "event", "item_id": "e1", "container_id": "cal1",
+                "source_name": "工作", "due_at": "", "end_at": "",
+                "last_remote_notes": "old", "last_synced_at": 1.0,
+            },
+        }
+        card.update(overrides)
+        return card
+
+    def _run(self, card, event, task=None):
+        _write_json(self.projects, {"version": "2.0", "categories": [
+            {"id": "work", "name": "工作", "color": "#2563EB"}], "projects": [card]})
+        cache = {"calendar_fetch_status": {"cal1": True}}
+        tasks = {"counts": {}, "items": [task] if task is not None else []}
+        events = [] if event is None else [event]
+        with patch.multiple(
+            server,
+            TEST_MODE=False,
+            PORTABLE=False,
+            PROJECTS_JSON=self.projects,
+            PROJECTS_MD=self.markdown,
+            GOOGLE_CACHE=cache,
+            get_cached_google_data=lambda: (events, tasks, [], self.google_ts),
+            google_available=lambda: True,
+            google_sync_config_error=lambda: "",
+            get_gcalendar_bin=lambda: "workbench-calendar",
+            google_tasks_available=lambda: True,
+            get_gdrive_bin=lambda: "workbench-drive",
+            trigger_remote_refresh_async=lambda **kwargs: False,
+            sync_projects_to_drive_async=lambda **kwargs: None,
+            inject_local_schedules=lambda events, tasks_data: None,
+            load_local_schedules=lambda: [],
+            get_cached_orca_status=lambda: None,
+            google_containers=lambda *args, **kwargs: {"calendars": [], "tasklists": []},
+            read_latest_matching=lambda *args, **kwargs: None,
+            load_all_attachments=lambda *args, **kwargs: [],
+            load_local_skills=lambda *args, **kwargs: [],
+            wechat_collection_start=lambda: "",
+            get_orca_agent_compat=lambda *args, **kwargs: {},
+            get_orca_model_catalog=lambda *args, **kwargs: [],
+            onboarding_settings=lambda: {
+                "tools": [], "google": {}, "google_source_category_map": {},
+                "skip_delete_remote_confirm": False, "drive_upload_attachments": False,
+                "drive_attachment_max_mb": 10,
+            },
+        ), patch.object(server.google_health, "snapshot", return_value={}), \
+                patch.object(server.wechat_auto_apply, "latest_receipt", return_value=None):
+            return server.build_overview(force_refresh=False)
+
+    def test_event_updates_name_end_time_and_preserves_local_conflict(self):
+        event = {
+            "id": "e1", "cal_id": "cal1", "cal_name": "工作", "kind": "event",
+            "summary": "远端新标题", "raw_start": "2026-12-01T09:00:00+08:00",
+            "raw_end": "2026-12-01T10:30:00+08:00", "location": "会议室",
+            "description": "[背景] 远端背景\n[目标] 远端目标", "status": "confirmed",
+            "updated": "2026-12-01T02:00:00Z",
+        }
+        result = self._run(self._card(), event)
+        card = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+
+        self.assertEqual(card["name"], "远端新标题")
+        self.assertEqual(card["linked_source"]["end_at"], "2026-12-01T10:30:00+08:00")
+        self.assertEqual(card["linked_source"]["location"], "会议室")
+        self.assertEqual(card["background"], "远端背景")
+        self.assertTrue(any("覆盖前的背景：本地背景" in item for item in card["completed"]))
+        self.assertTrue(any("覆盖前的目标：本地目标" in item for item in card["completed"]))
+        self.assertEqual(result["projects"][0]["id"], "CARD-1")
+
+    def test_older_remote_event_does_not_overwrite_local_text(self):
+        event = {
+            "id": "e1", "cal_id": "cal1", "cal_name": "工作", "kind": "event",
+            "summary": "不应覆盖", "raw_start": "2026-12-01T09:00:00+08:00",
+            "raw_end": "", "description": "[背景] 远端背景\n[目标] 远端目标",
+            "status": "confirmed", "updated": "2020-01-01T00:00:00Z",
+        }
+        card_in = self._card()
+        card_in["linked_source"]["last_synced_at"] = time.time() - 3600.0
+        self._run(card_in, event)
+        card = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+
+        self.assertEqual(card["name"], "本地旧标题")
+        self.assertEqual(card["background"], "本地背景")
+        self.assertEqual(card["goal"], "本地目标")
+        self.assertTrue(any("覆盖前的背景：远端背景" in item for item in card["completed"]))
+        self.assertTrue(any("覆盖前的目标：远端目标" in item for item in card["completed"]))
+
+    def test_task_due_date_and_completed_status_projection(self):
+        card = self._card(linked_source={
+            "kind": "task", "item_id": "t1", "container_id": "L1",
+            "source_name": "工作", "due_at": "", "last_remote_notes": "",
+            "last_synced_at": 1.0,
+        })
+        task = {
+            "id": "t1", "kind": "task", "summary": "远端任务标题",
+            "list_id": "L1", "list_title": "工作", "due_date": "2026-12-05",
+            "status": "completed", "updated": "2026-12-04T00:00:00Z",
+            "notes": "", "completed_at": "2026-12-04T00:00:00Z",
+        }
+        self._run(card, None, task=task)
+        saved = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+
+        self.assertEqual(saved["name"], "远端任务标题")
+        self.assertEqual(saved["deadline_at"], "2026-12-05")
+        self.assertEqual(saved["status"], "done")
+        self.assertTrue(saved["linked_source"]["remote_completed"])
+        self.assertTrue(any("Google Tasks 已完成" in item for item in saved["completed"]))
+
+
+class HandlerHarness(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.projects = self.root / "ACTIVE_PROJECTS.json"
+        self.markdown = self.root / "ACTIVE_PROJECTS.md"
+
+        self.stack = []
+        for patcher in (
+            patch.object(server, "TEST_MODE", True),
+            patch.object(server, "PROJECTS_JSON", self.projects),
+            patch.object(server, "PROJECTS_MD", self.markdown),
+            patch.object(server, "load_local_schedules", return_value=[]),
+            patch.object(server, "sync_projects_to_drive_async", return_value=None),
+            patch.object(server, "sync_card_attachments_to_drive_async", return_value=False),
+            patch.object(server, "sync_source_back_async", return_value=False),
+            patch.object(server, "remove_cached_google_source", return_value=None),
+            patch.object(server, "get_gdrive_bin", return_value=None),
+            patch.object(server, "onboarding_settings", return_value={
+                "drive_upload_attachments": False, "skip_delete_remote_confirm": False,
+                "drive_attachment_max_mb": 10, "google_source_category_map": {},
+            }),
+        ):
+            patcher.start()
+            self.stack.append(patcher)
+        self.addCleanup(self._stop)
+
+    def _stop(self):
+        for patcher in reversed(self.stack):
+            patcher.stop()
+
+    def _doc(self, *cards):
+        _write_json(self.projects, {
+            "version": "2.0",
+            "categories": [{"id": "work", "name": "工作", "color": "#2563EB"}],
+            "projects": list(cards),
+        })
+
+    def _handler(self):
+        responses = []
+
+        class Handler(server.WorkbenchHandler):
+            def __init__(self):
+                pass
+
+            def send_json(self, status, payload):
+                responses.append((status, payload))
+
+        return Handler(), responses
+
+    def _card(self, card_id="CARD-1", **overrides):
+        card = {
+            "id": card_id, "category": "work", "name": "卡片",
+            "status": "in_progress", "completed": [], "next_actions": [], "blockers": [],
+            "linked_source": {
+                "kind": "event", "item_id": "e1", "container_id": "cal1",
+                "source_name": "工作", "due_at": "", "end_at": "",
+                "last_remote_notes": "", "last_synced_at": time.time(),
+            },
+        }
+        card.update(overrides)
+        return card
+
+
+class CardDeleteAndUnlinkTests(HandlerHarness):
+    def test_unlink_source_keeps_remote_and_records_tombstone(self):
+        self._doc(self._card())
+        handler, responses = self._handler()
+        with patch.object(server, "delete_google_source") as remote_delete:
+            handler.handle_project_upsert({"action": "unlink_source", "id": "CARD-1"})
+
+        status, payload = responses[-1]
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["deleted_id"], "CARD-1")
+        remote_delete.assert_not_called()
+        doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        self.assertEqual(doc["projects"], [])
+        self.assertIn("CARD-1", doc["deleted_projects"])
+
+    def test_remote_delete_failure_keeps_card_and_returns_502(self):
+        self._doc(self._card())
+        handler, responses = self._handler()
+        error = "Google Calendar 删除失败，卡片和本地状态均已保留。"
+        with patch.object(server, "delete_google_source", return_value=(502, error)) as remote_delete:
+            handler.handle_project_upsert({
+                "action": "delete", "id": "CARD-1", "delete_google_source": True,
+                "google_source": ["event", "e1", "cal1"],
+            })
+
+        status, payload = responses[-1]
+        self.assertEqual(status, 502)
+        self.assertTrue(payload["remote_delete_failed"])
+        self.assertEqual(payload["error"], error)
+        remote_delete.assert_called_once_with("event", "e1", "cal1")
+        doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        self.assertEqual([row["id"] for row in doc["projects"]], ["CARD-1"])
+        self.assertNotIn("CARD-1", doc.get("deleted_projects") or {})
+
+    def test_force_local_only_deletes_locally_after_remote_failure(self):
+        self._doc(self._card())
+        handler, responses = self._handler()
+        with patch.object(server, "delete_google_source",
+                          return_value=(502, "remote failed")) as remote_delete:
+            handler.handle_project_upsert({
+                "action": "delete", "id": "CARD-1", "delete_google_source": True,
+                "google_source": ["event", "e1", "cal1"], "force_local_only": True,
+            })
+
+        status, payload = responses[-1]
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["deleted_id"], "CARD-1")
+        remote_delete.assert_called_once()
+        doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        self.assertEqual(doc["projects"], [])
+        self.assertIn("CARD-1", doc["deleted_projects"])
+
+    def test_remote_first_delete_removes_card_after_success(self):
+        self._doc(self._card())
+        handler, responses = self._handler()
+        with patch.object(server, "delete_google_source", return_value=(200, "")) as remote_delete:
+            handler.handle_project_upsert({
+                "action": "delete", "id": "CARD-1", "delete_google_source": True,
+                "google_source": ["event", "e1", "cal1"],
+            })
+
+        status, _ = responses[-1]
+        self.assertEqual(status, 200)
+        remote_delete.assert_called_once_with("event", "e1", "cal1")
+        doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        self.assertEqual(doc["projects"], [])
+        self.assertIn("CARD-1", doc["deleted_projects"])
+
+
+class DeleteGoogleSourceTests(unittest.TestCase):
+    def _delete(self, rc, out, err):
+        with patch.object(server, "TEST_MODE", False), \
+                patch.object(server, "google_sync_config_error", return_value=""), \
+                patch.object(server, "get_gcalendar_bin", return_value="workbench-calendar"), \
+                patch.object(server, "run_cmd", return_value=(rc, out, err)):
+            return server.delete_google_source("event", "e1", "cal1")
+
+    def test_404_and_410_are_treated_as_already_deleted(self):
+        for code in ("404", "410"):
+            with self.subTest(code=code):
+                status, error = self._delete(1, "", f"HTTP {code}: not found")
+                self.assertEqual((status, error), (200, ""))
+
+    def test_other_failures_are_502(self):
+        status, error = self._delete(1, "", "HTTP 500: backend error")
+        self.assertEqual(status, 502)
+        self.assertIn("删除失败", error)
+
+    def test_google_api_failed_404_is_already_deleted(self):
+        status, error = self._delete(1, "", "Google API request failed (404): NOT_FOUND")
+        self.assertEqual((status, error), (200, ""))
+
+    def test_id_containing_404_is_not_treated_as_deleted(self):
+        status, error = self._delete(1, "", "Google Tasks delete failed for task-404-abc: backend error")
+        self.assertEqual(status, 502)
+        self.assertIn("删除失败", error)
+
+    def test_timestamp_containing_404_or_410_is_not_treated_as_deleted(self):
+        for detail in (
+            "update at 2026-04-10T04:10:44Z failed for item 410-2",
+            "item 404-page could not be removed",
+        ):
+            with self.subTest(detail=detail):
+                status, error = self._delete(1, "", detail)
+                self.assertEqual(status, 502)
+                self.assertIn("删除失败", error)
+
+    def test_success_is_200(self):
+        self.assertEqual(self._delete(0, "", ""), (200, ""))
+
+
+class TaskReopenTests(HandlerHarness):
+    def test_reopening_a_done_task_sets_reopen_pending(self):
+        card = self._card(status="done")
+        card["linked_source"].update(kind="task", item_id="t1", container_id="L1",
+                                     remote_completed=True)
+        self._doc(card)
+        handler, responses = self._handler()
+        handler.handle_project_upsert({"action": "update", "id": "CARD-1", "status": "in_progress"})
+
+        status, payload = responses[-1]
+        self.assertEqual(status, 200)
+        saved = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        self.assertEqual(saved["status"], "in_progress")
+        self.assertFalse(saved["linked_source"]["remote_completed"])
+        self.assertTrue(saved["linked_source"]["reopen_remote_pending"])
+        self.assertEqual(payload["project"]["status"], "in_progress")
+
+    def test_normal_update_does_not_set_reopen_pending(self):
+        card = self._card(status="in_progress")
+        card["linked_source"].update(kind="task", item_id="t1", container_id="L1")
+        self._doc(card)
+        handler, _ = self._handler()
+        handler.handle_project_upsert({"action": "update", "id": "CARD-1", "name": "新名字"})
+
+        saved = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        self.assertEqual(saved["name"], "新名字")
+        self.assertNotIn("reopen_remote_pending", saved["linked_source"])
+
+
+class SourceBackReopenTests(unittest.TestCase):
+    class ImmediateThread:
+        def __init__(self, target=None, daemon=None, **kwargs):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.projects = self.root / "ACTIVE_PROJECTS.json"
+        self.markdown = self.root / "ACTIVE_PROJECTS.md"
+
+    def _card(self):
+        return {
+            "id": "CARD-REOPEN", "name": "恢复卡片", "status": "in_progress",
+            "background": "", "goal": "", "completed": [], "blockers": [],
+            "linked_source": {
+                "kind": "task", "item_id": "t1", "container_id": "L1",
+                "remote_completed": False, "reopen_remote_pending": True,
+                "last_remote_notes": "", "last_synced_at": time.time(),
+            },
+        }
+
+    def _run(self, run_cmd_side_effect):
+        card = self._card()
+        _write_json(self.projects, {"projects": [card]})
+        with patch.object(google_sync, "TEST_MODE", False), \
+                patch.object(google_sync, "PROJECTS_JSON", self.projects), \
+                patch.object(google_sync, "PROJECTS_MD", self.markdown), \
+                patch.object(google_sync, "PYTHON_EXE", "python"), \
+                patch.object(google_sync, "GTASKS_CLI", self.root / "gtasks_cli.py"), \
+                patch.object(google_sync, "google_tasks_available", return_value=True), \
+                patch.object(google_sync, "uses_google_oauth", return_value=True), \
+                patch.object(google_sync, "get_gcalendar_bin", return_value=None), \
+                patch.object(google_sync, "run_cmd", side_effect=run_cmd_side_effect), \
+                patch.object(google_sync, "patch_google_cache_item_update"), \
+                patch.object(google_sync, "save_remote_cache_to_disk"), \
+                patch.object(google_sync, "sync_projects_to_drive_async"), \
+                patch.object(google_sync.threading, "Thread", self.ImmediateThread):
+            started = google_sync.sync_source_back_async(card)
+        return started, json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+
+    def test_reopen_success_clears_reopen_remote_pending(self):
+        commands = []
+
+        def fake_run(cmd, *args, **kwargs):
+            commands.append(list(cmd))
+            return 0, "", ""
+
+        started, saved = self._run(fake_run)
+        self.assertTrue(started)
+        self.assertTrue(any("reopen" in cmd for cmd in commands), commands)
+        self.assertFalse(saved["linked_source"]["reopen_remote_pending"])
+
+    def test_reopen_failure_keeps_reopen_remote_pending(self):
+        def fake_run(cmd, *args, **kwargs):
+            return (1, "", "reopen rejected") if "reopen" in cmd else (0, "", "")
+
+        started, saved = self._run(fake_run)
+        self.assertTrue(started)
+        self.assertTrue(saved["linked_source"]["reopen_remote_pending"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -218,7 +218,12 @@ async function apiPost(url, body) {
     body: JSON.stringify(body),
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "请求失败");
+  if (!res.ok) {
+    const error = new Error(data.error || "请求失败");
+    error.status = res.status;
+    error.payload = data;
+    throw error;
+  }
   return data;
 }
 
@@ -878,6 +883,7 @@ function createCardElement(p) {
     <div class="card-footer">
       <span class="card-cat">${WB_ICON(catObj?.icon || WB_CAT_ICON[p.category] || "layers", "icon-sm")}${escapeHtml(catLabel)}</span>
       <div class="card-footer-actions">
+        ${ls && !ls.local ? `<button class="card-hover-btn" data-unlink type="button">${WB_ICON("link", "icon-sm")}取消上版</button>` : ""}
         <button class="card-hover-btn danger" data-del type="button">${WB_ICON("trash", "icon-sm")}删除</button>
         ${doneOrRestoreBtn}
       </div>
@@ -894,6 +900,13 @@ function createCardElement(p) {
     ev.stopPropagation();
     await deleteProjectCard(p.id, p.name);
   });
+  const unlinkBtn = card.querySelector("[data-unlink]");
+  if (unlinkBtn) {
+    unlinkBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      await unlinkProjectCard(p.id, p.name);
+    });
+  }
   const doneBtn = card.querySelector("[data-done]");
   if (doneBtn) {
     doneBtn.addEventListener("click", (ev) => {
@@ -978,8 +991,81 @@ function renderProjects() {
   }
 }
 
-async function deleteProjectCard(pid, name) {
-  if (!confirm(`确认从工作台删除卡片「${name}」？原日程会保留。`)) return;
+async function saveGooglePreference(payload) {
+  const paths = ["/api/settings/google-preferences", "/api/setup/google-preferences"];
+  let lastError = null;
+  for (const path of paths) {
+    try {
+      return await apiPost(path, payload);
+    } catch (err) {
+      lastError = err;
+      if (err.status !== 403 && err.status !== 404) break;
+    }
+  }
+  throw lastError || new Error("偏好保存失败");
+}
+
+function showDeleteSourceConfirm(name, { fallbackOnly = false, error = "" } = {}) {
+  const modal = $("delete-source-modal");
+  const skipRow = $("delete-source-skip-row");
+  const skip = $("delete-source-skip");
+  const confirmBtn = $("btn-delete-source-confirm");
+  const localBtn = $("btn-delete-source-local");
+  const cancelBtn = $("btn-delete-source-cancel");
+  const closeBtn = $("btn-delete-source-close");
+  const errBox = $("delete-source-error");
+  const message = $("delete-source-message");
+
+  message.textContent = fallbackOnly
+    ? "Google 记录删除失败，卡片和本地状态均已保留。可以改为仅删除本地卡片，Google 原日程或待办会继续保留。"
+    : `确认删除卡片「${name}」？这张卡片已绑定 Google 日程或待办，删除卡片会同时删除 Google 上的原记录，且无法撤销。`;
+  skipRow.classList.toggle("hidden", fallbackOnly);
+  confirmBtn.classList.toggle("hidden", fallbackOnly);
+  localBtn.classList.toggle("hidden", !fallbackOnly);
+  localBtn.textContent = "仅删除本地卡片";
+  skip.checked = false;
+  errBox.textContent = error || "";
+  errBox.classList.toggle("hidden", !error);
+  modal.classList.remove("hidden");
+
+  return new Promise((resolve) => {
+    const onKey = (ev) => {
+      if (ev.key === "Escape") finish(null);
+    };
+    const onBackdrop = () => finish(null);
+    const finish = (value) => {
+      modal.classList.add("hidden");
+      confirmBtn.removeEventListener("click", onConfirm);
+      localBtn.removeEventListener("click", onLocal);
+      cancelBtn.removeEventListener("click", onCancel);
+      closeBtn.removeEventListener("click", onCancel);
+      modal.querySelector("[data-delete-cancel]")?.removeEventListener("click", onBackdrop);
+      document.removeEventListener("keydown", onKey);
+      resolve(value);
+    };
+    const onConfirm = async () => {
+      if (skip.checked) {
+        try {
+          await saveGooglePreference({ skip_delete_remote_confirm: true });
+          if (STATE.overview) STATE.overview.skip_delete_remote_confirm = true;
+        } catch {
+          // Preference is best-effort; the deletion still proceeds.
+        }
+      }
+      finish({ deleteSource: true });
+    };
+    const onLocal = () => finish({ deleteSource: true, forceLocalOnly: true });
+    const onCancel = () => finish(null);
+    confirmBtn.addEventListener("click", onConfirm);
+    localBtn.addEventListener("click", onLocal);
+    cancelBtn.addEventListener("click", onCancel);
+    closeBtn.addEventListener("click", onCancel);
+    modal.querySelector("[data-delete-cancel]")?.addEventListener("click", onBackdrop);
+    document.addEventListener("keydown", onKey);
+  });
+}
+
+async function performProjectDelete(pid, name, source, forceLocalOnly) {
   const prevProjects = cloneJson(STATE.overview?.projects || []);
   if (STATE.selectedProjectId === pid) {
     closeProjectDrawer();
@@ -988,13 +1074,82 @@ async function deleteProjectCard(pid, name) {
   markLocalSyncing({ drive: true });
   rerenderBoardAndTimeline();
   try {
-    await apiPost("/api/projects/upsert", { action: "delete", id: pid });
+    await apiPost("/api/projects/upsert", {
+      action: "delete", id: pid,
+      ...(source ? {
+        delete_google_source: true,
+        google_source: [source.kind, source.item_id, source.container_id],
+      } : {}),
+      ...(forceLocalOnly ? { force_local_only: true } : {}),
+    });
     startSyncStatusPolling();
-    showToast(`已删除卡片：${name}`, "success");
+    return true;
   } catch (err) {
     if (STATE.overview) STATE.overview.projects = prevProjects;
     rerenderBoardAndTimeline();
-    showToast(`删除失败：${err.message}`, "error");
+    throw err;
+  }
+}
+
+async function deleteProjectCard(pid, name) {
+  const source = STATE.overview?.projects?.find(project => project.id === pid)?.linked_source;
+  const remote = source && !source.local && !source.calendar_event_deleted
+    && source.item_id && source.container_id && googleServiceConnected(source.kind);
+  const skipPrompt = remote && STATE.overview?.skip_delete_remote_confirm === true;
+  if (!remote) {
+    if (!confirm(`确认从工作台删除卡片「${name}」？原日程会保留。`)) return;
+  } else if (!skipPrompt) {
+    const choice = await showDeleteSourceConfirm(name);
+    if (!choice) return;
+  }
+  let deleted = false;
+  try {
+    await performProjectDelete(pid, name, remote ? source : null, false);
+    deleted = true;
+  } catch (err) {
+    if (remote && err.payload?.remote_delete_failed) {
+      const fallback = await showDeleteSourceConfirm(name, { fallbackOnly: true, error: err.message });
+      if (fallback?.forceLocalOnly) {
+        try {
+          await performProjectDelete(pid, name, null, true);
+          deleted = true;
+          showToast("已仅删除本地卡片，Google 记录保留", "warn");
+        } catch (err2) {
+          showToast(`删除失败：${err2.message}`, "error");
+          return;
+        }
+      } else {
+        showToast("已保留卡片和 Google 记录", "warn");
+        return;
+      }
+    } else {
+      showToast(`删除失败：${err.message}`, "error");
+      return;
+    }
+  }
+  if (deleted) {
+    if (remote) await loadOverview(false, { localOnly: true }).catch(() => {});
+    showToast(`已删除卡片：${name}`, "success");
+  }
+}
+
+async function unlinkProjectCard(pid, name) {
+  if (!confirm(`取消上版「${name}」？卡片会从工作台移除，Google 原日程或待办保留。`)) return;
+  const prevProjects = cloneJson(STATE.overview?.projects || []);
+  if (STATE.selectedProjectId === pid) {
+    closeProjectDrawer();
+  }
+  removeLocalProject(pid);
+  markLocalSyncing({ drive: true });
+  rerenderBoardAndTimeline();
+  try {
+    await apiPost("/api/projects/upsert", { action: "unlink_source", id: pid });
+    startSyncStatusPolling();
+    showToast(`已取消上版：${name}`, "success");
+  } catch (err) {
+    if (STATE.overview) STATE.overview.projects = prevProjects;
+    rerenderBoardAndTimeline();
+    showToast(`取消上版失败：${err.message}`, "error");
   }
 }
 
@@ -1822,6 +1977,12 @@ function renderSyncBadge() {
   const meta = ov.sync_meta || {};
   const src = meta.source_sync || {};
   const warnings = ov.warnings || [];
+  const health = ov.google_health || {};
+  const actionable = Array.isArray(health.actionable) ? health.actionable : [];
+  const reauth = !ov.test_mode && document.body.dataset.profile !== "private" &&
+    actionable.find((item) => item.action === "/api/setup/google" &&
+      ["auth_revoked", "auth_required"].includes(item.code));
+  const notice = health.expiring_soon;
   const pill = $("btn-sync-pill");
   const dot = $("sync-dot");
   const label = $("sync-label");
@@ -1829,7 +1990,7 @@ function renderSyncBadge() {
   const isRemoteRefreshing = Boolean(meta.remote_refreshing);
   const isDriveSyncing = drive.state === "syncing";
   const isSourceSyncing = Number(src.pending || 0) > 0 || src.state === "syncing";
-  const hasError = drive.state === "error" || src.state === "error" || warnings.length > 0;
+  const hasError = drive.state === "error" || src.state === "error" || warnings.length > 0 || Boolean(reauth);
 
   pill.classList.remove("is-syncing", "is-error");
   dot.className = "sync-dot";
@@ -1867,20 +2028,22 @@ function renderSyncBadge() {
 
   const bar = $("warnings-bar");
   const hintEl = $("warnings-hint");
-  if (warnings.length && !STATE.warningsDismissed) {
+  $("btn-google-reauth").classList.toggle("hidden", !reauth);
+  $("btn-retry-warnings").classList.toggle("hidden", !warnings.length && !reauth);
+  if ((warnings.length || reauth || notice) && !STATE.warningsDismissed) {
     const briefWarn = warnings.map((w) => w.split(":")[0]).join(" · ");
-    $("warnings-text").textContent = `部分数据源拉取异常：${briefWarn}`;
-    const health = ov.google_health || {};
-    const actionable = Array.isArray(health.actionable) ? health.actionable : [];
-    const first = actionable.find((item) => item && item.hint) || null;
-    const hintText = first
-      ? `${first.label} —— ${first.hint}${first.action ? `（${first.action}）` : ""}`
-      : "";
+    $("warnings-text").textContent = warnings.length
+      ? `部分数据源拉取异常：${briefWarn}`
+      : reauth?.label || notice.label;
+    const first = reauth || (warnings.length ? actionable.find((item) => item.hint) : null);
+    const errorHint = [warnings.length && first?.label, first?.hint].filter(Boolean).join(" —— ");
+    const cliAction = first?.action && first.action !== "/api/setup/google" ? `（${first.action}）` : "";
+    const hintText = [errorHint + cliAction, notice?.hint].filter(Boolean).join(" ");
     if (hintEl) {
       hintEl.textContent = hintText;
       hintEl.classList.toggle("hidden", !hintText);
     }
-    bar.title = hintText ? `${warnings.join("\n")}\n${hintText}` : warnings.join("\n");
+    bar.title = [...warnings, hintText].filter(Boolean).join("\n");
     bar.classList.remove("hidden");
   } else {
     if (hintEl) {
@@ -2080,6 +2243,40 @@ async function triggerManualRefresh(btn = null) {
   }
 }
 
+let BACKGROUND_REFRESH_TIMER = null;
+let LAST_BACKGROUND_REFRESH_AT = 0;
+const BACKGROUND_REFRESH_INTERVAL_MS = 60000;
+const BACKGROUND_REFRESH_MIN_GAP_MS = 55000;
+
+function backgroundRefreshDue() {
+  if (document.visibilityState !== "visible") return false;
+  if (!STATE.overview?.google_connected) return false;
+  const syncedAt = Number(STATE.overview?.sync_meta?.google_synced_at || 0) * 1000;
+  const last = Math.max(LAST_BACKGROUND_REFRESH_AT, syncedAt);
+  return Date.now() - last >= BACKGROUND_REFRESH_MIN_GAP_MS;
+}
+
+async function runBackgroundRefresh() {
+  if (!backgroundRefreshDue()) return;
+  LAST_BACKGROUND_REFRESH_AT = Date.now();
+  try {
+    await loadOverview(false, { silent: true });
+  } catch {
+    // Background refresh is best-effort; the sync badge already reports errors.
+  }
+}
+
+function startBackgroundRefresh() {
+  if (BACKGROUND_REFRESH_TIMER) return;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") runBackgroundRefresh();
+  });
+  window.addEventListener("focus", () => runBackgroundRefresh());
+  BACKGROUND_REFRESH_TIMER = setInterval(() => {
+    if (document.visibilityState === "visible") runBackgroundRefresh();
+  }, BACKGROUND_REFRESH_INTERVAL_MS);
+}
+
 async function saveProjectEdits(extraProgress = "", triggerBtn = null) {
   const pid = STATE.selectedProjectId;
   if (!pid || !STATE.overview) return;
@@ -2245,7 +2442,7 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") {
     if (ACTION_CANVAS?.handleEscape()) return;
     closeProjectDrawer();
-    ["brief-drawer", "chat-drawer", "cat-modal", "import-modal", "source-detail-modal"].forEach((id) => {
+    ["brief-drawer", "chat-drawer", "cat-modal", "import-modal", "source-detail-modal", "delete-source-modal"].forEach((id) => {
       const el = $(id);
       if (el) el.classList.add("hidden");
     });
@@ -2664,6 +2861,25 @@ $("btn-scope-clear").addEventListener("click", () => {
 
 $("btn-sync-pill").addEventListener("click", () => triggerManualRefresh($("btn-sync-pill")));
 $("btn-retry-warnings").addEventListener("click", () => triggerManualRefresh($("btn-retry-warnings")));
+$("btn-google-reauth").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    if (STATE.overview?.google_health?.bundle_token?.has_client_creds) {
+      const endpoint = document.body.dataset.profile === "private" ? "/api/settings/google-oauth" : "/api/setup/google";
+      const result = await apiPost(endpoint, {enabled: true, reuse_saved: true});
+      if (!result.url) throw new Error("Google 授权链接未返回");
+      location.assign(result.url);
+    } else {
+      const {openGoogleSettings} = await import("/onboarding.js");
+      await openGoogleSettings();
+    }
+  } catch (error) {
+    showToast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
 $("btn-dismiss-warnings").addEventListener("click", () => {
   STATE.warningsDismissed = true;
   $("warnings-bar").classList.add("hidden");
@@ -3725,5 +3941,6 @@ if (!hydrateFromLocalCache()) {
   renderInitialSkeletons();
 }
 loadOverview(false).then(applyDeepLinksOnce).catch(() => {});
+startBackgroundRefresh();
 refreshChatModelLabel();
 document.addEventListener("workbench:installation-changed", refreshChatModelLabel);

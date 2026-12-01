@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import errno
 import hashlib
 import json
@@ -238,11 +239,22 @@ def get_categories(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [dict(c) for c in DEFAULT_CATEGORIES]
 
 
-def map_source_to_category(source_name: str, categories: List[Dict[str, Any]]) -> str:
-    mapped = SOURCE_CATEGORY_MAP.get((source_name or "").strip())
+def configured_source_category(source_name, mapping, *, container_id="", kind=""):
+    keys = [f"{kind}:{container_id}", container_id, source_name.strip()]
+    return next((mapping[key] for key in keys if key and key in mapping), None)
+
+
+def map_source_to_category(source_name: str, categories: List[Dict[str, Any]], *,
+                           container_id: str = "", kind: str = "") -> str:
+    from onboarding import settings
+
+    source_name = source_name or ""
+    mapped = configured_source_category(source_name, settings()["google_source_category_map"],
+                                        container_id=container_id, kind=kind)
     valid_ids = {c.get("id") for c in categories}
-    if mapped and mapped in valid_ids:
-        return mapped
+    for category in (mapped, SOURCE_CATEGORY_MAP.get(source_name.strip())):
+        if category in valid_ids:
+            return category
     for c in categories:
         if c.get("name") and c["name"] in (source_name or ""):
             return c["id"]
@@ -284,13 +296,17 @@ def parse_structured_notes(text: str) -> Dict[str, Any]:
         out: List[str] = []
         for ln in lines:
             cleaned = re.sub(r"^[-·•*]\s*", "", ln).strip()
-            if cleaned and cleaned not in {"暂无", "无", "暂无明显卡点"}:
+            if cleaned and cleaned not in {"暂无", "无", "暂无明显卡点", "待启动"}:
                 out.append(cleaned)
         return out
 
+    def _clean_text(lines: List[str]) -> str:
+        text = " ".join(lines).strip()
+        return "" if text in {"无补充背景", "推进完成该事项"} else text
+
     return {
-        "background": " ".join(sections["背景"]).strip(),
-        "goal": " ".join(sections["目标"]).strip(),
+        "background": _clean_text(sections["背景"]),
+        "goal": _clean_text(sections["目标"]),
         "progress": _clean_items(sections["进展"]),
         "blockers": _clean_items(sections["卡点"]),
         "local_file_path": local_file_path,
@@ -305,19 +321,25 @@ def format_structured_notes(
     local_file_path: str = "",
     always_include_local_path: bool = False,
 ) -> str:
-    bg = (background or "").strip() or "无补充背景"
-    gl = (goal or "").strip() or "推进完成该事项"
+    """Render structured notes without inventing placeholder values.
+
+    Empty fields are omitted entirely so a later ``parse_structured_notes``
+    cannot turn a placeholder such as 「无补充背景」 or 「- 待启动」 back into
+    real card data.
+    """
+    lines: List[str] = []
+    bg = (background or "").strip()
+    gl = (goal or "").strip()
+    if bg:
+        lines.append(f"[背景] {bg}")
+    if gl:
+        lines.append(f"[目标] {gl}")
     prog_lines = [f"- {str(item).strip()}" for item in (completed or []) if str(item).strip()]
-    if not prog_lines:
-        prog_lines = ["- 待启动"]
-    blk_text = "；".join(str(b).strip() for b in (blockers or []) if str(b).strip()) or "暂无"
-    lines = [
-        f"[背景] {bg}",
-        f"[目标] {gl}",
-        "[进展]",
-        *prog_lines,
-        f"[卡点] {blk_text}",
-    ]
+    if prog_lines:
+        lines.extend(["[进展]", *prog_lines])
+    blk_text = "；".join(str(b).strip() for b in (blockers or []) if str(b).strip())
+    if blk_text:
+        lines.append(f"[卡点] {blk_text}")
     lp = (local_file_path or "").strip()
     if lp or always_include_local_path:
         lines.append(f"本地文件路径：{lp}")
@@ -425,6 +447,48 @@ def render_projects_markdown(data: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+DELETED_PROJECT_TTL_DAYS = 90
+
+
+def _tombstone_timestamp(value: Any) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return 0.0
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.timestamp()
+    return 0.0
+
+
+def prune_deleted_projects(tombstones: Any, *, now: Optional[dt.datetime] = None) -> Dict[str, str]:
+    """Keep deletion tombstones for 90 days so Drive sync cannot resurrect cards."""
+    cutoff = (now or dt.datetime.now(dt.timezone.utc)).timestamp() - DELETED_PROJECT_TTL_DAYS * 86400
+    out: Dict[str, str] = {}
+    if not isinstance(tombstones, dict):
+        return out
+    for pid, stamp in tombstones.items():
+        if not isinstance(pid, str) or not pid:
+            continue
+        if _tombstone_timestamp(stamp) >= cutoff:
+            out[pid] = str(stamp)
+    return out
+
+
+def record_project_deletion(doc: Dict[str, Any], project_id: str,
+                            *, now: Optional[dt.datetime] = None) -> Dict[str, str]:
+    """Record a locally removed/unlinked card as a tombstone in the projects doc."""
+    current = now or dt.datetime.now(dt.timezone.utc)
+    tombstones = prune_deleted_projects(doc.get("deleted_projects"), now=current)
+    if isinstance(project_id, str) and project_id:
+        tombstones[project_id] = current.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+    doc["deleted_projects"] = tombstones
+    return tombstones
+
+
 def merge_projects_docs(
     local_doc: Dict[str, Any],
     remote_doc: Dict[str, Any],
@@ -444,6 +508,10 @@ def merge_projects_docs(
     local_by_id = {
         p["id"]: p for p in (local_doc.get("projects") or []) if isinstance(p, dict) and p.get("id")
     }
+    tombstones = prune_deleted_projects(remote_doc.get("deleted_projects"))
+    for pid, stamp in prune_deleted_projects(local_doc.get("deleted_projects")).items():
+        if _tombstone_timestamp(stamp) > _tombstone_timestamp(tombstones.get(pid)):
+            tombstones[pid] = stamp
     merged_projects: List[Dict[str, Any]] = []
     seen_ids = set()
 
@@ -451,6 +519,9 @@ def merge_projects_docs(
         if not isinstance(rp, dict) or not rp.get("id"):
             continue
         pid = rp["id"]
+        if pid in tombstones:
+            # Deleted/unlinked locally (or on another device): never resurrect.
+            continue
         seen_ids.add(pid)
         merged = dict(rp)
         lp = local_by_id.get(pid)
@@ -484,12 +555,14 @@ def merge_projects_docs(
 
     if local_ts > (remote_ts - 60.0):
         for lp in local_doc.get("projects") or []:
-            if isinstance(lp, dict) and lp.get("id") and lp["id"] not in seen_ids:
+            if (isinstance(lp, dict) and lp.get("id") and lp["id"] not in seen_ids
+                    and lp["id"] not in tombstones):
                 merged_projects.insert(0, lp)
 
     out = dict(remote_doc)
     out["categories"] = remote_cats
     out["projects"] = merged_projects
+    out["deleted_projects"] = tombstones
     return out
 
 

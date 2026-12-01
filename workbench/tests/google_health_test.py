@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import io
 import json
 import sys
 import tempfile
@@ -18,6 +20,8 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "workbench"))
@@ -25,7 +29,121 @@ sys.path.insert(0, str(ROOT))
 
 import config  # noqa: E402
 import google_health  # noqa: E402
+import google_oauth  # noqa: E402
 import storage  # noqa: E402
+
+
+class OAuthTests(unittest.TestCase):
+    def test_calendar_delete_uses_selected_calendar(self):
+        with patch.object(google_oauth, "call", return_value={}) as call:
+            google_oauth.calendar(["mutate", "delete", "event/id", "--cal", "calendar/id"])
+        call.assert_called_once_with("calendar", "DELETE", "/calendars/calendar%2Fid/events/event%2Fid")
+
+    def test_task_reopen_uses_needs_action(self):
+        with (
+            patch.object(google_oauth, "list_tasklists", return_value=[{"id": "list-id", "title": "Work"}], create=True),
+            patch.object(google_oauth, "list_items", return_value=[{"id": "list-id", "title": "Work"}]),
+            patch.object(google_oauth, "call", return_value={}) as call,
+        ):
+            google_oauth.tasks(["reopen", "--list", "list-id", "--task-id", "task-id"])
+        call.assert_called_once_with("tasks", "PATCH", "/lists/list-id/tasks/task-id",
+                                     payload={"status": "needsAction"})
+
+    def test_bundle_token_age_warns_from_day_five(self):
+        now = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+        bundle = {"client_id": "fixture.apps.googleusercontent.com", "client_secret": "fixture-secret",
+                  "refresh_token": "fixture-token"}
+        with patch.object(google_oauth, "workbench_now", return_value=now):
+            for authorized_at, age, expiring in (
+                ("2026-11-26T12:00:00Z", 4.5, False),
+                ("2026-11-26T00:00:00+00:00", 5.0, True),
+                (None, None, False),
+            ):
+                with self.subTest(authorized_at=authorized_at), patch.object(
+                    google_oauth, "credential", return_value=json.dumps(dict(bundle, authorized_at=authorized_at))
+                ):
+                    self.assertEqual(google_oauth.bundle_token_status(), {
+                        "present": True, "has_client_creds": True, "has_refresh_token": True,
+                        "authorized_at": authorized_at, "age_days": age, "expiring_soon": expiring,
+                        "in_app_reauth": True,
+                    })
+
+    def test_begin_reuses_saved_desktop_client(self):
+        client_id = "fixture.apps.googleusercontent.com"
+        bundle = json.dumps({"client_id": client_id, "client_secret": "fixture-secret"})
+        with patch.object(google_oauth, "TEST_MODE", False), \
+                patch.object(google_oauth, "AUTH_GENERATION", 0), \
+                patch.dict(google_oauth.PENDING, clear=True), \
+                patch.object(google_oauth, "credential", return_value=bundle):
+            result = google_oauth.begin({"enabled": True, "reuse_saved": True})
+        self.assertIn(f"client_id={client_id}", result["url"])
+        self.assertIn("prompt=consent", result["url"])
+        self.assertNotIn("fixture-secret", result["url"])
+
+    def test_successful_reauth_updates_authorization_time(self):
+        client_id = "fixture.apps.googleusercontent.com"
+        bundle = json.dumps({"client_id": client_id, "client_secret": "fixture-secret",
+                             "refresh_token": "old-token", "authorized_at": "2026-11-24T00:00:00Z"})
+        now = dt.datetime(2026, 12, 1, 8, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+        with (
+            patch.object(google_oauth, "TEST_MODE", False),
+            patch.object(google_oauth, "AUTH_GENERATION", 0),
+            patch.dict(google_oauth.PENDING, clear=True),
+            patch.dict(google_oauth.TOKENS, clear=True),
+            patch.object(google_oauth, "credential", return_value=bundle),
+            patch.object(google_oauth, "workbench_now", return_value=now),
+            patch.object(google_oauth, "form", return_value={"refresh_token": "new-token", "access_token": "access"}),
+            patch.object(google_oauth, "list_items", return_value=[{"id": "tasks"}]),
+            patch.object(google_oauth, "ensure_calendar", return_value="calendar"),
+            patch.object(google_oauth, "ensure_drive", return_value="drive"),
+            patch.object(google_oauth, "update_settings"),
+            patch.object(google_oauth, "save_credential") as save,
+        ):
+            result = google_oauth.begin({"enabled": True})
+            query = parse_qs(urlsplit(result["url"]).query)
+            self.assertTrue(google_oauth.finish({"state": query["state"], "code": ["fixture"]}))
+        key, value = save.call_args.args
+        self.assertEqual(key, "google:bundle")
+        self.assertEqual(json.loads(value), {
+            "client_id": client_id, "client_secret": "fixture-secret",
+            "refresh_token": "new-token", "authorized_at": "2026-12-01T00:00:00+00:00",
+        })
+
+    def test_finish_records_revoked_token_for_invalid_grant(self):
+        google_health.forget_all()
+        self.addCleanup(google_health.forget_all)
+        client_id = "fixture.apps.googleusercontent.com"
+        bundle = json.dumps({"client_id": client_id, "client_secret": "fixture-secret"})
+        error = HTTPError(
+            "https://oauth2.googleapis.com/token", 400, "Bad Request", {},
+            io.BytesIO(b'{"error":"invalid_grant","error_description":"Token has expired or revoked."}'))
+        with (
+            patch.object(google_oauth, "TEST_MODE", False),
+            patch.object(google_oauth, "AUTH_GENERATION", 0),
+            patch.dict(google_oauth.PENDING, clear=True),
+            patch.object(google_oauth, "credential", return_value=bundle),
+            patch.object(google_oauth, "form", side_effect=google_oauth.GoogleHTTPError(error)),
+        ):
+            result = google_oauth.begin({"enabled": True})
+            query = parse_qs(urlsplit(result["url"]).query)
+            self.assertFalse(google_oauth.finish({"state": query["state"], "code": ["fixture"]}))
+        self.assertEqual(google_health.snapshot()["channels"]["calendar"]["code"], "auth_revoked")
+
+    def test_adapter_preserves_google_refresh_error(self):
+        error = HTTPError("https://oauth2.googleapis.com/token", 400, "Bad Request", {},
+                          io.BytesIO(b'{"error":"invalid_grant","error_description":"Token has expired or revoked."}'))
+        with patch.object(google_oauth, "available", return_value=True), \
+                patch.dict(google_oauth.TOKENS, clear=True), \
+                patch.object(google_oauth, "credential", return_value=json.dumps({
+                    "client_id": "fixture.apps.googleusercontent.com", "client_secret": "fixture-secret",
+                    "refresh_token": "fixture-token",
+                })), \
+                patch("urllib.request.OpenerDirector.open", side_effect=error):
+            code, _, detail = google_oauth.run_adapter(["workbench-calendar", "calendar", "create", "--cal", "primary"])
+        self.assertEqual(code, 1)
+        self.assertIn("invalid_grant", detail)
+        self.assertIn("expired or revoked", detail)
+        self.assertEqual(google_health.classify_error("calendar", detail)["code"], "auth_revoked")
 
 
 class ClassifyTests(unittest.TestCase):
@@ -83,8 +201,20 @@ class ChannelStateTests(unittest.TestCase):
 
     def test_snapshot_shape(self):
         snap = google_health.snapshot()
-        for key in ("channels", "actionable", "tasks_token", "checked_at"):
+        for key in ("channels", "actionable", "tasks_token", "bundle_token", "expiring_soon", "checked_at"):
             self.assertIn(key, snap)
+
+    def test_snapshot_warns_about_token_age_until_revoked(self):
+        bundle = json.dumps({"client_id": "fixture.apps.googleusercontent.com", "client_secret": "fixture-secret",
+                             "refresh_token": "fixture-token", "authorized_at": "2026-11-26T00:00:00Z"})
+        with patch.object(google_health, "PORTABLE", True), \
+                patch.object(google_oauth, "credential", return_value=bundle), \
+                patch.object(google_oauth, "workbench_now", return_value=dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)):
+            self.assertIn("In Production", google_health.snapshot()["expiring_soon"]["hint"])
+            google_health.record_error("calendar", "invalid_grant")
+            snap = google_health.snapshot()
+        self.assertIsNone(snap["expiring_soon"])
+        self.assertEqual(snap["actionable"][0]["action"], "/api/setup/google")
 
 
 class TokenStatusTests(unittest.TestCase):
@@ -205,7 +335,9 @@ class FetchIntegrationTests(unittest.TestCase):
 
         _, _, warnings = self._fetch(fake_run)
         self.assertTrue(any(w.startswith("Google Tasks") and "授权已失效" in w for w in warnings), warnings)
-        snap = google_health.snapshot()
+        with patch.object(google_health, "PORTABLE", False), \
+                patch.object(google_oauth, "credential_names", return_value=()):
+            snap = google_health.snapshot()
         self.assertEqual(snap["channels"]["tasks"]["code"], "auth_revoked")
         self.assertTrue(any(item["code"] == "auth_revoked" for item in snap["actionable"]))
         self.assertIn("auth login", snap["actionable"][0]["action"])
