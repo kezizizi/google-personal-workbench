@@ -604,19 +604,26 @@ class SessionManager:
         receipt_changed = bool(receipt) and receipt != receipts.get(turn_key)
         if receipt_changed:
             receipts[turn_key] = receipt
-            if meta.get("project_id"):
-                try:
-                    reconciliation = reconcile_dispatch_receipt(
-                        meta["project_id"], receipt,
-                        selected_node_ids=meta.get("node_ids") or (),
-                        session_id=meta["session_id"], turn_index=meta.get("turn_index", 1),
-                        actor=meta.get("agent") or "Agent",
-                    )
-                except (OSError, ValueError, TypeError) as exc:
-                    reconciliation = {"status": "failed", "reason": str(exc),
-                                      "ignored": [], "updated_nodes": []}
-                    LOGGER.exception("Cannot reconcile dispatch receipt for session %s", meta["session_id"])
-                meta.setdefault("receipt_reconciliations", {})[turn_key] = reconciliation
+        # A reconciliation that failed before the card write is retried on the
+        # next observation, and after restart, even though the parsed receipt
+        # itself has not changed, so a transient failure is never permanent.
+        prior = (meta.get("receipt_reconciliations") or {}).get(turn_key)
+        needs_reconcile = bool(receipt) and (
+            receipt_changed or (prior or {}).get("status") == "failed"
+        )
+        if needs_reconcile and meta.get("project_id"):
+            try:
+                reconciliation = reconcile_dispatch_receipt(
+                    meta["project_id"], receipt,
+                    selected_node_ids=meta.get("node_ids") or (),
+                    session_id=meta["session_id"], turn_index=meta.get("turn_index", 1),
+                    actor=meta.get("agent") or "Agent",
+                )
+            except (OSError, ValueError, TypeError) as exc:
+                reconciliation = {"status": "failed", "reason": str(exc),
+                                  "ignored": [], "updated_nodes": []}
+                LOGGER.exception("Cannot reconcile dispatch receipt for session %s", meta["session_id"])
+            meta.setdefault("receipt_reconciliations", {})[turn_key] = reconciliation
         changes = meta.get("artifacts", [])
         if artifacts:
             try:
