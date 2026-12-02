@@ -138,13 +138,12 @@ def main() -> int:
     print("3. NOTES_AND_EXPORTS_OK")
     # 4. wechat_collector lock test
     import wechat_collector as wc  # noqa: WPS433
-    wc.INBOX_DIR = BASE_DIR / ".workbench-test" / str(PORT) / "02_inbox" / "wechat"
-    wc.LOCK_PATH = wc.INBOX_DIR / ".collector.lock"
-    lock = wc.acquire_collector_lock()
+    inbox = BASE_DIR / ".workbench-test" / str(PORT) / "02_inbox" / "wechat"
+    lock = wc.runtime.acquire_archive_lock(inbox)
     assert lock is not None
     with lock:
-        assert wc.acquire_collector_lock() is None
-    with wc.acquire_collector_lock():
+        assert wc.runtime.acquire_archive_lock(inbox) is None
+    with wc.runtime.acquire_archive_lock(inbox):
         pass
     # wechat-cli 启动失败必须降级为错误元组，不能抛异常打断采集
     bad_rc, bad_out, bad_err = wc.run_wechat_cli(str(BASE_DIR / "no-such-wechat-cli.exe"), ["sessions"])

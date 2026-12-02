@@ -690,7 +690,9 @@ def run_cmd(cmd: List[str], timeout: int = 45, stdin_text: Optional[str] = None)
     if cmd[:2] == [PYTHON_EXE, str(WECHAT_COLLECTOR)]:
         from onboarding import collect_wechat
         hours = float(cmd[cmd.index("--hours") + 1]) if "--hours" in cmd else None
-        return collect_wechat(hours=hours, since_last="--since-last" in cmd, no_advance="--no-advance" in cmd)
+        result = collect_wechat(hours=hours, since_last="--since-last" in cmd,
+                                no_advance="--no-advance" in cmd)
+        return result.code, result.output, result.error
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
