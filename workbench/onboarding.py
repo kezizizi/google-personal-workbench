@@ -1032,7 +1032,9 @@ def run_scheduled_wechat(now, follow_up):
         due = ((frequency == "two_hours" and now.hour % 2 == 0)
                or (frequency == "morning_evening" and now.hour in {9, 21}))
     slot = now.strftime("%Y-%m-%d %H")
-    if not due or slot == value.get("wechat_schedule_slot"):
+    # 用户可见的 wechat 总开关必须先于采集配置生效：概览在 wechat=false 时报 manual，
+    # 定时器就不能仍按 wechat.json 自动采集（例如采集工具被移除后遗留的 enabled=true）。
+    if not value.get("wechat") or not due or slot == value.get("wechat_schedule_slot"):
         return None
     cfg = wechat_config_path()
     try:
