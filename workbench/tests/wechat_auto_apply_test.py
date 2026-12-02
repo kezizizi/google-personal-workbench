@@ -255,6 +255,58 @@ class WechatAutoApplyTests(unittest.TestCase):
         self.assertIn("跳过重复", " ".join(row["reason"] for row in third["skipped"]))
 
     # --- 5. 失败兜底 -------------------------------------------------------
+    def test_missing_and_failed_result_rows_are_partial_and_not_applied(self):
+        write_json(config.PROJECTS_JSON, {"projects": [
+            {"id": "FIXTURE-CARD", "name": "Fixture card", "status": "in_progress"},
+        ]})
+        analyzed = {"ok": True, "proposals": [
+            create_proposal(index=0, mode="append", target_project_id="FIXTURE-CARD"),
+            create_proposal(index=1, summary="Second fixture"),
+        ]}
+        receipt = wechat_auto_apply.execute(
+            analyzed, self.log, lambda _items: {"results": [{"idx": 1, "error": "write failed"}]},
+            now=NOW)
+        self.assertEqual(receipt["status"], "partial")
+        self.assertEqual(receipt["updated_count"], 0)
+        self.assertEqual(len(receipt["failures"]), 2)
+        self.assertEqual(wechat_auto_apply.load_ledger()["runs"][RUN_ID]["applied"], {})
+
+    def test_numeric_string_result_index_is_not_treated_as_partial(self):
+        receipt = wechat_auto_apply.execute(
+            {"ok": True, "proposals": [create_proposal()]}, self.log,
+            lambda _items: {"results": [
+                {"idx": "0", "inserted": True, "card": {"id": "FIXTURE-CARD"}},
+                {"idx": True, "error": "bool 不是序号，忽略"},
+            ]},
+            now=NOW)
+        self.assertEqual(receipt["status"], "success")
+        self.assertEqual(receipt["new_count"], 1)
+        self.assertEqual(receipt["failures"], [])
+
+    def test_ledger_write_failure_keeps_success_receipt_and_brief(self):
+        collection = {"ok": True, "total_messages": 1, "md_path": str(self.log)}
+        analyzed = {"ok": True, "proposals": [create_proposal()]}
+        write = wechat_auto_apply.atomic_write_json
+
+        def fail_ledger_only(path, doc):
+            if path == wechat_auto_apply.ledger_path():
+                raise OSError("fixture ledger unavailable")
+            write(path, doc)
+
+        with (patch.object(server, "onboarding_settings", return_value={"wechat_automation": True}),
+              patch.object(server, "analyze_wechat_log", return_value=analyzed),
+              patch.object(server, "maybe_generate_brief_from_collection") as brief,
+              patch.object(wechat_auto_apply, "atomic_write_json", side_effect=fail_ledger_only)):
+            outcome = server.run_wechat_follow_up(collection)
+        brief.assert_called_once()
+        self.assertEqual(outcome["receipt"]["status"], "success")
+        stored = server.load_json(wechat_auto_apply.receipt_path(self.log))
+        self.assertEqual(stored["status"], "success")
+        self.assertEqual(stored["new_count"], 1)
+        self.assertFalse(wechat_auto_apply.ledger_path().exists())
+        retry = self._execute(analyzed["proposals"])
+        self.assertEqual((retry["new_count"], retry["updated_count"], len(self._cards())), (0, 0, 1))
+
     def test_model_failure_creates_nothing_but_records_reason(self):
         analyzed = {"ok": False, "proposals": [], "error": "连接主力模型超时"}
         receipt = wechat_auto_apply.execute(analyzed, self.log, server._auto_apply_items, now=NOW)

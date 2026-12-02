@@ -18,12 +18,9 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
-import traceback
 import xml.etree.ElementTree as ET
 import zipfile
-from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -37,7 +34,13 @@ DRIVE_TIMEOUT_SECONDS = 120
 _WORKBENCH_DIR = str(BASE_DIR / "workbench")
 if _WORKBENCH_DIR not in sys.path:
     sys.path.insert(0, _WORKBENCH_DIR)
+from config import is_protected_subtree
+from config_kernel import protected_wechat_subtrees, resolve_wechat_child
+from collect_deadline import CollectionTimeout, checkpoint, remaining
+from process_tree import run_process_tree
+from storage import atomic_write_text, safe_wechat_file
 import wechat_collect_runtime as runtime
+from wechat_diagnostics import configured_private_values, redact_error
 
 
 def configure_paths(inbox: Path) -> None:
@@ -54,11 +57,16 @@ def load_json(path: Path) -> Dict[str, Any]:
 
 
 def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
+    checkpoint()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     with tmp_path.open("w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp_path, path)
+    try:
+        checkpoint()
+        os.replace(tmp_path, path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def parse_dt(value: str) -> dt.datetime:
@@ -106,26 +114,18 @@ def run_wechat_cli(cli_path: str, args: List[str]) -> Tuple[int, str, str]:
     last_err = "unknown"
     for attempt in range(2):
         try:
-            proc = subprocess.run(
-                [cli_path] + args,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
-                timeout=CLI_TIMEOUT_SECONDS,
-            )
-            return proc.returncode, proc.stdout or "", proc.stderr or ""
+            proc = run_process_tree([cli_path, *args], timeout=CLI_TIMEOUT_SECONDS, env=env)
+            return proc.returncode, proc.stdout or "", redact_error(proc.stderr)
         except subprocess.TimeoutExpired:
-            return -1, "", f"wechat-cli 调用超时（>{CLI_TIMEOUT_SECONDS}s）：{' '.join(args[:2])}"
+            return -1, "", f"wechat-cli 调用超时（>{CLI_TIMEOUT_SECONDS}s）"
         except OSError as exc:
-            last_err = f"wechat-cli 启动失败（{' '.join(args[:2])}）：{exc}"
+            last_err = f"wechat-cli 启动失败：{redact_error(exc)}"
             if attempt == 0:
-                time.sleep(1.0)
+                time.sleep(remaining(1.0))
                 continue
             return -1, "", last_err
         except Exception as exc:  # noqa: BLE001 - 采集链路不允许被 CLI 意外异常打断
-            return -1, "", f"wechat-cli 调用异常（{' '.join(args[:2])}）：{exc}"
+            return -1, "", f"wechat-cli 调用异常：{redact_error(exc)}"
     return -1, "", last_err
 
 
@@ -153,6 +153,8 @@ def last_collection_start(watermark_path: Path) -> Optional[str]:
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     for path in sorted(watermark_path.parent.glob("*_wechat_raw.json"), reverse=True):
+        if not safe_wechat_file(path, watermark_path.parent):
+            continue
         try:
             report = load_json(path)
             if not report.get("errors"):
@@ -218,15 +220,15 @@ def fetch_recent_sessions(cli_path: str, query_limit: int) -> Tuple[List[Dict[st
     try:
         rc, out, err = run_wechat_cli(cli_path, ["sessions", "--limit", str(query_limit), "--format", "json"])
         if rc != 0:
-            return [], f"wechat-cli sessions failed (rc={rc}): {err.strip() or out.strip()}"
+            return [], f"wechat-cli sessions failed (rc={rc}): {redact_error(err or out)}"
         items = json.loads(out)
         if not isinstance(items, list):
             return [], "wechat-cli sessions returned non-list JSON"
         return items, None
     except json.JSONDecodeError as exc:
-        return [], f"wechat-cli sessions JSON parse error: {exc}"
+        return [], f"wechat-cli sessions JSON parse error: {redact_error(exc)}"
     except Exception as exc:  # noqa: BLE001
-        return [], f"wechat-cli sessions 异常: {type(exc).__name__}: {exc}"
+        return [], f"wechat-cli sessions 异常: {type(exc).__name__}: {redact_error(exc)}"
 
 
 def discover_dynamic_groups(
@@ -371,7 +373,7 @@ def fetch_chat_history(
             "ok": False,
             "count": 0,
             "messages": [],
-            "error": err.strip() or out.strip() or f"exit code {rc}",
+            "error": redact_error(err or out, private=(chat_name,)) or f"exit code {rc}",
         }
     try:
         payload = json.loads(out)
@@ -389,7 +391,7 @@ def fetch_chat_history(
             "ok": False,
             "count": 0,
             "messages": [],
-            "error": f"JSON parse error: {exc}",
+            "error": f"JSON parse error: {redact_error(exc)}",
         }
     except Exception as exc:  # noqa: BLE001
         return {
@@ -397,7 +399,7 @@ def fetch_chat_history(
             "ok": False,
             "count": 0,
             "messages": [],
-            "error": f"{type(exc).__name__}: {exc}",
+            "error": f"{type(exc).__name__}: {redact_error(exc)}",
         }
 
 
@@ -474,86 +476,21 @@ def parse_drive_id(output: str) -> Optional[str]:
     return m.group(1) if m else None
 
 
-def _run_drive_windows(args: List[str]) -> subprocess.CompletedProcess:
-    import _winapi
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes
-
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-    kernel.CreateJobObjectW.restype = wintypes.HANDLE
-    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-    kernel.ResumeThread.argtypes = [wintypes.HANDLE]
-    kernel.ResumeThread.restype = wintypes.DWORD
-
-    # Assign the suspended wrapper before it can spawn children. Redirect to
-    # files so a terminated descendant can never delay a pipe drain.
-    create_suspended = 0x00000004
-    with (open(os.devnull, "rb") as stdin,
-          tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as stdout,
-          tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as stderr,
-          ExitStack() as handles):
-        job = kernel.CreateJobObjectW(None, None)
-        if not job:
-            raise ctypes.WinError(ctypes.get_last_error())
-        handles.callback(_winapi.CloseHandle, job)
-        parent = _winapi.GetCurrentProcess()
-        inherited = []
-        for stream in (stdin, stdout, stderr):
-            handle = _winapi.DuplicateHandle(
-                parent, msvcrt.get_osfhandle(stream.fileno()), parent, 0,
-                True, _winapi.DUPLICATE_SAME_ACCESS,
-            )
-            handles.callback(_winapi.CloseHandle, handle)
-            inherited.append(handle)
-        startup = subprocess.STARTUPINFO(
-            dwFlags=subprocess.STARTF_USESTDHANDLES,
-            hStdInput=inherited[0], hStdOutput=inherited[1], hStdError=inherited[2],
-            lpAttributeList={"handle_list": inherited},
-        )
-        process, thread, _, _ = _winapi.CreateProcess(
-            None, subprocess.list2cmdline(args), None, None, True,
-            create_suspended | _winapi.CREATE_NO_WINDOW, None, None, startup,
-        )
-        handles.callback(_winapi.CloseHandle, process)
-        handles.callback(_winapi.CloseHandle, thread)
-        if not kernel.AssignProcessToJobObject(job, process):
-            error = ctypes.WinError(ctypes.get_last_error())
-            _winapi.TerminateProcess(process, 1)
-            raise error
-        try:
-            if kernel.ResumeThread(thread) == 0xFFFFFFFF:
-                raise ctypes.WinError(ctypes.get_last_error())
-            if _winapi.WaitForSingleObject(process, int(DRIVE_TIMEOUT_SECONDS * 1000)) == _winapi.WAIT_TIMEOUT:
-                raise subprocess.TimeoutExpired(args, DRIVE_TIMEOUT_SECONDS)
-            code = _winapi.GetExitCodeProcess(process)
-        finally:
-            kernel.TerminateJobObject(job, 124)
-        stdout.seek(0)
-        stderr.seek(0)
-        return subprocess.CompletedProcess(args, code, stdout.read(), stderr.read())
-
-
 def run_drive(args: List[str]) -> subprocess.CompletedProcess:
     try:
-        if sys.platform == "win32":
-            return _run_drive_windows(args)
-        return subprocess.run(
-            args, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=DRIVE_TIMEOUT_SECONDS,
-        )
+        return run_process_tree(args, timeout=DRIVE_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", f"Drive timed out ({DRIVE_TIMEOUT_SECONDS}s)")
     except OSError as exc:
-        return subprocess.CompletedProcess(args, 1, "", f"Drive failed to start: {exc}")
+        return subprocess.CompletedProcess(args, 1, "", f"Drive failed to start: {redact_error(exc)}")
 
 
 def upload_to_drive(gdrive_bin: str, file_path: Path, folder_id: str) -> Tuple[bool, str]:
     proc = run_drive([gdrive_bin, "mutate", "upload", str(file_path), "--parent", folder_id])
     output = (proc.stdout + "\n" + proc.stderr).strip()
-    runtime.advance(failed=proc.returncode != 0)
+    if proc.returncode != 0:
+        output = redact_error(output)
+    runtime.advance(failed=proc.returncode != 0, error_detail=output)
     return proc.returncode == 0, output
 
 
@@ -694,7 +631,7 @@ def extract_text_preview(path: Path, max_chars: int) -> str:
         else:
             return "(非文本后缀)"
     except Exception as exc:
-        return f"(正文提取失败: {exc})"
+        return f"(正文提取失败: {redact_error(exc)})"
 
     text = re.sub(r"\n{3,}", "\n\n", text.strip())
     if len(text) > max_chars:
@@ -729,7 +666,7 @@ def collect_attachments_for_tiers(
         try:
             media_res = fetch_chat_history(cli_path, r["chat"], start_str, end_str, limit, with_media=True)
             if not media_res["ok"]:
-                runtime.advance(failed=True)
+                runtime.advance(failed=True, error_detail=media_res.get("error"))
                 continue
             for m in media_res["messages"]:
                 if "[文件]" not in m:
@@ -834,7 +771,7 @@ def render_attachments_markdown(window_meta: Dict[str, Any], records: List[Dict[
 def run_auto_binding(
     att_records: List[Dict[str, Any]],
     tiers: List[Tuple[str, List[Dict[str, Any]]]],
-    stamp: str,
+    run_id: str,
     isolated_names: List[str],
     allow_sync: bool,
 ) -> Dict[str, Any]:
@@ -870,7 +807,7 @@ def run_auto_binding(
         inbox_dir=INBOX_DIR,
         projects_json=projects_json,
         projects_md=projects_md,
-        run_id=stamp,
+        run_id=run_id,
         excluded_chats=isolated_names,
         sync_callback=default_sync_callback if allow_sync else None,
     )
@@ -880,6 +817,7 @@ def run_auto_binding(
 
 def acquire_collector_lock():
     """Return an exclusively locked file, or None on contention."""
+    resolve_wechat_child(INBOX_DIR, LOCK_PATH.name)
     INBOX_DIR.mkdir(parents=True, exist_ok=True)
     lock = LOCK_PATH.open("a+b")
     try:
@@ -909,7 +847,7 @@ def record_result(code: int) -> None:
 
 def main() -> int:
     from config import DRIVE_ENABLED, GOOGLE_ENABLED, TEST_MODE, WECHAT_DIR
-    from onboarding import wechat_config_path
+    from onboarding import WECHAT_ADMISSION_ERRORS, wechat_admission, wechat_config_path
 
     parser = argparse.ArgumentParser(description="Phase 1-B 微信增量采集并上传 Google Drive")
     parser.add_argument("--config", default=str(wechat_config_path()), help="配置文件路径")
@@ -922,29 +860,51 @@ def main() -> int:
     if TEST_MODE:
         parser.error("WeChat collection is disabled in isolated test mode.")
 
+    admission, args.cli_path = wechat_admission(Path(args.config))
+    if admission:
+        code, error = WECHAT_ADMISSION_ERRORS[admission]
+        print(json.dumps({"ok": False, "error_code": code, "error": error}, ensure_ascii=False))
+        return admission
+
     configure_paths(WECHAT_DIR)
     args.no_upload = args.no_upload or not (GOOGLE_ENABLED and DRIVE_ENABLED)
-    lock = acquire_collector_lock()
+    private = configured_private_values(Path(args.config))
+    try:
+        lock = acquire_collector_lock()
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "error": redact_error(exc, private=private)}, ensure_ascii=False))
+        return 1
     if lock is None:
-        print(json.dumps({"ok": False, "locked": True, "error": "已有另一个微信采集进程正在运行，请稍候再试", "total_messages": 0}, ensure_ascii=False))
+        code, error = WECHAT_ADMISSION_ERRORS[3]
+        print(json.dumps({"ok": False, "locked": True, "error_code": code, "error": error,
+                          "total_messages": 0}, ensure_ascii=False))
         return 3
 
     with lock:
         try:
-            with runtime.track("cli"):
+            with runtime.track("cli", private=private):
                 result = _run_collection(args)
                 record_result(result)
                 return result
+        except CollectionTimeout as exc:
+            print(json.dumps({"ok": False, "error": str(exc),
+                              "error_code": runtime.TIMEOUT_ERROR_CODE}, ensure_ascii=False))
+            return 124
         except Exception as exc:  # noqa: BLE001 - 兜底：以结构化错误返回，避免前端只看到被截断的 traceback
-            tb = traceback.format_exc()
-            print(tb, file=sys.stderr)
             print(json.dumps({
                 "ok": False,
-                "error": f"{type(exc).__name__}: {exc}",
-                "traceback_tail": tb.strip().splitlines()[-8:],
+                "error": f"{type(exc).__name__}: {redact_error(exc, private=private)}",
                 "total_messages": 0,
             }, ensure_ascii=False))
             return 1
+
+
+def isolated_archive_dir(subfolder, protected):
+    destination = resolve_wechat_child(INBOX_DIR, subfolder)
+    relative = destination.relative_to(INBOX_DIR.resolve())
+    if is_protected_subtree(relative) or is_protected_subtree(relative, subtrees=protected):
+        raise ValueError("Isolated archive subfolder is protected")
+    return destination
 
 
 def _run_collection(args: argparse.Namespace) -> int:
@@ -954,12 +914,14 @@ def _run_collection(args: argparse.Namespace) -> int:
         sys.path.insert(0, str(BASE_DIR / "workbench"))
         from config import GOOGLE_CONFIG_ERROR, GOOGLE_ENABLED
         if GOOGLE_CONFIG_ERROR or not GOOGLE_ENABLED:
-            print(json.dumps({"ok": False, "error": GOOGLE_CONFIG_ERROR or "Google sync is disabled"},
-                             ensure_ascii=False))
+            detail = redact_error(GOOGLE_CONFIG_ERROR or "Google sync is disabled")
+            runtime.complete("failed", error_detail=detail)
+            print(json.dumps({"ok": False, "error": detail}, ensure_ascii=False))
             return 2
-    cli_path = cfg["wechat_cli"]
+    cli_path = getattr(args, "cli_path", None) or cfg.get("cli_path", cfg.get("wechat_cli", ""))
     if not Path(cli_path).exists():
-        print(f"ERROR: wechat-cli not found at {cli_path}", file=sys.stderr)
+        runtime.complete("failed", error_detail="wechat-cli not found")
+        print("ERROR: wechat-cli not found", file=sys.stderr)
         return 2
 
     now = dt.datetime.now()
@@ -976,6 +938,13 @@ def _run_collection(args: argparse.Namespace) -> int:
     limit = int(cfg.get("history_limit", 500))
 
     isolated_cfgs: List[Dict[str, Any]] = list(cfg.get("isolated_sessions", []))
+    protected = [
+        tuple(part.casefold() for part in value.split("/"))
+        for value in protected_wechat_subtrees(INBOX_DIR, cfg.get("protected_subtrees", []))
+    ]
+    for item in isolated_cfgs:
+        checkpoint()
+        isolated_archive_dir(item["subfolder"], protected)
     isolated_names = [item["chat"] for item in isolated_cfgs if item.get("chat")]
     isolated_set = set(isolated_names)
 
@@ -1016,7 +985,7 @@ def _run_collection(args: argparse.Namespace) -> int:
     if dyn_err and dyn_err not in errors:
         errors.append(dyn_err)
     if errors:
-        runtime.complete("failed")
+        runtime.complete("failed", error_detail=errors[-1])
 
     tier_defs: List[Tuple[str, List[str]]] = []
     if primary_names:
@@ -1031,19 +1000,22 @@ def _run_collection(args: argparse.Namespace) -> int:
         for name in names:
             r = fetch_chat_history(cli_path, name, start_str, end_str, limit)
             results.append(r)
-            runtime.advance(failed=not r["ok"])
             if not r["ok"]:
+                r["error"] = redact_error(r.get("error"), private=(name,))
                 errors.append(f"[{label}] {r['chat']}: {r['error']}")
+            runtime.advance(failed=not r["ok"], error_detail=r.get("error"))
         tiers.append((label, results))
 
     INBOX_DIR.mkdir(parents=True, exist_ok=True)
     runtime.begin("archive")
-    stamp = end_dt.strftime("%Y-%m-%d_%H%M")
+    stamp = runtime.archive_stamp(end_dt)
+    run_id = runtime.current_run_id() or stamp.rsplit("_", 1)[-1]
     md_path = INBOX_DIR / f"{stamp}_wechat_raw.md"
     json_path = INBOX_DIR / f"{stamp}_wechat_raw.json"
 
     md_text = render_markdown(window_meta, tiers, errors, isolated_names=isolated_names)
-    md_path.write_text(md_text, encoding="utf-8")
+    checkpoint()
+    atomic_write_text(md_path, md_text)
 
     raw_payload = {
         "window": window_meta,
@@ -1052,6 +1024,7 @@ def _run_collection(args: argparse.Namespace) -> int:
         "tiers": {label: results for label, results in tiers},
     }
     atomic_write_json(json_path, raw_payload)
+    runtime.record_artifacts(md_path, json_path)
     if not errors or any(r["ok"] for _, results in tiers for r in results):
         runtime.mark_usable()
 
@@ -1069,20 +1042,22 @@ def _run_collection(args: argparse.Namespace) -> int:
 
     runtime.begin("isolated", unit="sessions", total=len(isolated_cfgs))
     isolated_outputs: List[Dict[str, Any]] = []
-    for item in isolated_cfgs:
+    for index, item in enumerate(isolated_cfgs, start=1):
         chat = item["chat"]
         sub = item["subfolder"]
         iso_limit = int(item.get("history_limit", limit))
         iso_res = fetch_chat_history(cli_path, chat, start_str, end_str, iso_limit)
         if not iso_res["ok"]:
             errors.append(f"[独立分流] {chat}: {iso_res['error']}")
-        iso_dir = INBOX_DIR / sub
+        checkpoint()
+        iso_dir = isolated_archive_dir(sub, protected)
         iso_dir.mkdir(parents=True, exist_ok=True)
-        iso_md = iso_dir / f"{stamp}_{chat}.md"
-        iso_json = iso_dir / f"{stamp}_{chat}.json"
-        iso_md.write_text(render_isolated_markdown(window_meta, iso_res), encoding="utf-8")
+        iso_md = iso_dir / f"{stamp}_isolated_{index}.md"
+        iso_json = iso_dir / f"{stamp}_isolated_{index}.json"
+        checkpoint()
+        atomic_write_text(iso_md, render_isolated_markdown(window_meta, iso_res))
         atomic_write_json(iso_json, {"window": window_meta, "result": iso_res})
-        runtime.advance(failed=not iso_res["ok"])
+        runtime.advance(failed=not iso_res["ok"], error_detail=iso_res.get("error"))
         if iso_res["ok"]:
             runtime.mark_usable()
         isolated_outputs.append({
@@ -1161,7 +1136,9 @@ def _run_collection(args: argparse.Namespace) -> int:
                     atomic_write_json(ATTACHMENTS_LEDGER_PATH, ledger)
 
     if att_md_path is not None:
-        att_md_path.write_text(render_attachments_markdown(window_meta, att_records), encoding="utf-8")
+        checkpoint()
+        atomic_write_text(att_md_path, render_attachments_markdown(window_meta, att_records))
+        runtime.record_artifacts(att_md_path)
         if not args.no_upload and att_upload_folder_id and gdrive_bin:
             idx_ok, idx_out = upload_to_drive(gdrive_bin, att_md_path, att_upload_folder_id)
             if not idx_ok:
@@ -1171,12 +1148,12 @@ def _run_collection(args: argparse.Namespace) -> int:
     if args.no_upload:
         runtime.complete("skipped")
     elif not upload_ok:
-        runtime.complete("failed")
+        runtime.complete("failed", error_detail=errors[-1])
 
     try:
         runtime.begin("binding")
     except Exception as exc:  # noqa: BLE001 - 状态日志异常也不能阻断水位线
-        print(f"WARN: 无法记录附件绑定运行状态: {exc}", file=sys.stderr)
+        print(f"WARN: 无法记录附件绑定运行状态: {redact_error(exc)}", file=sys.stderr)
     binding_summary: Dict[str, Any] = {"enabled": False}
     if not args.no_bind and att_records:
         try:
@@ -1184,32 +1161,36 @@ def _run_collection(args: argparse.Namespace) -> int:
                 att_records=att_records,
                 tiers=tiers,
                 stamp=stamp,
+                run_id=run_id,
                 isolated_names=isolated_names,
                 allow_sync=not args.no_upload,
             )
         except Exception as exc:  # noqa: BLE001 - 绑定失败绝不阻塞采集
-            binding_summary = {"enabled": True, "ok": False, "error": str(exc)[:240]}
-            print(f"WARN: 附件自动绑定失败（不影响采集）: {exc}", file=sys.stderr)
+            binding_summary = {"enabled": True, "ok": False, "error": redact_error(exc)}
+            print(f"WARN: 附件自动绑定失败（不影响采集）: {redact_error(exc)}", file=sys.stderr)
 
+    if isinstance(binding_summary.get("errors"), list):
+        binding_summary["errors"] = [redact_error(detail) for detail in binding_summary["errors"]]
     binding_failed = (binding_summary.get("failed") or binding_summary.get("ok") is False
                       or (binding_summary.get("attempted") and not binding_summary.get("llm_ok")))
     if binding_failed:
         try:
-            runtime.complete("failed")
+            details = binding_summary.get("errors") or []
+            runtime.complete("failed", error_detail=binding_summary.get("error") or (details[-1] if details else None))
         except Exception as exc:  # noqa: BLE001 - 状态日志异常也不能阻断水位线
-            print(f"WARN: 无法记录附件绑定运行状态: {exc}", file=sys.stderr)
+            print(f"WARN: 无法记录附件绑定运行状态: {redact_error(exc)}", file=sys.stderr)
     elif not binding_summary.get("attempted"):
         try:
             runtime.complete("skipped")
         except Exception as exc:  # noqa: BLE001 - 状态日志异常也不能阻断水位线
-            print(f"WARN: 无法记录附件绑定运行状态: {exc}", file=sys.stderr)
+            print(f"WARN: 无法记录附件绑定运行状态: {redact_error(exc)}", file=sys.stderr)
 
     try:
         runtime.begin("watermark")
     except Exception as exc:
         if not binding_failed:
             raise
-        print(f"WARN: 无法记录水位线运行状态: {exc}", file=sys.stderr)
+        print(f"WARN: 无法记录水位线运行状态: {redact_error(exc)}", file=sys.stderr)
     watermark_advanced = False
     if not args.no_advance and not errors and upload_ok:
         atomic_write_json(
@@ -1227,6 +1208,8 @@ def _run_collection(args: argparse.Namespace) -> int:
     total_msgs = sum(r["count"] for _, results in tiers for r in results)
     att_eligible = sum(1 for r in att_records if r["eligible"])
     summary = {
+        "run_id": run_id,
+        "archive_stamp": stamp,
         "window": window_meta,
         "sessions_scanned": {label: len(results) for label, results in tiers},
         "total_messages": total_msgs,
