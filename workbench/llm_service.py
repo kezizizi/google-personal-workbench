@@ -45,6 +45,7 @@ from google_sync import fetch_google_data
 from config import PORTABLE, TEST_MODE
 from storage import load_json
 from wechat_auto_apply import failure_kind, normalize_name
+import wechat_collect_runtime as collect_runtime
 from llm_protocol import (
     ModelReply, chat_messages, claude_payload, claude_reply, gemini_payload, gemini_reply,
     openai_payload, openai_reply, provider_error, tool_rejection, tools_rejected,
@@ -959,6 +960,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
     单片失败也不至于让整轮白跑，回执里按「全部成功 / 部分成功 / 失败」如实记录。
     """
     chunks = split_log_chunks(source_text, manual=source_label == "手动粘贴文本")
+    collect_runtime.set_progress("chunks", len(chunks))
     if not chunks:
         return {
             "ok": False, "status": "failed", "proposals": [],
@@ -974,6 +976,7 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
     for index, chunk in enumerate(chunks):
         ok, proposals, reason, model = _analyze_chunk(
             _proposal_prompt(context, source_label, chunk), offset=len(collected))
+        collect_runtime.advance(failed=not ok)
         if not ok:
             failures.append({
                 "chunk": index + 1,

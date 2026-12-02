@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -146,6 +146,7 @@ from attachment_binder import (  # noqa: E402
 )
 import google_health  # noqa: E402
 import wechat_auto_apply  # noqa: E402
+import wechat_collect_runtime as collect_runtime  # noqa: E402
 
 from storage import (  # noqa: E402
     StateWriteError,
@@ -1698,8 +1699,12 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
         results = [_process_one(0, items[0])]
     else:
         with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
-            futs = [pool.submit(_process_one, idx, item) for idx, item in enumerate(items)]
-            results = [fut.result() for fut in futs]
+            futures = {pool.submit(_process_one, idx, item): idx for idx, item in enumerate(items)}
+            by_index = {}
+            for future in as_completed(futures):
+                by_index[futures[future]] = future.result()
+                collect_runtime.heartbeat()
+            results = [by_index[idx] for idx in range(len(items))]
 
     adopted: List[Dict[str, Any]] = []
     errors: List[str] = []
@@ -1855,6 +1860,7 @@ def run_wechat_follow_up(collection):
     只写一份。返回值给界面用：本轮有没有跑、分析结果、自动落地回执。
     """
     outcome: Dict[str, Any] = {"automation": False, "analyzed": False, "status": "", "receipt": None}
+    collect_runtime.begin("analysis")
     if onboarding_settings().get("wechat_automation"):
         outcome["automation"] = True
         source: Optional[Path] = None
@@ -1866,15 +1872,35 @@ def run_wechat_follow_up(collection):
                 outcome["status"] = str(proposals.get("status") or "")
                 if proposals.get("ok"):
                     atomic_write_json(wechat_proposals_path(source), proposals)
+                    collect_runtime.complete("partial" if outcome["status"] == "partial" else "success")
                 else:
+                    collect_runtime.complete("failed")
                     LOGGER.info("Scheduled proposal analysis could not obtain model output.")
+                collect_runtime.begin("apply")
                 outcome["receipt"] = wechat_auto_apply.execute(proposals, source, _auto_apply_items)
+                if not proposals.get("ok"):
+                    collect_runtime.complete("skipped")
+                elif outcome["receipt"].get("status") == "failed":
+                    collect_runtime.complete("failed")
+                elif any(not row.get("chunk") for row in outcome["receipt"].get("failures", [])):
+                    collect_runtime.complete("partial")
+            else:
+                collect_runtime.complete("skipped")
         except (OSError, ValueError, KeyError, TypeError) as exc:
+            collect_runtime.complete("failed")
             LOGGER.info("Scheduled proposal analysis could not process the collected log.")
             if source is not None:
                 outcome["receipt"] = wechat_auto_apply.record_failure(
                     source, f"本轮分析或落地未能完成：{type(exc).__name__}")
-    maybe_generate_brief_from_collection(collection)
+    else:
+        collect_runtime.complete("skipped")
+    collect_runtime.begin("brief")
+    brief = maybe_generate_brief_from_collection(collection)
+    if isinstance(brief, dict):
+        if brief.get("skipped"):
+            collect_runtime.complete("skipped")
+        elif not brief.get("ok"):
+            collect_runtime.complete("failed")
     return outcome
 
 
@@ -2062,6 +2088,19 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/sync/status":
             self.handle_sync_status()
+            return
+        if parsed.path == "/api/wechat/collect/status":
+            limits = urllib.parse.parse_qs(parsed.query, keep_blank_values=True).get("limit", ["10"])
+            try:
+                if len(limits) != 1 or not limits[0].isascii() or not limits[0].isdecimal():
+                    raise ValueError
+                limit = int(limits[0])
+                if limit < 1:
+                    raise ValueError
+            except ValueError:
+                self.send_json(400, {"ok": False, "error": "limit must be a positive integer"})
+                return
+            self.send_json(200, collect_runtime.status(min(limit, 20)))
             return
         if parsed.path == "/api/llm/chat/history":
             self.send_json(200, {"ok": True, "messages": _chat_history(), **_assistant_state()})
@@ -4051,6 +4090,18 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if PORTABLE and mode == "since_last" and not wechat_collection_start():
             mode, days = "days", 3
+        outcome = {}
+
+        def follow_up(code, output, _error):
+            nonlocal outcome
+            if code == 0:
+                try:
+                    collection = json.loads(output)
+                except ValueError:
+                    collect_runtime.complete("failed")
+                    return
+                outcome = run_wechat_follow_up(collection)
+
         try:
             if run_cmd is _CONFIG_RUN_CMD:
                 # 真实运行：直接走进程内入口，统一 WECHAT_DIR / CONFIG/wechat.json，
@@ -4062,6 +4113,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     no_bind=PORTABLE,
                     require_enabled=False,
                     allow_in_test=True,
+                    on_result=follow_up,
                 )
             else:
                 command = [PYTHON_EXE, str(WECHAT_COLLECTOR)]
@@ -4072,6 +4124,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 else:
                     command.append("--since-last")
                 rc, out, err = run_cmd(command, timeout=600)
+                follow_up(rc, out, err)
         except Exception as exc:  # noqa: BLE001 - 超时/启动失败也要回结构化错误
             self.send_json(500, {"ok": False, "error": f"采集进程启动或执行异常：{exc}"})
             return
@@ -4090,11 +4143,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 error = "采集失败，请检查采集工具配置"
             self.send_json(500, {"ok": False, "error": error})
             return
-        if rc == 0:
-            # 手动采集走与定时任务同一条链条：归档 → 自动更新/新建卡片 → 日报。
-            outcome = run_wechat_follow_up(data)
-            if isinstance(data, dict) and outcome.get("receipt"):
-                data = {**data, "wechat_auto_apply": _auto_apply_api_summary(outcome)}
+        if rc == 0 and isinstance(data, dict) and outcome.get("receipt"):
+            data = {**data, "wechat_auto_apply": _auto_apply_api_summary(outcome)}
         self.send_json(200 if rc == 0 else 500, data)
 
     def handle_wechat_analyze_proposals(self, body: Dict[str, Any]) -> None:
@@ -4218,8 +4268,7 @@ def main() -> None:
         )
         LOGGER.info(msg)
         print(msg, flush=True)
-        if PORTABLE:
-            start_wechat_schedule(run_wechat_follow_up)
+        start_wechat_schedule(run_wechat_follow_up)
         start_brief_schedule()
         server.serve_forever()
 

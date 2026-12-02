@@ -50,6 +50,11 @@ def main() -> int:
     global CSRF_TOKEN
     st, health = get_json("/api/health")
     assert st == 200 and health.get("mode") == "test" and health.get("port") == PORT, health
+    with urllib.request.urlopen(f"{BASE_URL}/api/wechat/collect/status?limit=1", timeout=10) as resp:
+        assert resp.status == 200 and resp.headers.get("Cache-Control") == "no-store"
+        status = json.load(resp)
+        assert status["ok"] and set(status) == {"ok", "active_runs", "last_run", "recent_runs"}, status
+        assert len(status["recent_runs"]) <= 1
     with urllib.request.urlopen(f"{BASE_URL}/", timeout=10) as resp:
         match = re.search(rb'name="workbench-csrf" content="([^"]+)"', resp.read())
         assert match, "index.html did not contain CSRF meta"
@@ -202,10 +207,12 @@ def main() -> int:
     import wechat_collector as wc  # noqa: WPS433
     wc.INBOX_DIR = BASE_DIR / ".workbench-test" / str(PORT) / "02_inbox" / "wechat"
     wc.LOCK_PATH = wc.INBOX_DIR / ".collector.lock"
-    wc.release_collector_lock()
-    assert wc.acquire_collector_lock() is True
-    assert wc.acquire_collector_lock() is False
-    wc.release_collector_lock()
+    lock = wc.acquire_collector_lock()
+    assert lock is not None
+    with lock:
+        assert wc.acquire_collector_lock() is None
+    with wc.acquire_collector_lock():
+        pass
     # wechat-cli 启动失败必须降级为错误元组，不能抛异常打断采集
     bad_rc, bad_out, bad_err = wc.run_wechat_cli(str(BASE_DIR / "no-such-wechat-cli.exe"), ["sessions"])
     assert bad_rc != 0 and bad_err and "启动失败" in bad_err, (bad_rc, bad_out, bad_err)

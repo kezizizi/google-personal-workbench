@@ -42,6 +42,10 @@ _Avoid_: Profile
 
 **Data Dir**:
 The installation-isolated directory holding runtime state, logs, credentials, and preferences outside the source checkout.
+
+### WeChat Collection Run
+
+One admitted execution of WeChat collection, including any automatic analysis, application, and brief generation it triggers before returning. It has its own lifecycle and is distinct from the archive and the application receipt it may produce.
 _Avoid_: Workspace root, repo dir
 
 **Trusted Local**:
