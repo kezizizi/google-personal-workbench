@@ -2,7 +2,7 @@
 
 Status: accepted
 
-The built-in assistant runs inside the workbench process and queries the user's own data through tool calls: the model receives the user's native multi-turn `messages` plus a catalogue of local tools, and the server loops a bounded number of tool rounds before answering. When the model rejects `tools`, the assistant falls back to a single request whose system prompt carries a bounded snapshot of the latest brief and collected messages. Manual and scheduled WeChat collection both go through `onboarding.collect_wechat()`, which owns the collector's directory, config, watermark, attachment ledger, and lock for either profile.
+The built-in assistant runs inside the workbench process and queries the user's own data through tool calls: the model receives the user's native multi-turn `messages` plus a catalogue of local tools, and the server loops a bounded number of tool rounds before answering. When the model rejects `tools`, the assistant falls back to a single request whose system prompt carries a bounded snapshot of the latest brief and collected messages. Manual and scheduled WeChat collection both go through `onboarding.collect_wechat()`, which selects the installation's directory and configuration and calls the shared WeChat Collection Run module.
 
 ## Context
 
@@ -15,7 +15,7 @@ WeChat collection had two entry points with different assumptions: the HTTP hand
 - **Keep the generated overview snapshot and grow it**: rejected, because every question pays for every card and log, and the assistant can never answer about data outside the snapshot.
 - **Self-hosted MCP server for assistant tools**: rejected for the built-in assistant. It adds a process, a port, and a trust boundary to a single-user local app whose assistant only needs read/write access to its own process state. (MCP remains the writeback contract for an external Dispatch, which is a different problem.)
 - **In-process Python tool calling (chosen)**: the server publishes a small tool catalogue, executes handlers in its own process under the existing path and scope checks, and keeps provider-specific message translation in `workbench/llm_protocol.py` so OpenAI-compatible, Claude, and Gemini endpoints share one loop.
-- **One in-process collection entry (chosen)**: `onboarding.collect_wechat()` is called by both the HTTP handler and the scheduler; it pins `WECHAT_DIR` and `wechat_config_path()`, the watermark, the attachment ledger, and `COLLECT_LOCK`, follows `scheduled_auto_bind` for binding, keeps the portable profile local-only, and returns a structured Chinese reason instead of raising when the collector is unavailable.
+- **One in-process collection entry (chosen)**: `onboarding.collect_wechat()` is called by both the HTTP handler and the scheduler; it pins `WECHAT_DIR` and `wechat_config_path()`, the watermark, and the attachment ledger, delegates admission, locking, and journaling to the shared WeChat Collection Run runtime, follows `scheduled_auto_bind` for binding, keeps the portable profile local-only, and returns a structured Chinese reason instead of raising when the collector is unavailable.
 
 ## Consequences
 
@@ -27,7 +27,7 @@ Both profiles now share one collection code path: manual and scheduled runs cont
 
 ## Collection run lifecycle
 
-The manual, scheduled, and standalone CLI entry points check the same collection configuration and acquire an OS lock on the archive directory's persistent lock file. Server entry points keep the lock through any automatic follow-up. This protects the watermark and attachment ledger and prevents consecutive runs from overlapping while applying cards or generating a brief. A stage progress deadline changes the displayed state to `stalled` while preserving lock ownership.
+The manual, scheduled, and standalone CLI entry points use `wechat_collect_runtime.run_collection()` for configuration admission, archive locking, journaling, and interpreting the collector result. Server entry points keep the lock through any automatic follow-up. Scheduled collection can follow up on exit code 1 when the collector reports saved messages. Manual collection follows up on exit code 0 with a parsed result. This protects the watermark and attachment ledger and prevents consecutive runs from overlapping while applying cards or generating a brief. A stage progress deadline changes the displayed state to `stalled` while preserving lock ownership.
 
 Each admitted run has an installation-local journal. Its ID also identifies the archive prefix so that two runs within the same second retain distinct sources and receipts. A rejected contender does not create a run. The local status API projects stages, counts, sanitized diagnostics, finish time, and allowlisted artifact paths. It checks process identity and progress deadlines without writing state. The next lock owner persists interrupted runs, which keeps recovery writes on the execution side of the boundary.
 

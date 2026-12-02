@@ -5233,29 +5233,17 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return 200, {"ok": False, "skipped": "disabled", "message": "微信采集未启用。"}
         if mode == "since_last" and not wechat_collection_start():
             mode, days = "days", 3
-        outcome = {}
-
-        def follow_up(code, output, _error):
-            nonlocal outcome
-            if code == 0:
-                try:
-                    collection = json.loads(output)
-                except ValueError:
-                    collect_runtime.complete("failed")
-                    return
-                outcome = run_wechat_follow_up(collection)
-
         try:
             if not TEST_MODE or run_cmd is _CONFIG_RUN_CMD:
                 # 真实运行：直接走进程内入口，统一 WECHAT_DIR / CONFIG/wechat.json，
                 # 也避免编译版 sys.executable == workbench.exe 时子进程路径错位。
-                rc, out, err = onboarding.collect_wechat(
+                result = onboarding.collect_wechat(
                     hours=days * 24 if mode == "days" else None,
                     since_last=mode == "since_last",
                     no_advance=mode == "days",
                     no_bind=True,
                     allow_in_test=not require_enabled,
-                    on_result=follow_up,
+                    follow_up=run_wechat_follow_up,
                 )
             else:
                 command = [PYTHON_EXE, str(WECHAT_COLLECTOR), "--no-bind"]
@@ -5263,29 +5251,29 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     command.extend(["--hours", str(days * 24), "--no-advance"])
                 else:
                     command.append("--since-last")
-                rc, out, err = run_cmd(command, timeout=600)
-                follow_up(rc, out, err)
+                result = collect_runtime.CollectionResult(*run_cmd(command, timeout=600))
+                result.run_follow_up("manual", run_wechat_follow_up)
         except Exception as exc:  # noqa: BLE001 - 超时/启动失败也要回结构化错误
             return (500, {"ok": False, "error": f"采集进程启动或执行异常：{onboarding._summarize_wechat_failure(exc)}"})
-        if rc == 124:
+        if result.code == 124:
             return (504, {"ok": False, "error_code": collect_runtime.TIMEOUT_ERROR_CODE,
                           "error": collect_runtime.TIMEOUT_DETAIL})
-        if rc in onboarding.WECHAT_ADMISSION_ERRORS and not out:
-            error_code, detail = onboarding.WECHAT_ADMISSION_ERRORS[rc]
-            return ({2: 400, 3: 409, 4: 403}[rc],
+        if result.code in collect_runtime.ADMISSION_ERRORS and not result.output:
+            error_code, detail = collect_runtime.ADMISSION_ERRORS[result.code]
+            return ({2: 400, 3: 409, 4: 403}[result.code],
                     {"ok": False, "error_code": error_code, "error": detail})
-        try:
-            data = json.loads(out)
-        except Exception:
-            detail = onboarding._summarize_wechat_failure(err or out)
+        if not result.parsed:
+            detail = onboarding._summarize_wechat_failure(result.error or result.output)
             if detail == "微信采集未启用。":
                 return 200, {"ok": False, "skipped": "disabled", "message": detail}
             LOGGER.warning("WeChat collector did not return JSON: %s", detail)
             error = detail or "采集失败，请检查采集工具配置"
             return (500, {"ok": False, "error": error})
-        if rc == 0 and isinstance(data, dict) and outcome.get("receipt"):
+        data = result.payload
+        outcome = result.follow_up or {}
+        if result.code == 0 and isinstance(data, dict) and outcome.get("receipt"):
             data = {**data, "wechat_auto_apply": _auto_apply_api_summary(outcome)}
-        return (200 if rc == 0 else 500, data)
+        return (200 if result.code == 0 else 500, data)
 
     def handle_wechat_analyze_proposals(self, body: Dict[str, Any]) -> None:
         raw_path = (body.get("md_path") or "").strip()
