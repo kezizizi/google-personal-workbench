@@ -104,6 +104,16 @@ class SecurityHardeningTest(unittest.TestCase):
             self.assertEqual(self.request("POST", path, body=body, headers=headers)[0], 400)
         self.assertEqual(self.request("POST", path, body=b"{}", headers=headers)[0], 404)
 
+    def test_both_wechat_collection_routes_enforce_admission(self):
+        cfg = self.projects.parent / "wechat.json"
+        cfg.write_text('{"enabled":false}', encoding="utf-8")
+        headers = self.post_headers()
+        with patch("onboarding.wechat_config_path", return_value=cfg):
+            for path in ("/api/wechat/collect", "/api/collect/wechat"):
+                status, _, body = self.request("POST", path, body=b'{"mode":"days","days":1}', headers=headers)
+                self.assertEqual(status, 403)
+                self.assertIn(b'"wechat_collect_disabled"', body)
+
     def test_oversized_bodies_and_attachment(self):
         headers = self.post_headers()
         for path, limit in (

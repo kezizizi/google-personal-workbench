@@ -215,13 +215,17 @@ Drive 关闭后，以下数据只写 `Data Dir`，不读不写 Drive：
 
 ### 5.6 微信采集
 
-- `WeChat Collector` 默认关闭；启用需要配置 CLI 路径与会话规则。
-- 每次执行是一个 `WeChat Collection Run`，具备独立 run id、阶段、进度、计数、错误与终态。
+- `WeChat Collector` 默认关闭。手动、定时和独立 CLI 采集共用启用开关和工具路径配置。
+- 每次获准执行都创建独立的 `WeChat Collection Run`。新归档、附件索引、候选和回执共享带秒级时间与轮次 ID 的前缀。历史分钟级归档仍可读取。
 - 阶段至少覆盖：准备、会话发现、历史拉取、归档、附件、隔离会话、上传（仅 Drive 开启）、绑定、水位线、分析、自动落地、简报。
-- `GET /api/wechat/collect/status?limit=N` 返回最近 N 次运行（上限 20）：run id、触发方式、阶段、进度、开始/结束时间、结果、错误摘要、产物路径。
-- 同一时刻只允许一个采集运行；重复触发返回明确的“正在运行”，不得并发写水位线。
-- 采集失败必须保留可读根因，不用泛化文案覆盖；进程中断的运行标记为 `interrupted`，下次启动可识别。
-- 受保护会话子树由配置提供，源码不得出现个人会话名。
+- `GET /api/wechat/collect/status?limit=N` 返回活跃轮次与最近 N 次结束轮次，N 的上限为 20。活跃轮次的 `finished_at` 为 `null`。终态包含结束时间，`artifact_paths` 仅列出本轮允许公开的归档目录相对路径。
+- 手动采集及其别名在开关关闭时返回 `403 wechat_collect_disabled`，工具配置无效时返回 `400 wechat_cli_unavailable`，进程锁或文件锁被占用时返回 `409 wechat_collect_busy`。拒绝请求不会创建轮次或推进水位线。
+- 整轮执行期限为 30 分钟，涵盖自动分析、落地与简报。超时会终止活跃 CLI 进程树，将轮次持久化为 `interrupted` 并释放锁。手动请求返回 `504 wechat_collect_timeout`。
+- 轮次和阶段记录稳定的 `error_code` 与脱敏后的 `error_detail`。GET 对崩溃进程只读投影为 `interrupted`，由下一个锁持有者补记终态。
+- 受保护会话子树使用归档根目录下的有效相对路径。受保护路径及重解析点禁止作为隔离归档写入目标。状态查询和回执读取遵循同样的路径边界。
+- 自动落地在逐项失败或缺失结果时记录 `partial`。账本写入失败时保留已写回执并继续生成简报，重试以卡片的 `applied_keys` 去重。
+
+详见[微信采集运行态接口](wechat-collect-status.md)。
 
 ---
 

@@ -23,6 +23,7 @@ from action_graph import (
     project_graph_to_legacy_fields,
 )
 
+from collect_deadline import bounded_lock, checkpoint, remaining
 from config import (
     DEFAULT_CATEGORIES,
     MANUAL_UPLOADS_DIR,
@@ -122,7 +123,7 @@ def open_state_file(path: Path) -> Iterator[TextIO]:
 
     锁只圈住「打开到读完」，一次读取最多让写入的一次替换尝试等一个读盘的时间。
     """
-    with _STATE_LOCK:
+    with bounded_lock(_STATE_LOCK):
         handle = _open_shared_reader(Path(path))
         try:
             yield handle
@@ -136,7 +137,7 @@ def read_state_text(path: Path) -> str:
 
 
 def read_state_bytes(path: Path) -> bytes:
-    with _STATE_LOCK:
+    with bounded_lock(_STATE_LOCK):
         with _open_shared_reader(Path(path), "rb") as handle:
             return handle.read()
 
@@ -174,13 +175,14 @@ def _replace_with_retry(tmp_path: Path, path: Path) -> None:
     # 锁只圈住一次替换尝试，读取方最多等一个系统调用的时间，不必陪整段退避
     last_error: Any = None
     for delay in _REPLACE_BACKOFF_SECONDS:
-        with _STATE_LOCK:
+        with bounded_lock(_STATE_LOCK):
             try:
                 _replace_once(tmp_path, path)
                 return
             except PermissionError as exc:
                 last_error = exc
-        time.sleep(delay)
+        time.sleep(remaining(delay))
+    checkpoint()
     raise StateWriteError(path, len(_REPLACE_BACKOFF_SECONDS), last_error)
 
 
@@ -199,6 +201,7 @@ def load_json(path: Path) -> Dict[str, Any]:
 
 
 def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
+    checkpoint()
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     recovery_path = path.with_name(path.name + _RECOVERY_SUFFIX)
@@ -220,6 +223,7 @@ def atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
 
 def atomic_write_text(path: Path, text: str) -> None:
     """派生清单（Markdown 导出）的原子写入：同样整体替换，读端不会读到半截。"""
+    checkpoint()
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}{_TEMP_SUFFIX}")
@@ -568,12 +572,14 @@ def merge_projects_docs(
 
 def safe_wechat_file(path: Path, directory: Path) -> bool:
     from config import is_protected_subtree
-    if path.parent != directory or is_protected_subtree(path):
+    from config_kernel import resolve_wechat_child
+
+    if path.parent != directory or is_protected_subtree(Path(path.name)):
         return False
     try:
-        resolved = path.resolve(strict=True)
-        return (resolved.parent == directory.resolve() and not is_protected_subtree(resolved)
-                and resolved.is_file())
+        resolved = resolve_wechat_child(directory, path.name)
+        relative = resolved.relative_to(directory.resolve())
+        return len(relative.parts) == 1 and not is_protected_subtree(relative) and resolved.is_file()
     except (OSError, RuntimeError, ValueError):
         return False
 

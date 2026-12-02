@@ -105,5 +105,5 @@ The in-process routine that pulls selected WeChat conversations and their attach
 _Avoid_: Scraper, crawler, bot
 
 **WeChat Collection Run**:
-One admitted execution of WeChat collection, including any automatic analysis, application, and brief generation it triggers before returning; it has its own lifecycle and is distinct from the archive and the application receipt it may produce.
+One admitted execution of WeChat collection, including any automatic analysis, application, and brief generation it triggers. Its identity ties the archive and application receipt to the execution that produced them. A run can end as success, partial success, failure, or interruption.
 _Avoid_: Collection job, sync run, scrape
