@@ -2409,7 +2409,6 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
                 collect_runtime.heartbeat()
             results = [by_index[idx] for idx in range(len(items))]
 
-    adopted: List[Dict[str, Any]] = []
     errors: List[str] = []
     created_cards: List[Dict[str, Any]] = []
     appended_targets: List[Dict[str, Any]] = []
@@ -2418,8 +2417,6 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
     for r in results:
         if r.get("error"):
             errors.append(r["error"])
-        if r.get("adopted"):
-            adopted.append(r["adopted"])
         if r.get("card"):
             created_cards.append(r["card"])
         if r.get("append"):
@@ -2453,6 +2450,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
                 tcard = next((p for p in projects if p.get("id") == app["target_pid"]), None)
                 if not tcard:
                     result["error"] = f"找不到要追加进展的卡片：{app['target_pid']}"
+                    result.pop("adopted", None)
                     errors.append(result["error"])
                     continue
                 tcard.setdefault("completed", []).append(f"{stamp} {app['progress_line']}")
@@ -2516,6 +2514,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
             row["progress_line"] = progress_by_pid.get(r["append"]["target_pid"], r["append"]["progress_line"])
         normalized_results.append(row)
 
+    adopted = [r["adopted"] for r in results if r.get("adopted")]
     return {
         "ok": len(adopted) > 0 or not errors,
         "adopted": adopted,
@@ -3294,7 +3293,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(status, payload)
             return
 
+        react_index = STATIC_DIR / "dist" / "index.html"
         rel = parsed.path.lstrip("/") or "index.html"
+        if rel == "index.html" and react_index.is_file():
+            rel = "dist/index.html"
         target = (STATIC_DIR / rel).resolve()
         if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
             self.send_response(404)
@@ -3304,7 +3306,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         ctype = "text/javascript" if target.suffix == ".js" else mimetypes.guess_type(str(target))[0]
         content = target.read_bytes()
-        is_index = target == (STATIC_DIR / "index.html").resolve()
+        is_index = target in {(STATIC_DIR / "index.html").resolve(), react_index.resolve()}
         if is_index:
             csrf_meta = f'<meta name="workbench-csrf" content="{CSRF_TOKEN}">'.encode("ascii")
             content = content.replace(b"</head>", csrf_meta + b"\n</head>", 1)
@@ -4202,7 +4204,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         source = target.get("linked_source") or {}
                         kind, item_id, container_id = (source.get(key) for key in ("kind", "item_id", "container_id"))
                         remote_bound = (
-                            not local_only and isinstance(source, dict) and not source.get("local")
+                            not local_only
+                            and not (body.get("force_local_only") is True and body.get("delete_google_source") is not True)
+                            and isinstance(source, dict) and not source.get("local")
                             and not source.get("calendar_event_deleted")
                             and kind in {"event", "task"} and item_id and container_id
                         )

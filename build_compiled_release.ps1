@@ -16,7 +16,7 @@ try {
     }
     $sourceZip = Join-Path $build "source.zip"
     $stagedSource = Join-Path $build "source"
-    & $Python scripts/package_release.py $sourceZip
+    & (Join-Path $PSScriptRoot "build_release.ps1") -OutputPath $sourceZip -Python $Python
     if ($LASTEXITCODE -ne 0) { throw "Source staging failed." }
     & $Python -m zipfile -e $sourceZip $stagedSource
     if ($LASTEXITCODE -ne 0) { throw "Source extraction failed." }
