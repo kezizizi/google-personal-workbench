@@ -263,7 +263,6 @@
               <h4>执行 Agent</h4>
             </header>
             <div id="dispatch-agents" class="agent-pills"></div>
-            <p id="dispatch-agent-compat" class="agent-compat-note hidden" role="status"></p>
             <div id="lead-agent-wrap" class="hidden">
               <label>
                 <span>主导 Agent</span>
@@ -280,23 +279,10 @@
             <label>
               <span>通道</span>
               <select id="dispatch-channel" title="选择派单通道">
-                <option value="local_cli">本机 CLI 直发（免 Orca）</option>
-                <option value="orca">Orca 本地直发</option>
+                <option value="local_cli">本机 CLI 直发</option>
                 <option value="direct_chat">本机 Agent 聊天框</option>
               </select>
             </label>
-          </section>
-
-          <section id="orca-model-wrap" class="drawer-section drawer-section-wide hidden">
-            <header class="drawer-section-head">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3"/><path d="M4 17h4M12 17h8"/><circle cx="15" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>
-              <h4>模型与思考强度</h4>
-            </header>
-            <div id="orca-model-rows" class="orca-model-rows"></div>
-            <div id="orca-model-actions" class="inline-actions hidden">
-              <button id="btn-refresh-orca-models" class="btn btn-subtle btn-sm" type="button">刷新模型目录</button>
-              <span id="orca-model-meta" class="meta-text"></span>
-            </div>
           </section>
 
           <section class="drawer-section drawer-section-wide">
@@ -347,7 +333,7 @@
         </div>
 
         <div class="drawer-actions">
-          <button id="btn-send-orca" class="btn btn-primary" disabled>发送到 Orca</button>
+          <button id="btn-send-cli" class="btn btn-primary" disabled>发送到本机 CLI</button>
           <button id="btn-copy-prompt" class="btn btn-ghost">复制任务包</button>
         </div>
       </div>

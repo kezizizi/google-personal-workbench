@@ -135,74 +135,6 @@ def main() -> int:
     assert parsed["goal"] == "测试目标", parsed
     assert parsed["local_file_path"] == r"E:\Kezi\test_dir", parsed
     print("3. NOTES_AND_EXPORTS_OK")
-    from llm_service import (  # noqa: WPS433
-        build_fallback_dispatch_prompt,
-        prefilter_skills,
-        sanitize_prompt_for_channel,
-    )
-    from orca_service import resolve_orca_target_agent  # noqa: WPS433
-
-    assert resolve_orca_target_agent("Antigravity", ["Codex", "Antigravity", "DeepSeek"])[0] == "Antigravity"
-    assert resolve_orca_target_agent("", ["Codex", "Antigravity"])[0] == "Codex"
-    bad_target, bad_err = resolve_orca_target_agent("ChatGPT", ["Antigravity"])
-    assert bad_target == "" and "Orca" in bad_err, (bad_target, bad_err)
-
-    ch_proj = {"id": "SMOKE-CH", "name": "通道测试", "status": "in_progress"}
-    ch_skills = [
-        {"name": "orchestration", "description": "Orca worker 编排与 supervision"},
-        {"name": "todocx", "description": "markdown 转 Word"},
-    ]
-    p_orca = build_fallback_dispatch_prompt(ch_proj, ["Antigravity", "Codex"], "Antigravity", "做 A", [], ch_skills, "orca")
-    assert "@Antigravity" not in p_orca and "orchestration" in p_orca, p_orca
-
-    clean = sanitize_prompt_for_channel("【任务派单】\n@Codex 开会", "orca")
-    assert "@Codex" not in clean and "开会" in clean, clean
-    orca_pool, _ = prefilter_skills(ch_proj, "编排多 Agent", ch_skills, channel="orca")
-    assert "orchestration" in {skill["name"] for skill in orca_pool}
-    print("3b. CHANNEL_ROUTING_OK")
-
-    # 3c. Orca 模型 / 思考强度目录与启动命令拼装（新增模型只需改 orca_models.json）
-    from orca_service import build_orca_launch_cmd, get_orca_model_catalog  # noqa: WPS433
-
-    plain_cmd = build_orca_launch_cmd("orca.exe", "antigravity", "id:wt", "PROMPT")
-    assert "--model" not in plain_cmd and "--effort" not in plain_cmd, plain_cmd
-    assert plain_cmd[-1] == "--json" and "PROMPT" in plain_cmd, plain_cmd
-    tuned_cmd = build_orca_launch_cmd("orca.exe", "codex", "id:wt", "PROMPT", model="gpt-6-luna", effort="high")
-    assert tuned_cmd[tuned_cmd.index("--model") + 1] == "gpt-6-luna", tuned_cmd
-    assert tuned_cmd[tuned_cmd.index("--effort") + 1] == "high", tuned_cmd
-    effort_only = build_orca_launch_cmd("orca.exe", "codex", "id:wt", "PROMPT", effort="high")
-    assert "--effort" not in effort_only, effort_only
-
-    catalog = get_orca_model_catalog(allow_discovery=False)
-    assert catalog["ok"] and catalog["efforts"], catalog
-    for agent_key in ("codex", "antigravity", "dsh"):
-        assert agent_key in catalog["agents"], list(catalog["agents"])
-    assert catalog["agents"]["antigravity"]["effort_mode"] == "model", catalog["agents"]["antigravity"]
-    assert catalog["agents"]["codex"]["effort_mode"] == "separate", catalog["agents"]["codex"]
-    print(f"3c. ORCA_MODELS_OK agents={len(catalog['agents'])} efforts={len(catalog['efforts'])}")
-    # 3d. 文件型自动发现（Codex 读 ~/.codex/models_cache.json 的同一套解析）
-    import tempfile  # noqa: WPS433
-    from orca_service import _discover_from_file  # noqa: WPS433
-
-    sample = {
-        "models": [
-            {
-                "slug": "gpt-test-1",
-                "display_name": "GPT Test 1",
-                "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}],
-            }
-        ]
-    }
-    tmp_json = Path(tempfile.gettempdir()) / "wb_smoke_models.json"
-    tmp_json.write_text(json.dumps(sample), encoding="utf-8")
-    try:
-        found, ferr = _discover_from_file("codex", {"type": "file_json", "path": str(tmp_json)})
-        assert not ferr and found[0]["id"] == "gpt-test-1", (ferr, found)
-        assert found[0]["efforts"] == ["low", "high"], found
-    finally:
-        tmp_json.unlink(missing_ok=True)
-    print("3d. FILE_DISCOVERY_OK")
-
     # 4. wechat_collector lock test
     import wechat_collector as wc  # noqa: WPS433
     wc.INBOX_DIR = BASE_DIR / ".workbench-test" / str(PORT) / "02_inbox" / "wechat"
@@ -351,9 +283,6 @@ def main() -> int:
     assert st == 200 and sync_st.get("ok") is True, sync_st
     for req_key in ("remote_refreshing", "revision", "drive_sync", "source_sync"):
         assert req_key in sync_st, f"Missing {req_key} in /api/sync/status: {sync_st}"
-
-    st, models_res = get_json("/api/orca/models")
-    assert st == 200 and models_res.get("ok") and models_res.get("agents"), models_res
 
     t0 = time.perf_counter()
     st, ov = get_json("/api/overview?refresh=0")

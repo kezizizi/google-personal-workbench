@@ -29,7 +29,7 @@ from agent_catalog import (
 from config import (BASE_DIR, CALENDARS, TASK_LISTS, PORTABLE, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR,
                     GOOGLE_ENABLED, INSTALL_DIR, PORT, PORTABLE_INSTALL, SOURCE_CATEGORY_MAP, TEST_MODE,
                     WECHAT_COLLECTOR, WECHAT_DIR, SCRIPTS_DIR, effective_time_zone, get_gcalendar_bin, get_gdrive_bin,
-                    get_orca_bin, google_sync_config_error, google_tasks_available, named_time_zone)
+                    google_sync_config_error, google_tasks_available, named_time_zone)
 from storage import atomic_write_json, load_json
 
 CONFIG = DATA_DIR / ("config" if PORTABLE else "01_state/preferences")
@@ -119,6 +119,7 @@ def settings(*, include_env=True):
         else:
             value = {} if PORTABLE else {"tools": list(PRIVATE_ASSISTANTS)}
         result = {**defaults, **value}
+        result.pop("orca", None)  # Retire the setting when reading older profiles.
         configured_owner = os.environ.get("WORKBENCH_OWNER", "").strip() if include_env else ""
         saved_owner = result["owner_name"]
         result["owner_name"] = configured_owner or (
@@ -514,7 +515,7 @@ def detect_agents():
             if path:
                 found.append({"label": label, "command": command, "path": path})
                 break
-    return {"installed": found, "orca_available": bool(get_orca_bin())}
+    return {"installed": found}
 
 
 def install_wechat_collector(dry_run=False):
@@ -631,7 +632,6 @@ def status():
                 else not TEST_MODE and wechat_config_path().is_file()),
             "wechat_filters": wechat_filter_config(),
             "wechat_last_schedule": preferences.get("wechat_last_schedule"),
-            "orca_available": bool(get_orca_bin()), "orca_enabled": settings().get("orca", False),
             "demo_workspace": str(DEMO_WORKSPACE),
             "data": str(DATA_DIR), "python": ".".join(map(str, sys.version_info[:3])), "port": PORT,
             "proxy": bool(urllib.request.getproxies()),
@@ -789,34 +789,8 @@ def save_step(step, body):
                 if previous.get("_roles"):
                     routing["_roles"] = {**previous["_roles"], **routing["_roles"]}
             atomic_write_json(ROUTING, routing)
-            update_settings(step=3, tools=selected, builtin_provider=builtin, builtin_model=model,
-                            orca=bool(body.get("orca") is True and get_orca_bin()), **changes)
+            update_settings(step=3, tools=selected, builtin_provider=builtin, builtin_model=model, **changes)
         return {}
-    if step == "orca":
-        # 设置页「连接 Orca」：只在本机确实存在 Orca CLI 时才启用派单通道；
-        # 同时读取 Orca 自有 status 接口，把运行时是否可达如实返回，避免把“已启用”当成“已连接”。
-        available = bool(get_orca_bin())
-        enabled = body.get("enabled") is True and available
-        update_settings(orca=enabled)
-        runtime = {}
-        compat = {}
-        if available:
-            try:
-                from orca_service import get_orca_agent_compat, get_orca_status
-                runtime = get_orca_status(force=True)
-                compat = get_orca_agent_compat(force=True)
-            except Exception:
-                runtime, compat = {}, {}
-        return {
-            "orca": enabled,
-            "orca_available": available,
-            "installed": available,
-            "runtime_running": bool(runtime.get("runtime_running")),
-            "version": str(runtime.get("version") or ""),
-            "bin_path": str(runtime.get("bin_path") or ""),
-            "warning": str(runtime.get("warning") or ""),
-            "agent_compat": compat,
-        }
     if step == "credential":
         provider, secret = body.get("provider"), body.get("key", "")
         if provider not in AI or not AI[provider][0] or not isinstance(secret, str):

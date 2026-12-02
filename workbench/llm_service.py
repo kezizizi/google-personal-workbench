@@ -550,7 +550,6 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
     role_lines = "\n".join("- **%s**\uff1a%s" % (a, AGENT_CAPABILITY_BRIEF.get(a, "")) for a in agents)
     if len(agents) > 1:
         rule = "- \u4e3b\u5bfc Agent **%s** \u8d1f\u8d23\u62c6\u5206\u4e0e\u6700\u7ec8\u9a8c\u6536\uff1b\u6210\u5458\u63d0\u4ea4\u5404\u81ea\u5b50\u4ea7\u51fa\uff0c\u4e0d\u8d8a\u6743\u4fee\u6539\u603b\u72b6\u6001\u3002" % lead_agent
-        if channel == "orca": rule += " Orca \u672c\u5730\u76f4\u53d1\u4e0d\u8981\u5199\u7fa4\u804a @ \u63d0\u53ca\uff1b\u5e76\u884c\u4efb\u52a1\u4f7f\u7528 orchestration / orca-cli Skill\u3002"
         collaboration = "\n\u3010\u591a Agent \u534f\u4f5c\u4e0e\u5206\u5de5\u89c4\u5219\u3011\n- \u4e3b\u5bfc Agent\uff1a%s\n%s\n%s" % (lead_agent, role_lines, rule)
     else:
         collaboration = "\n\u3010\u6267\u884c\u6210\u5458\u5b9a\u4f4d\u3011\n" + role_lines
@@ -568,8 +567,6 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
             writeback += f"\n- 范围写回约束：仅更新本次选定步骤（{node_ids_txt}）的状态与卡点，严禁覆盖或关闭未派发步骤。"
     else:
         writeback = "\n\u3010\u56fa\u5b9a\u683c\u5f0f\u56de\u6267\u6a21\u677f\u3011\n[\u56de\u6267\uff5c\u5361\u7247ID\uff1a%s\uff5cAgent\uff1a%s]\n- \u672c\u6b21\u8fdb\u5c55\uff1a<\u4e00\u53e5\u8bdd\u7ed3\u8bba>\n- \u4e0b\u4e00\u6b65\uff1a<\u66f4\u65b0\u540e\u7684\u52a8\u4f5c\uff0c\u65e0\u5219\u586b\u6682\u65e0>\n- \u5361\u70b9\uff1a<\u5177\u4f53\u963b\u585e\uff0c\u65e0\u5219\u586b\u6682\u65e0>\n- \u4ea7\u51fa\u6b63\u6587\uff1a<\u5b8c\u6574\u4ea4\u4ed8\u5185\u5bb9>" % (pid, lead_agent)
-    channel_note = ""
-    if channel == "orca": channel_note += "\n- Orca \u672c\u5730\u76f4\u53d1\u4e0d\u5b89\u6392\u7fa4\u804a @ \u63d0\u53ca\u6216\u8de8\u4f1a\u8bdd\u5524\u9192\u3002"
     source = project.get("linked_source") or {}
     calendar = ""
     if source:
@@ -643,22 +640,7 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
 
 \u4e94\u3001\u53c2\u8003\u539f\u4ef6\u4e0e\u9644\u4ef6\u8def\u5f84\uff08\u53ea\u8bfb\u53c2\u8003\uff09
 {att_lines}
-{collaboration}{writeback}{channel_note}""".strip()
-
-def sanitize_prompt_for_channel(prompt: str, channel: str) -> str:
-    text = prompt or ""
-    if (channel or "").strip() != "orca":
-        return text
-    kept: List[str] = []
-    for line in text.splitlines():
-        if re.match(r"^\s*@", line):
-            line = re.sub(r"^\s*(?:@\S+\s*)+", "", line)
-            if not line.strip():
-                continue
-        kept.append(line)
-    cleaned = "\n".join(kept)
-    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
-
+{collaboration}{writeback}""".strip()
 
 # --- 候选卡分析：分片 / 重试 / 合并 ---------------------------------------
 # 一轮采集记录可能有好几万字，一次性塞进一个请求会把主力模型拖到超时。

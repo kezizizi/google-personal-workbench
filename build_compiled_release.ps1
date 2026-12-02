@@ -23,21 +23,19 @@ try {
     $stagedApp = Join-Path $stagedSource "app"
     $entry = Join-Path $stagedApp "workbench/server.py"
     $static = Join-Path $stagedApp "workbench/static"
-    $models = Join-Path $stagedApp "workbench/orca_models.json"
     $zones = Join-Path $stagedApp "workbench/timezones.zip"
     $skills = Join-Path $stagedApp "skills"
     if ($Packager -eq "PyInstaller") {
         $buildArgs = @("--noconfirm", "--clean", "--noupx", "--onefile", "--name", "workbench",
             "--paths", $stagedSource, "--paths", $stagedApp,
             "--specpath", $build, "--workpath", (Join-Path $build "build"), "--distpath", $build,
-            "--add-data", "$static;workbench/static", "--add-data", "$models;workbench",
+            "--add-data", "$static;workbench/static",
             "--add-data", "$zones;workbench",
             "--add-data", "$skills;skills", $entry)
         $binary = Join-Path $build "workbench.exe"
     } else {
         $buildArgs = @("--standalone", "--msvc=latest", "--assume-yes-for-downloads", "--output-dir=$build",
             "--output-filename=workbench.exe", "--include-data-dir=$static=workbench/static",
-            "--include-data-files=$models=workbench/orca_models.json",
             "--include-data-files=$zones=workbench/timezones.zip",
             "--include-data-dir=$skills=skills",
             "--include-module=updater", "--include-module=scripts.wechat_collector", $entry)
