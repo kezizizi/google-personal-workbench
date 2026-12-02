@@ -2,6 +2,8 @@
 
 Status: accepted
 
+The Agent Catalog and adapter design remain active. [ADR 0007](0007-conpty-sessions-and-wave-orchestration.md) replaces the original Orca adapter with local Dispatch Sessions and removes the Orca-specific catalog fields.
+
 Unify execution assistant definitions in a single `AgentCatalog` registry, decouple dispatch prompts from internal HTTP/CSRF endpoints in favor of MCP/CLI/Receipt contracts, and introduce a pluggable `DispatchAdapter` layer so open-source users can dispatch without requiring Orca.
 
 ## Context

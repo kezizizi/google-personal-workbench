@@ -9,15 +9,17 @@
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import datetime as dt
 import hashlib
 import json
 import mimetypes
 import os
+import queue
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -59,9 +61,6 @@ from config import (  # noqa: E402
     LOGGER,
     MANUAL_UPLOADS_DIR,
     MEMORY_MD,
-    ORCA_AGENT_ID_MAP,
-    ORCA_CACHE,
-    ORCA_SUPPORTED_AGENTS,
     PORT,
     PORT_SOURCE,
     PROJECTS_JSON,
@@ -122,15 +121,6 @@ from llm_service import (  # noqa: E402
     call_llm_with_meta,
     effective_model_label,
     prefilter_skills,
-    sanitize_prompt_for_channel,
-)
-from orca_service import (  # noqa: E402
-    get_cached_orca_status,
-    get_orca_agent_compat,
-    get_orca_model_catalog,
-    get_orca_status,
-    read_orca_dispatch,
-    send_orca_dispatch,
 )
 from dispatch_adapters import (  # noqa: E402
     dispatch_unified,
@@ -176,7 +166,11 @@ from action_graph import (
     project_graph_to_legacy_fields,
     reconcile_legacy_updates_into_graph,
 )
-from agent_catalog import assistant_to_agent_map, catalog_for_client
+from agent_catalog import assistant_to_agent_map, canonical_agent_name, catalog_for_client, pty_metadata
+from artifact_discovery import validate_workspace
+from session_manager import SessionManager
+from wave_orchestrator import WaveOrchestrator, normalize_stages
+import ws_protocol
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog  # noqa: E402
 from onboarding import (google_containers, detect_agents, generate_for_route, install_skill,
                         install_wechat_collector, private_status, probe_wechat_runtime,
@@ -221,7 +215,7 @@ def wechat_collection_start():
 def normalize_dispatch_channel(value: Any) -> str:
     """只保留仍受支持的派单通道；历史值（如已下线的网页端任务包）安全回退到本机聊天框。"""
     channel = str(value or "").strip()
-    if channel in {"orca", "local_cli", "direct_chat"}:
+    if channel in {"local_cli", "direct_chat"}:
         return channel
     return "direct_chat"
 
@@ -249,8 +243,6 @@ def _execute_remote_refresh_body(include_drive: bool, force: bool) -> List[str]:
         with ThreadPoolExecutor(max_workers=4) as pool:
             f_drive = pool.submit(pull_projects_from_drive_if_newer) if include_drive else None
             f_google = pool.submit(fetch_google_data, force)
-            f_orca = (pool.submit(get_orca_status, force)
-                      if not PORTABLE or onboarding_settings().get("orca") else None)
 
             if f_drive is not None:
                 try:
@@ -265,12 +257,6 @@ def _execute_remote_refresh_body(include_drive: bool, force: bool) -> List[str]:
                 warnings.extend(g_warnings)
             except Exception as exc:
                 warnings.append(f"Google 数据拉取异常: {str(exc)[:100]}")
-
-            if f_orca is not None:
-                try:
-                    f_orca.result()
-                except Exception as exc:
-                    LOGGER.warning("get_orca_status failed during refresh: %s", exc)
 
         save_remote_cache_to_disk()
         REMOTE_REFRESH_STATE["revision"] = int(REMOTE_REFRESH_STATE.get("revision") or 0) + 1
@@ -635,27 +621,16 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         events: List[Dict[str, Any]] = []
         tasks_data: Dict[str, Any] = {"items": [], "lists": []}
         google_ts = 0.0
-        orca_status = get_cached_orca_status()
     elif force_refresh:
         warnings.extend(w for w in run_remote_refresh(include_drive=True, force=True) if w not in warnings)
         events, tasks_data, _, google_ts = get_cached_google_data()
-        orca_status = get_cached_orca_status()
     else:
         events, tasks_data, g_warnings, google_ts = get_cached_google_data()
         warnings.extend(g_warnings)
-        orca_status = get_cached_orca_status()
 
         if not local_only:
             now = time.time()
-            with CACHE_LOCK:
-                orca_ts = float(ORCA_CACHE.get("fetched_at") or 0.0)
-                orca_has = isinstance(ORCA_CACHE.get("status"), dict)
-            is_stale = (
-                (has_google and (now - google_ts) >= 180.0)
-                or ((not PORTABLE or onboarding_settings().get("orca"))
-                    and (not orca_has or (now - orca_ts) >= 180.0))
-            )
-            if is_stale:
+            if has_google and (now - google_ts) >= 180.0:
                 trigger_remote_refresh_async(include_drive=True)
 
     if PORTABLE:
@@ -901,14 +876,9 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "agents": ALLOWED_AGENTS,
         "agent_catalog": catalog_for_client(),
         "model_configured": bool(effective_model_label()),
-        "orca_agents": list(ORCA_SUPPORTED_AGENTS),
-        "orca_agent_id_map": dict(ORCA_AGENT_ID_MAP),
         # 运行时兼容矩阵：可用 / 不可用 / 无法确认 / 未接入，UI 与验收报告共用。
-        "orca_agent_compat": get_orca_agent_compat(),
         "dispatch_adapters": get_adapters_snapshot(),
         "mcp_config": mcp_client_config(),
-        "orca_models": get_orca_model_catalog(allow_discovery=False),
-        "orca_status": orca_status,
         "drive_sync": sync_channel_status(bool(get_gdrive_bin()), DRIVE_SYNC_STATUS),
         "test_mode": TEST_MODE,
         "google_connected": has_google,
@@ -1949,6 +1919,151 @@ def schedule_write_rejected(rc: int, err: str) -> bool:
     ))
 
 
+_DISPATCH_RESOURCE = re.compile(r"/api/(sessions|waves)(?:/([A-Za-z0-9_-]+)(?:/(.+))?)?\Z")
+_DISPATCH_WS_SESSION = re.compile(r"/ws/sessions/([A-Za-z0-9_-]+)\Z")
+_DISPATCH_RUNTIME_LOCK = threading.Lock()
+_DISPATCH_HEARTBEAT = 10
+
+
+def _dispatch_runtime(http_server):
+    with _DISPATCH_RUNTIME_LOCK:
+        if not hasattr(http_server, "dispatch_runtime"):
+            closing = getattr(http_server, "dispatch_closing", None)
+            if closing is not None and closing.is_set():
+                raise RuntimeError("Dispatch is shutting down")
+            sessions = SessionManager(DATA_DIR)
+            http_server.dispatch_runtime = sessions, WaveOrchestrator(sessions, DATA_DIR)
+        return http_server.dispatch_runtime
+
+
+def _dispatch_text(body, key, default=""):
+    value = body.get(key, default)
+    if not isinstance(value, str) or any(
+        0xD800 <= ord(char) <= 0xDFFF or char == "\x00" for char in value
+    ):
+        raise ValueError(f"{key} must be valid text without NUL")
+    return value
+
+
+def _dispatch_flag(body, key):
+    value = body.get(key, False)
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} must be a boolean")
+    return value
+
+
+def _dispatch_strings(body, key, *, strip=True):
+    values = body.get(key, [])
+    if not isinstance(values, list):
+        raise ValueError(f"{key} must be an array of strings")
+    result = [_dispatch_text({key: item}, key) for item in values]
+    if strip:
+        result = [item.strip() for item in result]
+    if not all(result):
+        raise ValueError(f"{key} entries must be nonempty")
+    return list(dict.fromkeys(result))
+
+
+def _dispatch_agent(body, key):
+    agent = canonical_agent_name(_dispatch_text(body, key))
+    if not pty_metadata(agent)[0]:
+        raise ValueError(f"{key} must name a CLI agent from the Agent Catalog")
+    return agent
+
+
+def _dispatch_project(project_id):
+    doc = load_json(PROJECTS_JSON) if PROJECTS_JSON.exists() else {}
+    project = next((p for p in doc.get("projects", []) if p.get("id") == project_id), None)
+    if project is None:
+        raise KeyError("Action Card not found")
+    return project
+
+
+def _dispatch_workspace(body):
+    project_id = _dispatch_text(body, "project_id").strip()
+    project = _dispatch_project(project_id) if project_id else None
+    value = _dispatch_text(body, "workspace_dir").strip() or (project or {}).get("workspace_dir") or ""
+    workspace = Path(value)
+    if not workspace.is_absolute():
+        raise ValueError("workspace_dir must be an existing absolute directory")
+    try:
+        workspace = validate_workspace(workspace)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise ValueError("workspace_dir must be an existing absolute directory") from exc
+    return workspace, project_id or None, project
+
+
+def _dispatch_scoped_prompt(project, node_ids, prompt):
+    if not node_ids:
+        return prompt
+    if project is None:
+        raise ValueError("project_id is required for node_ids")
+    _, scope, error = build_scoped_dispatch_context(project, node_ids)
+    if error or set(scope["node_ids"]) != set(node_ids):
+        raise ValueError(error or "One or more Action Graph nodes were not found")
+    return (prompt + "\nWork only on the selected Action Graph steps and their internal relations.\n"
+            + json.dumps({"steps": scope["nodes"], "relations": scope["edges"]}, ensure_ascii=False))
+
+
+def _dispatch_terminal_action(sessions, session_id, action, body, *, disconnected=None):
+    if action == "input":
+        data = body.get("data")
+        if not isinstance(data, str) or not data:
+            raise ValueError("data must be nonempty terminal input text")
+        encoded = data.encode("utf-8")
+        if disconnected is not None:
+            sessions.queue_input(session_id, encoded, disconnected)
+            return {"ok": True}
+        return {"ok": True, "bytes_written": sessions.write_input(session_id, encoded)}
+    cols, rows = body.get("cols"), body.get("rows")
+    if any(type(value) is not int or not 1 <= value <= 32767 for value in (cols, rows)):
+        raise ValueError("cols and rows must be integers between 1 and 32767")
+    sessions.resize(session_id, cols, rows)
+    return {"ok": True}
+
+
+def _dispatch_error(exc):
+    if isinstance(exc, KeyError):
+        return 404, {"error": "Dispatch resource not found", "code": "not_found"}
+    if isinstance(exc, PermissionError):
+        return 403, {"error": str(exc), "code": "forbidden"}
+    if isinstance(exc, FileNotFoundError):
+        return 404, {"error": str(exc), "code": "not_found"}
+    if isinstance(exc, (ValueError, NotADirectoryError, RecursionError)):
+        return 400, {"error": str(exc), "code": "invalid_request"}
+    if isinstance(exc, RuntimeError):
+        return 409, {"error": str(exc), "code": "conflict"}
+    if isinstance(exc, subprocess.CalledProcessError):
+        return 409, {"error": "Could not create an isolated Git worktree", "code": "conflict"}
+    LOGGER.error("Dispatch operation failed", exc_info=exc)
+    return 500, {"error": "Dispatch operation failed", "code": "internal_error"}
+
+
+def _dispatch_wire_event(event):
+    renamed = {"output": "pty_output", "state": "state_change", "artifacts": "artifacts_found"}
+    kind = event["type"]
+    event = {**event, "type": renamed.get(kind, kind)}
+    if kind == "output":
+        event.update(data=base64.b64encode(event["data"]).decode("ascii"), encoding="base64")
+    return event
+
+
+def _next_dispatch_events(queues, stop, closing=None):
+    """Yield queued events, or None on an idle connection's heartbeat interval."""
+    deadline = time.monotonic() + _DISPATCH_HEARTBEAT
+    while not stop.is_set() and (closing is None or not closing.is_set()):
+        for events in queues:
+            try:
+                yield events.get_nowait()
+            except queue.Empty:
+                continue
+        if time.monotonic() >= deadline:
+            deadline = time.monotonic() + _DISPATCH_HEARTBEAT
+            yield None
+        if not any(not events.empty() for events in queues):
+            stop.wait(0.05)
+
+
 class WorkbenchHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
@@ -2000,6 +2115,213 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
     def is_loopback_client(self) -> bool:
         return self.client_address[0] in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 
+    def handle_dispatch_rest(self, path, body=None):
+        match = _DISPATCH_RESOURCE.fullmatch(path)
+        if not match:
+            self.send_json(404, {"error": "Dispatch route not found", "code": "not_found"})
+            return
+        resource, item_id, action = match.groups()
+        try:
+            sessions, waves = _dispatch_runtime(self.server)
+            is_session = resource == "sessions"
+            if body is None and action is None:
+                getter = sessions.get_session if is_session else waves.get_wave
+                listing = sessions.list_sessions if is_session else waves.list_waves
+                status, payload = 200, getter(item_id) if item_id else {resource: listing()}
+            elif body is not None:
+                if TEST_MODE:
+                    raise PermissionError("Test mode disables dispatch mutations")
+                status, payload = (
+                    self.dispatch_session_action(sessions, item_id, action, body)
+                    if is_session else self.dispatch_wave_action(waves, item_id, action, body)
+                )
+            else:
+                raise KeyError(path)
+        except (KeyError, ValueError, RuntimeError, OSError, RecursionError, subprocess.SubprocessError) as exc:
+            status, payload = _dispatch_error(exc)
+        self.send_json(status, payload)
+
+    def dispatch_session_action(self, sessions, session_id, action, body):
+        if session_id is None:
+            workspace, project_id, project = _dispatch_workspace(body)
+            node_ids = _dispatch_strings(body, "node_ids")
+            prompt = _dispatch_scoped_prompt(project, node_ids, _dispatch_text(body, "prompt"))
+            return 201, sessions.start_session(
+                _dispatch_agent(body, "agent"), workspace, prompt,
+                mode=_dispatch_text(body, "mode", "pty"), isolate_worktree=_dispatch_flag(body, "isolate_worktree"),
+                plan_mode=_dispatch_flag(body, "plan_mode"), project_id=project_id, node_ids=node_ids,
+            )
+        if action == "continue":
+            session = sessions.get_session(session_id)
+            prompt = _dispatch_text(body, "prompt")
+            if not prompt.strip():
+                raise ValueError("A continuation requires a prompt")
+            if node_ids := session.get("node_ids"):
+                prompt = _dispatch_scoped_prompt(_dispatch_project(session["project_id"]), node_ids, prompt)
+            return 200, sessions.continue_session(session_id, prompt, _dispatch_flag(body, "plan_mode"))
+        if action in {"input", "resize"}:
+            return 200, _dispatch_terminal_action(sessions, session_id, action, body)
+        if action == "cancel":
+            return 200, {"ok": True, "interrupted": sessions.interrupt_session(session_id)}
+        if action == "artifacts/attach":
+            return 200, self.attach_dispatch_artifacts(sessions, session_id, body)
+        raise KeyError(action)
+
+    def attach_dispatch_artifacts(self, sessions, session_id, body):
+        paths = _dispatch_strings(body, "paths", strip=False)
+        if not paths:
+            raise ValueError("paths must contain at least one discovered artifact path")
+        session = sessions.get_session(session_id)
+        project_id = _dispatch_text(body, "project_id", session.get("project_id") or "").strip()
+        if not project_id or (session.get("project_id") and session["project_id"] != project_id):
+            raise ValueError("A valid project_id matching the session's Action Card is required")
+        absolute = [str(path) for path in sessions.resolve_artifacts(session_id, paths)]
+        with STATE_LOCK:
+            doc = load_json(PROJECTS_JSON) if PROJECTS_JSON.exists() else {}
+            card = next((p for p in doc.get("projects", []) if p.get("id") == project_id), None)
+            if card is None:
+                raise KeyError(project_id)
+            attachments = card.setdefault("attachments", [])
+            added = [path for path in absolute if path not in attachments]
+            if added:
+                attachments.extend(added)
+                doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
+                atomic_write_json(PROJECTS_JSON, doc)
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
+        if added:
+            sync_projects_to_drive_async()
+        return {"ok": True, "project_id": project_id, "attached": absolute, "added": added}
+
+    def dispatch_wave_action(self, waves, wave_id, action, body):
+        if wave_id is None:
+            workspace, project_id, project = _dispatch_workspace(body)
+            stages = normalize_stages(body.get("stages"))
+            for stage in stages:
+                for task in stage:
+                    task["agent"] = _dispatch_agent(task, "agent")
+                    _dispatch_text(task, "title")
+                    node_ids = _dispatch_strings(task, "node_ids")
+                    task["prompt"] = _dispatch_scoped_prompt(project, node_ids, _dispatch_text(task, "prompt"))
+            return 201, waves.create_wave(
+                workspace, stages, steward_agent=_dispatch_agent(body, "steward_agent"),
+                auto_continue=_dispatch_flag(body, "auto_continue"), project_id=project_id,
+            )
+        if action == "advance":
+            return 200, waves.advance_wave(wave_id)
+        if action == "cancel":
+            return 200, waves.cancel_wave(wave_id)
+        raise KeyError(action)
+
+    def handle_dispatch_sse(self):
+        sessions, waves = _dispatch_runtime(self.server)
+        stop = getattr(self.server, "dispatch_closing", None) or threading.Event()
+        self.close_connection = True
+        self.connection.settimeout(3 * _DISPATCH_HEARTBEAT)
+        try:
+            with sessions.subscribe_events() as session_events, waves.subscribe_events() as wave_events:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b": connected\n\n")
+                self.wfile.flush()
+                for event in _next_dispatch_events((session_events, wave_events), stop):
+                    if event is None:
+                        payload = b": heartbeat\n\n"
+                    else:
+                        event = _dispatch_wire_event(event)
+                        payload = (
+                            f"event: {event['type']}\n"
+                            f"data: {json.dumps(event, ensure_ascii=True)}\n\n"
+                        ).encode("ascii")
+                    self.wfile.write(payload)
+                    self.wfile.flush()
+        except OSError:
+            LOGGER.debug("Dispatch event stream disconnected")
+
+    def read_dispatch_websocket(self, conn, sessions, session_id, stop):
+        try:
+            while not stop.is_set() and (frame := ws_protocol.recv_frame(conn)) is not None:
+                opcode, payload = frame
+                if opcode == ws_protocol.CLOSE:
+                    break
+                if opcode in {ws_protocol.PING, ws_protocol.PONG}:
+                    continue
+                try:
+                    if not session_id or opcode != ws_protocol.TEXT:
+                        raise ValueError("This endpoint does not accept that WebSocket message")
+                    if TEST_MODE:
+                        raise PermissionError("Test mode disables terminal mutations")
+                    body = json.loads(payload.decode("utf-8"))
+                    if not isinstance(body, dict):
+                        raise ValueError("Expected a JSON object")
+                    if body.get("type") == "stdin":
+                        _dispatch_terminal_action(sessions, session_id, "input", body, disconnected=stop)
+                    elif body.get("type") == "resize":
+                        _dispatch_terminal_action(sessions, session_id, "resize", body)
+                    else:
+                        raise ValueError("Expected stdin or resize")
+                except (ValueError, OSError, RuntimeError, RecursionError) as exc:
+                    _, error = _dispatch_error(exc)
+                    ws_protocol.send_json(conn, {"type": "error", **error})
+        except (OSError, EOFError, ws_protocol.WebSocketError):
+            LOGGER.debug("Dispatch WebSocket disconnected")
+        finally:
+            stop.set()
+
+    def handle_dispatch_websocket(self, parsed):
+        match = _DISPATCH_WS_SESSION.fullmatch(parsed.path)
+        session_id = match[1] if match else None
+        if not session_id and parsed.path != "/ws/events":
+            self.send_json(404, {"error": "WebSocket route not found", "code": "not_found"})
+            return
+        sessions, waves = _dispatch_runtime(self.server)
+        with ExitStack() as stack:
+            try:
+                queues = [stack.enter_context(sessions.subscribe_events(session_id))]
+            except KeyError as exc:
+                self.send_json(*_dispatch_error(exc))
+                return
+            if session_id is None:
+                queues.append(stack.enter_context(waves.subscribe_events()))
+            conn = ws_protocol.accept_websocket(self)
+            if conn is None:
+                return
+            stop = threading.Event()
+            self.connection.settimeout(3 * _DISPATCH_HEARTBEAT)
+            reader = threading.Thread(target=self.read_dispatch_websocket,
+                                      args=(conn, sessions, session_id, stop), daemon=True)
+            replay_end = 0
+            try:
+                if session_id and urllib.parse.parse_qs(parsed.query).get("replay") == ["1"]:
+                    offset, data = sessions.replay_log(session_id)
+                    replay_end = offset + len(data)
+                    if data:
+                        ws_protocol.send_json(conn, _dispatch_wire_event({
+                            "type": "output", "session_id": session_id,
+                            "offset": offset, "data": data, "replay": True,
+                        }))
+                reader.start()
+                closing = getattr(self.server, "dispatch_closing", None)
+                for event in _next_dispatch_events(queues, stop, closing):
+                    if event is None:
+                        ws_protocol.send_frame(conn, ws_protocol.PING, b"")
+                        continue
+                    if session_id and event["type"] == "output" and event["offset"] < replay_end:
+                        data = event["data"][replay_end - event["offset"]:]
+                        if not data:
+                            continue
+                        event = {**event, "offset": replay_end, "data": data}
+                    ws_protocol.send_json(conn, _dispatch_wire_event(event))
+            except OSError:
+                LOGGER.debug("Dispatch WebSocket disconnected")
+            finally:
+                stop.set()
+                ws_protocol.close_ws(conn)
+                if reader.ident is not None:
+                    reader.join(timeout=1)
+
     def handle_sync_status(self) -> None:
         if TEST_MODE:
             self.send_json(200, {
@@ -2035,6 +2357,24 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         allow_oauth_callback = parsed.path == CALLBACK_PATH
         if not self.trusted_local(allow_cross_site=allow_oauth_callback):
             self.send_json(403, {"error": "请通过本机工作台地址访问"})
+            return
+        is_websocket = parsed.path.startswith("/ws/")
+        if is_websocket or parsed.path == "/api/events/stream":
+            track = getattr(self.server, "track_dispatch_stream", None)
+            with (track(self.connection) if track is not None else nullcontext(True)) as accepting:
+                if not accepting:
+                    self.send_json(503, {"error": "Dispatch is shutting down"})
+                else:
+                    try:
+                        if is_websocket:
+                            self.handle_dispatch_websocket(parsed)
+                        else:
+                            self.handle_dispatch_sse()
+                    except RuntimeError as exc:
+                        self.send_json(*_dispatch_error(exc))
+            return
+        if parsed.path.split("/")[1:3] in (["api", "sessions"], ["api", "waves"]):
+            self.handle_dispatch_rest(parsed.path)
             return
         if not PORTABLE and (
             parsed.path == "/api/setup" or parsed.path.startswith("/api/setup/")
@@ -2117,39 +2457,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             status, payload = read_dispatch_status(pid, dispatch_id)
             self.send_json(status, payload)
             return
-        if parsed.path == "/api/orca/status":
-            status = get_orca_status(force=True)
-            status["agent_compat"] = get_orca_agent_compat(force=True)
-            self.send_json(200, status)
-            return
-        if parsed.path == "/api/orca/compat":
-            qs = urllib.parse.parse_qs(parsed.query)
-            force = qs.get("refresh", ["0"])[0] == "1"
-            try:
-                self.send_json(200, get_orca_agent_compat(force=force))
-            except Exception as exc:
-                LOGGER.exception("get_orca_agent_compat failed")
-                self.send_json(500, {"error": f"读取 Orca Agent 兼容性失败：{exc}"})
-            return
-        if parsed.path == "/api/orca/models":
-            qs = urllib.parse.parse_qs(parsed.query)
-            force = qs.get("refresh", ["0"])[0] == "1"
-            try:
-                self.send_json(200, get_orca_model_catalog(force=force))
-            except Exception as exc:
-                LOGGER.exception("get_orca_model_catalog failed")
-                self.send_json(500, {"error": f"读取模型目录失败：{exc}"})
-            return
-        if parsed.path == "/api/orca/dispatch-status":
-            qs = urllib.parse.parse_qs(parsed.query)
-            pid = qs.get("project_id", [""])[0]
-            dispatch_id = qs.get("dispatch_id", [""])[0]
-            if not pid or not dispatch_id:
-                self.send_json(400, {"error": "project_id and dispatch_id are required"})
-                return
-            status, payload = read_orca_dispatch(pid, dispatch_id)
-            self.send_json(status, payload)
-            return
 
         rel = parsed.path.lstrip("/") or "index.html"
         target = (STATIC_DIR / rel).resolve()
@@ -2206,6 +2513,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             self.send_json(400, {"error": "无法读取请求"})
             return
+        if parsed.path.split("/")[1:3] in (["api", "sessions"], ["api", "waves"]):
+            self.handle_dispatch_rest(parsed.path, body)
+            return
         if not PORTABLE and not google_preferences_route and (
             parsed.path == "/api/setup" or parsed.path.startswith("/api/setup/")
             or parsed.path == "/api/update"
@@ -2220,7 +2530,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if installation_route:
             action = parsed.path.removeprefix("/api/settings/")
-            if action not in {"messages", "ai", "orca", "credential", "timezone", "brief",
+            if action not in {"messages", "ai", "credential", "timezone", "brief",
                               "install-skill", "probe-wechat", "google-oauth"}:
                 self.send_json(403, {"error": "私用设置不提供此操作"})
                 return
@@ -2228,7 +2538,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         test_allowed = {
             "/api/projects/upsert", "/api/categories/upsert", "/api/dispatch/log",
-            "/api/dispatch/orca", "/api/attachments/upload",
+            "/api/attachments/upload",
             "/api/attachments/bindings/apply", "/api/attachments/bindings/rollback",
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
             "/api/source/delete", "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
@@ -2279,9 +2589,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.handle_parse_text_proposals(body)
         elif parsed.path == "/api/source/delete":
             self.handle_source_delete(body)
-        elif parsed.path == "/api/dispatch/orca":
-            status, payload = send_orca_dispatch(body)
-            self.send_json(status, payload)
         elif parsed.path == "/api/dispatch/send":
             status, payload = dispatch_unified(body)
             self.send_json(status, payload)
@@ -3520,31 +3827,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if has_local
             else "若「已勾选参考附件」列表非空，**必须在提示词正文中列出每一份已勾选附件的文件名、来源会话与 `local_path`（供用户手动上传网页端用，不需要输出附件摘要）**；"
         )
-        if channel == "orca":
-            channel_rule = (
-                f"面向 Orca 本地直发执行：Orca 将在工作区原路径拉起**主导 Agent {lead_agent}** 执行本提示词"
-                "（无需 @ 前缀，提示词即该 Agent 的初始指令）"
-            )
-            channel_constraint = (
-                f"- **Orca 通道约束（极其重要）**：本提示词由 Orca 直发给主导 Agent **{lead_agent}** 在工作区执行，"
-                f"多 Agent 协作只能写成在同一工作区内调用 `orchestration` / `orca-cli` Skill 派生 worker，并由 **{lead_agent}** 汇总验收。"
-            )
-            collab_rule = (
-                f"多 Agent 硬规则：以 **{lead_agent}** 为 Orca 直发的主导 Agent，负责拆分、汇总与最终写回；"
-                "其余成员仅作能力提示，不得写成群聊 @ 唤醒流程。"
-                if len(agents) > 1
-                else "单 Agent 清晰交付。"
-            )
-        else:
-            # 本机 Agent 聊天框（normalize_dispatch_channel 保证只可能是 orca / direct_chat）
-            channel_rule = "面向本机 Agent 聊天框直接发送（不需要加 @ 前缀，可直接引用工作区与本机路径）"
-            channel_constraint = "- 不得出现群聊 @ 唤醒流程。"
-            collab_rule = (
-                f"多 Agent 硬规则：指定 **{lead_agent}** 为主导 Agent，负责汇总验收与最终写回；"
-                "非主导成员不越权改总状态，引用他 Agent 报告须标 `[他 Agent 报告]`。"
-                if len(agents) > 1
-                else "单 Agent 清晰交付。"
-            )
+        channel_rule = "面向本机 Agent 聊天框直接发送（不需要加 @ 前缀，可直接引用工作区与本机路径）"
+        channel_constraint = "- 不得出现群聊 @ 唤醒流程。"
+        collab_rule = (
+            f"多 Agent 硬规则：指定 **{lead_agent}** 为主导 Agent，负责汇总验收与最终写回；"
+            "非主导成员不越权改总状态，引用他 Agent 报告须标 `[他 Agent 报告]`。"
+            if len(agents) > 1
+            else "单 Agent 清晰交付。"
+        )
 
         project_for_llm = dict(project)
         if isinstance(project_for_llm.get("linked_source"), dict):
@@ -3644,13 +3934,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 parsed_prompt = build_fallback_dispatch_prompt(
                     project, agents, lead_agent, objective, att_refs, chosen_objs, channel, scope_meta=scope_meta, plan_mode=plan_mode
                 )
-            parsed_prompt = sanitize_prompt_for_channel(parsed_prompt, channel)
             selected_skills = [n for n in selected_skills if n.lower() not in blocked_skill_names]
             if not parsed_prompt.strip():
-                parsed_prompt = sanitize_prompt_for_channel(
-                    build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel, scope_meta=scope_meta, plan_mode=plan_mode),
-                    channel,
-                )
+                parsed_prompt = build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel, scope_meta=scope_meta, plan_mode=plan_mode)
                 selected_skills = [s["name"] for s in fallback_skills]
             if plan_mode and ("先做 Plan" not in parsed_prompt and "人工审批通过后再正式执行" not in parsed_prompt):
                 plan_banner = "> ⚠️ **【执行约束：Plan 先行模式】**：先做 Plan，人工审批通过后再正式执行；在方案获批前严禁擅自修改文件、提交代码或调用任何产生实际副作用的操作。"
@@ -3679,7 +3965,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 "model_used": "本地标准模板",
                 "matched_skills": [s["name"] for s in fallback_skills],
                 "matched_attachments": att_refs,
-                "prompt": sanitize_prompt_for_channel(fallback, channel),
+                "prompt": fallback,
                 "plan_mode": plan_mode,
                 "scoped": bool(scope_meta),
                 "scoped_node_ids": scope_meta.get("node_ids", []) if scope_meta else [],
@@ -4148,11 +4434,61 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
 
 class WorkbenchServer(ThreadingHTTPServer):
+    def __init__(self, *args, **kwargs):
+        self.dispatch_closing = threading.Event()
+        self._dispatch_shutdown_lock = threading.Lock()
+        self._dispatch_stream_lock = threading.Lock()
+        self._dispatch_streams = set()
+        super().__init__(*args, **kwargs)
+
     def server_bind(self) -> None:
         if sys.platform == "win32":
             self.allow_reuse_address = False
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
+
+    @contextmanager
+    def track_dispatch_stream(self, connection):
+        with self._dispatch_stream_lock:
+            accepting = not self.dispatch_closing.is_set()
+            if accepting:
+                self._dispatch_streams.add(connection)
+        try:
+            yield accepting
+        finally:
+            with self._dispatch_stream_lock:
+                self._dispatch_streams.discard(connection)
+
+    def _shutdown_dispatch(self):
+        with self._dispatch_shutdown_lock:
+            if self.dispatch_closing.is_set():
+                return
+            with self._dispatch_stream_lock:
+                self.dispatch_closing.set()
+                streams = tuple(self._dispatch_streams)
+            for connection in streams:
+                try:
+                    connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            with _DISPATCH_RUNTIME_LOCK:
+                runtime = getattr(self, "dispatch_runtime", None)
+            if runtime is not None:
+                sessions, waves = runtime
+                try:
+                    waves.close()
+                finally:
+                    sessions.shutdown()
+
+    def shutdown(self):
+        super().shutdown()
+        self._shutdown_dispatch()
+
+    def server_close(self):
+        try:
+            self._shutdown_dispatch()
+        finally:
+            super().server_close()
 
 
 def main() -> None:

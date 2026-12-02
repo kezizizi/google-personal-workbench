@@ -45,7 +45,7 @@ The installation-isolated directory holding runtime state, logs, credentials, an
 _Avoid_: Workspace root, repo dir
 
 **Trusted Local**:
-A request verified as originating from the local loopback interface with an expected Host header, same-origin checks, and a per-process CSRF token.
+A request verified as originating from the local loopback interface with an expected Host header and same-origin checks. REST mutations also require a per-process CSRF token.
 _Avoid_: Unauthenticated local, open localhost
 
 **Dispatch**:
@@ -57,8 +57,23 @@ The single authoritative registry of execution assistants, their canonical ident
 _Avoid_: Assistant map, agent list
 
 **Dispatch Adapter**:
-A pluggable execution backend (`local_cli`, `orca`, `direct_chat`, or `deeplink_envelope`) that delivers a Dispatch to a local CLI, IDE/clipboard envelope, or Orca runtime and reports status.
+A pluggable execution backend that delivers a Dispatch to an assistant or external runtime and reports its status.
 _Avoid_: Channel hack, launcher script
+
+**Dispatch Session**:
+A durable conversation with one execution assistant in a workspace, spanning an initial Dispatch and any follow-up turns.
+
+**Wave**:
+An ordered set of stages that advances after the Steward reviews each stage's outcomes.
+
+**Wave Stage**:
+A batch of tasks whose Dispatch Sessions can run concurrently after the preceding stage's review.
+
+**Steward**:
+The role that reviews a Wave Stage's worker outcomes and artifacts and provides a handoff for the next stage.
+
+**Workspace Artifact**:
+A file created or modified in the authorized workspace during a Dispatch Session turn, outside the protected WeChat subtree.
 
 **Dispatch Receipt**:
 A structured completion or progress report returned by an external assistant or adapter and reconciled onto an Action Card or Action Graph.

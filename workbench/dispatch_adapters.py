@@ -1,4 +1,4 @@
-"""Pluggable DispatchAdapter layer: Local CLI, Orca, and Envelope/DeepLink."""
+"""Pluggable DispatchAdapter layer: Local CLI and Envelope/DeepLink."""
 
 from __future__ import annotations
 
@@ -24,12 +24,6 @@ from config import (
     workbench_now,
 )
 from dispatch_history import read_dispatch_history, record_dispatch_history
-from orca_service import (
-    get_orca_agent_compat,
-    read_orca_dispatch,
-    orca_dispatch_opt_in_error,
-    send_orca_dispatch,
-)
 from storage import atomic_write_json, load_json
 
 DISPATCH_RUNS_DIR = DISPATCH_LOGS_DIR / "runs"
@@ -66,6 +60,8 @@ def _resolve_cli_binary(agent_name: str) -> Tuple[str, str]:
     for key, cmds in AGENT_COMMANDS.items():
         if canonical_agent_name(key) == canon:
             candidates.extend(cmds)
+    if canon == "DeepSeek":
+        candidates = ["dsh"]
     for cmd in candidates:
         path = shutil.which(cmd) or (shutil.which(cmd + ".exe") if os.name == "nt" else None)
         if path:
@@ -88,6 +84,8 @@ def build_local_cli_command(
         return [bin_path, "--print", f"Please read and execute the task in {envelope_path}"], None
     if canon == "Kimi":
         return [bin_path, "--print"], prompt
+    if canon == "DeepSeek":
+        return [bin_path, "--profile", "headless", "--", prompt], None
     return [bin_path], prompt
 
 
@@ -133,7 +131,6 @@ def probe_local_cli_agents() -> Dict[str, Any]:
                 "state": "not_installed",
                 "command": cmd_name,
                 "path": "",
-                "reason": f"未在 PATH 检测到 {cmd_name}，安装并登录后即可免 Orca 直发。",
             }
     return {"ok": True, "adapter": "local_cli", "available": available, "agents": agents}
 
@@ -201,7 +198,7 @@ def _run_local_cli_worker(
 
 
 def send_local_cli_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-    """Launch a local CLI assistant directly without requiring Orca."""
+    """Launch a local CLI assistant directly."""
     prompt = body.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         return 400, {"error": "prompt must be a non-empty string"}
@@ -338,15 +335,11 @@ def dispatch_unified(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     client_key = str(body.get("client_key") or "").strip()
     cache_key = (channel, client_key)
     if client_key and cache_key in _IDEMPOTENCY_CACHE:
-        if channel == "orca" and (error := orca_dispatch_opt_in_error()):
-            return 400, {"error": error}
         cached = dict(_IDEMPOTENCY_CACHE[cache_key])
         cached["idempotent"] = True
         return 200, cached
 
-    if channel == "orca":
-        status, payload = send_orca_dispatch(body)
-    elif channel == "local_cli":
+    if channel == "local_cli":
         status, payload = send_local_cli_dispatch(body)
     elif channel in {"direct_chat", "deeplink"}:
         status, payload = build_deeplink_envelope(body)
@@ -367,11 +360,6 @@ def read_dispatch_status(project_id: str, dispatch_id: str) -> Tuple[int, Dict[s
     if not rec:
         return 404, {"error": "找不到该派单记录。"}
     channel = rec.get("channel") or ""
-    if channel == "orca":
-        status, data = read_orca_dispatch(project_id, dispatch_id)
-        if status == 200 and data.get("output"):
-            data["parsed_receipt"] = parse_dispatch_receipt(data["output"])
-        return status, data
     if channel == "local_cli":
         run = _read_run_state(dispatch_id)
         if not run:
@@ -393,7 +381,6 @@ def get_adapters_snapshot() -> Dict[str, Any]:
     return {
         "ok": True,
         "local_cli": probe_local_cli_agents(),
-        "orca": get_orca_agent_compat(),
         "direct_chat": {"ok": True, "adapter": "direct_chat"},
         "deeplink_envelope": {"ok": True, "adapter": "deeplink_envelope"},
     }

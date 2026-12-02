@@ -208,7 +208,6 @@ SCRIPTS_DIR = BASE_DIR / "scripts"
 GTASKS_CLI = SCRIPTS_DIR / "gtasks_cli.py"
 WECHAT_COLLECTOR = SCRIPTS_DIR / "wechat_collector.py"
 PYTHON_EXE = sys.executable
-ORCA_MODELS_JSON = BASE_DIR / "workbench" / "orca_models.json"
 
 def load_google_config() -> Tuple[Dict[str, Any], str]:
     if PORTABLE:
@@ -340,19 +339,13 @@ from agent_catalog import (  # noqa: E402
     AGENT_CAPABILITY_BRIEF,
     ALLOWED_AGENTS,
     LOCAL_AGENTS,
-    ORCA_AGENT_CLI_HINTS,
-    ORCA_AGENT_ID_MAP,
-    ORCA_SUPPORTED_AGENTS,
     WEB_AGENTS,
 )
-# 不走 Orca 直发时仍可用的渠道（禁用组合时不要丢掉这些选择）。
-ORCA_FALLBACK_CHANNELS = ["本机 Agent 聊天框", "复制任务包手动粘贴"]
 
 CHANNEL_BLOCKED_SKILLS: Dict[str, set] = {
     "direct_chat": set(),
 }
 CHANNEL_PREFERRED_SKILLS: Dict[str, List[str]] = {
-    "orca": ["orchestration", "orca-cli", "orca-computer-use"],
     "direct_chat": [],
 }
 
@@ -394,10 +387,6 @@ REMOTE_REFRESH_STATE: Dict[str, Any] = {
     "revision": 0,
     "last_refresh_at": 0.0,
     "last_error": None,
-}
-ORCA_CACHE: Dict[str, Any] = {
-    "fetched_at": 0.0,
-    "status": None,
 }
 SYNC_ERRORS: Dict[str, str] = {}
 
@@ -502,26 +491,6 @@ def get_gemini_bin() -> Optional[str]:
 
 def get_node22_bin() -> Optional[str]:
     return resolve_bin("node", [])
-
-
-def get_orca_bin() -> Optional[str]:
-    """优先解析 Orca CLI 原生 .exe，避免 .cmd 经 cmd.exe 截断多行参数。"""
-    local_appdata = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
-    candidates = [
-        local_appdata / "Programs" / "orca" / "resources" / "bin" / "orca.exe",
-        local_appdata / "orca" / "resources" / "bin" / "orca.exe",
-        Path.home() / ".orca" / "bin" / "orca.exe",
-        Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Orca" / "resources" / "bin" / "orca.exe",
-    ]
-    for p in candidates:
-        if p.exists():
-            return str(p)
-    found = shutil.which("orca.exe") or resolve_bin("orca", [])
-    if found and found.lower().endswith(".cmd"):
-        sibling = Path(found).with_suffix(".exe")
-        if sibling.exists():
-            return str(sibling)
-    return found
 
 
 _PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
