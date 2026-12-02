@@ -4,7 +4,6 @@ import base64
 import ctypes
 import datetime as dt
 import hashlib
-import io
 import json
 import math
 import os
@@ -30,10 +29,11 @@ from config import (BASE_DIR, CALENDARS, TASK_LISTS, DATA_DIR, GOOGLE_CONFIG, GO
                     INSTALL_DIR, PORT, PACKAGED_INSTALL, SOURCE_CATEGORY_MAP, TEST_MODE,
                     WECHAT_COLLECTOR, WECHAT_DIR, SCRIPTS_DIR, effective_time_zone, get_gcalendar_bin, get_gdrive_bin,
                     google_sync_config_error, google_tasks_available, named_time_zone)
-from collect_deadline import CollectionTimeout, TIMEOUT_DETAIL, bounded_lock, checkpoint
+from collect_deadline import bounded_lock, checkpoint
 from config_kernel import _expand_path
 from process_tree import run_process_tree
 from storage import atomic_write_json, load_json
+import wechat_collect_runtime as collect_runtime
 from wechat_diagnostics import configured_private_values, redact_error
 
 CONFIG = DATA_DIR / "config"
@@ -86,7 +86,6 @@ CHAT_ENDPOINTS = {
     "Ollama": "http://127.0.0.1:11434/v1/chat/completions",
 }
 LOCK = threading.RLock()
-COLLECT_LOCK = threading.Lock()
 GOOGLE_PREFERENCE_KEYS = ("drive_upload_attachments", "drive_attachment_max_mb",
                           "skip_delete_remote_confirm", "google_source_category_map",
                           "google_enabled", "drive_enabled")
@@ -925,99 +924,31 @@ def generate_for_route(kind, prompt):
     return generate_for_provider(row.get("agent"), row.get("model"), prompt)
 
 
-WECHAT_ADMISSION_ERRORS = {
-    2: ("wechat_cli_unavailable", "未配置有效的 wechat-cli 路径。"),
-    3: ("wechat_collect_busy", "已有微信采集正在运行，请稍后重试。"),
-    4: ("wechat_collect_disabled", "微信采集未启用。"),
-}
-
-
-def wechat_collection_enabled(document, preferences):
-    return document.get("enabled", preferences.get("wechat")) is True
-
-
-def wechat_admission(config_path):
-    try:
-        document = load_json(config_path) if config_path.is_file() else {}
-        if not isinstance(document, dict):
-            return 2, None
-        if not wechat_collection_enabled(document, settings()):
-            return 4, None
-        value = document.get("cli_path", document.get("wechat_cli"))
-        if isinstance(value, str) and value.strip():
-            cli = Path(_expand_path(value, DATA_DIR))
-            executable = (cli.suffix.casefold() in {".exe", ".com", ".cmd", ".bat"}
-                          if os.name == "nt" else os.access(cli, os.X_OK))
-            if executable and cli.is_file():
-                return 0, str(cli)
-    except (OSError, ValueError, RuntimeError):
-        pass
-    return 2, None
-
-
 def collect_wechat(*, hours=None, since_last=False, no_advance=False, no_bind=None,
-                   allow_in_test=False, trigger="manual", on_result=None):
-    """在工作台进程内跑一次微信采集。
-
-    统一使用 WECHAT_DIR 与 wechat_config_path()，让便携版和私用版落到同一套
-    水位线、附件台账与锁文件上；no_bind=None 时跟随 scheduled_auto_bind 设置。
-    """
+                   allow_in_test=False, trigger="manual", follow_up=None, on_result=None):
+    """Run the in-process collector with this installation's configuration."""
     cfg_path = wechat_config_path()
-    if TEST_MODE and not allow_in_test:
-        return 4, "", WECHAT_ADMISSION_ERRORS[4][1]
-    admission, cli_path = wechat_admission(cfg_path)
-    if admission:
-        return admission, "", WECHAT_ADMISSION_ERRORS[admission][1]
-    if not COLLECT_LOCK.acquire(blocking=False):
-        return 3, "", WECHAT_ADMISSION_ERRORS[3][1]
-    output = io.StringIO()
-    diagnostics = io.StringIO()
-    try:
-        # 私用档以 `python workbench/server.py` 启动时，仓库根不在 sys.path，
-        # `from scripts import wechat_collector` 会报 No module named 'scripts'。
-        # 这里幂等补上，与测试/启动方式无关。
+
+    def collect(cli_path):
+        # Starting workbench/server.py directly omits the repo root from sys.path.
         if str(BASE_DIR) not in sys.path:
             sys.path.insert(0, str(BASE_DIR))
         from scripts import wechat_collector as collector
+
         collector.configure_paths(WECHAT_DIR)
-        # 与独立 CLI 共用同一把跨进程 .collector.lock，避免定时采集和命令行采集
-        # 同时改写水位线/台账。
-        lock = collector.acquire_collector_lock()
-        if lock is None:
-            return 3, "", WECHAT_ADMISSION_ERRORS[3][1]
+        skip_binding = not settings().get("scheduled_auto_bind", False) if no_bind is None else no_bind
+        return collector.capture_collection(argparse.Namespace(
+            config=cfg_path, cli_path=cli_path, hours=hours, since_last=since_last,
+            no_upload=not DRIVE_ENABLED, no_advance=no_advance, no_bind=bool(skip_binding),
+        ))
 
-        def capture(*args, **kwargs):
-            stream = kwargs.pop("file", None)
-            print(*args, **kwargs, file=diagnostics if stream is sys.stderr else output)
-
-        with lock, collector.runtime.track(trigger, private=configured_private_values(cfg_path)):
-            if no_bind is None:
-                no_bind = not settings().get("scheduled_auto_bind", False)
-            previous_print = getattr(collector, "print", None)
-            collector.print = capture
-            try:
-                result = collector._run_collection(argparse.Namespace(
-                    config=cfg_path, cli_path=cli_path, hours=hours, since_last=since_last,
-                    # 采集期间的上传只跟随 Drive 分开关；Drive 关闭时不上传任何附件。
-                    no_upload=not DRIVE_ENABLED,
-                    no_advance=no_advance, no_bind=bool(no_bind),
-                ))
-            finally:
-                if previous_print is None:
-                    del collector.print
-                else:
-                    collector.print = previous_print
-            collector.record_result(result)
-            response = result, output.getvalue(), diagnostics.getvalue()
-            if on_result is not None:
-                on_result(*response)
-            return response
-    except CollectionTimeout:
-        return 124, "", TIMEOUT_DETAIL
+    try:
+        return collect_runtime.run_collection(
+            trigger, cfg_path, WECHAT_DIR, settings(), collect,
+            disabled=TEST_MODE and not allow_in_test, follow_up=follow_up, on_result=on_result,
+        )
     except Exception as exc:  # noqa: BLE001 - 采集失败必须回结构化中文原因
-        return 1, "", f"采集失败：{_summarize_wechat_failure(exc)}"
-    finally:
-        COLLECT_LOCK.release()
+        return collect_runtime.CollectionResult(1, error=f"采集失败：{_summarize_wechat_failure(exc)}")
 
 
 def run_scheduled_wechat(now, follow_up):
@@ -1041,52 +972,39 @@ def run_scheduled_wechat(now, follow_up):
         document = load_json(cfg) if cfg.is_file() else {}
     except (OSError, ValueError):
         document = {}
-    if not isinstance(document, dict) or not wechat_collection_enabled(document, value):
+    if not isinstance(document, dict) or not collect_runtime.collection_enabled(document, value):
         return None
     reported = False
 
-    def report(code, output, error):
+    def report(result):
         nonlocal reported
         reported = True
-        _report_scheduled_wechat(now, slot, value, follow_up, code, output, error)
+        _report_scheduled_wechat(now, slot, result)
 
-    result = collect_wechat(trigger="scheduled", on_result=report)
-    if not reported or result[0] == 124:
-        report(*result)
-    return result[0]
+    automation = value.get("wechat_automation") or value.get("brief_mode", "daily") == "wechat"
+    result = collect_wechat(trigger="scheduled", follow_up=follow_up if automation else None,
+                            on_result=report)
+    if not reported or result.code == 124:
+        report(result)
+    return result.code
 
 
-def _report_scheduled_wechat(now, slot, value, follow_up, code, output, error):
-    payload: dict = {}
-    if output.strip():
-        try:
-            parsed = json.loads(output)
-            if isinstance(parsed, dict):
-                payload = parsed
-        except ValueError:
-            payload = {}
-    total_messages = int(payload.get("total_messages") or 0)
-    errors_count = payload.get("errors_count")
-    if not isinstance(errors_count, int):
-        errors = payload.get("errors")
-        errors_count = len(errors) if isinstance(errors, list) else 0
-    reason = _summarize_wechat_failure(payload.get("error") or (error if code != 0 and not payload else ""))
-    if code != 0 and not reason and errors_count:
-        reason = f"有 {errors_count} 个会话采集失败"
-    advance_slot = code == 0 or (code == 1 and total_messages > 0)
-    if advance_slot and (value.get("wechat_automation") or value.get("brief_mode", "daily") == "wechat"):
-        follow_up(payload)
+def _report_scheduled_wechat(now, slot, result):
+    payload = result.summary
+    error = result.error if result.code != 0 and not payload else ""
+    reason = _summarize_wechat_failure(payload.get("error") or error)
+    if result.code != 0 and not reason and result.errors_count:
+        reason = f"有 {result.errors_count} 个会话采集失败"
     checkpoint()
     update_settings(wechat_last_schedule={
         "at": now.strftime("%Y-%m-%d %H:%M:%S"),
-        "code": code,
-        "total_messages": total_messages,
-        "errors_count": errors_count,
+        "code": result.code,
+        "total_messages": result.total_messages,
+        "errors_count": result.errors_count,
         "error": reason or "",
     })
-    # 单个群拉取异常不应让整轮白跑：只要本轮确有消息落盘，仍推进档位并触发后续链路。
-    # 整轮超时（124）没有可用结果，但同样占用本小时档位，避免同一小时内反复触发 30 分钟超时空转。
-    if advance_slot or code == 124:
+    # 超时也占用本小时档位，以免在同一小时内反复重试。
+    if result.usable or result.code == 124:
         update_settings(wechat_schedule_slot=slot)
 
 

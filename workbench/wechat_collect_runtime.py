@@ -1,20 +1,25 @@
-"""Installation-local run journal for WeChat collection and its follow-up."""
+"""Admit, execute, and journal WeChat collection and its follow-up."""
 from __future__ import annotations
 
 import datetime as dt
+import errno
+import json
 import logging
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from collect_deadline import CollectionTimeout, TIMEOUT_DETAIL, TIMEOUT_ERROR_CODE, checkpoint, deadline
 from config import DATA_DIR, RUNTIME_DIR, WECHAT_DIR
+from config_kernel import _expand_path, resolve_wechat_child
 from storage import atomic_write_json, load_json, safe_wechat_file
 from wechat_diagnostics import configured_private_values, private_values, redact_error
 
@@ -39,6 +44,159 @@ UNITS = {"sessions", "chunks", "items"}
 INTERRUPTED = "Collection ended before recording a result"
 _CURRENT = ContextVar("wechat_collection", default=None)
 _ACTIVE_RUN_IDS: set[str] = set()
+_COLLECT_LOCK = threading.Lock()
+ADMISSION_ERRORS = {
+    2: ("wechat_cli_unavailable", "未配置有效的 wechat-cli 路径。"),
+    3: ("wechat_collect_busy", "已有微信采集正在运行，请稍后重试。"),
+    4: ("wechat_collect_disabled", "微信采集未启用。"),
+}
+
+
+def collection_enabled(document, preferences):
+    return document.get("enabled", preferences.get("wechat")) is True
+
+
+def _admit(config_path, preferences):
+    try:
+        document = load_json(config_path) if config_path.is_file() else {}
+        if not isinstance(document, dict):
+            return 2, None
+        if not collection_enabled(document, preferences):
+            return 4, None
+        value = document.get("cli_path", document.get("wechat_cli"))
+        if isinstance(value, str) and value.strip():
+            cli = Path(_expand_path(value, DATA_DIR))
+            executable = (cli.suffix.casefold() in {".exe", ".com", ".cmd", ".bat"}
+                          if os.name == "nt" else os.access(cli, os.X_OK))
+            if executable and cli.is_file():
+                return 0, str(cli)
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return 2, None
+
+
+class ArchiveLockError(Exception):
+    """The archive lock could not be opened or acquired."""
+
+
+def acquire_archive_lock(inbox):
+    """Return an exclusively locked file, or None on contention."""
+    resolve_wechat_child(inbox, ".collector.lock")
+    inbox.mkdir(parents=True, exist_ok=True)
+    lock = (inbox / ".collector.lock").open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        lock.close()
+        if exc.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+            return None
+        raise
+    return lock
+
+
+@dataclass
+class CollectionResult:
+    code: int
+    output: str = ""
+    error: str = ""
+    rejected: bool = False
+    payload: object = field(init=False, default=None)
+    parsed: bool = field(init=False, default=False)
+    follow_up: object = field(init=False, default=None)
+
+    def __post_init__(self):
+        try:
+            self.payload = json.loads(self.output)
+        except ValueError:
+            return
+        self.parsed = True
+
+    @property
+    def summary(self):
+        return self.payload if isinstance(self.payload, dict) else {}
+
+    @property
+    def total_messages(self):
+        try:
+            return int(self.summary.get("total_messages") or 0)
+        except (ValueError, TypeError, OverflowError):
+            return 0
+
+    @property
+    def errors_count(self):
+        count = self.summary.get("errors_count")
+        if isinstance(count, int):
+            return count
+        errors = self.summary.get("errors")
+        return len(errors) if isinstance(errors, list) else 0
+
+    @property
+    def partial(self):
+        return self.code == 1 and self.total_messages > 0
+
+    @property
+    def usable(self):
+        return self.code == 0 or self.partial
+
+    def run_follow_up(self, trigger, callback):
+        if callback is None:
+            return
+        if trigger == "scheduled" and self.usable:
+            self.follow_up = callback(self.summary)
+        elif trigger == "manual" and self.code == 0:
+            if self.parsed:
+                self.follow_up = callback(self.payload)
+            else:
+                complete("failed")
+
+
+def _rejected(code):
+    return CollectionResult(code, error=ADMISSION_ERRORS[code][1], rejected=True)
+
+
+def run_collection(trigger, config_path, inbox, preferences, collect, *,
+                   disabled=False, follow_up=None, on_result=None):
+    """Run the collector and any callbacks under the same lock and deadline.
+
+    The collector receives the admitted CLI path and returns (code, stdout, stderr).
+    on_result receives the interpreted result after follow-up, for admitted runs.
+    """
+    if disabled:
+        return _rejected(4)
+    admission, cli_path = _admit(config_path, preferences)
+    if admission:
+        return _rejected(admission)
+    if not _COLLECT_LOCK.acquire(blocking=False):
+        return _rejected(3)
+    try:
+        try:
+            lock = acquire_archive_lock(inbox)
+        except (OSError, ValueError) as exc:
+            raise ArchiveLockError(str(exc)) from exc
+        if lock is None:
+            return _rejected(3)
+        with lock, track(trigger, private=configured_private_values(config_path)):
+            result = CollectionResult(*collect(cli_path))
+            if result.usable:
+                mark_usable()
+            if result.code != 0:
+                fail_if_unreported()
+            result.run_follow_up(trigger, follow_up)
+            if on_result is not None:
+                on_result(result)
+        return result
+    except CollectionTimeout:
+        return CollectionResult(124, error=TIMEOUT_DETAIL)
+    finally:
+        _COLLECT_LOCK.release()
 
 
 def process_start(pid: int):

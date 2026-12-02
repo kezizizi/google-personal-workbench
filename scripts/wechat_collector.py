@@ -9,9 +9,10 @@ Phase 1-B 独立微信增量采集与 Google Drive 上传脚本
 from __future__ import annotations
 
 import argparse
+import builtins
 import datetime as dt
-import errno
 import hashlib
+import io
 import json
 import os
 import re
@@ -29,14 +30,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 INBOX_DIR = BASE_DIR / "02_inbox" / "wechat"
 WATERMARK_PATH = INBOX_DIR / "_watermark.json"
 ATTACHMENTS_LEDGER_PATH = INBOX_DIR / "_attachments_ledger.json"
-LOCK_PATH = INBOX_DIR / ".collector.lock"
 DRIVE_TIMEOUT_SECONDS = 120
 _WORKBENCH_DIR = str(BASE_DIR / "workbench")
 if _WORKBENCH_DIR not in sys.path:
     sys.path.insert(0, _WORKBENCH_DIR)
 from config import is_protected_subtree
 from config_kernel import protected_wechat_subtrees, resolve_wechat_child
-from collect_deadline import CollectionTimeout, checkpoint, remaining
+from collect_deadline import checkpoint, remaining
 from process_tree import run_process_tree
 from storage import atomic_write_text, safe_wechat_file
 import wechat_collect_runtime as runtime
@@ -44,11 +44,10 @@ from wechat_diagnostics import configured_private_values, redact_error
 
 
 def configure_paths(inbox: Path) -> None:
-    global INBOX_DIR, WATERMARK_PATH, ATTACHMENTS_LEDGER_PATH, LOCK_PATH
+    global INBOX_DIR, WATERMARK_PATH, ATTACHMENTS_LEDGER_PATH
     INBOX_DIR = inbox
     WATERMARK_PATH = inbox / "_watermark.json"
     ATTACHMENTS_LEDGER_PATH = inbox / "_attachments_ledger.json"
-    LOCK_PATH = inbox / ".collector.lock"
 
 
 def load_json(path: Path) -> Dict[str, Any]:
@@ -815,39 +814,29 @@ def run_auto_binding(
     return summary
 
 
-def acquire_collector_lock():
-    """Return an exclusively locked file, or None on contention."""
-    resolve_wechat_child(INBOX_DIR, LOCK_PATH.name)
-    INBOX_DIR.mkdir(parents=True, exist_ok=True)
-    lock = LOCK_PATH.open("a+b")
+def capture_collection(args, *, stderr=None):
+    """Capture this collector's output without redirecting other threads."""
+    output = io.StringIO()
+    diagnostics = io.StringIO() if stderr is None else stderr
+    def capture(*values, **kwargs):
+        stream = kwargs.pop("file", None)
+        builtins.print(*values, **kwargs, file=diagnostics if stream is sys.stderr else output)
+
+    previous_print = globals().get("print")
+    globals()["print"] = capture
     try:
-        if os.name == "nt":
-            import msvcrt
-
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        code = _run_collection(args)
+    finally:
+        if previous_print is None:
+            del globals()["print"]
         else:
-            import fcntl
-
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as exc:
-        lock.close()
-        if exc.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
-            return None
-        raise
-    return lock
-
-
-def record_result(code: int) -> None:
-    if code == 0:
-        runtime.mark_usable()
-    else:
-        runtime.fail_if_unreported()
+            globals()["print"] = previous_print
+    return code, output.getvalue(), diagnostics.getvalue() if stderr is None else ""
 
 
 def main() -> int:
     from config import DRIVE_ENABLED, GOOGLE_ENABLED, TEST_MODE, WECHAT_DIR
-    from onboarding import WECHAT_ADMISSION_ERRORS, wechat_admission, wechat_config_path
+    from onboarding import settings, wechat_config_path
 
     parser = argparse.ArgumentParser(description="Phase 1-B 微信增量采集并上传 Google Drive")
     parser.add_argument("--config", default=str(wechat_config_path()), help="配置文件路径")
@@ -860,43 +849,38 @@ def main() -> int:
     if TEST_MODE:
         parser.error("WeChat collection is disabled in isolated test mode.")
 
-    admission, args.cli_path = wechat_admission(Path(args.config))
-    if admission:
-        code, error = WECHAT_ADMISSION_ERRORS[admission]
-        print(json.dumps({"ok": False, "error_code": code, "error": error}, ensure_ascii=False))
-        return admission
-
-    configure_paths(WECHAT_DIR)
+    config_path = Path(args.config)
     args.no_upload = args.no_upload or not (GOOGLE_ENABLED and DRIVE_ENABLED)
-    private = configured_private_values(Path(args.config))
-    try:
-        lock = acquire_collector_lock()
-    except (OSError, ValueError) as exc:
-        print(json.dumps({"ok": False, "error": redact_error(exc, private=private)}, ensure_ascii=False))
-        return 1
-    if lock is None:
-        code, error = WECHAT_ADMISSION_ERRORS[3]
-        print(json.dumps({"ok": False, "locked": True, "error_code": code, "error": error,
-                          "total_messages": 0}, ensure_ascii=False))
-        return 3
 
-    with lock:
-        try:
-            with runtime.track("cli", private=private):
-                result = _run_collection(args)
-                record_result(result)
-                return result
-        except CollectionTimeout as exc:
-            print(json.dumps({"ok": False, "error": str(exc),
-                              "error_code": runtime.TIMEOUT_ERROR_CODE}, ensure_ascii=False))
-            return 124
-        except Exception as exc:  # noqa: BLE001 - 兜底：以结构化错误返回，避免前端只看到被截断的 traceback
-            print(json.dumps({
-                "ok": False,
-                "error": f"{type(exc).__name__}: {redact_error(exc, private=private)}",
-                "total_messages": 0,
-            }, ensure_ascii=False))
-            return 1
+    def collect(cli_path):
+        args.cli_path = cli_path
+        configure_paths(WECHAT_DIR)
+        return capture_collection(args, stderr=sys.stderr)
+
+    try:
+        result = runtime.run_collection("cli", config_path, WECHAT_DIR, settings(), collect)
+    except runtime.ArchiveLockError as exc:
+        detail = redact_error(exc, private=configured_private_values(config_path))
+        print(json.dumps({"ok": False, "error": detail}, ensure_ascii=False))
+        return 1
+    except Exception as exc:  # noqa: BLE001 - 以结构化错误返回
+        detail = redact_error(exc, private=configured_private_values(config_path))
+        print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {detail}",
+                          "total_messages": 0}, ensure_ascii=False))
+        return 1
+    if result.rejected:
+        code, error = runtime.ADMISSION_ERRORS[result.code]
+        payload = {"ok": False, "error_code": code, "error": error}
+        if result.code == 3:
+            payload["locked"] = True
+            payload["total_messages"] = 0
+        print(json.dumps(payload, ensure_ascii=False))
+    elif result.code == 124:
+        print(json.dumps({"ok": False, "error": result.error,
+                          "error_code": runtime.TIMEOUT_ERROR_CODE}, ensure_ascii=False))
+    elif result.output:
+        print(result.output, end="")
+    return result.code
 
 
 def isolated_archive_dir(subfolder, protected):
