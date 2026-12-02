@@ -22,3 +22,9 @@ WeChat collection had two entry points with different assumptions: the HTTP hand
 The assistant's answers are bounded by its tool catalogue and a per-turn tool-round cap, and it degrades to the old snapshot behaviour automatically on models that reject `tools`, so an unsupported provider never silently fails. Long-term memory lives in a user-editable `MEMORY.md` that the assistant may extend only from the user's own words, and tool results are treated as reference data rather than instructions.
 
 Both profiles now share one collection code path: manual and scheduled runs contend on the same lock, advance the same watermark, and write the same archive directory, and a missing or unhealthy collector degrades at runtime instead of breaking the package.
+
+## Collection run lifecycle
+
+The manual, scheduled, and standalone CLI entry points acquire an OS lock on the archive directory's persistent lock file. Server entry points keep the lock through any automatic follow-up. This protects the watermark and attachment ledger and prevents consecutive runs from overlapping while applying cards or generating a brief. Reaching a progress deadline changes the displayed state while preserving lock ownership.
+
+Each admitted run has an installation-local journal separate from the archive and automatic application receipt. A rejected contender does not create a run. The local status API projects fixed stage names and counts from the journal. It checks process identity and progress deadlines without writing state. The next lock owner persists interrupted runs, which keeps recovery writes on the execution side of the boundary.

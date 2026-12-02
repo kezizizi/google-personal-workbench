@@ -136,7 +136,8 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertTrue(root_injected)
         # 采集器已成功导入并执行，只是夹具 CLI 不存在，返回 2 而不是导入错误。
         self.assertEqual(code, 2, error)
-        self.assertIn("wechat-cli not found", output)
+        self.assertEqual(output, "")
+        self.assertIn("wechat-cli not found", error)
         self.assertNotIn("No module named", output + error)
         self.assertNotIn("scripts", output + error)
 
