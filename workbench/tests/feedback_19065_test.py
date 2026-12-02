@@ -80,14 +80,15 @@ def main():
 
     # Mocked Google CLI/API: Calendar and Tasks success, rejection, and bound card.
     write_json(config.PROJECTS_JSON, {"projects": []})
-    with patch.object(server, "TEST_MODE", False), patch.object(server, "GOOGLE_CONFIG_ERROR", ""), \
+    with patch.object(server, "TEST_MODE", False), patch.object(server, "google_sync_config_error", return_value=""), \
             patch.object(server, "get_gcalendar_bin", return_value="synthetic-gcalendar"), \
             patch.object(server, "google_tasks_available", return_value=True), \
             patch.object(server, "save_remote_cache_to_disk"):
         with server.CACHE_LOCK:
             server.GOOGLE_CACHE["calendar_events"] = [{"id": "fixture-cal"}, {"id": "keep-cal"}]
             server.GOOGLE_CACHE["tasks_data"] = {"counts": {"today": 2}, "items": [
-                {"id": "fixture-task", "bucket": "today"}, {"id": "keep-task", "bucket": "today"},
+                {"id": "fixture-task", "list_id": "list-1", "bucket": "today"},
+                {"id": "keep-task", "list_id": "list-1", "bucket": "today"},
             ]}
         with patch.object(server, "run_cmd", return_value=(0, "", "")) as cli:
             assert call_delete({"kind": "event", "item_id": "fixture-cal", "container_id": "cal-1"})[0] == 200
@@ -245,23 +246,33 @@ def main():
         model_thread.join()
         model_server.server_close()
 
-    # Conversation history is validated and injected into the model prompt.
+    # Persisted conversation history is injected into the model prompt.
     captured = []
     overview = {"projects": [], "tasks": {"items": []}, "calendar_events": [], "attachments": []}
+    write_json(server.CHAT_HISTORY_JSON, {"messages": [
+        {"role": "user", "content": "Synthetic meeting is on 2031-03-04."},
+        {"role": "assistant", "content": "The synthetic date is 2031-03-04."},
+    ]})
+
+    def fake_llm(prompt_text="", *, messages=None, **_kw):
+        captured.append(prompt_text if messages is None
+                        else json.dumps(messages, ensure_ascii=False))
+        return True, "ok", "fixture"
+
     with patch.object(server, "build_overview", return_value=overview), \
-            patch.object(server, "call_llm_with_meta", side_effect=lambda prompt, **_kw: (captured.append(prompt) or True, "ok", "fixture")):
+            patch.object(server, "call_llm_with_meta", side_effect=fake_llm):
         handler.send_json.reset_mock()
-        server.WorkbenchHandler.handle_llm_chat(handler, {"message": "What date was that?", "history": [
-            {"role": "user", "content": "Synthetic meeting is on 2031-03-04."},
-            {"role": "assistant", "content": "The synthetic date is 2031-03-04."},
-        ]})
+        server.WorkbenchHandler.handle_llm_chat(handler, {"message": "What date was that?"})
         assert handler.send_json.call_args.args[0] == 200
-        assert "Synthetic meeting is on 2031-03-04." in captured[-1]
+        assert "Synthetic meeting is on 2031-03-04." in captured[-1], captured
+        saved = json.loads(server.CHAT_HISTORY_JSON.read_text(encoding="utf-8"))["messages"]
+        assert saved[-2:] == [{"role": "user", "content": "What date was that?"},
+                              {"role": "assistant", "content": "ok"}]
         handler.send_json.reset_mock()
-        server.WorkbenchHandler.handle_llm_chat(handler, {"message": "x", "history": [{"role": "system", "content": "no"}]})
+        server.WorkbenchHandler.handle_llm_chat(handler, {"message": ""})
         assert handler.send_json.call_args.args[0] == 400
         handler.send_json.reset_mock()
-        server.WorkbenchHandler.handle_llm_chat(handler, {"message": "x", "history": [{"role": "user", "content": "x" * 2001}]})
+        server.WorkbenchHandler.handle_llm_chat(handler, {"message": "x" * 4001})
         assert handler.send_json.call_args.args[0] == 400
 
     print("FEEDBACK_19065_SYNTHETIC_ACCEPTANCE_OK")

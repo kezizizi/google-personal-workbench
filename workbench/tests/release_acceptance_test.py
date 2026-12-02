@@ -154,29 +154,43 @@ def verify_optional_integrations(root):
     paths = [server.PROJECTS_JSON, server.LOCAL_SCHEDULES_JSON]
     original = {path: path.read_bytes() for path in paths}
     common = {"name": "Calendar fixture", "background": "Context", "goal": "Result"}
+    containers = {
+        "calendars": [{"id": "batch-calendar", "name": "Personal Workbench", "color": "#0284C7"}],
+        "tasklists": [{"id": "preferred-list", "title": "Fixture Tasks"}],
+        "default_calendar_id": "batch-calendar",
+        "preferred_tasklist_id": "preferred-list",
+    }
     with (
-        patch.object(google, "list_items", return_value=[preferred_task_list]),
-        patch.object(google, "call", side_effect=[{"id": "created-event"}, {"id": "created-task"}]) as call,
+        patch.object(server, "google_containers", return_value=containers),
+        patch.object(server, "get_gcalendar_bin", return_value="synthetic-gcalendar"),
+        patch.object(server, "run_cmd", side_effect=[
+            (0, '{"id": "created-event"}', ""),
+            (0, '{"id": "created-task", "list_id": "preferred-list", "list_title": "Fixture Tasks"}', ""),
+        ]) as run_cmd,
     ):
         server.WorkbenchHandler.handle_schedule_create(handler, dict(
             common, kind="event", start_at="2030-07-02T09:00", end_at="2030-07-02T10:15", location="Fixture room"))
-        assert handler.send_json.call_args.args[0] == 200
+        assert handler.send_json.call_args.args[0] == 200, handler.send_json.call_args
         server.WorkbenchHandler.handle_schedule_create(handler, dict(common, kind="task", deadline_at="2030-07-03"))
-        assert handler.send_json.call_args.args[0] == 200
-        event, task = call.call_args_list
-        assert event.args == ("calendar", "POST", "/calendars/batch-calendar/events")
-        assert event.kwargs["payload"] == {
-            "summary": "Calendar fixture", "description": "[背景] Context\n[目标] Result", "location": "Fixture room",
-            "start": {"dateTime": "2030-07-02T09:00:00-04:00", "timeZone": "America/New_York"},
-            "end": {"dateTime": "2030-07-02T10:15:00-04:00", "timeZone": "America/New_York"},
-        }
-        assert task.args == ("tasks", "POST", "/lists/preferred-list/tasks")
-        assert task.kwargs["payload"] == {
-            "title": "Calendar fixture", "notes": "[背景] Context\n[目标] Result", "due": "2030-07-03T00:00:00.000Z",
-        }
+        assert handler.send_json.call_args.args[0] == 200, handler.send_json.call_args
+        event_cmd, task_cmd = (call.args[0] for call in run_cmd.call_args_list)
+        assert event_cmd[:5] == ["synthetic-gcalendar", "mutate", "create", "--cal", "batch-calendar"]
+        assert event_cmd[event_cmd.index("--summary") + 1] == "Calendar fixture"
+        assert event_cmd[event_cmd.index("--start") + 1] == "2030-07-02T09:00:00-04:00"
+        assert event_cmd[event_cmd.index("--end") + 1] == "2030-07-02T10:15:00-04:00"
+        assert event_cmd[event_cmd.index("--description") + 1] == "[背景] Context\n[目标] Result"
+        assert event_cmd[event_cmd.index("--location") + 1] == "Fixture room"
+        assert event_cmd[event_cmd.index("--time-zone") + 1] == "America/New_York"
+        assert task_cmd[:4] == [str(server.PYTHON_EXE), str(server.GTASKS_CLI), "add", "--list"]
+        assert task_cmd[task_cmd.index("--list") + 1] == "preferred-list"
+        assert task_cmd[task_cmd.index("--title") + 1] == "Calendar fixture"
+        assert task_cmd[task_cmd.index("--due") + 1] == "2030-07-03"
+        assert task_cmd[task_cmd.index("--notes") + 1] == "[背景] Context\n[目标] Result"
+        assert task_cmd[-1] == "--existing-list"
     assert all(path.read_bytes() == content for path, content in original.items())
     events, tasks, _, _ = google_sync.get_cached_google_data()
     assert any(e["id"] == "created-event" and e["time_label"] == "09:00" for e in events)
+    assert any(t["id"] == "created-task" and t["list_id"] == "preferred-list" for t in tasks["items"])
     assert any(t["id"] == "created-task" and t["due_date"] == "2030-07-03" for t in tasks["items"])
     source_notes = "[背景] Context\n[目标] Result\n[进展]\n- Keep progress\n[卡点]\n- Keep blocker"
     with (
@@ -258,12 +272,13 @@ def verify_optional_integrations(root):
     onboarding.save_step("schedule", {"mode": "local"})
     assert all(not google.available(service) for service in google.SCOPES)
     assert not google_sync.sync_source_back_async(remote)
-    with patch.object(server, "onboarding_settings", return_value={"wechat": False}):
+    base_settings = onboarding.settings()
+    with patch.object(server, "onboarding_settings", return_value={**base_settings, "wechat": False}):
         overview = server.build_overview(local_only=True)
         assert overview["messages_mode"] == "manual"
         assert overview["wechat_has_collected"] and overview["wechat_last_collected_at"] == "2030-01-08 12:00:00"
     with patch.object(server, "onboarding_settings", return_value={
-        "wechat": True, "wechat_automation": True, "frequency": "two_hours",
+        **base_settings, "wechat": True, "wechat_automation": True, "frequency": "two_hours",
     }):
         assert server.build_overview(local_only=True)["messages_mode"] == "auto"
     print("PORTABLE_DPAPI_AND_MOCK_OAUTH_OK", flush=True)
