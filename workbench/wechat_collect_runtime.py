@@ -1,0 +1,315 @@
+"""Installation-local run journal for WeChat collection and its follow-up."""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+from config import RUNTIME_DIR
+from storage import atomic_write_json, load_json
+
+STAGES = {
+    "prepare": ("Preparation failed", 120),
+    "discover": ("Session discovery failed", 300),
+    "history": ("Message collection failed", 300),
+    "archive": ("Archive write failed", 300),
+    "attachments": ("Attachment collection failed", 300),
+    "isolated": ("Isolated collection failed", 300),
+    "upload": ("Drive upload failed or timed out", 300),
+    "binding": ("Attachment binding failed", 900),
+    "watermark": ("Watermark write failed", 120),
+    "analysis": ("Automatic analysis failed", 900),
+    "apply": ("Automatic application failed", 900),
+    "brief": ("Brief generation failed", 900),
+}
+TRIGGERS = {"manual", "scheduled", "cli"}
+TERMINAL = {"success", "partial", "failed", "interrupted"}
+UNITS = {"sessions", "chunks", "items"}
+INTERRUPTED = "Collection ended before recording a result"
+_CURRENT = ContextVar("wechat_collection", default=None)
+_ACTIVE_RUN_IDS: set[str] = set()
+
+
+def process_start(pid: int):
+    """Return an identity, an empty string for a dead process, or None if unknown."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        handle = kernel.OpenProcess(0x101000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+        if not handle:
+            return "" if ctypes.get_last_error() == 87 else None
+        try:
+            if kernel.WaitForSingleObject(handle, 0) == 0:
+                return ""
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if kernel.GetProcessTimes(handle, *(ctypes.byref(value) for value in times)):
+                return f"{times[0].dwHighDateTime}:{times[0].dwLowDateTime}"
+            return None
+        finally:
+            kernel.CloseHandle(handle)
+    if sys.platform.startswith("linux"):
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as stream:
+                fields = stream.read().rsplit(")", 1)[1].split()
+            if fields[0] in {"Z", "X"}:
+                return ""
+        except FileNotFoundError:
+            return ""
+        except (OSError, IndexError):
+            return None
+        try:
+            with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as stream:
+                return f"{stream.read().strip()}:{fields[19]}"
+        except (OSError, IndexError):
+            return None
+    try:
+        result = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "state=", "-o", "lstart="],
+            capture_output=True, text=True, timeout=2, env={**os.environ, "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    fields = result.stdout.strip().split(maxsplit=1)
+    if result.returncode == 1 and not fields:
+        return ""
+    if len(fields) == 2 and result.returncode == 0:
+        return "" if fields[0].startswith("Z") else fields[1]
+    return None
+
+
+class _Run:
+    def __init__(self, trigger):
+        now = time.time()
+        run_id = uuid.uuid4().hex
+        self.path = RUNTIME_DIR / "wechat-collect" / f"{run_id}.json"
+        self.usable = False
+        self.stage_failed = False
+        self.data = {
+            "run_id": run_id, "trigger": trigger, "state": "running", "pid": os.getpid(),
+            "process_start": process_start(os.getpid()), "started_at": now,
+            "last_progress_at": now, "finished_at": None, "stages": [],
+        }
+
+    def save(self):
+        atomic_write_json(self.path, self.data)
+
+    @property
+    def stage(self):
+        return self.data["stages"][-1]
+
+    def end_stage(self, state=None):
+        if state == "failed" or self.stage["state"] == "running":
+            self.stage["state"] = state or ("partial" if self.stage_failed else "success")
+
+
+@contextmanager
+def track(trigger):
+    """Journal an admitted run. The caller holds the OS lock until this exits."""
+    for path, saved in _records():
+        try:
+            if saved["state"] != "running":
+                continue
+            # Owning the shared lock also recovers a failed terminal write in this process.
+            _mark_interrupted(saved)
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+        atomic_write_json(path, saved)
+    run = _Run(trigger)
+    token = _CURRENT.set(run)
+    run_id = run.data["run_id"]
+    _ACTIVE_RUN_IDS.add(run_id)
+    try:
+        begin("prepare")
+        yield
+    except BaseException:
+        if run.data["stages"]:
+            run.end_stage("failed")
+        raise
+    finally:
+        try:
+            run.end_stage()
+            failed = next((row for row in run.data["stages"]
+                           if row["state"] in {"partial", "failed"}), None)
+            run.data.update(
+                state=("partial" if run.usable else "failed") if failed else "success",
+                finished_at=time.time(),
+            )
+            try:
+                run.save()
+            except OSError as exc:
+                logging.getLogger(__name__).warning("Could not write terminal WeChat collection status: %s", exc)
+        finally:
+            _ACTIVE_RUN_IDS.remove(run_id)
+            _CURRENT.reset(token)
+
+
+def begin(stage, *, unit=None, total=None):
+    run = _CURRENT.get()
+    if run is None:
+        return
+    if run.data["stages"]:
+        run.end_stage()
+    run.stage_failed = False
+    now = time.time()
+    run.data["stages"].append({
+        "stage": stage, "state": "running", "started_at": now,
+        "progress": ({"unit": unit, "total": total, "completed": 0, "failed": 0}
+                     if unit is not None else None),
+    })
+    run.data["last_progress_at"] = now
+    run.save()
+
+
+def advance(*, failed=False):
+    run = _CURRENT.get()
+    if run is None:
+        return
+    progress = run.stage["progress"]
+    if progress is not None:
+        progress["completed"] += 1
+        progress["failed"] += int(failed)
+    if failed:
+        run.stage_failed = True
+    run.data["last_progress_at"] = time.time()
+    run.save()
+
+
+def set_progress(unit, total):
+    run = _CURRENT.get()
+    if run is not None:
+        run.stage["progress"] = {"unit": unit, "total": total, "completed": 0, "failed": 0}
+        run.data["last_progress_at"] = time.time()
+        run.save()
+
+
+def heartbeat():
+    run = _CURRENT.get()
+    if run is not None:
+        run.data["last_progress_at"] = time.time()
+        run.save()
+
+
+def complete(state="success"):
+    run = _CURRENT.get()
+    if run is None:
+        return
+    run.end_stage("partial" if state == "success" and run.stage_failed else state)
+    run.data["last_progress_at"] = time.time()
+    run.save()
+
+
+def mark_usable():
+    run = _CURRENT.get()
+    if run is not None:
+        run.usable = True
+
+
+def fail_if_unreported():
+    run = _CURRENT.get()
+    if run is not None and not run.stage_failed and not any(row["state"] in {"failed", "partial"}
+                                  for row in run.data["stages"]):
+        complete("failed")
+
+
+def _records():
+    for path in (RUNTIME_DIR / "wechat-collect").glob("*.json"):
+        if not re.fullmatch(r"[0-9a-f]{32}", path.stem):
+            continue
+        try:
+            record = load_json(path)
+            if (record["run_id"] == path.stem and record["trigger"] in TRIGGERS
+                    and record["state"] in TERMINAL | {"running"} and record["stages"]):
+                yield path, record
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+
+
+def _interrupted(record):
+    pid = record["pid"]
+    if type(pid) is not int or not 0 < pid < 2**32:
+        return True
+    if pid == os.getpid() and record["run_id"] not in _ACTIVE_RUN_IDS:
+        return True
+    current = process_start(pid)
+    return current == "" or (current is not None and record["process_start"] not in (None, current))
+
+
+def _mark_interrupted(record):
+    stage = record["stages"][-1]
+    if stage["state"] == "running":
+        stage["state"] = "interrupted"
+    record.update(state="interrupted", finished_at=record["last_progress_at"])
+
+
+def _timestamp(seconds):
+    return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _public_run(record, now):
+    state = record["state"]
+    stages = []
+    for row in record["stages"]:
+        name, result = row["stage"], row["state"]
+        if name not in STAGES or result not in TERMINAL | {"running", "skipped"}:
+            raise ValueError("Invalid WeChat collection stage")
+        progress = row["progress"]
+        if progress is not None:
+            if progress["unit"] not in UNITS:
+                raise ValueError("Invalid WeChat collection progress unit")
+            counts = {key: progress[key] for key in ("completed", "total", "failed")}
+            if any(type(value) is not int or value < 0 for value in counts.values()):
+                raise ValueError("Invalid WeChat collection counts")
+            progress = {"unit": progress["unit"], **counts}
+        stages.append({"stage": name, "state": result, "started_at": _timestamp(row["started_at"]),
+                       "progress": progress})
+    last = stages[-1]
+    if state == "running" and now - record["last_progress_at"] >= STAGES[last["stage"]][1]:
+        state = "stalled"
+    errors = [STAGES[row["stage"]][0] for row in stages if row["state"] in {"partial", "failed"}]
+    error = INTERRUPTED if state == "interrupted" else "; ".join(dict.fromkeys(errors))[:240]
+    end = record["finished_at"] if record["finished_at"] is not None else now
+    return {
+        "run_id": record["run_id"], "trigger": record["trigger"], "state": state,
+        "stage": last["stage"], "started_at": _timestamp(record["started_at"]),
+        "stage_started_at": last["started_at"], "last_progress_at": _timestamp(record["last_progress_at"]),
+        "elapsed_seconds": int(max(0, end - record["started_at"])),
+        "progress": last["progress"], "stages": stages, "error": error or None,
+    }
+
+
+def status(limit=10):
+    now = time.time()
+    active, recent = [], []
+    for path, record in _records():
+        try:
+            if record["state"] == "running" and _interrupted(record):
+                if record["pid"] == os.getpid():
+                    # A terminal write may have landed after our first read.
+                    record = load_json(path)
+                if record["state"] == "running":
+                    _mark_interrupted(record)
+            public = _public_run(record, now)
+            group = active if public["state"] in {"running", "stalled"} else recent
+            group.append((record["started_at"], record["run_id"], public))
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError, OSError):
+            continue
+    active.sort(reverse=True)
+    recent.sort(reverse=True)
+    return {"ok": True, "active_runs": [row[2] for row in active],
+            "last_run": recent[0][2] if recent else None,
+            "recent_runs": [row[2] for row in recent[:limit]]}

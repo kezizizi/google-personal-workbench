@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Set
 
 from config import PROJECTS_JSON, WECHAT_DIR
 from storage import atomic_write_json, load_json
+import wechat_collect_runtime as collect_runtime
 
 RECEIPT_SUFFIX = "_auto_apply.json"
 LEDGER_NAME = ".wechat_auto_apply_ledger.json"
@@ -420,6 +421,7 @@ def execute(
     plan = plan_actions(analyzed.get("proposals") or [], active_cards(), set(applied),
                         source_log=source_log)
     receipt["skipped"] = plan["skipped"]
+    collect_runtime.set_progress("items", len(plan["create"]) + len(plan["append"]))
 
     if not plan["create"] and not plan["append"]:
         _write_receipt(raw_path, receipt)
@@ -446,6 +448,7 @@ def execute(
                if isinstance(row, dict)}
     for index, entry in enumerate(entries):
         row = results.get(index) or {}
+        collect_runtime.advance(failed=bool(row.get("error")) or not row)
         if row.get("error"):
             receipt["failures"].append({
                 "source_key": entry["source_key"],

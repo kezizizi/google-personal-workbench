@@ -492,17 +492,22 @@ class Profiles(unittest.TestCase):
                     package.extractall(Path(tmp) / path.stem)
                     names = package.namelist()
                     if path.name.startswith("workbench-app-"):
-                        assert {"licenses/LICENSE", "licenses/NOTICE"}.issubset(names)
+                        assert {"licenses/LICENSE", "licenses/NOTICE",
+                                "workbench/wechat_collect_runtime.py"}.issubset(names)
+                        app = Path(tmp) / path.stem
                     else:
                         assert {"LICENSE", "NOTICE", "launcher.py", "app/licenses/LICENSE", "app/licenses/NOTICE",
                                 "app/workbench/google_oauth.py",
                                 "app/workbench/google_health.py",
-                                "app/workbench/wechat_auto_apply.py"}.issubset(names)
-                        result = subprocess.run(
-                            [sys.executable, "-c", "import sys; sys.path.insert(0, 'workbench'); import server"],
-                            cwd=Path(tmp) / path.stem / "app", capture_output=True, text=True,
-                            timeout=30)
-                        assert result.returncode == 0, result.stderr
+                                "app/workbench/wechat_auto_apply.py",
+                                "app/workbench/wechat_collect_runtime.py"}.issubset(names)
+                        app = Path(tmp) / path.stem / "app"
+                    result = subprocess.run(
+                        [sys.executable, "-c", "import sys; sys.path.insert(0, 'workbench'); import server"],
+                        cwd=app, capture_output=True, text=True, timeout=30,
+                        env={**os.environ, "WORKBENCH_PROFILE": "portable", "WORKBENCH_MODE": "production",
+                             "WORKBENCH_DATA_DIR": str(Path(tmp) / "data")})
+                    assert result.returncode == 0, result.stderr
                     assert all(not name.endswith(("google_config.json", "wechat_config.json", "dispatch_history.jsonl",
                                                   "_watermark.json", "_attachments_ledger.json")) for name in names)
                     assert "data/" not in names or not any(name.startswith("data/") for name in names if name != "data/")
