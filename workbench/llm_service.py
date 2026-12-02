@@ -129,7 +129,7 @@ def _read_model_error(error, limit):
 
 def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 65,
                                  opener=urllib.request.urlopen, model_name: str = "", *,
-                                 messages=None, tools=None,
+                                 messages=None, tools=None, single_attempt=False,
                                  endpoint="https://generativelanguage.googleapis.com/v1beta") -> Tuple[bool, str, str]:
     key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
     if _GEMINI_COOLDOWN["key_hash"] == key_hash and time.time() < _GEMINI_COOLDOWN["until"]:
@@ -142,14 +142,14 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
             models.append(m)
 
     pinned = next((item["_gemini_model"] for item in reversed(messages or []) if "_gemini_model" in item), "")
-    if pinned:
-        models = [pinned]
+    if pinned or single_attempt:
+        models = [pinned or preferred]
     payload = json.dumps(gemini_payload(prompt_text, messages, tools)).encode("utf-8")
     per_req_timeout = max(25, min(timeout, 65))
     last_err = "未知错误"
     for model in models:
         url = f"{endpoint}/models/{urllib.parse.quote(model.removeprefix('models/'), safe='')}:generateContent"
-        for attempt in range(2):
+        for attempt in range(1 if single_attempt else 2):
             req = urllib.request.Request(
                 url,
                 data=payload,
@@ -165,21 +165,26 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
                 if reply or reply.tool_calls:
                     return True, reply, f"Gemini · {model}"
                 last_err = f"{model} 返回空响应"
+                if tools:
+                    return False, last_err, ""
                 break
             except urllib.error.HTTPError as exc:
-                body = _read_model_error(exc, 300)
-                if tools and tools_rejected(exc.code, body):
+                body = _read_model_error(exc, 4096)
+                error = provider_error(exc.code, body)
+                if tools and not error.error_kind and tools_rejected(exc.code, body):
                     return False, tool_rejection(), ""
-                last_err = f"{provider_error(exc.code)} ({model})"
+                last_err = error
                 if exc.code == 403 and "free tier is not available" in body.lower():
                     _GEMINI_COOLDOWN.update({"key_hash": key_hash, "until": time.time() + 600, "reason": last_err})
                     return False, last_err, ""
-                if exc.code in (404, 429, 500, 502, 503, 504):
+                if not tools and exc.code in (404, 429, 500, 502, 503, 504):
                     break
                 return False, last_err, ""
             except (urllib.error.URLError, ssl.SSLError, OSError) as exc:
                 last_err = f"{model} 请求失败: {exc}"
-                if attempt == 0 and not isinstance(exc, (TimeoutError, socket.timeout)):
+                if tools:
+                    return False, last_err, ""
+                if not single_attempt and attempt == 0 and not isinstance(exc, (TimeoutError, socket.timeout)):
                     time.sleep(0.5)
                     continue
                 break
@@ -231,10 +236,11 @@ def _call_coding_plan_with_model(
             return True, reply, f"CodingPlan · {model}"
         return False, f"CodingPlan ({model}) 返回空响应", ""
     except urllib.error.HTTPError as exc:
-        body = _read_model_error(exc, 300)
-        if tools and tools_rejected(exc.code, body):
+        body = _read_model_error(exc, 4096)
+        error = provider_error(exc.code, body)
+        if tools and not error.error_kind and tools_rejected(exc.code, body):
             return False, tool_rejection(), ""
-        return False, f"{provider_error(exc.code)} ({model})", ""
+        return False, error, ""
     except Exception as exc:
         return False, f"CodingPlan ({model}) 请求失败: {exc}", ""
 
@@ -284,11 +290,13 @@ def _call_chat_endpoint(endpoint, headers, payload, timeout, label, parse_reply)
         request = urllib.request.Request(endpoint, json.dumps(payload).encode(), headers=headers)
         reply = parse_reply(json.loads(_read_model_body(provider_opener(endpoint).open, request, timeout)))
     except urllib.error.HTTPError as exc:
-        if payload.get("tools") and tools_rejected(exc.code, _read_model_error(exc, 4096)):
+        body = _read_model_error(exc, 4096)
+        error = provider_error(exc.code, body)
+        if payload.get("tools") and not error.error_kind and tools_rejected(exc.code, body):
             return False, tool_rejection(), ""
         if exc.code >= 500:
             return False, f"模型服务暂时异常（HTTP {exc.code}），请稍后重试。", ""
-        return False, provider_error(exc.code), ""
+        return False, error, ""
     except (TimeoutError, socket.timeout):
         return False, "连接主力模型超时，请检查网络后重试。", ""
     except urllib.error.URLError as exc:
@@ -329,6 +337,7 @@ def call_llm_with_meta(
     *,
     messages=None,
     tools=None,
+    single_attempt=False,
 ) -> Tuple[bool, str, str]:
     """Call the configured model. Tool turns and capability errors use ModelReply."""
     global _last_llm_status
@@ -340,7 +349,8 @@ def call_llm_with_meta(
     if tools:
         options["tools"] = tools
     try:
-        ok, output, label = _route_llm(prompt_text, timeout, prefer_model, target, **options)
+        ok, output, label = _route_llm(prompt_text, timeout, prefer_model, target,
+                                      single_attempt=single_attempt, **options)
     except (OSError, ValueError):
         ok, output, label = False, "无法读取模型配置或凭据，请检查设置", ""
     checkpoint()
@@ -354,7 +364,7 @@ def call_llm_with_meta(
     return ok, output, label
 
 
-def _route_llm(prompt_text, timeout, prefer_model, target, **options):
+def _route_llm(prompt_text, timeout, prefer_model, target, *, single_attempt=False, **options):
     if TEST_MODE:
         return False, "使用隔离实例的本地模板", ""
     from onboarding import credential_names, generate_for_provider, model_key_optional, settings
@@ -364,6 +374,8 @@ def _route_llm(prompt_text, timeout, prefer_model, target, **options):
     if chosen and model and (chosen in credential_names()
                              or model_key_optional(chosen, preferences.get("custom_api"))):
         target.update(provider=chosen, model=model)
+        if chosen == "Gemini" and single_attempt:
+            options["single_attempt"] = True
         return generate_for_provider(chosen, model, prompt_text, min(timeout, 65), **options)
     # Ambient environment credentials are never treated as configuration: the
     # assistant only calls the model the user configured on the settings page.

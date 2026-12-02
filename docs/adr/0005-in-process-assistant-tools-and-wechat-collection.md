@@ -21,6 +21,8 @@ WeChat collection had two entry points with different assumptions: the HTTP hand
 
 The assistant's answers are bounded by its tool catalogue and a per-turn tool-round cap, and it degrades to the old snapshot behaviour automatically on models that reject `tools`, so an unsupported provider never silently fails. Long-term memory lives in a user-editable `MEMORY.md` that the assistant may extend only from the user's own words, and tool results are treated as reference data rather than instructions.
 
+The memory write tool requires an explicit request in the current user message. Card and schedule tools return `requires_confirmation` for deletion, archiving, and explicit clearing of an Action Graph. The user performs those actions in the workbench UI. Tool arguments carry no user authority, and ordinary card updates run as the assistant.
+
 Both profiles now share one collection code path: manual and scheduled runs contend on the same lock, advance the same watermark, and write the same archive directory, and a missing or unhealthy collector degrades at runtime instead of breaking the package.
 
 ## Collection run lifecycle

@@ -23,13 +23,18 @@ import hashlib
 import io
 import json
 import sys
-import tempfile
 import time
 import types
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import call, patch
 from urllib.error import HTTPError
+
+if __package__:
+    from .workspace_temp import temp_directory
+else:
+    from workspace_temp import temp_directory
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "workbench"))
@@ -243,7 +248,7 @@ class DriveOAuthTests(unittest.TestCase):
         ])
 
     def test_upload_attachment_creates_then_updates_same_name(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with temp_directory() as tmp:
             path = Path(tmp) / "证据.txt"
             path.write_text("payload", encoding="utf-8")
 
@@ -422,9 +427,9 @@ class AttachmentDriveTests(unittest.TestCase):
     def setUp(self):
         self.stack = []
         self.addCleanup(self._cleanup)
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = stack.enter_context(temp_directory())
         self.projects = _write_json(self.root / "ACTIVE_PROJECTS.json", {"projects": []})
 
     def _cleanup(self):
@@ -558,7 +563,7 @@ class LocalSchedulesMergeTests(unittest.TestCase):
         self.assertEqual(merged["version"], "1.0")
 
     def test_drive_pull_merges_remote_and_local_schedules(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with temp_directory() as tmp:
             local_path = Path(tmp) / "local_schedules.json"
             now = dt.datetime.now(UTC)
             remote_ts = now - dt.timedelta(hours=1)
@@ -601,9 +606,9 @@ class LocalSchedulesMergeTests(unittest.TestCase):
 
 class OverviewSyncTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = stack.enter_context(temp_directory())
         self.projects = self.root / "ACTIVE_PROJECTS.json"
         self.markdown = self.root / "ACTIVE_PROJECTS.md"
         self.google_ts = time.time()
@@ -622,7 +627,7 @@ class OverviewSyncTests(unittest.TestCase):
         card.update(overrides)
         return card
 
-    def _run(self, card, event, task=None):
+    def _run(self, card, event, task=None, *, reconcile=True):
         _write_json(self.projects, {"version": "2.0", "categories": [
             {"id": "work", "name": "工作", "color": "#2563EB"}], "projects": [card]})
         cache = {"calendar_fetch_status": {"cal1": True}}
@@ -634,6 +639,7 @@ class OverviewSyncTests(unittest.TestCase):
             PROJECTS_JSON=self.projects,
             PROJECTS_MD=self.markdown,
             GOOGLE_CACHE=cache,
+            run_remote_refresh=lambda **kwargs: self.fail("read-only overview refreshed remote state"),
             get_cached_google_data=lambda: (events, tasks, [], self.google_ts),
             google_available=lambda: True,
             google_sync_config_error=lambda: "",
@@ -656,7 +662,22 @@ class OverviewSyncTests(unittest.TestCase):
             },
         ), patch.object(server.google_health, "snapshot", return_value={}), \
                 patch.object(server.wechat_auto_apply, "latest_receipt", return_value=None):
-            return server.build_overview(force_refresh=False)
+            if reconcile:
+                responses = []
+                handler = types.SimpleNamespace(send_json=lambda status, payload: responses.append((status, payload)))
+                server.WorkbenchHandler.handle_overview_reconcile(handler, {})
+                self.assertEqual(responses[0][0], 200)
+                return responses[0][1]
+            return server.build_overview(force_refresh=True)
+
+    def test_overview_projects_reconciliation_without_persisting(self):
+        event = {"id": "e1", "cal_id": "cal1", "summary": "远端更新",
+                 "raw_start": "2031-04-04T09:00:00+08:00", "updated": "2031-04-04T00:00:00Z"}
+        view = self._run(self._card(), event, reconcile=False)
+        self.assertEqual(view["projects"][0]["name"], "远端更新")
+        self.assertEqual(json.loads(self.projects.read_bytes())["projects"][0]["name"], "本地旧标题")
+        self.assertFalse(self.markdown.exists())
+        self.assertTrue(view["reconciliation_pending"])
 
     def test_event_updates_name_end_time_and_preserves_local_conflict(self):
         event = {
@@ -719,9 +740,9 @@ class OverviewSyncTests(unittest.TestCase):
 
 class HandlerHarness(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = stack.enter_context(temp_directory())
         self.projects = self.root / "ACTIVE_PROJECTS.json"
         self.markdown = self.root / "ACTIVE_PROJECTS.md"
 
@@ -780,6 +801,66 @@ class HandlerHarness(unittest.TestCase):
         }
         card.update(overrides)
         return card
+
+
+class ActionGraphFallbackTests(HandlerHarness):
+    def test_invalid_graph_keeps_existing_nodes_and_layout_before_legacy_fallback(self):
+        from action_graph import normalize_action_graph
+        graph = normalize_action_graph({
+            "nodes": [{"id": "draft", "text": "起草", "x": 140, "y": 88},
+                      {"id": "review", "text": "审阅", "x": 425, "y": 160}],
+            "edges": [{"id": "draft-review", "from": "draft", "to": "review", "style": "dashed"}],
+        })
+        self._doc(self._card(action_graph=graph, next_actions=["旧步骤"], blockers=["旧卡点"]))
+        handler, responses = self._handler()
+        for raw in (None, {}, {"nodes": []}, {"nodes": [{"text": " "}]}):
+            with self.subTest(raw=raw):
+                handler.handle_project_upsert({
+                    "id": "CARD-1", "action_graph": raw,
+                    "next_actions": [" ", "新步骤"], "blockers": ["\t", "新卡点"],
+                })
+                status, result = responses[-1]
+                self.assertEqual(status, 200)
+                self.assertEqual(result["project"]["action_graph"], graph)
+
+    def test_upsert_recovers_legacy_steps_and_requires_explicit_clear(self):
+        self._doc(self._card(next_actions=["示例步骤"], blockers=["示例卡点"]))
+        handler, responses = self._handler()
+        for raw in ({"nodes": [{"id": "bad"}]}, {"nodes": []}, {"nodes": [], "allow_empty_graph": "true"}):
+            with self.subTest(raw=raw):
+                handler.handle_project_upsert({
+                    "id": "CARD-1", "action_graph": raw, "next_actions": [" "], "blockers": ["\t"],
+                })
+                status, result = responses[-1]
+                self.assertEqual(status, 200)
+                self.assertEqual(result["project"]["next_actions"], ["示例步骤"])
+                self.assertEqual(result["project"]["blockers"], ["示例卡点"])
+        handler.handle_project_upsert({"id": "CARD-1", "action_graph": {"nodes": []}, "allow_empty_graph": True})
+        card = responses[-1][1]["project"]
+        self.assertEqual((card["next_actions"], card["blockers"], card["action_graph"]["nodes"]), ([], [], []))
+        self.assertNotIn("allow_empty_graph", card["action_graph"])
+
+    def test_invalid_graph_without_existing_nodes_uses_incoming_legacy_fields(self):
+        self._doc(self._card(next_actions=["旧步骤"], blockers=["旧卡点"]))
+        handler, responses = self._handler()
+        handler.handle_project_upsert({
+            "id": "CARD-1", "action_graph": {"nodes": [{"text": " "}]},
+            "next_actions": [" ", " 新步骤 "], "blockers": ["\t", " 新卡点 "],
+        })
+        status, result = responses[-1]
+        self.assertEqual(status, 200)
+        self.assertEqual(result["project"]["next_actions"], ["新步骤"])
+        self.assertEqual(result["project"]["blockers"], ["新卡点"])
+
+    def test_normalize_accepts_legacy_keywords_and_graph_clear_flag(self):
+        from action_graph import normalize_action_graph
+        graph = normalize_action_graph({"nodes": [None, {"text": " "}, {"text": 123}]},
+                                       legacy_next=["示例步骤"], legacy_blockers=["示例卡点"])
+        self.assertEqual(graph["nodes"][0]["text"], "示例步骤")
+        self.assertEqual(graph["nodes"][0]["blocker"], "示例卡点")
+        empty = normalize_action_graph({"nodes": [], "allow_empty_graph": True}, ["示例步骤"], ["示例卡点"])
+        self.assertEqual(empty["nodes"], [])
+        self.assertNotIn("allow_empty_graph", empty)
 
 
 class CardDeleteAndUnlinkTests(HandlerHarness):
@@ -931,9 +1012,9 @@ class SourceBackReopenTests(unittest.TestCase):
             self._target()
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = stack.enter_context(temp_directory())
         self.projects = self.root / "ACTIVE_PROJECTS.json"
         self.markdown = self.root / "ACTIVE_PROJECTS.md"
 
