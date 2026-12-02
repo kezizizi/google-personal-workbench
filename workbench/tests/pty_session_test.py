@@ -274,6 +274,20 @@ raise SystemExit(7)
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0], ["taskkill", "/T", "/F", "/PID", "234"])
 
+    @unittest.skipUnless(os.name == "nt", "ConPTY cleanup is Windows-specific")
+    def test_close_kills_live_tree_and_closes_pseudoconsole(self):
+        from pty_backend import PtyProcess
+
+        backend = Mock(pid=321)
+        backend.exit_code.return_value = None
+        backend.close_console = Mock()
+        backend.close = Mock()
+        with patch("pty_backend.terminate_windows_tree") as kill:
+            PtyProcess(backend).close()
+        kill.assert_called_once_with(321)
+        backend.close_console.assert_called_once_with()
+        backend.close.assert_called_once_with()
+
 
 class SessionTests(unittest.TestCase):
     def setUp(self):
@@ -286,6 +300,11 @@ class SessionTests(unittest.TestCase):
         self.workspace.mkdir()
         self.manager = SessionManager(self.root, idle_after=0.2, allow_test_processes=True)
         self.addCleanup(self.manager.shutdown)
+
+    def enterContext(self, context):
+        value = context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        return value
 
     def await_state(self, session_id, state):
         def matching():
@@ -449,7 +468,7 @@ if len(sys.argv) > 2:
         persisted = self.manager.root / first_id / "meta.json"
         self.assertEqual(json.loads(persisted.read_text(encoding="utf-8")), finished)
 
-    def test_turn_keeps_early_native_id_and_updates_partial_receipt(self):
+    def test_headless_finish_keeps_native_id_and_final_receipt(self):
         script = """
 import time
 from pathlib import Path
@@ -466,9 +485,10 @@ print("x" * (150 * 1024))
         )
         session_id = session["session_id"]
         try:
-            partial = self.await_state(session_id, "idle")["receipts"]["1"]
-            self.assertEqual(partial["progress"], "initial")
-            self.assertEqual(partial["next_action"], "")
+            time.sleep(0.3)
+            running = self.manager.get_session(session_id)
+            self.assertEqual(running["state"], "running")
+            self.assertEqual(running["receipts"], {})
         finally:
             (self.workspace / "finish").touch()
         done = self.await_state(session_id, "done")
@@ -511,15 +531,21 @@ print("- 本次进展：answered")
         finally:
             self.manager.interrupt_session(session_id)
 
-    def test_quiet_process_is_idle_then_interrupted(self):
+    def test_quiet_headless_process_stays_running_then_interrupted(self):
         session = self.manager.start_session(
             "Example", self.workspace, mode="headless",
             argv=[PYTHON, "-u", "-c", "import time; print('ready'); time.sleep(60)"],
         )
         session_id = session["session_id"]
+        meta_path = self.manager.root / session_id / "meta.json"
+        before = meta_path.stat().st_mtime_ns
+        from artifact_discovery import diff_workspace_artifacts as discover_artifacts
+        with patch("session_manager.diff_workspace_artifacts", wraps=discover_artifacts) as discover:
+            time.sleep(0.4)
+            discover.assert_not_called()
+        self.assertEqual(meta_path.stat().st_mtime_ns, before)
+        self.assertEqual(self.manager.get_session(session_id)["state"], "running")
         try:
-            self.await_state(session_id, "idle")
-        finally:
             if os.name == "nt":
                 # The restricted Windows test token denies taskkill's system
                 # process enumeration. This child has no descendants.
@@ -527,8 +553,152 @@ print("- 本次进展：answered")
                     self.assertTrue(self.manager.interrupt_session(session_id))
             else:
                 self.assertTrue(self.manager.interrupt_session(session_id))
-        self.await_state(session_id, "interrupted")
+        finally:
+            self.await_state(session_id, "interrupted")
         self.assertFalse(self.manager.interrupt_session(session_id))
+
+    def test_session_receipt_reconciles_once_to_action_card(self):
+        import dispatch_adapters
+
+        projects = self.root / "projects.json"
+        projects.write_text(json.dumps({"projects": [{
+            "id": "P-RECEIPT", "name": "Receipt", "status": "in_progress",
+            "action_graph": {"nodes": [{"id": "N1", "text": "Check", "status": "todo"}], "edges": []},
+        }]}), encoding="utf-8")
+        script = "print('[回执｜完成]'); print('- 本次进展：完成核查'); print('done')"
+        with patch.multiple(
+            dispatch_adapters, PROJECTS_JSON=projects,
+            PROJECTS_MD=self.root / "projects.md",
+            _RECEIPT_LEDGER_PATH=self.root / "receipt-ledger.json",
+        ), patch.object(dispatch_adapters, "sync_projects_to_drive_async") as sync:
+            session = self.manager.start_session(
+                "Codex", self.workspace, mode="headless", argv=[PYTHON, "-u", "-c", script],
+                project_id="P-RECEIPT", node_ids=["N1"],
+            )
+            self.await_state(session["session_id"], "done")
+        card = json.loads(projects.read_text(encoding="utf-8"))["projects"][0]
+        self.assertEqual(card["status"], "needs_verification")
+        self.assertEqual(sum("完成核查" in line for line in card["completed"]), 1)
+        done = self.manager.get_session(session["session_id"])
+        self.assertEqual(done["receipt_reconciliations"]["1"]["status"], "applied")
+        sync.assert_called_once_with()
+
+    def test_reader_stop_failure_preserves_orphan_and_api_cancel_retries(self):
+        from server import CSRF_TOKEN
+
+        child = Mock(pid=4401)
+        child.exit_code.return_value = None
+        child.read.side_effect = [b"session_id: native-orphan\n", OSError("read failed")]
+        child.terminate.side_effect = OSError("access denied")
+        with patch("session_manager.PtyProcess.spawn", return_value=child), \
+                patch("session_manager.process_identity", return_value="identity-4401"):
+            session = self.manager.start_session(
+                "Example", self.workspace, argv=[PYTHON],
+                resume_argv=[PYTHON, "-u", "-c", "print('resumed')"],
+            )
+        session_id = session["session_id"]
+        blocked = eventually(lambda: manager_session if (
+            manager_session := self.manager.get_session(session_id)
+        )["state"] == "interrupted" and manager_session.get("orphaned") else None)
+        self.assertEqual((blocked["pid"], blocked["process_identity"]),
+                         (4401, "identity-4401"))
+        self.assertIn("manual", blocked["error"].lower())
+
+        httpd = self.start_http_server()
+
+        def post(path, body):
+            conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
+            try:
+                conn.request("POST", path, json.dumps(body), {
+                    "X-CSRF-Token": CSRF_TOKEN, "Content-Type": "application/json",
+                })
+                with conn.getresponse() as response:
+                    return response.status, json.loads(response.read())
+            finally:
+                conn.close()
+
+        blocked_continue = post(f"/api/sessions/{session_id}/continue", {"prompt": "resume"})
+        self.assertEqual(blocked_continue[0], 409, blocked_continue[1])
+        self.assertEqual(blocked_continue[1]["code"], "conflict")
+        preserved = self.manager.get_session(session_id)
+        self.assertEqual((preserved["pid"], preserved["process_identity"]),
+                         (4401, "identity-4401"))
+        self.assertTrue(preserved["orphaned"])
+
+        with patch("session_manager.stop_recovered_process") as stop:
+            self.assertEqual(post(f"/api/sessions/{session_id}/cancel", {}),
+                             (200, {"ok": True, "interrupted": True}))
+        stop.assert_called_once_with(4401, "identity-4401")
+        cleared = self.manager.get_session(session_id)
+        self.assertIsNone(cleared["pid"])
+        self.assertIsNone(cleared["process_identity"])
+        self.assertFalse(cleared.get("orphaned", False))
+        child.terminate.side_effect = None
+        child.exit_code.return_value = 0
+        eventually(lambda: self.manager.get_session(session_id)["finished_at"] is not None)
+
+        self.assertEqual(post(f"/api/sessions/{session_id}/continue", {"prompt": "resume"})[0], 200)
+        resumed = self.await_state(session_id, "done")
+        self.assertIn("resumed", resumed["last_summary"])
+
+    def test_collect_exit_timeout_preserves_orphan_pid(self):
+        release = threading.Event()
+        child = Mock(pid=4402)
+        child.exit_code.return_value = None
+
+        def read(size):
+            release.wait(10)
+            return b""
+
+        child.read.side_effect = read
+        child.terminate.side_effect = OSError("access denied")
+        with patch("session_manager.PtyProcess.spawn", return_value=child), \
+                patch("session_manager.process_identity", return_value="identity-4402"):
+            session = self.manager.start_session("Example", self.workspace, argv=[PYTHON])
+        session_id = session["session_id"]
+        release.set()
+        blocked = eventually(lambda: manager_session if (
+            manager_session := self.manager.get_session(session_id)
+        )["state"] == "interrupted" and manager_session.get("orphaned") else None, timeout=8)
+        self.assertEqual(blocked["pid"], 4402)
+        self.assertEqual(blocked["process_identity"], "identity-4402")
+        self.assertIn("manual", blocked["error"].lower())
+        with patch("session_manager.stop_recovered_process") as stop:
+            self.assertTrue(self.manager.interrupt_session(session_id))
+        stop.assert_called_once_with(4402, "identity-4402")
+        self.assertIsNone(self.manager.get_session(session_id)["pid"])
+
+    def test_termination_failure_keeps_pid_for_retry_and_marks_orphaned(self):
+        from session_manager import SessionManager
+
+        release = threading.Event()
+        child = Mock(pid=4242)
+        child.exit_code.return_value = None
+        child.read.side_effect = lambda size: release.wait(10) or b""
+        child.terminate.side_effect = OSError("access denied")
+        manager = SessionManager(self.root, idle_after=60, allow_test_processes=True)
+        self.addCleanup(manager.shutdown)
+        with patch("session_manager.PtyProcess.spawn", return_value=child), \
+                patch("session_manager.process_identity", return_value="identity-4242"):
+            session = manager.start_session("Example", self.workspace, argv=[PYTHON])
+        session_id = session["session_id"]
+        with self.assertRaisesRegex(OSError, "access denied"):
+            manager.interrupt_session(session_id)
+        blocked = manager.get_session(session_id)
+        self.assertEqual(blocked["state"], "interrupted")
+        self.assertEqual(blocked["pid"], 4242)
+        self.assertEqual(blocked["process_identity"], "identity-4242")
+        self.assertTrue(blocked["orphaned"])
+        self.assertIn("manual", blocked["error"].lower())
+
+        child.terminate.side_effect = None
+        self.assertTrue(manager.interrupt_session(session_id))
+        child.exit_code.return_value = 0
+        release.set()
+        finished = eventually(lambda: manager.get_session(session_id)
+                              if manager.get_session(session_id)["state"] == "interrupted"
+                              and manager.get_session(session_id)["pid"] is None else None)
+        self.assertFalse(finished.get("orphaned", False))
 
     def test_nonzero_exit_and_restart_recovery(self):
         from session_manager import SessionManager
@@ -549,7 +719,30 @@ print("- 本次进展：answered")
         self.assertIn(b"stale-id", recovered.read_log_tail(session_id))
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["state"], "interrupted")
 
-    def test_restart_stops_saved_process_before_allowing_resume(self):
+    def test_recovery_observe_failure_forces_interrupted_on_disk(self):
+        from session_manager import SessionManager
+
+        session = self.manager.start_session(
+            "Codex", self.workspace, mode="headless",
+            argv=[PYTHON, "-u", "-c", "print('recover me')"],
+        )
+        session_id = session["session_id"]
+        meta = self.await_state(session_id, "done")
+        meta.update(state="running", pid=None, process_identity=None)
+        path = self.manager.root / session_id / "meta.json"
+        path.write_text(json.dumps(meta), encoding="utf-8")
+        with patch.object(SessionManager, "_observe", side_effect=RuntimeError("observe boom")):
+            recovered = SessionManager(self.root, allow_test_processes=True)
+        saved = recovered.get_session(session_id)
+        self.assertEqual(saved["state"], "interrupted")
+        self.assertIsNone(saved["pid"])
+        self.assertIn("observe boom", saved["error"])
+        self.assertIn("recovery", saved["error"].lower())
+        persisted = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["state"], "interrupted")
+        self.assertIsNone(persisted["pid"])
+
+    def test_restart_recovery_failure_does_not_stay_running(self):
         from session_manager import SessionManager
 
         session = self.manager.start_session(
@@ -558,33 +751,44 @@ print("- 本次进展：answered")
         )
         session_id = session["session_id"]
         meta = self.await_state(session_id, "done")
-        options = {"start_new_session": True} if os.name != "nt" else {}
+        options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
+                   else {"start_new_session": True})
         with subprocess.Popen([PYTHON, "-c", "import time; time.sleep(60)"], **options) as child:
             try:
-                meta.update(state="running", pid=child.pid)
+                meta.update(state="running", pid=child.pid, process_identity=None)
                 path = self.manager.root / session_id / "meta.json"
                 path.write_text(json.dumps(meta), encoding="utf-8")
                 with self.assertLogs("workbench", level="ERROR"), patch(
                     "session_manager.stop_recovered_process", side_effect=PermissionError,
                 ):
-                    blocked = SessionManager(self.root, allow_test_processes=True)
-                with self.assertRaisesRegex(RuntimeError, "Previous dispatch process"):
-                    blocked.continue_session(session_id, "too early")
-                waiter = threading.Thread(target=child.wait, daemon=True)
-                waiter.start()
-                if os.name == "nt":
-                    # The restricted test token cannot enumerate trees via taskkill.
-                    with patch("pty_backend.terminate_windows_tree", side_effect=lambda pid: child.kill()) as kill:
-                        recovered = SessionManager(self.root, allow_test_processes=True)
-                    kill.assert_called_once_with(child.pid)
-                else:
                     recovered = SessionManager(self.root, allow_test_processes=True)
-                self.assertEqual(recovered.get_session(session_id)["state"], "interrupted")
-                waiter.join(2)
-                self.assertIsNotNone(child.returncode)
+                blocked = recovered.get_session(session_id)
+                self.assertEqual(blocked["state"], "interrupted")
+                self.assertIsNone(blocked["pid"])
+                self.assertIsNone(blocked["process_identity"])
+                self.assertIn("manual", blocked["error"].lower())
+                self.assertIsNone(child.poll())
             finally:
                 if child.poll() is None:
                     child.kill()
+
+    def test_recovered_process_without_identity_is_not_killed(self):
+        from pty_backend import stop_recovered_process
+
+        with patch("pty_backend.terminate_windows_tree") as kill:
+            with self.assertRaisesRegex(ValueError, "manual"):
+                stop_recovered_process(43210, None)
+        kill.assert_not_called()
+
+    def test_posix_recovered_process_refuses_unverifiable_current_identity(self):
+        import pty_backend
+
+        with patch.object(pty_backend.os, "name", "posix"), \
+                patch.object(pty_backend, "process_identity", return_value=None), \
+                patch.object(pty_backend.os, "killpg", create=True) as killpg:
+            with self.assertRaisesRegex(ValueError, "(?i)manual"):
+                pty_backend.stop_recovered_process(43211, "saved-identity")
+        killpg.assert_not_called()
 
     @unittest.skipUnless(shutil.which("git"), "git is required for an isolated worktree")
     def test_detached_worktree_is_session_specific(self):
