@@ -109,7 +109,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 - **判定**：每个候选卡独立计算置信度，`≥0.80` 自动绑定，单文件最多 3 张卡，多余的记 `overflow` 待审；有候选但不达标记 `pending`；无候选记 `unmatched`。一个文件可同时绑多张卡。
 - **写入范围**：只把本机路径追加进 `project["attachments"]`（去重），不改 `workspace_dir`、不写进展。改完立即渲染 `ACTIVE_PROJECTS.md` 并推一次 Drive，失败仅记日志。
 - **幂等**：以文件 sha256 为键记 `02_inbox/wechat/_bindings.json`，已处理即跳过；仅当原目标卡全部归档/删除时才允许重新判定。
-- **失败隔离**：LLM 超时、无 Key、JSON 解析失败都不进采集 `errors`、不阻塞水位线推进，只在台账 run 记录与采集 summary 的 `binding_summary` 中留痕。
+- **失败隔离**：LLM 超时、无 Key、JSON 解析失败记入绑定台账、采集回执的 `binding_summary` 和采集运行日志。运行日志写入失败时输出告警，水位线继续按原规则推进。
 - **台账清理**：滚动保留最近 20 次采集或 30 天（先到者为准），不上传 Drive。
 - **手动回退**：智能导入弹窗「回退本期自动绑定」按钮先调 `preview` 展示影响面，确认后撤销本批 `source=auto` 的绑定：从对应卡片 `attachments` 移除路径、台账回到 `pending`（有候选）或 `unmatched`（无候选），台账与 run 记录标记 `rolled_back_at`，因此**下次采集会重新判定**这批文件。人工绑定、别批仍引用的路径不动；同批再点一次返回 `already`。
 
@@ -132,6 +132,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | `/api/orca/status` | 强制刷新并探测 Orca CLI、桌面运行时及本机已安装 Agent 状态 |
 | `/api/orca/models?refresh=0\|1` | 返回各 Orca Agent 的启动模型与思考强度目录（`refresh=1` 强制重新自动发现） |
 | `/api/wechat/recent-logs` | 获取最近 5 份非隔离区微信增量日志路径 |
+| `/api/wechat/collect/status?limit=N` | 只读查询微信采集运行态及最近结束的轮次，默认 10 条、最多 20 条，见 [接口契约](docs/wechat-collect-status.md) |
 | `/api/attachments/bindings?status=pending,unmatched|all` | 读取文件→事务卡绑定台账（含状态计数、最近 run 记录与卡片名映射），供后续拖拽面板使用 |
 | `/api/dispatch/history?project_id=...` | 查询全局或指定卡片的派单历史 |
 
@@ -142,7 +143,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | `/api/categories/upsert` | 新增或重命名所属分类 |
 | `/api/source/update` | 修改左栏日程或 Google Task（标题、时间、地点、四段备注），同步回写绑定卡片 |
 | `/api/tasks/complete` | 勾选完成 Google Task 并联动更新绑定卡片 |
-| `/api/collect/wechat` | 加锁执行 `scripts/wechat_collector.py` 增量采集微信 |
+| `/api/wechat/collect`、`/api/collect/wechat` | 加锁执行微信增量采集及适用的自动后续流程 |
 | `/api/wechat/analyze-proposals` | 用 LLM 分析指定微信增量 `.md`，输出新建或追加（`mode: "append"`）候选卡 |
 | `/api/llm/parse-text-proposals` | 粘贴任意通知/聊天文本由 LLM 拆出候选卡 |
 | `/api/wechat/adopt-proposals` | 采纳候选卡，批量创建日历/Task 或追加至已有卡片 |
