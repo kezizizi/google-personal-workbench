@@ -2,10 +2,14 @@
 import json
 import os
 import sys
-import tempfile
 from urllib.error import URLError
 import threading
 import unittest
+
+if __package__:
+    from .workspace_temp import temp_directory
+else:
+    from workspace_temp import temp_directory
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -17,7 +21,6 @@ import dispatch_adapters as adapters
 import dispatch_history
 import workbench_mcp as mcp
 import onboarding
-import orca_service
 import server
 
 
@@ -25,7 +28,7 @@ class Batch2Tests(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
-        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.root = Path(stack.enter_context(temp_directory()))
         self.projects = self.root / "projects.json"
         stack.enter_context(patch.multiple(
             adapters, PROJECTS_JSON=self.projects,
@@ -133,16 +136,6 @@ class Batch2Tests(unittest.TestCase):
             for body in ({"prompt": 5}, {"prompt": "Check", "agents": "Codex"},
                          {"prompt": "Check", "agents": [5]}):
                 self.assertEqual(send(body)[0], 400)
-
-    def test_unified_portable_orca_opt_in(self):
-        with patch.object(orca_service, "PORTABLE", True), \
-                patch.object(onboarding, "settings", return_value={"orca": False}) as settings, \
-                patch.object(orca_service, "get_orca_bin", return_value=None) as binary:
-            self.assertEqual(adapters.dispatch_unified({"channel": "orca", "prompt": "Check"})[0], 400)
-            binary.assert_not_called()
-            settings.return_value = {"orca": True}
-            self.assertEqual(adapters.dispatch_unified({"channel": "orca", "prompt": "Check"})[0], 500)
-            binary.assert_called_once()
 
     def test_mcp_client_config(self):
         for frozen, compiled in ((False, False), (True, False), (False, True)):

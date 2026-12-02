@@ -40,7 +40,6 @@ Windows 发行包启动与 Google 配置见 [发行版使用说明](RELEASE_READ
 │   ├── storage.py                 # 原子 JSON 读写、四段备注解析/格式化、MD 渲染、附件与 Skills 扫描
 │   ├── google_sync.py             # Google Calendar / Tasks / Drive 读写与异步回写
 │   ├── llm_service.py             # LLM 统一路由（Gemini REST -> Bohrium Coding Plan -> CLI）、Prompt 与拆卡
-│   ├── orca_service.py            # Orca 本地执行底座状态探测与直发派单（Git / 普通目录双模式）
 │   ├── system_picker.py           # Windows 原生文件/文件夹选择器（PowerShell STA）与资源管理器打开
 │   ├── static/                    # 原生前端（index.html / styles.css / app.js）
 │   ├── tests/smoke_test.py        # 6 项端到端与语法/模块冒烟测试
@@ -89,7 +88,6 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | [google_sync.py](workbench/google_sync.py) | `fetch_google_data`, `sync_projects_to_drive_async`, `sync_dispatch_logs_to_drive_async`, `sync_source_back_async` | 聚合 14 天日程与 Tasks、双向写回、Drive 同步与 `05_dispatch_logs` 自动建目录同步 |
 | [llm_service.py](workbench/llm_service.py) | `call_gemini_cli`, `call_gemini_rest_api`, `call_coding_plan_api`, `prefilter_skills`, `analyze_text_to_proposals` | 统一 LLM 入口（Gemini REST 失败自动切换 Bohrium Coding Plan）、Skills 两阶段初筛（最多 14 个）、微信/粘贴文本拆卡 |
 | [attachment_binder.py](workbench/attachment_binder.py) | `run_binding`, `decide`, `parse_binding_response`, `list_binding_entries`, `apply_manual_binding` | 采集文件 → 事务卡 LLM 自动绑定：置信度判定、幂等台账、人工补绑 |
-| [orca_service.py](workbench/orca_service.py) | `get_orca_status`, `send_orca_dispatch`, `detect_workspace_mode` | 探测 Orca 运行时与已安装 CLI Agent，按 Git / 普通目录双模式注册工作区并直发拉起 `Codex` / `Antigravity` / `DeepSeek` |
 | [system_picker.py](workbench/system_picker.py) | `pick_folder_dialog`, `pick_files_dialog`, `open_in_explorer` | Loopback 限定的 Windows 原生文件夹/多文件选择框及资源管理器定位 |
 | [server.py](workbench/server.py) | `WorkbenchHandler`, `build_overview`, `_normalize_iso_datetime` | HTTP 静态资源托管与全部 REST API 路由 |
 
@@ -116,11 +114,8 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 ### 3.5 多 Agent 派单与历史沉淀
 
 - **派单通道**：
-  - `orca`（直发 Orca 本地执行底座：支持 `Codex`、`Antigravity`、`DeepSeek`，自动识别 Git 仓库与普通本地目录，不拷贝文件、不额外 `git init`。**直发目标以界面选定的「主导 Agent」为准，主导不受支持时直接报错提示，不再默认回落到 `Codex`**）
   - `direct_chat`（复制任务包直贴本机 Agent 聊天框，直读工作区）
-- **Orca 启动模型与思考强度（逐 Agent）**：Orca 通道给每个已勾选且受支持的 Agent 各一行「启动模型 + 思考强度」，各自记住、切换主导不丢；直发时取主导 Agent 的设置拼成 `--model` / `--effort`（`--effort` 依赖 `--model`，未选模型时不传）。模型目录来自 `workbench/orca_models.json`，按 mtime 热加载，改完点「刷新模型目录」即时生效。
 - **强度归属按 Agent 区分**：`effort_mode=model` 表示强度已含在模型名里（Antigravity 的 `gemini-4-argon-medium`、DeepSeek），页面只给模型下拉、不再多一个强度框，也不传 `--effort`；`effort_mode=separate` 才会单独选强度（Codex 的 `supported_reasoning_levels`）。未配置时自动判断：模型都带 efforts 就分开选，否则随模型。
-- **模型自动发现**：`discover.type=command` 调 Agent 命令（Antigravity 走 `agy models`，默认缓存 6 小时）；`discover.type=file_json` 读本地模型缓存（Codex 读 `~/.codex/models_cache.json`，取 `slug` / `display_name` / `supported_reasoning_levels`）。都支持「自定义模型 ID」直接填新模型，不需要改代码或重启。目录见 `GET /api/orca/models?refresh=1`。
 
 ---
 
@@ -129,12 +124,11 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 ### GET 接口
 | 路径 | 说明 |
 | :--- | :--- |
-| `/api/orca/status` | 强制刷新并探测 Orca CLI、桌面运行时及本机已安装 Agent 状态 |
-| `/api/orca/models?refresh=0\|1` | 返回各 Orca Agent 的启动模型与思考强度目录（`refresh=1` 强制重新自动发现） |
 | `/api/wechat/recent-logs` | 获取最近 5 份非隔离区微信增量日志路径 |
 | `/api/wechat/collect/status?limit=N` | 只读查询微信采集运行态及最近结束的轮次，默认 10 条、最多 20 条，见 [接口契约](docs/wechat-collect-status.md) |
 | `/api/attachments/bindings?status=pending,unmatched|all` | 读取文件→事务卡绑定台账（含状态计数、最近 run 记录与卡片名映射），供后续拖拽面板使用 |
 | `/api/dispatch/history?project_id=...` | 查询全局或指定卡片的派单历史 |
+| `/api/sessions`、`/api/waves` | 本机派单会话、分阶段执行和 Steward 审阅，见[后端接口文档](docs/api-dispatch-v2.md) |
 
 ### POST 接口
 | 路径 | 说明 |
@@ -165,9 +159,6 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
   开发与自测统一写 `python3.12`（`C:\Users\gzk16\.local\bin\python3.12.exe`，由 uv 管理）；本机 PATH 上默认的 `python` 是 3.9.13。冒烟测试的完整开关组合见第 6 节。
 - **测试实例的生成提示词开关**：`WORKBENCH_TEST_ALLOW_LLM=1`。隔离测试实例默认拒掉写外部状态与调外部模型的动作，`POST /api/llm/generate-prompt` 也在其中（回 403"该操作在隔离测试实例中不可用"）；本地调试要生成派单提示词时用这个开关单独放行它——它只放行提示词生成，不写 Drive、不发外部消息。
 - **Node 运行时**：从 PATH 或 runtime/ 解析。
-- **Orca 与本机 CLI Agent 底座**：
-  - `ORCA_SUPPORTED_AGENTS` 当前支持 `Codex`（`codex`）、`Antigravity`（`antigravity` / `agy v1.5.18`）与 `DeepSeek`（`dsh`）。
-  - DeepSeek Harness 在 Orca 中仅支持终端模式（启动 `dsh-tui .`）：全局使用 `@deepseek-harness-tui/dsh-tui@0.20.2` 配合 `@deepseek-ai/dsh@0.2.1-rc.2`，`dsh-tui` profile 默认路由为 Bohrium（`deepseek-v4.1-flash-1017`）。
 - **Google 配额隔离**：`scripts/gtasks_cli.py` 使用用户个人 OAuth 凭据（50,000 次/天独立额度），不与外部云端连接器共享额度。
 - **微信采集并发锁**：`scripts/wechat_collector.py` 通过 `02_inbox/wechat/.collector.lock` 防重入（600s 超时自动清理死锁）。
 - **自动绑定台账**：`02_inbox/wechat/_bindings.json` 是本地工作队列（含 `auto/pending/unmatched/manual` 四态），不是归档证据；原始 `*_attachments.md` 才是归档，台账不上 Drive。
@@ -249,7 +240,6 @@ python3.12 workbench/tests/smoke_test.py
 3a. ACTION_GRAPH_AND_SCOPED_CONTEXT_OK
 3. NOTES_AND_EXPORTS_OK
 3b. CHANNEL_ROUTING_OK
-3c. ORCA_MODELS_OK agents=3 efforts=6
 3d. FILE_DISCOVERY_OK
 4. WECHAT_LOCK_OK
 4b. ATTACHMENT_BINDING_ENGINE_OK

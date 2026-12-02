@@ -35,7 +35,6 @@ from config import (
     TASK_LISTS,
     LIST_COLORS,
     LOGGER,
-    ORCA_CACHE,
     PROJECTS_JSON,
     PROJECTS_SAMPLE_JSON,
     PROJECTS_MD,
@@ -167,10 +166,6 @@ def load_remote_cache_from_disk() -> None:
                     "tasks": str(tokens.get("tasks") or ""),
                 }
             GOOGLE_CACHE["warnings"] = list(g.get("warnings") or [])
-        o = data.get("orca")
-        if isinstance(o, dict) and isinstance(o.get("status"), dict):
-            ORCA_CACHE["fetched_at"] = float(o.get("fetched_at") or 0.0)
-            ORCA_CACHE["status"] = dict(o["status"])
 
 
 def save_remote_cache_to_disk() -> None:
@@ -194,10 +189,6 @@ def save_remote_cache_to_disk() -> None:
                     "tasks": str((GOOGLE_CACHE.get("sync_tokens") or {}).get("tasks") or ""),
                 },
                 "warnings": list(GOOGLE_CACHE.get("warnings") or []),
-            },
-            "orca": {
-                "fetched_at": float(ORCA_CACHE.get("fetched_at") or 0.0),
-                "status": dict(ORCA_CACHE["status"]) if isinstance(ORCA_CACHE.get("status"), dict) else None,
             },
         }
     try:

@@ -8,9 +8,13 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
+
+if __package__:
+    from .workspace_temp import temp_directory
+else:
+    from workspace_temp import temp_directory
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,7 +36,7 @@ def request(port, path, payload=None, csrf_token=None):
 
 class DefaultProfile(unittest.TestCase):
     def test_unconfigured_source_checkout(self):
-        with tempfile.TemporaryDirectory(prefix="workbench-default-") as tmp:
+        with temp_directory(prefix="workbench-default-") as tmp:
             root = Path(tmp)
             checkout = root / "checkout"
             home = root / "home"
@@ -73,7 +77,6 @@ class DefaultProfile(unittest.TestCase):
                     self.assertEqual(status, 200, body)
                     setup = json.loads(body)
                     self.assertIs(setup["google_linked"], False)
-                    self.assertIs(setup["orca_available"], False)
                     self.assertIs(setup["wechat_available"], False)
                     self.assertEqual(setup["settings"]["message_source"], "manual")
                     self.assertEqual(setup["settings"]["owner_name"], "\u7528\u6237")
