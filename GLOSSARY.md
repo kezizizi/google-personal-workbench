@@ -29,7 +29,7 @@ A time-limited deletion marker that prevents a removed or unlinked Action Card f
 _Avoid_: Trash, soft delete, archive flag
 
 **Google Sync Runtime**:
-The optional integration for Google Calendar, Tasks, and Drive. The installation-wide Google switch controls Calendar and Tasks access; Drive has its own switch. Both switches default off and preserve saved credentials when disabled.
+The optional integration for Google Calendar, Tasks, and Drive, gated by an installation-wide Google switch plus one switch per service. Every switch defaults off, and disabling one preserves saved credentials and container mappings.
 _Avoid_: Google plugin, gcal wrapper, gtasks wrapper
 
 **Profile**:
