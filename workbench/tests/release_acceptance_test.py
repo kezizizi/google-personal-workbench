@@ -202,8 +202,11 @@ def verify_optional_integrations(root):
     }
     with (
         patch.object(server, "google_containers", return_value=containers),
+        # The Schedule Source write seam lives in google_sync after the
+        # architecture deepening, so the fake CLI is bound there.
+        patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"),
         patch.object(server, "get_gcalendar_bin", return_value="synthetic-gcalendar"),
-        patch.object(server, "run_cmd", side_effect=[
+        patch.object(google_sync, "run_cmd", side_effect=[
             (0, '{"id": "created-event"}', ""),
             (0, '{"id": "created-task", "list_id": "preferred-list", "list_title": "Fixture Tasks"}', ""),
         ]) as run_cmd,
