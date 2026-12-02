@@ -438,6 +438,40 @@ def save_wechat_filters(body, cli_path=None):
     atomic_write_json(cfg_path, doc)
 
 
+_EXCEPTION_LINE = re.compile(
+    r"^[A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt|Warning|Failure|Fault)\b"
+)
+
+
+def _wechat_cli_env():
+    """Return the canonical wechat-cli environment from scripts/wechat_collector.py.
+
+    wechat-cli ships in its own Python venv. When workbench itself is launched by
+    a uv shim, PYTHONHOME/PYTHONPATH point at the workbench interpreter and make
+    the external tool mix standard-library versions ("SRE module mismatch").
+    The collector owns the single env builder so standalone and in-process paths
+    cannot drift apart.
+    """
+    if str(BASE_DIR) not in sys.path:
+        sys.path.insert(0, str(BASE_DIR))
+    from scripts.wechat_collector import build_wechat_cli_env
+    return build_wechat_cli_env()
+
+
+def _summarize_wechat_failure(raw, limit=240):
+    """Surface the real exception line from a CLI traceback instead of its header."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if "Traceback (most recent call last)" in text:
+        for line in reversed(lines):
+            if _EXCEPTION_LINE.match(line):
+                return line[:limit]
+        return lines[-1][:limit]
+    return text[:limit]
+
+
 def probe_wechat_runtime(cli_path=None):
     """Verify not just that wechat-cli exists on disk, but that it can read local WeChat sessions."""
     cli = cli_path or discover_wechat()
@@ -448,6 +482,7 @@ def probe_wechat_runtime(cli_path=None):
         proc = subprocess.run(
             [cli, "sessions", "--limit", "1", "--format", "json"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6,
+            env=_wechat_cli_env(),
         )
     except subprocess.TimeoutExpired:
         return {"available": True, "ready": False, "tool": cli,
@@ -456,7 +491,7 @@ def probe_wechat_runtime(cli_path=None):
         return {"available": True, "ready": False, "tool": cli,
                 "reason": f"无法启动 wechat-cli（{exc}）。"}
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()[:120]
+        detail = _summarize_wechat_failure(proc.stderr or proc.stdout or "")
         return {"available": True, "ready": False, "tool": cli,
                 "reason": f"检测到工具，但当前无法读取微信会话：{detail or f'退出码 {proc.returncode}'}"}
     try:

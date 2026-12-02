@@ -11,6 +11,10 @@
    scheduled_auto_bind 写入 settings.json。
 5. run_scheduled_wechat 在部分会话失败（code=1 但 total_messages>0）时
    仍推进档位并触发 follow_up，同时记录 wechat_last_schedule。
+6. wechat-cli 子进程不再继承 PYTHONHOME / PYTHONPATH / UV_INTERNAL__PYTHONHOME
+   等 Workbench 解释器变量，避免外部 venv 出现 SRE module mismatch。
+7. probe_wechat_runtime 遇到多行 Traceback 时提取末行真实异常，而不是只截到
+   <frozen runpy> 头部。
 
 全部使用合成数据，落在隔离测试目录，不读取 02_inbox/wechat/示例7/。
 """
@@ -241,6 +245,86 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertTrue(online["available"])
         self.assertTrue(online["ready"])
         self.assertEqual(online["tool"], str(self.cli))
+
+    # --- 3b. wechat-cli 子进程环境隔离 ---------------------------------------
+    def test_probe_wechat_runtime_strips_python_venv_variables(self):
+        dirty = {
+            "PYTHONHOME": "C:/uv/python/3.12",
+            "PYTHONPATH": "C:/uv/python/3.12/Lib",
+            "PYTHONEXECUTABLE": "C:/uv/python/3.12/python.exe",
+            "UV_INTERNAL__PYTHONHOME": "C:/uv/python/3.12",
+            "VIRTUAL_ENV": "C:/workbench/.venv",
+            "CONDA_PREFIX": "C:/conda",
+            "CONDA_DEFAULT_ENV": "base",
+            "__PYVENV_LAUNCHER__": "C:/workbench/.venv/python.exe",
+            "WECHAT_DIR": "D:/fixture/wechat",
+        }
+        proc = Mock(returncode=0, stdout="[]", stderr="")
+        with patch.dict(onboarding.os.environ, dirty, clear=False), \
+                patch.object(onboarding.subprocess, "run", return_value=proc) as run:
+            result = onboarding.probe_wechat_runtime(cli_path=str(self.cli))
+        self.assertTrue(result["ready"])
+        env = run.call_args.kwargs["env"]
+        for name in ("PYTHONHOME", "PYTHONPATH", "PYTHONEXECUTABLE",
+                     "UV_INTERNAL__PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX",
+                     "CONDA_DEFAULT_ENV", "__PYVENV_LAUNCHER__"):
+            self.assertNotIn(name, env)
+        self.assertEqual(env["WECHAT_DIR"], "D:/fixture/wechat")
+        self.assertIn("PATH", env)
+        self.assertEqual(env["PYTHONIOENCODING"], "utf-8")
+        self.assertEqual(env["PYTHONUTF8"], "1")
+
+    def test_collect_wechat_strips_python_venv_variables(self):
+        cfg_path = onboarding.wechat_config_path()
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(json.dumps({
+            "wechat_cli": str(self.cli),
+            "sessions": [],
+            "dynamic_groups": {"enabled": True},
+            "dynamic_context": {"enabled": True},
+        }), encoding="utf-8")
+        dirty = {
+            "PYTHONHOME": "C:/uv/python/3.12",
+            "PYTHONPATH": "C:/uv/python/3.12/Lib",
+            "PYTHONEXECUTABLE": "C:/uv/python/3.12/python.exe",
+            "UV_INTERNAL__PYTHONHOME": "C:/uv/python/3.12",
+            "VIRTUAL_ENV": "C:/workbench/.venv",
+            "CONDA_PREFIX": "C:/conda",
+            "CONDA_DEFAULT_ENV": "base",
+            "__PYVENV_LAUNCHER__": "C:/workbench/.venv/python.exe",
+            "WECHAT_DIR": "D:/fixture/wechat",
+        }
+        proc = Mock(returncode=0, stdout="[]", stderr="")
+        onboarding.update_settings(wechat=True)
+        with patch.dict(onboarding.os.environ, dirty, clear=False), \
+                patch.object(collector.subprocess, "run", return_value=proc) as run:
+            onboarding.collect_wechat(allow_in_test=True, no_advance=True)
+
+        self.assertTrue(run.called)
+        for call in run.call_args_list:
+            env = call.kwargs["env"]
+            for name in ("PYTHONHOME", "PYTHONPATH", "PYTHONEXECUTABLE",
+                         "UV_INTERNAL__PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX",
+                         "CONDA_DEFAULT_ENV", "__PYVENV_LAUNCHER__"):
+                self.assertNotIn(name, env)
+            self.assertEqual(env["WECHAT_DIR"], "D:/fixture/wechat")
+            self.assertIn("PATH", env)
+
+    def test_probe_wechat_runtime_keeps_real_exception_from_multiline_traceback(self):
+        traceback = "\n".join([
+            "Traceback (most recent call last):",
+            '  File "<frozen runpy>", line 198, in _run_module_as_main',
+            '  File "<frozen runpy>", line 88, in _run_code',
+            '  File "C:\\tools\\wechat-cli.exe\\__main__.py", line 12, in <module>',
+            "    from sre_constants import _NamedIntConstant",
+            "AssertionError: SRE module mismatch",
+        ])
+        proc = Mock(returncode=1, stdout="", stderr=traceback)
+        with patch.object(onboarding.subprocess, "run", return_value=proc):
+            result = onboarding.probe_wechat_runtime(cli_path=str(self.cli))
+        self.assertFalse(result["ready"])
+        self.assertIn("AssertionError: SRE module mismatch", result["reason"])
+        self.assertNotIn("<frozen runpy>", result["reason"])
 
     # --- 4. save_step("messages", ...) 持久化过滤配置 -------------------------
     def test_save_messages_persists_filters_and_scheduled_auto_bind(self):
