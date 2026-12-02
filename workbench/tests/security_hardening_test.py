@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sys
 import threading
+import time
 import unittest
 
 if __package__:
@@ -48,16 +49,17 @@ class SecurityHardeningTest(unittest.TestCase):
     def request(self, method, path, *, body=None, headers=None):
         # A rejected POST still carries a body the server never reads. Closing
         # that connection on Windows can race the 403 response and surface as
-        # WSAECONNABORTED, so retry the read once on a fresh connection.
-        for attempt in range(2):
+        # WSAECONNABORTED, so retry the read on a fresh connection.
+        for attempt in range(3):
             conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
             try:
                 conn.request(method, path, body=body, headers=headers or {})
                 response = conn.getresponse()
                 return response.status, response.headers, response.read()
             except (ConnectionAbortedError, ConnectionResetError):
-                if attempt:
+                if attempt == 2:
                     raise
+                time.sleep(0.05)
             finally:
                 conn.close()
 
