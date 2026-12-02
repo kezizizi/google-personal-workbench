@@ -32,6 +32,9 @@ _Avoid_: Trash, soft delete, archive flag
 The optional integration for Google Calendar, Tasks, and Drive, gated by an installation-wide Google switch plus one switch per service. Every switch defaults off, and disabling one preserves saved credentials and container mappings.
 _Avoid_: Google plugin, gcal wrapper, gtasks wrapper
 
+**Google Schedule Source Write**:
+A request to create or update a Schedule Source in Google Calendar or Tasks. Acknowledgment identifies the written item. A rejected write can be retried through its original workflow, while an unknown outcome requires checking the original Google destination before another attempt.
+
 **Profile**:
 The single `public` runtime shared by source checkouts and packaged installations. User capabilities are selected by configuration in the Data Dir.
 _Avoid_: Flavor, build type

@@ -13,6 +13,8 @@ The application had separate `private` and `portable` runtime branches. That spl
 - Treat legacy profile environment variables and legacy data paths only as migration inputs. Migration is explicit, idempotent, and supports dry-run; an existing destination is preserved.
 - `google.enabled` gates every Google request and OAuth refresh. `google.calendar.enabled`, `google.tasks.enabled`, and `google.drive.enabled` gate their own services and take effect only while the master switch is on. No switch deletes credentials or container mappings.
 - Enabling an integration does not trigger a background sync. Moving existing local schedules to Google requires a preview, explicit confirmation, an idempotency key, and a recorded per-item receipt.
+- The Google Sync Runtime translates Schedule Source writes, decodes acknowledgments, and projects confirmed writes into the cache. Direct creation and confirmed manual push retain their own request and receipt records. Each records the destination and an unknown outcome before invoking the adapter. A valid item ID confirms creation, and an update must acknowledge the existing item ID.
+- A definite rejection permits a retry through the original workflow. Direct retries retain the pinned request. Manual retries follow a new preview and confirmation. An unknown outcome blocks resubmission and calls for checking the original Google destination. Manual push leaves direct-write ledger entries to the direct workflow so it cannot bypass a pinned request or submit a second create for the same local row.
 - Keep local schedules, cards, and briefs useful while Google is disabled. All local state remains under the Data Dir.
 
 ## Consequences

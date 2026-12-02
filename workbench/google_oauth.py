@@ -573,7 +573,9 @@ def tasks(args):
     if action == "delete":
         return call("tasks", "DELETE", path)
     result = call("tasks", "POST" if action == "add" else "PATCH", path, payload=values)
-    return dict(result, list_id=row["id"], list_title=row["title"])
+    if isinstance(result, dict):
+        return dict(result, list_id=row["id"], list_title=row["title"])
+    return result
 
 
 def run_adapter(cmd):
