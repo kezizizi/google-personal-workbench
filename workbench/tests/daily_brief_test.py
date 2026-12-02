@@ -47,6 +47,27 @@ def main():
     config.WORKBENCH_CONFIG.clear()
     config.WORKBENCH_CONFIG.update(config_kernel.DEFAULTS["workbench.json"])
 
+
+    now = dt.datetime(2031, 4, 4, 10, tzinfo=config.named_time_zone("Asia/Shanghai"))
+    wx = ("## 会话扫描统计\n- 扫描元数据\n## 重点消息原文\n"
+          "- [2031-04-04 09:10] 示例：请准备样例材料\n"
+          "- [2031-04-04 09:12] 示例：请确认交付时间\n")
+    schedules = ([{"name": f"过期活动 {i}", "kind": "event", "start_at": "2031-04-03"} for i in range(12)]
+                 + [{"name": "窗口末日活动", "kind": "event", "start_at": "2031-04-06"},
+                    {"name": "窗口外活动", "kind": "event", "start_at": "2031-04-07"},
+                    {"name": "逾期待办示例", "kind": "task", "start_at": "2031-04-03"}])
+    with patch.multiple(server, load_local_schedules=lambda: schedules,
+                        fetch_google_data=lambda **kwargs: ([], {"items": []}, []),
+                        _latest_wechat_excerpt=lambda: wx, call_llm_with_meta=lambda *a, **kw: (False, "限流", "")):
+        brief, mode = server._build_brief_content(now)
+    assert mode == "local_fallback", mode
+    assert_five_sections(brief, server.BRIEF_SECTION_TITLES)
+    assert "窗口末日活动" in brief and "过期活动" not in brief and "窗口外活动" not in brief, brief
+    assert "逾期待办示例" in brief, brief
+    parts = brief.split("\n## ")
+    assert "请准备样例材料" in parts[1] and "请确认交付时间" in parts[2], brief
+    assert "扫描元数据" not in brief, brief
+
     # Defaults and persisted mode/time are profile-local and timezone-aware.
     fresh = onboarding.settings()
     assert fresh["brief_mode"] == "daily" and fresh["brief_time"] == "09:00", fresh

@@ -4,7 +4,6 @@ import os
 import subprocess
 import sys
 import time
-from urllib.error import URLError
 import threading
 import unittest
 
@@ -12,7 +11,7 @@ if __package__:
     from .workspace_temp import temp_directory
 else:
     from workspace_temp import temp_directory
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -47,9 +46,7 @@ class Batch2Tests(unittest.TestCase):
             server, PROJECTS_JSON=self.projects, PROJECTS_MD=self.root / "projects.md",
             sync_projects_to_drive_async=Mock(), get_gdrive_bin=Mock(return_value=None),
         ))
-        stack.enter_context(patch.multiple(
-            mcp, PROJECTS_JSON=self.projects, PROJECTS_MD=self.root / "projects.md",
-        ))
+        stack.enter_context(patch.object(mcp, "PROJECTS_JSON", self.projects))
 
     def test_probe_local_cli_agents(self):
         binary = str(self.root / "codex.exe")
@@ -286,33 +283,36 @@ time.sleep(20)
                 "WORKBENCH_PORT": "18880", "WORKBENCH_DATA_DIR": str(self.root),
             })
 
-    def test_mcp_live_writeback(self):
-        self.projects.write_text(json.dumps({"projects": [{
-            "id": "P1", "name": "Card", "status": "in_progress",
-            "action_graph": {"nodes": [{"id": "N1", "text": "Inspect"}], "edges": []},
-        }]}), encoding="utf-8")
+    @contextmanager
+    def _mcp_service(self):
         with server.WorkbenchServer(("127.0.0.1", 0), server.WorkbenchHandler) as http:
             port = http.server_address[1]
             worker = threading.Thread(target=http.serve_forever, daemon=True)
             worker.start()
             try:
-                with patch.object(server, "PORT", port), patch.object(mcp, "PORT", port), \
-                        patch.object(mcp, "atomic_write_json") as offline:
-                    for node_id, status, message in (
-                        ("N2", "done", "Unknown action node"),
-                        ("N1", [], "Invalid action node status"),
-                    ):
-                        with self.assertRaisesRegex(ValueError, message):
-                            mcp._tool_patch_action_step({"project_id": "P1", "node_id": node_id, "status": status})
-                    self.assertTrue(mcp._tool_patch_action_step({
-                        "project_id": "P1", "node_id": "N1", "status": "done",
-                    })["ok"])
-                    result = mcp._tool_append_card_progress({"project_id": "P1", "progress": "Checked"})
-                    self.assertEqual(result["status"], "needs_verification")
-                    offline.assert_not_called()
+                with patch.object(server, "PORT", port), patch.object(mcp, "PORT", port):
+                    yield
             finally:
                 http.shutdown()
                 worker.join()
+
+    def test_mcp_live_writeback(self):
+        self.projects.write_text(json.dumps({"projects": [{
+            "id": "P1", "name": "Card", "status": "in_progress",
+            "action_graph": {"nodes": [{"id": "N1", "text": "Inspect"}], "edges": []},
+        }]}), encoding="utf-8")
+        with self._mcp_service():
+            for node_id, status, message in (
+                ("N2", "done", "Unknown action node"),
+                ("N1", [], "Invalid action node status"),
+            ):
+                with self.assertRaisesRegex(ValueError, message):
+                    mcp._tool_patch_action_step({"project_id": "P1", "node_id": node_id, "status": status})
+            self.assertTrue(mcp._tool_patch_action_step({
+                "project_id": "P1", "node_id": "N1", "status": "done",
+            })["ok"])
+            result = mcp._tool_append_card_progress({"project_id": "P1", "progress": "Checked"})
+            self.assertEqual(result["status"], "needs_verification")
         card = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
         self.assertEqual(card["action_graph"]["nodes"][0]["status"], "done")
         self.assertTrue(card["completed"][0].endswith("[Agent] Checked"))
@@ -373,8 +373,7 @@ time.sleep(20)
         self.assertEqual([step["id"] for step in context["card"]["selected_steps"]], ["N1"])
         with self.assertRaisesRegex(ValueError, "outside the dispatch scope"):
             mcp._tool_patch_action_step({"project_id": "P1", "node_id": "N2", "dispatch_id": record["id"]})
-        with patch.object(mcp, "build_opener") as opener:
-            opener.return_value.open.side_effect = URLError(ConnectionRefusedError())
+        with self._mcp_service():
             self.assertTrue(call("patch_action_step", project_id="P1", node_id="N1",
                                  status="done", dispatch_id=record["id"])["ok"])
             progress = call("append_card_progress", project_id="P1", progress="Inspected", agent="Codex")

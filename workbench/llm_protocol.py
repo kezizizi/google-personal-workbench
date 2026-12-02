@@ -2,16 +2,18 @@
 
 import json
 import re
+import uuid
 
 
 class ModelReply(str):
     """Text-compatible reply carrying the assistant's native tool turn."""
 
-    def __new__(cls, text, *, message=None, tools_supported=True):
+    def __new__(cls, text, *, message=None, tools_supported=True, error_kind=""):
         reply = super().__new__(cls, text)
         reply.message = message or {"role": "assistant", "content": text}
         reply.tool_calls = reply.message.get("tool_calls") or []
         reply.tools_supported = tools_supported
+        reply.error_kind = error_kind
         return reply
 
 
@@ -24,14 +26,33 @@ def tools_rejected(code, body):
     )
 
 
-def provider_error(code):
-    return {
+_INVALID_KEY = re.compile(
+    r"API_KEY_INVALID|invalid_api_key|API key not valid|invalid API key|missing API key|"
+    r"incorrect API key|API key (?:is )?(?:invalid|missing)|API 密钥(?:无效|错误)",
+    re.I,
+)
+
+
+def is_auth_failure(reply):
+    if getattr(reply, "error_kind", "") == "auth":
+        return True
+    return bool(_INVALID_KEY.search(str(reply)) or re.search(
+        r"(?:\bHTTP\s*|^\s*)(?:401|403)\b|尚未配置 API 密钥|(?:缺少|无效的?)\s*API\s*(?:密钥|Key)|"
+        r"模型认证失败|请在设置中配置(?:可用的)?主力模型",
+        str(reply), re.I,
+    ))
+
+
+def provider_error(code, body=""):
+    bad_key = code == 400 and bool(_INVALID_KEY.search(body))
+    text = {
         401: "模型认证失败，请检查 API 密钥",
         403: "模型服务拒绝请求，请检查密钥权限或账户额度",
         404: "模型接口或模型名称不存在",
         408: "模型请求超时",
         429: "模型限流或额度不足",
-    }.get(code, f"模型服务返回 HTTP {code}") + f"（HTTP {code}）"
+    }.get(code, "模型认证失败，请检查 API 密钥" if bad_key else "模型服务返回错误")
+    return ModelReply(f"{text}（HTTP {code}）", error_kind="auth" if code in {401, 403} or bad_key else "")
 
 
 def tool_rejection():
@@ -140,7 +161,8 @@ def gemini_reply(data, model):
     candidates = data.get("candidates") or []
     parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
     text = "\n".join(part["text"] for part in parts if part.get("text") and not part.get("thought")).strip()
-    calls = [_tool_call(call.get("id") or f"gemini_{index}", call["name"], call.get("args", {}))
-             for index, call in enumerate(part["functionCall"] for part in parts if "functionCall" in part)]
+    # Gemini may omit the wire ID. Use a unique internal ID for matching tool results.
+    calls = [_tool_call(call.get("id") or f"gemini_{uuid.uuid4().hex}", call["name"], call.get("args", {}))
+             for call in (part["functionCall"] for part in parts if "functionCall" in part)]
     return ModelReply(text, message={
         "role": "assistant", "content": text, "tool_calls": calls, "_gemini_parts": parts, "_gemini_model": model})
