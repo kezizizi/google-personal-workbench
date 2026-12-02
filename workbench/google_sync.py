@@ -7,10 +7,12 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -339,36 +341,138 @@ def patch_google_cache_item_update(
                 td["counts"] = _recompute_task_counts(items)
 
 
-def patch_google_cache_item_add(kind: str, item: Dict[str, Any]) -> None:
-    if TEST_MODE or not isinstance(item, dict) or not item.get("id"):
+def patch_google_cache_item_add(kind: str, item: Dict[str, Any], *, update: bool = False) -> None:
+    if TEST_MODE or kind not in {"event", "task"} or not isinstance(item, dict) or not item.get("id"):
         return
     with CACHE_LOCK:
+        row = dict(item, _added_at=time.time())
         if kind == "event":
-            events = GOOGLE_CACHE.setdefault("calendar_events", [])
-            if any(e.get("id") == item.get("id") for e in events):
-                return
-            row = dict(item)
-            row["_added_at"] = time.time()
+            items = GOOGLE_CACHE.setdefault("calendar_events", [])
+            container_field = "cal_id"
             if row.get("raw_start") and not row.get("time_label"):
                 dk, tl, st = _compute_event_time_fields(str(row["raw_start"]))
                 row["date"] = row.get("date") or dk
                 row["time_label"] = tl
                 row["sort_ts"] = row.get("sort_ts") or st
-            events.append(row)
-            events.sort(key=lambda x: x.get("sort_ts") or "")
-        elif kind == "task":
+        else:
             td = GOOGLE_CACHE.setdefault("tasks_data", {"counts": {}, "items": []})
             items = td.setdefault("items", [])
-            if any(t.get("id") == item.get("id") for t in items):
-                return
-            row = dict(item)
-            row["_added_at"] = time.time()
+            container_field = "list_id"
             bucket, due_d = _bucket_for_due_date(row.get("due_date"))
             row["bucket"] = row.get("bucket") or bucket
             if due_d is not None:
                 row["due_date"] = due_d
+        existing = next((entry for entry in items if entry.get("id") == row["id"]
+                         and (not update or entry.get(container_field) == row.get(container_field))), None)
+        if existing is None:
             items.append(row)
+        elif update:
+            row.pop("bound_project_id", None)
+            existing.update(row)
+        else:
+            return
+        if kind == "event":
+            items.sort(key=lambda entry: entry.get("sort_ts") or "")
+        else:
             td["counts"] = _recompute_task_counts(items)
+
+
+@dataclass(frozen=True)
+class GoogleScheduleWriteResult:
+    sync_state: str
+    item_id: str = ""
+    container_id: str = ""
+    container_name: str = ""
+    error: str = ""
+
+
+def _schedule_write_rejected(rc: int, err: str) -> bool:
+    """Recognize evidence that the command could not apply the write."""
+    if rc == 2 and "unrecognized arguments" in err:
+        return True
+    if rc == 1 and re.search(r"(?m)^unknown flag: --[\w-]+\s*$", err):
+        return True
+    if rc == 1 and err == "Google Tasks list unavailable.":
+        return True
+    return rc == 1 and bool(re.match(
+        r"(?:ERROR: HTTP (?:400|401|403|404) (?:POST|PATCH)\b"
+        r"|Google API request failed \((?:400|401|403|404)\)(?::|\s*$))", err.lstrip()))
+
+
+def write_google_schedule(request: Dict[str, Any], *, remote_id: str = "",
+                          timeout: int = 25) -> GoogleScheduleWriteResult:
+    """Execute one Schedule Source write and decode the adapter acknowledgment."""
+    kind = request["kind"]
+    container_id, container_name = request["container_id"], request["container_name"]
+    if kind == "event":
+        calendar = get_gcalendar_bin()
+        if not calendar:
+            return GoogleScheduleWriteResult("pending_remote", error="Google 日历未启用")
+        cmd = [calendar, "mutate", "update" if remote_id else "create"]
+        if remote_id:
+            cmd.append(remote_id)
+        start = request["due_at"]
+        cmd += ["--cal", container_id, "--summary", request["name"], "--start", start,
+                "--end", request["end_at"], "--description", request["notes"],
+                "--location", request["location"], "--json"]
+        if len(start) == 10:
+            cmd.append("--all-day")
+        elif uses_google_oauth() and (zone := getattr(effective_time_zone(), "key", None)):
+            cmd.extend(["--time-zone", zone])
+    else:
+        if not google_tasks_available():
+            return GoogleScheduleWriteResult("pending_remote", error="Google Tasks 未启用")
+        cmd = [PYTHON_EXE, str(GTASKS_CLI), "update" if remote_id else "add", "--list", container_id]
+        if remote_id:
+            cmd.extend(["--task-id", remote_id])
+        cmd += ["--title", request["name"], "--due", request["due_at"], "--notes", request["notes"]]
+        if uses_google_oauth():
+            cmd.append("--existing-list")
+    try:
+        rc, out, err = run_cmd(cmd, timeout=timeout)
+    except OSError:
+        return GoogleScheduleWriteResult("remote_unknown", error="无法确认 Google 写入")
+    if rc != 0:
+        state = "pending_remote" if _schedule_write_rejected(rc, err) else "remote_unknown"
+        return GoogleScheduleWriteResult(state, error=err.strip()[:160] or "Google 未确认写入")
+    try:
+        response = json.loads(out)
+    except (TypeError, ValueError):
+        response = None
+    item_id = response.get("id") if isinstance(response, dict) else None
+    if not isinstance(item_id, str) or not item_id.strip() or (remote_id and item_id.strip() != remote_id):
+        return GoogleScheduleWriteResult("remote_unknown", error="Google 未确认写入")
+    if kind == "task":
+        list_id, list_title = response.get("list_id"), response.get("list_title")
+        if isinstance(list_id, str) and list_id.strip():
+            container_id = list_id.strip()
+        if isinstance(list_title, str) and list_title.strip():
+            container_name = list_title
+    return GoogleScheduleWriteResult("synced", item_id.strip(), container_id, container_name)
+
+
+def schedule_row_from_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    kind = record.get("kind")
+    row = {"id": record.get("item_id"), "summary": record.get("name", ""), "kind": kind,
+           "bound_project_id": None}
+    if kind == "event":
+        row.update(cal_id=record.get("container_id", ""), cal_name=record.get("container_name", ""),
+                   raw_start=record.get("due_at", ""), raw_end=record.get("end_at", ""),
+                   location=record.get("location", ""), description=record.get("notes", ""))
+    else:
+        row.update(list_id=record.get("container_id", ""), list_title=record.get("container_name", ""),
+                   due_date=record.get("due_at", ""), notes=record.get("notes", ""))
+    return row
+
+
+def project_google_schedule_write(record: Dict[str, Any], *, update: bool = False) -> Dict[str, Any]:
+    row = schedule_row_from_record(record)
+    try:
+        patch_google_cache_item_add(record["kind"], row, update=update)
+        save_remote_cache_to_disk()
+    except (OSError, ValueError, KeyError):
+        LOGGER.warning("Could not project the confirmed Google Schedule Source write into the cache")
+    return row
 
 
 def _drive_json(gdrive_bin: str, *args: str) -> Any:

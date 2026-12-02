@@ -1,14 +1,19 @@
 """Manual sync preview, explicit confirmation, idempotency, and receipts."""
+import copy
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import server
+import config
+import google_oauth
+import google_sync
 
 
 KEY = "a" * 64
@@ -20,6 +25,173 @@ class ManualSyncTest(unittest.TestCase):
         replies = []
         handler.send_json = lambda status, payload: replies.append((status, payload))
         return handler, replies
+
+    def _confirm_push(self, handler, replies):
+        handler.handle_manual_sync_preview({"direction": "push"})
+        status, preview = replies.pop()
+        self.assertEqual(status, 200)
+        handler.handle_manual_sync_confirm({"direction": "push", "confirmed": True,
+                                             "idempotency_key": preview["idempotency_key"]})
+        status, payload = replies.pop()
+        self.assertEqual(status, 200)
+        return payload["receipt"]
+
+    def test_ambiguous_acknowledgments_require_reconciliation_in_both_paths(self):
+        for kind, ack, linked in (("event", "[]", False), ("task", '{"id":"   "}', False),
+                                  ("event", '{"id":"other"}', True), ("task", "null", True)):
+            with self.subTest(kind=kind, linked=linked), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                handler, replies = self._handler()
+                target = {"id": "fixture-container", "name": "Fixture"}
+                item = {"kind": kind, "name": "Direct", "start_at": "2032-03-04",
+                        "end_at": "2032-03-05", "client_key": "direct"}
+                local = {**item, "id": "LS-PUSH", "name": "Manual"}
+                if linked:
+                    local["remote"] = {"item_id": "original", "container_id": target["id"],
+                                       "container_name": target["name"]}
+                with (patch.object(server, "GOOGLE_ENABLED", True),
+                      patch.object(server, "LOCAL_SCHEDULES_JSON", root / "local.json"),
+                      patch.object(server, "SCHEDULE_REQUESTS_JSON", root / "requests.json"),
+                      patch.object(server, "MANUAL_SYNC_RECEIPTS", root / "receipts.json"),
+                      patch.object(server, "resolve_schedule_target", return_value=target),
+                      patch.object(server, "get_gcalendar_bin", return_value="fixture-calendar"),
+                      patch.object(server, "google_tasks_available", return_value=True),
+                      patch.object(google_sync, "get_gcalendar_bin", return_value="fixture-calendar"),
+                      patch.object(google_sync, "google_tasks_available", return_value=True),
+                      patch.object(google_sync, "run_cmd", side_effect=[(0, "[]", ""), (0, ack, "")]) as adapter,
+                      patch.object(google_sync, "patch_google_cache_item_add") as cache_add):
+                    server.save_local_schedules([local])
+                    handler.handle_schedule_create(item)
+                    status, direct = replies.pop()
+                    self.assertEqual(status, 200)
+                    self.assertEqual(direct["sync_state"], "remote_unknown")
+                    self.assertFalse(direct["retryable"])
+                    handler.handle_schedule_create({"retry_local_id": direct["local_item"]["id"]})
+                    self.assertEqual(replies.pop()[0], 409)
+                    receipt = self._confirm_push(handler, replies)
+                    outcomes = {row["id"]: row for row in receipt["items"]}
+                    self.assertEqual(outcomes["LS-PUSH"]["state"], "failed")
+                    self.assertEqual(outcomes["LS-PUSH"]["sync_state"], "remote_unknown")
+                    self.assertEqual(outcomes[direct["local_item"]["id"]]["state"], "conflict")
+                    saved = server.load_local_schedules()[0]
+                    self.assertEqual(saved.get("remote"), local.get("remote"))
+                    self.assertEqual(saved["google_write"]["container_id"], target["id"])
+                    receipt = self._confirm_push(handler, replies)
+                    self.assertEqual(receipt["counts"], {"conflict": 2})
+                    self.assertEqual(adapter.call_count, 2)
+                    cache_add.assert_not_called()
+
+    def test_direct_retry_and_confirmed_push_use_the_same_adapter_contract(self):
+        for kind in ("event", "task"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                handler, replies = self._handler()
+                target = {"id": "fixture-container", "name": "Fixture"}
+                item = {"kind": kind, "name": "Direct", "start_at": "2032-03-04T10:00",
+                        "end_at": "2032-03-04T11:00", "client_key": "direct", "goal": "Goal"}
+                service = "calendar" if kind == "event" else "tasks"
+                container_id = target["id"] if kind == "event" else "canonical-list"
+                container_name = target["name"] if kind == "event" else "Canonical list"
+                cache = {}
+                rejected = (1, "", "Google API request failed (400): INVALID_ARGUMENT")
+
+                def ack(item_id):
+                    return 0, json.dumps({"id": item_id, "list_id": container_id,
+                                          "list_title": container_name}), ""
+
+                kernel = {service: {"enabled": True}}
+                projects = root / "projects.json"
+                projects.write_text('{"projects":[]}', encoding="utf-8")
+                with (patch.object(server, "GOOGLE_ENABLED", True),
+                      patch.object(config, "GOOGLE_ENABLED", True),
+                      patch.object(config, "GOOGLE_KERNEL_CONFIG", kernel),
+                      patch.object(google_oauth, "linked", return_value=True),
+                      patch.object(server, "PROJECTS_JSON", projects),
+                      patch.object(server, "LOCAL_SCHEDULES_JSON", root / "local.json"),
+                      patch.object(server, "SCHEDULE_REQUESTS_JSON", root / "requests.json"),
+                      patch.object(server, "MANUAL_SYNC_RECEIPTS", root / "receipts.json"),
+                      patch.object(server, "resolve_schedule_target", return_value=target),
+                      patch.object(google_sync, "effective_time_zone", return_value=SimpleNamespace(key="Asia/Shanghai")),
+                      patch.object(google_sync, "TEST_MODE", False),
+                      patch.object(google_sync, "GOOGLE_CACHE", cache),
+                      patch.object(google_sync, "save_remote_cache_to_disk"),
+                      patch.object(google_sync, "run_cmd", side_effect=[
+                          rejected, ack("direct-id"), rejected, rejected, ack("push-id"), ack("push-id"),
+                      ]) as adapter):
+                    handler.handle_schedule_create(item)
+                    status, pending = replies.pop()
+                    self.assertEqual(status, 200)
+                    self.assertEqual(pending["sync_state"], "pending_remote")
+                    self.assertTrue(pending["retryable"])
+                    self.assertEqual(cache, {})
+                    self.assertEqual(self._confirm_push(handler, replies)["counts"], {"conflict": 1})
+                    adapter.assert_called_once()
+                    handler.handle_schedule_create({"retry_local_id": pending["local_item"]["id"]})
+                    status, direct = replies.pop()
+                    self.assertEqual(status, 200)
+                    self.assertEqual(direct["sync_state"], "synced")
+                    self.assertEqual(direct["item"]["id"], "direct-id")
+                    self.assertEqual(server.load_local_schedules(), [])
+                    handler.handle_schedule_create(item)
+                    self.assertEqual(replies.pop()[1]["item"], direct["item"])
+
+                    local = {**item, "id": "LS-PUSH", "name": "Manual"}
+                    server.save_local_schedules([local])
+                    for _ in range(2):
+                        failed = self._confirm_push(handler, replies)
+                        self.assertEqual(failed["counts"], {"failed": 1})
+                        self.assertEqual(failed["items"][0]["sync_state"], "pending_remote")
+                    self.assertEqual(self._confirm_push(handler, replies)["counts"], {"created": 1})
+                    saved = server.load_local_schedules()
+                    self.assertEqual(saved[0]["remote"]["container_id"], container_id)
+                    self.assertEqual(saved[0]["remote"]["container_name"], container_name)
+                    saved[0]["name"] = "Edited"
+                    saved[0]["goal"] = "New goal"
+                    server.save_local_schedules(saved)
+                    self.assertEqual(self._confirm_push(handler, replies)["counts"], {"updated": 1})
+
+                    kernel[service]["enabled"] = False
+                    handler.handle_schedule_create({**item, "client_key": "integration-off"})
+                    status, offline = replies.pop()
+                    self.assertEqual(status, 200)
+                    self.assertNotIn("google", offline)
+                    self.assertEqual(self._confirm_push(handler, replies)["counts"], {"failed": 2})
+                    self.assertEqual(adapter.call_count, 6)
+
+                    kernel[service]["enabled"] = True
+                    with patch.object(server, "GOOGLE_ENABLED", False), patch.object(config, "GOOGLE_ENABLED", False):
+                        handler.handle_schedule_create({**item, "client_key": "master-off"})
+                        status, offline = replies.pop()
+                        self.assertEqual(status, 200)
+                        self.assertNotIn("google", offline)
+                        handler.handle_manual_sync_preview({"direction": "push"})
+                        self.assertEqual(replies.pop()[0], 409)
+                        self.assertEqual(adapter.call_count, 6)
+
+                rejected_cmd, direct_cmd, first_push, second_push, push_cmd, update_cmd = [
+                    call.args[0] for call in adapter.call_args_list
+                ]
+                self.assertEqual(rejected_cmd, direct_cmd)
+                self.assertEqual(first_push, push_cmd)
+                self.assertEqual(second_push, push_cmd)
+                if kind == "event":
+                    self.assertEqual(push_cmd[:3], ["workbench-calendar", "mutate", "create"])
+                    self.assertEqual(update_cmd[:4], ["workbench-calendar", "mutate", "update", "push-id"])
+                    for cmd in (direct_cmd, push_cmd, update_cmd):
+                        self.assertEqual(cmd[cmd.index("--time-zone") + 1], "Asia/Shanghai")
+                    projected = cache["calendar_events"]
+                    notes_field = "description"
+                else:
+                    self.assertEqual(push_cmd[2:5], ["add", "--list", target["id"]])
+                    self.assertEqual(update_cmd[2:8], ["update", "--list", container_id, "--task-id", "push-id", "--title"])
+                    for cmd in (direct_cmd, push_cmd, update_cmd):
+                        self.assertIn("--existing-list", cmd)
+                        self.assertEqual(cmd[cmd.index("--due") + 1], "2032-03-04")
+                    projected = cache["tasks_data"]["items"]
+                    notes_field = "notes"
+                self.assertEqual({row["id"]: row["summary"] for row in projected},
+                                 {"direct-id": "Direct", "push-id": "Edited"})
+                self.assertIn("New goal", next(row[notes_field] for row in projected if row["id"] == "push-id"))
 
     def test_preview_confirm_and_replay_are_idempotent(self):
         handler, replies = self._handler()
@@ -61,13 +233,14 @@ class ManualSyncTest(unittest.TestCase):
                   patch.object(server, "DRIVE_ENABLED", False),
                   patch.object(server, "MANUAL_SYNC_RECEIPTS", Path(temporary) / "receipts.json"),
                   patch.object(server, "load_local_schedules", return_value=[dict(local_row), conflicted_row]),
-                  patch.object(server, "save_local_schedules", side_effect=stored.append),
+                  patch.object(server, "save_local_schedules", side_effect=lambda items: stored.append(copy.deepcopy(items))),
                   patch.object(server, "get_gcalendar_bin", return_value="synthetic-gcalendar"),
                   patch.object(server, "google_tasks_available", return_value=False),
                   patch.object(server, "resolve_schedule_target",
                                return_value={"id": "cal-1", "name": "Fixtures"}),
-                  patch.object(server, "patch_google_cache_item_add") as cache_add,
-                  patch.object(server, "run_cmd", return_value=(0, '{"id": "gcal-1"}', "")) as run_cmd,
+                  patch.object(google_sync, "patch_google_cache_item_add") as cache_add,
+                  patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"),
+                  patch.object(google_sync, "run_cmd", return_value=(0, '{"id": "gcal-1"}', "")) as run_cmd,
                   patch("urllib.request.urlopen") as urlopen):
                 handler.handle_manual_sync_preview({"direction": "push"})
                 preview = replies.pop()[1]
@@ -89,8 +262,9 @@ class ManualSyncTest(unittest.TestCase):
         self.assertEqual(command[:3], ["synthetic-gcalendar", "mutate", "create"])
         self.assertEqual(command[command.index("--cal") + 1], "cal-1")
         self.assertTrue(cache_add.called)
-        self.assertEqual(len(stored), 1)
-        saved = stored[0][0]
+        self.assertEqual(len(stored), 2)
+        self.assertEqual(stored[0][0]["google_write"]["sync_state"], "remote_unknown")
+        saved = stored[1][0]
         self.assertEqual(saved["id"], "LS-1")
         self.assertEqual(saved["remote"]["item_id"], "gcal-1")
         self.assertEqual(saved["remote"]["container_id"], "cal-1")
@@ -106,10 +280,11 @@ class ManualSyncTest(unittest.TestCase):
             with (patch.object(server, "GOOGLE_ENABLED", True),
                   patch.object(server, "MANUAL_SYNC_RECEIPTS", Path(temporary) / "receipts.json"),
                   patch.object(server, "load_local_schedules", return_value=[dict(local_row)]),
-                  patch.object(server, "save_local_schedules", side_effect=stored.append),
+                  patch.object(server, "save_local_schedules", side_effect=lambda items: stored.append(copy.deepcopy(items))),
                   patch.object(server, "get_gcalendar_bin", return_value="synthetic-gcalendar"),
-                  patch.object(server, "patch_google_cache_item_add"),
-                  patch.object(server, "run_cmd", return_value=(0, '{"id": "gcal-1"}', "")) as run_cmd):
+                  patch.object(google_sync, "patch_google_cache_item_add"),
+                  patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"),
+                  patch.object(google_sync, "run_cmd", return_value=(0, '{"id": "gcal-1"}', "")) as run_cmd):
                 handler.handle_manual_sync_preview({"direction": "push"})
                 preview = replies.pop()[1]
                 self.assertEqual(preview["create_count"], 0)
@@ -119,7 +294,7 @@ class ManualSyncTest(unittest.TestCase):
         self.assertEqual(receipt["counts"], {"updated": 1})
         command = run_cmd.call_args.args[0]
         self.assertEqual(command[:4], ["synthetic-gcalendar", "mutate", "update", "gcal-1"])
-        self.assertEqual(stored[0][0]["id"], "LS-1")
+        self.assertEqual(stored[-1][0]["id"], "LS-1")
 
     def test_pull_applies_tombstone_and_updated_at_policy_without_overwrite(self):
         handler, replies = self._handler()
