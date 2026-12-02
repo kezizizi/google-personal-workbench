@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import queue
 import shutil
 import signal
 import socket
@@ -21,6 +22,57 @@ if __package__:
 else:
     from pty_session_test import PYTHON, eventually, masked_frame
     from workspace_temp import temp_directory
+
+
+class ScriptedSessionManager:
+    """Minimal SessionManager surface whose settled outcomes the test scripts.
+
+    It stands in for the real manager so Wave tests can prove the orchestrator
+    consumes the settled-outcome interface instead of interpreting sessions.
+    """
+
+    def __init__(self):
+        self.outcomes = {}
+        self.failures = {}
+        self.launches = []
+
+    @contextmanager
+    def subscribe_events(self, event_types=None):
+        yield queue.Queue()
+
+    def start_session(self, agent, workspace_dir, prompt, *, mode, isolate_worktree,
+                      project_id, node_ids):
+        if agent in self.failures:
+            raise self.failures[agent]
+        session_id = f"scripted-{len(self.launches)}"
+        self.launches.append({"agent": agent, "prompt": prompt,
+                              "isolate_worktree": isolate_worktree})
+        self.outcomes[session_id] = None
+        return {"session_id": session_id}
+
+    def get_settled_outcome(self, session_id):
+        return self.outcomes.get(session_id)
+
+    @staticmethod
+    def unstarted_outcome(agent, workspace_dir, error):
+        from session_manager import SessionManager
+        return SessionManager.unstarted_outcome(agent, workspace_dir, error)
+
+    def stop_session_for_retry(self, session_id):
+        return False
+
+    def interrupt_session(self, session_id):
+        return False
+
+
+def scripted_outcome(session_id, workspace, *, agent="Codex", state="done",
+                     merge_status="not_isolated", artifacts=()):
+    return {
+        "session_id": session_id, "agent": agent, "state": state, "last_summary": state,
+        "artifacts": [dict(artifact) for artifact in artifacts], "receipts": {}, "error": "",
+        "workspace_dir": str(workspace), "source_workspace_dir": str(workspace),
+        "worktree_dir": None, "merge_status": merge_status,
+    }
 
 
 class WaveTest(unittest.TestCase):
@@ -108,6 +160,83 @@ class WaveTest(unittest.TestCase):
         self.assertIn("Steward", WaveOrchestrator._stage_error({
             "worker_results": [{"agent": "Codex", "state": "done"}], "steward_result": None,
         }))
+
+    def test_wave_progression_consumes_settled_outcomes_from_session_manager(self):
+        from wave_orchestrator import WaveOrchestrator
+
+        with temp_directory() as root:
+            workspace = root / "workspace"
+            workspace.mkdir()
+            manager = ScriptedSessionManager()
+            with WaveOrchestrator(manager, root) as waves:
+                wave_id = waves.create_wave(workspace, [
+                    [{"agent": "Codex", "title": "first"}],
+                    [{"agent": "Codex", "title": "second"}],
+                ], steward_agent="Claude")["wave_id"]
+                worker_id = waves.get_wave(wave_id)["stages"][0]["worker_session_ids"][0]
+                # An unsettled worker (None from the manager) never launches the Steward.
+                time.sleep(0.4)
+                self.assertEqual(waves.get_wave(wave_id)["state"], "running")
+                self.assertIsNone(waves.get_wave(wave_id)["stages"][0]["steward_session_id"])
+                artifact = {"path": "out.txt", "change": "created", "size": 3, "mtime_ns": 0,
+                            "absolute_path": str(workspace / "from-manager.txt")}
+                manager.outcomes[worker_id] = scripted_outcome(
+                    worker_id, workspace, merge_status="pending_merge", artifacts=[artifact],
+                )
+                reviewing = eventually(lambda: waves.get_wave(wave_id)["state"] == "reviewing"
+                                       and waves.get_wave(wave_id))
+                steward_id = reviewing["stages"][0]["steward_session_id"]
+                self.assertTrue(steward_id)
+                # Provenance and merge status come from the manager verbatim: the
+                # orchestrator does not rebuild paths or recompute the worktree state.
+                self.assertEqual(reviewing["stages"][0]["worker_results"][0]["merge_status"],
+                                 "pending_merge")
+                self.assertEqual(reviewing["merge_status"], "pending_merge")
+                self.assertEqual(reviewing["artifacts"][0]["absolute_path"],
+                                 str(workspace / "from-manager.txt"))
+                self.assertEqual(reviewing["artifacts"][0]["task_title"], "first")
+                # A missing Steward outcome keeps the stage in review.
+                time.sleep(0.4)
+                self.assertEqual(waves.get_wave(wave_id)["state"], "reviewing")
+                manager.outcomes[steward_id] = scripted_outcome(steward_id, workspace, agent="Claude")
+                outcome = eventually(lambda: self.awaiting(waves, wave_id, 0))
+                self.assertEqual(outcome["stages"][0]["steward_result"]["state"], "done")
+                self.assertEqual(waves.advance_wave(wave_id)["state"], "running")
+                started = eventually(lambda: waves.get_wave(wave_id)["stages"][1]["worker_session_ids"]
+                                     and waves.get_wave(wave_id))
+                second_id = started["stages"][1]["worker_session_ids"][0]
+                manager.outcomes[second_id] = scripted_outcome(second_id, workspace)
+                second_review = eventually(
+                    lambda: waves.get_wave(wave_id)["stages"][1]["steward_session_id"]
+                    and waves.get_wave(wave_id)["state"] == "reviewing"
+                    and waves.get_wave(wave_id)
+                )
+                manager.outcomes[second_review["stages"][1]["steward_session_id"]] = scripted_outcome(
+                    second_review["stages"][1]["steward_session_id"], workspace, agent="Claude",
+                )
+                eventually(lambda: self.awaiting(waves, wave_id, 1))
+                self.assertEqual(waves.advance_wave(wave_id)["state"], "done")
+
+    def test_launch_failure_reports_manager_unstarted_outcome(self):
+        from wave_orchestrator import WaveOrchestrator
+
+        with temp_directory() as root:
+            workspace = root / "workspace"
+            workspace.mkdir()
+            manager = ScriptedSessionManager()
+            manager.failures["Broken"] = FileNotFoundError("no executable for Broken")
+            with WaveOrchestrator(manager, root) as waves:
+                wave_id = waves.create_wave(workspace, [
+                    [{"agent": "Broken", "title": "cannot launch"}],
+                ], steward_agent="Claude")["wave_id"]
+                blocked = eventually(lambda: waves.get_wave(wave_id)["state"] == "awaiting_retry"
+                                     and waves.get_wave(wave_id))
+                result = blocked["stages"][0]["worker_results"][0]
+                self.assertIsNone(result["session_id"])
+                self.assertEqual(result["state"], "failed")
+                self.assertEqual(result["merge_status"], "not_started")
+                self.assertIn("no executable for Broken", result["error"])
+                self.assertIsNone(blocked["stages"][0]["steward_session_id"])
 
     def test_worker_failure_blocks_steward_and_retry_reruns_stage(self):
         from session_manager import SessionManager

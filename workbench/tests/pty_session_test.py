@@ -510,6 +510,70 @@ print("x" * (150 * 1024))
         self.assertEqual(recovered["native_session_id"], "early-id")
         self.assertEqual(recovered["receipts"]["1"]["next_action"], "review")
 
+    def test_settled_outcome_waits_for_terminal_state_and_normalizes_artifacts(self):
+        script = """
+import sys, time
+from pathlib import Path
+print("Enter answer:", flush=True)
+while not Path(sys.argv[1]).exists():
+    time.sleep(0.02)
+Path("out.txt").write_text("done")
+print("finished")
+"""
+        release = self.root / "release"
+        session = self.manager.start_session(
+            "Example", self.workspace, argv=[PYTHON, "-u", "-c", script, str(release)],
+        )
+        session_id = session["session_id"]
+        self.await_state(session_id, "waiting_input")
+        # An advisory input-waiting snapshot is not a settled outcome.
+        self.assertIsNone(self.manager.get_settled_outcome(session_id))
+        release.touch()
+        self.await_state(session_id, "done")
+        outcome = self.manager.get_settled_outcome(session_id)
+        self.assertEqual(outcome["session_id"], session_id)
+        self.assertEqual(outcome["state"], "done")
+        self.assertEqual(outcome["workspace_dir"], str(self.workspace))
+        self.assertEqual(outcome["source_workspace_dir"], str(self.workspace))
+        self.assertIsNone(outcome["worktree_dir"])
+        self.assertEqual(outcome["merge_status"], "not_isolated")
+        self.assertEqual([item["path"] for item in outcome["artifacts"]], ["out.txt"])
+        self.assertEqual(outcome["artifacts"][0]["absolute_path"],
+                         str(self.workspace / "out.txt"))
+        # The stored snapshot stays raw; provenance lives only in the outcome.
+        self.assertNotIn("absolute_path",
+                         self.manager.get_session(session_id)["artifacts"][0])
+
+    def test_settled_outcome_derives_worktree_merge_status(self):
+        from session_manager import settled_outcome
+
+        snapshot = {
+            "session_id": "s1", "agent": "Codex", "state": "done", "last_summary": "",
+            "receipts": {}, "error": "", "workspace_dir": str(self.workspace),
+            "isolate_worktree": True, "artifacts": [],
+        }
+        self.assertEqual(settled_outcome(snapshot)["merge_status"], "no_changes")
+        artifact = {"path": "a.txt", "change": "created", "size": 1, "mtime_ns": 0}
+        pending = settled_outcome({**snapshot, "artifacts": [artifact]})
+        self.assertEqual(pending["merge_status"], "pending_merge")
+        self.assertEqual(pending["worktree_dir"], str(self.workspace))
+        self.assertEqual(pending["artifacts"][0]["absolute_path"],
+                         str(self.workspace / "a.txt"))
+        self.assertEqual(
+            settled_outcome({**snapshot, "isolate_worktree": False})["merge_status"],
+            "not_isolated",
+        )
+        self.assertIsNone(settled_outcome({**snapshot, "state": "idle"}))
+        self.assertIsNone(settled_outcome({**snapshot, "state": "running"}))
+
+    def test_unstarted_outcome_reports_launch_failure(self):
+        outcome = self.manager.unstarted_outcome("Codex", str(self.workspace), "boom")
+        self.assertIsNone(outcome["session_id"])
+        self.assertEqual(outcome["state"], "failed")
+        self.assertEqual(outcome["artifacts"], [])
+        self.assertEqual(outcome["merge_status"], "not_started")
+        self.assertIn("boom", outcome["error"])
+
     def test_live_pty_waiting_followup_and_artifact(self):
         script = """
 from pathlib import Path
