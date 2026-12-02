@@ -591,6 +591,96 @@ print("- 本次进展：answered")
         self.assertEqual(done["receipt_reconciliations"]["1"]["status"], "applied")
         sync.assert_called_once_with()
 
+    def test_session_receipt_survives_interrupted_publication_once(self):
+        import dispatch_adapters
+
+        projects = self.root / "projects.json"
+        ledger_path = self.root / "receipt-ledger.json"
+        projects.write_text(json.dumps({"projects": [{
+            "id": "P-CRASH", "name": "Receipt", "status": "in_progress",
+        }]}), encoding="utf-8")
+        receipt = {"progress": "完成核查", "next_action": "", "blocker": "", "output_body": ""}
+        script = "print('[回执｜完成]'); print('- 本次进展：完成核查'); print('done')"
+        real_write = dispatch_adapters.atomic_write_json
+        ledger_writes = []
+
+        def interrupted_ledger_write(path, data):
+            if Path(path) == ledger_path:
+                ledger_writes.append(dict(data))
+                if len(ledger_writes) == 2:  # finalize after the card write
+                    raise OSError("ledger finalize interrupted")
+            return real_write(path, data)
+
+        with patch.multiple(
+            dispatch_adapters, PROJECTS_JSON=projects,
+            PROJECTS_MD=self.root / "projects.md",
+            _RECEIPT_LEDGER_PATH=ledger_path,
+        ), patch.object(dispatch_adapters, "sync_projects_to_drive_async"), \
+                patch.object(dispatch_adapters, "atomic_write_json", side_effect=interrupted_ledger_write):
+            session = self.manager.start_session(
+                "Codex", self.workspace, mode="headless", argv=[PYTHON, "-u", "-c", script],
+                project_id="P-CRASH", node_ids=["N1"],
+            )
+            self.await_state(session["session_id"], "done")
+
+        card = json.loads(projects.read_text(encoding="utf-8"))["projects"][0]
+        self.assertEqual(sum("完成核查" in line for line in card["completed"]), 1)
+        done = self.manager.get_session(session["session_id"])
+        # The card committed before the interruption, so the session must not
+        # report the reconciliation as failed.
+        self.assertEqual(done["receipt_reconciliations"]["1"]["status"], "applied")
+        stranded = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(stranded["entries"], {})
+        self.assertEqual(len(stranded["pending"]), 1)
+
+        # A restart replays the same session turn: the stranded claim recovers
+        # and the receipt is not applied a second time.
+        with patch.multiple(
+            dispatch_adapters, PROJECTS_JSON=projects,
+            PROJECTS_MD=self.root / "projects.md",
+            _RECEIPT_LEDGER_PATH=ledger_path,
+        ):
+            replay = dispatch_adapters.reconcile_dispatch_receipt(
+                "P-CRASH", receipt, session_id=session["session_id"], turn_index=1, actor="Codex",
+            )
+        self.assertEqual(replay["status"], "skipped")
+        self.assertIn("already", replay["reason"])
+        recovered = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(recovered["entries"]), 1)
+        self.assertEqual(recovered["pending"], {})
+        replay_card = json.loads(projects.read_text(encoding="utf-8"))["projects"][0]
+        self.assertEqual(sum("完成核查" in line for line in replay_card["completed"]), 1)
+
+    def test_failed_receipt_reconciliation_is_retried_after_restart(self):
+        import session_manager
+
+        applied = {"status": "applied", "reason": "", "ignored": [], "updated_nodes": []}
+        script = "print('[回执｜完成]'); print('- 本次进展：完成核查')"
+        with patch.object(session_manager, "reconcile_dispatch_receipt", return_value=applied):
+            session = self.manager.start_session(
+                "Codex", self.workspace, mode="headless", argv=[PYTHON, "-u", "-c", script],
+                project_id="P-RETRY", node_ids=[],
+            )
+            self.await_state(session["session_id"], "done")
+        record = self.manager._find(session["session_id"])
+        with record.lock:
+            record.meta["receipt_reconciliations"]["1"] = {
+                "status": "failed", "reason": "card busy", "ignored": [], "updated_nodes": [],
+            }
+
+        retried = []
+
+        def reconcile(project_id, receipt, **kwargs):
+            retried.append((project_id, receipt.get("progress")))
+            return dict(applied)
+
+        with patch.object(session_manager, "reconcile_dispatch_receipt", side_effect=reconcile):
+            self.manager._observe(record, artifacts=False)
+        # The parsed receipt was already persisted, but the failed reconciliation
+        # is retried rather than staying failed forever.
+        self.assertEqual(retried, [("P-RETRY", "完成核查")])
+        self.assertEqual(record.meta["receipt_reconciliations"]["1"]["status"], "applied")
+
     def test_reader_stop_failure_preserves_orphan_and_api_cancel_retries(self):
         from server import CSRF_TOKEN
 
