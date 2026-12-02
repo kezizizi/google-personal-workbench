@@ -304,6 +304,19 @@ class Batch2Tests(unittest.TestCase):
         recovered = json.loads(ledger_path.read_text(encoding="utf-8"))
         self.assertEqual(recovered["pending"], {})
         self.assertEqual(len(recovered["entries"]), 1)
+    def test_receipt_graph_failure_is_structured_and_not_marked_applied(self):
+        self.projects.write_text(json.dumps({"projects": [{
+            "id": "P1", "name": "Card", "status": "in_progress",
+        }]}), encoding="utf-8")
+        with patch.object(adapters, "patch_scoped_graph", side_effect=RuntimeError("graph boom")), \
+                patch.object(adapters, "sync_projects_to_drive_async", create=True) as sync:
+            result = adapters.reconcile_dispatch_receipt(
+                "P1", {"blocker": "等待输入"}, session_id="session-3", turn_index=1,
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("graph boom", result["reason"])
+        sync.assert_not_called()
+        self.assertFalse((self.root / "receipt-ledger.json").exists())
 
     def test_idempotency_cache_composite_key_ttl_and_capacity(self):
         first = {"channel": "deeplink", "client_key": "same", "project_id": "P1",
