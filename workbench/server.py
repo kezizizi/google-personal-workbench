@@ -2234,6 +2234,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             )
         if action == "advance":
             return 200, waves.advance_wave(wave_id)
+        if action == "retry":
+            return 200, waves.retry_wave(wave_id)
         if action == "cancel":
             return 200, waves.cancel_wave(wave_id)
         raise KeyError(action)

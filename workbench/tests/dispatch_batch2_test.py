@@ -1,7 +1,9 @@
 """Batch 2 dispatch adapter and MCP contract tests."""
 import json
 import os
+import subprocess
 import sys
+import time
 from urllib.error import URLError
 import threading
 import unittest
@@ -35,6 +37,7 @@ class Batch2Tests(unittest.TestCase):
             DISPATCH_RUNS_DIR=self.root / "runs",
             DISPATCH_ENVELOPES_DIR=self.root / "envelopes",
             _IDEMPOTENCY_CACHE={},
+            _RECEIPT_LEDGER_PATH=self.root / "receipt-ledger.json",
         ))
         stack.enter_context(patch.multiple(
             dispatch_history, DISPATCH_LOGS_DIR=self.root / "history",
@@ -59,6 +62,142 @@ class Batch2Tests(unittest.TestCase):
         self.assertTrue(unsupported)
         for name in unsupported:
             self.assertEqual(result["agents"][name]["state"], "unsupported")
+
+    def test_receipt_reconciliation_is_scoped_and_persistently_idempotent(self):
+        other = {"id": "N2", "text": "Unselected task", "owner": "agent",
+                 "status": "todo", "blocker": "existing", "x": 284, "y": 28, "w": 216}
+        self.projects.write_text(json.dumps({"projects": [{
+            "id": "P1", "name": "Card", "status": "in_progress",
+            "action_graph": {"version": 1, "nodes": [
+                {"id": "N1", "text": "Selected task", "owner": "agent",
+                 "status": "todo", "blocker": "", "x": 28, "y": 28, "w": 216},
+                other,
+            ], "edges": []},
+        }]}), encoding="utf-8")
+        receipt = {"progress": "完成核查", "next_action": "复核",
+                   "blocker": "等待输入", "output_body": "核查记录"}
+        with patch.object(adapters, "sync_projects_to_drive_async", create=True) as sync:
+            first = adapters.reconcile_dispatch_receipt(
+                "P1", receipt, selected_node_ids=["N1"],
+                session_id="session-1", turn_index=1, actor="Codex",
+            )
+        self.assertEqual(first["status"], "applied")
+        self.assertIn("next_action", first["ignored"])
+        sync.assert_called_once_with()
+        card = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        self.assertEqual(card["status"], "needs_verification")
+        self.assertTrue(any("完成核查" in line for line in card["completed"]))
+        nodes = {node["id"]: node for node in card["action_graph"]["nodes"]}
+        self.assertEqual(set(nodes), {"N1", "N2"})
+        self.assertEqual(card["action_graph"]["edges"], [])
+        self.assertEqual(nodes["N1"]["blocker"], "等待输入")
+        self.assertEqual(
+            {key: nodes["N2"][key] for key in ("id", "text", "owner", "status", "blocker")},
+            {key: other[key] for key in ("id", "text", "owner", "status", "blocker")},
+        )
+        self.assertNotIn("复核", card["next_actions"])
+
+        # The ledger is on disk, so a fresh call after a process restart stays idempotent.
+        duplicate = adapters.reconcile_dispatch_receipt(
+            "P1", receipt, selected_node_ids=["N1"],
+            session_id="session-1", turn_index=1, actor="Codex",
+        )
+        self.assertEqual(duplicate["status"], "skipped")
+        self.assertIn("already", duplicate["reason"])
+        saved = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        self.assertEqual(sum("完成核查" in line for line in saved["completed"]), 1)
+        ledger = json.loads((self.root / "receipt-ledger.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(ledger["entries"]), 1)
+
+        unchanged = adapters.reconcile_dispatch_receipt(
+            "P1", {**receipt, "output_body": "different body"}, selected_node_ids=["N1"],
+            session_id="session-1", turn_index=1, actor="Codex",
+        )
+        self.assertEqual(unchanged["status"], "skipped")
+        self.assertEqual(unchanged["updated_nodes"], [])
+        final = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        self.assertEqual(sum("完成核查" in line for line in final["completed"]), 1)
+
+    def test_receipt_write_failure_is_structured_and_not_marked_applied(self):
+        self.projects.write_text(json.dumps({"projects": [{
+            "id": "P1", "name": "Card", "status": "in_progress",
+        }]}), encoding="utf-8")
+        receipt = {"progress": "完成核查", "next_action": "", "blocker": "", "output_body": ""}
+        with patch.object(adapters, "sync_projects_to_drive_async", create=True) as sync, \
+                patch.object(adapters, "atomic_write_json", side_effect=OSError("disk full")):
+            result = adapters.reconcile_dispatch_receipt(
+                "P1", receipt, session_id="session-2", turn_index=1, actor="Codex",
+            )
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("disk full", result["reason"])
+        sync.assert_not_called()
+        self.assertFalse((self.root / "receipt-ledger.json").exists())
+
+    def test_idempotency_cache_composite_key_ttl_and_capacity(self):
+        first = {"channel": "deeplink", "client_key": "same", "project_id": "P1",
+                 "lead_agent": "Cursor", "workspace_dir": str(self.root), "prompt": "one"}
+        self.assertEqual(adapters.dispatch_unified(first)[0], 200)
+        other_project = {**first, "project_id": "P2", "prompt": "two"}
+        code, second = adapters.dispatch_unified(other_project)
+        self.assertEqual(code, 200)
+        self.assertNotEqual(second["dispatch_id"], adapters._IDEMPOTENCY_CACHE[
+            ("P1", "deeplink", "same")][1]["dispatch_id"])
+        self.assertFalse(second.get("idempotent", False))
+
+        with patch.multiple(adapters, _IDEMPOTENCY_CACHE={}, _IDEMPOTENCY_TTL=0.05,
+                            _IDEMPOTENCY_CACHE_LIMIT=2):
+            bodies = [
+                {"channel": "deeplink", "client_key": f"k{i}", "project_id": "P1",
+                 "lead_agent": "Cursor", "workspace_dir": str(self.root), "prompt": f"p{i}"}
+                for i in range(3)
+            ]
+            for body in bodies:
+                self.assertEqual(adapters.dispatch_unified(body)[0], 200)
+            self.assertLessEqual(len(adapters._IDEMPOTENCY_CACHE), 2)
+            code, cached = adapters.dispatch_unified(bodies[-1])
+            self.assertTrue(cached["idempotent"])
+            time.sleep(0.08)
+            code, expired = adapters.dispatch_unified({**bodies[-1], "prompt": "new"})
+            self.assertEqual(code, 200)
+            self.assertFalse(expired.get("idempotent", False))
+
+    def test_cli_timeout_kills_child_tree_and_records_124(self):
+        script = """
+import subprocess, sys, time
+from pathlib import Path
+subprocess.Popen([sys.executable, "-c",
+    "import time; from pathlib import Path; time.sleep(2); Path('child-alive.txt').write_text('alive')"])
+time.sleep(20)
+"""
+        adapters._run_local_cli_worker(
+            "DSP-TIMEOUT", [sys.executable, "-u", "-c", script], None, str(self.root), timeout=0.6,
+        )
+        run = json.loads((self.root / "runs" / "DSP-TIMEOUT.json").read_text(encoding="utf-8"))
+        self.assertEqual((run["state"], run["exit_code"]), ("failed", 124))
+        # The grandchild would write this file if only the .cmd/python parent were killed.
+        time.sleep(2.4)
+        self.assertFalse((self.root / "child-alive.txt").exists())
+
+    def test_cli_timeout_fallback_uses_bounded_communicate(self):
+        timeouts = [subprocess.TimeoutExpired(["synthetic"], 1) for _ in range(3)]
+        proc = Mock()
+        proc.pid = 9876
+        proc.stdout = Mock()
+        proc.stderr = Mock()
+        proc.communicate.side_effect = timeouts
+        with patch.object(adapters.subprocess, "Popen", return_value=proc), \
+                patch.object(adapters, "_terminate_cli_tree", side_effect=OSError("tree denied")):
+            adapters._run_local_cli_worker(
+                "DSP-TIMEOUT-FALLBACK", ["synthetic"], None, str(self.root), timeout=0.1,
+            )
+        calls = proc.communicate.call_args_list
+        self.assertEqual(calls[1].kwargs["timeout"], 5)
+        self.assertEqual(calls[2].kwargs["timeout"], 2)
+        proc.kill.assert_called_once_with()
+        proc.stdout.close.assert_called_once_with()
+        proc.stderr.close.assert_called_once_with()
+        run = json.loads((self.root / "runs" / "DSP-TIMEOUT-FALLBACK.json").read_text(encoding="utf-8"))
+        self.assertEqual((run["state"], run["exit_code"]), ("failed", 124))
 
     def test_cli_dispatch_status_and_receipt(self):
         body = {"project_id": "P1", "agents": ["Codex"], "workspace_dir": str(self.root), "prompt": "Check the card"}
