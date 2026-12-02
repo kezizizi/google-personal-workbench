@@ -129,10 +129,10 @@ class _Run:
 
 
 def settled_outcome(session):
-    """Interpret one settled session snapshot as a worker or Steward outcome.
+    """Interpret one settled Dispatch Session state as a worker or Steward outcome.
 
     Return None while the session is still active, so an advisory `idle`
-    snapshot can never pass for completion. Absolute artifact paths and the
+    state can never pass for completion. Absolute artifact paths and the
     worktree merge status are derived here, beside the session that recorded
     the provenance, rather than rebuilt by each caller.
     """
@@ -243,7 +243,7 @@ class SessionManager:
         """Return a terminal worker/Steward outcome, or None while it runs.
 
         `idle` is advisory, so a caller waits for a settled state instead of
-        interpreting raw session snapshots.
+        reading raw Dispatch Session state.
         """
         return settled_outcome(self.get_session(session_id))
 
