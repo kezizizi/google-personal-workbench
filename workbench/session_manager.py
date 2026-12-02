@@ -23,6 +23,7 @@ from dispatch_adapters import (
     _resolve_cli_binary,
     build_local_cli_command,
     parse_dispatch_receipt,
+    reconcile_dispatch_receipt,
 )
 from pty_backend import PtyProcess, process_identity, stop_recovered_process, terminate_windows_tree
 from storage import atomic_write_json, load_json
@@ -148,6 +149,7 @@ class SessionManager:
         for folder in self.root.glob("*/meta.json"):
             directory = folder.parent
             session_id = directory.name
+            meta = None
             try:
                 if not _SESSION_ID.fullmatch(session_id) or directory.resolve() != self.root.resolve() / session_id:
                     continue
@@ -162,13 +164,41 @@ class SessionManager:
                             stop_recovered_process(meta["pid"], meta.get("process_identity"))
                     except (OSError, ValueError, subprocess.SubprocessError):
                         LOGGER.exception("Cannot stop recovered dispatch session %s", session_id)
-                        meta["error"] = "Previous dispatch process could not be stopped"
+                        saved_pid = meta.get("pid")
+                        meta.update(
+                            state="interrupted",
+                            error=f"Previous dispatch process could not be stopped (PID {saved_pid}); "
+                                  "manual cleanup is required",
+                            pid=None, process_identity=None, orphaned=False,
+                            finished_at=_now(),
+                        )
+                        self._save(session)
                     else:
                         self._observe(session, artifacts=False)
                         self._finish(session, "interrupted", error="Workbench restarted")
                 self._sessions[session_id] = session
-            except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
-                LOGGER.warning("Cannot recover dispatch session %s: %s", session_id, exc)
+            except Exception as exc:
+                LOGGER.exception("Cannot recover dispatch session %s: %s", session_id, exc)
+                if isinstance(meta, dict):
+                    self._force_recovery_interrupted(folder, meta, exc)
+                    try:
+                        self._sessions[session_id] = DispatchSession(directory, meta)
+                    except Exception:
+                        LOGGER.exception("Cannot index interrupted recovery session %s", session_id)
+
+    @staticmethod
+    def _force_recovery_interrupted(folder, meta, exc):
+        """Persist a non-running recovery result even when normal finalization fails."""
+        meta.update(
+            state="interrupted",
+            error=f"Recovery failed: {exc}; manual cleanup is required",
+            pid=None, process_identity=None, orphaned=False,
+            finished_at=_now(),
+        )
+        try:
+            atomic_write_json(folder, meta)
+        except Exception:
+            LOGGER.exception("Cannot persist interrupted recovery state for %s", folder.parent.name)
 
     def _find(self, session_id):
         with self._lock:
@@ -461,11 +491,11 @@ class SessionManager:
         except Exception as exc:
             error = str(exc)
             try:
-                run.stop()
+                self._stop_run(session, run, "Failed dispatch read")
             except (OSError, subprocess.SubprocessError):
                 LOGGER.exception("Cannot stop failed dispatch session")
         try:
-            code = self._collect_exit(run)
+            code = self._collect_exit(session, run)
         except (OSError, subprocess.SubprocessError) as exc:
             error = error or str(exc)
             code = None
@@ -482,21 +512,44 @@ class SessionManager:
             finally:
                 run.finished.set()
 
-    @staticmethod
-    def _collect_exit(run):
+    def _stop_run(self, session, run, context):
+        """Stop a run, preserving its PID when termination needs manual cleanup."""
+        try:
+            run.stop()
+        except (OSError, subprocess.SubprocessError) as exc:
+            run.interrupted = True
+            self._mark_orphaned(session, run, f"{context}: process could not be stopped ({exc})")
+            raise
+
+    def _mark_orphaned(self, session, run, reason):
+        with session.lock:
+            if session.run is not run:
+                return
+            pid = session.meta.get("pid")
+            if pid is None:
+                return
+            message = f"{reason}; saved PID {pid} requires manual cleanup or a retry cancel"
+            existing = str(session.meta.get("error") or "").strip()
+            if "manual cleanup" not in existing.lower():
+                session.meta["error"] = f"{message}; prior error: {existing}" if existing else message
+            session.meta.update(state="interrupted", orphaned=True)
+            self._save(session)
+            self._emit(session, "state", state="interrupted")
+
+    def _collect_exit(self, session, run):
         process = run.process
         if not run.pty:
             process.stdout.close()
             try:
                 return process.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                run.stop()
+                self._stop_run(session, run, "Timed-out headless dispatch process")
                 return process.wait(timeout=2)
         deadline = time.monotonic() + 2
         try:
             while (code := process.exit_code()) is None:
                 if time.monotonic() >= deadline:
-                    run.stop()
+                    self._stop_run(session, run, "PTY output closed before its process exited")
                     raise TimeoutError("PTY output closed before its process exited")
                 time.sleep(0.02)
             return code
@@ -508,11 +561,15 @@ class SessionManager:
             with session.lock:
                 if session.meta["state"] not in _ACTIVE or run.exit_code() is not None:
                     return
+                # Idle is an advisory snapshot for interactive terminals only.
+                # Headless work stays running without periodic snapshots or writes.
+                if not run.pty:
+                    continue
                 if session.meta["state"] != "running" or time.monotonic() - session.last_output < self.idle_after:
                     continue
                 try:
                     output = self._observe(session)
-                    session.meta["state"] = "waiting_input" if run.pty and _WAITING.search(output.rstrip()) else "idle"
+                    session.meta["state"] = "waiting_input" if _WAITING.search(output.rstrip()) else "idle"
                     self._save(session)
                     self._emit(session, "state", state=session.meta["state"])
                 except Exception:
@@ -547,6 +604,19 @@ class SessionManager:
         receipt_changed = bool(receipt) and receipt != receipts.get(turn_key)
         if receipt_changed:
             receipts[turn_key] = receipt
+            if meta.get("project_id"):
+                try:
+                    reconciliation = reconcile_dispatch_receipt(
+                        meta["project_id"], receipt,
+                        selected_node_ids=meta.get("node_ids") or (),
+                        session_id=meta["session_id"], turn_index=meta.get("turn_index", 1),
+                        actor=meta.get("agent") or "Agent",
+                    )
+                except (OSError, ValueError, TypeError) as exc:
+                    reconciliation = {"status": "failed", "reason": str(exc),
+                                      "ignored": [], "updated_nodes": []}
+                    LOGGER.exception("Cannot reconcile dispatch receipt for session %s", meta["session_id"])
+                meta.setdefault("receipt_reconciliations", {})[turn_key] = reconciliation
         changes = meta.get("artifacts", [])
         if artifacts:
             try:
@@ -563,10 +633,22 @@ class SessionManager:
         return output
 
     def _finish(self, session, state, code=None, error=""):
-        session.meta.update(state=state, exit_code=code, error=error, finished_at=_now(),
-                            pid=None, process_identity=None)
+        orphaned = bool(session.meta.get("orphaned"))
+        existing_error = str(session.meta.get("error") or "")
+        final_error = (existing_error or error) if orphaned else error
+        session.meta.update(state=state, exit_code=code, error=final_error, finished_at=_now())
+        if orphaned:
+            # Keep the saved PID and manual-cleanup error for a later cancel.
+            session.meta["state"] = "interrupted"
+            return self._save_orphaned(session)
+        session.meta.update(pid=None, process_identity=None)
         self._save(session)
         self._emit(session, "state", state=state, exit_code=code)
+
+    def _save_orphaned(self, session):
+        session.meta["orphaned"] = True
+        self._save(session)
+        self._emit(session, "state", state=session.meta["state"], exit_code=session.meta.get("exit_code"))
 
     def continue_session(self, session_id, prompt, plan_mode=False):
         """Start another turn on a ready PTY or relaunch the native conversation."""
@@ -576,6 +658,11 @@ class SessionManager:
         session = self._find(session_id)
         with session.lock:
             self._check_launch_allowed()
+            if session.meta.get("orphaned"):
+                raise RuntimeError(
+                    "Dispatch session has an orphaned process; retry cancel or clean up the "
+                    "saved PID before continuing"
+                )
             run = session.run
             if run is None and session.meta["state"] in _ACTIVE:
                 raise RuntimeError("Previous dispatch process has not been cleared")
@@ -678,17 +765,63 @@ class SessionManager:
         session = self._find(session_id)
         with session.lock:
             run = session.run
-            if run is None or run.finished.is_set():
-                return False
-            run.interrupted = True
-        try:
-            run.stop()
-        except (OSError, subprocess.SubprocessError):
+            orphan_pid = (session.meta.get("pid")
+                          if session.meta.get("orphaned") and session.meta.get("pid") else None)
+            orphan_identity = session.meta.get("process_identity")
+            if orphan_pid is None:
+                if run is None or run.finished.is_set():
+                    return False
+                run.interrupted = True
+        if orphan_pid is not None:
+            if run is not None:
+                run.interrupted = True
+            try:
+                stop_recovered_process(orphan_pid, orphan_identity)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                with session.lock:
+                    session.meta.update(
+                        state="interrupted", orphaned=True,
+                        error=f"Orphaned dispatch PID {orphan_pid} could not be stopped ({exc}); "
+                              "manual cleanup is required",
+                    )
+                    self._save(session)
+                    self._emit(session, "state", state="interrupted")
+                raise
             with session.lock:
-                if session.run is run and not run.finished.is_set():
-                    run.interrupted = False
+                if session.meta.get("pid") == orphan_pid:
+                    session.meta.update(pid=None, process_identity=None, orphaned=False,
+                                        state="interrupted")
+                    self._save(session)
+                    self._emit(session, "state", state="interrupted")
+            return True
+        try:
+            self._stop_run(session, run, "Cancel could not stop the dispatch process")
+        except (OSError, subprocess.SubprocessError):
             raise
+        with session.lock:
+            if session.run is run and not run.finished.is_set():
+                session.meta["orphaned"] = False
         return True
+
+    def stop_session_for_retry(self, session_id):
+        """Stop a live/orphaned session and wait until it is safe to relaunch."""
+        session = self._find(session_id)
+        with session.lock:
+            active = session.meta.get("state") in _ACTIVE
+            orphaned = bool(session.meta.get("orphaned") and session.meta.get("pid"))
+            if not active and not orphaned:
+                return False
+        self.interrupt_session(session_id)
+        deadline = time.monotonic() + 5
+        while True:
+            session = self.get_session(session_id)
+            if session.get("state") not in _ACTIVE and not (
+                session.get("orphaned") and session.get("pid")
+            ):
+                return True
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Dispatch session {session_id} did not stop for retry")
+            time.sleep(0.05)
 
     def shutdown(self):
         """Prevent new turns, interrupt live runs, and wait for finalization."""

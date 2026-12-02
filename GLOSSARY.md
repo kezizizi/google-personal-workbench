@@ -64,19 +64,20 @@ _Avoid_: Channel hack, launcher script
 A durable conversation with one execution assistant in a workspace, spanning an initial Dispatch and any follow-up turns.
 
 **Wave**:
-An ordered set of stages that advances after the Steward reviews each stage's outcomes.
+An ordered set of stages that advances after the Steward reviews each stage's outcomes. A failed worker or Steward stops the Wave at `awaiting_retry`; retrying reruns only the current stage.
+_Avoid_: Batch job, auto-run
 
 **Wave Stage**:
-A batch of tasks whose Dispatch Sessions can run concurrently after the preceding stage's review.
+A batch of tasks whose Dispatch Sessions can run concurrently after the preceding stage's review. A stage is complete only when every worker and its Steward end in `done`; `idle` is never a terminal outcome.
 
 **Steward**:
-The role that reviews a Wave Stage's worker outcomes and artifacts and provides a handoff for the next stage.
+The role that reviews a Wave Stage's worker outcomes and artifacts and provides a handoff for the next stage. Its review must end successfully before a Wave can advance or finish.
 
 **Workspace Artifact**:
-A file created or modified in the authorized workspace during a Dispatch Session turn, outside the protected WeChat subtree.
+A file created or modified in the authorized workspace during a Dispatch Session turn, outside the protected WeChat subtree. An isolated worktree artifact also carries its absolute path and a `pending_merge` status until a human merges it; an isolated worker with no files ends as `no_changes`.
 
 **Dispatch Receipt**:
-A structured completion or progress report returned by an external assistant or adapter and reconciled onto an Action Card or Action Graph.
+A structured completion or progress report returned by an external assistant or adapter and reconciled onto an Action Card or Action Graph. The same `(session_id, turn_index, receipt_hash)` is applied at most once, including after restart.
 _Avoid_: Handoff text, raw log
 
 **Dispatch scope**
