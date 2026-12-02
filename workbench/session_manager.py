@@ -1,0 +1,712 @@
+"""Persistent local Dispatch Sessions and their live process events."""
+
+from __future__ import annotations
+
+import copy
+import os
+import queue
+import re
+import shutil
+import signal
+import subprocess
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from agent_catalog import canonical_agent_name, pty_metadata
+from artifact_discovery import diff_workspace_artifacts, take_workspace_snapshot, validate_workspace
+from config import DATA_DIR, LOGGER, TEST_MODE, workbench_now
+from dispatch_adapters import (
+    _resolve_cli_binary,
+    build_local_cli_command,
+    parse_dispatch_receipt,
+)
+from pty_backend import PtyProcess, process_identity, stop_recovered_process, terminate_windows_tree
+from storage import atomic_write_json, load_json
+
+
+_ACTIVE = {"running", "idle", "waiting_input"}
+_LOG_TAIL_SIZE = 128 * 1024
+_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+_ANSI = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|[PX^_][^\x1b]*\x1b\\|[@-_])"
+)
+_WAITING = re.compile(
+    r"(?:\[(?:y/n|yes/no)\]|\((?:y/n|yes/no)\)|press\s+enter\b[^\n]*"
+    r"|(?:waiting for input|input required|approval required)"
+    r"|(?:enter|type|provide)\b[^\n]*:)[\s?：:>]*\Z",
+    re.IGNORECASE,
+)
+_NATIVE_ID = re.compile(
+    r"""(?mi)(?:^\s*(?:native[ _-])?session[ _-]?id\s*[:=]\s*["']?"""
+    r"""|"(?:native_session_id|session_id|thread_id)"\s*:\s*")"""
+    r"""([\w][\w.-]{0,127})(?=["'\s,}]|$)""",
+    re.ASCII,
+)
+_RECEIPT = re.compile(r"(?m)^\s*\[回执[｜|][^\]\n]*\][^\n]*\n")
+_PLAN_REQUEST = "Stay in plan mode. Propose a plan and wait for approval before taking actions."
+_NPM_TARGET = re.compile(r'"%dp0%[\\/]?(node_modules[\\/][^"\r\n]+\.(?:exe|js|cjs|mjs))"\s+%\*', re.I)
+
+
+def _now():
+    return workbench_now().isoformat(timespec="milliseconds")
+
+
+def _clean_output(data):
+    text = _ANSI.sub("", data.decode("utf-8", errors="replace")).replace("\r\n", "\n")
+    return "".join(char for char in text.replace("\r", "\n") if char >= " " or char in "\n\t")
+
+
+def _native_argv(argv):
+    """Run npm's Windows shim target directly, keeping prompt text out of cmd.exe."""
+    binary = Path(argv[0])
+    if os.name != "nt" or binary.suffix.lower() not in {".cmd", ".bat"}:
+        return argv
+    match = _NPM_TARGET.search(binary.read_text(encoding="utf-8", errors="replace"))
+    if not match:
+        raise ValueError(f"Unsupported CLI shim: {binary.name}. Install a native executable or npm CLI.")
+    target = (binary.parent / match[1]).resolve(strict=True)
+    if target.suffix.lower() == ".exe":
+        return [str(target), *argv[1:]]
+    node = binary.with_name("node.exe")
+    runtime = str(node) if node.is_file() else shutil.which("node.exe")
+    if not runtime:
+        raise FileNotFoundError("Node.js is required for the installed CLI")
+    return [runtime, str(target), *argv[1:]]
+
+
+@dataclass
+class DispatchSession:
+    """Persisted session metadata and its process state in this manager."""
+
+    directory: Path
+    meta: dict
+    lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+    run: _Run | None = field(default=None, repr=False)
+    baseline: dict = field(default_factory=dict, repr=False)
+    env: dict | None = field(default=None, repr=False)
+    prompt: str = field(default="", repr=False)
+    last_output: float = field(default_factory=time.monotonic, repr=False)
+
+    @property
+    def log(self):
+        return self.directory / "pty.log"
+
+
+@dataclass
+class _Run:
+    process: PtyProcess | subprocess.Popen
+    pty: bool
+    interrupted: bool = False
+    finished: threading.Event = field(default_factory=threading.Event)
+    input_lock: threading.Lock = field(default_factory=threading.Lock)
+    terminal_inputs: queue.Queue | None = None
+
+    def exit_code(self):
+        return self.process.exit_code() if self.pty else self.process.poll()
+
+    def stop(self):
+        if self.pty:
+            self.process.terminate()
+        elif os.name != "nt":
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            try:
+                terminate_windows_tree(self.process.pid)
+            except (OSError, subprocess.SubprocessError):
+                if self.process.poll() is None:
+                    raise
+
+
+class SessionManager:
+    """Own the sessions for one installation data directory.
+
+    Use a single manager per directory. The HTTP caller supplies an authorized
+    workspace and trusted executable configuration.
+    """
+
+    def __init__(self, data_dir=None, *, idle_after=2.0, allow_test_processes=False):
+        if idle_after <= 0:
+            raise ValueError("idle_after must be positive")
+        self.root = Path(DATA_DIR if data_dir is None else data_dir) / "runtime" / "sessions"
+        self.idle_after = idle_after
+        self._allow_test_processes = allow_test_processes
+        self._lock = threading.Lock()
+        self._closed = threading.Event()
+        self._sessions = {}
+        self._subscribers = []
+        self._recover()
+
+    def _recover(self):
+        for folder in self.root.glob("*/meta.json"):
+            directory = folder.parent
+            session_id = directory.name
+            try:
+                if not _SESSION_ID.fullmatch(session_id) or directory.resolve() != self.root.resolve() / session_id:
+                    continue
+                meta = load_json(folder)
+                if meta.get("session_id") != session_id:
+                    continue
+                meta.setdefault("turn_index", 1)
+                session = DispatchSession(directory, meta)
+                if meta.get("state") in _ACTIVE:
+                    try:
+                        if meta.get("pid") is not None:
+                            stop_recovered_process(meta["pid"], meta.get("process_identity"))
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        LOGGER.exception("Cannot stop recovered dispatch session %s", session_id)
+                        meta["error"] = "Previous dispatch process could not be stopped"
+                    else:
+                        self._observe(session, artifacts=False)
+                        self._finish(session, "interrupted", error="Workbench restarted")
+                self._sessions[session_id] = session
+            except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+                LOGGER.warning("Cannot recover dispatch session %s: %s", session_id, exc)
+
+    def _find(self, session_id):
+        with self._lock:
+            return self._sessions[session_id]
+
+    def get_session(self, session_id):
+        session = self._find(session_id)
+        with session.lock:
+            return copy.deepcopy(session.meta)
+
+    def list_sessions(self):
+        with self._lock:
+            ids = tuple(self._sessions)
+        return [self.get_session(session_id) for session_id in ids]
+
+    def _save(self, session):
+        session.meta["updated_at"] = _now()
+        atomic_write_json(session.directory / "meta.json", session.meta)
+
+    @contextmanager
+    def subscribe_events(self, session_id=None, *, event_types=None):
+        """Yield a thread-safe event queue, optionally filtered to one session.
+
+        Subscribe before replaying output. Output events carry their starting
+        byte offset so clients can discard overlap with the replay.
+        """
+        if session_id is not None:
+            self._find(session_id)
+        events = queue.Queue(maxsize=512)
+        subscription = (session_id, event_types, events)
+        with self._lock:
+            self._subscribers.append(subscription)
+        try:
+            yield events
+        finally:
+            with self._lock:
+                self._subscribers.remove(subscription)
+
+    def _emit(self, session, kind, **payload):
+        session_id = session.meta["session_id"]
+        event = {"type": kind, "session_id": session_id,
+                 "turn_index": session.meta["turn_index"], **payload}
+        with self._lock:
+            for target, event_types, events in self._subscribers:
+                if (target is not None and target != session_id) or (event_types is not None and kind not in event_types):
+                    continue
+                if events.full():
+                    while True:
+                        try:
+                            events.get_nowait()
+                        except queue.Empty:
+                            break
+                    events.put_nowait({"type": "resync", "session_id": target})
+                events.put_nowait(copy.deepcopy(event))
+
+    @staticmethod
+    def _read_tail(session, max_bytes, start=0):
+        try:
+            with session.log.open("rb") as log:
+                end = log.seek(0, os.SEEK_END)
+                offset = min(end, max(start, end - max_bytes))
+                log.seek(offset)
+                return offset, log.read(end - offset)
+        except FileNotFoundError:
+            return 0, b""
+
+    def replay_log(self, session_id, max_bytes=65536):
+        """Return (starting byte offset, raw bytes) for a reconnecting client."""
+        if max_bytes < 0:
+            raise ValueError("max_bytes must be nonnegative")
+        session = self._find(session_id)
+        with session.lock:
+            return self._read_tail(session, max_bytes)
+
+    def read_log_tail(self, session_id, max_bytes=65536):
+        return self.replay_log(session_id, max_bytes)[1]
+
+    def _check_launch_allowed(self):
+        if self._closed.is_set():
+            raise RuntimeError("Dispatch is shutting down")
+        if TEST_MODE and not self._allow_test_processes:
+            raise PermissionError("Test mode disables local CLI dispatch")
+
+    @staticmethod
+    def _isolate(workspace, session_id):
+        parent = workspace / ".agents" / "worktrees"
+        if parent.resolve() != parent:
+            raise ValueError("Worktree parent must be inside the authorized workspace")
+        parent.mkdir(parents=True, exist_ok=True)
+        target = parent / f"wb-{session_id}"
+        subprocess.run(
+            ["git", "-C", str(workspace), "worktree", "add", "--detach", str(target), "HEAD"],
+            check=True, capture_output=True, timeout=60,
+        )
+        return target.resolve(strict=True)
+
+    def start_session(self, agent, workspace_dir, prompt="", *, argv=None, mode="pty",
+                      isolate_worktree=False, resume_argv=None, plan_mode=False,
+                      plan_args=(), env=None, project_id=None, node_ids=()):
+        """Start turn 1 and return a snapshot of its session metadata.
+
+        Explicit argv templates may use entire-argument markers {prompt},
+        {workspace_dir} and {native_session_id}. Otherwise prompts go to stdin.
+        plan_args are optional trusted CLI flags for launches in plan mode.
+        """
+        self._check_launch_allowed()
+        if mode not in {"pty", "headless"}:
+            raise ValueError("mode must be pty or headless")
+        for args in (argv, resume_argv, plan_args):
+            if args is not None and (not isinstance(args, (list, tuple))
+                                     or any(not isinstance(arg, str) for arg in args)):
+                raise ValueError("Use string argument vectors for executable configuration")
+        if not isinstance(prompt, str):
+            raise ValueError("Prompt must be text")
+        workspace = validate_workspace(workspace_dir)
+        agent = canonical_agent_name(agent)
+        session_id = uuid.uuid4().hex
+        session_dir = self.root / session_id
+        if argv is None:
+            command, resume_args = pty_metadata(agent)
+            executable = shutil.which(command[0]) if command and mode == "pty" else None
+            if not executable:
+                _, executable = _resolve_cli_binary(agent)
+            if not executable:
+                raise FileNotFoundError(f"No executable for {agent}")
+            argv = [executable]
+            use_adapter = mode == "headless"
+            if mode == "pty":
+                argv.extend(arg for arg in command[1:] if arg != "{prompt}" or prompt or plan_mode)
+                if resume_args and resume_argv is None:
+                    resume_argv = [executable, *resume_args]
+        else:
+            if not argv:
+                raise ValueError("argv must contain an executable")
+            use_adapter = False
+        active_workspace = self._isolate(workspace, session_id) if isolate_worktree else workspace
+        session = DispatchSession(session_dir, {
+            "session_id": session_id, "agent": agent, "mode": mode,
+            "workspace_dir": str(active_workspace), "source_workspace_dir": str(workspace),
+            "project_id": project_id, "node_ids": list(node_ids),
+            "isolate_worktree": isolate_worktree, "state": "running",
+            "turn_index": 0, "created_at": _now(), "native_session_id": None,
+            "receipts": {}, "artifacts": [], "argv": list(argv),
+            "resume_argv": list(resume_argv or ()), "plan_args": list(plan_args),
+            "use_adapter": use_adapter, "last_summary": "", "turn_log_offset": 0,
+        }, env=None if env is None else dict(env))
+        with session.lock:
+            with self._lock:
+                self._check_launch_allowed()
+                self._sessions[session_id] = session
+            try:
+                session_dir.mkdir(parents=True, exist_ok=False)
+                session.log.touch()
+                self._begin_turn(session, prompt, plan_mode)
+            except BaseException:
+                with self._lock:
+                    self._sessions.pop(session_id)
+                raise
+            self._launch(session, resume=False)
+            return copy.deepcopy(session.meta)
+
+    def _begin_turn(self, session, prompt, plan_mode):
+        meta = session.meta
+        workspace = self._workspace_path(session)
+        session.baseline = take_workspace_snapshot(workspace)
+        session.prompt = f"{_PLAN_REQUEST} {prompt}" if plan_mode else prompt
+        session.last_output = time.monotonic()
+        meta.update(state="running", plan_mode=bool(plan_mode), last_summary="",
+                    started_at=_now(), finished_at=None, exit_code=None, error="",
+                    artifacts=[], turn_log_offset=session.log.stat().st_size)
+        meta["turn_index"] += 1
+        self._save(session)
+
+    @staticmethod
+    def _workspace_path(session):
+        workspace = Path(session.meta["workspace_dir"])
+        if validate_workspace(workspace) != workspace:
+            raise ValueError("Authorized workspace path has changed")
+        return workspace
+
+    def _command(self, session, resume):
+        meta = session.meta
+        argv = meta["argv"]
+        native_id = meta["native_session_id"]
+        stdin = session.prompt
+        if resume:
+            if not native_id:
+                raise ValueError("Agent did not report a native session ID")
+            if meta["resume_argv"]:
+                argv = meta["resume_argv"]
+            elif meta["agent"] == "Codex":
+                if meta["mode"] == "headless":
+                    action = ["exec", "resume", "--skip-git-repo-check", "{native_session_id}", "-"]
+                else:
+                    action = ["resume", "{native_session_id}", "{prompt}"]
+                argv = [argv[0], *action]
+            elif meta["agent"] == "Claude":
+                flags = ["-p", "--output-format", "text"] if meta["mode"] == "headless" else []
+                argv = [argv[0], "--resume", "{native_session_id}", *flags]
+            else:
+                raise ValueError(f"Configure resume_argv for {meta['agent']}")
+        elif meta["use_adapter"]:
+            envelope = session.directory / "prompt.md"
+            if meta["agent"] == "Cursor":
+                envelope.write_text(session.prompt, encoding="utf-8")
+            argv, stdin = build_local_cli_command(
+                meta["agent"], argv[0], meta["workspace_dir"], session.prompt, envelope,
+            )
+        if meta["plan_mode"]:
+            argv = [*argv, *meta["plan_args"]]
+        if "{prompt}" in argv:
+            stdin = None
+        replacements = {"{prompt}": session.prompt, "{workspace_dir}": meta["workspace_dir"],
+                        "{native_session_id}": native_id or ""}
+        return _native_argv([replacements.get(arg, arg) for arg in argv]), stdin
+
+    def _launch(self, session, *, resume):
+        meta = session.meta
+        try:
+            argv, stdin = self._command(session, resume)
+            env = dict(os.environ if session.env is None else session.env)
+            env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+            if meta["mode"] == "pty":
+                process = PtyProcess.spawn(argv, meta["workspace_dir"], env)
+                run = _Run(process, pty=True)
+            else:
+                options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
+                           else {"start_new_session": True})
+                process = subprocess.Popen(
+                    argv, cwd=meta["workspace_dir"], env=env,
+                    stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options,
+                )
+                run = _Run(process, pty=False)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self._finish(session, "failed", error=str(exc))
+            return
+        session.run = run
+        meta.update(pid=process.pid, process_identity=process_identity(process.pid))
+        try:
+            self._save(session)
+        except OSError:
+            run.interrupted = True
+            run.stop()
+            raise
+        finally:
+            threading.Thread(target=self._read_process, args=(session, run), daemon=True).start()
+        self._emit(session, "state", state="running")
+        threading.Thread(target=self._observe_idle, args=(session, run), daemon=True).start()
+        if stdin is not None and (stdin or not run.pty):
+            threading.Thread(target=self._send_initial_input, args=(session, run, stdin), daemon=True).start()
+
+    def _send_initial_input(self, session, run, text):
+        try:
+            with run.input_lock:
+                if run.pty:
+                    with session.lock:
+                        _, tail = self._read_tail(session, _LOG_TAIL_SIZE)
+                    paste = tail.rfind(b"\x1b[?2004h") > tail.rfind(b"\x1b[?2004l")
+                    run.process.write(self._terminal_prompt(text, paste))
+                else:
+                    with run.process.stdin as stdin:
+                        stdin.write(text.encode("utf-8"))
+        except (OSError, EOFError, ValueError) as exc:
+            LOGGER.debug("Dispatch session %s input closed: %s", session.meta["session_id"], exc)
+
+    @staticmethod
+    def _terminal_prompt(text, bracketed_paste):
+        data = text.rstrip("\r\n").encode("utf-8")
+        if bracketed_paste and (b"\n" in data or b"\r" in data):
+            data = b"\x1b[200~" + data + b"\x1b[201~"
+        return data + (b"\r" if os.name == "nt" else b"\n")
+
+    def _read_process(self, session, run):
+        error = ""
+        process = run.process
+        read = process.read if run.pty else process.stdout.read1
+        try:
+            while chunk := read(4096):
+                with session.lock:
+                    with session.log.open("ab") as log:
+                        offset = log.tell()
+                        log.write(chunk)
+                    session.last_output = time.monotonic()
+                    self._emit(session, "output", offset=offset, data=chunk)
+                    if session.meta["state"] in {"idle", "waiting_input"}:
+                        session.meta["state"] = "running"
+                        self._save(session)
+                        self._emit(session, "state", state="running")
+        except Exception as exc:
+            error = str(exc)
+            try:
+                run.stop()
+            except (OSError, subprocess.SubprocessError):
+                LOGGER.exception("Cannot stop failed dispatch session")
+        try:
+            code = self._collect_exit(run)
+        except (OSError, subprocess.SubprocessError) as exc:
+            error = error or str(exc)
+            code = None
+        with session.lock:
+            try:
+                try:
+                    self._observe(session)
+                except Exception:
+                    LOGGER.exception("Cannot read final output for dispatch session %s", session.meta["session_id"])
+                state = "interrupted" if run.interrupted else "done" if code == 0 and not error else "failed"
+                self._finish(session, state, code, error)
+            except Exception:
+                LOGGER.exception("Cannot finalize dispatch session %s", session.meta["session_id"])
+            finally:
+                run.finished.set()
+
+    @staticmethod
+    def _collect_exit(run):
+        process = run.process
+        if not run.pty:
+            process.stdout.close()
+            try:
+                return process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                run.stop()
+                return process.wait(timeout=2)
+        deadline = time.monotonic() + 2
+        try:
+            while (code := process.exit_code()) is None:
+                if time.monotonic() >= deadline:
+                    run.stop()
+                    raise TimeoutError("PTY output closed before its process exited")
+                time.sleep(0.02)
+            return code
+        finally:
+            process.close()
+
+    def _observe_idle(self, session, run):
+        while not run.finished.wait(min(self.idle_after / 2, 0.25)):
+            with session.lock:
+                if session.meta["state"] not in _ACTIVE or run.exit_code() is not None:
+                    return
+                if session.meta["state"] != "running" or time.monotonic() - session.last_output < self.idle_after:
+                    continue
+                try:
+                    output = self._observe(session)
+                    session.meta["state"] = "waiting_input" if run.pty and _WAITING.search(output.rstrip()) else "idle"
+                    self._save(session)
+                    self._emit(session, "state", state=session.meta["state"])
+                except Exception:
+                    LOGGER.exception("Cannot observe dispatch session %s", session.meta["session_id"])
+
+    def _observe(self, session, *, artifacts=True):
+        meta = session.meta
+        try:
+            with session.log.open("rb") as log:
+                log.seek(meta.get("turn_log_offset", 0))
+                raw = log.read()
+        except FileNotFoundError:
+            raw = b""
+        output = _clean_output(raw)
+        if session.prompt.strip():
+            prompt = session.prompt.replace("\r\n", "\n").rstrip("\n")
+            echoed = re.compile(rf"(?m)^{re.escape(prompt)}\n")
+            output = echoed.sub("", output, count=1)
+        meta["last_summary"] = output.strip()[-2000:]
+        native = list(_NATIVE_ID.finditer(output))
+        if native:
+            meta["native_session_id"] = native[-1][1]
+        receipt = {}
+        turn_key = str(meta.get("turn_index", 1))
+        receipts = meta.setdefault("receipts", {})
+        markers = list(_RECEIPT.finditer(output))
+        for index in range(len(markers) - 1, -1, -1):
+            end = markers[index + 1].start() if index + 1 < len(markers) else len(output)
+            receipt = parse_dispatch_receipt(output[markers[index].end():end])
+            if receipt:
+                break
+        receipt_changed = bool(receipt) and receipt != receipts.get(turn_key)
+        if receipt_changed:
+            receipts[turn_key] = receipt
+        changes = meta.get("artifacts", [])
+        if artifacts:
+            try:
+                changes = diff_workspace_artifacts(self._workspace_path(session), session.baseline)
+            except (OSError, RuntimeError, ValueError) as exc:
+                LOGGER.warning("Cannot discover dispatch artifacts for %s: %s", meta["session_id"], exc)
+        changed = changes != meta.get("artifacts", [])
+        meta["artifacts"] = changes
+        self._save(session)
+        if receipt_changed:
+            self._emit(session, "receipt", receipt=receipt)
+        if changed:
+            self._emit(session, "artifacts", artifacts=changes)
+        return output
+
+    def _finish(self, session, state, code=None, error=""):
+        session.meta.update(state=state, exit_code=code, error=error, finished_at=_now(),
+                            pid=None, process_identity=None)
+        self._save(session)
+        self._emit(session, "state", state=state, exit_code=code)
+
+    def continue_session(self, session_id, prompt, plan_mode=False):
+        """Start another turn on a ready PTY or relaunch the native conversation."""
+        self._check_launch_allowed()
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("A continuation requires a prompt")
+        session = self._find(session_id)
+        with session.lock:
+            self._check_launch_allowed()
+            run = session.run
+            if run is None and session.meta["state"] in _ACTIVE:
+                raise RuntimeError("Previous dispatch process has not been cleared")
+            live = run is not None and not run.finished.is_set()
+            if live:
+                if not run.pty or session.meta["state"] not in {"waiting_input", "idle"}:
+                    raise RuntimeError("Dispatch session is still processing its current turn")
+                if run.interrupted or run.exit_code() is not None:
+                    raise RuntimeError("Dispatch session is still closing its current turn")
+                self._observe(session)
+            else:
+                self._command(session, resume=True)
+            self._begin_turn(session, prompt, plan_mode)
+            if live:
+                self._emit(session, "state", state="running")
+                threading.Thread(
+                    target=self._send_initial_input, args=(session, run, session.prompt), daemon=True,
+                ).start()
+            else:
+                self._launch(session, resume=True)
+            return copy.deepcopy(session.meta)
+
+    def write_input(self, session_id, data):
+        """Send terminal input within the current turn."""
+        session = self._find(session_id)
+        with session.lock:
+            run = self._live_pty(session)
+        return self._write_terminal_input(session, run, data)
+
+    def queue_input(self, session_id, data, disconnected):
+        """Queue bounded WebSocket input without waiting on the terminal."""
+        if len(data) > 64 * 1024:
+            raise ValueError("Terminal input frame exceeds 64 KiB")
+        session = self._find(session_id)
+        with session.lock:
+            run = self._live_pty(session)
+            if run.terminal_inputs is None:
+                run.terminal_inputs = queue.Queue(maxsize=16)
+                threading.Thread(target=self._drain_terminal_input, args=(session, run), daemon=True).start()
+            try:
+                run.terminal_inputs.put_nowait((data, disconnected))
+            except queue.Full:
+                raise RuntimeError("Terminal input queue is full") from None
+
+    def _drain_terminal_input(self, session, run):
+        while not run.finished.is_set():
+            try:
+                data, disconnected = run.terminal_inputs.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            try:
+                self._write_terminal_input(session, run, data, disconnected)
+            except (OSError, ValueError, EOFError, RuntimeError, TypeError):
+                LOGGER.debug("Queued terminal input could not be written", exc_info=True)
+
+    def _write_terminal_input(self, session, run, data, disconnected=None):
+        with run.input_lock:
+            if disconnected is not None and disconnected.is_set():
+                return 0
+            with session.lock:
+                if self._live_pty(session) is not run:
+                    raise RuntimeError("Dispatch terminal changed before input could be written")
+                session.last_output = time.monotonic()
+                if session.meta["state"] != "running":
+                    session.meta["state"] = "running"
+                    self._save(session)
+                    self._emit(session, "state", state="running")
+            return run.process.write(data)
+
+    def resize(self, session_id, cols, rows):
+        session = self._find(session_id)
+        with session.lock:
+            self._live_pty(session).process.resize(cols, rows)
+
+    def resolve_artifacts(self, session_id, paths):
+        """Resolve selected, still-present artifacts for attachment to a card."""
+        session = self._find(session_id)
+        with session.lock:
+            workspace = self._workspace_path(session)
+            discovered = {artifact["path"] for artifact in session.meta["artifacts"]}
+            resolved = []
+            for name in paths:
+                if name not in discovered:
+                    raise ValueError(f"Artifact was not discovered in this session: {name}")
+                path = workspace / name
+                actual = path.resolve(strict=True)
+                if actual != path or not actual.is_relative_to(workspace) or not actual.is_file():
+                    raise ValueError(f"Artifact is no longer a regular workspace file: {name}")
+                resolved.append(actual)
+            return resolved
+
+    @staticmethod
+    def _live_pty(session):
+        run = session.run
+        if run is None or not run.pty or run.interrupted or run.finished.is_set() or run.exit_code() is not None:
+            raise RuntimeError("Dispatch session has no live terminal")
+        return run
+
+    def interrupt_session(self, session_id):
+        session = self._find(session_id)
+        with session.lock:
+            run = session.run
+            if run is None or run.finished.is_set():
+                return False
+            run.interrupted = True
+        try:
+            run.stop()
+        except (OSError, subprocess.SubprocessError):
+            with session.lock:
+                if session.run is run and not run.finished.is_set():
+                    run.interrupted = False
+            raise
+        return True
+
+    def shutdown(self):
+        """Prevent new turns, interrupt live runs, and wait for finalization."""
+        with self._lock:
+            self._closed.set()
+            sessions = tuple(self._sessions.values())
+        pending = []
+        for session in sessions:
+            with session.lock:
+                run = session.run
+            if run is None or run.finished.is_set():
+                continue
+            try:
+                self.interrupt_session(session.meta["session_id"])
+            except (OSError, subprocess.SubprocessError):
+                LOGGER.exception("Cannot stop dispatch session %s during shutdown", session.meta["session_id"])
+            pending.append((session, run))
+        deadline = time.monotonic() + 5
+        for session, run in pending:
+            if not run.finished.wait(max(0, deadline - time.monotonic())):
+                LOGGER.warning("Timed out draining dispatch session %s", session.meta["session_id"])

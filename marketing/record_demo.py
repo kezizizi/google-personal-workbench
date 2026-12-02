@@ -37,7 +37,7 @@ NARRATION = [
     (23.2, "步骤可以放到画布上，哪些自己做，哪些交给 Agent，一眼就能看出来。"),
     (30.5, "选中要交出去的步骤，点对此派单，选好执行者，写好要求。"),
     (38.6, "演示先模拟一次派单失败。保留这份提示词，补一句要求，就能重新发送。"),
-    (47.7, "派单记录里可以看到发出的终稿。打开 Orca 会话，核对状态和返回内容。"),
+    (47.7, "派单记录里可以看到发出的终稿。读取本机 CLI 状态，核对状态和返回内容。"),
     (57.3, "结果确认后，点追加到卡片。回到进度页，就能看到这条新记录。"),
     (66.3, "可选接入谷歌日历、待办和云端硬盘。这次仅在本机操作，卡片和日志都保存在本地。"),
     (77.0, "本地一键包，前十名六十六元买断，标准版九十九元。"),
@@ -111,7 +111,6 @@ def isolated_release(zip_path, temp):
 
 def local_routes(context, base):
     attempts = 0
-    model_catalog = json_at(base, "/api/overview?refresh=0")["orca_models"]
 
     def handle(route):
         nonlocal attempts
@@ -120,34 +119,37 @@ def local_routes(context, base):
         path = url.path
         if origin != base:
             route.abort()
-        elif path == "/api/dispatch/orca":
+        elif path == "/api/dispatch/send":
             attempts += 1
             if attempts == 1:
                 route.fulfill(status=503, json={"error": "模拟：执行端暂时离线，请重新发送"})
                 return
             body = route.request.post_data_json
             response = context.request.post(base + "/api/dispatch/log", data={
-                **body, "channel": "orca", "group_id": "demo-session",
+                **body, "channel": "local_cli", "group_id": "demo-session",
                 "group_name": "模拟会话", "source": "demo", "sync_drive": False,
-            })
+            }, headers={"X-CSRF-Token": route.request.headers["x-csrf-token"]})
             if not response.ok:
                 route.fulfill(status=500, json={"error": "演示派单记录写入失败"})
                 return
             route.fulfill(json={
-                "agent": body["lead_agent"], "workspace_mode": "folder",
-                "dispatch_id": "DEMO-RUN",
+                "agent": body["lead_agent"],
+                "dispatch_id": response.json()["item"]["id"],
             })
-        elif path == "/api/orca/dispatch-status":
+        elif path == "/api/dispatch/status":
             route.fulfill(json={
                 "state": "done", "terminal_status": "exited",
                 "warning": "模拟 Agent 响应", "output": RESULT,
             })
-        elif path == "/api/orca/models" and route.request.method == "GET":
-            route.fulfill(json=model_catalog)
+        elif path == "/api/overview" and route.request.method == "GET":
+            upstream = route.fetch()
+            payload = upstream.json()
+            payload["dispatch_adapters"]["local_cli"]["available"] = ["Codex"]
+            route.fulfill(response=upstream, json=payload)
         elif (
             route.request.method == "GET" and not path.startswith("/api/")
             or route.request.method == "GET" and path in {
-                "/api/overview", "/api/health", "/api/sync/status", "/api/dispatch/history",
+                "/api/health", "/api/sync/status", "/api/dispatch/history",
             }
             or route.request.method == "POST" and path == "/api/projects/upsert"
         ):
@@ -254,15 +256,14 @@ def record(base, data, temp, channel):
         page.locator("#btn-canvas-dispatch").click()
         expect(page.locator("#dispatch-scope-box")).to_be_visible()
         indicator(page, "样例数据 · Agent 响应模拟")
-        page.locator("#dispatch-channel").select_option("orca")
-        expect(page.locator("#orca-model-meta")).to_contain_text("目录已加载")
+        page.locator("#dispatch-channel").select_option("local_cli")
         page.locator("#dispatch-prompt-text").fill(PROMPT)
         page.locator("#dispatch-scope-box").scroll_into_view_if_needed()
         page.screenshot(path=temp / SCREENS[1])
         until(39)
-        send = page.locator("#btn-send-orca")
+        send = page.locator("#btn-send-cli")
         send.click()
-        expect(page.get_by_text("Orca 派单失败：模拟：执行端暂时离线，请重新发送")).to_be_visible()
+        expect(page.get_by_text("本机 CLI 派单失败：模拟：执行端暂时离线，请重新发送")).to_be_visible()
         until(44)
         page.locator("#dispatch-prompt-text").fill(PROMPT + " 请标记待核对的页码。")
         send.click()
@@ -271,8 +272,8 @@ def record(base, data, temp, channel):
         history = page.locator("#dispatch-history-box")
         history.locator(":scope > summary").evaluate("(el) => el.click()")
         expect(history).to_have_attribute("open", "")
-        history.locator("[data-orca-dispatch]").click()
-        expect(page.get_by_label("Orca 会话输出")).to_have_text(RESULT)
+        history.locator("[data-cli-dispatch]").click()
+        expect(page.get_by_label("本机 CLI 输出")).to_have_text(RESULT)
         page.get_by_label("回填进展").fill(RESULT)
         until(57)
         submit = history.locator("form button[type=submit]")

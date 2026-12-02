@@ -7,9 +7,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import unittest
+
+if __package__:
+    from .workspace_temp import temp_directory
+else:
+    from workspace_temp import temp_directory
 from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
 import zipfile
@@ -75,12 +79,12 @@ def exercise_case(case):
     history.parent.mkdir(parents=True)
     history.write_text('{"project_id":"P1","channel":"direct_chat","group_name":"Fixture group"}\nnull\n',
                        encoding="utf-8-sig")
-    new = server.record_dispatch_history({"project_id": "P1", "channel": "orca", "final_prompt": "Fixture"},
+    new = server.record_dispatch_history({"project_id": "P1", "channel": "local_cli", "final_prompt": "Fixture"},
                                          sync_drive=False)
     handler.path = "/api/dispatch/history?project_id=P1"
     code, response = call(server.WorkbenchHandler.do_GET, handler.path)
     assert code == 200
-    assert [row["channel"] for row in response["items"]] == ["orca", "direct_chat"]
+    assert [row["channel"] for row in response["items"]] == ["local_cli", "direct_chat"]
     assert response["items"][0]["id"] == new["id"]
 
     watermark = config.WECHAT_DIR / "_watermark.json"
@@ -139,8 +143,7 @@ def exercise_case(case):
     server.WorkbenchHandler.handle_local_schedule_upsert(handler, args)
     assert any(row["summary"] == "Local fixture"
                for row in server.build_overview(local_only=True)["calendar_events"])
-    # 派单通道只保留 Orca 直发与本机聊天框；历史遗留值一律回退到本机聊天框。
-    assert server.normalize_dispatch_channel("orca") == "orca"
+    assert server.normalize_dispatch_channel("local_cli") == "local_cli"
     assert server.normalize_dispatch_channel("direct_chat") == "direct_chat"
     assert server.normalize_dispatch_channel("web_pack") == "direct_chat"
     assert server.normalize_dispatch_channel("group_chat") == "direct_chat"
@@ -303,7 +306,7 @@ def exercise_case(case):
             create.assert_called_once()
 
         # --- 项3：私用主力模型迁移（假密钥、临时路径） ---
-        with tempfile.TemporaryDirectory(prefix="private-model-migration-") as tmpdir:
+        with temp_directory(prefix="private-model-migration-") as tmpdir:
             fake_settings = Path(tmpdir) / "settings.json"
             legacy = {"OPENAI_BASE_URL": "https://example.invalid/v1",
                       "OPENAI_MODEL": "fixture-migrate-model",
@@ -346,7 +349,7 @@ def exercise_case(case):
 
 class Profiles(unittest.TestCase):
     def test_private_cases_and_profile_selection(self):
-        with tempfile.TemporaryDirectory(prefix="dual-profile-test-") as tmp:
+        with temp_directory(prefix="dual-profile-test-") as tmp:
             app = Path(tmp) / "app"
             for name in ("workbench", "scripts"):
                 shutil.copytree(ROOT / name, app / name, ignore=shutil.ignore_patterns(
@@ -391,7 +394,7 @@ class Profiles(unittest.TestCase):
 
     def test_skill_discovery_from_simulated_home(self):
         """派单技能从当前用户主目录自动发现；隔离实例只读自身有界 fixture。"""
-        with tempfile.TemporaryDirectory(prefix="skill-home-") as tmp:
+        with temp_directory(prefix="skill-home-") as tmp:
             tmp_path = Path(tmp)
             home = tmp_path / "home" / "user1"
             skills = home / ".agents" / "skills"
@@ -484,7 +487,7 @@ class Profiles(unittest.TestCase):
             self.assertIn("SKILL_CACHE_REFRESH_OK", result.stdout)
 
     def test_portable_archive_allowlist(self):
-        with tempfile.TemporaryDirectory(prefix="dual-profile-archive-") as tmp:
+        with temp_directory(prefix="dual-profile-archive-") as tmp:
             archive = Path(tmp) / "portable.zip"
             subprocess.run([sys.executable, "scripts/package_release.py", str(archive)], cwd=ROOT, check=True)
             for path in Path(tmp).glob("*.zip"):
@@ -497,6 +500,11 @@ class Profiles(unittest.TestCase):
                         assert {"LICENSE", "NOTICE", "launcher.py", "app/licenses/LICENSE", "app/licenses/NOTICE",
                                 "app/workbench/google_oauth.py",
                                 "app/workbench/google_health.py",
+                                "app/workbench/artifact_discovery.py",
+                                "app/workbench/pty_backend.py",
+                                "app/workbench/session_manager.py",
+                                "app/workbench/wave_orchestrator.py",
+                                "app/workbench/ws_protocol.py",
                                 "app/workbench/wechat_auto_apply.py"}.issubset(names)
                         result = subprocess.run(
                             [sys.executable, "-c", "import sys; sys.path.insert(0, 'workbench'); import server"],

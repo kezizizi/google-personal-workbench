@@ -8,9 +8,13 @@ import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 import threading
 import unittest
+
+if __package__:
+    from .workspace_temp import temp_directory
+else:
+    from workspace_temp import temp_directory
 from unittest.mock import patch
 
 
@@ -24,7 +28,7 @@ class SecurityHardeningTest(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
-        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        root = Path(stack.enter_context(temp_directory()))
         self.projects = root / "projects.json"
         self.projects.write_text('{"projects":[]}', encoding="utf-8")
         self.handoff = root / "handoff"
