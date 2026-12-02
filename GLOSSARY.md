@@ -9,7 +9,7 @@ A tracked unit of work with a four-part summary (background, goal, progress, blo
 _Avoid_: Ticket, project card, issue
 
 **Action Graph**:
-A directed step-flow canvas attached to an Action Card that projects progress and blockers back onto the card.
+A directed step-flow canvas attached to an Action Card that projects progress and blockers back onto the card. Stored steps that cannot be read are ignored, and a graph left with no usable steps falls back to the card's progress and blocker list unless the user explicitly cleared it.
 _Avoid_: Workflow chart, DAG diagram
 
 **Schedule Source**:
