@@ -21,9 +21,14 @@ workflows and isolated test instances.
 
 ## Tests and release validation
 
-Build and test the source archive from the repository root:
+Build the frontend before packaging a release. To install the locked frontend
+dependencies, build the frontend, and package the source archive in one step,
+run `.\build_release.ps1 -OutputPath .\dist\source.zip` from the repository root.
+For a manual build and validation, run the following commands:
 
 ```powershell
+npm ci
+npm run build
 python scripts/package_release.py .\dist\source.zip
 python workbench/tests/release_acceptance_test.py .\dist\source.zip
 python workbench/tests/private_profile_test.py

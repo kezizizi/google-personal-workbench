@@ -151,6 +151,16 @@ def main():
     else:
         for name in SOURCE_APP:
             add_file(app, ROOT / name, name, ROOT)
+        frontend = ROOT / "workbench" / "static" / "dist"
+        index = frontend / "index.html"
+        if not index.is_file():
+            parser.error("Frontend build missing workbench/static/dist/index.html. Run npm ci and npm run build.")
+        assets = [path for path in sorted((frontend / "assets").glob("*"))
+                  if re.fullmatch(r"[A-Za-z0-9_-]+\.(?:css|js)", path.name)]
+        if not {".css", ".js"}.issubset(path.suffix for path in assets):
+            parser.error("Frontend build missing CSS or JavaScript assets. Run npm run build.")
+        for path in (index, *assets):
+            add_file(app, path, path.relative_to(ROOT).as_posix(), ROOT)
     add_file(app, ROOT / "LICENSE", "licenses/LICENSE", ROOT)
     add_file(app, ROOT / "NOTICE", "licenses/NOTICE", ROOT)
     add_file(app, ROOT / "VERSION", "VERSION", ROOT)

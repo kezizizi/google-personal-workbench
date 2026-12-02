@@ -18,11 +18,22 @@
 !/启动工作台.bat
 !/workbench/
 !/scripts/
+!/src/
+!/index.html
+!/package.json
+!/package-lock.json
+!/tsconfig.json
+!/vite.config.ts
+!/tailwind.config.cjs
+!/postcss.config.cjs
+!/components.json
 
 /scripts/wechat_config.json
 __pycache__/
 *.py[cod]
 *.log
+/node_modules/
+/workbench/static/dist/
 .env
 .env.*
 client_secret*.json

@@ -1,0 +1,95 @@
+﻿@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* === 画布与纸面层级 === */
+  --bg-canvas-start: #eef2ee;        /* Soft Sage Mist 鼠尾草晨雾 */
+  --bg-canvas-end: #f4f1ea;          /* Warm Sand Silk 暖沙丝绸 */
+  --surface-paper: #fcfbf8;          /* Warm Alabaster 暖雪花石膏主卡片 */
+  --surface-paper-elevated: #ffffff; /* Pure Paper 悬浮浮层 / 弹窗 */
+  --surface-sand: #f4f1ea;           /* Warm Sand 次级内嵌区 / 焦点条底色 */
+  --surface-stone: #eceae3;          /* Soft Stone 输入框默认底色 */
+  --surface-dock: rgba(252, 251, 248, 0.88); /* Spatial Dock 毛玻璃底色 */
+
+  /* === 品牌与语义强调色 === */
+  --accent-forest-rgb: 62 107 88;
+  --accent-forest: rgb(var(--accent-forest-rgb)); /* Muted Forest Sage 主操作 / 激活态 */
+  --accent-forest-hover: #315646;    /* Forest Deep 主按钮悬停 */
+  --accent-forest-fg: #ffffff;       /* 主按钮文字 */
+  --accent-sage-soft-rgb: 226 237 231;
+  --accent-sage-soft: rgb(var(--accent-sage-soft-rgb)); /* 柔和鼠尾草徽章 / 进行中底色 */
+  --accent-sage-text: #2a4d3e;       /* 进行中徽章文字 */
+
+  --accent-clay: #c86d4b;            /* Soft Terracotta Clay 卡点 / 阻塞 / 警示 */
+  --accent-clay-soft: #fbeee9;       /* 卡点提示条底色 */
+  --accent-clay-text: #96482c;       /* 卡点提示文字 */
+
+  --accent-amber-soft: #f7f0dc;      /* 待拍板 / 待核验柔和底色 */
+  --accent-amber-text: #7a5c1e;      /* 待拍板 / 待核验文字 */
+
+  /* === 文字层级 === */
+  --text-moss: #1f2a24;              /* Deep Moss Charcoal 主标题 / 正文 */
+  --text-slate: #4c5750;             /* Slate Moss 次要信息 / 负责人 */
+  --text-muted: #6f7a73;             /* Muted Sage 辅助说明 / 时间戳 */
+
+  /* === 边框与投影 === */
+  --border-hairline: rgba(31, 42, 36, 0.08);
+  --border-subtle: rgba(31, 42, 36, 0.12);
+  --border-focus: rgba(62, 107, 88, 0.45);
+
+  --shadow-paper: 0 2px 12px -2px rgba(31, 42, 36, 0.04), 0 1px 3px rgba(31, 42, 36, 0.03);
+  --shadow-paper-hover: 0 8px 24px -4px rgba(31, 42, 36, 0.08), 0 2px 6px rgba(31, 42, 36, 0.04);
+  --shadow-dock: 0 12px 32px -4px rgba(31, 42, 36, 0.12), 0 2px 8px rgba(31, 42, 36, 0.06);
+
+  /* === 圆角规范 === */
+  --radius-panel: 24px;              /* 右侧栏模块容器 / 大工作区面板 */
+  --radius-card: 20px;               /* 行动卡 / 日程卡片 */
+  --radius-node: 14px;               /* Action Graph 节点 / 内嵌焦点条 */
+  --radius-input: 12px;              /* 输入框 / 次级按钮 */
+  --radius-pill: 9999px;             /* 胶囊标签 / Spatial Dock / 主按钮 */
+
+  /* === shadcn/ui 语义映射 === */
+  --background: var(--bg-canvas-end);
+  --foreground: var(--text-moss);
+  --card: var(--surface-paper);
+  --card-foreground: var(--text-moss);
+  --popover: var(--surface-paper-elevated);
+  --popover-foreground: var(--text-moss);
+  --primary: var(--accent-forest);
+  --primary-foreground: var(--accent-forest-fg);
+  --secondary: var(--surface-sand);
+  --secondary-foreground: var(--text-moss);
+  --muted: var(--surface-stone);
+  --muted-foreground: var(--text-muted);
+  --accent: var(--accent-sage-soft);
+  --accent-foreground: var(--accent-sage-text);
+  --destructive: var(--accent-clay);
+  --destructive-foreground: #ffffff;
+  --border: var(--border-hairline);
+  --input: var(--surface-stone);
+  --ring: var(--accent-forest);
+  --radius: 1rem;
+  --font-ui: "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-terminal: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+@layer base {
+  body {
+    min-width: 320px;
+    min-height: 100dvh;
+    color: var(--foreground);
+    background: linear-gradient(145deg, var(--bg-canvas-start), var(--bg-canvas-end) 55%) fixed;
+    font-family: var(--font-ui);
+  }
+  button:not(:disabled) { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+}
+
+@layer components {
+  .paper-panel { @apply rounded-panel bg-card p-4 shadow-paper sm:p-7; }
+  .paper-card { @apply min-w-0 rounded-card bg-card p-4 shadow-paper transition-shadow hover:shadow-paper-hover sm:p-6; }
+  .flow-section { @apply grid gap-4; }
+  .section-title { @apply text-lg font-semibold tracking-tight; }
+  .flow-graph { background-image: radial-gradient(var(--border-subtle) 1px, transparent 1px); background-size: 24px 24px; }
+}

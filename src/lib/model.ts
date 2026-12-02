@@ -1,0 +1,67 @@
+export interface Category { id: string; name: string }
+export interface Source {
+  id: string; summary: string; kind?: "event" | "task"; local?: boolean;
+  date?: string; time?: string; raw_start?: string; raw_end?: string; due_date?: string; sort_ts?: string;
+  end_at?: string; location?: string; description?: string; notes?: string; status?: string;
+  cal_id?: string; cal_name?: string; list_id?: string; list_title?: string;
+  bound_project_id?: string | null; category?: string;
+}
+export interface Step {
+  id: string; text: string; owner: "human" | "agent"; status: "todo" | "in_progress" | "done";
+  blocker: string; agents?: string[]; x: number; y: number; w: number; updated_at?: string;
+}
+export interface Edge { id: string; from: string; to: string; style: string; label: string }
+export interface Graph { version: number; nodes: Step[]; edges: Edge[]; allow_empty_graph?: boolean }
+export interface Project {
+  id: string; name: string; category: string; status: string; owners?: string[];
+  background?: string; goal?: string; completed?: string[]; blockers?: string[]; next_actions?: string[];
+  attachments?: string[]; workspace_dir?: string; local_file_path?: string; deadline_at?: string;
+  linked_source?: { item_id: string; container_id: string; kind: string; local?: boolean; due_at?: string; location?: string } | null;
+  action_graph?: Graph;
+}
+export interface Agent { id: string; name: string; pty_command?: string[]; resume_args?: string[] }
+export interface Availability { status?: string; state?: string; available?: boolean; error?: string; reason?: string; ok?: boolean }
+export interface Adapters { local_cli?: { agents?: Record<string, Availability> }; direct_chat?: Availability; deeplink_envelope?: Availability }
+export interface Overview {
+  projects: Project[]; categories: Category[]; calendar_events: Source[]; tasks: { items: Source[] };
+  google_capabilities: { enabled: boolean; available: boolean; calendar: boolean; tasks: boolean; drive: boolean };
+  google_health?: { actionable?: { code: string; label: string; hint?: string }[]; expiring_soon?: { label: string; hint?: string } | null };
+  drive_sync: { state: string; enabled?: boolean; last_message?: string };
+  human_brief?: { filename: string; content: string } | null;
+  brief_generation?: { mode: string; error?: string } | null; messages_mode?: string;
+  agent_catalog: Agent[]; dispatch_adapters?: Adapters; time_zone?: string; warnings?: string[];
+}
+export interface Setup {
+  settings: {
+    complete?: boolean; wechat?: boolean; wechat_automation?: boolean; frequency?: string;
+    google_enabled?: boolean; drive_enabled?: boolean; schedule_mode?: string; time_zone?: string;
+    brief_mode?: string; brief_time?: string; assistants?: string[];
+    tools?: string[]; custom_mode?: string; custom_hours?: number; custom_times?: number[];
+  };
+  catalog?: Record<string, boolean>;
+  assistants_catalog?: Array<string | { id: string; label?: string; name?: string }>;
+  model_label?: string; time_zone?: string; wechat_available?: boolean; google_linked?: boolean; google_has_client?: boolean;
+}
+export interface Session {
+  session_id: string; agent: string; project_id?: string | null; state: string; mode: string;
+  error?: string; last_summary?: string; native_session_id?: string | null;
+  turn_index: number; artifacts?: { path: string }[]; orphaned?: boolean;
+}
+export interface Wave {
+  wave_id: string; project_id?: string | null; steward_agent: string; current_stage: number; state: string; error?: string;
+  stages: { tasks: { title: string; agent: string }[]; worker_session_ids: (string | null)[]; steward_session_id?: string | null;
+    steward_result?: { last_summary?: string; error?: string } | null }[];
+}
+
+export const cardStates: Record<string, string> = {
+  pending: "待启动", in_progress: "进行中", needs_decision: "待拍板", needs_verification: "待核验",
+  blocked: "阻塞", done: "已完成", archived: "已归档", deprecated: "已停用",
+};
+export const stepStates = { todo: "待办", in_progress: "进行中", done: "已完成" };
+export const sessionStates: Record<string, string> = {
+  running: "运行中", waiting_input: "待反馈", idle: "空闲", done: "已完成", failed: "失败", interrupted: "已中断",
+};
+export const dateOf = (card: Project) => card.linked_source?.due_at || card.deadline_at || "";
+export const dateLabel = (value: string | undefined) => value?.slice(5,16).replace("T", " ") || "";
+export const lines = (text: string) => text.split("\n").map(line => line.trim()).filter(Boolean);
+export const segment = encodeURIComponent;
