@@ -171,6 +171,7 @@ from storage import (  # noqa: E402
 from action_graph import (
     append_handoff_to_card,
     apply_card_graph_edit,
+    create_card_graph,
     format_graph_summary,
     initialize_card_graph,
     read_card_graph,
@@ -4270,8 +4271,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     local_items = [dict(item) for item in previous_local_items]
                     if not detach_legacy_schedule(new_item, local_items):
                         local_items = None
-                if apply_card_graph_edit(new_item, body) is None:
-                    initialize_card_graph(new_item)
+                create_card_graph(new_item, body)
                 projects.insert(0, new_item)
                 saved_project_copy = json.loads(json.dumps(new_item, ensure_ascii=False))
             else:

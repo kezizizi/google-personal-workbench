@@ -852,6 +852,27 @@ class ActionGraphFallbackTests(HandlerHarness):
         self.assertEqual(result["project"]["next_actions"], ["新步骤"])
         self.assertEqual(result["project"]["blockers"], ["新卡点"])
 
+    def test_create_with_empty_next_actions_keeps_blocker_as_one_todo_step(self):
+        self._doc()
+        handler, responses = self._handler()
+        handler.handle_project_upsert({
+            "action": "create", "id": "CARD-NEW", "name": "新卡",
+            "next_actions": [], "blockers": ["need approval"],
+        })
+        status, result = responses[-1]
+        self.assertEqual(status, 200)
+        card = result["project"]
+        nodes = card["action_graph"]["nodes"]
+        self.assertEqual(len(nodes), 1)
+        self.assertEqual(
+            (nodes[0]["text"], nodes[0]["status"], nodes[0]["blocker"]),
+            ("need approval", "todo", "need approval"),
+        )
+        self.assertEqual(card["next_actions"], ["need approval"])
+        self.assertEqual(card["blockers"], ["need approval"])
+        self.assertEqual(card["action_graph"]["updated_at"], "")
+        self.assertEqual(nodes[0]["updated_at"], "")
+
     def test_normalize_accepts_legacy_keywords_and_graph_clear_flag(self):
         from action_graph import normalize_action_graph
         graph = normalize_action_graph({"nodes": [None, {"text": " "}, {"text": 123}]},
