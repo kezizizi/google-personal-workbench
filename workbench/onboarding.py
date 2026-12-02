@@ -21,22 +21,21 @@ from pathlib import Path
 
 from agent_catalog import (
     AGENT_COMMANDS,
-    PUBLIC_ASSISTANTS,
     SELECTABLE_ASSISTANTS,
     SETTINGS_KEY_ALIASES as ASSISTANT_ALIASES,
     assistant_to_agent_map,
 )
-from config import (BASE_DIR, CALENDARS, TASK_LISTS, PORTABLE, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR,
-                    GOOGLE_ENABLED, INSTALL_DIR, PORT, PORTABLE_INSTALL, SOURCE_CATEGORY_MAP, TEST_MODE,
+from config import (BASE_DIR, CALENDARS, TASK_LISTS, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR,
+                    DRIVE_ENABLED, GOOGLE_ENABLED, WORKBENCH_CONFIG, GOOGLE_KERNEL_CONFIG, update_google_flags,
+                    INSTALL_DIR, PORT, PACKAGED_INSTALL, SOURCE_CATEGORY_MAP, TEST_MODE,
                     WECHAT_COLLECTOR, WECHAT_DIR, SCRIPTS_DIR, effective_time_zone, get_gcalendar_bin, get_gdrive_bin,
                     google_sync_config_error, google_tasks_available, named_time_zone)
 from storage import atomic_write_json, load_json
 
-CONFIG = DATA_DIR / ("config" if PORTABLE else "01_state/preferences")
-SETTINGS = CONFIG / ("onboarding.json" if PORTABLE else "settings.json")
+CONFIG = DATA_DIR / "config"
+SETTINGS = CONFIG / "onboarding.json"
 ROUTING = CONFIG / "agent_routing.json"
-DEMO_WORKSPACE = (INSTALL_DIR if PORTABLE_INSTALL else DATA_DIR) / "demo-workspace"
-PRIVATE_ASSISTANTS = list(PUBLIC_ASSISTANTS)
+DEMO_WORKSPACE = (INSTALL_DIR if PACKAGED_INSTALL else DATA_DIR) / "demo-workspace"
 
 
 def normalize_assistant_keys(keys):
@@ -85,7 +84,8 @@ CHAT_ENDPOINTS = {
 LOCK = threading.RLock()
 COLLECT_LOCK = threading.Lock()
 GOOGLE_PREFERENCE_KEYS = ("drive_upload_attachments", "drive_attachment_max_mb",
-                          "skip_delete_remote_confirm", "google_source_category_map")
+                          "skip_delete_remote_confirm", "google_source_category_map",
+                          "google_enabled", "drive_enabled")
 
 
 class Blob(ctypes.Structure):
@@ -110,20 +110,25 @@ def dpapi(raw, decrypt=False):
 
 def settings(*, include_env=True):
     with LOCK:
-        defaults = {"brief_mode": "daily", "brief_time": "09:00", "owner_name": "用户",
-                    "message_source": "manual" if PORTABLE else "wechat",
+        defaults = {"brief_mode": "daily", "brief_time": "09:00", "owner_name": "",
+                    "message_source": "manual",
                     "drive_upload_attachments": False, "drive_attachment_max_mb": 10,
                     "skip_delete_remote_confirm": False, "google_source_category_map": {}}
         if SETTINGS.exists():
             value = load_json(SETTINGS)
         else:
-            value = {} if PORTABLE else {"tools": list(PRIVATE_ASSISTANTS)}
+            value = {}
         result = {**defaults, **value}
+        for key in ("brief_mode", "brief_time", "owner_name"):
+            if key not in value:
+                result[key] = WORKBENCH_CONFIG.get(key, "")
+        result["google_enabled"] = GOOGLE_ENABLED
+        result["drive_enabled"] = DRIVE_ENABLED
         result.pop("orca", None)  # Retire the setting when reading older profiles.
         configured_owner = os.environ.get("WORKBENCH_OWNER", "").strip() if include_env else ""
         saved_owner = result["owner_name"]
         result["owner_name"] = configured_owner or (
-            saved_owner.strip() if isinstance(saved_owner, str) else "") or defaults["owner_name"]
+            saved_owner.strip() if isinstance(saved_owner, str) else "")
         if isinstance(result.get("tools"), list):
             result["tools"] = normalize_assistant_keys(result["tools"])
         if result.get("brief_mode") not in {"daily", "wechat", "off"}:
@@ -156,6 +161,15 @@ def update_settings(**changes):
         value = settings(include_env=False)
         value.update(changes)
         atomic_write_json(SETTINGS, value)
+        public_config = dict(WORKBENCH_CONFIG)
+        for key in ("owner_name", "brief_mode", "brief_time", "time_zone"):
+            if key in changes:
+                public_config[key] = str(changes[key])
+        if public_config != WORKBENCH_CONFIG:
+            from config_kernel import save_config
+            saved = save_config(DATA_DIR, "workbench.json", public_config)
+            WORKBENCH_CONFIG.clear()
+            WORKBENCH_CONFIG.update(saved)
 
 
 def _use_dpapi() -> bool:
@@ -275,18 +289,18 @@ def plan_private_model_migration(lookup=None, current=None, stored_keys=None):
 
 
 def migrate_private_model(*, dry_run=False, lookup=None):
-    """Idempotently migrate the legacy private model config into the settings page.
+    """One-time migration of a legacy ambient model config into the settings page.
 
-    Private profile only; portable packages and isolated previews never touch
-    private credentials. The raw key is written through DPAPI and is never
-    returned, logged or printed — reports carry only a fingerprint.
+    The single public runtime reads model configuration only from the settings
+    page and the credential vault, so a pre-0.3 install that kept its model in
+    environment variables or HKCU\\Environment can import it here exactly once.
+    Isolated previews never touch private credentials. The raw key is written
+    through DPAPI and is never returned, logged or printed — reports carry only
+    a fingerprint.
     """
-    if PORTABLE:
-        return {"ok": False, "state": "unsupported_profile",
-                "error": "私用主力模型迁移仅适用于私用档位"}
     if TEST_MODE:
         return {"ok": False, "state": "unsupported_mode",
-                "error": "隔离预览不读写私用凭据"}
+                "error": "隔离预览不读写凭据"}
     plan = plan_private_model_migration(lookup)
     report = {key: value for key, value in plan.items() if key != "_key"}
     if not plan["write"]:
@@ -357,12 +371,11 @@ def probe_provider(provider, value, endpoint=""):
 
 def discover_wechat():
     candidates = [os.environ.get("WECHAT_CLI_PATH", ""), settings().get("wechat_cli_path", "")]
-    for cfg_path in (CONFIG / "wechat.json", WECHAT_COLLECTOR.with_name("wechat_config.json")):
-        if not PORTABLE or cfg_path == CONFIG / "wechat.json":
-            try:
-                candidates.append(load_json(cfg_path).get("wechat_cli", ""))
-            except (OSError, ValueError):
-                pass
+    for cfg_path in (CONFIG / "wechat.json",):
+        try:
+            candidates.append(load_json(cfg_path).get("wechat_cli", ""))
+        except (OSError, ValueError):
+            pass
     for path in candidates:
         if path and Path(path).is_file():
             return path
@@ -370,11 +383,7 @@ def discover_wechat():
 
 
 def wechat_config_path():
-    target = CONFIG / "wechat.json"
-    if PORTABLE or TEST_MODE or target.is_file():
-        return target
-    legacy = WECHAT_COLLECTOR.with_name("wechat_config.json")
-    return legacy if legacy.is_file() else target
+    return CONFIG / "wechat.json"
 
 
 def _parse_csv_list(raw):
@@ -590,7 +599,8 @@ def install_skill(target_root=""):
 def google_containers(preferences=None, *, cached_only=False):
     from google_oauth import available, list_calendars, list_tasklists
 
-    if not available("calendar"):
+    calendar_on, tasks_on = available("calendar"), available("tasks")
+    if not (calendar_on or tasks_on):
         return {"calendars": [dict(row) for row in CALENDARS],
                 "tasklists": [{"id": ident, "title": name} for name, ident in TASK_LISTS.items()]}
 
@@ -605,8 +615,8 @@ def google_containers(preferences=None, *, cached_only=False):
 
     calendar_id, tasklist_id = choices.get("calendar"), choices.get("tasks")
     calendars = inventory(list_calendars, [{"id": calendar_id, "name": "Personal Workbench",
-                                            "color": "#0284C7"}] if calendar_id else [])
-    tasklists = inventory(list_tasklists, [{"id": tasklist_id, "title": "首选清单"}] if tasklist_id else [])
+                                            "color": "#0284C7"}] if calendar_id else []) if calendar_on else []
+    tasklists = inventory(list_tasklists, [{"id": tasklist_id, "title": "首选清单"}] if tasklist_id else []) if tasks_on else []
     return {"calendars": calendars, "tasklists": tasklists,
             "default_calendar_id": calendar_id, "preferred_tasklist_id": tasklist_id}
 
@@ -628,8 +638,7 @@ def status():
             "google_has_client": "google:bundle" in credentials and bundle_token_status()["has_client_creds"],
             "time_zone": getattr(effective_time_zone(preferences), "key", None),
             "roles": ROLES, "preset": PRESET, "routing": routing,
-            "keys": list(credentials), "wechat_available": (bool(discover_wechat()) if PORTABLE
-                else not TEST_MODE and wechat_config_path().is_file()),
+            "keys": list(credentials), "wechat_available": bool(discover_wechat()),
             "wechat_filters": wechat_filter_config(),
             "wechat_last_schedule": preferences.get("wechat_last_schedule"),
             "demo_workspace": str(DEMO_WORKSPACE),
@@ -638,20 +647,6 @@ def status():
         }
     result.update({key: preferences[key] for key in GOOGLE_PREFERENCE_KEYS},
                   google_containers=google_containers(preferences))
-    return result
-
-
-def private_status():
-    result = status()
-    result["test_mode"] = TEST_MODE
-    result["google_config"] = {
-        "configured": bool(GOOGLE_CONFIG),
-        "error": google_sync_config_error(),
-        "calendar": bool(get_gcalendar_bin()),
-        "tasks": google_tasks_available(),
-        "drive": bool(get_gdrive_bin()),
-        "sources": list(SOURCE_CATEGORY_MAP),
-    }
     return result
 
 
@@ -674,6 +669,16 @@ def save_step(step, body):
             ):
                 raise ValueError("请选择有效的 Google 来源分类。")
             changes["google_source_category_map"] = {key.strip(): value.strip() for key, value in mapping.items()}
+        for key in ("google_enabled", "drive_enabled"):
+            if key in changes and not isinstance(changes[key], bool):
+                raise ValueError(f"{key} must be true or false")
+        if "google_enabled" in changes or "drive_enabled" in changes:
+            from google_oauth import LOCK as google_auth_lock
+            with google_auth_lock:
+                update_google_flags(enabled=changes.get("google_enabled"),
+                                    drive_enabled=changes.get("drive_enabled"))
+            changes["google_enabled"] = GOOGLE_KERNEL_CONFIG["enabled"]
+            changes["drive_enabled"] = GOOGLE_KERNEL_CONFIG["drive"]["enabled"]
         if changes:
             update_settings(**changes)
         return changes
@@ -718,24 +723,16 @@ def save_step(step, body):
         has_filters = any(k in body for k in ("dynamic_groups", "dynamic_context",
                                               "exclude_group_keywords", "sessions",
                                               "scheduled_auto_bind"))
-        if PORTABLE:
-            # 发行版必须探测外置采集工具；工具缺失时如实降级为手动，并给出明确提示，
-            # 不能把用户勾选的自动化静默存成 false。
-            cli = discover_wechat() if requested else None
-            wechat_enabled = bool(cli)
-            automation = bool(cli and wants_automation)
-            # 即使工具尚未安装，也保留用户填写的过滤配置，安装后可直接生效。
-            if requested or has_filters:
-                save_wechat_filters(body, cli_path=cli)
-            if requested and not cli:
-                warning = "未找到本机微信采集工具，已改为手动建卡；安装采集工具后可重新开启自动整理。"
-        else:
-            # 私用档沿用本机微信采集脚本，不走 portable 的外置 CLI 探测。
-            # 旧逻辑用 cli（此处恒为 None）参与判断，导致用户勾选的自动化永远存成 false。
-            wechat_enabled = requested
-            automation = bool(requested and wants_automation)
-            if has_filters:
-                save_wechat_filters(body)
+        # 发行版必须探测外置采集工具；工具缺失时如实降级为手动，并给出明确提示，
+        # 不能把用户勾选的自动化静默存成 false。
+        cli = discover_wechat() if requested else None
+        wechat_enabled = bool(cli)
+        automation = bool(cli and wants_automation)
+        # 即使工具尚未安装，也保留用户填写的过滤配置，安装后可直接生效。
+        if requested or has_filters:
+            save_wechat_filters(body, cli_path=cli)
+        if requested and not cli:
+            warning = "未找到本机微信采集工具，已改为手动建卡；安装采集工具后可重新开启自动整理。"
         filter_updates = {}
         if "scheduled_auto_bind" in body:
             filter_updates["scheduled_auto_bind"] = body.get("scheduled_auto_bind") is True
@@ -746,7 +743,7 @@ def save_step(step, body):
         result = {
             "wechat": wechat_enabled,
             "automation": automation,
-            "fallback": bool(PORTABLE and requested and not cli),
+            "fallback": bool(requested and not cli),
         }
         if warning:
             result["warning"] = warning
@@ -977,7 +974,8 @@ def collect_wechat(*, hours=None, since_last=False, no_advance=False, no_bind=No
             try:
                 result = collector._run_collection(argparse.Namespace(
                     config=wechat_config_path(), hours=hours, since_last=since_last,
-                    no_upload=PORTABLE or not GOOGLE_ENABLED,
+                    # 采集期间的上传只跟随 Drive 分开关；Drive 关闭时不上传任何附件。
+                    no_upload=not DRIVE_ENABLED,
                     no_advance=no_advance, no_bind=bool(no_bind),
                 ))
             finally:

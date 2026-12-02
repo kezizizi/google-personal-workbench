@@ -1,12 +1,12 @@
 # 个人工作台内部开发手册
 
-源码默认使用 `WORKBENCH_PROFILE=portable`。私用实例通过 `WORKBENCH_PROFILE=private` 显式启用。私用 Google 同步需要本机 config/google_config.json，可从同目录的示例配置填写。
+源码与发行包共用同一个 `public` 运行时；能力由 `<Data Dir>/config/` 里的配置文件开启（默认离线）。`WORKBENCH_PROFILE` / `WORKBENCH_PRIVATE` / `WORKBENCH_COMMERCIAL` 只作为一次性迁移输入，不再选择档位、端口或功能。旧 `google_config.json` 的容器映射由 `config_kernel.migrate_legacy` 导入 `google.json`，迁移本身不会打开 Google，也不会上传旧数据。
 
 Windows 发行包启动与 Google 配置见 [发行版使用说明](RELEASE_README.md)。运行 build_release.ps1 生成 dist/personal-workbench.zip。
 
 
 > 面向个人多线事务（学业科研、党务、兼职辅导员、求职实习、工作台基建）的**本地枢纽与多 Agent 协作调度台**。  
-> 私用默认运行地址：`http://127.0.0.1:19065/`｜技术栈：纯 Python 3 标准库后端 + 原生 HTML / CSS / ESM 前端（零构建依赖）。
+> 默认运行地址：`http://127.0.0.1:19065/`｜技术栈：纯 Python 3 标准库后端 + 原生 HTML / CSS / ESM 前端（零构建依赖）。
 
 本文档面向所有在本仓库工作的 AI Agent（Antigravity / WorkBuddy / DeepSeek / Claude Code / Codex 等），用于在 1 分钟内看清系统边界、数据真相源、模块分工、接口与日常运维红线。
 
@@ -16,7 +16,7 @@ Windows 发行包启动与 Google 配置见 [发行版使用说明](RELEASE_READ
 
 ## 1. Agent 必读硬性红线
 
-1. **隐私隔离红线**：严禁任何 Agent 读取、列举、引用或上传 `02_inbox/wechat/zhaoqing/` 目录。
+1. **隐私隔离红线**：严禁任何 Agent 读取、列举、引用或上传 `02_inbox/wechat/<受保护会话>/` 目录（受保护会话由本机配置 `wechat.protected_subtrees` 提供，默认空，不在此记录具体名称）。
 2. **本机文件零拷贝原则**：
    - 用户关联的本机文件与工作区母文件夹（`workspace_dir` / `local_file_path`）均保留**原路径**，不要再把本机文件复制进 `02_inbox/`。
    - 派单执行时，Agent 应直接在卡片指定的 `workspace_dir` 内读写文件并落盘产出。
@@ -50,7 +50,7 @@ Windows 发行包启动与 Google 配置见 [发行版使用说明](RELEASE_READ
 │   ├── drive_cli.py               # Drive 辅助脚本
 │   ├── wechat_collector.py        # 微信增量采集脚本（带 .collector.lock 跨进程文件锁）
 │   ├── wechat_config.json         # 监控微信群聊白名单配置
-│   └── GEMINI_DAILY_BRIEF_SOP.md  # 每日 09:00 简报生成 SOP
+│   └── 每日简报生成 SOP（私有文档，不随仓库分发）
 ├── 00_profile/                    # Boss 个人画像、Agent 能力与路由约束（USER_PROFILE.md / AGENT_ROUTING.md）
 ├── 01_state/                      # 本地状态真相源（ACTIVE_PROJECTS.json / ACTIVE_PROJECTS.md / workbench.log）
 ├── 02_inbox/                      # 微信增量日志、附件账本及早期手工上传归档（新文件走原路径零拷贝）
@@ -156,7 +156,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 
 - **Python 解释器**：内部启动脚本 `workbench/start_workbench.ps1` 最低探测 Python 3.9，支持从 PATH 和 `runtime/python/` 查找解释器。开源通用入口 `python workbench/server.py` 和发行包入口 `launcher.py` 均要求 **Python 3.10+**，与 [贡献指南](CONTRIBUTING.md) 一致。启动脚本使用选中的解释器启动子进程。
   *(注意：该虚拟环境不含 `tkinter`，因此 `system_picker.py` 使用 PowerShell `-NoProfile -STA` 调用 `System.Windows.Forms`)*
-  开发与自测统一写 `python3.12`（`C:\Users\gzk16\.local\bin\python3.12.exe`，由 uv 管理）；本机 PATH 上默认的 `python` 是 3.9.13。冒烟测试的完整开关组合见第 6 节。
+  开发与自测统一写 `python3.12`（本机可用的 CPython 3.12+，路径以本机安装为准，不写死开发者目录，例如由 uv 管理）；本机 PATH 上默认的 `python` 是 3.9.13。冒烟测试的完整开关组合见第 6 节。
 - **测试实例的生成提示词开关**：`WORKBENCH_TEST_ALLOW_LLM=1`。隔离测试实例默认拒掉写外部状态与调外部模型的动作，`POST /api/llm/generate-prompt` 也在其中（回 403"该操作在隔离测试实例中不可用"）；本地调试要生成派单提示词时用这个开关单独放行它——它只放行提示词生成，不写 Drive、不发外部消息。
 - **Node 运行时**：从 PATH 或 runtime/ 解析。
 - **Google 配额隔离**：`scripts/gtasks_cli.py` 使用用户个人 OAuth 凭据（50,000 次/天独立额度），不与外部云端连接器共享额度。
@@ -184,7 +184,6 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 ```powershell
 git worktree add -b task/TASK-example "..\workbench-TASK-example" main
 Set-Location "..\workbench-TASK-example"
-$env:WORKBENCH_PROFILE = "private"
 $env:WORKBENCH_MODE = "test"
 python3.12 workbench/server.py
 ```
@@ -210,7 +209,6 @@ $env:WORKBENCH_PORT = "18767"
 **终端 1 —— 起隔离测试实例**（工作目录是这个 worktree）：
 
 ```powershell
-$env:WORKBENCH_PROFILE       = "private"
 $env:WORKBENCH_MODE          = "test"      # 数据落在 .workbench-test\<端口>\，不碰正式数据
 $env:WORKBENCH_PORT          = "18791"     # 任意非 19065 的空闲端口；不设则自动分配，见上面
 $env:WORKBENCH_TEST_ALLOW_LLM = "1"        # 允许本地生成派单提示词的开关，见下
@@ -226,7 +224,6 @@ Personal Workbench running at http://127.0.0.1:18791/ (test, port=env, data=E:\.
 **终端 2 —— 同一个 worktree、同一个端口、同一个解释器，跑冒烟测试**：
 
 ```powershell
-$env:WORKBENCH_PROFILE = "private"
 $env:WORKBENCH_MODE = "test"               # 必须！见下"为什么"
 $env:WORKBENCH_PORT = "18791"              # 必须和终端 1 打印的那个端口一致
 python3.12 workbench/tests/smoke_test.py
@@ -258,12 +255,12 @@ SMOKE_TEST_ALL_PASSED
 
 | 项 | 漏了会怎样 |
 |---|---|
-| 用 `python3.12`（本机 `C:\Users\gzk16\.local\bin\python3.12.exe`） | 见下面"为什么用这个解释器" |
+| 用 `python3.12`（本机可用的 CPython 3.12+，路径以本机安装为准） | 见下面"为什么用这个解释器" |
 | 终端 1 带 `WORKBENCH_TEST_ALLOW_LLM=1` | 第 6a 项挂：`POST /api/llm/generate-prompt` 返回 `HTTP Error 403: Forbidden`（隔离测试实例默认拒这个接口，报"该操作在隔离测试实例中不可用"） |
 | 终端 2 也带 `WORKBENCH_MODE=test` | 第 7 项挂：测试脚本自己也要按这个变量解析数据目录，不设的话它按生产路径去找台账，页面侧读的是测试目录，两边对不上，报 `AssertionError`、`items` 为空 |
 | 两个终端的端口一致 | 第一项就挂：读不到 `/api/health`，或读到的是别的实例（`port` 对不上） |
 
-**为什么用这个解释器**：本项目自己的对账一行命令也一直写 `python3.12`，本机默认的 `python` 是 3.9.13（`C:\Users\gzk16\AppData\Local\Programs\Python\Python39\python.exe`）。在 3.12 下、上面四个条件齐备时，冒烟测试实测全绿（末行 `SMOKE_TEST_ALL_PASSED`）。
+**为什么用这个解释器**：本项目自己的对账一行命令也一直写 `python3.12`，本机默认的 `python` 是 3.9.13。在 3.12 下、上面四个条件齐备时，冒烟测试实测全绿（末行 `SMOKE_TEST_ALL_PASSED`）。
 
 > 未定论的一点，如实记下，别当成结论：任务书里说"默认解释器 3.9 会中途失败、换 3.12 才通过"。**本机实测复现不出来**——3.9 在四个条件齐备时同样全绿（服务与测试脚本都用 3.9 也全绿），两个解释器解析 `TEST_MODE` / `WECHAT_DIR` 的结果逐字相同。实测复现出来的"中途失败"只有一个原因：**终端 2 少设了 `WORKBENCH_MODE=test`**，会在第 7 项挂（换哪个解释器都一样）。所以这条按"跟着仓库里其它命令统一用 `python3.12`"执行，但**不要把失败归因于解释器版本**，先查那四个条件。
 

@@ -360,3 +360,7 @@ class CollectionStatusTests(unittest.TestCase):
         self.assertEqual(result.returncode, 7)
         self.assertEqual(result.stdout, "Drive output\n")
         self.assertEqual(result.stderr, "Drive error\n")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

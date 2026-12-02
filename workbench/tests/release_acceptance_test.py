@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -46,10 +47,25 @@ def wait_ready(process, port):
     raise AssertionError("Timed out waiting for health")
 
 
-def stop(process):
+def stop(process, port, root):
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        stopped = subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        if stopped.returncode and process.poll() is None:
+            # A restricted Windows token can terminate a known process but
+            # cannot enumerate process trees. Verify the test listener first.
+            try:
+                setup = request(port, "/api/setup")
+            except OSError:
+                process.kill()
+            else:
+                assert Path(setup["data"]).resolve() == (root / "data").resolve()
+                listeners = subprocess.check_output(["netstat", "-ano", "-p", "tcp"], text=True,
+                                                    errors="replace")
+                listener = re.search(rf"^\s*TCP\s+127\.0\.0\.1:{port}\s+\S+\s+LISTENING\s+(\d+)\s*$",
+                                     listeners, re.MULTILINE)
+                assert listener, f"Missing test listener on port {port}"
+                os.kill(int(listener[1]), signal.SIGTERM)
     else:
         os.killpg(process.pid, 15)
     process.wait(timeout=10)
@@ -87,7 +103,33 @@ def verify_optional_integrations(root):
     assert b"fixture-only" not in (root / "data/config/credentials.dpapi.json").read_bytes()
     assert "fixture-only" not in json.dumps(onboarding.status())
     from urllib.parse import parse_qs, urlsplit
+    import config
     client = {"installed": {"client_id": "fixture.apps.googleusercontent.com", "client_secret": "fixture-only"}}
+
+    config.update_google_flags(enabled=False, drive_enabled=False,
+                               service_enabled={"calendar": False, "tasks": True})
+    config_file = root / "data/config/google.json"
+    before_consent = config_file.read_bytes()
+    opened = google.begin({"enabled": True, "client": client})
+    tasks_only = parse_qs(urlsplit(opened["url"]).query)
+    assert config_file.read_bytes() == before_consent
+    oauth_result = {"refresh_token": "batch-refresh", "access_token": "batch-access"}
+    preferred_task_list = {"id": "preferred-list", "title": "Fixture Tasks"}
+    with (
+        patch.object(google, "form", return_value=oauth_result),
+        patch.object(google, "ensure_calendar") as calendar,
+        patch.object(google, "list_items", return_value=[preferred_task_list]),
+        patch.object(google, "ensure_drive") as drive,
+    ):
+        assert google.finish({"state": tasks_only["state"], "code": ["code"]})
+        calendar.assert_not_called()
+        drive.assert_not_called()
+    assert google.available("tasks") and not google.available("calendar")
+    assert config.GOOGLE_KERNEL_CONFIG["calendar"]["enabled"] is False
+
+    google.disable()
+    onboarding.save_credential("google:bundle", "")
+    config.update_google_flags(drive_enabled=True, service_enabled={"calendar": True})
 
     def begin_attempt():
         # A legacy caller requesting one service still receives the full bundle.
@@ -98,8 +140,6 @@ def verify_optional_integrations(root):
         return {"state": params["state"], "code": ["code"]}
 
     assert not google.finish({"state": ["invalid"], "code": ["code"]})
-    oauth_result = {"refresh_token": "batch-refresh", "access_token": "batch-access"}
-    preferred_task_list = {"id": "preferred-list", "title": "Fixture Tasks"}
     with (
         patch.object(google, "form", return_value=oauth_result),
         patch.object(google, "ensure_calendar", return_value="batch-calendar"),
@@ -417,6 +457,26 @@ def verify_local_schedules(port):
 
 
 def run(artifact):
+    repository = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(repository / "scripts"))
+    from package_release import TEXT_SUFFIXES, sensitive_text_hit
+    with zipfile.ZipFile(artifact) as archive:
+        names = set(archive.namelist())
+        required_templates = {"config/workbench.example.json", "config/google.example.json",
+                              "config/google_config.example.json", "config/wechat.example.json",
+                              "config/tools.example.json"}
+        assert required_templates <= names, required_templates - names
+        for name in names:
+            if Path(name).suffix.lower() not in TEXT_SUFFIXES:
+                continue
+            content = archive.read(name).decode("utf-8-sig")
+            assert not sensitive_text_hit(content), name
+        for name in required_templates - {"config/google_config.example.json"}:
+            parsed = json.loads(archive.read(name))
+            if name == "config/google.example.json":
+                assert parsed["enabled"] is False and parsed["drive"]["enabled"] is False
+            if name == "config/wechat.example.json":
+                assert parsed["enabled"] is False and parsed["protected_subtrees"] == []
     with tempfile.TemporaryDirectory(prefix="workbench-portable-acceptance-") as tmp:
         root = Path(tmp)
         with zipfile.ZipFile(artifact) as archive:
@@ -497,8 +557,6 @@ def run(artifact):
             installed_skill = request(selected, "/api/setup/install-skill", {"target_root": str(skill_root)})
             assert installed_skill["state"] == "ready", installed_skill
             skill_text = (skill_root / "workbench-ops/SKILL.md").read_text(encoding="utf-8")
-            for forbidden in ("zhaoqing", "18765", "E:\\Kezi", "高梓凯"):
-                assert forbidden not in skill_text, forbidden
             assert "127.0.0.1:PORT" in skill_text
             again = request(selected, "/api/setup/install-skill", {"target_root": str(skill_root)})
             assert again["state"] == "exists", again
@@ -538,7 +596,7 @@ def run(artifact):
             assert adopted["adopted"][0]["local"] and adopted["created_projects"][0]["deadline_at"] == "2030-01-02"
             request(selected, "/api/setup/complete", {})
         finally:
-            stop(process)
+            stop(process, selected, root)
         verify_optional_integrations(root)
         protected = ["01_state/ACTIVE_PROJECTS.json", "config/onboarding.json",
                      "config/agent_routing.json", "05_dispatch_logs/dispatch_history.jsonl", ".env"]
@@ -564,7 +622,7 @@ def run(artifact):
             overview = request(selected, "/api/overview?local_only=1")
             assert any(p["id"] == "ONBOARDING-SAMPLE" and p["status"] == "done" for p in overview["projects"])
         finally:
-            stop(process)
+            stop(process, selected, root)
         backup = next((root / "backups").iterdir())
         for name, content in original.items():
             assert (root / "data" / name).read_bytes() == content, name

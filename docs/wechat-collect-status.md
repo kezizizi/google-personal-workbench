@@ -80,7 +80,7 @@
 - 手动采集仍调用 `POST /api/wechat/collect` 或 `POST /api/collect/wechat`。可在 POST 等待期间轮询 GET，用 `active_runs` 展示当前执行，用 `recent_runs` 展示历史。POST 的响应继续用于显示归档和自动落地回执。出现并发拒绝时直接读取已有轮次。
 - 手动采集仍在采集器退出码为 0 时接后续流程。定时采集沿用部分失败时有消息落盘即可推进档位、按设置触发后续流程的行为。轮次状态覆盖自动后续步骤，因此 POST 成功也可能对应 `partial`。
 - 用户随后单独调用 `POST /api/wechat/analyze-proposals` 时使用该请求自己的响应。该请求独立于采集运行态。
-- 两个档位都会启动进程内微信定时调度，隔离测试模式跳过调度。独立 CLI 记录 `trigger="cli"`，执行采集器阶段。源码和公开发行包默认使用 `portable` 档，私用档须显式启用，例如设置 `WORKBENCH_PROFILE=private`。
+- 单一 `public` 运行时都会启动进程内微信定时调度，隔离测试模式跳过调度。独立 CLI 记录 `trigger="cli"`，执行采集器阶段。是否启用采集由 `<Data Dir>/config/wechat.json` 的 `enabled` 与 `cli_path` 决定，默认关闭；`WORKBENCH_PROFILE` 只作为一次性迁移输入。
 
 ## 4. 运行文件和锁
 

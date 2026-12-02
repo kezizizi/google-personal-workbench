@@ -3,7 +3,7 @@
 谷歌个人工作台（v2）本地后端 HTTP 路由与入口
 - 纯 Python 3 标准库（零 pip / npm 前端构建依赖）
 - 私用默认监听 http://127.0.0.1:19065
-- 严格不读取 02_inbox/wechat/zhaoqing/ 目录
+- 微信受保护子树由配置提供，默认空列表
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional
 # Keep direct launches from creating Python cache files in the source checkout.
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
+    sys.modules["server"] = sys.modules[__name__]
 
 WORKBENCH_DIR = Path(__file__).resolve().parent
 if str(WORKBENCH_DIR) not in sys.path:
@@ -42,13 +43,15 @@ from config import (  # noqa: E402
     AGENT_ROUTING_MD,
     ALLOWED_AGENTS,
     BASE_DIR,
-    PORTABLE,
     INSTALL_DIR,
+    APP_DIR,
     BRIEFS_DIR,
     CACHE_LOCK,
     CALENDARS,
     CHAT_HISTORY_JSON,
     DATA_DIR,
+    DRIVE_ENABLED,
+    GOOGLE_ENABLED,
     DEFAULT_PORT,
     DRIVE_SYNC_STATUS,
     GOOGLE_CACHE,
@@ -64,7 +67,6 @@ from config import (  # noqa: E402
     PORT,
     PORT_SOURCE,
     PROJECTS_JSON,
-    PROJECTS_SAMPLE_JSON,
     PROJECTS_MD,
     PYTHON_EXE,
     REMOTE_REFRESH_STATE,
@@ -82,7 +84,7 @@ from config import (  # noqa: E402
     WECHAT_COLLECTOR,
     WECHAT_DIR,
     WORKBENCH_MODE,
-    WORKBENCH_PROFILE,
+    RUNTIME_PROFILE,
     owner_name,
     channel_blocked_skills,
     cleanup_stale_tmp_files,
@@ -90,6 +92,8 @@ from config import (  # noqa: E402
     effective_time_zone,
     get_gcalendar_bin,
     get_gdrive_bin,
+    is_protected_subtree,
+    migrate_legacy,
     google_available,
     google_tasks_available,
     normalize_schedule_time,
@@ -107,9 +111,10 @@ from google_sync import (  # noqa: E402
     patch_google_cache_item_update,
     patch_google_cache_task_complete,
     pull_projects_from_drive_if_newer,
+    push_card_state_to_drive,
     save_remote_cache_to_disk,
-    sync_handoff_file_to_drive_async,
     sync_card_attachments_to_drive_async,
+    sync_handoff_file_to_drive_async,
     sync_projects_to_drive_async,
     sync_source_back_async,
 )
@@ -174,17 +179,16 @@ from wave_orchestrator import WaveOrchestrator, normalize_stages
 import ws_protocol
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog  # noqa: E402
 from onboarding import (google_containers, detect_agents, generate_for_route, install_skill,
-                        install_wechat_collector, private_status, probe_wechat_runtime,
+                        install_wechat_collector, probe_wechat_runtime,
                         routing_all, routing_for, save_step,
                         settings as onboarding_settings, start_wechat_schedule,
                         status as onboarding_status)
 import onboarding  # noqa: E402
-from google_oauth import CALLBACK_PATH, begin as begin_google, finish as finish_google
+from google_oauth import CALLBACK_PATH, begin as begin_google, finish as finish_google, linked as google_oauth_linked
 from llm_service import effective_model_label, get_last_llm_status
 
-if PORTABLE:
-    sys.path.insert(0, str(INSTALL_DIR))
-    sys.path.insert(0, str(BASE_DIR))
+sys.path.insert(0, str(INSTALL_DIR))
+sys.path.insert(0, str(BASE_DIR))
 
 # 保存导入时的默认 run_cmd 引用：测试若替换 server.run_cmd，仍走原来的子进程分支；
 # 未替换时说明是真实运行，直接在工作台进程内采集，避免编译版 sys.executable 指向错误目标。
@@ -194,6 +198,7 @@ CSRF_TOKEN = secrets.token_urlsafe(32)
 MAX_JSON_BODY_BYTES = 12 * 1024 * 1024
 MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
 MAX_SETTINGS_BODY_BYTES = 64 * 1024
+MANUAL_SYNC_RECEIPTS = DATA_DIR / "01_state" / "manual_sync_receipts.json"
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -207,10 +212,8 @@ SECURITY_HEADERS = {
 
 
 def wechat_collection_start():
-    if PORTABLE:
-        from scripts.wechat_collector import last_collection_start
-        return last_collection_start(WECHAT_DIR / "_watermark.json")
-    return None
+    from scripts.wechat_collector import last_collection_start
+    return last_collection_start(WECHAT_DIR / "_watermark.json")
 
 
 def normalize_dispatch_channel(value: Any) -> str:
@@ -239,10 +242,12 @@ _REMOTE_REFRESH_EVENT: Optional[threading.Event] = None
 
 
 def _execute_remote_refresh_body(include_drive: bool, force: bool) -> List[str]:
+    if not GOOGLE_ENABLED:
+        return []
     warnings: List[str] = []
     try:
         with ThreadPoolExecutor(max_workers=4) as pool:
-            f_drive = pool.submit(pull_projects_from_drive_if_newer) if include_drive else None
+            f_drive = pool.submit(pull_projects_from_drive_if_newer) if include_drive and DRIVE_ENABLED else None
             f_google = pool.submit(fetch_google_data, force)
 
             if f_drive is not None:
@@ -283,7 +288,7 @@ def _execute_remote_refresh_body(include_drive: bool, force: bool) -> List[str]:
 
 def run_remote_refresh(include_drive: bool = True, force: bool = True) -> List[str]:
     global _REMOTE_REFRESH_EVENT
-    if TEST_MODE:
+    if TEST_MODE or not GOOGLE_ENABLED:
         return []
     wait_ev: Optional[threading.Event] = None
     with _REMOTE_REFRESH_LOCK:
@@ -303,7 +308,7 @@ def run_remote_refresh(include_drive: bool = True, force: bool = True) -> List[s
 
 def trigger_remote_refresh_async(include_drive: bool = False) -> bool:
     global _REMOTE_REFRESH_EVENT
-    if TEST_MODE:
+    if TEST_MODE or not GOOGLE_ENABLED:
         return False
     with _REMOTE_REFRESH_LOCK:
         if _REMOTE_REFRESH_EVENT is not None:
@@ -531,12 +536,472 @@ def schedule_row_from_record(record: Dict[str, Any]) -> Dict[str, Any]:
     return row
 
 
-def sync_channel_status(available: bool, state: Dict[str, Any]) -> Dict[str, Any]:
+def sync_channel_status(available: bool, state: Dict[str, Any], *, enabled: bool = True) -> Dict[str, Any]:
+    if not enabled:
+        return {"state": "disabled_by_user", "available": bool(available), "enabled": False,
+                "pending": 0, "last_message": "已关闭；本地保存正常"}
     if TEST_MODE or not available:
         return {"state": "disabled", "pending": 0, "last_message": "本地保存"}
     if state.get("state") == "disabled":
         return {"state": "idle", "pending": 0, "last_message": "就绪"}
     return dict(state)
+
+
+def google_status_row() -> Dict[str, Any]:
+    """Truthful Google master-switch state for /api/health.
+
+    A stored OAuth bundle never counts as "available" while the master switch is
+    off, so the UI cannot show a connected account for a disabled integration.
+    """
+    return {"enabled": GOOGLE_ENABLED,
+            "available": bool(GOOGLE_ENABLED and google_oauth_linked()),
+            "state": "enabled" if GOOGLE_ENABLED else "disabled_by_user"}
+
+
+def drive_status_row() -> Dict[str, Any]:
+    return {"enabled": DRIVE_ENABLED,
+            "available": bool(DRIVE_ENABLED and google_oauth_linked()),
+            "state": "enabled" if DRIVE_ENABLED else "disabled_by_user"}
+
+
+MANUAL_SYNC_RECEIPT_LIMIT = 50
+MANUAL_SYNC_DIRECTIONS = {"push": "推送本机日程", "pull": "拉取 Google 日程", "cards": "推送卡片状态"}
+MANUAL_SYNC_ACTIVE_EXCLUDED = {"done", "archived", "deprecated"}
+MANUAL_SYNC_LOCK = threading.Lock()
+
+
+def load_manual_sync_receipts() -> Dict[str, Any]:
+    if not MANUAL_SYNC_RECEIPTS.is_file():
+        return {}
+    try:
+        doc = load_json(MANUAL_SYNC_RECEIPTS)
+    except (OSError, ValueError):
+        return {}
+    entries = doc.get("receipts") if isinstance(doc, dict) else None
+    return entries if isinstance(entries, dict) else {}
+
+
+def save_manual_sync_receipt(key: str, receipt: Dict[str, Any]) -> None:
+    """Persist a receipt and cap the store so it cannot grow without bound."""
+    with STATE_LOCK:
+        entries = load_manual_sync_receipts()
+        entries[key] = receipt
+        if len(entries) > MANUAL_SYNC_RECEIPT_LIMIT:
+            ordered = sorted(entries.items(),
+                             key=lambda item: str(item[1].get("completed_at") or ""), reverse=True)
+            entries = dict(ordered[:MANUAL_SYNC_RECEIPT_LIMIT])
+        atomic_write_json(MANUAL_SYNC_RECEIPTS, {"version": "1.0", "receipts": entries})
+
+
+def recent_manual_sync_receipts(limit: int = 10) -> List[Dict[str, Any]]:
+    entries = load_manual_sync_receipts()
+    ordered = sorted(entries.items(),
+                     key=lambda item: str(item[1].get("completed_at") or ""), reverse=True)
+    bounded = max(1, min(int(limit or 10), MANUAL_SYNC_RECEIPT_LIMIT))
+    return [{**receipt, "idempotency_key": key} for key, receipt in ordered[:bounded]]
+
+
+def _manual_sync_timestamp(value: Any) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value or "").strip()
+    if not text:
+        return 0.0
+    try:
+        parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.timestamp()
+
+
+def _active_local_schedules() -> List[Dict[str, Any]]:
+    return [row for row in load_local_schedules()
+            if isinstance(row, dict) and row.get("status") not in MANUAL_SYNC_ACTIVE_EXCLUDED]
+
+
+def _local_schedule_brief(row: Dict[str, Any],
+                          target: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    remote = row.get("remote") if isinstance(row.get("remote"), dict) else {}
+    brief = {"id": row.get("id"), "name": row.get("name"), "kind": row.get("kind"),
+             "updated_at": row.get("updated_at") or row.get("created_at"),
+             "remote_id": str(remote.get("item_id") or "")}
+    if target is not None:
+        brief["target"] = target
+    return brief
+
+
+def _schedule_target(row: Dict[str, Any]) -> Dict[str, str]:
+    """Resolve the calendar/task list a push would write into, without network."""
+    remote = row.get("remote") if isinstance(row.get("remote"), dict) else {}
+    kind = str(row.get("kind") or "event")
+    if remote.get("container_id"):
+        return {"id": str(remote["container_id"]),
+                "name": str(remote.get("container_name") or "")}
+    target = resolve_schedule_target(kind, str(row.get("category") or ""),
+                                     "", "")
+    if target:
+        return {"id": str(target.get("id") or ""), "name": str(target.get("name") or "")}
+    return {"id": str(remote.get("container_id") or ""),
+            "name": str(remote.get("container_name") or "")}
+
+
+def _push_targets(briefs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Aggregate per-row destination containers for the push preview."""
+    grouped: Dict[tuple, Dict[str, Any]] = {}
+    for row in briefs:
+        target = row.get("target") if isinstance(row.get("target"), dict) else {}
+        kind = str(row.get("kind") or "event")
+        key = (kind, str(target.get("id") or ""), str(target.get("name") or ""))
+        entry = grouped.setdefault(key, {"kind": kind, "id": key[1], "name": key[2],
+                                         "count": 0, "item_ids": []})
+        entry["count"] += 1
+        entry["item_ids"].append(str(row.get("id") or ""))
+    return list(grouped.values())
+
+
+def _push_conflicts(local: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Local rows still waiting for a conflict decision from an earlier pull."""
+    rows: List[Dict[str, Any]] = []
+    for row in local:
+        marker = row.get("remote_conflict")
+        remote = row.get("remote") if isinstance(row.get("remote"), dict) else {}
+        if isinstance(marker, dict):
+            remote_side = marker.get("remote") if isinstance(marker.get("remote"), dict) else {}
+            rows.append({"id": str(row.get("id") or ""), "name": row.get("name"),
+                         "remote_id": str(remote_side.get("id") or remote.get("item_id") or ""),
+                         "local_updated_at": row.get("updated_at") or row.get("created_at") or "",
+                         "remote_updated_at": remote_side.get("updated_at") or "",
+                         "resolution": "pending_user_choice"})
+        elif row.get("remote_deleted") is True:
+            rows.append({"id": str(row.get("id") or ""), "name": row.get("name"),
+                         "remote_id": str(remote.get("item_id") or ""),
+                         "local_updated_at": row.get("updated_at") or row.get("created_at") or "",
+                         "remote_updated_at": "", "resolution": "remote_deleted"})
+        elif row.get("remote_missing") is True:
+            rows.append({"id": str(row.get("id") or ""), "name": row.get("name"),
+                         "remote_id": str(remote.get("item_id") or ""),
+                         "local_updated_at": row.get("updated_at") or row.get("created_at") or "",
+                         "remote_updated_at": "", "resolution": "remote_missing"})
+    return rows
+
+
+def _pull_time_range(remote: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Earliest/latest date covered by the remote rows a pull would merge."""
+    dates: List[str] = []
+    for item in remote:
+        for key in ("raw_start", "start_at", "raw_end", "end_at", "due_date", "deadline_at", "date"):
+            text = str(item.get(key) or "").strip()
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text[:10]):
+                dates.append(text[:10])
+    dates.sort()
+    return {"start": dates[0] if dates else "", "end": dates[-1] if dates else "",
+            "count": len(remote)}
+
+
+def _remote_schedule_items() -> Tuple[List[Dict[str, Any]], List[str]]:
+    events, task_data, warnings = fetch_google_data(force=True)
+    return [*events, *(task_data.get("items") or [])], list(warnings)
+
+
+def _schedule_conflicts(local: List[Dict[str, Any]],
+                        remote: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Pair each local row with the remote item it mirrors.
+
+    A pushed row keeps its local id and stores the Google item under
+    ``remote.item_id``; a pulled row may carry the remote id directly. Comparing
+    raw id sets misses both cases, so the link is resolved explicitly here.
+    """
+    remote_by_id = {str(item.get("id")): item for item in remote if item.get("id")}
+    conflicts = []
+    for row in local:
+        remote_row = row.get("remote") if isinstance(row.get("remote"), dict) else {}
+        remote_id = str(remote_row.get("item_id") or row.get("id") or "")
+        other = remote_by_id.get(remote_id)
+        if other is None:
+            continue
+        local_ts = _manual_sync_timestamp(row.get("updated_at") or row.get("created_at"))
+        remote_ts = _manual_sync_timestamp(other.get("updated") or other.get("updated_at"))
+        if local_ts > remote_ts:
+            resolution = "local_newer"
+        elif remote_ts > local_ts:
+            resolution = "remote_newer"
+        else:
+            resolution = "ambiguous"
+        conflicts.append({"id": str(row.get("id")), "remote_id": remote_id,
+                          "name": row.get("name"),
+                          "local_updated_at": row.get("updated_at") or row.get("created_at") or "",
+                          "remote_updated_at": other.get("updated") or other.get("updated_at") or "",
+                          "resolution": resolution})
+    return conflicts
+
+
+def _card_push_snapshot() -> Dict[str, int]:
+    try:
+        projects = [p for p in (load_json(PROJECTS_JSON).get("projects") or [])
+                    if isinstance(p, dict) and p.get("status") not in {"archived", "deprecated"}]
+    except (OSError, ValueError):
+        projects = []
+    handoff = len([p for p in HANDOFF_DIR.glob("*") if p.is_file()]) if HANDOFF_DIR.exists() else 0
+    return {"projects": len(projects),
+            "attachments": sum(len(p.get("attachments") or []) for p in projects),
+            "handoff": handoff}
+
+
+def build_manual_sync_snapshot(direction: str, local=None, remote_data=None) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Shared preview/confirm payload so both sides derive the same key."""
+    if direction == "cards":
+        if not DRIVE_ENABLED:
+            return None, {"error": "Drive 已关闭，推送卡片状态不可用。", "code": "drive_disabled"}
+        return {"direction": "cards", "local": [], "remote_count": 0,
+                "conflicts": [], "cards": _card_push_snapshot()}, None
+    local = _active_local_schedules() if local is None else local
+    if direction == "push":
+        conflicts = _push_conflicts(local)
+        conflict_ids = {row["id"] for row in conflicts}
+        briefs = [_local_schedule_brief(row, _schedule_target(row)) for row in local
+                  if row["id"] not in conflict_ids]
+        writable = [row for row in briefs if row["target"]["id"]]
+        return {"direction": "push", "local": briefs, "remote_count": 0,
+                "targets": _push_targets(writable),
+                "create_count": sum(not row["remote_id"] for row in writable),
+                "update_count": sum(bool(row["remote_id"]) for row in writable),
+                "local_revision": manual_sync_key(local),
+                "conflicts": [row["id"] for row in conflicts],
+                "conflict_detail": conflicts}, None
+    remote, warnings = _remote_schedule_items() if remote_data is None else remote_data
+    if warnings:
+        return None, {"error": "Google 拉取失败，请稍后重试。", "code": "google_failed",
+                      "warnings": warnings}
+    conflicts = _schedule_conflicts(local, remote)
+    return {"direction": "pull",
+            "local": [_local_schedule_brief(row) for row in local],
+            "remote_count": len(remote),
+            "targets": [],
+            "time_range": _pull_time_range(remote),
+            "local_revision": manual_sync_key(local),
+            "remote_revision": manual_sync_key(sorted(manual_sync_key(item) for item in remote)),
+            "conflicts": [row["id"] for row in conflicts],
+            "conflict_detail": conflicts}, None
+
+
+def manual_sync_key(payload: Any) -> str:
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _google_schedule_write_command(kind: str, container_id: str,
+                                   row: Dict[str, Any], remote_id: str = "") -> List[str]:
+    notes = schedule_notes(row)
+    if kind == "event":
+        cmd = [get_gcalendar_bin() or "", "mutate", "update" if remote_id else "create"]
+        if remote_id:
+            cmd.append(remote_id)
+        start_at = str(row.get("start_at") or "")
+        cmd += ["--cal", container_id, "--summary", str(row.get("name") or ""),
+                "--start", start_at, "--end", str(row.get("end_at") or ""),
+                "--description", notes, "--location", str(row.get("location") or ""), "--json"]
+        if len(start_at) == 10:
+            cmd.append("--all-day")
+        elif uses_google_oauth():
+            zone = getattr(effective_time_zone(), "key", None)
+            if zone:
+                cmd.extend(["--time-zone", zone])
+        return cmd
+    cmd = [PYTHON_EXE, str(GTASKS_CLI), "update" if remote_id else "add", "--list", container_id]
+    if remote_id:
+        cmd.extend(["--task-id", remote_id])
+    cmd += ["--title", str(row.get("name") or ""), "--due", str(row.get("deadline_at") or ""),
+            "--notes", notes]
+    if uses_google_oauth():
+        cmd.append("--existing-list")
+    return cmd
+
+
+def push_local_schedule_row(row: Dict[str, Any], key: str,
+                            target: Dict[str, str]) -> Dict[str, Any]:
+    """Push one local row to Google and write the remote link back into that row.
+
+    The original ``local_schedules.json`` row is reused (never duplicated), so
+    the local and remote sides keep a single, idempotent link.
+    """
+    local_id = str(row.get("id") or "")
+    kind = str(row.get("kind") or "event")
+    name = str(row.get("name") or "").strip()
+    if not name:
+        return {"id": local_id, "name": name, "state": "skipped", "error": "名称为空"}
+    try:
+        normalize_local_schedule(row)
+    except (ValueError, KeyError):
+        return {"id": local_id, "name": name, "state": "failed", "error": "日期或时间无效"}
+    if kind == "event" and not get_gcalendar_bin():
+        return {"id": local_id, "name": name, "state": "failed", "error": "Google 日历未启用"}
+    if kind == "task" and not google_tasks_available():
+        return {"id": local_id, "name": name, "state": "failed", "error": "Google Tasks 未启用"}
+    mapping = row.get("remote") if isinstance(row.get("remote"), dict) else {}
+    container_id = target["id"]
+    container_name = target["name"]
+    if not container_id:
+        return {"id": local_id, "name": name, "state": "failed",
+                "error": "未找到可写入的 Google 目标"}
+    remote_id = str(mapping.get("item_id") or "")
+    cmd = _google_schedule_write_command(kind, container_id, row, remote_id)
+    try:
+        rc, out, err = run_cmd(cmd, timeout=30)
+    except OSError:
+        rc, out, err = 1, "", "无法启动 Google 写入命令"
+    try:
+        parsed = json.loads(out) if out.strip() else None
+    except ValueError:
+        parsed = None
+    item_id = str((parsed or {}).get("id") or remote_id or "")
+    if rc != 0 or not item_id:
+        return {"id": local_id, "name": name, "state": "failed",
+                "error": (err or "Google 未确认写入").strip()[:160]}
+    if kind == "task":
+        container_id = str((parsed or {}).get("list_id") or container_id)
+        container_name = str((parsed or {}).get("list_title") or container_name)
+    now = workbench_now().isoformat(timespec="seconds")
+    with STATE_LOCK:
+        items = load_local_schedules()
+        target = next((x for x in items if x.get("id") == local_id), None)
+        if target is None:
+            return {"id": local_id, "name": name, "state": "failed", "error": "本地日程已变化"}
+        target["remote"] = {"kind": kind, "item_id": item_id, "container_id": container_id,
+                            "container_name": container_name, "synced_at": now,
+                            "idempotency_key": key}
+        target["updated_at"] = now
+        for marker in ("remote_conflict", "remote_missing", "remote_deleted", "pending_push"):
+            target.pop(marker, None)
+        save_local_schedules(items)
+    try:
+        patch_google_cache_item_add(kind, {
+            "id": item_id, "summary": name, "kind": kind, "bound_project_id": None,
+            "list_id": container_id, "list_title": container_name,
+            "due_date": str(row.get("deadline_at") or ""), "notes": schedule_notes(row),
+            "cal_id": container_id, "cal_name": container_name,
+            "raw_start": row.get("start_at"), "raw_end": row.get("end_at"),
+            "location": row.get("location"),
+        })
+    except (OSError, ValueError, KeyError):
+        pass
+    return {"id": local_id, "name": name, "remote_id": item_id,
+            "state": "updated" if remote_id else "created"}
+
+
+def _apply_remote_schedule(row: Dict[str, Any], other: Dict[str, Any]) -> None:
+    kind = str(row.get("kind") or "event")
+    if other.get("summary"):
+        row["name"] = str(other["summary"])
+    if kind == "event":
+        start = str(other.get("raw_start") or other.get("start_at") or "")
+        end = str(other.get("raw_end") or other.get("end_at") or "")
+        if start:
+            row["start_at"] = normalize_schedule_time(start)
+        if end:
+            row["end_at"] = normalize_schedule_time(end)
+        if "location" in other:
+            row["location"] = str(other.get("location") or "")
+        if other.get("description") is not None:
+            row["notes"] = str(other.get("description") or "")
+            parsed = parse_structured_notes(row["notes"])
+            row["background"] = parsed["background"]
+            row["goal"] = parsed["goal"]
+    else:
+        due = str(other.get("due_date") or "")
+        row["deadline_at"] = due
+        row["start_at"] = due
+        if other.get("notes") is not None:
+            row["notes"] = str(other.get("notes") or "")
+    try:
+        normalize_local_schedule(row)
+    except (ValueError, KeyError):
+        pass
+
+
+def merge_pulled_schedules(remote_items: List[Dict[str, Any]], key: str) -> List[Dict[str, Any]]:
+    """Merge a Google pull into local_schedules.json under the conflict policy.
+
+    Tombstones win first; otherwise the row with the newest ``updated_at`` wins.
+    When neither side can be proven newer both are kept: the local row stays
+    untouched and the remote candidate is stored under ``remote_conflict`` so
+    the user can choose. Nothing is ever silently overwritten.
+    """
+    remote_by_id = {str(item.get("id")): item for item in remote_items if item.get("id")}
+    with CACHE_LOCK:
+        deleted = {str(item) for item in GOOGLE_CACHE.get("deleted_calendar_ids") or []}
+    outcomes: List[Dict[str, Any]] = []
+    now = workbench_now().isoformat(timespec="seconds")
+    with STATE_LOCK:
+        items = load_local_schedules()
+        changed = False
+        for row in items:
+            if not isinstance(row, dict):
+                continue
+            mapping = row.get("remote") if isinstance(row.get("remote"), dict) else {}
+            remote_id = str(mapping.get("item_id") or "")
+            if not remote_id:
+                continue
+            local_id = str(row.get("id") or "")
+            if remote_id in deleted:
+                row["remote_deleted"] = True
+                row["updated_at"] = now
+                changed = True
+                outcomes.append({"id": local_id, "name": row.get("name"), "remote_id": remote_id,
+                                 "state": "remote_deleted", "error": "远端已删除，本地保留待选择"})
+                continue
+            other = remote_by_id.get(remote_id)
+            if other is None:
+                row["remote_missing"] = True
+                row["updated_at"] = now
+                changed = True
+                outcomes.append({"id": local_id, "name": row.get("name"), "remote_id": remote_id,
+                                 "state": "skipped", "error": "远端已不存在，本地保留"})
+                continue
+            local_ts = _manual_sync_timestamp(row.get("updated_at") or row.get("created_at"))
+            remote_ts = _manual_sync_timestamp(other.get("updated") or other.get("updated_at"))
+            if local_ts > remote_ts:
+                row["pending_push"] = True
+                changed = True
+                outcomes.append({"id": local_id, "name": row.get("name"), "remote_id": remote_id,
+                                 "state": "local_newer"})
+            elif remote_ts > local_ts:
+                _apply_remote_schedule(row, other)
+                row["updated_at"] = now
+                for marker in ("remote_conflict", "remote_missing", "remote_deleted"):
+                    row.pop(marker, None)
+                changed = True
+                outcomes.append({"id": local_id, "name": row.get("name"), "remote_id": remote_id,
+                                 "state": "updated"})
+            else:
+                row["remote_conflict"] = {
+                    "remote": {"id": remote_id,
+                               "name": other.get("summary") or other.get("name"),
+                               "updated_at": other.get("updated") or other.get("updated_at")},
+                    "detected_at": now, "idempotency_key": key,
+                }
+                changed = True
+                outcomes.append({"id": local_id, "name": row.get("name"), "remote_id": remote_id,
+                                 "state": "conflict", "error": "两侧更新时间相同，已保留双方待选择"})
+        if changed:
+            save_local_schedules(items)
+    return outcomes
+
+
+def build_manual_sync_receipt(direction: str, outcomes: List[Dict[str, Any]],
+                              warnings: List[str]) -> Dict[str, Any]:
+    counts: Dict[str, int] = {}
+    for row in outcomes:
+        state = str(row.get("state") or "unknown")
+        counts[state] = counts.get(state, 0) + 1
+    failures = counts.get("failed", 0)
+    partial = failures or counts.get("conflict") or counts.get("remote_deleted") or counts.get("local_newer")
+    return {"direction": direction, "label": MANUAL_SYNC_DIRECTIONS.get(direction, direction),
+            "state": "failed" if failures and failures == len(outcomes)
+                     else "partial" if partial else "completed",
+            "total": len(outcomes), "counts": counts, "items": outcomes,
+            "warnings": [str(item) for item in (warnings or [])],
+            "completed_at": workbench_now().isoformat(timespec="seconds")}
 
 
 def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, Any]) -> None:
@@ -623,24 +1088,23 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         tasks_data: Dict[str, Any] = {"items": [], "lists": []}
         google_ts = 0.0
     elif force_refresh:
-        warnings.extend(w for w in run_remote_refresh(include_drive=True, force=True) if w not in warnings)
+        # Refreshes Calendar/Tasks only. Drive is never pulled automatically; it
+        # changes only through an explicitly confirmed manual sync.
+        warnings.extend(w for w in run_remote_refresh(include_drive=False, force=True) if w not in warnings)
         events, tasks_data, _, google_ts = get_cached_google_data()
     else:
         events, tasks_data, g_warnings, google_ts = get_cached_google_data()
         warnings.extend(g_warnings)
 
-        if not local_only:
-            now = time.time()
-            if has_google and (now - google_ts) >= 180.0:
-                trigger_remote_refresh_async(include_drive=True)
+        # Remote reads happen only through explicit sync actions.
 
-    if PORTABLE:
-        if not get_gcalendar_bin():
-            events = []
-        if not google_tasks_available():
-            tasks_data = {"items": [], "counts": {}}
-        if not has_google:
-            warnings, google_ts = [], 0.0
+    # Google data is shown only when the corresponding service switch is on.
+    if not get_gcalendar_bin():
+        events = []
+    if not google_tasks_available():
+        tasks_data = {"items": [], "counts": {}}
+    if not has_google:
+        warnings, google_ts = [], 0.0
     for event in events:
         if event.get("raw_start"):
             event["date"], event["time_label"], event["sort_ts"] = _compute_event_time_fields(event["raw_start"])
@@ -791,8 +1255,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             atomic_write_json(PROJECTS_JSON, proj_doc)
             atomic_write_text(PROJECTS_MD, render_projects_markdown(proj_doc))
 
-    if dirty:
-        sync_projects_to_drive_async()
+    # Local project changes remain local until an explicit sync is confirmed.
 
     bound_map: Dict[tuple, str] = {}
     for p in projects:
@@ -836,9 +1299,8 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         assistant_map[key] for key in (preferences.get("tools") or []) if key in assistant_map))
     human_brief = read_latest_matching(BRIEFS_DIR, "*_human.md")
     today = workbench_now().date().isoformat()
-    if PORTABLE:
-        if human_brief and not human_brief["filename"].startswith(today):
-            human_brief = None
+    if human_brief and not human_brief["filename"].startswith(today):
+        human_brief = None
     collection_start = wechat_collection_start()
     att_raw = read_latest_matching(WECHAT_DIR, "*_attachments.md")
     attachments = load_all_attachments()
@@ -847,8 +1309,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         "updated_at": workbench_now().strftime("%Y-%m-%d %H:%M:%S"),
         "projects_updated_at": proj_doc.get("updated_at"),
         "categories": categories,
-        "proposal_containers": ({"event": [c["name"] for c in CALENDARS], "task": list(TASK_LISTS)}
-                                if not PORTABLE else {"event": list(LIST_COLORS), "task": list(LIST_COLORS)}),
+        "proposal_containers": {"event": list(LIST_COLORS), "task": list(LIST_COLORS)},
         "projects": out_projects,
         "assistant_agents": assistant_agents,
         "calendar_events": events,
@@ -863,11 +1324,10 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
                              and human_brief["filename"] == f"{preferences.get('brief_last_success_date')}_human.md"
                              else None),
         "messages_mode": "auto" if (
-            (preferences.get("wechat") and preferences.get("wechat_automation")
-             and preferences.get("frequency") != "manual") if PORTABLE
-            else preferences.get("message_source", "wechat") == "wechat"
+            preferences.get("wechat") and preferences.get("wechat_automation")
+            and preferences.get("frequency") != "manual"
         ) else "manual",
-        "wechat_has_collected": bool(collection_start) if PORTABLE else True,
+        "wechat_has_collected": bool(collection_start),
         "wechat_last_collected_at": collection_start,
         "wechat_last_schedule": preferences.get("wechat_last_schedule"),
         "wechat_filters": onboarding.wechat_filter_config(),
@@ -880,12 +1340,17 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
         # 运行时兼容矩阵：可用 / 不可用 / 无法确认 / 未接入，UI 与验收报告共用。
         "dispatch_adapters": get_adapters_snapshot(),
         "mcp_config": mcp_client_config(),
-        "drive_sync": sync_channel_status(bool(get_gdrive_bin()), DRIVE_SYNC_STATUS),
+        "drive_sync": sync_channel_status(bool(get_gdrive_bin()),
+                                          DRIVE_SYNC_STATUS, enabled=DRIVE_ENABLED),
         "test_mode": TEST_MODE,
         "google_connected": has_google,
         # 分服务连接能力：前端据此决定是否显示 Google 来源标签与「双向同步」，
         # 避免离线/未连接时用卡片上的旧关联元数据冒充已连接。
         "google_capabilities": {
+            "enabled": GOOGLE_ENABLED,
+            "state": "enabled" if GOOGLE_ENABLED else "disabled_by_user",
+            "available": bool(GOOGLE_ENABLED and google_oauth_linked()),
+            "linked": google_oauth_linked(),
             "calendar": bool(get_gcalendar_bin()),
             "tasks": google_tasks_available(),
             "drive": bool(get_gdrive_bin()),
@@ -897,7 +1362,8 @@ def build_overview(force_refresh: bool = False, local_only: bool = False) -> Dic
             "remote_refreshing": has_google and not TEST_MODE and bool(REMOTE_REFRESH_STATE.get("refreshing")),
             "has_remote_cache": bool(google_ts > 0.0),
             "revision": int(REMOTE_REFRESH_STATE.get("revision") or 0),
-            "source_sync": sync_channel_status(bool(get_gcalendar_bin() or google_tasks_available()), SOURCE_SYNC_STATUS),
+            "source_sync": sync_channel_status(bool(get_gcalendar_bin() or google_tasks_available()),
+                                                SOURCE_SYNC_STATUS, enabled=GOOGLE_ENABLED),
         },
         "google_health": google_health.snapshot(),
         # 最近一轮微信采集的自动落地回执：日报抽屉据此渲染「本次自动新增」清单，
@@ -1117,7 +1583,7 @@ def _assistant_tool_handlers(question):
     def list_attachments():
         return [{key: item.get(key) for key in ("filename", "source", "chat", "time", "preview")}
                 for item in load_all_attachments(resolve_paths=False)[:15]
-                if "zhaoqing" not in str(item.get("local_path") or "").casefold()]
+                if not is_protected_subtree(Path(str(item.get("local_path") or "")))]
 
     def save_memory(content):
         if not isinstance(content, str) or not content.strip() or content.strip() not in question:
@@ -1408,7 +1874,7 @@ def maybe_generate_brief_from_collection(collection):
         path.relative_to(WECHAT_DIR.resolve())
     except ValueError:
         return {"ok": False, "skipped": "outside_wechat"}
-    if not path.is_file() or not path.name.endswith("_wechat_raw.md") or "zhaoqing" in str(path).lower():
+    if not path.is_file() or not path.name.endswith("_wechat_raw.md") or is_protected_subtree(path):
         return {"ok": False, "skipped": "invalid_log"}
     if onboarding_settings().get("brief_mode", "daily") != "wechat":
         return {"ok": False, "skipped": "mode"}
@@ -1422,7 +1888,7 @@ def wechat_proposals_path(raw_path):
 def analyze_wechat_log(raw_path):
     raw_path = raw_path.resolve()
     relative = raw_path.relative_to(WECHAT_DIR.resolve())
-    if ("zhaoqing" in {p.lower() for p in relative.parts} or not raw_path.is_file()
+    if (is_protected_subtree(relative) or not raw_path.is_file()
             or not raw_path.name.endswith("_wechat_raw.md")):
         raise ValueError("Unknown WeChat collection record.")
     analyzed = analyze_text_to_proposals(raw_path.read_text(encoding="utf-8", errors="ignore"), "微信增量采集记录")
@@ -1436,8 +1902,8 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
     """把候选卡片落成工作台卡片：新建（落 Google 或本地）或向已有卡片追加进展。
 
     这是界面「纳管选中卡片」与采集后自动落地共用的唯一写盘入口。
-    - allow_local_fallback：Google 未连接时允许落成本地卡片。界面手动纳管保持
-      原行为（不开启）；采集自动落地开启，保证离线也能落卡、且测试不触真实数据。
+    - allow_local_fallback：即使有可用的 Google 目标也强制落成本地卡片（采集自动落地使用）。
+      没有可用 Google 目标时一律落本地：空 Google 配置是合法默认状态。
     返回里多带一份按 idx 对齐的 `results`，供自动落地逐条核对结果与失败原因。
     """
     gcal_bin = get_gcalendar_bin()
@@ -1502,7 +1968,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
         due_for_card: Optional[str] = None
         cache_item: Optional[Dict[str, Any]] = None
         remote_available = bool(gcal_bin and cal_by_name) if kind == "event" else google_tasks_available()
-        local = (bool(item.get("local_only")) or not remote_available) and (PORTABLE or allow_local_fallback)
+        local = bool(item.get("local_only")) or not remote_available or allow_local_fallback
         if google_sync_config_error() and not local:
             return {"idx": idx, "error": google_sync_config_error()}
 
@@ -1556,12 +2022,12 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
                 item_id = ""
             due_for_card = s_val
         else:
-            allowed_lists = LIST_COLORS if PORTABLE else TASK_LISTS
+            allowed_lists = LIST_COLORS
             if not google_tasks_available():
                 return {"idx": idx, "error": f"{summary}: Google Tasks 未连接"}
             if container_name not in allowed_lists:
                 container_name = "我的任务" if "我的任务" in allowed_lists else next(iter(allowed_lists))
-            container_id = container_name if PORTABLE else TASK_LISTS[container_name]
+            container_id = container_name
             cmd = [
                 PYTHON_EXE, str(GTASKS_CLI), "add",
                 "--list", container_id,
@@ -1767,7 +2233,6 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
             else:
                 atomic_write_json(PROJECTS_JSON, doc)
                 atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
-            sync_projects_to_drive_async()
         for st in sync_targets:
             sync_source_back_async(st)
         for kind_c, citem in created_cache_items:
@@ -2214,8 +2679,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
                 atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
-        if added:
-            sync_projects_to_drive_async()
         return {"ok": True, "project_id": project_id, "attached": absolute, "added": added}
 
     def dispatch_wave_action(self, waves, wave_id, action, body):
@@ -2373,10 +2836,80 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             "remote_refreshing": bool(REMOTE_REFRESH_STATE.get("refreshing")),
             "revision": int(REMOTE_REFRESH_STATE.get("revision") or 0),
             "google_synced_at": google_ts,
-            "drive_sync": sync_channel_status(bool(get_gdrive_bin()), DRIVE_SYNC_STATUS),
-            "source_sync": sync_channel_status(bool(get_gcalendar_bin() or google_tasks_available()), SOURCE_SYNC_STATUS),
+            "drive_sync": sync_channel_status(bool(get_gdrive_bin() or google_oauth_linked()),
+                                                DRIVE_SYNC_STATUS, enabled=DRIVE_ENABLED),
+            "source_sync": sync_channel_status(bool(get_gcalendar_bin() or google_tasks_available()
+                                                    or google_oauth_linked()),
+                                                SOURCE_SYNC_STATUS, enabled=GOOGLE_ENABLED),
             "warnings": warnings,
         })
+
+    def handle_manual_sync_preview(self, body: Dict[str, Any]) -> None:
+        direction = str(body.get("direction") or "push").strip()
+        if direction not in MANUAL_SYNC_DIRECTIONS:
+            self.send_json(400, {"error": "direction 必须是 push、pull 或 cards。"})
+            return
+        if not GOOGLE_ENABLED:
+            self.send_json(409, {"error": "Google 未启用，请先在设置中开启。"})
+            return
+        payload, error = build_manual_sync_snapshot(direction)
+        if error:
+            self.send_json(409 if error.get("code") == "drive_disabled" else 503, error)
+            return
+        self.send_json(200, {"ok": True, **payload, "idempotency_key": manual_sync_key(payload),
+                             "drive_enabled": DRIVE_ENABLED,
+                             "conflict_policy": "优先保留删除记录，同一条目以较新的修改为准，无法判定时保留双方并等待选择。"})
+
+    def handle_manual_sync_confirm(self, body: Dict[str, Any]) -> None:
+        direction = str(body.get("direction") or "push").strip()
+        key = str(body.get("idempotency_key") or "").strip()
+        if body.get("confirmed") is not True or not re.fullmatch(r"[a-f0-9]{64}", key):
+            self.send_json(400, {"error": "需要先预览，再以 confirmed=true 与 idempotency_key 显式确认。"})
+            return
+        if direction not in MANUAL_SYNC_DIRECTIONS:
+            self.send_json(400, {"error": "direction 必须是 push、pull 或 cards。"})
+            return
+        if not GOOGLE_ENABLED:
+            self.send_json(409, {"error": "Google 未启用，无法执行手动同步。"})
+            return
+        if direction == "cards" and not DRIVE_ENABLED:
+            self.send_json(409, {"error": "Drive 已关闭，无法推送卡片状态。"})
+            return
+        with MANUAL_SYNC_LOCK:
+            self._confirm_manual_sync(direction, key)
+
+    def _confirm_manual_sync(self, direction: str, key: str) -> None:
+        receipts = load_manual_sync_receipts()
+        if key in receipts:
+            self.send_json(200, {"ok": True, "idempotent": True, "receipt": receipts[key]})
+            return
+        local = _active_local_schedules() if direction != "cards" else None
+        remote_data = _remote_schedule_items() if direction == "pull" else None
+        payload, error = build_manual_sync_snapshot(direction, local, remote_data)
+        if error:
+            self.send_json(409 if error.get("code") == "drive_disabled" else 503, error)
+            return
+        if manual_sync_key(payload) != key:
+            self.send_json(409, {"error": "预览后日程或卡片已变化，请重新预览。"})
+            return
+        warnings: List[str] = []
+        if direction == "push":
+            targets = {row["id"]: row["target"] for row in payload["local"]}
+            outcomes = [
+                push_local_schedule_row(dict(row), key, targets[row["id"]])
+                if row["id"] in targets else
+                {"id": row["id"], "name": row.get("name"), "state": "conflict",
+                 "error": "远端条目已变化，请先处理冲突"}
+                for row in local
+            ]
+        elif direction == "pull":
+            outcomes = merge_pulled_schedules(remote_data[0], key)
+            warnings = run_remote_refresh(include_drive=False, force=True)
+        else:
+            outcomes = push_card_state_to_drive()
+        receipt = build_manual_sync_receipt(direction, outcomes, list(dict.fromkeys(warnings)))
+        save_manual_sync_receipt(key, receipt)
+        self.send_json(200, {"ok": True, "receipt": receipt})
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
@@ -2402,32 +2935,38 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if parsed.path.split("/")[1:3] in (["api", "sessions"], ["api", "waves"]):
             self.handle_dispatch_rest(parsed.path)
             return
-        if not PORTABLE and (
-            parsed.path == "/api/setup" or parsed.path.startswith("/api/setup/")
-            or parsed.path == "/api/update"
-        ):
-            self.send_json(403, {"error": "私用档位禁用安装向导与自动更新"})
-            return
-        if PORTABLE and parsed.path in {"/api/setup", "/api/settings"}:
+        if parsed.path in {"/api/setup", "/api/settings"}:
             self.send_json(200, onboarding_status())
-            return
-        if not PORTABLE and parsed.path == "/api/settings":
-            self.send_json(200, private_status())
             return
         if allow_oauth_callback:
             connected = finish_google(urllib.parse.parse_qs(parsed.query))
             self.send_response(303)
             self.send_header("Location", "/?google=" + ("connected" if connected else "failed"))
             self.end_headers()
-            if connected:
-                trigger_remote_refresh_async(include_drive=True)
             return
         if parsed.path == "/api/health":
-            self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "profile": WORKBENCH_PROFILE,
-                                 "port": PORT, "port_source": PORT_SOURCE})
+            self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "profile": RUNTIME_PROFILE,
+                                 "port": PORT, "port_source": PORT_SOURCE,
+                                 "google": google_status_row(),
+                                 "drive": drive_status_row()})
+            return
+        if parsed.path == "/api/migration/legacy":
+            self.send_json(200, migrate_legacy(DATA_DIR, APP_DIR, dry_run=True))
             return
         if parsed.path == "/api/sync/status":
             self.handle_sync_status()
+            return
+        if parsed.path == "/api/sync/manual/receipts":
+            limits = urllib.parse.parse_qs(parsed.query, keep_blank_values=True).get("limit", ["10"])
+            try:
+                if len(limits) != 1 or not limits[0].isdecimal():
+                    raise ValueError
+                limit = int(limits[0])
+            except ValueError:
+                self.send_json(400, {"error": "limit 必须是正整数。"})
+                return
+            self.send_json(200, {"ok": True, "limit": MANUAL_SYNC_RECEIPT_LIMIT,
+                                 "receipts": recent_manual_sync_receipts(limit)})
             return
         if parsed.path == "/api/wechat/collect/status":
             limits = urllib.parse.parse_qs(parsed.query, keep_blank_values=True).get("limit", ["10"])
@@ -2511,11 +3050,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if is_index:
             csrf_meta = f'<meta name="workbench-csrf" content="{CSRF_TOKEN}">'.encode("ascii")
             content = content.replace(b"</head>", csrf_meta + b"\n</head>", 1)
-            if PORTABLE:
-                content = content.replace(b"<body>", b'<body data-portable="true" data-profile="portable">', 1)
-            else:
-                content = content.replace(b"<body>", b'<body data-profile="private">', 1)
-                content = re.sub(rb'<section id="setup-screen"[^>]*></section>', b"", content)
         try:
             self.send_response(200)
             self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
@@ -2542,7 +3076,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         google_preferences_route = parsed.path in {"/api/setup/google-preferences", "/api/settings/google-preferences"}
         installation_route = google_preferences_route or (
             parsed.path.startswith("/api/setup/") or parsed.path == "/api/update"
-            if PORTABLE else parsed.path.startswith("/api/settings/")
         )
         try:
             body = self.read_body_json(MAX_SETTINGS_BODY_BYTES if installation_route else MAX_JSON_BODY_BYTES)
@@ -2555,24 +3088,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if parsed.path.split("/")[1:3] in (["api", "sessions"], ["api", "waves"]):
             self.handle_dispatch_rest(parsed.path, body)
             return
-        if not PORTABLE and not google_preferences_route and (
-            parsed.path == "/api/setup" or parsed.path.startswith("/api/setup/")
-            or parsed.path == "/api/update"
-        ):
-            self.send_json(403, {"error": "私用档位禁用安装向导与自动更新"})
-            return
         if google_sync_config_error() and parsed.path == "/api/source/update":
             self.send_json(503, {"error": google_sync_config_error()})
             return
-        if google_preferences_route or (PORTABLE and installation_route):
-            self.handle_installation_request(parsed.path, body)
-            return
-        if installation_route:
-            action = parsed.path.removeprefix("/api/settings/")
-            if action not in {"messages", "ai", "credential", "timezone", "brief",
-                              "install-skill", "probe-wechat", "google-oauth"}:
-                self.send_json(403, {"error": "私用设置不提供此操作"})
-                return
+        if google_preferences_route or installation_route:
             self.handle_installation_request(parsed.path, body)
             return
         test_allowed = {
@@ -2581,16 +3100,28 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             "/api/attachments/bindings/apply", "/api/attachments/bindings/rollback",
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
             "/api/source/delete", "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
+            "/api/sync/manual/preview", "/api/sync/manual/confirm",
+            "/api/migration/legacy",
         }
         # 隔离测试实例不调用真实模型（call_llm_with_meta 直接降级），放行会话接口以便核对多轮上下文请求体。
         test_allowed.add("/api/llm/chat")
-        # 本地预览调试时允许直接生成提示词（不写 Drive、不发外部消息）
-        if os.environ.get("WORKBENCH_TEST_ALLOW_LLM", "").strip() == "1":
-            test_allowed.add("/api/llm/generate-prompt")
-        if PORTABLE:
-            test_allowed.add("/api/llm/generate-prompt")
+        # 本地预览允许直接生成提示词（不写 Drive、不发外部消息）。
+        test_allowed.add("/api/llm/generate-prompt")
         if TEST_MODE and parsed.path not in test_allowed:
             self.send_json(403, {"error": "该操作在隔离测试实例中不可用。"})
+            return
+        if parsed.path == "/api/sync/manual/preview":
+            self.handle_manual_sync_preview(body)
+            return
+        if parsed.path == "/api/migration/legacy":
+            if body.get("dry_run") is not False:
+                self.send_json(200, migrate_legacy(DATA_DIR, APP_DIR, dry_run=True))
+            else:
+                with STATE_LOCK:
+                    self.send_json(200, migrate_legacy(DATA_DIR, APP_DIR, dry_run=False))
+            return
+        if parsed.path == "/api/sync/manual/confirm":
+            self.handle_manual_sync_confirm(body)
             return
         state_handlers = {
             "/api/projects/upsert": self.handle_project_upsert,
@@ -2677,9 +3208,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     # 每日静默检查属于尽力而为，源不可达时降级为无更新，不报错。
                     result = {"available": False, "source_error": str(exc)[:200]}
             elif action in {"google", "google-oauth"}:
+                # 授权动作本身不改写 google.enabled；取消或失败时 /api/health
+                # 必须继续保持关闭，只有 finish() 成功后才落盘 enabled=True。
                 result = begin_google(body)
-                if body.get("enabled") is False:
-                    trigger_remote_refresh_async(include_drive=True)
             elif action == "install-wechat-collector":
                 if TEST_MODE:
                     self.send_json(403, {"error": "隔离测试实例禁用工具安装"})
@@ -2696,10 +3227,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 result = install_skill(str(body.get("target_root") or ""))
             else:
                 result = save_step(action, body)
-                if action == "google-preferences" and result.get("drive_upload_attachments") is True:
-                    sync_projects_to_drive_async()
-                if action == "schedule" and body.get("mode") == "google":
-                    trigger_remote_refresh_async(include_drive=True)
             self.send_json(200, {"ok": True, **result})
         except (ValueError, TypeError, AttributeError, OSError, KeyError):
             self.send_json(400, {"error": "操作失败。请核对配置、服务授权或网络连接。"})
@@ -2716,7 +3243,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 "md_path": str(f),
                 "size_bytes": st.st_size,
                 "mtime": dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
-                "proposals_ready": PORTABLE and wechat_proposals_path(f).is_file(),
+                "proposals_ready": wechat_proposals_path(f).is_file(),
             })
         self.send_json(200, {"ok": True, "logs": logs})
 
@@ -2750,7 +3277,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             res = rollback_run(
                 run_id=run_id,
                 preview=preview,
-                sync_callback=sync_projects_to_drive_async,
             )
         self.send_json(200 if res.get("ok") else 400, res)
 
@@ -2766,7 +3292,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 project_id=pid,
                 sha256=sha,
                 local_path=local_path,
-                sync_callback=sync_projects_to_drive_async,
             )
         self.send_json(200 if res.get("ok") else 400, res)
 
@@ -2835,7 +3360,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                     atomic_write_json(PROJECTS_JSON, doc)
                     atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
-                    sync_projects_to_drive_async()
 
         self.send_json(200, {"ok": True, "added": added, "suggested_workspace_dir": suggested_workspace})
 
@@ -2898,7 +3422,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                         atomic_write_json(PROJECTS_JSON, doc)
                         atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
-                        sync_projects_to_drive_async()
 
         self.send_json(200, {"ok": True, "attachment": entry})
 
@@ -2958,7 +3481,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 atomic_write_json(PROJECTS_JSON, doc)
                 atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
 
-        sync_projects_to_drive_async()
         self.send_json(200, {"ok": True, "categories": cats})
 
     def handle_schedule_create(self, body: Dict[str, Any]) -> None:
@@ -3248,8 +3770,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 write_schedule_and_projects(items, previous_items, doc)
             else:
                 save_local_schedules(items)
-        if bound:
-            sync_projects_to_drive_async()
         self.send_json(200, {"ok": True, "item": target, "items": items, "updated_projects": [bound] if bound else []})
 
     def handle_project_upsert(self, body: Dict[str, Any]) -> None:
@@ -3395,7 +3915,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "provenance": body.get("provenance") or "Web 工作台新建",
                     "deadline_at": str(body.get("deadline_at") or "")[:10],
                 }
-                if PORTABLE and body.get("local_schedule") is True:
+                if body.get("local_schedule") is True:
                     date = new_item["deadline_at"]
                     start = str(body.get("start_at") or date)
                     end = str(body.get("end_at") or "")
@@ -3648,9 +4168,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
         if deleted_remote:
             remove_cached_google_source(*deleted_remote)
-        sync_projects_to_drive_async()
-        if saved_project_copy is not None and onboarding_settings().get("drive_upload_attachments"):
-            sync_card_attachments_to_drive_async(saved_project_copy)
+        # Save attachments locally; Drive upload is an explicit sync action.
         if not TEST_MODE and isinstance(saved_project_copy, dict):
             ls_saved = saved_project_copy.get("linked_source")
             if isinstance(ls_saved, dict) and ls_saved.get("item_id") and not ls_saved.get("local"):
@@ -3718,8 +4236,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             elif not already_done:
                 save_local_schedules(items)
 
-        if updated_projects:
-            sync_projects_to_drive_async()
         self.send_json(200, {
             "ok": True,
             "updated_cards": [p["id"] for p in updated_projects],
@@ -3770,8 +4286,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 atomic_write_json(PROJECTS_JSON, doc)
                 atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
 
-        if updated_cards:
-            sync_projects_to_drive_async()
 
         patch_google_cache_task_complete(str(task_id))
         save_remote_cache_to_disk()
@@ -3840,10 +4354,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         fallback = build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel, scope_meta=scope_meta, plan_mode=plan_mode)
         if matrix:
             fallback += "\n\n【分工偏好】\n" + matrix
-        if PORTABLE:
-            prompt_template = INSTALL_DIR / "config/dispatch_prompt.md"
-            if prompt_template.is_file():
-                fallback += "\n\n【交付与验收】\n" + prompt_template.read_text(encoding="utf-8")[:3000]
+        prompt_template = INSTALL_DIR / "config/dispatch_prompt.md"
+        if prompt_template.is_file():
+            fallback += "\n\n【交付与验收】\n" + prompt_template.read_text(encoding="utf-8")[:3000]
 
         has_local = any(a in LOCAL_AGENTS for a in agents)
         has_web = any(a in WEB_AGENTS for a in agents)
@@ -3937,12 +4450,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 用户画像核心摘录：
 {profile_snip}"""
 
-        if body.get("local") is True or (PORTABLE and body.get("online") is not True):
+        if body.get("local") is True or body.get("online") is not True:
             ok, llm_out, model_used = False, "已选择本地提示词", ""
-        elif PORTABLE:
-            ok, llm_out, model_used = call_llm_with_meta(meta_prompt, timeout=110)
         else:
-            ok, llm_out, model_used = call_llm_with_meta(meta_prompt, timeout=110, prefer_model="deepseek-v4.1-flash-1017")
+            ok, llm_out, model_used = call_llm_with_meta(meta_prompt, timeout=110)
         if ok:
             parsed_prompt = llm_out
             selected_skills = [s["name"] for s in fallback_skills]
@@ -4195,8 +4706,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
                 atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
-        if updated_cards:
-            sync_projects_to_drive_async()
         patch_google_cache_item_update(
             kind,
             item_id,
@@ -4264,11 +4773,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return
 
         remove_cached_google_source(kind, item_id, container_id)
-        if kind == "event" and bound:
-            try:
-                sync_projects_to_drive_async()
-            except Exception as exc:
-                LOGGER.warning("Calendar deletion card sync failed: %s", type(exc).__name__)
         self.send_json(200, {"ok": True, "kind": kind, "id": item_id, "remote_deleted": True})
 
     def handle_handoff_save(self, body: Dict[str, Any]) -> None:
@@ -4292,10 +4796,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         fpath.write_text(f"# \u5916\u90e8 Agent \u56de\u586b\u5f52\u6863\uff5c{pid}\uff08{agent}\uff09\n\n> \u65f6\u95f4\uff1a{workbench_now().strftime('%Y-%m-%d %H:%M:%S')}\n\n{content}\n", encoding="utf-8")
 
-        upload_note = "仅本地保存"
-        if not TEST_MODE and get_gdrive_bin():
-            sync_handoff_file_to_drive_async(fpath)
-            upload_note = "已保存并排队同步 Drive"
+        upload_note = "仅本地保存；云端同步需显式确认"
 
         if append_progress and pid != "GENERAL":
             prog_m = re.search(r"-\s*本次进展[:：]\s*(.+)", content)
@@ -4356,16 +4857,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
                 atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
-                sync_projects_to_drive_async()
         if sync_source_target:
             target_source = sync_source_target.get("linked_source") if isinstance(sync_source_target, dict) else None
             if not (isinstance(target_source, dict) and target_source.get("local")):
                 sync_source_back_async(sync_source_target)
 
     def handle_collect_wechat(self, body: Dict[str, Any]) -> None:
-        if not PORTABLE and not WECHAT_COLLECTOR.exists():
-            self.send_json(404, {"error": "wechat_collector.py not found"})
-            return
         mode = body.get("mode", "since_last")
         days = body.get("days")
         if mode not in ("since_last", "days"):
@@ -4374,7 +4871,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if mode == "days" and (type(days) is not int or not 1 <= days < dt.date.today().toordinal()):
             self.send_json(400, {"ok": False, "error": "请输入有效的采集天数"})
             return
-        if PORTABLE and mode == "since_last" and not wechat_collection_start():
+        if mode == "since_last" and not wechat_collection_start():
             mode, days = "days", 3
         outcome = {}
 
@@ -4396,15 +4893,13 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     hours=days * 24 if mode == "days" else None,
                     since_last=mode == "since_last",
                     no_advance=mode == "days",
-                    no_bind=PORTABLE,
+                    no_bind=True,
                     require_enabled=False,
                     allow_in_test=True,
                     on_result=follow_up,
                 )
             else:
-                command = [PYTHON_EXE, str(WECHAT_COLLECTOR)]
-                if PORTABLE:
-                    command.append("--no-bind")
+                command = [PYTHON_EXE, str(WECHAT_COLLECTOR), "--no-bind"]
                 if mode == "days":
                     command.extend(["--hours", str(days * 24), "--no-advance"])
                 else:
@@ -4445,13 +4940,13 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         except ValueError:
             self.send_json(400, {"error": "md_path must be inside 02_inbox/wechat"})
             return
-        if "zhaoqing" in [p.lower() for p in rel_parts] or not md_path.exists():
+        if is_protected_subtree(Path(*rel_parts)) or not md_path.exists():
             self.send_json(404, {"error": "wechat log not found or restricted"})
             return
 
         try:
             previous = wechat_proposals_path(md_path)
-            res = (load_json(previous) if PORTABLE and previous.is_file()
+            res = (load_json(previous) if previous.is_file()
                    and md_path.name.endswith("_wechat_raw.md") else analyze_wechat_log(md_path))
         except (ValueError, OSError):
             self.send_json(404, {"error": "微信采集记录不存在。"})
@@ -4564,31 +5059,26 @@ def main() -> None:
             LOGGER.error("%s", google_sync_config_error())
         cleanup_stale_tmp_files()
         if not PROJECTS_JSON.exists():
-            initial_state = {"version": "2.0", "categories": get_categories({}), "projects": []}
-            if PORTABLE:
-                initial_state["categories"] = [
-                    {"id": "study", "name": "学习", "color": "#1F7A53"},
-                    {"id": "work", "name": "工作", "color": "#C83E2B"},
-                    {"id": "life", "name": "个人生活", "color": "#B45309"},
-                ]
-            if not TEST_MODE and not PORTABLE and PROJECTS_SAMPLE_JSON.is_file():
-                initial_state = load_json(PROJECTS_SAMPLE_JSON)
+            initial_state = {"version": "2.0", "categories": [
+                {"id": "study", "name": "学习", "color": "#1F7A53"},
+                {"id": "work", "name": "工作", "color": "#C83E2B"},
+                {"id": "life", "name": "个人生活", "color": "#B45309"},
+            ], "projects": []}
             atomic_write_json(PROJECTS_JSON, initial_state)
             atomic_write_text(PROJECTS_MD, render_projects_markdown(initial_state))
-        if PORTABLE:
-            try:
-                with STATE_LOCK:
-                    doc = load_json(PROJECTS_JSON)
-                    previous_items = load_local_schedules()
-                    items = [dict(item) for item in previous_items]
-                    migrated = False
-                    for card in doc.get("projects", []):
-                        if detach_legacy_schedule(card, items):
-                            migrated = True
-                    if migrated:
-                        write_schedule_and_projects(items, previous_items, doc)
-            except (OSError, json.JSONDecodeError):
-                LOGGER.exception("Could not migrate legacy local schedules")
+        try:
+            with STATE_LOCK:
+                doc = load_json(PROJECTS_JSON)
+                previous_items = load_local_schedules()
+                items = [dict(item) for item in previous_items]
+                migrated = False
+                for card in doc.get("projects", []):
+                    if detach_legacy_schedule(card, items):
+                        migrated = True
+                if migrated:
+                    write_schedule_and_projects(items, previous_items, doc)
+        except (OSError, json.JSONDecodeError):
+            LOGGER.exception("Could not migrate legacy local schedules")
         proxy_used = None if TEST_MODE else ensure_proxy_env()
         if not TEST_MODE:
             if google_available():
@@ -4597,7 +5087,6 @@ def main() -> None:
                 SOURCE_SYNC_STATUS.update({"state": "disabled", "last_message": "本地保存"})
             if not get_gdrive_bin():
                 DRIVE_SYNC_STATUS.update({"state": "disabled", "last_message": "本地保存"})
-            trigger_remote_refresh_async(include_drive=True)
         msg = (
             f"Personal Workbench running at http://{host}:{PORT}/ "
             f"({WORKBENCH_MODE}, port={PORT_SOURCE}, data={DATA_DIR}, proxy={proxy_used or 'direct'})"

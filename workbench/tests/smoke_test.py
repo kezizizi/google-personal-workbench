@@ -5,7 +5,7 @@
 1. 全部 .py 编译与 app.js 语法、index.html/app.js DOM ID 匹配
 2. server.py 向后兼容导出与结构化备注（含 本地文件路径：）往返
 3. wechat_collector.py 跨进程文件锁
-4. 隔离测试端口的实时接口、zhaoqing 隔离、工作区与派单历史沉淀
+4. 隔离测试端口的实时接口、restricted 隔离、工作区与派单历史沉淀
 """
 
 from __future__ import annotations
@@ -127,13 +127,13 @@ def main() -> int:
         "测试目标",
         ["11-24 22:00 进展1"],
         ["暂无"],
-        local_file_path=r"E:\Kezi\test_dir",
+        local_file_path=r"C:\fixture\workspace",
         always_include_local_path=True,
     )
     parsed = srv.parse_structured_notes(notes)
     assert parsed["background"] == "测试背景", parsed
     assert parsed["goal"] == "测试目标", parsed
-    assert parsed["local_file_path"] == r"E:\Kezi\test_dir", parsed
+    assert parsed["local_file_path"] == r"C:\fixture\workspace", parsed
     print("3. NOTES_AND_EXPORTS_OK")
     # 4. wechat_collector lock test
     import wechat_collector as wc  # noqa: WPS433
@@ -277,7 +277,7 @@ def main() -> int:
     st, logs_res = get_json("/api/wechat/recent-logs")
     assert st == 200 and logs_res.get("ok")
     for lg in logs_res.get("logs", []):
-        assert "zhaoqing" not in (lg.get("md_path") or "").lower()
+        assert "restricted" not in (lg.get("md_path") or "").lower()
 
     st, sync_st = get_json("/api/sync/status")
     assert st == 200 and sync_st.get("ok") is True, sync_st

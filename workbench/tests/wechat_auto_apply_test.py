@@ -11,7 +11,7 @@
 7. 无截止日期的待办不丢条目，归入左栏「无截止日期 Tasks」
 
 全部使用合成夹具，落在隔离测试目录内，不触碰真实卡片 / 日历 / 微信资料，
-也不读取 02_inbox/wechat/zhaoqing/。
+也不读取 02_inbox/wechat/restricted/。
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ def create_proposal(summary="提交学年材料", goal="把学年材料交到学
 
 class WechatAutoApplyTests(unittest.TestCase):
     def setUp(self):
-        assert config.TEST_MODE and config.WORKBENCH_PROFILE == "private"
+        assert config.TEST_MODE and config.RUNTIME_PROFILE == "public"
         assert onboarding.SETTINGS.is_relative_to(config.DATA_DIR)
         self.log = config.WECHAT_DIR / LOG_NAME
         self.log.parent.mkdir(parents=True, exist_ok=True)
@@ -99,24 +99,27 @@ class WechatAutoApplyTests(unittest.TestCase):
         return server.load_json(config.PROJECTS_JSON).get("projects", [])
 
     # --- 1. 开关 -----------------------------------------------------------
-    def test_private_automation_switch_persists_user_choice(self):
-        result = onboarding.save_step(
-            "messages", {"wechat": True, "automation": True, "frequency": "morning_evening"})
-        self.assertTrue(result["wechat"])
-        self.assertTrue(result["automation"])
-        self.assertNotIn("warning", result)
-        stored = onboarding.settings()
-        self.assertTrue(stored["wechat_automation"])
-        self.assertEqual(stored["message_source"], "wechat")
+    def test_automation_switch_persists_user_choice(self):
+        cli = config.DATA_DIR / "fixtures" / "wechat-cli.exe"
+        cli.parent.mkdir(parents=True, exist_ok=True)
+        cli.write_text("fixture", encoding="utf-8")
+        with patch.object(onboarding, "discover_wechat", return_value=str(cli)):
+            result = onboarding.save_step(
+                "messages", {"wechat": True, "automation": True, "frequency": "morning_evening"})
+            self.assertTrue(result["wechat"])
+            self.assertTrue(result["automation"])
+            self.assertNotIn("warning", result)
+            stored = onboarding.settings()
+            self.assertTrue(stored["wechat_automation"])
+            self.assertEqual(stored["message_source"], "wechat")
 
-        off = onboarding.save_step(
-            "messages", {"wechat": True, "automation": False, "frequency": "morning_evening"})
-        self.assertFalse(off["automation"])
-        self.assertFalse(onboarding.settings()["wechat_automation"])
+            off = onboarding.save_step(
+                "messages", {"wechat": True, "automation": False, "frequency": "morning_evening"})
+            self.assertFalse(off["automation"])
+            self.assertFalse(onboarding.settings()["wechat_automation"])
 
-    def test_portable_missing_collector_reports_explicit_hint(self):
-        with (patch.object(onboarding, "PORTABLE", True),
-              patch.object(onboarding, "discover_wechat", return_value=None)):
+    def test_missing_collector_reports_explicit_hint(self):
+        with patch.object(onboarding, "discover_wechat", return_value=None):
             result = onboarding.save_step(
                 "messages", {"wechat": True, "automation": True, "frequency": "two_hours"})
             stored = onboarding.settings()

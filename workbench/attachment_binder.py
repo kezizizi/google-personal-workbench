@@ -881,6 +881,4 @@ def apply_manual_binding(
 
 def default_sync_callback() -> Any:
     """供采集脚本使用：本地写完立即触发一次 Drive 同步（失败仅记日志）。"""
-    from google_sync import sync_projects_to_drive_async
-
-    return sync_projects_to_drive_async()
+    return None

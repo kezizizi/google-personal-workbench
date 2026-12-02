@@ -4,8 +4,7 @@ import { showToast } from "/app.js";
 const byId = (id) => document.getElementById(id);
 const dialog = byId("installation-dialog");
 const screen = byId("setup-screen");
-const portable = document.body.dataset.profile !== "private";
-const preferencesEndpoint = portable ? "/api/setup" : "/api/settings";
+const preferencesEndpoint = "/api/setup";
 const steps = ["欢迎", "1 消息来源", "2 AI 与分工", "3 日程与云盘", "4 首次体验"];
 const meeting = "周三项目复盘会准备";
 const notice = "周三下午两点开项目复盘会，请提前整理上周数据对比，会后把结论发到群里。";
@@ -63,7 +62,7 @@ const tasks = {
 };
 const fallbackAgentAliases = {"Codex CLI": "Codex", "Claude Code": "Claude", "Gemini CLI": "Gemini"};
 const frequencies = {manual: "仅手动", two_hours: "每两小时", morning_evening: "早晚各一次", custom: "自定义"};
-const googleAuthorization = "日历、Tasks 与 Drive 须一并授权，将在 Google Drive 新建 Personal_Workbench 文件夹，仅用 Drive、无法读取本地文件的 AI 助手也可同步看板进度。";
+const googleAuthorization = "授权 Google 日历和任务。开启 Drive 时，授权还会为工作台建立专用文件夹。";
 const siliconFlowPrompt = "请帮我在谷歌个人工作台配置硅基流动的 DeepSeek V4.1 Flash。请通过硅基流动官方文档和模型广场确认 OpenAI 兼容的接口地址与完整模型名称，再引导我在硅基流动控制台创建 API 密钥。我会亲自在工作台设置的主力模型区域输入密钥并点击测试并保存。请勿在对话中索取或回显密钥。";
 const googlePrompt = "请引导我在自己的 Google Cloud 项目中启用 Google Calendar API、Google Tasks API 和 Google Drive API。在 Google Auth Platform 的 Audience（受众）页面配置 External（外部）OAuth 同意屏幕，将发布状态从 Testing（测试）改为 In Production（正式发布），点击 Publish app（发布应用）并确认。这样新授权的刷新令牌就不会受 Testing 的 7 天有效期限制。然后在 https://console.cloud.google.com/apis/credentials 创建桌面应用 OAuth 客户端 ID。我会自行下载 JSON 并在工作台上传。已有客户端凭据时，发布后直接在工作台重新授权。";
 const sample = "ONBOARDING-MEETING";
@@ -575,8 +574,11 @@ function ai(returnStep) {
   });
 }
 
-async function authorizeGoogle(input) {
+async function authorizeGoogle(input, firstSetup = false) {
   const payload = {enabled: true};
+  if (firstSetup && !state.google_has_client) {
+    payload.services = {calendar: true, tasks: true};
+  }
   if (input.files.length) {
     payload.client = JSON.parse(await input.files[0].text());
   } else if (state.google_has_client) {
@@ -585,7 +587,7 @@ async function authorizeGoogle(input) {
     input.reportValidity();
     return;
   }
-  const result = await request(portable ? "/api/setup/google" : "/api/settings/google-oauth", payload);
+  const result = await request("/api/setup/google", payload);
   if (result.url) location.assign(result.url);
 }
 
@@ -609,8 +611,8 @@ function scheduleStep() {
         <button class="btn btn-subtle" id="copy-google-prompt" type="button">复制获取凭据提示词</button>
       </div>
       <p>${googleAuthorization}</p>
-      <button class="btn btn-primary" id="google-authorize" type="button">${state.google_has_client ? "重新授权三项服务" : "授权三项服务"}</button>
-      ${state.google_linked ? '<span class="paper-success">三项服务已授权</span>' : ""}
+      <button class="btn btn-primary" id="google-authorize" type="button">${state.google_has_client ? "重新授权 Google" : "授权 Google"}</button>
+      ${state.google_linked ? '<span class="paper-success">已保存 Google 授权</span>' : ""}
     </div>`, "下一步，体验首张卡片", "上一步");
   const update = () => {
     drafts.schedule = value("schedule");
@@ -628,7 +630,7 @@ function scheduleStep() {
       byId("setup-status").textContent = "复制失败";
     }
   };
-  action("google-authorize", () => authorizeGoogle(byId("setup-oauth")));
+  action("google-authorize", () => authorizeGoogle(byId("setup-oauth"), true));
   action("setup-back", () => render(2));
   action("setup-next", async () => {
     await request("/api/setup/schedule", {mode: drafts.schedule});
@@ -942,12 +944,69 @@ function settingsTaskRows() {
     .map(([id, title]) => settingsTaskRow(id, title)).join("");
 }
 
+const MANUAL_SYNC_DIRECTIONS = {
+  push: "推送本机日程", pull: "拉取 Google 日程", cards: "推送卡片状态",
+};
+const MANUAL_SYNC_STATES = {
+  completed: "已完成", partial: "部分完成", failed: "失败",
+  created: "新建", updated: "已更新", skipped: "已跳过",
+  conflict: "待选择冲突", local_newer: "本地较新未覆盖",
+  remote_deleted: "远端已删除待选择", uploaded: "已上传",
+};
+
+function manualSyncReceiptText(receipt) {
+  const data = receipt && typeof receipt === "object" ? receipt : {};
+  const direction = MANUAL_SYNC_DIRECTIONS[data.direction] || "手动同步";
+  const state = MANUAL_SYNC_STATES[data.state] || "已处理";
+  const counts = data.counts && typeof data.counts === "object" ? data.counts : {};
+  const detail = Object.entries(counts)
+    .filter(([, count]) => Number(count) > 0)
+    .map(([key, count]) => `${MANUAL_SYNC_STATES[key] || "其他"} ${count}`)
+    .join("、");
+  const total = Number.isFinite(Number(data.total))
+    ? Number(data.total)
+    : Object.values(counts).reduce((sum, count) => sum + Number(count || 0), 0);
+  const stamp = data.completed_at
+    ? ` · ${String(data.completed_at).slice(0, 16).replace("T", " ")}`
+    : "";
+  return `${direction}：${state} · 共 ${total} 项${detail ? `（${detail}）` : ""}${stamp}`;
+}
+
+function renderManualSyncReceipts(container, receipts) {
+  if (!Array.isArray(receipts) || receipts.length === 0) {
+    container.innerHTML = '<p class="paper-note">暂无同步回执</p>';
+    return;
+  }
+  container.innerHTML = receipts.map((receipt) => {
+    const items = Array.isArray(receipt.items) ? receipt.items : [];
+    const details = items
+      .filter((item) => ["failed", "conflict", "remote_deleted", "local_newer"].includes(item.state))
+      .map((item) => {
+        const name = item.name || item.id || "未命名项";
+        const state = MANUAL_SYNC_STATES[item.state] || "已处理";
+        const reason = item.error ? ` · ${item.error}` : "";
+        return `<p class="paper-note">${escape(name)}：${escape(state)}${escape(reason)}</p>`;
+      }).join("");
+    return `<div class="manual-sync-receipt"><p>${escape(manualSyncReceiptText(receipt))}</p>${details}</div>`;
+  }).join("");
+}
+
 function googlePreferencesFields(categories, canMap) {
   const {google_containers: containers, google_source_category_map: mapping = {},
     drive_upload_attachments: upload, drive_attachment_max_mb: limit,
     skip_delete_remote_confirm: skipConfirm} = state;
+  const googleEnabled = state.google_enabled === true;
+  const driveEnabled = state.drive_enabled === true;
   const groups = [["event", "日历"], ["task", "任务清单"]];
   return `
+    <label class="paper-field"><span><input id="settings-google-enabled" type="checkbox" ${googleEnabled ? "checked" : ""}> 启用 Google 日历与任务</span></label>
+    <label class="paper-field"><span><input id="settings-drive-enabled" type="checkbox" ${driveEnabled ? "checked" : ""} ${googleEnabled ? "" : "disabled"}> 启用 Google Drive</span></label>
+    <div class="settings-actions"><button class="btn btn-subtle" id="manual-sync-push" type="button" ${googleEnabled ? "" : "disabled"}>预览推送本机日程</button>
+      <button class="btn btn-subtle" id="manual-sync-pull" type="button" ${googleEnabled ? "" : "disabled"}>预览拉取 Google 日程</button>
+      <button class="btn btn-subtle" id="manual-sync-cards" type="button" ${driveEnabled ? "" : "disabled"}>预览推送卡片状态</button></div>
+    <div class="settings-actions"><button class="btn btn-subtle" id="manual-sync-receipts" type="button">查看最近同步回执</button></div>
+    <p id="manual-sync-status" role="status"></p>
+    <div id="manual-sync-receipts-list"></div>
     <label class="paper-field"><span><input id="settings-drive-attachments" type="checkbox" ${upload ? "checked" : ""}> 同步卡片关联附件到 Google Drive</span></label>
     <label class="paper-field">单文件上限 (MB)
       <input id="settings-drive-max-mb" type="number" min="1" max="100" step="any" value="${escape(limit ?? 10)}" required>
@@ -1001,14 +1060,14 @@ async function openSettings(initialPanel = "messages") {
     briefTime: settings.brief_time || "09:00",
   };
   const box = byId("settings-screen");
-  const googleForm = `          <div id="settings-google" ${!portable || settingsDraft.schedule === "google" ? "" : "hidden"}>
+  const googleForm = `          <div id="settings-google" ${settingsDraft.schedule === "google" ? "" : "hidden"}>
             <div class="paper-file-row">
               <label>上传谷歌桌面应用凭据文件<input type="file" id="settings-oauth" accept=".json,application/json" ${state.google_has_client ? "" : "required"}></label>
               <button class="btn btn-subtle" id="settings-copy-prompt" type="button">复制获取凭据提示词</button>
             </div>
             <p>${googleAuthorization}</p>
-            <button class="btn btn-primary" id="settings-authorize" type="button">${state.google_has_client ? "重新授权三项服务" : "授权三项服务"}</button>
-            ${state.google_linked ? '<span class="paper-success">三项服务已授权</span>' : ""}
+            <button class="btn btn-primary" id="settings-authorize" type="button">${state.google_has_client ? "重新授权 Google" : "授权 Google"}</button>
+            ${state.google_linked ? '<span class="paper-success">已保存 Google 授权</span>' : ""}
           </div>
 `;
   const google = state.google_config || {};
@@ -1048,7 +1107,7 @@ async function openSettings(initialPanel = "messages") {
           ${wechatFilterFields("settings-wechat", state.wechat_filters)}
           <div class="settings-actions">
             <button class="btn btn-primary" id="settings-save-messages" type="button">保存消息来源</button>
-            ${!portable ? '<span class="paper-note">沿用本机微信采集配置</span>' : state.wechat_available
+            ${state.wechat_available
               ? '<span class="paper-success">微信采集工具已就绪</span>'
               : '<button class="btn btn-subtle" id="settings-install-wechat" type="button">一键安装并配置采集工具</button>'}
           </div>
@@ -1081,7 +1140,7 @@ async function openSettings(initialPanel = "messages") {
           <form id="settings-key-form" class="paper-key-form">
             <label>API 密钥<span class="paper-note" id="settings-key-hint"></span><input type="password" id="settings-key" autocomplete="off" maxlength="4096"></label>
             <div class="settings-actions">
-              <button class="btn btn-primary" type="submit">${!portable && state.test_mode ? "保存模型设置" : "测试并保存"}</button>
+              <button class="btn btn-primary" type="submit">测试并保存</button>
               <button class="btn btn-subtle" id="settings-copy-model-prompt" type="button">复制获取接口与密钥提示词</button>
             </div>
           </form>
@@ -1100,27 +1159,20 @@ async function openSettings(initialPanel = "messages") {
           </form>
           <div class="settings-actions">
             <button class="btn btn-primary" id="settings-save-ai" type="button">保存助手与分工</button>
-            <button class="btn btn-subtle" id="settings-install-skill" type="button" ${!portable && state.test_mode ? "disabled" : ""}>一键安装工作台技能到本机助手</button>
+            <button class="btn btn-subtle" id="settings-install-skill" type="button">一键安装工作台技能到本机助手</button>
             <button class="paper-help" id="settings-skill-help-toggle" type="button" aria-expanded="false" aria-controls="settings-skill-help">?</button>
           </div>
           <p class="paper-help-text" id="settings-skill-help" hidden>工作台技能包含 workbench-ops，安装到本机助手目录后，本地助手即可直接操作卡片与日程。</p>
         </section>
         <section class="paper-section drawer-section" id="settings-panel-schedule">
           <h2>日程与云盘</h2>
-          ${portable ? `<div class="paper-two">
+          <div class="paper-two">
             ${option("settings-schedule", "local", settingsDraft.schedule, "本地日程", "日程和待办保存在本机")}
             ${option("settings-schedule", "google", settingsDraft.schedule, "连接 Google", "同步日历、Tasks 和 Drive")}
           </div>
 ${googleForm}          <div class="settings-actions">
             <button class="btn btn-primary" id="settings-save-schedule" type="button" ${settingsDraft.schedule === "google" && !state.google_linked ? "disabled" : ""}>保存日程方式</button>
-          </div>` : `
-          <p>${escape(google.error || (google.configured ? "已读取私用 Google 配置" : "当前使用本地日程"))}</p>
-          <ul>
-            <li>日历 · ${google.calendar ? "已连接" : "未连接"}</li>
-            <li>任务清单 · ${google.tasks ? "已连接" : "未连接"}</li>
-            <li>云盘 · ${google.drive ? "已连接" : "未连接"}</li>
-          </ul>
-          ${googleForm}`}
+          </div>
           ${googlePreferencesFields(overview.categories, state.google_linked || google.calendar || google.tasks)}
         </section>
         <div id="settings-panel-system">
@@ -1139,12 +1191,12 @@ ${googleForm}          <div class="settings-actions">
               <button class="btn btn-primary" id="settings-save-time-zone" type="button">保存时区</button>
             </div>
           </section>
-          ${portable ? `<section class="paper-section drawer-section">
+          <section class="paper-section drawer-section">
             <h2>检查更新</h2>
             <div class="settings-actions">
               <button class="btn btn-primary" id="settings-check-update" type="button">检查更新</button>
             </div>
-          </section>` : ""}
+          </section>
         </div>
         <div id="settings-status" class="settings-status" role="status"></div>
       </div>
@@ -1367,7 +1419,7 @@ ${googleForm}          <div class="settings-actions">
       byId("settings-custom-times-field").hidden = mode !== "times";
     }
   };
-  if (portable) byId("settings-copy-prompt").onclick = async () => {
+  byId("settings-copy-prompt").onclick = async () => {
     const names = settingsDraft.assistants.map((key) => assistantCatalog()[key]);
     const message = names.length === 0
       ? "已复制提示词，请直接发给你的常用助手代为获取"
@@ -1381,8 +1433,8 @@ ${googleForm}          <div class="settings-actions">
       settingsStatus("复制失败");
     }
   };
-  action("settings-authorize", () => authorizeGoogle(byId("settings-oauth")), "settings-status");
-  if (portable) byId("settings-save-schedule").onclick = async () => {
+  action("settings-authorize", () => authorizeGoogle(byId("settings-oauth"), true), "settings-status");
+  byId("settings-save-schedule").onclick = async () => {
     try {
       await request("/api/setup/schedule", {mode: settingsChecked("settings-schedule")});
       settingsStatus("已保存", true);
@@ -1407,6 +1459,8 @@ ${googleForm}          <div class="settings-actions">
     const result = await request(preferencesEndpoint + "/google-preferences", {
       drive_upload_attachments: byId("settings-drive-attachments").checked,
       drive_attachment_max_mb: limit.valueAsNumber,
+      google_enabled: byId("settings-google-enabled").checked,
+      drive_enabled: byId("settings-drive-enabled").checked,
       skip_delete_remote_confirm: byId("settings-skip-delete-remote-confirm").checked,
       google_source_category_map: mapping,
     });
@@ -1414,6 +1468,79 @@ ${googleForm}          <div class="settings-actions">
     settingsStatus("已保存", true);
     document.dispatchEvent(new Event("workbench:installation-changed"));
   }, "settings-status");
+  const manualSyncStatus = (text) => {
+    const element = byId("manual-sync-status");
+    if (element) element.textContent = text;
+  };
+  for (const [direction, id] of [["push", "manual-sync-push"], ["pull", "manual-sync-pull"], ["cards", "manual-sync-cards"]]) {
+    const button = byId(id);
+    if (!button) continue;
+    button.onclick = async () => {
+      const initiallyDisabled = button.disabled;
+      button.disabled = true;
+      manualSyncStatus("");
+      try {
+        let preview;
+        try {
+          preview = await request("/api/sync/manual/preview", {direction});
+        } catch (error) {
+          manualSyncStatus(error.message || "手动同步失败");
+          return;
+        }
+        let message;
+        if (direction === "cards") {
+          const cards = preview.cards || {};
+          message = `推送卡片状态：卡片 ${cards.projects || 0} 张，附件 ${cards.attachments || 0} 个，回填归档 ${cards.handoff || 0} 份。\n\n确认把这些数据推送到 Google Drive 吗？`;
+        } else {
+          const resolutions = {
+            pending_user_choice: "待选择", remote_deleted: "远端已删除",
+            remote_missing: "远端条目缺失", local_newer: "本机修改较新",
+            remote_newer: "远端修改较新", ambiguous: "待确认保留版本",
+          };
+          const conflictRows = preview.conflict_detail || [];
+          const conflictLines = conflictRows.slice(0, 5).map((item) =>
+            `- ${item.name || item.id}（${resolutions[item.resolution] || "待处理"}）`).join("\n");
+          const head = direction === "push"
+            ? `推送本机日程：预计新建 ${preview.create_count || 0} 项，更新 ${preview.update_count || 0} 项，目标 ` +
+              ((preview.targets || []).map((item) =>
+                `${item.kind === "task" ? "清单" : "日历"}「${item.name || item.id || "未定"}」×${item.count || 0}`
+              ).join("、") || "无")
+            : `拉取 Google 日程：远端 ${preview.remote_count || 0} 项，时间范围 ` +
+              `${preview.time_range?.start || "未知"} 至 ${preview.time_range?.end || "未知"}`;
+          message = `${head}，冲突 ${(preview.conflicts || []).length} 项。\n` +
+            (conflictLines ? `${conflictLines}\n` : "") +
+            (preview.conflict_policy ? `处理规则：${preview.conflict_policy}\n\n` : "\n") +
+            "确认执行这次同步吗？";
+        }
+        if (!window.confirm(message)) {
+          manualSyncStatus("已取消本次同步");
+          return;
+        }
+        try {
+          const result = await request("/api/sync/manual/confirm", {
+            direction, confirmed: true, idempotency_key: preview.idempotency_key,
+          });
+          manualSyncStatus(manualSyncReceiptText(result.receipt));
+          document.dispatchEvent(new Event("workbench:installation-changed"));
+        } catch (error) {
+          manualSyncStatus(`手动同步失败：${error.message}`);
+        }
+      } finally {
+        button.disabled = initiallyDisabled;
+      }
+    };
+  }
+  byId("manual-sync-receipts").onclick = async () => {
+    const list = byId("manual-sync-receipts-list");
+    if (!list) return;
+    list.innerHTML = '<p class="paper-note">读取中…</p>';
+    try {
+      const data = await request("/api/sync/manual/receipts?limit=10");
+      renderManualSyncReceipts(list, data.receipts);
+    } catch (error) {
+      list.innerHTML = `<p class="paper-note">${escape(`手动同步失败：${error.message}`)}</p>`;
+    }
+  };
   action("settings-save-time-zone", async () => {
     const result = await request(preferencesEndpoint + "/timezone", {
       time_zone: byId("settings-time-zone").value, browser_time_zone: browserTimeZone,
@@ -1423,7 +1550,7 @@ ${googleForm}          <div class="settings-actions">
     settingsStatus("时区已保存", true);
     document.dispatchEvent(new Event("workbench:installation-changed"));
   }, "settings-status");
-  if (portable) byId("settings-check-update").onclick = async () => {
+  byId("settings-check-update").onclick = async () => {
     try {
       const result = await request("/api/update", {});
       settingsStatus(result.available ? `可更新到 ${result.latest}` : "暂无可用更新", !result.available);
@@ -1465,27 +1592,31 @@ export async function openGoogleSettings() {
   byId("settings-google").scrollIntoView({block: "nearest"});
 }
 
+// 主面板「手动同步…」入口：打开日程与云盘设置面板，三个显式动作与回执都在这里。
+export async function openManualSyncSettings() {
+  await openSettings("schedule");
+  byId("manual-sync-push")?.scrollIntoView({block: "nearest"});
+}
+
 const google = new URLSearchParams(location.search).get("google");
-if (portable || google) {
-  if (google) {
-    history.replaceState(null, "", "/");
-    if (!portable || state.settings.complete) {
-      await openGoogleSettings();
-      settingsStatus(google === "connected" ? "三项服务已连接" : "授权未完成，请重试", google === "connected");
-    } else {
-      drafts.schedule = "google";
-      render(3);
-      byId("setup-status").textContent = google === "connected" ? "三项服务已连接" : "授权未完成，请重试";
-    }
-  } else if (!state.settings.complete) {
-    render(state.settings.step || 0);
-  } else if (!localStorage.getItem("workbench_onboarding_done")) {
-    drafts = {};
-    progress = 0;
-    render(0);
+if (google) {
+  history.replaceState(null, "", "/");
+  if (state.settings.complete) {
+    await openGoogleSettings();
+    settingsStatus(google === "connected" ? "Google 授权已保存" : "授权未完成，请重试", google === "connected");
   } else {
-    request("/api/update", {daily: true}).then(update => {
-      if (update.available && !dialog.open && screen.hidden) showUpdate(update);
-    }).catch(() => {});
+    drafts.schedule = "google";
+    render(3);
+    byId("setup-status").textContent = google === "connected" ? "Google 授权已保存" : "授权未完成，请重试";
   }
+} else if (!state.settings.complete) {
+  render(state.settings.step || 0);
+} else if (!localStorage.getItem("workbench_onboarding_done")) {
+  drafts = {};
+  progress = 0;
+  render(0);
+} else {
+  request("/api/update", {daily: true}).then(update => {
+    if (update.available && !dialog.open && screen.hidden) showUpdate(update);
+  }).catch(() => {});
 }
