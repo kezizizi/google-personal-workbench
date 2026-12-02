@@ -17,13 +17,15 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import logging
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from config import PROJECTS_JSON, WECHAT_DIR, is_protected_subtree
-from storage import atomic_write_json, load_json
+from config import PROJECTS_JSON, WECHAT_DIR
+from storage import atomic_write_json, load_json, recent_wechat_files
 import wechat_collect_runtime as collect_runtime
+from wechat_diagnostics import redact_error
 
 RECEIPT_SUFFIX = "_auto_apply.json"
 LEDGER_NAME = ".wechat_auto_apply_ledger.json"
@@ -35,8 +37,21 @@ LEDGER_VERSION = "1.0"
 INACTIVE_STATUSES = {"done", "archived", "deprecated"}
 
 _NORMALIZE_RE = re.compile(r"[\s\u3000,，.。、;；:：!！?？\-—_/\\()（）\[\]【】\"'“”‘’]+")
+# 落地回调返回的序号：模型偶尔把 idx 写成数字字符串，按整数解析即可，bool 不算序号。
+_INTEGER_RE = re.compile(r"[+-]?\d+")
 # 失败原因分类：回执要能一眼分清「模型超时」和「别的错误」，不能都写成超时。
 _TIMEOUT_HINTS = ("超时", "timeout", "timed out")
+
+
+def result_index(value: Any) -> Optional[int]:
+    """把落地回调的 idx 归一成整数；整数与数字字符串都接受，bool 明确排除。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and _INTEGER_RE.fullmatch(value.strip()):
+        return int(value)
+    return None
 
 
 def failure_kind(reason: Any) -> str:
@@ -56,7 +71,7 @@ def ledger_path() -> Path:
 
 
 def run_id_for(raw_path: Path) -> str:
-    """本轮标识：采集日志文件名去掉 `_wechat_raw` 后缀（采集器按 `%Y-%m-%d_%H%M` 命名，一轮一个）。"""
+    """Derive the archive run ID from either generation of archive filename."""
     stem = Path(raw_path).stem
     return stem[: -len("_wechat_raw")] if stem.endswith("_wechat_raw") else stem
 
@@ -96,7 +111,10 @@ def load_ledger() -> Dict[str, Any]:
 
 
 def save_ledger(doc: Dict[str, Any]) -> None:
-    atomic_write_json(ledger_path(), doc)
+    try:
+        atomic_write_json(ledger_path(), doc)
+    except OSError as exc:
+        logging.getLogger(__name__).warning("WeChat application ledger write failed: %s", redact_error(exc))
 
 
 def active_cards() -> List[Dict[str, Any]]:
@@ -323,7 +341,9 @@ def build_items(plan: Dict[str, Any], *, run_id: str, source_log: str, log_path:
 
 
 def _write_receipt(raw_path: Path, receipt: Dict[str, Any]) -> None:
-    atomic_write_json(receipt_path(raw_path), receipt)
+    path = receipt_path(raw_path)
+    atomic_write_json(path, receipt)
+    collect_runtime.record_artifacts(path)
 
 
 def _analysis_receipt_fields(analyzed: Dict[str, Any]) -> Dict[str, Any]:
@@ -340,7 +360,7 @@ def _analysis_receipt_fields(analyzed: Dict[str, Any]) -> Dict[str, Any]:
         "chunk_failures": [
             {
                 "chunk": row.get("chunk"),
-                "reason": str(row.get("reason") or "")[:200],
+                "reason": redact_error(row.get("reason"), limit=200),
                 "kind": str(row.get("kind") or failure_kind(row.get("reason"))),
             }
             for row in failures
@@ -363,7 +383,7 @@ def record_failure(raw_path: Path, reason: str, *, now: Optional[dt.datetime] = 
         "chunks": {"total": 0, "succeeded": 0, "failed": 0},
         "chunk_failures": [],
         "created": [], "updated": [], "skipped": [],
-        "failures": [{"source_key": "", "summary": "", "reason": str(reason or "未知原因")[:200],
+        "failures": [{"source_key": "", "summary": "", "reason": redact_error(reason or "未知原因", limit=200),
                       "kind": failure_kind(reason)}],
         "new_count": 0, "updated_count": 0,
     }
@@ -410,7 +430,7 @@ def execute(
         receipt["status"] = "failed"
         receipt["failures"].append({
             "source_key": "", "summary": "",
-            "reason": str(analyzed.get("error") or "模型未返回可用结果")[:200],
+            "reason": redact_error(analyzed.get("error") or "模型未返回可用结果", limit=200),
             "kind": str(analyzed.get("failure_kind") or failure_kind(analyzed.get("error"))),
         })
         _write_receipt(raw_path, receipt)
@@ -444,16 +464,23 @@ def execute(
         _write_receipt(raw_path, receipt)
         return receipt
 
-    results = {int(row.get("idx", -1)): row for row in (result.get("results") or [])
-               if isinstance(row, dict)}
+    results: Dict[int, Any] = {}
+    for row in (result.get("results") or []):
+        if not isinstance(row, dict):
+            continue
+        index = result_index(row.get("idx"))
+        if index is not None:
+            results[index] = row
     for index, entry in enumerate(entries):
-        row = results.get(index) or {}
-        collect_runtime.advance(failed=bool(row.get("error")) or not row)
-        if row.get("error"):
+        row = results.get(index)
+        reason = row.get("error") if row is not None else "自动落地未返回该候选的结果"
+        collect_runtime.advance(failed=bool(reason), error_detail=reason)
+        if reason:
             receipt["failures"].append({
                 "source_key": entry["source_key"],
                 "summary": entry["summary"],
-                "reason": str(row["error"])[:200],
+                "reason": redact_error(reason, limit=200),
+                "kind": failure_kind(reason),
             })
             continue
         if entry["action"] == "create":
@@ -497,6 +524,8 @@ def execute(
 
     receipt["new_count"] = len(receipt["created"])
     receipt["updated_count"] = len(receipt["updated"])
+    if receipt["failures"]:
+        receipt["status"] = "partial"
     _write_receipt(raw_path, receipt)
     save_ledger(ledger)
     return receipt
@@ -506,11 +535,10 @@ def latest_receipt() -> Optional[Dict[str, Any]]:
     """最近一轮回执（按回执文件修改时间），供日报与界面共用。"""
     if not WECHAT_DIR.exists():
         return None
-    files = [p for p in WECHAT_DIR.glob(f"*{RECEIPT_SUFFIX}")
-             if p.is_file() and not is_protected_subtree(p)]
+    files = recent_wechat_files(WECHAT_DIR, f"*{RECEIPT_SUFFIX}")
     if not files:
         return None
-    newest = max(files, key=lambda p: p.stat().st_mtime)
+    newest = files[0]
     try:
         doc = load_json(newest)
     except (OSError, ValueError):

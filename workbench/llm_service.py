@@ -41,6 +41,8 @@ from google_sync import fetch_google_data
 from config import TEST_MODE
 from storage import load_json
 from wechat_auto_apply import failure_kind, normalize_name
+from collect_deadline import call_transport, checkpoint, remaining
+from wechat_diagnostics import redact_error
 import wechat_collect_runtime as collect_runtime
 from llm_protocol import (
     ModelReply, claude_payload, claude_reply, gemini_payload, gemini_reply,
@@ -109,6 +111,22 @@ def effective_model_label() -> str:
 _GEMINI_COOLDOWN: Dict[str, Any] = {"key_hash": "", "until": 0.0, "reason": ""}
 
 
+def _read_model_body(opener, request, timeout):
+    def read(budget):
+        with opener(request, timeout=budget) as response:
+            return response.read()
+
+    return call_transport(read, timeout)
+
+
+def _read_model_error(error, limit):
+    def read(_budget):
+        with error:
+            return error.read(limit).decode("utf-8", errors="replace")
+
+    return call_transport(read, 10)
+
+
 def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 65,
                                  opener=urllib.request.urlopen, model_name: str = "", *,
                                  messages=None, tools=None,
@@ -142,15 +160,14 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
                 method="POST",
             )
             try:
-                with opener(req, timeout=per_req_timeout) as resp:
-                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                data = json.loads(_read_model_body(opener, req, per_req_timeout))
                 reply = gemini_reply(data, model)
                 if reply or reply.tool_calls:
                     return True, reply, f"Gemini · {model}"
                 last_err = f"{model} 返回空响应"
                 break
             except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", errors="replace")[:300]
+                body = _read_model_error(exc, 300)
                 if tools and tools_rejected(exc.code, body):
                     return False, tool_rejection(), ""
                 last_err = f"{provider_error(exc.code)} ({model})"
@@ -208,14 +225,13 @@ def _call_coding_plan_with_model(
     try:
         # open.bohrium.com 为国内直连网关，优先绕过本地科学上网代理，降低延迟与读超时
         direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with direct_opener.open(req, timeout=per_req_timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        data = json.loads(_read_model_body(direct_opener.open, req, per_req_timeout))
         reply = openai_reply(data)
         if reply or reply.tool_calls:
             return True, reply, f"CodingPlan · {model}"
         return False, f"CodingPlan ({model}) 返回空响应", ""
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")[:300]
+        body = _read_model_error(exc, 300)
         if tools and tools_rejected(exc.code, body):
             return False, tool_rejection(), ""
         return False, f"{provider_error(exc.code)} ({model})", ""
@@ -266,10 +282,9 @@ def _call_chat_endpoint(endpoint, headers, payload, timeout, label, parse_reply)
 
     try:
         request = urllib.request.Request(endpoint, json.dumps(payload).encode(), headers=headers)
-        with provider_opener(endpoint).open(request, timeout=timeout) as response:
-            reply = parse_reply(json.load(response))
+        reply = parse_reply(json.loads(_read_model_body(provider_opener(endpoint).open, request, timeout)))
     except urllib.error.HTTPError as exc:
-        if payload.get("tools") and tools_rejected(exc.code, exc.read(4096).decode("utf-8", errors="replace")):
+        if payload.get("tools") and tools_rejected(exc.code, _read_model_error(exc, 4096)):
             return False, tool_rejection(), ""
         if exc.code >= 500:
             return False, f"模型服务暂时异常（HTTP {exc.code}），请稍后重试。", ""
@@ -328,9 +343,10 @@ def call_llm_with_meta(
         ok, output, label = _route_llm(prompt_text, timeout, prefer_model, target, **options)
     except (OSError, ValueError):
         ok, output, label = False, "无法读取模型配置或凭据，请检查设置", ""
+    checkpoint()
     if label:
         target["model"] = label.split(" · ", 1)[-1]
-    status = {**target, "ok": ok, "error": "" if ok else str(output),
+    status = {**target, "ok": ok, "error": "" if ok else redact_error(output),
               "duration_ms": round((time.monotonic() - started) * 1000),
               "at": workbench_now().isoformat(timespec="seconds")}
     with _LLM_STATUS_LOCK:
@@ -836,7 +852,8 @@ def _analyze_chunk(prompt: str, *, offset: int = 0) -> Tuple[bool, List[Dict[str
             reason = str(output or reason)
         if attempt >= attempts or not _is_retryable(reason):
             break
-        time.sleep(ANALYSIS_RETRY_BASE_SECONDS * (2 ** (attempt - 1)))
+        time.sleep(remaining(ANALYSIS_RETRY_BASE_SECONDS * (2 ** (attempt - 1))))
+        checkpoint()
     return False, [], reason, ""
 
 
@@ -869,11 +886,12 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
     for index, chunk in enumerate(chunks):
         ok, proposals, reason, model = _analyze_chunk(
             _proposal_prompt(context, source_label, chunk), offset=len(collected))
-        collect_runtime.advance(failed=not ok)
+        error = redact_error(reason) if not ok else ""
+        collect_runtime.advance(failed=not ok, error_detail=error)
         if not ok:
             failures.append({
                 "chunk": index + 1,
-                "reason": str(reason or "模型未返回可用结果")[:240],
+                "reason": error or "模型未返回可用结果",
                 "kind": failure_kind(reason),
             })
             continue

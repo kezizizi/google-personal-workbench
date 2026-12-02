@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unittest
 import uuid
@@ -31,8 +32,14 @@ class CollectionStatusTests(unittest.TestCase):
         self.root.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, self.root)
         self.inbox = self.root / "inbox"
+        cfg = self.root / "default-wechat.json"
+        cfg.write_text(json.dumps({"enabled": True, "cli_path": sys.executable}), encoding="utf-8")
+        patcher = patch.object(onboarding, "wechat_config_path", return_value=cfg)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         for module, name, value in (
             (runtime, "RUNTIME_DIR", self.root / "runtime"),
+            (runtime, "WECHAT_DIR", self.inbox),
             (onboarding, "WECHAT_DIR", self.inbox),
         ):
             replacement = patch.object(module, name, value)
@@ -44,6 +51,263 @@ class CollectionStatusTests(unittest.TestCase):
         handler.path = "/api/wechat/collect/status" + query
         server.WorkbenchHandler.do_GET(handler)
         return handler.send_json.call_args.args
+
+    def test_status_projects_only_safe_relative_artifacts_and_finish_time(self):
+        self.inbox.mkdir()
+        with runtime.track("manual"):
+            _, status = self.get_status()
+            active, = status["active_runs"]
+            self.assertIsNone(active["finished_at"])
+            self.assertEqual(active["artifact_paths"], [])
+        journal, = (runtime.RUNTIME_DIR / "wechat-collect").glob("*.json")
+        record = json.loads(journal.read_bytes())
+        basename = f"2031-05-01_120000_{record['run_id']}_wechat_raw.md"
+        (self.inbox / basename).write_text("fixture", encoding="utf-8")
+        record["artifact_paths"] = [basename, str(self.inbox / basename), "../" + basename,
+                                    "restricted/" + basename, "fixture_unrelated.md"]
+        journal.write_text(json.dumps(record), encoding="utf-8")
+        last = self.get_status("?limit=1")[1]["last_run"]
+        self.assertIsNotNone(last["finished_at"])
+        self.assertEqual(last["artifact_paths"], [basename])
+
+    def test_collector_rejects_unsafe_isolated_subfolder_before_writing(self):
+        cfg = self.root / "wechat.json"
+        doc = {"enabled": True, "cli_path": sys.executable,
+               "dynamic_context": {"enabled": False}, "attachments": {"enabled": False},
+               "protected_subtrees": ["restricted"]}
+        handler = Mock(spec=server.WorkbenchHandler)
+        with (patch.object(onboarding, "wechat_config_path", return_value=cfg),
+              patch.object(onboarding, "DRIVE_ENABLED", False),
+              patch.object(collector, "fetch_chat_history") as fetch):
+            for subfolder in ("../outside", str(self.root / "outside"), "restricted/nested"):
+                doc["isolated_sessions"] = [{"chat": "synthetic-session", "subfolder": subfolder}]
+                cfg.write_text(json.dumps(doc), encoding="utf-8")
+                server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 1})
+                self.assertEqual(handler.send_json.call_args.args[0], 500)
+            fetch.assert_not_called()
+        self.assertFalse((self.root / "outside").exists())
+        self.assertEqual(list(self.inbox.glob("*_wechat_raw.*")), [])
+
+    def test_reparse_point_is_rejected_by_config_and_receipt_reader(self):
+        from config_kernel import ConfigError, save_config
+
+        outside = self.root / "outside"
+        outside.mkdir()
+        receipt = outside / "fixture_auto_apply.json"
+        receipt.write_text('{"status":"success"}', encoding="utf-8")
+        redirected = self.root / "inbox" / "wechat"
+        redirected.parent.mkdir()
+        if os.name == "nt":
+            env = {**os.environ, "WB_TEST_LINK": str(redirected), "WB_TEST_TARGET": str(outside)}
+            subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                 "New-Item -ErrorAction Stop -ItemType Junction -Path $env:WB_TEST_LINK "
+                 "-Target $env:WB_TEST_TARGET | Out-Null"],
+                env=env, check=True, capture_output=True, timeout=10)
+        else:
+            redirected.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(ConfigError, "protected_subtrees"):
+            save_config(self.root, "wechat.json", {"protected_subtrees": ["restricted"]})
+        with patch.object(wechat_auto_apply, "WECHAT_DIR", redirected):
+            self.assertIsNone(wechat_auto_apply.latest_receipt())
+
+    def test_manual_admission_and_lock_conflicts_leave_no_run(self):
+        cfg = self.root / "wechat.json"
+        handler = Mock(spec=server.WorkbenchHandler)
+
+        def collect():
+            server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 1})
+            return handler.send_json.call_args.args
+
+        with patch.object(onboarding, "wechat_config_path", return_value=cfg):
+            cfg.write_text(json.dumps({"enabled": False, "cli_path": sys.executable}), encoding="utf-8")
+            self.assertEqual(collect()[0], 403)
+            cfg.write_text('{"enabled":true,"cli_path":""}', encoding="utf-8")
+            self.assertEqual(collect()[0], 400)
+            cfg.write_text(json.dumps({"enabled": True, "cli_path": sys.executable}), encoding="utf-8")
+            with onboarding.COLLECT_LOCK:
+                self.assertEqual(collect()[0], 409)
+            collector.configure_paths(self.inbox)
+            with collector.acquire_collector_lock():
+                self.assertEqual(collect()[0], 409)
+            self.assertFalse((self.inbox / "_watermark.json").exists())
+            self.assertFalse(runtime.RUNTIME_DIR.exists())
+
+    def test_watchdog_cancels_follow_up_process_and_unlocks(self):
+        cfg = self.root / "wechat.json"
+        cfg.write_text(json.dumps({"enabled": True, "cli_path": sys.executable}), encoding="utf-8")
+        handler = Mock(spec=server.WorkbenchHandler)
+        child_pid = self.root / "watchdog-child.pid"
+        wrapper = self.root / "watchdog-wrapper.py"
+        wrapper.write_text(
+            "import pathlib, subprocess, sys\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(12)'])\n"
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid))\n"
+            "child.wait()\n", encoding="utf-8")
+
+        def collect(_args):
+            collector.print('{"ok": true, "total_messages": 1}')
+            return 0
+
+        def follow_up(_payload):
+            runtime.begin("brief")
+            collector.run_wechat_cli(sys.executable, [str(wrapper), str(child_pid)])
+            (self.inbox / "_watermark.json").write_text("late write")
+            return {}
+
+        with (patch.object(onboarding, "wechat_config_path", return_value=cfg),
+              patch.object(runtime, "RUN_TIMEOUT_SECONDS", 1.5, create=True),
+              patch.object(collector, "CLI_TIMEOUT_SECONDS", 4),
+              patch.object(collector, "_run_collection", side_effect=collect),
+              patch.object(server, "run_wechat_follow_up", side_effect=follow_up)):
+            started = time.monotonic()
+            server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 1})
+            self.assertLess(time.monotonic() - started, 3.5)
+            code, body = handler.send_json.call_args.args
+            self.assertEqual((code, body["error_code"]), (504, "wechat_collect_timeout"))
+            last = self.get_status()[1]["last_run"]
+            self.assertEqual((last["state"], last["stage"]), ("interrupted", "brief"))
+            self.assertEqual(last["error_code"], "wechat_collect_timeout")
+            self.assertFalse((self.inbox / "_watermark.json").exists())
+            self.assertEqual(onboarding.collect_wechat(allow_in_test=True)[0], 0)
+        pid = int(child_pid.read_text())
+        deadline = time.monotonic() + 2
+        while runtime.process_start(pid) != "" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(runtime.process_start(pid), "")
+
+    def test_watchdog_bounds_model_transport_during_follow_up(self):
+        handler = Mock(spec=server.WorkbenchHandler)
+        release = threading.Event()
+        entered = threading.Event()
+
+        def collect(_args):
+            collector.print('{"ok": true, "total_messages": 1}')
+            return 0
+
+        def blocking_open(*_args, **_kwargs):
+            entered.set()
+            release.wait(2.5)
+            raise TimeoutError("synthetic model transport timeout")
+
+        def follow_up(_payload):
+            runtime.begin("analysis")
+            llm_service.call_openai_compatible(
+                "Synthetic prompt", "http://127.0.0.1:1/v1", "fixture-model", "", 5)
+            self.fail("Follow-up resumed after the deadline")
+
+        opener = Mock()
+        opener.open.side_effect = blocking_open
+        try:
+            with (patch.object(runtime, "RUN_TIMEOUT_SECONDS", 0.5),
+                  patch.object(collector, "_run_collection", side_effect=collect),
+                  patch.object(onboarding, "provider_opener", return_value=opener),
+                  patch.object(server, "run_wechat_follow_up", side_effect=follow_up)):
+                started = time.monotonic()
+                server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 1})
+                self.assertTrue(entered.is_set())
+                self.assertLess(time.monotonic() - started, 1.8)
+                self.assertEqual(handler.send_json.call_args.args[0], 504)
+                self.assertEqual(self.get_status()[1]["last_run"]["state"], "interrupted")
+                self.assertEqual(onboarding.collect_wechat(allow_in_test=True)[0], 0)
+        finally:
+            release.set()
+
+    def test_real_stage_error_is_persisted_and_redacted_before_response(self):
+        cfg = self.root / "wechat.json"
+        private_chat = "synthetic-private-session"
+        cfg.write_text(json.dumps({"enabled": True, "cli_path": sys.executable,
+                                   "isolated_sessions": [{"chat": private_chat}]}), encoding="utf-8")
+        detail = (
+            "Traceback (most recent call last):\n"
+            '  File "/home/fixture/worker.py", line 1, in run\n'
+            f"PermissionError: database is locked in {private_chat}; "
+            "api_key=synthetic-value; 'Q:/Fixture User/private.db'"
+        )
+        handler = Mock(spec=server.WorkbenchHandler)
+        with (patch.object(onboarding, "wechat_config_path", return_value=cfg),
+              patch.object(collector, "_run_collection", side_effect=RuntimeError(detail))):
+            server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 1})
+        code, response = handler.send_json.call_args.args
+        self.assertEqual(code, 500)
+        journal, = (runtime.RUNTIME_DIR / "wechat-collect").glob("*.json")
+        saved = json.loads(journal.read_bytes())
+        last = self.get_status()[1]["last_run"]
+        self.assertEqual(last["error_code"], "prepare_failed")
+        self.assertIn("database is locked", last["error"])
+        self.assertEqual(saved["error_detail"], saved["stages"][-1]["error_detail"])
+        for payload in (response, saved, last):
+            encoded = json.dumps(payload)
+            for value in ("Traceback", "synthetic-value", private_chat, "/home/fixture", "Fixture User"):
+                self.assertNotIn(value, encoded)
+
+    def test_same_second_collections_keep_distinct_archives_and_application_keys(self):
+        cfg = self.root / "wechat.json"
+        cfg.write_text(json.dumps({
+            "enabled": True, "cli_path": sys.executable, "sessions": ["synthetic-main"],
+            "dynamic_context": {"enabled": False},
+            "isolated_sessions": [{"chat": "synthetic-isolated", "subfolder": "separate"}],
+        }), encoding="utf-8")
+        compute_window = collector.compute_window
+        fixed_time = dt.datetime(2031, 5, 1, 12)
+
+        def collect():
+            code, out, err = onboarding.collect_wechat(
+                allow_in_test=True, no_bind=False,
+                on_result=lambda _code, result, _err: server.run_wechat_follow_up(json.loads(result)))
+            self.assertEqual(code, 0, err)
+            return json.loads(out)
+
+        def fetch(_cli, chat, *_args):
+            return {"ok": True, "chat": chat, "count": 1, "messages": ["synthetic message"]}
+
+        def analyze(*_args):
+            return {"ok": True, "proposals": [{"summary": "Fixture task", "goal": "Send fixture"}]}
+
+        apply = Mock(return_value={"results": [{"idx": 0, "inserted": True, "card": {"id": "fixture"}}]})
+        bind = Mock(side_effect=lambda **kwargs: {"run_id": kwargs["run_id"], "attempted": 0})
+        with (patch.object(onboarding, "wechat_config_path", return_value=cfg),
+              patch.object(onboarding, "DRIVE_ENABLED", False),
+              patch.object(collector, "compute_window",
+                           side_effect=lambda **kw: compute_window(**{**kw, "now": fixed_time})),
+              patch.object(collector, "fetch_chat_history", side_effect=fetch),
+              patch.object(collector, "collect_attachments_for_tiers", return_value=[{"eligible": True}]),
+              patch.object(collector, "render_attachments_markdown", return_value="synthetic attachment"),
+              patch.object(collector, "run_auto_binding", bind),
+              patch.object(server, "WECHAT_DIR", self.inbox),
+              patch.object(server, "onboarding_settings", return_value={"wechat_automation": True}),
+              patch.object(server, "maybe_generate_brief_from_collection", return_value={"ok": True}),
+              patch.object(server, "_auto_apply_items", apply),
+              patch.object(wechat_auto_apply, "WECHAT_DIR", self.inbox),
+              patch.object(wechat_auto_apply, "active_cards", return_value=[]),
+              patch.object(server, "analyze_text_to_proposals", side_effect=analyze)):
+            first, second = collect(), collect()
+            self.assertNotEqual(first["run_id"], second["run_id"])
+            self.assertNotEqual(first["md_path"], second["md_path"])
+            receipts = []
+            for collection in (first, second):
+                self.assertRegex(collection["run_id"], r"^[0-9a-f]{32}$")
+                self.assertTrue(collection["archive_stamp"].endswith("_" + collection["run_id"]))
+                raw = Path(collection["md_path"])
+                index = Path(collection["attachments_summary"]["index_md_path"])
+                isolated = Path(collection["isolated_outputs"][0]["md_path"])
+                proposals = server.wechat_proposals_path(raw)
+                receipt = wechat_auto_apply.receipt_path(raw)
+                for path in (raw, raw.with_suffix(".json"), index, isolated,
+                             isolated.with_suffix(".json"), proposals, receipt):
+                    self.assertTrue(path.is_file())
+                    self.assertTrue(path.name.startswith(collection["archive_stamp"]))
+                self.assertEqual(collection["binding_summary"]["run_id"], collection["run_id"])
+                receipts.append(json.loads(receipt.read_bytes()))
+                analyzed = server.analyze_wechat_log(raw)
+                wechat_auto_apply.execute(analyzed, raw, apply)
+            self.assertEqual(apply.call_count, 2)
+            self.assertNotEqual(receipts[0]["run_id"], receipts[1]["run_id"])
+            self.assertNotEqual(receipts[0]["created"][0]["source_key"],
+                                receipts[1]["created"][0]["source_key"])
+            for record in self.get_status()[1]["recent_runs"]:
+                self.assertEqual(len(record["artifact_paths"]), 5)
+                self.assertTrue(all(record["run_id"] in path for path in record["artifact_paths"]))
 
     def test_stalled_run_keeps_lock_and_finishes_after_follow_up(self):
         def capture_run(args):
@@ -57,7 +321,7 @@ class CollectionStatusTests(unittest.TestCase):
                 "unit": "sessions", "total": 2, "completed": 1, "failed": 1,
             })
             self.assertEqual(onboarding.collect_wechat(
-                require_enabled=False, allow_in_test=True)[0], 1)
+                allow_in_test=True)[0], 3)
             os.utime(self.inbox / ".collector.lock", (1, 1))
             contender = subprocess.run(
                 [sys.executable, "-c", "from pathlib import Path; import sys; "
@@ -147,7 +411,7 @@ class CollectionStatusTests(unittest.TestCase):
         self.assertEqual(self.get_status()[1]["last_run"]["state"], "interrupted")
         with patch.object(collector, "_run_collection", return_value=0):
             self.assertEqual(onboarding.collect_wechat(
-                require_enabled=False, allow_in_test=True)[0], 0)
+                allow_in_test=True)[0], 0)
         history = self.get_status()[1]["recent_runs"]
         self.assertEqual([run["state"] for run in history], ["success", "interrupted"])
 
@@ -188,7 +452,7 @@ class CollectionStatusTests(unittest.TestCase):
             _, envelope = self.get_status()
             observed.append(envelope["active_runs"][0]["progress"]["completed"])
             return ((True, [], "", "fixture") if prompt.endswith("first") else
-                    (False, [], "SENSITIVE_TRACEBACK", "fixture"))
+                    (False, [], "synthetic model timeout /home/fixture/SENSITIVE_TRACEBACK", "fixture"))
 
         def brief(_collection):
             self.assertEqual(self.get_status()[1]["active_runs"][0]["stage"], "brief")
@@ -241,10 +505,16 @@ class CollectionStatusTests(unittest.TestCase):
             shutil.copyfile(module, checkout / "workbench" / module.name)
         environment = {key: value for key, value in os.environ.items() if not key.startswith("WORKBENCH_")}
         environment.update(WORKBENCH_MODE="production", WORKBENCH_DATA_DIR=str(self.root), PYTHONIOENCODING="utf-8")
-        result = subprocess.run(
-            [sys.executable, str(script), "--config", str(self.root / "missing.json"), "--no-upload"],
-            cwd=checkout, env=environment, capture_output=True, timeout=15,
-        )
+        cfg = self.root / "standalone.json"
+        args = [sys.executable, str(script), "--config", str(cfg), "--no-upload"]
+        cfg.write_text(json.dumps({"enabled": False, "cli_path": sys.executable}), encoding="utf-8")
+        disabled = subprocess.run(args, cwd=checkout, env=environment, capture_output=True, timeout=15)
+        self.assertEqual(disabled.returncode, 4, disabled.stderr)
+        self.assertEqual(json.loads(disabled.stdout)["error_code"], "wechat_collect_disabled")
+        self.assertFalse(runtime.RUNTIME_DIR.exists())
+        cfg.write_text(json.dumps({"enabled": True, "cli_path": sys.executable,
+                                   "history_limit": "invalid"}), encoding="utf-8")
+        result = subprocess.run(args, cwd=checkout, env=environment, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertFalse(json.loads(result.stdout)["ok"])
         last = self.get_status()[1]["last_run"]
@@ -257,14 +527,14 @@ class CollectionStatusTests(unittest.TestCase):
             return 0
 
         with patch.object(collector, "_run_collection", side_effect=collect):
-            rc, out, err = onboarding.collect_wechat(require_enabled=False, allow_in_test=True)
+            rc, out, err = onboarding.collect_wechat(allow_in_test=True)
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out)["total_messages"], 1)
         self.assertIn("binding warning", err)
 
     def test_failed_binding_journal_write_does_not_block_watermark(self):
         cfg = self.root / "wechat.json"
-        cfg.write_text(json.dumps({"wechat_cli": sys.executable, "dynamic_context": {"enabled": False}}),
+        cfg.write_text(json.dumps({"enabled": True, "cli_path": sys.executable, "dynamic_context": {"enabled": False}}),
                        encoding="utf-8")
         write = runtime.atomic_write_json
         failed_stages = []
@@ -286,7 +556,7 @@ class CollectionStatusTests(unittest.TestCase):
               patch.object(collector, "run_auto_binding", side_effect=RuntimeError("binding failed")),
               patch.object(runtime, "atomic_write_json", side_effect=write_journal)):
             rc, out, err = onboarding.collect_wechat(
-                no_bind=False, require_enabled=False, allow_in_test=True)
+                no_bind=False, allow_in_test=True)
         self.assertEqual(rc, 0, err)
         self.assertEqual(failed_stages, ["binding", "watermark"])
         self.assertTrue(json.loads(out)["watermark_advanced"])
@@ -315,12 +585,11 @@ class CollectionStatusTests(unittest.TestCase):
 
     def test_drive_commands_all_have_timeout(self):
         timeout = collector.DRIVE_TIMEOUT_SECONDS
-        with (patch.object(collector.sys, "platform", "linux"),
-              patch.object(collector.subprocess, "run", side_effect=[
-                subprocess.TimeoutExpired("gdrive", timeout),
-                subprocess.CompletedProcess([], 0, "[]", ""),
-                subprocess.TimeoutExpired("gdrive", timeout),
-        ]) as call):
+        with patch.object(collector, "run_process_tree", side_effect=[
+            subprocess.TimeoutExpired("gdrive", timeout),
+            subprocess.CompletedProcess([], 0, "[]", ""),
+            subprocess.TimeoutExpired("gdrive", timeout),
+        ]) as call:
             ok, reason = collector.upload_to_drive("gdrive", self.root / "file", "folder")
             self.assertFalse(ok)
             self.assertIn("timed out", reason)

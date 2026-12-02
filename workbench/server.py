@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 from contextlib import ExitStack, contextmanager, nullcontext
 import datetime as dt
+import errno
 import hashlib
 import json
 import mimetypes
@@ -141,6 +142,7 @@ from attachment_binder import (  # noqa: E402
 )
 import google_health  # noqa: E402
 import wechat_auto_apply  # noqa: E402
+from collect_deadline import bounded_lock, checkpoint, deadline, remaining
 import wechat_collect_runtime as collect_runtime  # noqa: E402
 
 from storage import (  # noqa: E402
@@ -1449,7 +1451,7 @@ BRIEF_THREAD_LOCK = threading.Lock()
 def _brief_generation_lock():
     lock_path = DATA_DIR / "runtime" / "brief-generation.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with BRIEF_THREAD_LOCK:
+    with bounded_lock(BRIEF_THREAD_LOCK):
         with lock_path.open("a+b") as lock_file:
             lock_file.seek(0, os.SEEK_END)
             if lock_file.tell() == 0:
@@ -1458,15 +1460,20 @@ def _brief_generation_lock():
             lock_file.seek(0)
             if os.name == "nt":
                 import msvcrt
-                while True:
-                    try:
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-                        break
-                    except OSError:
-                        time.sleep(0.1)
             else:
                 import fcntl
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            while True:
+                checkpoint()
+                try:
+                    if os.name == "nt":
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                        raise
+                    time.sleep(remaining(0.1))
             try:
                 yield
             finally:
@@ -1893,6 +1900,7 @@ def analyze_wechat_log(raw_path):
         raise ValueError("Unknown WeChat collection record.")
     analyzed = analyze_text_to_proposals(raw_path.read_text(encoding="utf-8", errors="ignore"), "微信增量采集记录")
     analyzed["md_path"] = str(raw_path)
+    analyzed["run_id"] = wechat_auto_apply.run_id_for(raw_path)
     for index, proposal in enumerate(analyzed.get("proposals") or []):
         proposal["source_key"] = f"{relative.as_posix()}:{index}"
     return analyzed
@@ -2131,8 +2139,11 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
             "cache_pair": (kind, cache_item),
         }
 
-    if len(items) == 1:
-        results = [_process_one(0, items[0])]
+    if len(items) <= 1 or deadline.get() is not None:
+        results = []
+        for index, item in enumerate(items):
+            checkpoint()
+            results.append(_process_one(index, item))
     else:
         with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
             futures = {pool.submit(_process_one, idx, item): idx for idx, item in enumerate(items)}
@@ -2156,7 +2167,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
         if r.get("card"):
             created_cards.append(r["card"])
         if r.get("append"):
-            appended_targets.append(r["append"])
+            appended_targets.append(r)
         if r.get("cache_pair"):
             created_cache_items.append(r["cache_pair"])
 
@@ -2165,7 +2176,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
     inserted_ids: set = set()
     appended_progress: List[Dict[str, Any]] = []
     if created_cards or appended_targets:
-        with STATE_LOCK:
+        with bounded_lock(STATE_LOCK):
             doc = load_json(PROJECTS_JSON)
             doc["categories"] = get_categories(doc)
             projects = doc.setdefault("projects", [])
@@ -2181,10 +2192,12 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
                     existing_ids.add(c["id"])
                     inserted_ids.add(c["id"])
             stamp = workbench_now().strftime("%m-%d %H:%M")
-            for app in appended_targets:
+            for result in appended_targets:
+                app = result["append"]
                 tcard = next((p for p in projects if p.get("id") == app["target_pid"]), None)
                 if not tcard:
-                    errors.append(f"找不到要追加进展的卡片：{app['target_pid']}")
+                    result["error"] = f"找不到要追加进展的卡片：{app['target_pid']}"
+                    errors.append(result["error"])
                     continue
                 tcard.setdefault("completed", []).append(f"{stamp} {app['progress_line']}")
                 appended_progress.append({"target_pid": app["target_pid"], "progress_line": app["progress_line"]})
@@ -2306,10 +2319,12 @@ def run_wechat_follow_up(collection):
                 outcome["analyzed"] = bool(proposals.get("ok"))
                 outcome["status"] = str(proposals.get("status") or "")
                 if proposals.get("ok"):
-                    atomic_write_json(wechat_proposals_path(source), proposals)
+                    path = wechat_proposals_path(source)
+                    atomic_write_json(path, proposals)
+                    collect_runtime.record_artifacts(path)
                     collect_runtime.complete("partial" if outcome["status"] == "partial" else "success")
                 else:
-                    collect_runtime.complete("failed")
+                    collect_runtime.complete("failed", error_detail=proposals.get("error"))
                     LOGGER.info("Scheduled proposal analysis could not obtain model output.")
                 collect_runtime.begin("apply")
                 outcome["receipt"] = wechat_auto_apply.execute(proposals, source, _auto_apply_items)
@@ -2322,7 +2337,7 @@ def run_wechat_follow_up(collection):
             else:
                 collect_runtime.complete("skipped")
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            collect_runtime.complete("failed")
+            collect_runtime.complete("failed", error_detail=exc)
             LOGGER.info("Scheduled proposal analysis could not process the collected log.")
             if source is not None:
                 outcome["receipt"] = wechat_auto_apply.record_failure(
@@ -2335,7 +2350,7 @@ def run_wechat_follow_up(collection):
         if brief.get("skipped"):
             collect_runtime.complete("skipped")
         elif not brief.get("ok"):
-            collect_runtime.complete("failed")
+            collect_runtime.complete("failed", error_detail=brief.get("error"))
     return outcome
 
 
@@ -4888,7 +4903,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 outcome = run_wechat_follow_up(collection)
 
         try:
-            if run_cmd is _CONFIG_RUN_CMD:
+            if not TEST_MODE or run_cmd is _CONFIG_RUN_CMD:
                 # 真实运行：直接走进程内入口，统一 WECHAT_DIR / CONFIG/wechat.json，
                 # 也避免编译版 sys.executable == workbench.exe 时子进程路径错位。
                 rc, out, err = onboarding.collect_wechat(
@@ -4896,7 +4911,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     since_last=mode == "since_last",
                     no_advance=mode == "days",
                     no_bind=True,
-                    require_enabled=False,
                     allow_in_test=True,
                     on_result=follow_up,
                 )
@@ -4909,21 +4923,23 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 rc, out, err = run_cmd(command, timeout=600)
                 follow_up(rc, out, err)
         except Exception as exc:  # noqa: BLE001 - 超时/启动失败也要回结构化错误
-            self.send_json(500, {"ok": False, "error": f"采集进程启动或执行异常：{exc}"})
+            self.send_json(500, {"ok": False, "error": f"采集进程启动或执行异常：{onboarding._summarize_wechat_failure(exc)}"})
+            return
+        if rc == 124:
+            self.send_json(504, {"ok": False, "error_code": collect_runtime.TIMEOUT_ERROR_CODE,
+                                 "error": collect_runtime.TIMEOUT_DETAIL})
+            return
+        if rc in onboarding.WECHAT_ADMISSION_ERRORS and not out:
+            error_code, detail = onboarding.WECHAT_ADMISSION_ERRORS[rc]
+            self.send_json({2: 400, 3: 409, 4: 403}[rc],
+                           {"ok": False, "error_code": error_code, "error": detail})
             return
         try:
             data = json.loads(out)
         except Exception:
-            detail = (err or out).strip()
-            LOGGER.warning("WeChat collector did not return JSON: %s", detail[-500:])
-            known = {"微信采集未启用。", "采集正在运行。",
-                     "已有另一个微信采集进程正在运行，请稍候再试"}
-            if detail and (rc != 0 or detail in known or detail.startswith("采集失败：")):
-                # 采集器已给出可读原因（含跨进程锁提示），按原文回传便于用户处理；
-                # 只截断到合理长度，不再用泛化文案盖掉。
-                error = detail[-500:]
-            else:
-                error = "采集失败，请检查采集工具配置"
+            detail = onboarding._summarize_wechat_failure(err or out)
+            LOGGER.warning("WeChat collector did not return JSON: %s", detail)
+            error = detail or "采集失败，请检查采集工具配置"
             self.send_json(500, {"ok": False, "error": error})
             return
         if rc == 0 and isinstance(data, dict) and outcome.get("receipt"):

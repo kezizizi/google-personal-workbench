@@ -275,6 +275,8 @@ def verify_optional_integrations(root):
         return 0
 
     collector = Mock(side_effect=collect_fixture)
+    onboarding.wechat_config_path().write_text(
+        json.dumps({"enabled": True, "cli_path": sys.executable}), encoding="utf-8")
     with (
         patch.object(onboarding, "settings", return_value={"wechat": True}),
         patch.object(wechat_collector, "_run_collection", collector),

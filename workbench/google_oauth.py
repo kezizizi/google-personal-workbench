@@ -11,6 +11,8 @@ import urllib.parse as url
 import urllib.request
 import uuid
 from contextvars import ContextVar
+
+from collect_deadline import call_transport
 from pathlib import Path
 
 from config import (GOOGLE_ENABLED, GOOGLE_KERNEL_CONFIG, GTASKS_CLI, LOGGER,
@@ -61,15 +63,22 @@ class GoogleHTTPError(OSError):
         super().__init__(f"{message}: {detail}" if detail else message)
 
 
+def _request_body(request, timeout):
+    def read(budget):
+        try:
+            with urllib.request.build_opener(NoRedirect()).open(request, timeout=budget) as response:
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            raise GoogleHTTPError(exc) from exc
+
+    return call_transport(read, timeout)
+
+
 def form(data):
     req = urllib.request.Request(
         "https://oauth2.googleapis.com/token", data=url.urlencode(data).encode(),
     )
-    try:
-        with urllib.request.build_opener(NoRedirect()).open(req, timeout=12) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as exc:
-        raise GoogleHTTPError(exc) from exc
+    return json.loads(_request_body(req, 12))
 
 
 def linked(preferences=None, credentials=None):
@@ -349,11 +358,7 @@ def call(service, method, path, params=None, payload=None, token=None, raw=False
         data = None
     address = host + path + ("?" + url.urlencode(params) if params else "")
     request = urllib.request.Request(address, headers=headers, data=data, method=method)
-    try:
-        with urllib.request.build_opener(NoRedirect()).open(request, timeout=15) as response:
-            result = response.read()
-    except urllib.error.HTTPError as exc:
-        raise GoogleHTTPError(exc) from exc
+    result = _request_body(request, 15)
     return result if raw else json.loads(result) if result else {}
 
 
