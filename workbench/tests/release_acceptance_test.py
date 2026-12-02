@@ -371,9 +371,12 @@ def verify_optional_integrations(root):
                 raise AssertionError("Invalid credentials were accepted")
             assert onboarding.settings()["builtin_model"] == "fixture-model"
             assert onboarding.credential("OpenAI 兼容") == "fixture-openai-key"
-            with patch.object(onboarding, "collect_wechat", return_value=(
-                0, json.dumps({"total_messages": 1, "md_path": str(fixture_log)}), "",
-            )) as collector:
+            def collect_scheduled(_args):
+                wechat_collector.print(json.dumps({"total_messages": 1, "md_path": str(fixture_log)}))
+                return 0
+
+            with (patch.object(onboarding, "TEST_MODE", False),
+                  patch.object(wechat_collector, "_run_collection", side_effect=collect_scheduled) as collector):
                 assert onboarding.run_scheduled_wechat(scope, server.run_wechat_follow_up) == 0
                 assert onboarding.run_scheduled_wechat(scope, server.run_wechat_follow_up) is None
                 assert collector.call_count == 1

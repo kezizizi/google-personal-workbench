@@ -64,18 +64,18 @@ class WechatPipelineReviewTests(unittest.TestCase):
         onboarding.update_settings(wechat=True, scheduled_auto_bind=True)
         with patch.object(onboarding, "discover_wechat", return_value=str(self.cli)), \
                 patch.object(collector, "_run_collection", side_effect=fake_run):
-            code, output, error = onboarding.collect_wechat(
+            result = onboarding.collect_wechat(
                 hours=6, since_last=False, no_advance=True, allow_in_test=True)
 
-        self.assertEqual(code, 0)
-        self.assertEqual(error, "")
-        self.assertEqual(json.loads(output)["total_messages"], 3)
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.error, "")
+        self.assertEqual(result.total_messages, 3)
         namespace = captured["namespace"]
         self.assertEqual(collector.INBOX_DIR, config.WECHAT_DIR)
         self.assertEqual(collector.WATERMARK_PATH, config.WECHAT_DIR / "_watermark.json")
         self.assertEqual(collector.ATTACHMENTS_LEDGER_PATH,
                          config.WECHAT_DIR / "_attachments_ledger.json")
-        self.assertEqual(collector.LOCK_PATH, config.WECHAT_DIR / ".collector.lock")
+        self.assertTrue((config.WECHAT_DIR / ".collector.lock").is_file())
         self.assertEqual(Path(namespace.config), onboarding.wechat_config_path())
         self.assertEqual(namespace.hours, 6)
         self.assertFalse(namespace.since_last)
@@ -100,10 +100,10 @@ class WechatPipelineReviewTests(unittest.TestCase):
         onboarding.update_settings(wechat=True)
         with patch.object(onboarding, "discover_wechat", return_value=str(self.cli)), \
                 patch.object(collector, "_run_collection", side_effect=RuntimeError("boom")):
-            code, _output, error = onboarding.collect_wechat(allow_in_test=True)
-        self.assertEqual(code, 1)
-        self.assertTrue(error.startswith("采集失败："), error)
-        self.assertIn("boom", error)
+            result = onboarding.collect_wechat(allow_in_test=True)
+        self.assertEqual(result.code, 1)
+        self.assertTrue(result.error.startswith("采集失败："), result.error)
+        self.assertIn("boom", result.error)
 
     def test_collect_wechat_imports_scripts_without_repo_root_on_sys_path(self):
         """私用档 `python workbench/server.py` 启动时仓库根不在 sys.path。
@@ -126,7 +126,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
             sys.path[:] = [entry for entry in sys.path
                            if Path(entry or ".").resolve() != ROOT]
             self.assertNotIn(str(ROOT), sys.path)
-            code, output, error = onboarding.collect_wechat(
+            result = onboarding.collect_wechat(
                 no_advance=True, allow_in_test=True)
             root_injected = str(config.BASE_DIR) in sys.path
         finally:
@@ -138,11 +138,11 @@ class WechatPipelineReviewTests(unittest.TestCase):
 
         self.assertTrue(root_injected)
         # A valid fixture reaches the real collector without launching the tool.
-        self.assertEqual(code, 0, error)
-        self.assertEqual(json.loads(output)["total_messages"], 0)
-        self.assertEqual(error, "")
-        self.assertNotIn("No module named", output + error)
-        self.assertNotIn("scripts", output + error)
+        self.assertEqual(result.code, 0, result.error)
+        self.assertEqual(result.total_messages, 0)
+        self.assertEqual(result.error, "")
+        self.assertNotIn("No module named", result.output + result.error)
+        self.assertNotIn("scripts", result.output + result.error)
 
     def test_collect_wechat_disables_upload_when_drive_is_off(self):
         captured = {}
@@ -357,6 +357,18 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertTrue(preferences["wechat"])
 
     # --- 5. run_scheduled_wechat 部分失败容错 ---------------------------------
+    def run_scheduled_fixture(self, now, follow_up, code, payload=None):
+        def collect(_args):
+            if code == 124:
+                from collect_deadline import CollectionTimeout
+                raise CollectionTimeout()
+            collector.print(json.dumps(payload))
+            return code
+
+        with (patch.object(onboarding, "TEST_MODE", False),
+              patch.object(collector, "_run_collection", side_effect=collect)):
+            return onboarding.run_scheduled_wechat(now, follow_up)
+
     def test_scheduled_partial_failure_advances_slot_and_follows_up(self):
         onboarding.update_settings(wechat=True, frequency="two_hours",
                                    wechat_automation=True, wechat_schedule_slot="",
@@ -364,8 +376,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         now = dt.datetime(2031, 5, 1, 10, 0, 0)
         follow_up = Mock()
         partial = {"ok": False, "total_messages": 7, "errors_count": 2, "md_path": "fixture.md"}
-        with patch.object(onboarding, "collect_wechat", return_value=(1, json.dumps(partial), "")):
-            code = onboarding.run_scheduled_wechat(now, follow_up)
+        code = self.run_scheduled_fixture(now, follow_up, 1, partial)
 
         self.assertEqual(code, 1)
         follow_up.assert_called_once_with(partial)
@@ -385,8 +396,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         now = dt.datetime(2031, 5, 1, 12, 0, 0)
         follow_up = Mock()
         failed = {"ok": False, "total_messages": 0, "errors_count": 1, "error": "网络错误"}
-        with patch.object(onboarding, "collect_wechat", return_value=(1, json.dumps(failed), "")):
-            code = onboarding.run_scheduled_wechat(now, follow_up)
+        code = self.run_scheduled_fixture(now, follow_up, 1, failed)
 
         self.assertEqual(code, 1)
         follow_up.assert_not_called()
@@ -402,9 +412,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
                                    brief_mode="daily")
         now = dt.datetime(2031, 5, 1, 16, 0, 0)
         follow_up = Mock()
-        with patch.object(onboarding, "collect_wechat",
-                          return_value=(124, "", "微信采集超过 30 分钟执行期限，本轮采集已中止。")):
-            code = onboarding.run_scheduled_wechat(now, follow_up)
+        code = self.run_scheduled_fixture(now, follow_up, 124)
 
         self.assertEqual(code, 124)
         follow_up.assert_not_called()
@@ -420,8 +428,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         now = dt.datetime(2031, 5, 1, 14, 0, 0)
         follow_up = Mock()
         collected = {"ok": True, "total_messages": 2, "errors_count": 0}
-        with patch.object(onboarding, "collect_wechat", return_value=(0, json.dumps(collected), "")):
-            code = onboarding.run_scheduled_wechat(now, follow_up)
+        code = self.run_scheduled_fixture(now, follow_up, 0, collected)
 
         self.assertEqual(code, 0)
         follow_up.assert_called_once_with(collected)
