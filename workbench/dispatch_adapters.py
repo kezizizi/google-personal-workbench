@@ -36,6 +36,19 @@ from action_graph import (
 from dispatch_history import read_dispatch_history, record_dispatch_history
 from google_sync import sync_projects_to_drive_async
 from pty_backend import terminate_windows_tree
+from receipt_publication import (
+    PUBLICATION_LOCK,
+    claim_receipt,
+    commit_receipt,
+    load_receipt_ledger,
+    receipt_identity,
+    receipt_is_claimed,
+    receipt_keys_recorded_in_doc,
+    record_receipt_in_doc,
+    recover_stranded_claims,
+    release_receipt,
+    save_receipt_ledger,
+)
 from storage import atomic_write_json, atomic_write_text, load_json, render_projects_markdown
 
 DISPATCH_RUNS_DIR = DISPATCH_LOGS_DIR / "runs"
@@ -46,8 +59,7 @@ _IDEMPOTENCY_CACHE: Dict[Tuple[str, str, str], Tuple[float, Dict[str, Any]]] = {
 _IDEMPOTENCY_TTL = 300.0
 _IDEMPOTENCY_CACHE_LIMIT = 256
 _RECEIPT_LEDGER_PATH = DATA_DIR / "runtime" / "receipt_reconciliation.json"
-_RECEIPT_LEDGER_LIMIT = 1000
-_RECEIPT_LOCK = threading.Lock()
+_RECEIPT_LOCK = PUBLICATION_LOCK
 
 
 def _receipt_digest(receipt: Dict[str, Any]) -> str:
@@ -55,16 +67,20 @@ def _receipt_digest(receipt: Dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _receipt_ledger() -> Dict[str, Any]:
-    if not _RECEIPT_LEDGER_PATH.is_file():
-        return {"version": 1, "entries": {}}
-    try:
-        ledger = load_json(_RECEIPT_LEDGER_PATH)
-    except (OSError, ValueError, TypeError):
-        return {"version": 1, "entries": {}}
-    if not isinstance(ledger, dict) or not isinstance(ledger.get("entries"), dict):
-        return {"version": 1, "entries": {}}
-    return ledger
+def _receipt_ledger(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Load the ledger, reconciling claims stranded by an interruption.
+
+    A stranded claim is promoted to applied only when the card write that
+    records its identity actually landed in ``projects.json``; otherwise it is
+    dropped so the receipt is retried instead of being permanently lost.
+    """
+    ledger = load_receipt_ledger(_RECEIPT_LEDGER_PATH)
+    return recover_stranded_claims(
+        ledger,
+        _RECEIPT_LEDGER_PATH,
+        applied_keys=receipt_keys_recorded_in_doc(doc),
+        write_json=atomic_write_json,
+    )
 
 
 def _clean_receipt_text(value):
@@ -85,11 +101,14 @@ def reconcile_dispatch_receipt(
     turn_index: int = 1,
     actor: str = "Agent",
 ) -> Dict[str, Any]:
-    """Project one receipt onto its card and scoped graph exactly once.
+    """Project one receipt onto its card and scoped graph at most once.
 
-    The durable ledger key is ``(session_id, turn_index, receipt_hash)``. The
-    ledger check and both writes share ``STATE_LOCK`` so a restart cannot apply
-    the same receipt after the card was committed but before the ledger landed.
+    The durable receipt identity is ``(session_id, turn_index, receipt_hash)``.
+    :mod:`receipt_publication` claims that identity before the card write and
+    finalizes it afterwards, under ``PUBLICATION_LOCK`` and ``STATE_LOCK``, so
+    an interruption at the publication seam cannot apply the same receipt
+    twice. The Markdown overview is a derived export: a failure writing it is
+    logged and never fails a reconciliation whose card is already committed.
     """
     if not project_id:
         return {"status": "skipped", "reason": "project_id is required",
@@ -98,19 +117,20 @@ def reconcile_dispatch_receipt(
         return {"status": "skipped", "reason": "no structured receipt",
                 "ignored": [], "updated_nodes": []}
     digest = _receipt_digest(receipt)
-    ledger_key = f"{session_id}:{turn_index}:{digest}"
+    ledger_key = receipt_identity(session_id, turn_index, digest)
     result = {"status": "skipped", "reason": "", "ignored": [], "updated_nodes": []}
     with _RECEIPT_LOCK:
         with STATE_LOCK:
-            ledger = _receipt_ledger()
-            entries = ledger["entries"]
-            if ledger_key in entries:
-                return {"status": "skipped", "reason": "receipt already applied",
-                        "ignored": [], "updated_nodes": []}
+            # The card is loaded first because it carries the identities that
+            # recovery uses to confirm whether a stranded claim was applied.
             try:
                 doc = load_json(PROJECTS_JSON) if PROJECTS_JSON.exists() else {"projects": []}
             except (OSError, ValueError, TypeError) as exc:
                 return {"status": "failed", "reason": str(exc),
+                        "ignored": [], "updated_nodes": []}
+            ledger = _receipt_ledger(doc)
+            if receipt_is_claimed(ledger, ledger_key):
+                return {"status": "skipped", "reason": "receipt already applied",
                         "ignored": [], "updated_nodes": []}
             target = next((p for p in doc.get("projects", []) if p.get("id") == project_id), None)
             if target is None:
@@ -181,23 +201,47 @@ def reconcile_dispatch_receipt(
                     target["action_graph"] = graph
                     target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(graph)
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-                atomic_write_json(PROJECTS_JSON, doc)
-                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
-                entries[ledger_key] = workbench_now().isoformat(timespec="seconds")
-                if len(entries) > _RECEIPT_LEDGER_LIMIT:
-                    for key in list(entries)[:-_RECEIPT_LEDGER_LIMIT]:
-                        entries.pop(key, None)
-                ledger["version"] = 1
-                atomic_write_json(_RECEIPT_LEDGER_PATH, ledger)
+                # Claim the durable identity before the card write, then record
+                # it inside the same card payload: a crash between the two is
+                # recovered from that record instead of dropping the receipt.
+                claimed_at = workbench_now().isoformat(timespec="seconds")
+                claim_receipt(ledger, ledger_key, claimed_at)
+                try:
+                    save_receipt_ledger(ledger, _RECEIPT_LEDGER_PATH, write_json=atomic_write_json)
+                    record_receipt_in_doc(doc, ledger_key, claimed_at)
+                    atomic_write_json(PROJECTS_JSON, doc)
+                except (OSError, ValueError, TypeError) as exc:
+                    release_receipt(ledger, ledger_key)
+                    try:
+                        save_receipt_ledger(ledger, _RECEIPT_LEDGER_PATH, write_json=atomic_write_json)
+                    except (OSError, ValueError, TypeError):
+                        # The on-disk claim stays pending; recovery drops it
+                        # because the card never recorded the identity.
+                        LOGGER.warning("Cannot release receipt claim %s after a failed card write", ledger_key)
+                    return {"status": "failed", "reason": str(exc),
+                            "ignored": ignored, "updated_nodes": updated_nodes}
             except (OSError, ValueError, TypeError) as exc:
                 return {"status": "failed", "reason": str(exc),
                         "ignored": ignored, "updated_nodes": updated_nodes}
+            commit_receipt(ledger, ledger_key, workbench_now().isoformat(timespec="seconds"))
+            try:
+                save_receipt_ledger(ledger, _RECEIPT_LEDGER_PATH, write_json=atomic_write_json)
+            except (OSError, ValueError, TypeError) as exc:
+                # The card and the pre-committed claim are already durable, so the
+                # receipt stays applied; recovery finalizes the claim on next load.
+                LOGGER.warning("Receipt %s committed to the card but the ledger finalize failed: %s",
+                               ledger_key, exc)
             result = {
                 "status": "applied",
                 "reason": ("ignored: " + ", ".join(ignored)) if ignored else "",
                 "ignored": ignored,
                 "updated_nodes": list(dict.fromkeys(updated_nodes)),
             }
+            try:
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
+            except (OSError, ValueError, TypeError) as exc:
+                # Derived export only: never fail a card that is already committed.
+                LOGGER.warning("Derived Markdown export failed after receipt commit: %s", exc)
     try:
         sync_projects_to_drive_async()
     except Exception as exc:
