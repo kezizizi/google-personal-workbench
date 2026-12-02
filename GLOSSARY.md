@@ -42,10 +42,6 @@ _Avoid_: Profile
 
 **Data Dir**:
 The installation-isolated directory holding runtime state, logs, credentials, and preferences outside the source checkout.
-
-### WeChat Collection Run
-
-One admitted execution of WeChat collection, including any automatic analysis, application, and brief generation it triggers before returning. It has its own lifecycle and is distinct from the archive and the application receipt it may produce.
 _Avoid_: Workspace root, repo dir
 
 **Trusted Local**:
@@ -106,3 +102,7 @@ _Avoid_: Chat history, training data, fine-tuning
 **WeChat Collector**:
 The in-process routine that pulls selected WeChat conversations and their attachments into the local archive that feeds briefs, proposals, and the Built-in Assistant.
 _Avoid_: Scraper, crawler, bot
+
+**WeChat Collection Run**:
+One admitted execution of WeChat collection, including any automatic analysis, application, and brief generation it triggers before returning; it has its own lifecycle and is distinct from the archive and the application receipt it may produce.
+_Avoid_: Collection job, sync run, scrape
