@@ -14,30 +14,41 @@ failed even though the card was already persisted. This module concentrates
 the card write and the receipt identity into one recoverable unit:
 
 * the identity is claimed (``pending``) *before* the card write, so an
-  interruption between the two leaves the identity already claimed and the
-  next reconciliation skips instead of double-applying;
+  interruption between the two leaves the identity claimed rather than lost;
+* the card write records the identity inside ``projects.json`` in the same
+  atomic write, so recovery can tell whether the card write landed;
 * a card-write failure releases the claim so a retry may still apply it;
 * after the card write the claim is promoted to ``pending`` -> ``entries``;
   a failure there is logged but never reported as a failed reconciliation,
-  because both the card and the pre-committed claim are already durable;
+  because both the card and the recorded identity are already durable;
 * Markdown export errors are warnings, never failures.
 
-Recovery is implicit and idempotent: loading the ledger finalizes any claim
-stranded by an interruption into ``entries`` (at-most-once), and the caller
-holds :data:`PUBLICATION_LOCK` together with the card state lock for the whole
-transaction.
+Recovery is implicit and idempotent. Loading the ledger reconciles every claim
+stranded by an interruption against the identities recorded in the card:
+a claim whose card write landed is promoted into ``entries`` (at-most-once),
+and a claim whose card write never landed is dropped so the receipt is
+retried instead of being silently lost. Failing to persist that recovery is
+safe: the claim stays ``pending`` on disk and is re-derived from the same card
+evidence on the next load, and it is never promoted without that evidence.
+The caller holds :data:`PUBLICATION_LOCK` with the card state lock for the
+whole transaction.
 """
 
 from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Iterable, Optional, Set
 
 from storage import atomic_write_json, load_json
 
 RECEIPT_LEDGER_VERSION = 1
 RECEIPT_LEDGER_LIMIT = 1000
+
+# Receipt identities recorded inside ``projects.json``, committed by the same
+# atomic write as the Action Card. This is the evidence recovery needs to tell
+# a stranded claim whose card write landed from one whose card write did not.
+RECEIPT_DOC_FIELD = "receipt_ledger"
 
 # Serializes the read-modify-write of the receipt ledger. Callers hold this
 # together with the card state lock so the card and its receipt identity are
@@ -105,6 +116,30 @@ def receipt_is_claimed(ledger: Dict[str, Any], key: str) -> bool:
     return key in ledger.get("entries", {}) or key in ledger.get("pending", {})
 
 
+def receipt_keys_recorded_in_doc(doc: Any) -> Set[str]:
+    """Return the receipt identities committed alongside the Action Card."""
+    recorded = doc.get(RECEIPT_DOC_FIELD) if isinstance(doc, dict) else None
+    return set(recorded) if isinstance(recorded, dict) else set()
+
+
+def record_receipt_in_doc(
+    doc: Dict[str, Any], key: str, now: Any, *, limit: int = RECEIPT_LEDGER_LIMIT
+) -> None:
+    """Attach the receipt identity to the card so both commit atomically.
+
+    The identity is written in the same ``projects.json`` payload as the card
+    mutation. Recovery therefore only treats a stranded claim as applied when
+    this record actually landed on disk.
+    """
+    recorded = doc.get(RECEIPT_DOC_FIELD)
+    if not isinstance(recorded, dict):
+        recorded = {}
+        doc[RECEIPT_DOC_FIELD] = recorded
+    recorded[key] = now
+    while len(recorded) > limit:
+        recorded.pop(next(iter(recorded)), None)
+
+
 def claim_receipt(ledger: Dict[str, Any], key: str, now: Any) -> None:
     """Record the identity *before* the card write so a crash cannot double-apply."""
     ledger.setdefault("pending", {})[key] = now
@@ -125,29 +160,36 @@ def recover_stranded_claims(
     ledger: Dict[str, Any],
     ledger_path: Path,
     *,
+    applied_keys: Iterable[str] = (),
     write_json: Optional[WriteJson] = None,
 ) -> Dict[str, Any]:
-    """Finalize claims left by an interruption, then return the ledger.
+    """Reconcile claims left by an interruption against the committed card.
 
-    The card write and the claim are separate atomic writes. An interruption
-    between them leaves a ``pending`` entry whose card write may or may not
-    have landed, and the two cases are indistinguishable after restart.
-    At-most-once therefore treats a stranded claim as applied: it is promoted
-    into ``entries`` so the receipt is never applied a second time. Failing to
-    persist the promotion is safe too, because the claim stays ``pending`` on
-    disk and is recovered again on the next load.
+    The claim and the card write are separate atomic writes, so a ``pending``
+    entry whose card write landed is promoted into ``entries`` (at-most-once),
+    while a ``pending`` entry whose card write never landed is dropped so the
+    receipt can be retried instead of being permanently lost. ``applied_keys``
+    carries the identities recorded inside ``projects.json`` -- the evidence
+    that separates the two cases.
+
+    Persisting the recovery is best effort. If the ledger cannot be rewritten,
+    the in-memory view still reflects the decision for this call, and the
+    on-disk claim is re-derived from the same card evidence on the next load.
+    A claim is never promoted without that evidence.
     """
     pending = ledger.get("pending")
     if not isinstance(pending, dict) or not pending:
         return ledger
+    confirmed = set(applied_keys or ())
     entries = ledger.setdefault("entries", {})
-    for key, stamp in pending.items():
-        entries.setdefault(key, stamp)
-    ledger["pending"] = {}
+    for key, stamp in list(pending.items()):
+        if key in confirmed:
+            entries.setdefault(key, stamp)
+        pending.pop(key, None)
     try:
         save_receipt_ledger(ledger, ledger_path, write_json=write_json)
     except (OSError, ValueError, TypeError):
-        # Keep the recovered view in memory; the on-disk pending claim is
-        # still authoritative and will be recovered again after a restart.
+        # Keep the recovered view in memory; the on-disk claim is still
+        # authoritative and will be recovered again after a restart.
         pass
     return ledger

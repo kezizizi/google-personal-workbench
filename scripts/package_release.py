@@ -17,7 +17,7 @@ TEMPLATES = ("config/agent_routing.example.json", "config/dispatch_prompt.md",
              "config/google_config.example.json", "config/wechat.example.json", "config/tools.example.json")
 MODULES = ("action_graph", "agent_catalog", "attachment_binder", "google_oauth", "collect_deadline", "config", "config_kernel", "dispatch_adapters",
            "dispatch_history", "artifact_discovery", "google_health", "google_sync", "llm_protocol", "llm_service",
-           "onboarding", "process_tree", "pty_backend", "session_manager", "wave_orchestrator", "ws_protocol", "server", "storage",
+           "onboarding", "process_tree", "pty_backend", "receipt_publication", "session_manager", "wave_orchestrator", "ws_protocol", "server", "storage",
            "system_picker", "wechat_auto_apply", "wechat_collect_runtime", "wechat_diagnostics", "workbench_mcp")
 STATIC = ("action_canvas.js", "app.js", "icons.js", "index.html", "onboarding.css", "onboarding.js", "styles.css", "time_zone.js")
 PUBLIC_APP = ("workbench/timezones.zip",

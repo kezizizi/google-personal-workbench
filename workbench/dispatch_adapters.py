@@ -43,6 +43,8 @@ from receipt_publication import (
     load_receipt_ledger,
     receipt_identity,
     receipt_is_claimed,
+    receipt_keys_recorded_in_doc,
+    record_receipt_in_doc,
     recover_stranded_claims,
     release_receipt,
     save_receipt_ledger,
@@ -65,10 +67,20 @@ def _receipt_digest(receipt: Dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _receipt_ledger() -> Dict[str, Any]:
-    """Load the durable ledger, finalizing any claim stranded by an interruption."""
+def _receipt_ledger(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Load the ledger, reconciling claims stranded by an interruption.
+
+    A stranded claim is promoted to applied only when the card write that
+    records its identity actually landed in ``projects.json``; otherwise it is
+    dropped so the receipt is retried instead of being permanently lost.
+    """
     ledger = load_receipt_ledger(_RECEIPT_LEDGER_PATH)
-    return recover_stranded_claims(ledger, _RECEIPT_LEDGER_PATH, write_json=atomic_write_json)
+    return recover_stranded_claims(
+        ledger,
+        _RECEIPT_LEDGER_PATH,
+        applied_keys=receipt_keys_recorded_in_doc(doc),
+        write_json=atomic_write_json,
+    )
 
 
 def _clean_receipt_text(value):
@@ -109,14 +121,16 @@ def reconcile_dispatch_receipt(
     result = {"status": "skipped", "reason": "", "ignored": [], "updated_nodes": []}
     with _RECEIPT_LOCK:
         with STATE_LOCK:
-            ledger = _receipt_ledger()
-            if receipt_is_claimed(ledger, ledger_key):
-                return {"status": "skipped", "reason": "receipt already applied",
-                        "ignored": [], "updated_nodes": []}
+            # The card is loaded first because it carries the identities that
+            # recovery uses to confirm whether a stranded claim was applied.
             try:
                 doc = load_json(PROJECTS_JSON) if PROJECTS_JSON.exists() else {"projects": []}
             except (OSError, ValueError, TypeError) as exc:
                 return {"status": "failed", "reason": str(exc),
+                        "ignored": [], "updated_nodes": []}
+            ledger = _receipt_ledger(doc)
+            if receipt_is_claimed(ledger, ledger_key):
+                return {"status": "skipped", "reason": "receipt already applied",
                         "ignored": [], "updated_nodes": []}
             target = next((p for p in doc.get("projects", []) if p.get("id") == project_id), None)
             if target is None:
@@ -187,17 +201,22 @@ def reconcile_dispatch_receipt(
                     target["action_graph"] = graph
                     target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(graph)
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-                # Claim the durable identity before the card write so a restart
-                # between the two skips this receipt instead of applying it twice.
-                claim_receipt(ledger, ledger_key, workbench_now().isoformat(timespec="seconds"))
+                # Claim the durable identity before the card write, then record
+                # it inside the same card payload: a crash between the two is
+                # recovered from that record instead of dropping the receipt.
+                claimed_at = workbench_now().isoformat(timespec="seconds")
+                claim_receipt(ledger, ledger_key, claimed_at)
                 try:
                     save_receipt_ledger(ledger, _RECEIPT_LEDGER_PATH, write_json=atomic_write_json)
+                    record_receipt_in_doc(doc, ledger_key, claimed_at)
                     atomic_write_json(PROJECTS_JSON, doc)
                 except (OSError, ValueError, TypeError) as exc:
                     release_receipt(ledger, ledger_key)
                     try:
                         save_receipt_ledger(ledger, _RECEIPT_LEDGER_PATH, write_json=atomic_write_json)
                     except (OSError, ValueError, TypeError):
+                        # The on-disk claim stays pending; recovery drops it
+                        # because the card never recorded the identity.
                         LOGGER.warning("Cannot release receipt claim %s after a failed card write", ledger_key)
                     return {"status": "failed", "reason": str(exc),
                             "ignored": ignored, "updated_nodes": updated_nodes}
