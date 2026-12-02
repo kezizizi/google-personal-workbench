@@ -16,7 +16,6 @@ from config import DATA_DIR, LOGGER, workbench_now
 from storage import atomic_write_json, load_json
 
 
-_SETTLED = {"done", "failed", "cancelled", "interrupted"}
 _ACTIVE = {"running", "reviewing"}
 _RETRYABLE = {"awaiting_retry", "interrupted"}
 
@@ -160,13 +159,7 @@ class WaveOrchestrator:
             return session["session_id"], None
         except Exception as exc:
             LOGGER.warning("Cannot launch %s for wave %s: %s", agent, wave["wave_id"], exc)
-            return None, {
-                "session_id": None, "agent": agent, "state": "failed", "last_summary": "",
-                "artifacts": [], "receipts": {}, "error": str(exc),
-                "workspace_dir": wave["workspace_dir"],
-                "source_workspace_dir": wave["workspace_dir"],
-                "worktree_dir": None, "merge_status": "not_started",
-            }
+            return None, self.sessions.unstarted_outcome(agent, wave["workspace_dir"], str(exc))
 
     def _launch_stage(self, wave):
         index = wave["current_stage"]
@@ -207,28 +200,6 @@ class WaveOrchestrator:
                             self._reconcile(wave)
                         except Exception:
                             LOGGER.exception("Cannot reconcile dispatch wave %s", wave_id)
-
-    def _result(self, session_id):
-        session = self.sessions.get_session(session_id)
-        if session["state"] not in _SETTLED:
-            return None
-        workspace = Path(session["workspace_dir"]).resolve(strict=False)
-        artifacts = []
-        for artifact in session.get("artifacts") or []:
-            item = dict(artifact)
-            if item.get("path") and not item.get("absolute_path"):
-                item["absolute_path"] = str((workspace / item["path"]).resolve(strict=False))
-            artifacts.append(item)
-        isolated = bool(session.get("isolate_worktree"))
-        merge_status = ("pending_merge" if artifacts else "no_changes") if isolated else "not_isolated"
-        return {
-            **{key: session[key] for key in ("session_id", "agent", "state", "last_summary",
-                                             "receipts", "error", "workspace_dir")},
-            "artifacts": artifacts,
-            "source_workspace_dir": session.get("source_workspace_dir") or str(workspace),
-            "worktree_dir": str(workspace) if isolated else None,
-            "merge_status": merge_status,
-        }
 
     @staticmethod
     def _refresh_tracking(wave):
@@ -286,7 +257,7 @@ class WaveOrchestrator:
     def _reconcile(self, wave):
         stage = wave["stages"][wave["current_stage"]]
         if wave["state"] == "running":
-            results = [self._result(session_id) if session_id else result
+            results = [self.sessions.get_settled_outcome(session_id) if session_id else result
                        for session_id, result in zip(stage["worker_session_ids"], stage["worker_results"])]
             if any(result is None for result in results):
                 return
@@ -307,7 +278,7 @@ class WaveOrchestrator:
             stage["steward_session_id"], stage["steward_result"] = self._start(wave, wave["steward_agent"], prompt)
             self._save(wave)
         if stage["steward_session_id"]:
-            stage["steward_result"] = self._result(stage["steward_session_id"])
+            stage["steward_result"] = self.sessions.get_settled_outcome(stage["steward_session_id"])
         if stage["steward_result"] is None:
             return
         error = self._stage_error(stage)
