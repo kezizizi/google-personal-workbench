@@ -21,7 +21,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from config import PROJECTS_JSON, WECHAT_DIR
+from config import PROJECTS_JSON, WECHAT_DIR, is_protected_subtree
 from storage import atomic_write_json, load_json
 import wechat_collect_runtime as collect_runtime
 
@@ -507,7 +507,7 @@ def latest_receipt() -> Optional[Dict[str, Any]]:
     if not WECHAT_DIR.exists():
         return None
     files = [p for p in WECHAT_DIR.glob(f"*{RECEIPT_SUFFIX}")
-             if p.is_file() and "zhaoqing" not in str(p).lower()]
+             if p.is_file() and not is_protected_subtree(p)]
     if not files:
         return None
     newest = max(files, key=lambda p: p.stat().st_mtime)

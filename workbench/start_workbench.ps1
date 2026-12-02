@@ -31,7 +31,7 @@ if (-not $python) {
 
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    $settings = & $python -X utf8 -c 'import config,json; print(json.dumps(dict(port=config.PORT, mode=config.WORKBENCH_MODE, profile=config.WORKBENCH_PROFILE, google=config.google_available(), google_error=config.GOOGLE_CONFIG_ERROR)))'
+    $settings = & $python -X utf8 -c 'import config,json; print(json.dumps(dict(port=config.PORT, mode=config.WORKBENCH_MODE, profile=config.RUNTIME_PROFILE, google=config.google_available(), google_error=config.GOOGLE_CONFIG_ERROR)))'
     if ($LASTEXITCODE -ne 0) { throw "Unable to load Workbench settings." }
     $settings = $settings | ConvertFrom-Json
 } finally {

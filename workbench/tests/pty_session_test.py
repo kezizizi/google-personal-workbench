@@ -44,7 +44,10 @@ class ArtifactTests(unittest.TestCase):
         from session_manager import SessionManager
 
         with temp_directory() as root:
-            protected = root / "02_INBOX" / "WeChat" / "ZhaoQing"
+            protected = root / "02_INBOX" / "WeChat" / "restricted"
+            guard = patch("config.WECHAT_PROTECTED_SUBTREES", (("restricted",),))
+            guard.start()
+            self.addCleanup(guard.stop)
             descendant = protected / "nested"
             descendant.mkdir(parents=True)
             (descendant / "private.txt").touch()
@@ -340,8 +343,10 @@ class SessionTests(unittest.TestCase):
 
         httpd = WorkbenchServer(("127.0.0.1", 0), WorkbenchHandler)
         httpd.dispatch_runtime = self.manager, WaveOrchestrator(self.manager, self.root)
-        self.enterContext(patch("server.PORT", httpd.server_port))
-        self.enterContext(patch("server.TEST_MODE", False))
+        for target, value in (("server.PORT", httpd.server_port), ("server.TEST_MODE", False)):
+            patcher = patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
 
@@ -357,7 +362,10 @@ class SessionTests(unittest.TestCase):
         from server import CSRF_TOKEN
 
         httpd = self.start_http_server()
-        protected = self.workspace / "02_inbox" / "wechat" / "zhaoqing"
+        protected = self.workspace / "02_inbox" / "wechat" / "restricted"
+        guard = patch("config.WECHAT_PROTECTED_SUBTREES", (("restricted",),))
+        guard.start()
+        self.addCleanup(guard.stop)
         protected.mkdir(parents=True)
         conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=2)
         self.addCleanup(conn.close)

@@ -18,7 +18,6 @@ sys.path.insert(0, str(ROOT / "workbench"))
 sys.path.insert(0, str(ROOT))
 
 os.environ.setdefault("WORKBENCH_MODE", "test")
-os.environ.setdefault("WORKBENCH_PROFILE", "private")
 
 
 class Batch1Tests(unittest.TestCase):
@@ -69,7 +68,7 @@ class Batch1Tests(unittest.TestCase):
             pjson = Path(tmp) / "ACTIVE_PROJECTS.json"
             pjson.write_text(json.dumps({"projects": [proj]}), encoding="utf-8")
             with patch.multiple(
-                server, PORTABLE=True, PROJECTS_JSON=pjson,
+                server, PROJECTS_JSON=pjson,
                 load_local_skills=lambda: [], load_all_attachments=lambda: [],
             ), patch.object(server, "call_llm_with_meta", return_value=(
                 True, json.dumps({"selected_skills": [], "prompt": "一、核心目标\n做\n\n二、事务当前状态与背景\n" + ("x" * 220)}), "MockModel"

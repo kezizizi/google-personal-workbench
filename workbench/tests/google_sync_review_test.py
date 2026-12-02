@@ -313,7 +313,7 @@ class IncrementalFetchTests(unittest.TestCase):
     def _patches(self, cache, fake_run):
         return [
             patch.object(google_sync, "TEST_MODE", False),
-            patch.object(google_sync, "PORTABLE", False),
+            patch.object(google_sync, "GOOGLE_ENABLED", True),
             patch.object(google_sync, "GOOGLE_CACHE", cache),
             patch.object(google_sync, "CALENDARS", list(self.calendars)),
             patch.object(google_sync, "get_gcalendar_bin", return_value="workbench-calendar"),
@@ -446,6 +446,7 @@ class AttachmentDriveTests(unittest.TestCase):
     def _prepare(self, project, upload=True, max_mb=10):
         _write_json(self.projects, {"projects": [project]})
         self._patch(google_sync, "TEST_MODE", False)
+        self._patch(google_sync, "DRIVE_ENABLED", True)
         self._patch(google_sync, "PROJECTS_JSON", self.projects)
         self._patch(google_sync, "get_gdrive_bin", return_value="workbench-drive")
         self._patch(google_sync, "load_all_attachments", return_value=[])
@@ -630,7 +631,6 @@ class OverviewSyncTests(unittest.TestCase):
         with patch.multiple(
             server,
             TEST_MODE=False,
-            PORTABLE=False,
             PROJECTS_JSON=self.projects,
             PROJECTS_MD=self.markdown,
             GOOGLE_CACHE=cache,
@@ -956,6 +956,7 @@ class SourceBackReopenTests(unittest.TestCase):
                 patch.object(google_sync, "PROJECTS_MD", self.markdown), \
                 patch.object(google_sync, "PYTHON_EXE", "python"), \
                 patch.object(google_sync, "GTASKS_CLI", self.root / "gtasks_cli.py"), \
+                patch.object(google_sync, "google_source_available", return_value=True), \
                 patch.object(google_sync, "google_tasks_available", return_value=True), \
                 patch.object(google_sync, "uses_google_oauth", return_value=True), \
                 patch.object(google_sync, "get_gcalendar_bin", return_value=None), \

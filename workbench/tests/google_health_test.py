@@ -72,6 +72,7 @@ class OAuthTests(unittest.TestCase):
         client_id = "fixture.apps.googleusercontent.com"
         bundle = json.dumps({"client_id": client_id, "client_secret": "fixture-secret"})
         with patch.object(google_oauth, "TEST_MODE", False), \
+                patch.object(google_oauth, "GOOGLE_ENABLED", True), \
                 patch.object(google_oauth, "AUTH_GENERATION", 0), \
                 patch.dict(google_oauth.PENDING, clear=True), \
                 patch.object(google_oauth, "credential", return_value=bundle):
@@ -87,6 +88,7 @@ class OAuthTests(unittest.TestCase):
         now = dt.datetime(2026, 12, 1, 8, tzinfo=dt.timezone(dt.timedelta(hours=8)))
         with (
             patch.object(google_oauth, "TEST_MODE", False),
+            patch.object(google_oauth, "GOOGLE_ENABLED", True),
             patch.object(google_oauth, "AUTH_GENERATION", 0),
             patch.dict(google_oauth.PENDING, clear=True),
             patch.dict(google_oauth.TOKENS, clear=True),
@@ -97,6 +99,7 @@ class OAuthTests(unittest.TestCase):
             patch.object(google_oauth, "ensure_calendar", return_value="calendar"),
             patch.object(google_oauth, "ensure_drive", return_value="drive"),
             patch.object(google_oauth, "update_settings"),
+            patch.object(google_oauth, "update_google_flags"),
             patch.object(google_oauth, "save_credential") as save,
         ):
             result = google_oauth.begin({"enabled": True})
@@ -119,6 +122,7 @@ class OAuthTests(unittest.TestCase):
             io.BytesIO(b'{"error":"invalid_grant","error_description":"Token has expired or revoked."}'))
         with (
             patch.object(google_oauth, "TEST_MODE", False),
+            patch.object(google_oauth, "GOOGLE_ENABLED", True),
             patch.object(google_oauth, "AUTH_GENERATION", 0),
             patch.dict(google_oauth.PENDING, clear=True),
             patch.object(google_oauth, "credential", return_value=bundle),
@@ -132,7 +136,8 @@ class OAuthTests(unittest.TestCase):
     def test_adapter_preserves_google_refresh_error(self):
         error = HTTPError("https://oauth2.googleapis.com/token", 400, "Bad Request", {},
                           io.BytesIO(b'{"error":"invalid_grant","error_description":"Token has expired or revoked."}'))
-        with patch.object(google_oauth, "available", return_value=True), \
+        with patch.object(google_oauth, "GOOGLE_ENABLED", True), \
+                patch.object(google_oauth, "available", return_value=True), \
                 patch.dict(google_oauth.TOKENS, clear=True), \
                 patch.object(google_oauth, "credential", return_value=json.dumps({
                     "client_id": "fixture.apps.googleusercontent.com", "client_secret": "fixture-secret",
@@ -207,8 +212,7 @@ class ChannelStateTests(unittest.TestCase):
     def test_snapshot_warns_about_token_age_until_revoked(self):
         bundle = json.dumps({"client_id": "fixture.apps.googleusercontent.com", "client_secret": "fixture-secret",
                              "refresh_token": "fixture-token", "authorized_at": "2026-11-26T00:00:00Z"})
-        with patch.object(google_health, "PORTABLE", True), \
-                patch.object(google_oauth, "credential", return_value=bundle), \
+        with patch.object(google_oauth, "credential", return_value=bundle), \
                 patch.object(google_oauth, "workbench_now", return_value=dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)):
             self.assertIn("In Production", google_health.snapshot()["expiring_soon"]["hint"])
             google_health.record_error("calendar", "invalid_grant")
@@ -322,7 +326,8 @@ class FetchIntegrationTests(unittest.TestCase):
         google_health.forget_all()
 
     def _fetch(self, run_cmd_side_effect):
-        with patch.object(self.gs, "run_cmd", side_effect=run_cmd_side_effect), \
+        with patch.object(self.gs, "GOOGLE_ENABLED", True), \
+             patch.object(self.gs, "run_cmd", side_effect=run_cmd_side_effect), \
              patch.object(self.gs, "get_gcalendar_bin", return_value=None), \
              patch.object(self.gs, "google_tasks_available", return_value=True), \
              patch.object(self.gs, "refresh_proxy_env_if_needed", return_value=None), \
@@ -335,7 +340,7 @@ class FetchIntegrationTests(unittest.TestCase):
 
         _, _, warnings = self._fetch(fake_run)
         self.assertTrue(any(w.startswith("Google Tasks") and "授权已失效" in w for w in warnings), warnings)
-        with patch.object(google_health, "PORTABLE", False), \
+        with patch.object(google_oauth, "bundle_token_status", return_value=None), \
                 patch.object(google_oauth, "credential_names", return_value=()):
             snap = google_health.snapshot()
         self.assertEqual(snap["channels"]["tasks"]["code"], "auth_revoked")

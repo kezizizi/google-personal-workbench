@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[2]
-os.environ.update(WORKBENCH_MODE="test", WORKBENCH_PROFILE="private", WORKBENCH_PORT="19126")
+os.environ.update(WORKBENCH_MODE="test", WORKBENCH_PORT="19126")
 sys.path[:0] = [str(ROOT / "workbench"), str(ROOT)]
 
 import llm_service as llm
@@ -147,15 +147,14 @@ class ProposalTests(unittest.TestCase):
         long_line = "字" * (llm.ANALYSIS_CHUNK_MAX_CHARS + 20)
         self.assertEqual("".join(llm.split_log_chunks(long_line)), long_line)
 
-    def test_portable_keeps_all_candidates_and_normalizes_schedule_values(self):
+    def test_public_keeps_all_candidates_and_normalizes_schedule_values(self):
         rows = [{"summary": f"事项{i}", "due_at": "2031-04-06T10:00:00+08:00"} for i in range(12)]
         rows.extend([
             {"summary": "会议", "kind": "event", "container_name": "个人安排", "start_at": "2031-04-06 10:30",
              "end_at": "2031-04-06 09:00"},
             {"summary": "无效日期", "due_at": "2031-02-30"},
         ])
-        with patch.object(llm, "PORTABLE", True):
-            ok, proposals, error = llm._parse_proposal_payload(json.dumps({"proposals": rows}))
+        ok, proposals, error = llm._parse_proposal_payload(json.dumps({"proposals": rows}))
         self.assertTrue(ok, error)
         self.assertEqual(len(proposals), 14)
         self.assertEqual(proposals[0]["due_at"], "2031-04-06")
@@ -273,7 +272,7 @@ class AssistantTests(unittest.TestCase):
                 raise AssertionError("invalid path was opened")
             return original_open(path, *args, **kwargs)
 
-        for filename in ("zhaoqing/private_wechat_raw.md", "../outside_wechat_raw.md",
+        for filename in ("restricted/private_wechat_raw.md", "../outside_wechat_raw.md",
                          str(self.data / "outside_wechat_raw.md")):
             with self.subTest(filename=filename):
                 tool = {"id": "c1", "type": "function", "function": {

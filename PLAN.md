@@ -1,7 +1,7 @@
 # 谷歌个人工作台（Personal Workbench）总体方案与实施计划
 
 > 创建日期：2026-11-23  
-> 工作区：`e:\Kezi\9-vibecoding\谷歌个人工作台`
+> 工作区：`<repo>`
 
 ---
 
@@ -51,7 +51,7 @@ Google Drive/
 - 在 Antigravity 的 **Plugins Manager** 中连接并登录 `gdrive` 和 `gcalendar` 插件对应的 Google 账号。
 
 ### Phase 1-A：跨 Agent 统一用户画像采集与合并（当前阶段）
-1. 制定统一的 6 维度用户画像采集模板（见 [PROFILE_COLLECTION_TEMPLATE.md](file:///e:/Kezi/9-vibecoding/谷歌个人工作台/00_profile/PROFILE_COLLECTION_TEMPLATE.md)）。
+1. 制定统一的 6 维度用户画像采集模板（见 [PROFILE_COLLECTION_TEMPLATE.md](00_profile/PROFILE_COLLECTION_TEMPLATE.md)）。
 3. 同步盘点本机已有 Skills（`wechat-todo-inspect`、`dangzhibu-*`、`yuanpei-jtfdy-monthly`、`cba-analyzer` 等）补充画像。
 4. 回收各 Agent 返回结果，由 Antigravity 去重消歧，合并生成正式版 `USER_PROFILE.md`、`AGENT_ROUTING.md` 及初始 `ACTIVE_PROJECTS.md/.json`，上传至 Google Drive `Personal_Workbench/00_profile/` 与 `01_state/`。
 

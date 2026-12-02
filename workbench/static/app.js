@@ -223,6 +223,22 @@ async function apiPost(url, body) {
   return data;
 }
 
+// 主面板入口只负责分流到设置面板的「日程与云盘」区，那里有
+// 三个显式动作（推送本机日程 / 拉取 Google 日程 / 推送卡片状态）与回执列表。
+async function openManualSync() {
+  const caps = STATE.overview?.google_capabilities;
+  if (!caps?.enabled) {
+    showToast("Google 未启用，请先在设置中开启", "warn");
+    return;
+  }
+  try {
+    const {openManualSyncSettings} = await import("/onboarding.js");
+    await openManualSyncSettings();
+  } catch {
+    showToast("无法打开手动同步设置，请从设置页进入", "error");
+  }
+}
+
 function getTodayStr() {
   return zonedInput(new Date(), activeTimeZone()).slice(0, 10);
 }
@@ -1703,8 +1719,7 @@ function renderSyncBadge() {
   const warnings = ov.warnings || [];
   const health = ov.google_health || {};
   const actionable = Array.isArray(health.actionable) ? health.actionable : [];
-  const reauth = !ov.test_mode && document.body.dataset.profile !== "private" &&
-    actionable.find((item) => item.action === "/api/setup/google" &&
+  const reauth = !ov.test_mode && actionable.find((item) => item.action === "/api/setup/google" &&
       ["auth_revoked", "auth_required"].includes(item.code));
   const notice = health.expiring_soon;
   const pill = $("btn-sync-pill");
@@ -2602,14 +2617,14 @@ $("btn-scope-clear").addEventListener("click", () => {
 });
 
 $("btn-sync-pill").addEventListener("click", () => triggerManualRefresh($("btn-sync-pill")));
+$("btn-manual-sync").addEventListener("click", openManualSync);
 $("btn-retry-warnings").addEventListener("click", () => triggerManualRefresh($("btn-retry-warnings")));
 $("btn-google-reauth").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   button.disabled = true;
   try {
     if (STATE.overview?.google_health?.bundle_token?.has_client_creds) {
-      const endpoint = document.body.dataset.profile === "private" ? "/api/settings/google-oauth" : "/api/setup/google";
-      const result = await apiPost(endpoint, {enabled: true, reuse_saved: true});
+      const result = await apiPost("/api/setup/google", {enabled: true, reuse_saved: true});
       if (!result.url) throw new Error("Google 授权链接未返回");
       location.assign(result.url);
     } else {
@@ -3781,8 +3796,7 @@ async function refreshChatModelLabel() {
   const label = $("chat-model-label");
   if (!label) return;
   try {
-    const endpoint = document.body.dataset.profile === "private" ? "/api/settings" : "/api/setup";
-    const setup = await (await fetch(endpoint)).json();
+    const setup = await (await fetch("/api/setup")).json();
     const settings = setup.settings || {};
     const provider = settings.builtin_provider || settings.provider;
     if (setup.model_label) {

@@ -10,9 +10,11 @@ import urllib.error
 import urllib.parse as url
 import urllib.request
 import uuid
+from contextvars import ContextVar
 from pathlib import Path
 
-from config import GTASKS_CLI, LOGGER, PORT, PORTABLE, TEST_MODE, workbench_now
+from config import (GOOGLE_ENABLED, GOOGLE_KERNEL_CONFIG, GTASKS_CLI, LOGGER,
+                    PORT, TEST_MODE, google_service_enabled, update_google_flags, workbench_now)
 from onboarding import credential, credential_names, save_credential, settings, update_settings, NoRedirect
 
 SCOPES = {
@@ -25,13 +27,14 @@ ROOTS = {
     "tasks": "https://tasks.googleapis.com/tasks/v1",
     "drive": "https://www.googleapis.com/drive/v3",
 }
-CALLBACK_PATH = "/api/setup/google-callback" if PORTABLE else "/api/settings/google-callback"
+CALLBACK_PATH = "/api/setup/google-callback"
 REDIRECT = f"http://127.0.0.1:{PORT}{CALLBACK_PATH}"
 PENDING = {}
 TOKENS = {}
 CONTAINERS = {}
 LOCK = threading.RLock()
 AUTH_GENERATION = 0
+CALLBACK_AUTH = ContextVar("google_callback_auth", default=None)
 
 
 class GoogleHTTPError(OSError):
@@ -70,10 +73,13 @@ def form(data):
 
 
 def linked(preferences=None, credentials=None):
-    config = settings() if preferences is None else preferences
-    choices = config.get("google", {})
+    """True when a Google OAuth bundle is stored for this Data Dir.
+
+    Whether a specific service may actually run is decided by
+    :func:`available`, which also consults the master and per-service switches.
+    """
     keys = credential_names() if credentials is None else credentials
-    return "google:bundle" in keys and all(choices.get(service) for service in SCOPES)
+    return "google:bundle" in keys
 
 
 def _saved_bundle():
@@ -115,9 +121,19 @@ def bundle_token_status():
 
 
 def available(service):
+    """Whether outbound calls for one Google service are allowed right now.
+
+    Requires the master switch, that service's own switch, a linked OAuth
+    bundle, and a non-local schedule mode. With ``google.enabled=true`` but all
+    three service switches off this returns False for every service, so the
+    integration makes zero outbound requests while keeping credentials.
+    """
+    if service not in SCOPES or TEST_MODE or not GOOGLE_ENABLED:
+        return False
+    if not google_service_enabled(service):
+        return False
     config = settings()
-    return (not TEST_MODE and service in SCOPES
-            and config.get("schedule_mode") != "local" and linked(config))
+    return config.get("schedule_mode") != "local" and linked(config)
 
 
 def container_rows(service, read, *, refresh=False, cached_only=False):
@@ -159,10 +175,35 @@ def disable():
         PENDING.clear()
         TOKENS.clear()
         CONTAINERS.clear()
-        update_settings(google={}, schedule_mode="local")
-        save_credential("google:bundle", "")
-        for service in SCOPES:
-            save_credential(f"google:{service}", "")
+        update_google_flags(enabled=False)
+
+
+def _service_switches():
+    """Read the raw per-service switches, independent of the master switch.
+
+    OAuth may start while ``google.enabled=false``; the master switch is only
+    flipped on by a successful callback. Per-service intent therefore has to be
+    read from the stored switches directly, not through the master gate.
+    """
+    return {name: bool(isinstance(GOOGLE_KERNEL_CONFIG.get(name), dict)
+                       and GOOGLE_KERNEL_CONFIG[name].get("enabled"))
+            for name in SCOPES}
+
+
+def _requested_services(body):
+    """Preserve stored switches unless the attempt explicitly overrides them."""
+    current = _service_switches()
+    requested = body.get("services") if isinstance(body.get("services"), dict) else {}
+    return {name: requested[name] if type(requested.get(name)) is bool else current[name]
+            for name in SCOPES}
+
+
+def _scope_names(services):
+    """Calendar/Tasks are part of every consent; Drive is opt-in."""
+    names = ["calendar", "tasks"]
+    if services.get("drive"):
+        names.append("drive")
+    return names
 
 
 def begin(body):
@@ -172,6 +213,9 @@ def begin(body):
         return {}
     if body.get("enabled") is not True:
         raise ValueError("请选择授权或断开 Google 服务。")
+    # Starting OAuth is a local URL build, not an outbound Google request, so it
+    # is allowed while the master switch is still off. Only finish() persists
+    # enabled=True after the callback and container setup succeed.
     if TEST_MODE:
         raise ValueError("隔离预览禁用 Google 授权。")
     if "client" in body:
@@ -188,14 +232,17 @@ def begin(body):
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     with LOCK:
+        services = _requested_services(body)
         now = time.monotonic()
         AUTH_GENERATION += 1
         PENDING.clear()
         PENDING[state] = {"expires": now + 600, "generation": AUTH_GENERATION, "client_id": client_id,
-                          "client_secret": secret, "verifier": verifier}
+                          "client_secret": secret, "verifier": verifier, "services": services,
+                          "initial_services": _service_switches(),
+                          "initial_enabled": GOOGLE_KERNEL_CONFIG["enabled"]}
     return {"url": "https://accounts.google.com/o/oauth2/v2/auth?" + url.urlencode({
         "client_id": client_id, "redirect_uri": REDIRECT, "response_type": "code",
-        "scope": " ".join(SCOPES.values()),
+        "scope": " ".join(SCOPES[name] for name in _scope_names(services)),
         "access_type": "offline", "prompt": "consent",
         "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
     })}
@@ -207,6 +254,7 @@ def finish(query):
         attempt = PENDING.pop(query.get("state", [""])[0], None)
     if not attempt or attempt["expires"] <= time.monotonic() or not query.get("code"):
         return False
+    requested = attempt["services"]
     creds = {key: attempt[key] for key in ("client_id", "client_secret")}
     try:
         response = form(dict(creds, grant_type="authorization_code", redirect_uri=REDIRECT,
@@ -216,23 +264,41 @@ def finish(query):
         with LOCK:
             if attempt["generation"] != AUTH_GENERATION:
                 return False
-            if "scope" in response and not set(SCOPES.values()) <= set(response["scope"].split()):
+            required_scopes = {SCOPES[name] for name in _scope_names(requested)}
+            if "scope" in response and not required_scopes <= set(response["scope"].split()):
                 return False
-            preferred_tasks = list_items("tasks", "/users/@me/lists", token=access)
-            if not preferred_tasks:
-                preferred_tasks = [call("tasks", "POST", "/users/@me/lists",
-                                        payload={"title": "Personal Workbench"}, token=access)]
-            choices = {"calendar": ensure_calendar(access), "tasks": preferred_tasks[0]["id"],
-                       "drive": ensure_drive(access)}
-            if not all(choices.values()):
+            current = _service_switches()
+            if (current != attempt["initial_services"]
+                    or GOOGLE_KERNEL_CONFIG["enabled"] != attempt["initial_enabled"]):
+                return False
+            existing = settings().get("google")
+            choices = dict(existing) if isinstance(existing, dict) else {}
+            active = {name for name, enabled in requested.items() if enabled}
+            callback = CALLBACK_AUTH.set((access, active))
+            try:
+                if "calendar" in active:
+                    choices["calendar"] = ensure_calendar(access)
+                if "tasks" in active:
+                    preferred_tasks = list_items("tasks", "/users/@me/lists", token=access)
+                    if not preferred_tasks:
+                        preferred_tasks = [call("tasks", "POST", "/users/@me/lists",
+                                                payload={"title": "Personal Workbench"}, token=access)]
+                    choices["tasks"] = preferred_tasks[0]["id"]
+                if "drive" in active:
+                    choices["drive"] = ensure_drive(access)
+            finally:
+                CALLBACK_AUTH.reset(callback)
+            if not all(choices.get(name) for name in active):
                 return False
             expires = time.monotonic() + int(response.get("expires_in", 3600)) - 60
             creds["authorized_at"] = workbench_now().astimezone(dt.timezone.utc).isoformat(timespec="seconds")
             save_credential("google:bundle", json.dumps(creds))
             update_settings(google=choices, schedule_mode="google")
+            update_google_flags(enabled=True, service_enabled=requested)
             AUTH_GENERATION += 1
             CONTAINERS.clear()
-            TOKENS.update({service: (access, expires) for service in SCOPES})
+            TOKENS.clear()
+            TOKENS.update({service: (access, expires) for service in active})
     except GoogleHTTPError as exc:
         # Surface invalid_grant on one-click reauth instead of collapsing to
         # /?google=failed: record the diagnosis for /api/overview.
@@ -263,6 +329,9 @@ def access_token(service):
 
 
 def call(service, method, path, params=None, payload=None, token=None, raw=False, media=None):
+    callback = CALLBACK_AUTH.get()
+    if not (callback and token == callback[0] and service in callback[1]) and not available(service):
+        raise ValueError("Google service is disabled.")
     host = ROOTS[service]
     headers = {"Authorization": f"Bearer {token or access_token(service)}"}
     if media is not None:
