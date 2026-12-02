@@ -29,9 +29,9 @@ from config import (
     workbench_now,
 )
 from action_graph import (
-    append_handoff_to_graph,
-    normalize_action_graph,
-    project_graph_to_legacy_fields,
+    patch_scoped_graph,
+    read_card_graph,
+    store_card_graph,
 )
 from dispatch_history import read_dispatch_history, record_dispatch_history
 from google_sync import sync_projects_to_drive_async
@@ -83,15 +83,6 @@ def _receipt_ledger(doc: Dict[str, Any]) -> Dict[str, Any]:
     )
 
 
-def _clean_receipt_text(value):
-    return re.sub(r"[\W_]+", "", str(value or "").lower(), flags=re.UNICODE)
-
-
-def _same_text(left: str, right: str) -> bool:
-    clean = _clean_receipt_text(left)
-    return bool(clean) and clean == _clean_receipt_text(right)
-
-
 def reconcile_dispatch_receipt(
     project_id: str,
     receipt: Dict[str, Any],
@@ -140,48 +131,21 @@ def reconcile_dispatch_receipt(
             next_action = str(receipt.get("next_action") or "").strip()
             blocker = str(receipt.get("blocker") or "").strip()
             selected = {str(node_id) for node_id in selected_node_ids or ()}
-            graph = normalize_action_graph(
-                target.get("action_graph"), target.get("next_actions"), target.get("blockers"),
-            )
+            graph = {}
             touched = False
             updated_nodes = []
             ignored = []
             try:
-                if blocker and blocker not in {"无", "暂无"}:
-                    candidates = [node for node in graph["nodes"]
-                                  if node["id"] in selected and node.get("status") != "done"]
-                    if not candidates:
-                        candidates = [node for node in graph["nodes"] if node["id"] in selected]
-                    if selected and candidates:
-                        node = max(candidates, key=lambda item: len(
-                            set(_clean_receipt_text(item["text"])) & set(_clean_receipt_text(blocker))
-                        ))
-                        if not any(_same_text(part, blocker) for part in node.get("blocker", "").split("；")):
-                            node["blocker"] = "；".join(filter(None, [node.get("blocker"), blocker]))
-                            touched = True
-                            updated_nodes.append(node["id"])
-                    elif selected:
-                        ignored.append("blocker")
-                    else:
-                        before_ids = {item["id"] for item in graph["nodes"]}
-                        before_graph = json.dumps(graph, ensure_ascii=False, sort_keys=True)
-                        new_graph = append_handoff_to_graph(graph, None, blocker)
-                        if json.dumps(new_graph, ensure_ascii=False, sort_keys=True) != before_graph:
-                            graph = new_graph
-                            touched = True
-                            updated_nodes.extend(item["id"] for item in graph["nodes"]
-                                                 if item["id"] not in before_ids)
-                if next_action and next_action not in {"无", "暂无"}:
-                    if selected:
-                        # A scoped receipt may not create nodes or edges outside
-                        # the selected steps (PRODUCT_SPEC 5.2).
-                        ignored.append("next_action")
-                    elif not any(_same_text(node["text"], next_action) for node in graph["nodes"]):
-                        before_ids = {item["id"] for item in graph["nodes"]}
-                        graph = append_handoff_to_graph(graph, next_action, None)
-                        touched = True
-                        updated_nodes.extend(item["id"] for item in graph["nodes"]
-                                             if item["id"] not in before_ids)
+                patch = patch_scoped_graph(
+                    read_card_graph(target),
+                    blocker=blocker,
+                    next_action=next_action,
+                    selected_ids=selected,
+                )
+                graph = patch["graph"]
+                touched = patch["touched"]
+                updated_nodes = patch["updated_nodes"]
+                ignored = patch["ignored"]
                 progress_applied = False
                 if progress and progress not in {"无", "暂无"}:
                     entry = f"[{actor}] {progress}"
@@ -198,8 +162,7 @@ def reconcile_dispatch_receipt(
                 if target.get("status") in {"in_progress", "pending", "blocked", "needs_decision"}:
                     target["status"] = "needs_verification"
                 if touched:
-                    target["action_graph"] = graph
-                    target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(graph)
+                    store_card_graph(target, graph)
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 # Claim the durable identity before the card write, then record
                 # it inside the same card payload: a crash between the two is
@@ -220,7 +183,9 @@ def reconcile_dispatch_receipt(
                         LOGGER.warning("Cannot release receipt claim %s after a failed card write", ledger_key)
                     return {"status": "failed", "reason": str(exc),
                             "ignored": ignored, "updated_nodes": updated_nodes}
-            except (OSError, ValueError, TypeError) as exc:
+            except Exception as exc:
+                # ADR 0007: every reconciliation attempt reports applied,
+                # skipped, or failed instead of leaking an unexpected error.
                 return {"status": "failed", "reason": str(exc),
                         "ignored": ignored, "updated_nodes": updated_nodes}
             commit_receipt(ledger, ledger_key, workbench_now().isoformat(timespec="seconds"))
