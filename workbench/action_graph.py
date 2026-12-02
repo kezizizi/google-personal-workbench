@@ -185,6 +185,11 @@ def _norm_text(text: str) -> str:
     return re.sub(r"[\W_]+", "", (text or "").lower(), flags=re.UNICODE)
 
 
+def _same_text(left: str, right: str) -> bool:
+    clean = _norm_text(left)
+    return bool(clean) and clean == _norm_text(right)
+
+
 def _next_position(nodes: List[Dict[str, Any]]) -> Tuple[int, int]:
     occupied = [(int(n.get("x", 0)), int(n.get("y", 0)), int(n.get("w", 216))) for n in nodes]
     row = 0
@@ -377,3 +382,208 @@ def format_graph_summary(graph: Dict[str, Any]) -> Dict[str, Any]:
     arrows = {"arrow": "→", "dashed": "⇢", "bi_arrow": "⇄", "line": "—"}
     relations = ["%s %s %s%s" % (by_id[e["from"]], arrows[e["style"]], by_id[e["to"]], "（%s）" % e["label"] if e.get("label") else "") for e in graph.get("edges", []) if e["from"] in by_id and e["to"] in by_id]
     return {"steps_text": steps, "relations_text": relations, "summary_for_llm": json.dumps({"steps": steps, "relations": relations}, ensure_ascii=False, separators=(",", ":"))}
+
+
+# --- Action Card graph interface -------------------------------------------------
+# Every card mutation goes through these helpers so normalization, unreadable-graph
+# fallback, explicit clearing, and `next_actions`/`blockers` projection stay in one
+# place. Callers keep their own authorization checks (User Confirmation, Dispatch
+# scope) before calling in.
+
+
+def read_card_graph(card: Dict[str, Any], *, allow_empty_graph: bool = False) -> Dict[str, Any]:
+    """Normalize a card's stored graph, falling back to its projected lists."""
+    if not isinstance(card, dict):
+        card = {}
+    return normalize_action_graph(
+        card.get("action_graph"),
+        card.get("next_actions"),
+        card.get("blockers"),
+        allow_empty_graph=allow_empty_graph,
+    )
+
+
+def store_card_graph(card: Dict[str, Any], graph: Dict[str, Any]) -> Dict[str, Any]:
+    """Store an already-normalized graph and project the canonical card lists."""
+    card["action_graph"] = graph
+    card["next_actions"], card["blockers"] = project_graph_to_legacy_fields(graph)
+    return graph
+
+
+def initialize_card_graph(card: Dict[str, Any]) -> Dict[str, Any]:
+    """Materialize a new card's legacy lists into its step graph."""
+    next_actions = card.get("next_actions")
+    blockers = card.get("blockers")
+    graph = materialize_graph_from_legacy(
+        next_actions if isinstance(next_actions, list) else [],
+        blockers if isinstance(blockers, list) else [],
+    )
+    return store_card_graph(card, graph)
+
+
+def apply_card_graph_edit(
+    card: Dict[str, Any],
+    body: Dict[str, Any],
+    *,
+    strict: bool = False,
+    allow_empty_graph: Optional[bool] = None,
+) -> Optional[Dict[str, Any]]:
+    """Apply the graph-related fields of a card upsert in their documented order.
+
+    Precedence is ``action_graph`` > ``node_updates`` > ``next_actions``/``blockers``.
+    An unreadable graph keeps the stored nodes, then the incoming legacy lists, then
+    the card's lists; an explicit clear (``allow_empty_graph``) is never refilled.
+    Returns ``None`` when the body carries no graph field.
+    """
+    if not isinstance(body, dict):
+        return None
+    if "action_graph" in body:
+        raw_graph = body["action_graph"]
+        allow_empty = allow_empty_graph if allow_empty_graph is not None else (
+            body.get("allow_empty_graph") is True
+            or (isinstance(raw_graph, dict) and raw_graph.get("allow_empty_graph") is True)
+        )
+        graph = normalize_action_graph(raw_graph, allow_empty_graph=True)
+        if not graph["nodes"] and not allow_empty:
+            existing = normalize_action_graph(card.get("action_graph"))
+            if existing["nodes"]:
+                graph = existing
+            else:
+                legacy = {}
+                for field in ("next_actions", "blockers"):
+                    incoming = body.get(field)
+                    cleaned = [str(value).strip() for value in incoming
+                               if str(value).strip()] if isinstance(incoming, list) else []
+                    legacy[field] = cleaned or card.get(field) or []
+                graph = materialize_graph_from_legacy(**legacy, updated_at=graph["updated_at"])
+        return store_card_graph(card, graph)
+    if "node_updates" in body and isinstance(body["node_updates"], list):
+        graph = apply_node_updates(
+            card.get("action_graph"),
+            body["node_updates"],
+            strict=strict,
+            fallback_next=card.get("next_actions"),
+            fallback_blockers=card.get("blockers"),
+        )
+        return store_card_graph(card, graph)
+    incoming_next = body.get("next_actions")
+    incoming_blockers = body.get("blockers")
+    if isinstance(incoming_next, list) or isinstance(incoming_blockers, list):
+        graph = reconcile_legacy_updates_into_graph(
+            card.get("action_graph"),
+            next_actions=incoming_next if isinstance(incoming_next, list) else None,
+            blockers=incoming_blockers if isinstance(incoming_blockers, list) else None,
+            replace_next=isinstance(incoming_next, list),
+            replace_blockers=isinstance(incoming_blockers, list),
+            fallback_next=card.get("next_actions"),
+            fallback_blockers=card.get("blockers"),
+        )
+        return store_card_graph(card, graph)
+    return None
+
+
+def append_handoff_to_card(
+    card: Dict[str, Any],
+    next_action: Optional[str],
+    blocker: Optional[str],
+) -> Dict[str, Any]:
+    """Append a handoff's next action and blocker, then project the card lists."""
+    graph = append_handoff_to_graph(read_card_graph(card), next_action, blocker)
+    return store_card_graph(card, graph)
+
+
+def update_card_blockers(
+    card: Dict[str, Any],
+    blockers: List[str],
+    *,
+    merge: bool = False,
+) -> Dict[str, Any]:
+    """Replace (or append to) the card's blockers through the step graph."""
+    graph = read_card_graph(card)
+    desired = list(blockers or [])
+    if merge:
+        _, existing = project_graph_to_legacy_fields(graph)
+        desired = existing + desired
+    graph = reconcile_legacy_updates_into_graph(
+        graph, blockers=desired, replace_blockers=True,
+    )
+    return store_card_graph(card, graph)
+
+
+def merge_card_action_graph(
+    merged_card: Dict[str, Any],
+    local_card: Dict[str, Any],
+    remote_card: Dict[str, Any],
+    local_ts: float,
+    remote_ts: float,
+) -> Optional[Dict[str, Any]]:
+    """Merge two cards' graphs and project the result onto the merged card."""
+    graph, _next_actions, _blockers = merge_action_graphs(
+        local_card, remote_card, local_ts, remote_ts,
+    )
+    if graph is not None:
+        store_card_graph(merged_card, graph)
+    return graph
+
+
+def patch_scoped_graph(
+    graph: Dict[str, Any],
+    *,
+    blocker: str = "",
+    next_action: str = "",
+    selected_ids: Any = (),
+) -> Dict[str, Any]:
+    """Apply a Dispatch Receipt to selected steps only.
+
+    A scoped patch patches existing selected nodes and never creates nodes or edges
+    outside the selection; an unscoped receipt may append them. The caller retains
+    the scope decision and the durable receipt ledger.
+    """
+    graph = normalize_action_graph(graph)
+    selected = {str(node_id) for node_id in selected_ids or ()}
+    touched = False
+    updated_nodes: List[str] = []
+    ignored: List[str] = []
+    blocker = (blocker or "").strip()
+    next_action = (next_action or "").strip()
+    if blocker and blocker not in {"无", "暂无"}:
+        candidates = [node for node in graph["nodes"]
+                      if node["id"] in selected and node.get("status") != "done"]
+        if not candidates:
+            candidates = [node for node in graph["nodes"] if node["id"] in selected]
+        if selected and candidates:
+            node = max(candidates, key=lambda item: len(
+                set(_norm_text(item["text"])) & set(_norm_text(blocker))
+            ))
+            if not any(_same_text(part, blocker) for part in node.get("blocker", "").split("；")):
+                node["blocker"] = "；".join(filter(None, [node.get("blocker"), blocker]))
+                touched = True
+                updated_nodes.append(node["id"])
+        elif selected:
+            ignored.append("blocker")
+        else:
+            before_ids = {item["id"] for item in graph["nodes"]}
+            before_graph = json.dumps(graph, ensure_ascii=False, sort_keys=True)
+            new_graph = append_handoff_to_graph(graph, None, blocker)
+            if json.dumps(new_graph, ensure_ascii=False, sort_keys=True) != before_graph:
+                graph = new_graph
+                touched = True
+                updated_nodes.extend(item["id"] for item in graph["nodes"]
+                                     if item["id"] not in before_ids)
+    if next_action and next_action not in {"无", "暂无"}:
+        if selected:
+            # A scoped receipt may not create nodes or edges outside the selected
+            # steps (PRODUCT_SPEC 5.2).
+            ignored.append("next_action")
+        elif not any(_same_text(node["text"], next_action) for node in graph["nodes"]):
+            before_ids = {item["id"] for item in graph["nodes"]}
+            graph = append_handoff_to_graph(graph, next_action, None)
+            touched = True
+            updated_nodes.extend(item["id"] for item in graph["nodes"]
+                                 if item["id"] not in before_ids)
+    return {
+        "graph": graph,
+        "touched": touched,
+        "updated_nodes": list(dict.fromkeys(updated_nodes)),
+        "ignored": ignored,
+    }

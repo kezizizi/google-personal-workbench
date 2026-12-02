@@ -18,9 +18,9 @@ from typing import Any, Dict, Iterator, List, Optional, TextIO
 
 from action_graph import (
     format_graph_summary,
-    merge_action_graphs,
-    normalize_action_graph,
+    merge_card_action_graph,
     project_graph_to_legacy_fields,
+    read_card_graph,
 )
 
 from collect_deadline import bounded_lock, checkpoint, remaining
@@ -413,8 +413,8 @@ def render_projects_markdown(data: Dict[str, Any]) -> str:
             lines.append(f"- **目标**：{p['goal']}")
         comp = p.get("completed") or []
         lines.append(f"- **已完成进展**：{'；'.join(comp) if comp else '暂无'}")
-        graph = normalize_action_graph(p.get("action_graph"), p.get("next_actions"), p.get("blockers"))
-        projected_next, projected_blockers = project_graph_to_legacy_fields(graph)
+        graph = read_card_graph(p)
+        _, projected_blockers = project_graph_to_legacy_fields(graph)
         graph_summary = format_graph_summary(graph)
         active_steps = [step for step in graph_summary["steps_text"] if "|已完成]" not in step]
         if active_steps:
@@ -530,11 +530,7 @@ def merge_projects_docs(
         merged = dict(rp)
         lp = local_by_id.get(pid)
         if lp:
-            graph, projected_next, projected_blockers = merge_action_graphs(lp, rp, local_ts, remote_ts)
-            if graph is not None:
-                merged["action_graph"] = graph
-                merged["next_actions"] = projected_next
-                merged["blockers"] = projected_blockers
+            merge_card_action_graph(merged, lp, rp, local_ts, remote_ts)
             r_comp = list(merged.get("completed") or [])
             for item in lp.get("completed") or []:
                 if item not in r_comp:
