@@ -21,7 +21,7 @@ if str(WORKBENCH_DIR) not in sys.path:
 
 from action_graph import apply_node_updates, project_graph_to_legacy_fields  # noqa: E402
 from config import (COMPILED, DATA_DIR, FROZEN, PORT, PROJECTS_JSON, PROJECTS_MD,
-                    STATE_LOCK, WORKBENCH_PROFILE, workbench_now)  # noqa: E402
+                    STATE_LOCK, RUNTIME_PROFILE, workbench_now)  # noqa: E402
 from dispatch_history import read_dispatch_history
 from llm_service import build_scoped_dispatch_context  # noqa: E402
 from storage import atomic_write_json, atomic_write_text, load_json, render_projects_markdown  # noqa: E402
@@ -129,7 +129,7 @@ def _http_upsert(fields: Dict[str, Any]) -> Dict[str, Any] | None:
         if isinstance(exc.reason, ConnectionRefusedError):
             return None
         raise
-    if health.get("ok") is not True or health.get("profile") != WORKBENCH_PROFILE or health.get("port") != PORT:
+    if health.get("ok") is not True or health.get("profile") != RUNTIME_PROFILE or health.get("port") != PORT:
         raise ValueError("Workbench health response does not match this MCP instance")
     with opener.open(base + "/", timeout=3) as response:
         token = re.search(rb'<meta name="workbench-csrf" content="([^"]+)">', response.read())
@@ -264,7 +264,6 @@ def mcp_client_config() -> Dict[str, Any]:
                 "command": sys.executable,
                 "args": ["--mcp"] if FROZEN or COMPILED else [str(Path(__file__).resolve())],
                 "env": {
-                    "WORKBENCH_PROFILE": WORKBENCH_PROFILE,
                     "WORKBENCH_DATA_DIR": str(DATA_DIR),
                     "WORKBENCH_PORT": str(PORT),
                 },

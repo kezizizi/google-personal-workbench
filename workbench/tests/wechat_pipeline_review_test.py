@@ -16,7 +16,7 @@
 7. probe_wechat_runtime 遇到多行 Traceback 时提取末行真实异常，而不是只截到
    <frozen runpy> 头部。
 
-全部使用合成数据，落在隔离测试目录，不读取 02_inbox/wechat/示例7/。
+全部使用合成数据，落在隔离测试目录，不读取 02_inbox/wechat/restricted/。
 """
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertTrue(namespace.no_advance)
         # 未显式传 no_bind 时，默认跟随 scheduled_auto_bind（这里为 True -> no_bind=False）。
         self.assertFalse(namespace.no_bind)
-        expected_no_upload = True if config.PORTABLE else not onboarding.GOOGLE_ENABLED
+        expected_no_upload = not config.DRIVE_ENABLED
         self.assertEqual(namespace.no_upload, expected_no_upload)
 
         # 显式布尔值覆盖设置默认值。
@@ -141,9 +141,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertNotIn("No module named", output + error)
         self.assertNotIn("scripts", output + error)
 
-    def test_collect_wechat_portable_always_disables_upload(self):
-        if not config.PORTABLE:
-            self.skipTest("portable-only assertion")
+    def test_collect_wechat_disables_upload_when_drive_is_off(self):
         captured = {}
 
         def fake_run(namespace):
@@ -153,13 +151,12 @@ class WechatPipelineReviewTests(unittest.TestCase):
 
         onboarding.update_settings(wechat=True)
         with patch.object(collector, "_run_collection", side_effect=fake_run), \
-                patch.object(onboarding, "GOOGLE_ENABLED", True):
+                patch.object(onboarding, "GOOGLE_ENABLED", True), \
+                patch.object(onboarding, "DRIVE_ENABLED", False):
             onboarding.collect_wechat(allow_in_test=True)
         self.assertTrue(captured["namespace"].no_upload)
 
-    def test_private_profile_honours_google_enabled_for_upload(self):
-        if config.PORTABLE:
-            self.skipTest("private-only assertion")
+    def test_collect_wechat_allows_upload_only_when_drive_is_on(self):
         captured = {}
 
         def fake_run(namespace):
@@ -169,7 +166,8 @@ class WechatPipelineReviewTests(unittest.TestCase):
 
         onboarding.update_settings(wechat=True)
         with patch.object(collector, "_run_collection", side_effect=fake_run), \
-                patch.object(onboarding, "GOOGLE_ENABLED", True):
+                patch.object(onboarding, "GOOGLE_ENABLED", True), \
+                patch.object(onboarding, "DRIVE_ENABLED", True):
             onboarding.collect_wechat(allow_in_test=True)
         self.assertFalse(captured["namespace"].no_upload)
 
@@ -195,7 +193,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertEqual(namespace.hours, 48)
         self.assertTrue(namespace.no_advance)
         self.assertFalse(namespace.since_last)
-        self.assertEqual(namespace.no_bind, config.PORTABLE)
+        self.assertTrue(namespace.no_bind)
         self.assertEqual(Path(namespace.config), onboarding.wechat_config_path())
         status, body = handler.send_json.call_args.args
         self.assertEqual(status, 200)

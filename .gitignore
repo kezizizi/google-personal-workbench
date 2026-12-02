@@ -46,6 +46,10 @@ credentials*.json
 !/config/
 /config/*
 !/config/google_config.example.json
+!/config/workbench.example.json
+!/config/google.example.json
+!/config/wechat.example.json
+!/config/tools.example.json
 !/config/agent_routing.example.json
 !/config/dispatch_prompt.md
 !/marketing/
@@ -79,5 +83,3 @@ credentials*.json
 !/skills/
 !/skills/workbench-ops/
 !/skills/workbench-ops/SKILL.md
-
-/scripts/GEMINI_DAILY_BRIEF_SOP.md

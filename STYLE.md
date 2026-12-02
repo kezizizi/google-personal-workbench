@@ -471,7 +471,7 @@ python3.12 workbench/tests/smoke_test.py
 
 看到最后一行 `SMOKE_TEST_ALL_PASSED` 再提交。
 
-- 解释器写 `python3.12`（本机 `C:\Users\gzk16\.local\bin\python3.12.exe`）：本机默认的 `python` 是 3.9.13，两个解释器对这轮自测的实际差别见 DEVELOPMENT.md 第 6 节，不要想当然。
+- 解释器写 `python3.12`（本机可用的 CPython 3.12+，路径以本机安装为准，不写死开发者目录）：本机默认的 `python` 是 3.9.13，两个解释器对这轮自测的实际差别见 DEVELOPMENT.md 第 6 节，不要想当然。
 - 两个终端**都必须**设 `WORKBENCH_MODE=test`：测试脚本自己要按这个变量解析数据目录，不设的话它会去动正式的数据目录，第 7 项直接失败。
 - `WORKBENCH_TEST_ALLOW_LLM=1` 是给测试实例开"允许本地生成派单提示词"的开关，不设的话第 6 项那个接口回 403。
 - **不要**在任务分支用 `WORKBENCH_MODE=production`，也不要用 19065。

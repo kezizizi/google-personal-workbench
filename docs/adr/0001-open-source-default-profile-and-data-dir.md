@@ -1,6 +1,6 @@
 # 1. Open-source default profile and isolated data directory
 
-Status: accepted
+Status: superseded by ADR-0008
 
 Decouple runtime profile selection from portable packaging. A fresh source checkout defaults to the open-source guided profile (`portable`) and stores runtime state in `WORKBENCH_DATA_DIR` or `~/.personal-workbench`. The in-place profile (`private`) remains an explicit opt-in via `WORKBENCH_PROFILE=private` or `WORKBENCH_PRIVATE=1`. The legacy `WORKBENCH_PROFILE=commercial` value selects the portable profile, as does the default used by existing `WORKBENCH_COMMERCIAL=1` installations.
 

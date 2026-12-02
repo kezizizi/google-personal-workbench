@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -17,6 +18,9 @@ else:
     from workspace_temp import temp_directory
 
 ROOT = Path(__file__).resolve().parents[2]
+PERSONAL_IDENTIFIER = re.compile(
+    r"(?i)\b(?:wxid_[a-z0-9_-]{3,}|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})\b"
+)
 
 
 def request(port, path, payload=None, csrf_token=None):
@@ -44,13 +48,16 @@ class DefaultProfile(unittest.TestCase):
             shutil.copytree(ROOT / "workbench", checkout / "workbench",
                             ignore=shutil.ignore_patterns("__pycache__", "tests"))
             shutil.copytree(ROOT / "scripts", checkout / "scripts",
-                            ignore=shutil.ignore_patterns("__pycache__", "wechat_config.json",
-                                                          "GEMINI_DAILY_BRIEF_SOP.md"))
+                            ignore=shutil.ignore_patterns("__pycache__", "wechat_config.json"))
             before = set(checkout.rglob("*"))
             env = {key: value for key, value in os.environ.items()
                    if key.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP"}}
             # Use an empty search directory so host-installed tools stay out of the fixture.
             env.update(HOME=str(home), USERPROFILE=str(home), PATH=str(home))
+            # Keep acceptance fixtures away from the protected production port.
+            with socket.socket() as reservation:
+                reservation.bind(("127.0.0.1", 0))
+                env["WORKBENCH_PORT"] = str(reservation.getsockname()[1])
             log = root / "server.log"
             with log.open("wb") as output, subprocess.Popen(
                 [sys.executable, "workbench/server.py"], cwd=checkout,
@@ -70,8 +77,10 @@ class DefaultProfile(unittest.TestCase):
                     status, body = request(port, "/api/health")
                     self.assertEqual(status, 200, body)
                     self.assertEqual(json.loads(body), {
-                        "ok": True, "mode": "production", "profile": "portable",
-                        "port": port, "port_source": "auto",
+                        "ok": True, "mode": "production", "profile": "public",
+                        "port": port, "port_source": "env",
+                        "google": {"enabled": False, "available": False, "state": "disabled_by_user"},
+                        "drive": {"enabled": False, "available": False, "state": "disabled_by_user"},
                     })
                     status, body = request(port, "/api/setup")
                     self.assertEqual(status, 200, body)
@@ -79,11 +88,9 @@ class DefaultProfile(unittest.TestCase):
                     self.assertIs(setup["google_linked"], False)
                     self.assertIs(setup["wechat_available"], False)
                     self.assertEqual(setup["settings"]["message_source"], "manual")
-                    self.assertEqual(setup["settings"]["owner_name"], "\u7528\u6237")
+                    self.assertEqual(setup["settings"]["owner_name"], "")
                     self.assertFalse(setup["settings"].get("complete", False))
-                    setup_text = body.decode("utf-8")
-                    for forbidden in ("\u9ad8\u6893\u51ef", "Boss", "示例7"):
-                        self.assertNotIn(forbidden, setup_text)
+                    self.assertNotRegex(body.decode("utf-8"), PERSONAL_IDENTIFIER)
                     data_dir = home / ".personal-workbench"
                     self.assertEqual(Path(setup["data"]), data_dir)
                     self.assertTrue((data_dir / "01_state/ACTIVE_PROJECTS.json").is_file())
@@ -106,8 +113,8 @@ class DefaultProfile(unittest.TestCase):
                                            csrf_token=csrf)
                     self.assertEqual(status, 200, body)
                     prompt_text = body.decode("utf-8")
-                    for forbidden in ("\u9ad8\u6893\u51ef", "Boss"):
-                        self.assertNotIn(forbidden, prompt_text)
+                    self.assertNotRegex(prompt_text, PERSONAL_IDENTIFIER)
+                    self.assertNotIn("Boss", prompt_text)
                     self.assertEqual(set(checkout.rglob("*")), before)
                 finally:
                     server.terminate()

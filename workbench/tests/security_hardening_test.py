@@ -1,4 +1,4 @@
-"""Exercise the HTTP security boundary for both Workbench profiles."""
+"""Exercise the HTTP security boundary of the single public runtime."""
 
 import base64
 from contextlib import ExitStack
@@ -20,8 +20,7 @@ from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-with patch.dict(os.environ, {"WORKBENCH_MODE": "test", "WORKBENCH_PORT": "",
-                            "WORKBENCH_PROFILE": "private"}):
+with patch.dict(os.environ, {"WORKBENCH_MODE": "test", "WORKBENCH_PORT": ""}):
     import server
 
 
@@ -74,23 +73,21 @@ class SecurityHardeningTest(unittest.TestCase):
     def post_headers(self):
         return {"Content-Type": "application/json", "X-CSRF-Token": self.token()}
 
-    def test_trusted_local_on_get_and_post_in_both_profiles(self):
-        for portable in (False, True):
-            with patch.object(server, "PORTABLE", portable):
-                headers = self.post_headers()
-                for denied in (
-                    {"Host": "example.invalid"},
-                    {"Origin": "https://example.invalid"},
-                    {"Origin": f"http://localhost:{self.port}"},
-                    {"Sec-Fetch-Site": "cross-site"},
-                ):
-                    with self.subTest(portable=portable, denied=denied):
-                        self.assertEqual(self.request("GET", "/", headers=denied)[0], 403)
-                        self.assertEqual(self.request(
-                            "POST", "/api/projects/upsert", body=b"{}", headers=headers | denied,
-                        )[0], 403)
-                origin = f"http://127.0.0.1:{self.port}"
-                self.assertEqual(self.request("GET", "/api/health", headers={"Origin": origin})[0], 200)
+    def test_trusted_local_on_get_and_post(self):
+        headers = self.post_headers()
+        for denied in (
+            {"Host": "example.invalid"},
+            {"Origin": "https://example.invalid"},
+            {"Origin": f"http://localhost:{self.port}"},
+            {"Sec-Fetch-Site": "cross-site"},
+        ):
+            with self.subTest(denied=denied):
+                self.assertEqual(self.request("GET", "/", headers=denied)[0], 403)
+                self.assertEqual(self.request(
+                    "POST", "/api/projects/upsert", body=b"{}", headers=headers | denied,
+                )[0], 403)
+        origin = f"http://127.0.0.1:{self.port}"
+        self.assertEqual(self.request("GET", "/api/health", headers={"Origin": origin})[0], 200)
 
     def test_csrf_and_json_validation(self):
         headers = self.post_headers()
@@ -109,12 +106,11 @@ class SecurityHardeningTest(unittest.TestCase):
 
     def test_oversized_bodies_and_attachment(self):
         headers = self.post_headers()
-        for portable, path, limit in (
-            (False, "/api/projects/upsert", server.MAX_JSON_BODY_BYTES),
-            (False, "/api/settings/messages", server.MAX_SETTINGS_BODY_BYTES),
-            (True, "/api/setup/messages", server.MAX_SETTINGS_BODY_BYTES),
+        for path, limit in (
+            ("/api/projects/upsert", server.MAX_JSON_BODY_BYTES),
+            ("/api/setup/messages", server.MAX_SETTINGS_BODY_BYTES),
         ):
-            with self.subTest(path=path), patch.object(server, "PORTABLE", portable):
+            with self.subTest(path=path):
                 oversized = headers | {"Content-Length": str(limit + 1)}
                 self.assertEqual(self.request("POST", path, body=b"", headers=oversized)[0], 413)
         attachment = base64.b64encode(b"x" * (server.MAX_ATTACHMENT_BYTES + 1)).decode("ascii")

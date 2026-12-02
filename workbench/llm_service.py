@@ -24,8 +24,6 @@ from action_graph import normalize_action_graph, select_scoped_subgraph
 from config import (
     AGENT_CAPABILITY_BRIEF,
     AGENT_ROUTING_MD,
-    CALENDARS,
-    TASK_LISTS,
     workbench_now,
     LIST_COLORS,
     LOCAL_AGENTS,
@@ -35,19 +33,17 @@ from config import (
     WEB_AGENTS,
     channel_blocked_skills,
     channel_preferred_skill_names,
-    get_gemini_bin,
-    get_node22_bin,
     normalize_schedule_time,
     run_cmd,
     owner_name,
 )
 from google_sync import fetch_google_data
-from config import PORTABLE, TEST_MODE
+from config import TEST_MODE
 from storage import load_json
 from wechat_auto_apply import failure_kind, normalize_name
 import wechat_collect_runtime as collect_runtime
 from llm_protocol import (
-    ModelReply, chat_messages, claude_payload, claude_reply, gemini_payload, gemini_reply,
+    ModelReply, claude_payload, claude_reply, gemini_payload, gemini_reply,
     openai_payload, openai_reply, provider_error, tool_rejection, tools_rejected,
 )
 
@@ -75,10 +71,8 @@ def _get_env_or_hkcu(var_names: Tuple[str, ...]) -> Optional[str]:
 
 
 def get_gemini_api_key() -> Optional[str]:
-    if PORTABLE:
-        from onboarding import credential
-        return credential("Gemini")
-    return _get_env_or_hkcu(("GEMINI_API_KEY", "GOOGLE_API_KEY"))
+    from onboarding import credential
+    return credential("Gemini")
 
 
 DEFAULT_CODING_PLAN_URL = "https://open.bohrium.com/openapi/model-gateway/v1/chat/completions"
@@ -107,18 +101,8 @@ def effective_model_label() -> str:
         return f"{provider} · {model}"
     if TEST_MODE:
         return ""
-    if PORTABLE:
-        # 商业包只报告自己在设置页里配置的模型，不读取私用环境凭据。
-        return ""
-    if get_coding_plan_api_key():
-        configured = (os.environ.get("WORKBENCH_CODING_PLAN_MODEL") or "").strip()
-        return f"Bohrium · {configured or DEFAULT_CODING_PLAN_MODEL}"
-    if get_gemini_api_key():
-        gemini_model = (os.environ.get("WORKBENCH_GEMINI_MODEL") or "").strip() or "gemini-2.5-flash"
-        return f"Gemini · {gemini_model}"
-    openai_model = (os.environ.get("OPENAI_MODEL") or "").strip()
-    if openai_model and (os.environ.get("OPENAI_API_KEY") or os.environ.get("OPENAI_BASE_URL")):
-        return f"OpenAI 兼容 · {openai_model}"
+    # Only the model configured on the settings page is reported; ambient
+    # private credentials in the environment are never treated as configuration.
     return ""
 
 
@@ -357,89 +341,17 @@ def call_llm_with_meta(
 def _route_llm(prompt_text, timeout, prefer_model, target, **options):
     if TEST_MODE:
         return False, "使用隔离实例的本地模板", ""
-    provider = os.environ.get("WORKBENCH_LLM_PROVIDER", "").strip().lower()
-    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
-    openai_model = os.environ.get("OPENAI_MODEL", "").strip()
-    openai_base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip()
     from onboarding import credential_names, generate_for_provider, model_key_optional, settings
     preferences = settings()
     chosen = preferences.get("builtin_provider") or preferences.get("provider")
     model = preferences.get("builtin_model") or ""
-    if chosen and model and (PORTABLE or chosen in credential_names()
+    if chosen and model and (chosen in credential_names()
                              or model_key_optional(chosen, preferences.get("custom_api"))):
         target.update(provider=chosen, model=model)
         return generate_for_provider(chosen, model, prompt_text, min(timeout, 65), **options)
-    if PORTABLE:
-        if openai_model and (openai_key or os.environ.get("OPENAI_BASE_URL")):
-            target.update(provider="OpenAI 兼容", model=openai_model)
-            return call_openai_compatible(prompt_text, openai_base, openai_model, openai_key, timeout, **options)
-        return False, "请在设置中配置主力模型", ""
-    openai_failure = None
-    if provider in {"", "openai"} and openai_model and (openai_key or os.environ.get("OPENAI_BASE_URL")):
-        target.update(provider="OpenAI 兼容", model=openai_model)
-        result = call_openai_compatible(prompt_text, openai_base, openai_model, openai_key, timeout, **options)
-        if result[0] or provider == "openai" or options:
-            return result
-        openai_failure = result
-    api_key = get_gemini_api_key()
-    cp_key = get_coding_plan_api_key()
-
-    if provider != "gemini" and cp_key:
-        target.update(provider="Bohrium", model=prefer_model or os.environ.get("WORKBENCH_CODING_PLAN_MODEL") or DEFAULT_CODING_PLAN_MODEL)
-        ok, res, model_label = _call_coding_plan_with_model(prompt_text, cp_key, timeout=min(timeout, 120), preferred_model=prefer_model, **options)
-        if ok:
-            return True, res, model_label
-        cp_err = res
-        LOGGER.warning("Bohrium Coding Plan 失败: %s", cp_err[:200])
-        if not api_key or options:
-            return False, cp_err, ""
-
-    gemini_err = ""
-    if api_key:
-        target.update(provider="Gemini", model=os.environ.get("WORKBENCH_GEMINI_MODEL") or "gemini-2.5-flash")
-        ok, res, model_label = _call_gemini_rest_with_model(prompt_text, api_key, timeout=min(timeout, 75), **options)
-        if ok:
-            return True, res, model_label
-        gemini_err = res
-        if options:
-            return False, res, ""
-        LOGGER.warning("Gemini REST API 失败，准备切换 Bohrium Coding Plan: %s", gemini_err[:200])
-
-    if provider == "gemini" and cp_key:
-        target.update(provider="Bohrium", model=prefer_model or os.environ.get("WORKBENCH_CODING_PLAN_MODEL") or DEFAULT_CODING_PLAN_MODEL)
-        ok, res, model_label = _call_coding_plan_with_model(prompt_text, cp_key, timeout=min(timeout, 120), preferred_model=prefer_model, **options)
-        if ok:
-            return True, res, model_label
-        if gemini_err:
-            return False, f"Gemini 失败({gemini_err[:120]})；CodingPlan 失败({res[:140]})", ""
-        return False, res, ""
-
-    if gemini_err and not (Path.home() / ".gemini" / "oauth_creds.json").exists():
-        return False, gemini_err, ""
-
-    if not has_gemini_auth():
-        return openai_failure or (False, "请配置主力模型凭据", "")
-    target.update(provider="Gemini CLI", model="")
-    if options.get("tools"):
-        return False, tool_rejection(), ""
-    if options.get("messages") is not None:
-        prompt_text = "\n\n".join(f"{item['role']}: {item['content']}" for item in chat_messages(prompt_text, options["messages"]))
-    appdata = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
-    gemini_js = appdata / "npm" / "node_modules" / "@google" / "gemini-cli" / "bundle" / "gemini.js"
-    node_bin = get_node22_bin()
-    if node_bin and gemini_js.exists():
-        cmd = [node_bin, str(gemini_js), "--skip-trust", "-p", " ", "-o", "text"]
-    else:
-        gemini_bin = get_gemini_bin()
-        if not gemini_bin:
-            return False, "未找到 gemini CLI", ""
-        cmd = [gemini_bin, "--skip-trust", "-p", " ", "-o", "text"]
-    rc, out, err = run_cmd(cmd, timeout=timeout, stdin_text=prompt_text)
-    combined = (out or "").strip()
-    if rc == 0 and combined:
-        return True, combined, "Gemini CLI"
-    err_msg = (err or combined or f"exit code {rc}").strip()
-    return False, err_msg, ""
+    # Ambient environment credentials are never treated as configuration: the
+    # assistant only calls the model the user configured on the settings page.
+    return False, "请在设置中配置主力模型", ""
 
 
 def call_gemini_cli(prompt_text: str, timeout: int = 90) -> Tuple[bool, str]:
@@ -756,8 +668,7 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
         "existing_cards": existing_cards,
         "existing_cal": existing_cal,
         "existing_tasks": existing_tasks,
-        "allowed_containers": list(LIST_COLORS) if PORTABLE else list(dict.fromkeys(
-            [c["name"] for c in CALENDARS] + (list(TASK_LISTS) or ["我的任务"]))),
+        "allowed_containers": list(LIST_COLORS),
     }
 
 
@@ -864,8 +775,8 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
     if not isinstance(raw_list, list):
         return False, [], "LLM 未返回候选数组"
     proposals: List[Dict[str, Any]] = []
-    valid_cals = list(LIST_COLORS) if PORTABLE else [c["name"] for c in CALENDARS]
-    valid_lists = list(TASK_LISTS) if not PORTABLE and TASK_LISTS else list(LIST_COLORS)
+    valid_cals = list(LIST_COLORS)
+    valid_lists = list(LIST_COLORS)
     for item in raw_list:
         if not isinstance(item, dict):
             continue
@@ -876,7 +787,7 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
         kind = "event" if str(item.get("kind") or "").strip().lower() == "event" else "task"
         cname = str(item.get("container_name") or "").strip()
         if kind == "event" and cname not in valid_cals:
-            preferred = "个人生活" if PORTABLE else "个人安排"
+            preferred = "个人生活"
             cname = preferred if preferred in valid_cals or not valid_cals else valid_cals[0]
         if kind == "task" and cname not in valid_lists:
             cname = "我的任务" if "我的任务" in valid_lists else valid_lists[0]

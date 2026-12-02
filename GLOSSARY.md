@@ -29,11 +29,11 @@ A time-limited deletion marker that prevents a removed or unlinked Action Card f
 _Avoid_: Trash, soft delete, archive flag
 
 **Google Sync Runtime**:
-The shared Google integration that performs Calendar, Tasks, and Drive operations for every Profile while preserving the installation's existing port, data directory, and configuration contract.
+The optional integration for Google Calendar, Tasks, and Drive. The installation-wide Google switch controls Calendar and Tasks access; Drive has its own switch. Both switches default off and preserve saved credentials when disabled.
 _Avoid_: Google plugin, gcal wrapper, gtasks wrapper
 
 **Profile**:
-The runtime mode used by a workbench, either the public guided profile (`portable`) or the opt-in in-place profile (`private`); both share the Google Sync Runtime.
+The single `public` runtime shared by source checkouts and packaged installations. User capabilities are selected by configuration in the Data Dir.
 _Avoid_: Flavor, build type
 
 **Update Channel**:

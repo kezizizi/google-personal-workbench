@@ -18,12 +18,14 @@ import google_health
 
 from config import (
     CACHE_LOCK,
-    PORTABLE,
+    DRIVE_ENABLED,
+    GOOGLE_ENABLED,
     effective_time_zone,
     normalize_schedule_time,
     workbench_now,
     CALENDARS,
     DISPATCH_LOGS_DIR,
+    HANDOFF_DIR,
     DRIVE_IDS,
     DRIVE_ROOT_NAME,
     DRIVE_SYNC_LOCK,
@@ -32,7 +34,6 @@ from config import (
     google_sync_config_error,
     uses_google_oauth,
     GTASKS_CLI,
-    TASK_LISTS,
     LIST_COLORS,
     LOGGER,
     PROJECTS_JSON,
@@ -508,9 +509,84 @@ def _project_attachment_paths(project: Dict[str, Any]) -> List[Path]:
     return [paths[key] for key in sorted(paths)]
 
 
+def _upload_card_attachments(gdrive_bin: str, project: Dict[str, Any], limit: float) -> List[Dict[str, str]]:
+    """Upload a card's eligible local attachments to 06_attachments/<card_id>/.
+
+    Returns the metadata rows for the files actually uploaded this round. The
+    matched basename/sha256 rules keep retries idempotent.
+    """
+    paths = _project_attachment_paths(project)
+    if not paths:
+        return []
+    card_id = str(project["id"])
+    known = {
+        str(item.get("sha256") or "")
+        for item in (project.get("drive_attachments") or [])
+        if isinstance(item, dict)
+    }
+    eligible: List[Tuple[Path, str]] = []
+    digests_by_name: Dict[str, set] = {}
+    for path in paths:
+        try:
+            if not path.is_file() or (limit and path.stat().st_size > limit):
+                continue
+        except OSError:
+            continue
+        digest = _file_sha256(path)
+        if not digest:
+            continue
+        eligible.append((path, digest))
+        digests_by_name.setdefault(path.name, set()).add(digest)
+    # Two different local files sharing a basename must not overwrite each
+    # other on Drive: give each a digest suffix.
+    colliding = {name for name, digests in digests_by_name.items() if len(digests) > 1}
+    uploaded: List[Dict[str, str]] = []
+    for path, digest in eligible:
+        if digest in known:
+            continue
+        remote_name = path.name if path.name not in colliding else (
+            f"{path.name[: -len(path.suffix)] if path.suffix else path.name}"
+            f"_{digest[:8]}{path.suffix}"
+        )
+        args = ["mutate", "upload-attachment", card_id, str(path)]
+        if remote_name != path.name:
+            args.extend(["--name", remote_name])
+        result = _drive_json(gdrive_bin, *args)
+        if not isinstance(result, dict) or not result.get("id"):
+            continue
+        uploaded.append({
+            "file_id": str(result.get("id") or ""),
+            "name": str(result.get("name") or remote_name),
+            "webViewLink": str(result.get("webViewLink") or ""),
+            "sha256": digest,
+        })
+        known.add(digest)
+    return uploaded
+
+
+def _record_drive_attachments(card_id: str, uploaded: List[Dict[str, str]]) -> None:
+    if not uploaded:
+        return
+    with STATE_LOCK:
+        doc = load_json(PROJECTS_JSON)
+        target = next((p for p in (doc.get("projects") or []) if p.get("id") == card_id), None)
+        if target is None:
+            return
+        merged = {
+            str(item.get("sha256") or ""): dict(item)
+            for item in (target.get("drive_attachments") or [])
+            if isinstance(item, dict)
+        }
+        for item in uploaded:
+            merged[item["sha256"]] = item
+        target["drive_attachments"] = list(merged.values())
+        doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
+        atomic_write_json(PROJECTS_JSON, doc)
+
+
 def sync_card_attachments_to_drive_async(project: Dict[str, Any]) -> bool:
     """Upload a card's local attachments to 06_attachments/<card_id>/ on Drive."""
-    if TEST_MODE or not isinstance(project, dict) or not project.get("id"):
+    if TEST_MODE or not DRIVE_ENABLED or not isinstance(project, dict) or not project.get("id"):
         return False
     from onboarding import settings
 
@@ -525,73 +601,18 @@ def sync_card_attachments_to_drive_async(project: Dict[str, Any]) -> bool:
     if not paths:
         return False
     card_id = str(project["id"])
-    known = {
-        str(item.get("sha256") or "")
-        for item in (project.get("drive_attachments") or [])
-        if isinstance(item, dict)
-    }
 
     def _worker() -> None:
-        uploaded: List[Dict[str, str]] = []
         try:
             with DRIVE_SYNC_LOCK:
-                eligible: List[Tuple[Path, str]] = []
-                digests_by_name: Dict[str, set] = {}
-                for path in paths:
-                    try:
-                        if not path.is_file() or (limit and path.stat().st_size > limit):
-                            continue
-                    except OSError:
-                        continue
-                    digest = _file_sha256(path)
-                    if not digest:
-                        continue
-                    eligible.append((path, digest))
-                    digests_by_name.setdefault(path.name, set()).add(digest)
-                # Two different local files sharing a basename must not
-                # overwrite each other on Drive: give each a digest suffix.
-                colliding = {name for name, digests in digests_by_name.items() if len(digests) > 1}
-                for path, digest in eligible:
-                    if digest in known:
-                        continue
-                    remote_name = path.name if path.name not in colliding else (
-                        f"{path.name[: -len(path.suffix)] if path.suffix else path.name}"
-                        f"_{digest[:8]}{path.suffix}"
-                    )
-                    args = ["mutate", "upload-attachment", card_id, str(path)]
-                    if remote_name != path.name:
-                        args.extend(["--name", remote_name])
-                    result = _drive_json(gdrive_bin, *args)
-                    if not isinstance(result, dict) or not result.get("id"):
-                        continue
-                    uploaded.append({
-                        "file_id": str(result.get("id") or ""),
-                        "name": str(result.get("name") or remote_name),
-                        "webViewLink": str(result.get("webViewLink") or ""),
-                        "sha256": digest,
-                    })
-                    known.add(digest)
+                uploaded = _upload_card_attachments(gdrive_bin, project, limit)
         except (RuntimeError, ValueError, KeyError, OSError) as exc:
             LOGGER.warning("卡片附件上传 Drive 失败: %s", str(exc)[:120])
             return
         if not uploaded:
             return
         try:
-            with STATE_LOCK:
-                doc = load_json(PROJECTS_JSON)
-                target = next((p for p in (doc.get("projects") or []) if p.get("id") == card_id), None)
-                if target is None:
-                    return
-                merged = {
-                    str(item.get("sha256") or ""): dict(item)
-                    for item in (target.get("drive_attachments") or [])
-                    if isinstance(item, dict)
-                }
-                for item in uploaded:
-                    merged[item["sha256"]] = item
-                target["drive_attachments"] = list(merged.values())
-                doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-                atomic_write_json(PROJECTS_JSON, doc)
+            _record_drive_attachments(card_id, uploaded)
         except (OSError, ValueError, KeyError) as exc:
             LOGGER.warning("卡片附件元数据写入失败: %s", str(exc)[:120])
             return
@@ -603,7 +624,7 @@ def sync_card_attachments_to_drive_async(project: Dict[str, Any]) -> bool:
 
 def sync_projects_to_drive_async(debounce_sec: float = 2.5) -> None:
     global _DRIVE_SYNC_PENDING, _DRIVE_SYNC_GEN
-    if not get_gdrive_bin():
+    if not DRIVE_ENABLED or not get_gdrive_bin():
         return
     DRIVE_SYNC_STATUS.update({"state": "syncing", "last_message": "等待防抖同步至 Google Drive..."})
     with _DRIVE_DEBOUNCE_LOCK:
@@ -714,40 +735,117 @@ def sync_projects_to_drive_async(debounce_sec: float = 2.5) -> None:
     threading.Thread(target=_worker, daemon=True).start()
 
 
+def _upload_handoff_file(gdrive_bin: str, fpath: Path) -> Tuple[int, str]:
+    """Upload one 04_handoff/ file into the Drive handoff folder."""
+    with DRIVE_SYNC_LOCK:
+        folder_id = _drive_subfolder(gdrive_bin, "handoff_folder", "04_handoff")
+        last_msg = ""
+        for attempt in range(2):
+            if attempt > 0:
+                refresh_proxy_env_if_needed(force=True)
+                time.sleep(1.5)
+            rc_u, out_u, err_u = run_cmd(
+                [gdrive_bin, "mutate", "upload", str(fpath), "--parent", folder_id],
+                timeout=35,
+            )
+            if rc_u == 0:
+                return 0, ""
+            last_msg = (err_u or out_u).strip()[:120]
+    return 1, last_msg
+
+
 def sync_handoff_file_to_drive_async(fpath: Path) -> None:
-    if TEST_MODE or not fpath.exists():
+    if TEST_MODE or not DRIVE_ENABLED or not fpath.exists():
         return
 
     def _worker() -> None:
         gdrive_bin = get_gdrive_bin()
         if not gdrive_bin:
             return
-        with DRIVE_SYNC_LOCK:
-            try:
-                folder_id = _drive_subfolder(gdrive_bin, "handoff_folder", "04_handoff")
-            except (RuntimeError, ValueError, KeyError, OSError) as exc:
-                LOGGER.warning("回填归档 Drive 目录获取失败: %s", exc)
-                return
-            last_msg = ""
-            for attempt in range(2):
-                if attempt > 0:
-                    refresh_proxy_env_if_needed(force=True)
-                    time.sleep(1.5)
-                rc_u, out_u, err_u = run_cmd(
-                    [gdrive_bin, "mutate", "upload", str(fpath), "--parent", folder_id],
-                    timeout=35,
-                )
-                if rc_u == 0:
-                    with CACHE_LOCK:
-                        SYNC_ERRORS.pop("handoff", None)
-                    return
-                last_msg = (err_u or out_u).strip()[:120]
-            msg = f"回填归档 Drive 上传失败: {last_msg}"
-            LOGGER.warning(msg)
+        try:
+            rc_u, last_msg = _upload_handoff_file(gdrive_bin, fpath)
+        except (RuntimeError, ValueError, KeyError, OSError) as exc:
+            LOGGER.warning("回填归档 Drive 目录获取失败: %s", exc)
+            return
+        if rc_u == 0:
             with CACHE_LOCK:
-                SYNC_ERRORS["handoff"] = msg
+                SYNC_ERRORS.pop("handoff", None)
+            return
+        msg = f"回填归档 Drive 上传失败: {last_msg}"
+        LOGGER.warning(msg)
+        with CACHE_LOCK:
+            SYNC_ERRORS["handoff"] = msg
 
     threading.Thread(target=_worker, daemon=True).start()
+
+
+def push_card_state_to_drive() -> List[Dict[str, Any]]:
+    """Explicit, confirmed upload of local state to Drive.
+
+    This is the only path that uploads state while Drive is on; it covers
+    ``ACTIVE_PROJECTS.json`` / ``ACTIVE_PROJECTS.md``, ``local_schedules.json``,
+    each card's attachments and every ``04_handoff/`` file. It is never called
+    automatically — the manual-sync confirm handler invokes it after the user
+    approves a preview. Returns one outcome row per pushed item.
+    """
+    gdrive_bin = get_gdrive_bin()
+    if not gdrive_bin:
+        return [{"id": "workbench-drive", "name": "Google Drive",
+                 "state": "failed", "error": "Drive 未启用或未连接"}]
+    outcomes: List[Dict[str, Any]] = []
+    for path in (PROJECTS_JSON, PROJECTS_MD, LOCAL_SCHEDULES_JSON):
+        if not path.is_file():
+            outcomes.append({"id": path.name, "name": path.name, "state": "skipped",
+                             "error": "本地文件不存在"})
+            continue
+        try:
+            rc, out, err = _upload_project_file(gdrive_bin, path)
+        except (RuntimeError, ValueError, KeyError, OSError) as exc:
+            outcomes.append({"id": path.name, "name": path.name, "state": "failed",
+                             "error": str(exc)[:160]})
+            continue
+        outcomes.append({"id": path.name, "name": path.name,
+                         "state": "uploaded" if rc == 0 else "failed",
+                         "error": "" if rc == 0 else (err or out).strip()[:160]})
+
+    # Explicit push includes attachments even when the automatic upload toggle
+    # is off; the toggle only governs background uploads.
+    from onboarding import settings
+
+    limit = float(settings().get("drive_attachment_max_mb") or 0) * 1024 * 1024
+    try:
+        projects = [p for p in (load_json(PROJECTS_JSON).get("projects") or []) if isinstance(p, dict)]
+    except (OSError, ValueError):
+        projects = []
+    for project in projects:
+        card_id = str(project.get("id") or "")
+        if not card_id:
+            continue
+        try:
+            with DRIVE_SYNC_LOCK:
+                uploaded = _upload_card_attachments(gdrive_bin, project, limit)
+            _record_drive_attachments(card_id, uploaded)
+        except (RuntimeError, ValueError, KeyError, OSError) as exc:
+            outcomes.append({"id": f"attachment:{card_id}", "name": card_id, "state": "failed",
+                             "error": str(exc)[:160]})
+            continue
+        if uploaded:
+            outcomes.append({"id": f"attachment:{card_id}", "name": card_id, "state": "uploaded",
+                             "count": len(uploaded)})
+
+    if HANDOFF_DIR.exists():
+        for path in sorted(HANDOFF_DIR.glob("*")):
+            if not path.is_file():
+                continue
+            try:
+                rc, _msg = _upload_handoff_file(gdrive_bin, path)
+            except (RuntimeError, ValueError, KeyError, OSError) as exc:
+                outcomes.append({"id": f"handoff:{path.name}", "name": path.name,
+                                 "state": "failed", "error": str(exc)[:160]})
+                continue
+            outcomes.append({"id": f"handoff:{path.name}", "name": path.name,
+                             "state": "uploaded" if rc == 0 else "failed", "error": ""})
+    return outcomes
 
 
 def sync_dispatch_logs_to_drive_async(files_to_sync: List[Path]) -> None:
@@ -1032,7 +1130,12 @@ def _clear_reopen_remote_pending(project_id: str) -> None:
     except (OSError, ValueError, KeyError) as exc:
         LOGGER.warning("清除待办恢复标记失败: %s", str(exc)[:120])
         return
-    sync_projects_to_drive_async()
+
+
+def google_source_available(service: str) -> bool:
+    """Whether the current switches and schedule mode still allow Google sources."""
+    from google_oauth import available
+    return available(service)
 
 
 def sync_source_back_async(project: Dict[str, Any]) -> bool:
@@ -1045,6 +1148,8 @@ def sync_source_back_async(project: Dict[str, Any]) -> bool:
     item_id = ls.get("item_id")
     container_id = ls.get("container_id")
     if not kind or not item_id or not container_id:
+        return False
+    if not google_source_available("task" if kind == "task" else "calendar"):
         return False
     if kind == "task" and not google_tasks_available():
         return False
@@ -1173,7 +1278,7 @@ def sync_source_back_async(project: Dict[str, Any]) -> bool:
 
 def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[str, Any], List[str]]:
     global _GOOGLE_FETCH_EVENT
-    if not (get_gcalendar_bin() or google_tasks_available()):
+    if not GOOGLE_ENABLED or not (get_gcalendar_bin() or google_tasks_available()):
         return [], {"items": [], "lists": []}, ([error] if (error := google_sync_config_error()) else [])
     now = time.time()
     with CACHE_LOCK:
@@ -1345,10 +1450,6 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                         for raw_bucket in ["overdue", "today", "next_48h", "within_14d", "within_7d", "no_due"]:
                             for t in raw_t.get("buckets", {}).get(raw_bucket, []):
                                 ltitle = t.get("list_title") or "我的任务"
-                                if not (PORTABLE or oauth) and t.get("list_id") not in task_names:
-                                    continue
-                                if not (PORTABLE or oauth):
-                                    ltitle = task_names[t["list_id"]]
                                 due_d = t.get("due_date")
                                 bucket = raw_bucket
                                 if raw_bucket == "within_14d" and due_d:
@@ -1392,7 +1493,6 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
             suffix = "（已显示上次记录）" if prev_tasks.get("items") else ""
             return (prev_tasks if prev_tasks.get("items") else {"counts": {}, "items": []}), f"{diagnosed['label']}{suffix}"
 
-        task_names = {list_id: name for name, list_id in TASK_LISTS.items()}
         calendar_inventory_ok = True
         active_calendars = list(CALENDARS)
         if oauth and gcal_bin:
@@ -1400,10 +1500,9 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
 
             try:
                 active_calendars = list_calendars(refresh=force)
-                if PORTABLE or oauth:
-                    # Unified/portable mode: keep the calendar inventory live instead
-                    # of only seeding it when the configured list is empty.
-                    CALENDARS[:] = active_calendars
+                # Keep the calendar inventory live instead of only seeding it
+                # when the configured list is empty.
+                CALENDARS[:] = active_calendars
             except (OSError, ValueError, KeyError) as exc:
                 active_calendars = list_calendars(cached_only=True)
                 calendar_inventory_ok = False

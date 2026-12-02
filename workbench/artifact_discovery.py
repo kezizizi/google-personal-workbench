@@ -3,15 +3,12 @@
 import os
 import stat
 from pathlib import Path
+from config import is_protected_subtree
 
 
 _IGNORED = {".git", "node_modules", "__pycache__", ".venv", ".agents"}
-_PROTECTED = ("02_inbox", "wechat", "示例7")
-
-
 def _is_protected(path):
-    parts = tuple(part.casefold() for part in path.parts)
-    return any(parts[index:index + len(_PROTECTED)] == _PROTECTED for index in range(len(parts)))
+    return is_protected_subtree(path)
 
 
 def validate_workspace(workspace_dir):

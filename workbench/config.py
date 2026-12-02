@@ -1,7 +1,4 @@
-"""
-个人工作台全局配置、路径常量、锁、日志与外部 CLI 解析。
-严格不读取 02_inbox/wechat/示例7/ 目录。
-"""
+"""Public workbench configuration, paths, locks and local CLI discovery."""
 
 from __future__ import annotations
 
@@ -11,6 +8,7 @@ import logging
 import os
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -21,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+from config_kernel import ConfigError, _reject_reparse_points, load_config, load_memory, migrate_legacy, save_config
 
 
 WORKBENCH_DIR = Path(__file__).resolve().parent
@@ -28,17 +27,11 @@ FROZEN = getattr(sys, "frozen", False)
 COMPILED = "__compiled__" in globals()
 APP_DIR = Path(sys.argv[0]).resolve().parent if FROZEN or COMPILED else WORKBENCH_DIR.parent
 BASE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
-PORTABLE_INSTALL = APP_DIR.name.lower() == "app" and (APP_DIR / "VERSION").is_file()
-# Legacy WORKBENCH_COMMERCIAL=1 installations already use the default profile.
-WORKBENCH_PROFILE = os.environ.get("WORKBENCH_PROFILE") or (
-    "private" if os.environ.get("WORKBENCH_PRIVATE") == "1" else "portable"
-)
-if WORKBENCH_PROFILE == "commercial":
-    WORKBENCH_PROFILE = "portable"
-if WORKBENCH_PROFILE not in {"private", "portable"}:
-    raise SystemExit("WORKBENCH_PROFILE must be private or portable")
-PORTABLE = WORKBENCH_PROFILE == "portable"
-INSTALL_DIR = APP_DIR.parent if PORTABLE and PORTABLE_INSTALL else APP_DIR
+PACKAGED_INSTALL = APP_DIR.name.lower() == "app" and (APP_DIR / "VERSION").is_file()
+# There is exactly one runtime profile. WORKBENCH_PROFILE is a migration-only
+# input (see config_kernel.migrate_legacy) and never selects features or paths.
+RUNTIME_PROFILE = "public"
+INSTALL_DIR = APP_DIR.parent if PACKAGED_INSTALL else APP_DIR
 INSTALL_DATA = INSTALL_DIR / "data"
 MCP_STDIO = "--mcp" in sys.argv or Path(sys.argv[0]).name == "workbench_mcp.py"
 MCP_DATA_DIR = os.environ.get("WORKBENCH_DATA_DIR", "").strip() if MCP_STDIO else ""
@@ -95,23 +88,22 @@ def normalize_schedule_time(value: str) -> str:
     return value.isoformat(timespec="seconds")
 
 
-if not PORTABLE:
-    PRODUCTION_DATA_DIR = APP_DIR
-elif PORTABLE_INSTALL:
+if PACKAGED_INSTALL:
     PRODUCTION_DATA_DIR = INSTALL_DATA
 else:
-    configured_data_dir = os.environ.get("WORKBENCH_DATA_DIR", "").strip()
-    PRODUCTION_DATA_DIR = (Path(configured_data_dir).expanduser().resolve()
-                           if configured_data_dir else Path.home() / ".personal-workbench")
+    configured_data_dir = os.path.expandvars(os.path.expanduser(
+        os.environ.get("WORKBENCH_DATA_DIR", "").strip()))
+    configured_path = Path(configured_data_dir) if configured_data_dir else Path.home() / ".personal-workbench"
+    _reject_reparse_points(configured_path)
+    PRODUCTION_DATA_DIR = configured_path.resolve()
 
 
 # Process variables take precedence over the optional installation-local .env.
-env_path = (PRODUCTION_DATA_DIR if PORTABLE else BASE_DIR) / ".env"
+env_path = PRODUCTION_DATA_DIR / ".env"
 if not TEST_MODE and env_path.is_file():
     for line in env_path.read_text(encoding="utf-8-sig").splitlines():
         key, sep, value = line.strip().partition("=")
         if sep and key.strip().isidentifier() and key.strip() not in {
-            "WORKBENCH_PROFILE", "WORKBENCH_PRIVATE", "WORKBENCH_COMMERCIAL",
             "WORKBENCH_MODE", "WORKBENCH_DATA_DIR",
         }:
             os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
@@ -153,10 +145,8 @@ def _resolve_port() -> Tuple[int, str]:
             raise SystemExit("WORKBENCH_PORT must be between 1 and 65535")
         if TEST_MODE and (requested_port < TEST_PORT_RANGE_START or requested_port in RESERVED_PORTS):
             raise SystemExit("Test instances require a non-reserved port from 18766 upward.")
-        if PORTABLE and requested_port in RESERVED_PORTS:
-            raise SystemExit("The portable installation requires a separate port.")
         return requested_port, "env"
-    if PORTABLE and not TEST_MODE:
+    if PACKAGED_INSTALL and not TEST_MODE:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             candidate = probe.getsockname()[1]
@@ -177,7 +167,10 @@ def _resolve_port() -> Tuple[int, str]:
 PORT, PORT_SOURCE = _resolve_port()
 DATA_DIR = APP_DIR / ".workbench-test" / str(PORT) if TEST_MODE else PRODUCTION_DATA_DIR
 if MCP_DATA_DIR and not TEST_MODE:
-    DATA_DIR = Path(MCP_DATA_DIR).expanduser().resolve()
+    configured_path = Path(os.path.expandvars(os.path.expanduser(MCP_DATA_DIR)))
+    _reject_reparse_points(configured_path)
+    DATA_DIR = configured_path.resolve()
+_reject_reparse_points(DATA_DIR)
 if TEST_MODE:
     if DATA_DIR.resolve() != DATA_DIR:
         raise SystemExit("The test data directory must not redirect outside its own path.")
@@ -187,7 +180,57 @@ if TEST_MODE:
             if path.resolve() != path:
                 raise SystemExit("The test data directory must not contain redirected paths.")
 RUNTIME_DIR = DATA_DIR / "runtime"
-GOOGLE_CONFIG_PATH = DATA_DIR / "config" / "google_config.json"
+CONFIG_DIR = DATA_DIR / "config"
+WORKBENCH_CONFIG = load_config(DATA_DIR, "workbench.json") if not TEST_MODE else dict(
+    load_config(DATA_DIR, "workbench.json"))
+GOOGLE_KERNEL_CONFIG = load_config(DATA_DIR, "google.json")
+WECHAT_CONFIG = load_config(DATA_DIR, "wechat.json")
+TOOLS_CONFIG = load_config(DATA_DIR, "tools.json")
+WECHAT_PROTECTED_SUBTREES = tuple(
+    tuple(part.casefold() for part in Path(value.replace("\\", "/")).parts if part not in {"/", ""})
+    for value in WECHAT_CONFIG.get("protected_subtrees", [])
+)
+
+
+GOOGLE_SERVICES = ("calendar", "tasks", "drive")
+
+
+def is_protected_subtree(path: Path) -> bool:
+    parts = tuple(part.casefold() for part in Path(path).parts)
+    return any(parts[index:index + len(protected)] == protected
+               for protected in WECHAT_PROTECTED_SUBTREES
+               for index in range(max(0, len(parts) - len(protected) + 1)))
+
+
+GOOGLE_CONFIG_PATH = CONFIG_DIR / "google.json"
+LEGACY_GOOGLE_CONFIG_PATH = CONFIG_DIR / "google_config.json"
+MEMORY_CONFIG_PATH = CONFIG_DIR / "memory.md"
+load_memory(DATA_DIR)
+
+
+def update_google_flags(*, enabled=None, drive_enabled=None, service_enabled=None):
+    global GOOGLE_ENABLED, DRIVE_ENABLED
+    updated = dict(GOOGLE_KERNEL_CONFIG)
+    if enabled is not None:
+        updated["enabled"] = bool(enabled)
+    if drive_enabled is not None:
+        updated["drive"] = {**updated.get("drive", {}), "enabled": bool(drive_enabled)}
+    if service_enabled:
+        for service in GOOGLE_SERVICES:
+            if service in service_enabled:
+                updated[service] = {**updated.get(service, {}), "enabled": bool(service_enabled[service])}
+    with STATE_LOCK:
+        validated = save_config(DATA_DIR, "google.json", updated)
+    GOOGLE_KERNEL_CONFIG.clear()
+    GOOGLE_KERNEL_CONFIG.update(validated)
+    GOOGLE_ENABLED = not TEST_MODE and bool(validated["enabled"])
+    DRIVE_ENABLED = GOOGLE_ENABLED and bool(validated["drive"]["enabled"])
+    for module_name in ("onboarding", "google_oauth", "google_sync", "google_health", "server"):
+        module = sys.modules.get(module_name)
+        if module is not None:
+            setattr(module, "GOOGLE_ENABLED", GOOGLE_ENABLED)
+            setattr(module, "DRIVE_ENABLED", DRIVE_ENABLED)
+    return {"enabled": GOOGLE_ENABLED, "drive_enabled": DRIVE_ENABLED}
 
 PROJECTS_JSON = DATA_DIR / "01_state" / "ACTIVE_PROJECTS.json"
 PROJECTS_SAMPLE_JSON = BASE_DIR / "1_state" / "ACTIVE_PROJECTS.sample.json"
@@ -196,10 +239,10 @@ LOG_FILE = DATA_DIR / "01_state" / "workbench.log"
 REMOTE_CACHE_JSON = DATA_DIR / "01_state" / ".remote_cache.json"
 USER_PROFILE_MD = DATA_DIR / "00_profile" / "USER_PROFILE.md"
 AGENT_ROUTING_MD = DATA_DIR / "00_profile" / "AGENT_ROUTING.md"
-MEMORY_MD = DATA_DIR / "00_profile" / "MEMORY.md"
+MEMORY_MD = MEMORY_CONFIG_PATH
 CHAT_HISTORY_JSON = DATA_DIR / "01_state" / "chat_history.json"
-BRIEFS_DIR = DATA_DIR / ("briefs" if PORTABLE else "03_daily_briefs")
-WECHAT_DIR = DATA_DIR / ("inbox" if PORTABLE else "02_inbox") / "wechat"
+BRIEFS_DIR = DATA_DIR / "briefs"
+WECHAT_DIR = DATA_DIR / "inbox" / "wechat"
 MANUAL_UPLOADS_DIR = DATA_DIR / "02_inbox" / "manual_uploads"
 HANDOFF_DIR = DATA_DIR / "04_handoff"
 DISPATCH_LOGS_DIR = DATA_DIR / "05_dispatch_logs"
@@ -210,14 +253,11 @@ WECHAT_COLLECTOR = SCRIPTS_DIR / "wechat_collector.py"
 PYTHON_EXE = sys.executable
 
 def load_google_config() -> Tuple[Dict[str, Any], str]:
-    if PORTABLE:
-        data = (json.loads(GOOGLE_CONFIG_PATH.read_text(encoding="utf-8-sig"))
-                if not TEST_MODE and GOOGLE_CONFIG_PATH.is_file() else {})
-        return data, ""
-    if TEST_MODE and not GOOGLE_CONFIG_PATH.exists():
-        return {}, ""
     try:
-        data = json.loads(GOOGLE_CONFIG_PATH.read_text(encoding="utf-8-sig"))
+        source = GOOGLE_CONFIG_PATH if GOOGLE_CONFIG_PATH.is_file() else LEGACY_GOOGLE_CONFIG_PATH
+        data = json.loads(source.read_text(encoding="utf-8-sig")) if source.is_file() else {}
+        if not data.get("calendars") and not data.get("task_lists") and not data.get("drive_ids"):
+            return data, ""
         calendars = data["calendars"]
         tasks = data["task_lists"]
         mapping = data["source_category_map"]
@@ -243,14 +283,15 @@ def load_google_config() -> Tuple[Dict[str, Any], str]:
         if not isinstance(data.get("skills_dir", ""), str):
             raise ValueError
     except FileNotFoundError:
-        return {}, "私用 Google 同步已阻断。缺少 google_config.json。"
+        return {}, "Google configuration is missing from the Data Dir."
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}, "私用 Google 同步已阻断。请检查 google_config.json 的日历、任务清单、分类和云端硬盘配置。"
+        return {}, "Google configuration in the Data Dir is invalid or incomplete."
     return data, ""
 
 
 GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR = load_google_config()
-GOOGLE_ENABLED = not TEST_MODE and bool(GOOGLE_CONFIG) and os.environ.get("WORKBENCH_GOOGLE", "1").strip() == "1"
+GOOGLE_ENABLED = not TEST_MODE and bool(GOOGLE_KERNEL_CONFIG.get("enabled", False))
+DRIVE_ENABLED = GOOGLE_ENABLED and bool(GOOGLE_KERNEL_CONFIG.get("drive", {}).get("enabled", False))
 DRIVE_IDS = dict(GOOGLE_CONFIG.get("drive_ids", {}))
 DRIVE_ROOT_NAME = GOOGLE_CONFIG.get("drive_root_name", "Personal_Workbench")
 CALENDARS = list(GOOGLE_CONFIG.get("calendars", []))
@@ -258,10 +299,23 @@ TASK_LISTS = dict(GOOGLE_CONFIG.get("task_lists", {}))
 
 
 def configured_path(value: str) -> Path:
-    path = DATA_DIR / Path(os.path.expandvars(value)).expanduser()
-    if TEST_MODE and not path.resolve().is_relative_to(DATA_DIR):
+    candidate = Path(os.path.expandvars(os.path.expanduser(value)))
+    path = candidate if candidate.is_absolute() else DATA_DIR / candidate
+    resolved = path.resolve(strict=False)
+    if TEST_MODE and not resolved.is_relative_to(DATA_DIR.resolve()):
         raise SystemExit("Test configuration paths must stay inside the test directory.")
-    return path
+    probe = path
+    while True:
+        if probe.exists() or probe.is_symlink():
+            info = probe.lstat()
+            if probe.is_symlink() or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+                raise SystemExit("Configuration paths must not traverse symbolic links or reparse points.")
+            if probe.resolve(strict=True) != probe.absolute():
+                raise SystemExit("Configuration paths must not traverse redirected paths.")
+        if probe.parent == probe:
+            break
+        probe = probe.parent
+    return resolved
 
 
 GOOGLE_TOOLS = GOOGLE_CONFIG.get("tools", {}) if not TEST_MODE else {}
@@ -302,17 +356,36 @@ def owner_name() -> str:
     return settings()["owner_name"]
 
 
+def google_service_enabled(service: str) -> bool:
+    """True only when the master Google switch and that service's switch are on.
+
+    This is the single runtime gate for Calendar / Tasks / Drive. Every outbound
+    caller (binary resolution, OAuth availability, fetch, sync) consults it, so
+    ``google.enabled=true`` with all three service switches off keeps the whole
+    Google integration silent while preserving the stored credentials.
+    """
+    if not GOOGLE_ENABLED or service not in GOOGLE_SERVICES:
+        return False
+    row = GOOGLE_KERNEL_CONFIG.get(service)
+    return bool(isinstance(row, dict) and row.get("enabled"))
+
+
 def google_tasks_available() -> bool:
+    if not google_service_enabled("tasks"):
+        return False
     if uses_google_oauth():
         return True
-    return not PORTABLE and GOOGLE_ENABLED and GTASKS_CLI.is_file() and all(
+    return GTASKS_CLI.is_file() and all(
         (GTASKS_DATA_DIR / name).is_file() for name in ("client_secret.json", "token.json")
     )
 
 
 def uses_google_oauth() -> bool:
-    from google_oauth import available
-    return available("calendar")
+    """True when an OAuth bundle is linked and Google is enabled at all."""
+    if not GOOGLE_ENABLED:
+        return False
+    from google_oauth import linked
+    return linked()
 
 
 def google_sync_config_error() -> str:
@@ -463,15 +536,15 @@ def _get_google_bin(name: str) -> Optional[str]:
 
 
 def get_gdrive_bin() -> Optional[str]:
-    if uses_google_oauth():
-        return "workbench-drive"
-    return None if PORTABLE else _get_google_bin("gdrive")
+    if not google_service_enabled("drive"):
+        return None
+    return "workbench-drive" if uses_google_oauth() else _get_google_bin("gdrive")
 
 
 def get_gcalendar_bin() -> Optional[str]:
-    if uses_google_oauth():
-        return "workbench-calendar"
-    return None if PORTABLE else _get_google_bin("gcalendar")
+    if not google_service_enabled("calendar"):
+        return None
+    return "workbench-calendar" if uses_google_oauth() else _get_google_bin("gcalendar")
 
 
 def google_available() -> bool:
@@ -611,25 +684,12 @@ def run_cmd(cmd: List[str], timeout: int = 45, stdin_text: Optional[str] = None)
     if cmd[0] in {"workbench-drive", "workbench-calendar"} or (is_tasks and uses_google_oauth()):
         from google_oauth import run_adapter
         return run_adapter(cmd)
-    if PORTABLE:
-        if is_tasks:
-            return 1, "", "Google Tasks 未连接"
-        if cmd[:2] == [PYTHON_EXE, str(WECHAT_COLLECTOR)]:
-            from onboarding import collect_wechat
-            hours = float(cmd[cmd.index("--hours") + 1]) if "--hours" in cmd else None
-            return collect_wechat(hours=hours, since_last="--since-last" in cmd, no_advance="--no-advance" in cmd)
-    elif is_tasks:
-        if not google_tasks_available():
-            return 1, "", GOOGLE_CONFIG_ERROR or "Google Tasks 未连接"
-        if "--list" in cmd:
-            index = cmd.index("--list") + 1
-            ref = TASK_LISTS.get(cmd[index], cmd[index])
-            if ref not in TASK_LISTS.values():
-                return 1, "", "该任务清单未配置"
-            cmd = [*cmd[:index], ref, *cmd[index + 1:]]
-        if cmd[2] == "upcoming":
-            cmd = [*cmd, *(arg for list_id in TASK_LISTS.values() for arg in ("--list-id", list_id))]
-        cmd = [*cmd[:2], "--data-dir", str(GTASKS_DATA_DIR), *cmd[2:]]
+    if is_tasks:
+        return 1, "", "Google Tasks 未连接"
+    if cmd[:2] == [PYTHON_EXE, str(WECHAT_COLLECTOR)]:
+        from onboarding import collect_wechat
+        hours = float(cmd[cmd.index("--hours") + 1]) if "--hours" in cmd else None
+        return collect_wechat(hours=hours, since_last="--since-last" in cmd, no_advance="--no-advance" in cmd)
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"

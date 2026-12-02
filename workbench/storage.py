@@ -567,11 +567,12 @@ def merge_projects_docs(
 
 
 def safe_wechat_file(path: Path, directory: Path) -> bool:
-    if path.parent != directory or "示例7" in str(path).casefold():
+    from config import is_protected_subtree
+    if path.parent != directory or is_protected_subtree(path):
         return False
     try:
         resolved = path.resolve(strict=True)
-        return (resolved.parent == directory.resolve() and "示例7" not in str(resolved).casefold()
+        return (resolved.parent == directory.resolve() and not is_protected_subtree(resolved)
                 and resolved.is_file())
     except (OSError, RuntimeError, ValueError):
         return False

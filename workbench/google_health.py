@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import google_oauth
-from config import GTASKS_DATA_DIR, PORTABLE, workbench_now
+from config import GTASKS_DATA_DIR, workbench_now
 
 _LOCK = threading.Lock()
 _LAST: Dict[str, Dict[str, Any]] = {}
@@ -190,8 +190,7 @@ def snapshot() -> Dict[str, Any]:
     """给 /api/overview 用的结构化健康快照。"""
     with _LOCK:
         channels = {name: dict(value) for name, value in _LAST.items()}
-    bundle_token = (google_oauth.bundle_token_status()
-                    if PORTABLE or "google:bundle" in google_oauth.credential_names() else None)
+    bundle_token = google_oauth.bundle_token_status()
     if bundle_token and bundle_token["in_app_reauth"]:
         for item in channels.values():
             if item["code"] in {"auth_revoked", "auth_required"}:

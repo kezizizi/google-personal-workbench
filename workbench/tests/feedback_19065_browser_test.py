@@ -11,7 +11,6 @@ ARTIFACTS = ROOT / "docs" / "acceptance-19065"
 
 def seed_synthetic_preview():
     os.environ.setdefault("WORKBENCH_MODE", "test")
-    os.environ.setdefault("WORKBENCH_PROFILE", "private")
     os.environ.setdefault("WORKBENCH_PORT", "18920")
     sys_path = str(ROOT / "workbench")
     import sys
@@ -21,7 +20,7 @@ def seed_synthetic_preview():
     import server
 
     expected = ROOT / ".workbench-test" / "18920"
-    assert config.TEST_MODE and config.WORKBENCH_PROFILE == "private" and config.PORT == 18920
+    assert config.TEST_MODE and config.RUNTIME_PROFILE == "public" and config.PORT == 18920
     assert config.DATA_DIR.resolve() == expected.resolve()
     doc = server.load_json(config.PROJECTS_JSON)
     projects = doc.setdefault("projects", [])

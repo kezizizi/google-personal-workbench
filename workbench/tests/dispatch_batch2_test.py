@@ -283,7 +283,6 @@ time.sleep(20)
             self.assertEqual(config["command"], sys.executable)
             self.assertEqual(config["args"], ["--mcp"] if frozen or compiled else [str(Path(mcp.__file__).resolve())])
             self.assertEqual(config["env"], {
-                "WORKBENCH_PROFILE": mcp.WORKBENCH_PROFILE,
                 "WORKBENCH_PORT": "18880", "WORKBENCH_DATA_DIR": str(self.root),
             })
 
