@@ -56,12 +56,38 @@ def format_dt(value: dt.datetime) -> str:
 
 CLI_TIMEOUT_SECONDS = 120
 
+# wechat-cli runs in its own Python venv. Inherited interpreter variables from a
+# uv shim (PYTHONHOME/PYTHONPATH/...) make it load workbench's stdlib and fail
+# with "SRE module mismatch", so strip them before every CLI invocation.
+WECHAT_CLI_ENV_DROP = (
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONEXECUTABLE",
+    "UV_INTERNAL__PYTHONHOME",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+    "CONDA_DEFAULT_ENV",
+    "__PYVENV_LAUNCHER__",
+)
+
+
+def build_wechat_cli_env() -> Dict[str, str]:
+    """Build the single canonical environment for the external wechat-cli venv.
+
+    Keep business/proxy/path variables, drop Workbench interpreter variables, and
+    force UTF-8 so standalone collection and in-process onboarding behave alike.
+    """
+    env = os.environ.copy()
+    for name in WECHAT_CLI_ENV_DROP:
+        env.pop(name, None)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    return env
+
 
 def run_wechat_cli(cli_path: str, args: List[str]) -> Tuple[int, str, str]:
     """调用 wechat-cli。任何启动/超时/系统异常都转成 (非 0, "", 错误) ，绝不把采集整条链路打崩。"""
-    env = os.environ.copy()
-    env["PYTHONIOENCODING"] = "utf-8"
-    env["PYTHONUTF8"] = "1"
+    env = build_wechat_cli_env()
     last_err = "unknown"
     for attempt in range(2):
         try:
