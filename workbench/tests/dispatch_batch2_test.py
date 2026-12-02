@@ -188,6 +188,9 @@ class Batch2Tests(unittest.TestCase):
         self.assertEqual(stranded["entries"], {})
         self.assertEqual(len(stranded["pending"]), 1)
         claimed_key = next(iter(stranded["pending"]))
+        # The card write landed and recorded the identity atomically with it.
+        card_doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        self.assertIn(claimed_key, card_doc["receipt_ledger"])
 
         # Restart: the stranded claim is finalized and replay stays at-most-once.
         replay = adapters.reconcile_dispatch_receipt(
@@ -199,6 +202,38 @@ class Batch2Tests(unittest.TestCase):
         recovered = json.loads(ledger_path.read_text(encoding="utf-8"))
         self.assertEqual(set(recovered["entries"]), {claimed_key})
         self.assertEqual(recovered["pending"], {})
+
+    def test_interruption_before_card_write_retries_instead_of_dropping_receipt(self):
+        self._write_receipt_card()
+        receipt = {"progress": "完成核查", "next_action": "", "blocker": "", "output_body": ""}
+        ledger_path = self.root / "receipt-ledger.json"
+        key = f"session-precard:1:{adapters._receipt_digest(receipt)}"
+        # A crash after the claim landed but before the card write completed
+        # leaves this claim with no card record to confirm it.
+        ledger_path.write_text(json.dumps({
+            "version": 1, "entries": {}, "pending": {key: "2025-01-01T00:00:00"},
+        }), encoding="utf-8")
+
+        with patch.object(adapters, "sync_projects_to_drive_async", create=True) as sync:
+            result = adapters.reconcile_dispatch_receipt(
+                "P1", receipt, session_id="session-precard", turn_index=1, actor="Codex",
+            )
+        # The card never committed, so recovery must retry the receipt rather
+        # than treating the stranded claim as already applied.
+        self.assertEqual(result["status"], "applied", result)
+        sync.assert_called_once_with()
+        self.assertEqual(self._card_progress_count("完成核查"), 1)
+        saved = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["pending"], {})
+        self.assertIn(key, saved["entries"])
+        card_doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        self.assertIn(key, card_doc["receipt_ledger"])
+
+        replay = adapters.reconcile_dispatch_receipt(
+            "P1", receipt, session_id="session-precard", turn_index=1, actor="Codex",
+        )
+        self.assertEqual(replay["status"], "skipped")
+        self.assertEqual(self._card_progress_count("完成核查"), 1)
 
     def test_card_write_failure_releases_claim_for_a_later_retry(self):
         self._write_receipt_card()
@@ -227,6 +262,48 @@ class Batch2Tests(unittest.TestCase):
         self.assertEqual(retried["status"], "applied", retried)
         sync.assert_called_once_with()
         self.assertEqual(self._card_progress_count("完成核查"), 1)
+
+    def test_card_write_failure_with_release_save_failure_still_retries(self):
+        self._write_receipt_card()
+        receipt = {"progress": "完成核查", "next_action": "", "blocker": "", "output_body": ""}
+        ledger_path = self.root / "receipt-ledger.json"
+        real_write = adapters.atomic_write_json
+        ledger_writes = []
+
+        def broken_write(path, data):
+            if Path(path) == ledger_path:
+                ledger_writes.append(dict(data))
+                if len(ledger_writes) >= 2:  # the release save, not the claim
+                    raise OSError("ledger busy")
+                return real_write(path, data)
+            if Path(path) == self.projects:
+                raise OSError("card busy")
+            return real_write(path, data)
+
+        with patch.object(adapters, "atomic_write_json", side_effect=broken_write):
+            failed = adapters.reconcile_dispatch_receipt(
+                "P1", receipt, session_id="session-relfail", turn_index=1, actor="Codex",
+            )
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("card busy", failed["reason"])
+        self.assertEqual(self._card_progress_count("完成核查"), 0)
+        # Releasing the claim could not be persisted, so it is still pending.
+        stranded = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(stranded["entries"], {})
+        self.assertEqual(len(stranded["pending"]), 1)
+
+        with patch.object(adapters, "sync_projects_to_drive_async", create=True) as sync:
+            retried = adapters.reconcile_dispatch_receipt(
+                "P1", receipt, session_id="session-relfail", turn_index=1, actor="Codex",
+            )
+        # The unconfirmed pending claim is dropped, not promoted, and the
+        # receipt is applied exactly once on the retry.
+        self.assertEqual(retried["status"], "applied", retried)
+        sync.assert_called_once_with()
+        self.assertEqual(self._card_progress_count("完成核查"), 1)
+        recovered = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(recovered["pending"], {})
+        self.assertEqual(len(recovered["entries"]), 1)
 
     def test_idempotency_cache_composite_key_ttl_and_capacity(self):
         first = {"channel": "deeplink", "client_key": "same", "project_id": "P1",
