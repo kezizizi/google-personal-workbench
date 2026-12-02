@@ -73,6 +73,10 @@ _Avoid_: Batch job, auto-run
 **Wave Stage**:
 A batch of tasks whose Dispatch Sessions can run concurrently after the preceding stage's review. A stage is complete only when every worker and its Steward end in `done`; `idle` is never a terminal outcome.
 
+**Settled Outcome**:
+The worker or Steward result the session layer derives once a Dispatch Session reaches a terminal state, carrying its summary, receipts, and Workspace Artifact provenance. An active session has no settled outcome, so `idle` can never stand in for completion.
+_Avoid_: Session snapshot, raw result
+
 **Steward**:
 The role that reviews a Wave Stage's worker outcomes and artifacts and provides a handoff for the next stage. Its review must end successfully before a Wave can advance or finish.
 

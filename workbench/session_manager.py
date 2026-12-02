@@ -30,6 +30,8 @@ from storage import atomic_write_json, load_json
 
 
 _ACTIVE = {"running", "idle", "waiting_input"}
+# Terminal session states. `idle` is advisory and never appears here.
+SETTLED_STATES = frozenset({"done", "failed", "cancelled", "interrupted"})
 _LOG_TAIL_SIZE = 128 * 1024
 _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _ANSI = re.compile(
@@ -126,6 +128,34 @@ class _Run:
                     raise
 
 
+def settled_outcome(session):
+    """Interpret one settled Dispatch Session state as a worker or Steward outcome.
+
+    Return None while the session is still active, so an advisory `idle`
+    state can never pass for completion. Absolute artifact paths and the
+    worktree merge status are derived here, beside the session that recorded
+    the provenance, rather than rebuilt by each caller.
+    """
+    if session["state"] not in SETTLED_STATES:
+        return None
+    workspace = Path(session["workspace_dir"]).resolve(strict=False)
+    artifacts = []
+    for artifact in session.get("artifacts") or []:
+        item = dict(artifact)
+        if item.get("path") and not item.get("absolute_path"):
+            item["absolute_path"] = str((workspace / item["path"]).resolve(strict=False))
+        artifacts.append(item)
+    isolated = bool(session.get("isolate_worktree"))
+    return {
+        **{key: session[key] for key in ("session_id", "agent", "state", "last_summary",
+                                         "receipts", "error", "workspace_dir")},
+        "artifacts": artifacts,
+        "source_workspace_dir": session.get("source_workspace_dir") or str(workspace),
+        "worktree_dir": str(workspace) if isolated else None,
+        "merge_status": ("pending_merge" if artifacts else "no_changes") if isolated else "not_isolated",
+    }
+
+
 class SessionManager:
     """Own the sessions for one installation data directory.
 
@@ -208,6 +238,24 @@ class SessionManager:
         session = self._find(session_id)
         with session.lock:
             return copy.deepcopy(session.meta)
+
+    def get_settled_outcome(self, session_id):
+        """Return a terminal worker/Steward outcome, or None while it runs.
+
+        `idle` is advisory, so a caller waits for a settled state instead of
+        reading raw Dispatch Session state.
+        """
+        return settled_outcome(self.get_session(session_id))
+
+    @staticmethod
+    def unstarted_outcome(agent, workspace_dir, error):
+        """Describe a worker whose session never launched."""
+        return {
+            "session_id": None, "agent": agent, "state": "failed", "last_summary": "",
+            "artifacts": [], "receipts": {}, "error": error,
+            "workspace_dir": workspace_dir, "source_workspace_dir": workspace_dir,
+            "worktree_dir": None, "merge_status": "not_started",
+        }
 
     def list_sessions(self):
         with self._lock:
