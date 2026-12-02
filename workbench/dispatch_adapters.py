@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -20,16 +23,216 @@ from config import (
     LOCAL_AGENTS,
     LOGGER,
     PROJECTS_JSON,
+    PROJECTS_MD,
+    STATE_LOCK,
     TEST_MODE,
     workbench_now,
 )
+from action_graph import (
+    append_handoff_to_graph,
+    normalize_action_graph,
+    project_graph_to_legacy_fields,
+)
 from dispatch_history import read_dispatch_history, record_dispatch_history
-from storage import atomic_write_json, load_json
+from google_sync import sync_projects_to_drive_async
+from pty_backend import terminate_windows_tree
+from storage import atomic_write_json, atomic_write_text, load_json, render_projects_markdown
 
 DISPATCH_RUNS_DIR = DISPATCH_LOGS_DIR / "runs"
 DISPATCH_ENVELOPES_DIR = DATA_DIR / "runtime" / "dispatches"
 _RUNS_LOCK = threading.Lock()
-_IDEMPOTENCY_CACHE: Dict[Tuple[str, str], Dict[str, Any]] = {}
+_CACHE_LOCK = threading.Lock()
+_IDEMPOTENCY_CACHE: Dict[Tuple[str, str, str], Tuple[float, Dict[str, Any]]] = {}
+_IDEMPOTENCY_TTL = 300.0
+_IDEMPOTENCY_CACHE_LIMIT = 256
+_RECEIPT_LEDGER_PATH = DATA_DIR / "runtime" / "receipt_reconciliation.json"
+_RECEIPT_LEDGER_LIMIT = 1000
+_RECEIPT_LOCK = threading.Lock()
+
+
+def _receipt_digest(receipt: Dict[str, Any]) -> str:
+    raw = json.dumps(receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _receipt_ledger() -> Dict[str, Any]:
+    if not _RECEIPT_LEDGER_PATH.is_file():
+        return {"version": 1, "entries": {}}
+    try:
+        ledger = load_json(_RECEIPT_LEDGER_PATH)
+    except (OSError, ValueError, TypeError):
+        return {"version": 1, "entries": {}}
+    if not isinstance(ledger, dict) or not isinstance(ledger.get("entries"), dict):
+        return {"version": 1, "entries": {}}
+    return ledger
+
+
+def _clean_receipt_text(value):
+    return re.sub(r"[\W_]+", "", str(value or "").lower(), flags=re.UNICODE)
+
+
+def _same_text(left: str, right: str) -> bool:
+    clean = _clean_receipt_text(left)
+    return bool(clean) and clean == _clean_receipt_text(right)
+
+
+def reconcile_dispatch_receipt(
+    project_id: str,
+    receipt: Dict[str, Any],
+    *,
+    selected_node_ids=(),
+    session_id: str = "",
+    turn_index: int = 1,
+    actor: str = "Agent",
+) -> Dict[str, Any]:
+    """Project one receipt onto its card and scoped graph exactly once.
+
+    The durable ledger key is ``(session_id, turn_index, receipt_hash)``. The
+    ledger check and both writes share ``STATE_LOCK`` so a restart cannot apply
+    the same receipt after the card was committed but before the ledger landed.
+    """
+    if not project_id:
+        return {"status": "skipped", "reason": "project_id is required",
+                "ignored": [], "updated_nodes": []}
+    if not isinstance(receipt, dict) or not receipt:
+        return {"status": "skipped", "reason": "no structured receipt",
+                "ignored": [], "updated_nodes": []}
+    digest = _receipt_digest(receipt)
+    ledger_key = f"{session_id}:{turn_index}:{digest}"
+    result = {"status": "skipped", "reason": "", "ignored": [], "updated_nodes": []}
+    with _RECEIPT_LOCK:
+        with STATE_LOCK:
+            ledger = _receipt_ledger()
+            entries = ledger["entries"]
+            if ledger_key in entries:
+                return {"status": "skipped", "reason": "receipt already applied",
+                        "ignored": [], "updated_nodes": []}
+            try:
+                doc = load_json(PROJECTS_JSON) if PROJECTS_JSON.exists() else {"projects": []}
+            except (OSError, ValueError, TypeError) as exc:
+                return {"status": "failed", "reason": str(exc),
+                        "ignored": [], "updated_nodes": []}
+            target = next((p for p in doc.get("projects", []) if p.get("id") == project_id), None)
+            if target is None:
+                return {"status": "skipped", "reason": "Action Card not found",
+                        "ignored": [], "updated_nodes": []}
+            progress = str(receipt.get("progress") or "").strip()
+            next_action = str(receipt.get("next_action") or "").strip()
+            blocker = str(receipt.get("blocker") or "").strip()
+            selected = {str(node_id) for node_id in selected_node_ids or ()}
+            graph = normalize_action_graph(
+                target.get("action_graph"), target.get("next_actions"), target.get("blockers"),
+            )
+            touched = False
+            updated_nodes = []
+            ignored = []
+            try:
+                if blocker and blocker not in {"无", "暂无"}:
+                    candidates = [node for node in graph["nodes"]
+                                  if node["id"] in selected and node.get("status") != "done"]
+                    if not candidates:
+                        candidates = [node for node in graph["nodes"] if node["id"] in selected]
+                    if selected and candidates:
+                        node = max(candidates, key=lambda item: len(
+                            set(_clean_receipt_text(item["text"])) & set(_clean_receipt_text(blocker))
+                        ))
+                        if not any(_same_text(part, blocker) for part in node.get("blocker", "").split("；")):
+                            node["blocker"] = "；".join(filter(None, [node.get("blocker"), blocker]))
+                            touched = True
+                            updated_nodes.append(node["id"])
+                    elif selected:
+                        ignored.append("blocker")
+                    else:
+                        before_ids = {item["id"] for item in graph["nodes"]}
+                        before_graph = json.dumps(graph, ensure_ascii=False, sort_keys=True)
+                        new_graph = append_handoff_to_graph(graph, None, blocker)
+                        if json.dumps(new_graph, ensure_ascii=False, sort_keys=True) != before_graph:
+                            graph = new_graph
+                            touched = True
+                            updated_nodes.extend(item["id"] for item in graph["nodes"]
+                                                 if item["id"] not in before_ids)
+                if next_action and next_action not in {"无", "暂无"}:
+                    if selected:
+                        # A scoped receipt may not create nodes or edges outside
+                        # the selected steps (PRODUCT_SPEC 5.2).
+                        ignored.append("next_action")
+                    elif not any(_same_text(node["text"], next_action) for node in graph["nodes"]):
+                        before_ids = {item["id"] for item in graph["nodes"]}
+                        graph = append_handoff_to_graph(graph, next_action, None)
+                        touched = True
+                        updated_nodes.extend(item["id"] for item in graph["nodes"]
+                                             if item["id"] not in before_ids)
+                progress_applied = False
+                if progress and progress not in {"无", "暂无"}:
+                    entry = f"[{actor}] {progress}"
+                    completed = target.setdefault("completed", [])
+                    if not any(str(line).endswith(entry) for line in completed):
+                        completed.append(f"{workbench_now().strftime('%m-%d %H:%M')} {entry}")
+                        progress_applied = True
+                if not progress_applied and not touched:
+                    reason = "no applicable receipt fields for the selected scope"
+                    if ignored:
+                        reason += f" (ignored: {', '.join(ignored)})"
+                    return {"status": "skipped", "reason": reason,
+                            "ignored": ignored, "updated_nodes": []}
+                if target.get("status") in {"in_progress", "pending", "blocked", "needs_decision"}:
+                    target["status"] = "needs_verification"
+                if touched:
+                    target["action_graph"] = graph
+                    target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(graph)
+                doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
+                atomic_write_json(PROJECTS_JSON, doc)
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
+                entries[ledger_key] = workbench_now().isoformat(timespec="seconds")
+                if len(entries) > _RECEIPT_LEDGER_LIMIT:
+                    for key in list(entries)[:-_RECEIPT_LEDGER_LIMIT]:
+                        entries.pop(key, None)
+                ledger["version"] = 1
+                atomic_write_json(_RECEIPT_LEDGER_PATH, ledger)
+            except (OSError, ValueError, TypeError) as exc:
+                return {"status": "failed", "reason": str(exc),
+                        "ignored": ignored, "updated_nodes": updated_nodes}
+            result = {
+                "status": "applied",
+                "reason": ("ignored: " + ", ".join(ignored)) if ignored else "",
+                "ignored": ignored,
+                "updated_nodes": list(dict.fromkeys(updated_nodes)),
+            }
+    try:
+        sync_projects_to_drive_async()
+    except Exception as exc:
+        LOGGER.warning("Receipt synced locally but Drive debounce failed: %s", exc)
+        result["reason"] = (result["reason"] + "; " if result["reason"] else "") + f"drive sync failed: {exc}"
+    return result
+
+
+def _prune_idempotency(now=None):
+    now = time.monotonic() if now is None else now
+    for key, (expires_at, _) in list(_IDEMPOTENCY_CACHE.items()):
+        if expires_at <= now:
+            _IDEMPOTENCY_CACHE.pop(key, None)
+    while len(_IDEMPOTENCY_CACHE) >= _IDEMPOTENCY_CACHE_LIMIT:
+        oldest = min(_IDEMPOTENCY_CACHE, key=lambda key: _IDEMPOTENCY_CACHE[key][0])
+        _IDEMPOTENCY_CACHE.pop(oldest, None)
+
+
+def _cached_dispatch(cache_key):
+    with _CACHE_LOCK:
+        _prune_idempotency()
+        entry = _IDEMPOTENCY_CACHE.get(cache_key)
+        if entry is None:
+            return None
+        payload = dict(entry[1])
+    payload["idempotent"] = True
+    return payload
+
+
+def _cache_dispatch(cache_key, payload):
+    with _CACHE_LOCK:
+        _prune_idempotency()
+        _IDEMPOTENCY_CACHE[cache_key] = (
+            time.monotonic() + _IDEMPOTENCY_TTL, dict(payload),
+        )
 
 
 def parse_dispatch_receipt(text: str) -> Dict[str, Any]:
@@ -135,12 +338,24 @@ def probe_local_cli_agents() -> Dict[str, Any]:
     return {"ok": True, "adapter": "local_cli", "available": available, "agents": agents}
 
 
+def _terminate_cli_tree(proc):
+    """Kill a timed-out CLI process together with everything it spawned."""
+    if os.name == "nt":
+        terminate_windows_tree(proc.pid)
+    else:
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
 def _run_local_cli_worker(
     dispatch_id: str,
     cmd: List[str],
     stdin_text: Optional[str],
     workspace_dir: str,
     timeout: int = 300,
+    *,
+    project_id: str = "",
+    node_ids=(),
+    actor: str = "Agent",
 ) -> None:
     started = workbench_now().isoformat(timespec="seconds")
     _write_run_state(dispatch_id, {
@@ -151,6 +366,8 @@ def _run_local_cli_worker(
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
+        options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
+                   else {"start_new_session": True})
         proc = subprocess.Popen(
             cmd,
             cwd=workspace_dir,
@@ -161,17 +378,48 @@ def _run_local_cli_worker(
             encoding="utf-8",
             errors="replace",
             env=env,
+            **options,
         )
         try:
             out, err = proc.communicate(input=stdin_text, timeout=timeout)
             rc = proc.returncode
         except subprocess.TimeoutExpired:
-            proc.kill()
-            out, err = proc.communicate(timeout=5)
+            try:
+                _terminate_cli_tree(proc)
+            except (OSError, subprocess.SubprocessError) as exc:
+                LOGGER.warning("Cannot terminate timed-out local CLI tree %s: %s", dispatch_id, exc)
+            try:
+                out, err = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    out, err = proc.communicate(timeout=2)
+                except subprocess.TimeoutExpired:
+                    for stream in (proc.stdout, proc.stderr):
+                        try:
+                            stream.close()
+                        except (AttributeError, OSError, ValueError):
+                            pass
+                    out, err = "", "timed-out process tree did not exit"
             rc = 124
         combined = (out or "").strip() or (err or "").strip()
         state = "done" if rc == 0 else "failed"
         receipt = parse_dispatch_receipt(combined)
+        reconciliation = {"status": "skipped", "reason": "no structured receipt",
+                          "ignored": [], "updated_nodes": []}
+        if receipt and project_id:
+            try:
+                reconciliation = reconcile_dispatch_receipt(
+                    project_id, receipt, selected_node_ids=node_ids,
+                    session_id=dispatch_id, turn_index=1, actor=actor,
+                )
+            except (OSError, ValueError, TypeError) as exc:
+                reconciliation = {"status": "failed", "reason": str(exc),
+                                  "ignored": [], "updated_nodes": []}
+                LOGGER.exception("Cannot reconcile receipt for local CLI dispatch %s", dispatch_id)
+        elif receipt:
+            reconciliation = {"status": "skipped", "reason": "no project_id",
+                              "ignored": [], "updated_nodes": []}
         _write_run_state(dispatch_id, {
             "dispatch_id": dispatch_id,
             "adapter": "local_cli",
@@ -182,6 +430,7 @@ def _run_local_cli_worker(
             "output": combined[:24000],
             "error": "" if rc == 0 else (err or f"exit code {rc}")[:500],
             "parsed_receipt": receipt,
+            "receipt_reconciliation": reconciliation,
         })
     except Exception as exc:
         LOGGER.warning("Local CLI dispatch %s failed: %s", dispatch_id, exc)
@@ -270,6 +519,11 @@ def send_local_cli_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     threading.Thread(
         target=_run_local_cli_worker,
         args=(dispatch_id, cmd, stdin_text, ws_dir),
+        kwargs={
+            "project_id": rec.get("project_id") or "",
+            "node_ids": rec.get("selected_node_ids") or (),
+            "actor": target,
+        },
         daemon=True,
     ).start()
 
@@ -333,10 +587,9 @@ def dispatch_unified(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     """Route a dispatch request through the selected DispatchAdapter with client_key idempotency."""
     channel = str(body.get("channel") or "local_cli").strip()
     client_key = str(body.get("client_key") or "").strip()
-    cache_key = (channel, client_key)
-    if client_key and cache_key in _IDEMPOTENCY_CACHE:
-        cached = dict(_IDEMPOTENCY_CACHE[cache_key])
-        cached["idempotent"] = True
+    project_id = str(body.get("project_id") or "").strip()
+    cache_key = (project_id, channel, client_key)
+    if client_key and (cached := _cached_dispatch(cache_key)):
         return 200, cached
 
     if channel == "local_cli":
@@ -347,7 +600,7 @@ def dispatch_unified(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         return 400, {"error": f"不支持的派单通道：{channel}"}
 
     if client_key and status in (200, 202) and payload.get("ok"):
-        _IDEMPOTENCY_CACHE[cache_key] = dict(payload)
+        _cache_dispatch(cache_key, payload)
     return status, payload
 
 

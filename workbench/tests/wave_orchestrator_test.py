@@ -3,12 +3,16 @@
 import base64
 import json
 import os
+import shutil
 import signal
 import socket
+import subprocess
 import threading
+import time
 import unittest
 from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection
+from pathlib import Path
 from unittest.mock import patch
 
 if __package__:
@@ -57,6 +61,388 @@ class WaveTest(unittest.TestCase):
                 waves.advance_wave(wave_id)
                 eventually(lambda: self.awaiting(waves, wave_id, 1))
                 self.assertEqual(waves.advance_wave(wave_id)["state"], "done")
+
+    def test_headless_idle_does_not_launch_steward_or_advance_stage(self):
+        from session_manager import SessionManager
+        from wave_orchestrator import WaveOrchestrator
+
+        worker = (
+            "import sys, time; from pathlib import Path; prompt=sys.stdin.read(); "
+            "print('started', flush=True); time.sleep(0.8); "
+            "Path('late.txt').write_text('late'); print('finished')"
+        )
+        steward = "print('reviewed')"
+        with temp_directory() as root:
+            workspace = root / "workspace"
+            workspace.mkdir()
+            manager = SessionManager(root, idle_after=0.2, allow_test_processes=True)
+            launch = manager.start_session
+
+            def synthetic(agent, path, prompt, **kwargs):
+                script = steward if agent == "Claude" else worker
+                return launch(agent, path, prompt, **kwargs, argv=[PYTHON, "-u", "-c", script])
+
+            with patch.object(manager, "start_session", side_effect=synthetic), WaveOrchestrator(manager, root) as waves:
+                wave_id = waves.create_wave(workspace, [
+                    [{"agent": "Codex", "title": "slow"}],
+                ], steward_agent="Claude")["wave_id"]
+                time.sleep(0.5)
+                early = waves.get_wave(wave_id)
+                self.assertIsNone(early["stages"][0]["steward_session_id"])
+                self.assertNotIn(early["state"], {"awaiting_user", "done"})
+                self.assertFalse((workspace / "late.txt").exists())
+                outcome = eventually(lambda: self.awaiting(waves, wave_id, 0))
+                self.assertEqual(outcome["stages"][0]["worker_results"][0]["state"], "done")
+                self.assertEqual((workspace / "late.txt").read_text(), "late")
+                self.assertEqual(outcome["stages"][0]["steward_result"]["last_summary"], "reviewed")
+
+    def test_stage_error_reports_worker_failures_before_missing_steward(self):
+        from wave_orchestrator import WaveOrchestrator
+
+        self.assertIn("worker", WaveOrchestrator._stage_error({
+            "worker_results": [None], "steward_result": None,
+        }))
+        self.assertIn("worker", WaveOrchestrator._workers_error({
+            "worker_results": [{"agent": "Codex", "state": "failed"}],
+        }))
+        self.assertIn("Steward", WaveOrchestrator._stage_error({
+            "worker_results": [{"agent": "Codex", "state": "done"}], "steward_result": None,
+        }))
+
+    def test_worker_failure_blocks_steward_and_retry_reruns_stage(self):
+        from session_manager import SessionManager
+        from wave_orchestrator import WaveOrchestrator
+
+        worker = """
+import sys
+from pathlib import Path
+if not Path("retry-once").exists():
+    Path("retry-once").touch()
+    print("worker failed once", flush=True)
+    raise SystemExit(5)
+Path("recovered.txt").write_text("recovered")
+print("worker recovered")
+"""
+        steward = "print('reviewed')"
+        with temp_directory() as root:
+            workspace = root / "workspace"
+            workspace.mkdir()
+            manager = SessionManager(root, idle_after=0.2, allow_test_processes=True)
+            launch = manager.start_session
+
+            def synthetic(agent, path, prompt, **kwargs):
+                script = steward if agent == "Claude" else worker
+                return launch(agent, path, prompt, **kwargs, argv=[PYTHON, "-u", "-c", script])
+
+            with patch.object(manager, "start_session", side_effect=synthetic), WaveOrchestrator(manager, root) as waves:
+                wave_id = waves.create_wave(workspace, [
+                    [{"agent": "Codex", "title": "retryable"}],
+                ], steward_agent="Claude")["wave_id"]
+                blocked = eventually(lambda: waves.get_wave(wave_id)["state"] == "awaiting_retry"
+                                     and waves.get_wave(wave_id))
+                stage = blocked["stages"][0]
+                self.assertIsNone(stage["steward_session_id"])
+                self.assertEqual(stage["worker_results"][0]["state"], "failed")
+                original_id = stage["worker_session_ids"][0]
+                with self.assertRaisesRegex(RuntimeError, "not awaiting user approval"):
+                    waves.advance_wave(wave_id)
+                retried = waves.retry_wave(wave_id)
+                self.assertEqual(retried["state"], "running")
+                self.assertNotEqual(retried["stages"][0]["worker_session_ids"][0], original_id)
+                outcome = eventually(lambda: self.awaiting(waves, wave_id, 0))
+                self.assertEqual(outcome["stages"][0]["worker_results"][0]["state"], "done")
+                self.assertEqual((workspace / "recovered.txt").read_text(), "recovered")
+                self.assertEqual(outcome["stages"][0]["steward_result"]["last_summary"], "reviewed")
+                with self.assertRaisesRegex(RuntimeError, "not awaiting retry"):
+                    waves.retry_wave(wave_id)
+
+    def test_retry_interrupted_stops_live_shared_worker_before_rerun(self):
+        from session_manager import SessionManager
+        from wave_orchestrator import WaveOrchestrator
+
+        worker = """
+import sys, time
+from pathlib import Path
+print("long worker", flush=True)
+Path("started.txt").touch()
+time.sleep(30)
+"""
+        with temp_directory() as root:
+            workspace = root / "workspace"
+            workspace.mkdir()
+            manager = SessionManager(root, idle_after=20, allow_test_processes=True)
+            launch = manager.start_session
+
+            def synthetic(agent, path, prompt, **kwargs):
+                return launch(agent, path, prompt, **kwargs, argv=[PYTHON, "-u", "-c", worker])
+
+            retry = None
+            with patch.object(manager, "start_session", side_effect=synthetic):
+                waves = WaveOrchestrator(manager, root)
+                try:
+                    wave_id = waves.create_wave(workspace, [
+                        [{"agent": "Codex", "title": "shared"}],
+                    ], steward_agent="Claude")["wave_id"]
+                    started = eventually(lambda: waves.get_wave(wave_id)["stages"][0]["worker_session_ids"]
+                                         and (workspace / "started.txt").exists()
+                                         and waves.get_wave(wave_id))
+                    old_id = started["stages"][0]["worker_session_ids"][0]
+                finally:
+                    waves.close()
+                path = waves.root / f"{wave_id}.json"
+                interrupted = json.loads(path.read_text(encoding="utf-8"))
+                interrupted["state"] = "interrupted"
+                path.write_text(json.dumps(interrupted), encoding="utf-8")
+
+                retry = WaveOrchestrator(manager, root)
+                try:
+                    def stop_tree(pid):
+                        os.kill(pid, signal.SIGTERM)
+                    with patch("session_manager.terminate_windows_tree", side_effect=stop_tree):
+                        retried = retry.retry_wave(wave_id)
+                        self.assertEqual(retried["state"], "running")
+                        eventually(lambda: manager.get_session(old_id)["state"] == "interrupted")
+                        eventually(lambda: retry.get_wave(wave_id)["stages"][0]["worker_session_ids"][0] != old_id)
+                finally:
+                    try:
+                        retry.cancel_wave(wave_id)
+                    except RuntimeError:
+                        pass
+                    retry.close()
+                    manager.shutdown()
+
+    def test_retry_refuses_when_shared_worker_cannot_stop(self):
+        from session_manager import SessionManager
+        from wave_orchestrator import WaveOrchestrator
+
+        worker = "import time; print('long worker', flush=True); time.sleep(30)"
+        with temp_directory() as root:
+            workspace = root / "workspace"
+            workspace.mkdir()
+            manager = SessionManager(root, idle_after=20, allow_test_processes=True)
+            launch = manager.start_session
+
+            def synthetic(agent, path, prompt, **kwargs):
+                return launch(agent, path, prompt, **kwargs, argv=[PYTHON, "-u", "-c", worker])
+
+            retry = None
+            old_id = None
+            try:
+                with patch.object(manager, "start_session", side_effect=synthetic):
+                    waves = WaveOrchestrator(manager, root)
+                    try:
+                        wave_id = waves.create_wave(workspace, [
+                            [{"agent": "Codex", "title": "shared"}],
+                        ], steward_agent="Claude")["wave_id"]
+                        started = eventually(lambda: waves.get_wave(wave_id)["stages"][0]["worker_session_ids"]
+                                             and waves.get_wave(wave_id))
+                        old_id = started["stages"][0]["worker_session_ids"][0]
+                    finally:
+                        waves.close()
+                    path = waves.root / f"{wave_id}.json"
+                    interrupted = json.loads(path.read_text(encoding="utf-8"))
+                    interrupted["state"] = "interrupted"
+                    path.write_text(json.dumps(interrupted), encoding="utf-8")
+                    retry = WaveOrchestrator(manager, root)
+                    with patch.object(manager, "interrupt_session", side_effect=OSError("still alive")):
+                        with self.assertRaisesRegex(RuntimeError, "still running"):
+                            retry.retry_wave(wave_id)
+                    self.assertEqual(retry.get_wave(wave_id)["state"], "interrupted")
+            finally:
+                def stop_tree(pid):
+                    os.kill(pid, signal.SIGTERM)
+                with patch("session_manager.terminate_windows_tree", side_effect=stop_tree):
+                    try:
+                        if old_id:
+                            manager.interrupt_session(old_id)
+                    except (OSError, ValueError):
+                        pass
+                if retry is not None:
+                    retry.close()
+                manager.shutdown()
+
+    def test_retry_interrupted_stops_live_steward_before_rerun(self):
+        from session_manager import SessionManager
+        from wave_orchestrator import WaveOrchestrator
+
+        worker = "print('worker done')"
+        steward = "import time; print('steward alive', flush=True); time.sleep(30)"
+        with temp_directory() as root:
+            workspace = root / "workspace"
+            workspace.mkdir()
+            manager = SessionManager(root, idle_after=20, allow_test_processes=True)
+            launch = manager.start_session
+
+            def synthetic(agent, path, prompt, **kwargs):
+                script = steward if agent == "Claude" else worker
+                return launch(agent, path, prompt, **kwargs, argv=[PYTHON, "-u", "-c", script])
+
+            retry = None
+            wave_id = None
+            try:
+                with patch.object(manager, "start_session", side_effect=synthetic):
+                    waves = WaveOrchestrator(manager, root)
+                    try:
+                        wave_id = waves.create_wave(workspace, [
+                            [{"agent": "Codex", "title": "shared"}],
+                        ], steward_agent="Claude")["wave_id"]
+                        started = eventually(
+                            lambda: waves.get_wave(wave_id)["stages"][0]["steward_session_id"]
+                            and manager.get_session(
+                                waves.get_wave(wave_id)["stages"][0]["steward_session_id"]
+                            )["state"] == "running"
+                            and waves.get_wave(wave_id)
+                        )
+                        steward_id = started["stages"][0]["steward_session_id"]
+                    finally:
+                        waves.close()
+                    path = waves.root / f"{wave_id}.json"
+                    interrupted = json.loads(path.read_text(encoding="utf-8"))
+                    interrupted["state"] = "interrupted"
+                    path.write_text(json.dumps(interrupted), encoding="utf-8")
+                    retry = WaveOrchestrator(manager, root)
+                    with patch("session_manager.terminate_windows_tree",
+                               side_effect=lambda pid: os.kill(pid, signal.SIGTERM)):
+                        with patch.object(manager, "interrupt_session", side_effect=OSError("steward stuck")):
+                            with self.assertRaisesRegex(RuntimeError, "still running"):
+                                retry.retry_wave(wave_id)
+                        self.assertEqual(retry.get_wave(wave_id)["state"], "interrupted")
+                        self.assertEqual(retry.retry_wave(wave_id)["state"], "running")
+                        eventually(lambda: manager.get_session(steward_id)["state"] == "interrupted")
+                        eventually(lambda: retry.get_wave(wave_id)["stages"][0]["steward_session_id"]
+                                   not in (None, steward_id))
+            finally:
+                if retry is not None:
+                    with patch("session_manager.terminate_windows_tree",
+                               side_effect=lambda pid: os.kill(pid, signal.SIGTERM)):
+                        try:
+                            if wave_id:
+                                retry.cancel_wave(wave_id)
+                        except RuntimeError:
+                            pass
+                    retry.close()
+                manager.shutdown()
+
+    @unittest.skipUnless(shutil.which("git"), "git is required for an isolated worktree")
+    def test_isolated_artifact_paths_reach_steward_and_final_wave_state(self):
+        from session_manager import SessionManager
+        from wave_orchestrator import WaveOrchestrator
+
+        worker = "from pathlib import Path; Path('isolated.txt').write_text('artifact'); print('isolated done')"
+        steward = """
+import json, sys
+payload = json.loads(sys.stdin.read().split("\\n", 1)[1])
+worker = payload["workers"][0]
+artifact = worker["artifacts"][0]
+print(json.dumps({
+    "workspace_dir": worker["workspace_dir"],
+    "source_workspace_dir": worker["source_workspace_dir"],
+    "worktree_dir": worker["worktree_dir"],
+    "merge_status": worker["merge_status"],
+    "absolute_path": artifact["absolute_path"],
+}))
+"""
+        with temp_directory() as root:
+            workspace = root / "workspace"
+            workspace.mkdir()
+            subprocess.run(["git", "-C", str(workspace), "init"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(workspace), "-c", "user.name=Wave Test",
+                            "-c", "user.email=wave@example.invalid", "commit", "--allow-empty",
+                            "-m", "initial"], check=True, capture_output=True)
+            manager = SessionManager(root, idle_after=0.2, allow_test_processes=True)
+            launch = manager.start_session
+
+            def synthetic(agent, path, prompt, **kwargs):
+                script = steward if agent == "Claude" else worker
+                return launch(agent, path, prompt, **kwargs, argv=[PYTHON, "-u", "-c", script])
+
+            with patch.object(manager, "start_session", side_effect=synthetic), WaveOrchestrator(manager, root) as waves:
+                wave_id = waves.create_wave(workspace, [
+                    [{"agent": "Codex", "title": "isolate", "isolate_worktree": True}],
+                ], steward_agent="Claude")["wave_id"]
+                outcome = eventually(lambda: self.awaiting(waves, wave_id, 0))
+                stage = outcome["stages"][0]
+                result = stage["worker_results"][0]
+                artifact = result["artifacts"][0]
+                worktree = Path(result["workspace_dir"])
+                expected = worktree / "isolated.txt"
+                self.assertTrue(expected.is_file())
+                self.assertFalse((workspace / "isolated.txt").exists())
+                self.assertEqual(result["source_workspace_dir"], str(workspace.resolve()))
+                self.assertEqual(result["worktree_dir"], str(worktree))
+                self.assertEqual(result["merge_status"], "pending_merge")
+                self.assertEqual(artifact["absolute_path"], str(expected))
+                reviewed = json.loads(stage["steward_result"]["last_summary"])
+                self.assertEqual(reviewed["absolute_path"], str(expected))
+                self.assertEqual(reviewed["worktree_dir"], str(worktree))
+                self.assertEqual(outcome["merge_status"], "pending_merge")
+                self.assertEqual(outcome["artifacts"][0]["absolute_path"], str(expected))
+                persisted = json.loads((waves.root / f"{wave_id}.json").read_text(encoding="utf-8"))
+                self.assertEqual(persisted, outcome)
+
+    @unittest.skipUnless(shutil.which("git"), "git is required for an isolated worktree")
+    def test_isolated_worker_without_changes_reports_no_changes(self):
+        from session_manager import SessionManager
+        from wave_orchestrator import WaveOrchestrator
+
+        worker = "print('nothing changed')"
+        steward = "print('reviewed no changes')"
+        with temp_directory() as root:
+            workspace = root / "workspace"
+            workspace.mkdir()
+            subprocess.run(["git", "-C", str(workspace), "init"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(workspace), "-c", "user.name=Wave Test",
+                            "-c", "user.email=wave@example.invalid", "commit", "--allow-empty",
+                            "-m", "initial"], check=True, capture_output=True)
+            manager = SessionManager(root, idle_after=0.2, allow_test_processes=True)
+            launch = manager.start_session
+
+            def synthetic(agent, path, prompt, **kwargs):
+                script = steward if agent == "Claude" else worker
+                return launch(agent, path, prompt, **kwargs, argv=[PYTHON, "-u", "-c", script])
+
+            with patch.object(manager, "start_session", side_effect=synthetic), WaveOrchestrator(manager, root) as waves:
+                wave_id = waves.create_wave(workspace, [
+                    [{"agent": "Codex", "title": "noop", "isolate_worktree": True}],
+                ], steward_agent="Claude")["wave_id"]
+                outcome = eventually(lambda: self.awaiting(waves, wave_id, 0))
+                result = outcome["stages"][0]["worker_results"][0]
+                self.assertEqual(result["artifacts"], [])
+                self.assertEqual(result["merge_status"], "no_changes")
+                self.assertEqual(outcome["merge_status"], "no_changes")
+                self.assertEqual(outcome["artifacts"], [])
+
+    def test_steward_failure_blocks_advance(self):
+        from session_manager import SessionManager
+        from wave_orchestrator import WaveOrchestrator
+
+        worker = "from pathlib import Path; Path('worker.txt').touch(); print('worker done')"
+        steward = "import sys; print('steward failed'); raise SystemExit(3)"
+        with temp_directory() as root:
+            workspace = root / "workspace"
+            workspace.mkdir()
+            manager = SessionManager(root, idle_after=0.2, allow_test_processes=True)
+            launch = manager.start_session
+
+            def synthetic(agent, path, prompt, **kwargs):
+                script = steward if agent == "Claude" else worker
+                return launch(agent, path, prompt, **kwargs, argv=[PYTHON, "-u", "-c", script])
+
+            with patch.object(manager, "start_session", side_effect=synthetic), WaveOrchestrator(manager, root) as waves:
+                wave_id = waves.create_wave(workspace, [
+                    [{"agent": "Codex", "title": "work"}],
+                    [{"agent": "Codex", "title": "next"}],
+                ], steward_agent="Claude", auto_continue=True)["wave_id"]
+                blocked = eventually(lambda: waves.get_wave(wave_id)["state"] == "awaiting_retry"
+                                     and waves.get_wave(wave_id))
+                stage = blocked["stages"][0]
+                self.assertEqual(stage["worker_results"][0]["state"], "done")
+                self.assertEqual(stage["steward_result"]["state"], "failed")
+                self.assertEqual(blocked["current_stage"], 0)
+                self.assertFalse((workspace / "next.txt").exists())
+                with self.assertRaisesRegex(RuntimeError, "not awaiting user approval"):
+                    waves.advance_wave(wave_id)
+                self.assertEqual(waves.get_wave(wave_id)["state"], "awaiting_retry")
 
     @staticmethod
     def awaiting(waves, wave_id, current_stage):
@@ -245,6 +631,41 @@ print(f"answer={answer}; cols={os.get_terminal_size().columns}", flush=True)
         self.assertEqual(json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]["attachments"],
                          linked["added"])
         self.assertEqual(self.request(path + "/cancel", {})[1]["interrupted"], False)
+
+    def test_wave_retry_rest_reruns_failed_stage_once(self):
+        worker = """
+import sys
+from pathlib import Path
+if not Path("rest-retry-once").exists():
+    Path("rest-retry-once").touch()
+    print("worker failed")
+    raise SystemExit(4)
+Path("rest-recovered.txt").write_text("ok")
+print("worker recovered")
+"""
+        steward = "print('reviewed')"
+        launch = type(self.manager).start_session
+
+        def synthetic(agent, path, prompt, **kwargs):
+            script = steward if agent == "Claude" else worker
+            return launch(self.manager, agent, path, prompt, **kwargs, argv=[PYTHON, "-u", "-c", script])
+
+        with patch.object(self.manager, "start_session", side_effect=synthetic):
+            status, wave = self.request("/api/waves", {
+                "project_id": "P1", "steward_agent": "Claude",
+                "stages": [[{"title": "retryable", "agent": "Codex", "node_ids": ["N1"]}]],
+            })
+            self.assertEqual(status, 201, wave)
+            wave_id = wave["wave_id"]
+            path = f"/api/waves/{wave_id}"
+            eventually(lambda: self.request(path)[1]["state"] == "awaiting_retry")
+            status, retried = self.request(path + "/retry", {})
+            self.assertEqual(status, 200, retried)
+            self.assertEqual(retried["state"], "running")
+            eventually(lambda: self.request(path)[1]["state"] == "awaiting_user")
+            self.assertEqual((self.workspace / "rest-recovered.txt").read_text(), "ok")
+            self.assertEqual(self.request(path + "/retry", {})[0], 409)
+            self.assertEqual(self.request("/api/waves/missing/retry", {})[0], 404)
 
     def test_wave_rest_global_websocket_and_sse_emit_live_state(self):
         with self.websocket("/ws/events") as (_, reader), self.connection() as stream:

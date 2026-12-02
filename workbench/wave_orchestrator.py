@@ -4,6 +4,7 @@ import copy
 import json
 import queue
 import re
+import subprocess
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -15,8 +16,9 @@ from config import DATA_DIR, LOGGER, workbench_now
 from storage import atomic_write_json, load_json
 
 
-_SETTLED = {"done", "failed", "cancelled", "interrupted", "idle"}
+_SETTLED = {"done", "failed", "cancelled", "interrupted"}
 _ACTIVE = {"running", "reviewing"}
+_RETRYABLE = {"awaiting_retry", "interrupted"}
 
 
 def _now():
@@ -83,6 +85,8 @@ class WaveOrchestrator:
                 wave = load_json(path)
                 if wave["wave_id"] != path.stem or not isinstance(wave["stages"], list):
                     continue
+                wave.setdefault("artifacts", [])
+                wave.setdefault("merge_status", "not_isolated")
                 if wave["state"] in _ACTIVE:
                     wave.update(state="interrupted", error="Workbench restarted")
                     self._save(wave)
@@ -136,6 +140,7 @@ class WaveOrchestrator:
             "wave_id": wave_id, "workspace_dir": str(workspace), "project_id": project_id,
             "state": "running", "current_stage": 0, "created_at": _now(), "error": "",
             "steward_agent": canonical_agent_name(steward_agent), "auto_continue": auto_continue,
+            "artifacts": [], "merge_status": "not_isolated",
             "stages": [{"tasks": tasks, "worker_session_ids": [], "worker_results": [],
                         "steward_session_id": None, "steward_result": None} for tasks in stages],
         }
@@ -155,8 +160,13 @@ class WaveOrchestrator:
             return session["session_id"], None
         except Exception as exc:
             LOGGER.warning("Cannot launch %s for wave %s: %s", agent, wave["wave_id"], exc)
-            return None, {"session_id": None, "agent": agent, "state": "failed",
-                          "last_summary": "", "artifacts": [], "receipts": {}, "error": str(exc)}
+            return None, {
+                "session_id": None, "agent": agent, "state": "failed", "last_summary": "",
+                "artifacts": [], "receipts": {}, "error": str(exc),
+                "workspace_dir": wave["workspace_dir"],
+                "source_workspace_dir": wave["workspace_dir"],
+                "worktree_dir": None, "merge_status": "not_started",
+            }
 
     def _launch_stage(self, wave):
         index = wave["current_stage"]
@@ -200,10 +210,78 @@ class WaveOrchestrator:
 
     def _result(self, session_id):
         session = self.sessions.get_session(session_id)
-        if session["state"] in _SETTLED:
-            return {key: session[key] for key in ("session_id", "agent", "state", "last_summary",
-                                                  "artifacts", "receipts", "error", "workspace_dir")}
-        return None
+        if session["state"] not in _SETTLED:
+            return None
+        workspace = Path(session["workspace_dir"]).resolve(strict=False)
+        artifacts = []
+        for artifact in session.get("artifacts") or []:
+            item = dict(artifact)
+            if item.get("path") and not item.get("absolute_path"):
+                item["absolute_path"] = str((workspace / item["path"]).resolve(strict=False))
+            artifacts.append(item)
+        isolated = bool(session.get("isolate_worktree"))
+        merge_status = ("pending_merge" if artifacts else "no_changes") if isolated else "not_isolated"
+        return {
+            **{key: session[key] for key in ("session_id", "agent", "state", "last_summary",
+                                             "receipts", "error", "workspace_dir")},
+            "artifacts": artifacts,
+            "source_workspace_dir": session.get("source_workspace_dir") or str(workspace),
+            "worktree_dir": str(workspace) if isolated else None,
+            "merge_status": merge_status,
+        }
+
+    @staticmethod
+    def _refresh_tracking(wave):
+        artifacts = []
+        statuses = set()
+        for stage_index, stage in enumerate(wave["stages"]):
+            for task_index, result in enumerate(stage.get("worker_results") or []):
+                if not isinstance(result, dict):
+                    continue
+                statuses.add(result.get("merge_status"))
+                title = (stage["tasks"][task_index].get("title")
+                         if task_index < len(stage["tasks"]) else "")
+                for artifact in result.get("artifacts") or []:
+                    artifacts.append({**artifact, "stage": stage_index, "task_title": title,
+                                      "session_id": result.get("session_id")})
+        wave["artifacts"] = artifacts
+        wave["merge_status"] = (
+            "pending_merge" if "pending_merge" in statuses
+            else "no_changes" if "no_changes" in statuses
+            else "not_isolated"
+        )
+
+    @staticmethod
+    def _workers_error(stage):
+        results = stage.get("worker_results")
+        if not isinstance(results, list) or not results:
+            return "Wave stage blocked: no worker results; retry the stage"
+        failed = [result for result in results
+                  if not isinstance(result, dict) or result.get("state") != "done"]
+        if not failed:
+            return ""
+        names = ", ".join(
+            result.get("agent") or "worker" for result in failed if isinstance(result, dict)
+        ) or "worker"
+        return f"Wave stage blocked: worker did not finish successfully ({names}); retry the stage"
+
+    @classmethod
+    def _stage_error(cls, stage):
+        """Return why a stage cannot advance, or an empty string when it can."""
+        error = cls._workers_error(stage)
+        if error:
+            return error
+        steward = stage.get("steward_result")
+        if not isinstance(steward, dict):
+            return "Wave stage blocked: Steward has not completed; retry the stage"
+        if steward.get("state") != "done":
+            return "Wave stage blocked: Steward did not finish successfully; retry the stage"
+        return ""
+
+    def _block(self, wave, error):
+        wave.update(state="awaiting_retry", error=error)
+        self._save(wave)
+        self._active.discard(wave["wave_id"])
 
     def _reconcile(self, wave):
         stage = wave["stages"][wave["current_stage"]]
@@ -213,6 +291,11 @@ class WaveOrchestrator:
             if any(result is None for result in results):
                 return
             stage["worker_results"] = results
+            self._refresh_tracking(wave)
+            error = self._workers_error(stage)
+            if error:
+                self._block(wave, error)
+                return
             wave["state"] = "reviewing"
             self._save(wave)
             prompt = (
@@ -227,22 +310,67 @@ class WaveOrchestrator:
             stage["steward_result"] = self._result(stage["steward_session_id"])
         if stage["steward_result"] is None:
             return
+        error = self._stage_error(stage)
+        if error:
+            self._block(wave, error)
+            return
         if wave["auto_continue"] and wave["current_stage"] + 1 < len(wave["stages"]):
             self._advance(wave)
         else:
             wave["state"] = "awaiting_user"
+            wave["error"] = ""
             self._save(wave)
             self._active.discard(wave["wave_id"])
 
     def _advance(self, wave):
+        stage = wave["stages"][wave["current_stage"]]
+        error = self._stage_error(stage)
+        if error:
+            self._block(wave, error)
+            raise RuntimeError(error)
         if wave["current_stage"] + 1 == len(wave["stages"]):
-            wave["state"] = "done"
+            wave.update(state="done", error="")
             self._save(wave)
             return
-        wave.update(state="running", current_stage=wave["current_stage"] + 1)
+        wave.update(state="running", current_stage=wave["current_stage"] + 1, error="")
         self._save(wave)
         self._active.add(wave["wave_id"])
         self._launch_stage(wave)
+
+    def _stop_stage_sessions(self, stage):
+        """Stop live shared-workspace workers and any Steward before retry."""
+        targets = []
+        for index, session_id in enumerate(stage.get("worker_session_ids") or []):
+            task = stage["tasks"][index] if index < len(stage["tasks"]) else {}
+            if session_id and not task.get("isolate_worktree"):
+                targets.append(session_id)
+        if stage.get("steward_session_id"):
+            targets.append(stage["steward_session_id"])
+        errors = []
+        for session_id in dict.fromkeys(targets):
+            try:
+                self.sessions.stop_session_for_retry(session_id)
+            except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                errors.append(f"{session_id}: {exc}")
+        if errors:
+            raise RuntimeError("Cannot retry Wave while prior sessions are still running: "
+                               + "; ".join(errors))
+
+    def retry_wave(self, wave_id):
+        """Reset and rerun the current stage after a terminal failure."""
+        with self._lock:
+            wave = self._waves[wave_id]
+            if wave["state"] not in _RETRYABLE:
+                raise RuntimeError("Wave is not awaiting retry")
+            stage = wave["stages"][wave["current_stage"]]
+            self._stop_stage_sessions(stage)
+            stage.update(worker_session_ids=[], worker_results=[], steward_session_id=None, steward_result=None)
+            self._refresh_tracking(wave)
+            wave.update(state="running", error="")
+            self._save(wave)
+            self._active.add(wave_id)
+            self._launch_stage(wave)
+            return copy.deepcopy(wave)
 
     def advance_wave(self, wave_id):
         with self._lock:

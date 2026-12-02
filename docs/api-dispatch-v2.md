@@ -32,6 +32,12 @@ type SessionCreate = {
 type SessionState = "running" | "waiting_input" | "idle" | "done" | "failed" | "interrupted"
 type Artifact = { path: string; change: "created" | "modified"; size: number; mtime_ns: number }
 type Receipt = { progress: string; next_action: string; blocker: string; output_body: string }
+type ReceiptReconciliation = {
+  status: "applied" | "skipped" | "failed"
+  reason: string
+  ignored: string[]
+  updated_nodes: string[]
+}
 type Session = {
   session_id: string
   agent: string
@@ -51,8 +57,10 @@ type Session = {
   finished_at: string | null
   exit_code: number | null
   error: string
+  orphaned?: boolean
   last_summary: string
   receipts: Record<string, Receipt>
+  receipt_reconciliations?: Record<string, ReceiptReconciliation>
   artifacts: Artifact[]
   turn_log_offset: number
   argv: string[]
@@ -64,7 +72,8 @@ type Session = {
 
 - Use an existing absolute `workspace_dir` or pass an Action Card's `project_id` to use its saved workspace. An explicit workspace takes precedence. Nonempty `node_ids` require the card and every selected node must exist. Only the selected steps and their internal relations are added to the prompt.
 - Session mode defaults to `pty`. Both flags default to false. `plan_mode` adds an instruction to wait for approval before acting. Worktree isolation requires a Git repository with a commit and starts the process in a detached worktree. The source workspace and worktree are recorded separately.
-- Continue requires a nonblank prompt. It starts a new turn on an idle or input-waiting live PTY, or resumes a stopped conversation if the agent has a supported resume template and reported a native session ID. Input writes UTF-8 bytes to a live PTY in the current turn, including any Enter or control character the client supplies. Resize takes integer dimensions from 1 through 32767.
+- `idle` is an advisory display snapshot for a live interactive PTY only. A headless session stays `running` until it exits, so callers must not treat `idle` as completion. If a PTY cannot be stopped, the session becomes `interrupted` with `orphaned: true`; its saved PID and process identity remain available for a later cancel retry. Repeating `POST /api/sessions/{id}/cancel` on that orphan verifies and retries the saved PID, then clears it on success. Restart recovery refuses an unverified PID and reports a manual-cleanup error instead of staying `running`.
+- Continue requires a nonblank prompt. It starts a new turn on an idle or input-waiting live PTY, or resumes a stopped conversation if the agent has a supported resume template and reported a native session ID. An `orphaned` session rejects Continue with `409 conflict` until a cancel retry or manual cleanup clears its saved PID; after cleanup the same Continue can resume normally. Input writes UTF-8 bytes to a live PTY in the current turn, including any Enter or control character the client supplies. Resize takes integer dimensions from 1 through 32767.
 - Cancel returns whether it interrupted a live process. The session reports `interrupted` after that process settles. Restart also recovers active sessions as `interrupted`.
 - Artifact paths are relative to `workspace_dir`, with forward slashes. Attach links the selected, currently discovered files to a card by absolute path. For a card-bound session the target defaults to that card and must match it. For a standalone session supply a card. All paths must still resolve to regular files inside the session workspace. `attached` is the requested set and `added` is the subset newly linked. Repetition leaves one card link per path.
 - Session creation returns the created session even when the process fails to start after allocation. Read `state` and `error` to distinguish a started process from a recorded launch failure. Session metadata and terminal bytes are stored in `DATA_DIR/runtime/sessions/{id}/meta.json` and `pty.log`. Artifact snapshots are turn-specific and receipt keys are decimal turn numbers. Timestamps are ISO 8601 strings.
@@ -77,6 +86,7 @@ type Session = {
 | `GET /api/waves` | | `200 { "waves": Wave[] }` |
 | `GET /api/waves/{id}` | | `200 Wave` |
 | `POST /api/waves/{id}/advance` | `{}` | `200 Wave` |
+| `POST /api/waves/{id}/retry` | `{}` | `200 Wave` |
 | `POST /api/waves/{id}/cancel` | `{}` | `200 Wave` |
 
 ```ts
@@ -99,10 +109,13 @@ type Outcome = {
   agent: string
   state: SessionState | "cancelled"
   last_summary: string
-  artifacts: Artifact[]
+  artifacts: (Artifact & { absolute_path: string })[]
   receipts: Record<string, Receipt>
   error: string
   workspace_dir?: string
+  source_workspace_dir?: string
+  worktree_dir?: string | null
+  merge_status?: "not_isolated" | "no_changes" | "pending_merge" | "not_started"
 }
 type WaveStage = {
   tasks: Required<WaveTask>[]
@@ -118,8 +131,10 @@ type Wave = {
   steward_agent: string
   auto_continue: boolean
   current_stage: number
-  state: "running" | "reviewing" | "awaiting_user" | "done" | "cancelled" | "interrupted"
+  state: "running" | "reviewing" | "awaiting_user" | "awaiting_retry" | "done" | "cancelled" | "interrupted"
   stages: WaveStage[]
+  artifacts: (Outcome["artifacts"][number] & { stage: number; task_title: string; session_id: string | null })[]
+  merge_status: "not_isolated" | "no_changes" | "pending_merge"
   created_at: string
   updated_at: string
   error: string
@@ -127,9 +142,18 @@ type Wave = {
 ```
 
 - Provide at least one stage with at least one task. Titles and agent names must be nonblank. Workspace and scope rules match Session creation. `current_stage` starts at 0. `auto_continue` and task isolation default to false.
-- Each stage starts concurrent headless workers. Worker IDs and results follow task order. When all workers are `done`, `failed`, `interrupted`, `cancelled`, or `idle`, the backend captures that stage's results and launches a headless Steward in the source workspace. A launch failure without an allocated session has a null ID and a failed outcome. An idle result is a snapshot of a still-live process.
-- After the Steward settles, automatic continuation starts the next stage when configured and available. The next workers receive the preceding Steward report for reference. Otherwise the Wave enters `awaiting_user`. Advance starts the next stage or acknowledges the final stage and marks the Wave `done`.
+- Each stage starts concurrent headless workers. Worker IDs and results follow task order. A worker settles only in `done`, `failed`, `interrupted`, or `cancelled`; a headless `idle` is not an outcome. After all workers settle, a failed or interrupted worker blocks the stage before Steward launch. Otherwise the backend captures that stage's results and launches a headless Steward in the source workspace. A launch failure without an allocated session has a null ID and a failed outcome.
+- A worker outcome for an isolated task includes its absolute `workspace_dir`, `worktree_dir`, `source_workspace_dir`, artifact `absolute_path` values, and `merge_status`. It is `pending_merge` when the worktree contains artifacts, `no_changes` when the isolated worker produced none, and `not_started` for a launch failure. A shared-workspace outcome is marked `not_isolated`. The Steward prompt receives the same read-only fields. The Wave-level `artifacts` and `merge_status` aggregate those stage outcomes.
+- After the Steward settles, a Steward state other than `done` blocks progression. A blocked Wave enters `awaiting_retry` with a readable `error` and launches no next stage. `POST /api/waves/{id}/retry` is allowed only in `awaiting_retry` or `interrupted`; it clears the current stage's worker and Steward results and reruns only that stage. Before an interrupted stage is rerun, live shared-workspace workers are stopped and confirmed; if they cannot be stopped the request returns `409 conflict`. Running, reviewing, awaiting-user, done, and cancelled Waves also return `409 conflict`.
+- After a successful Steward review, automatic continuation starts the next stage when configured and available. The next workers receive the preceding Steward report for reference. Otherwise the Wave enters `awaiting_user`. Advance revalidates the current stage and then starts the next stage or acknowledges the final stage and marks the Wave `done`.
 - Cancel stops progression and interrupts live workers or Stewards from any stage. A cancelled Wave can be cancelled again to retry partially failed interrupts. A completed Wave is no longer cancellable. Wave snapshots persist in `DATA_DIR/runtime/waves/{id}.json`. Restart preserves `awaiting_user` and marks an in-flight Wave `interrupted`; it does not relaunch jobs.
+
+## Dispatch receipts and idempotency
+
+- A parsed `Dispatch Receipt` updates only its associated Action Card and the selected Action Graph steps. `progress` appends a completed entry and moves an active card to `needs_verification`. When `selected_node_ids` is nonempty, `blocker` may update only a selected step; `next_action` is recorded as ignored and the receipt never creates a node or edge outside the selected scope. Unselected steps are never overwritten. Reconciliation returns `{ status: "applied" | "skipped" | "failed", reason, ignored, updated_nodes }`; callers persist that result with the session turn or CLI run.
+- Receipt application is idempotent on the durable key `(session_id, turn_index, receipt_hash)`. The ledger check and card/ledger writes share `STATE_LOCK`. The ledger persists in `DATA_DIR/runtime/receipt_reconciliation.json`, so replaying the same session turn after a restart does not duplicate card progress. A successful card update triggers the existing `sync_projects_to_drive_async()` debounce, which is a no-op when the Drive CLI is unavailable.
+- `/api/dispatch/send` idempotency uses `(project_id, channel, client_key)` rather than a channel-only key. Successful responses are cached in memory for 300 seconds with a 256-entry cap; expired or evicted entries are dispatched again.
+- A local CLI dispatch that exceeds its timeout terminates the entire child process tree (`terminate_windows_tree` on Windows, process-group kill on POSIX) and records `state: "failed"` with `exit_code: 124`.
 
 ## WebSocket and SSE
 
@@ -165,7 +189,7 @@ Dispatch REST errors use `{ "code": string, "error": string }`. Shared HTTP vali
 | 400 | `invalid_request` | Invalid JSON, fields, workspace, scope, artifact selection, or unsupported resume. Also an invalid WebSocket handshake. |
 | 403 | `forbidden` | Rejected loopback, Host, Origin, or CSRF check, or dispatch mutations disabled in test mode. |
 | 404 | `not_found` | Unknown endpoint, session, Wave, card, missing artifact file, or CLI unavailable on PATH. |
-| 409 | `conflict` | Current state prevents the operation, worktree creation failed, or some Wave sessions could not be interrupted. |
+| 409 | `conflict` | Current state prevents the operation, retry is not allowed in the current Wave state, worktree creation failed, or some Wave sessions could not be interrupted. |
 | 413 | | Request body exceeds the server's JSON size limit. |
 | 415 | | POST content type is missing or differs from `application/json`. |
 | 426 | | WebSocket protocol version is unsupported. The response advertises version 13. |

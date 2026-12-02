@@ -47,9 +47,14 @@ def process_identity(pid):
 
 
 def stop_recovered_process(pid, identity=None):
-    """Stop a saved process group and confirm the saved PID has exited."""
+    """Stop a saved process group after verifying its creation stamp."""
     if type(pid) is not int or pid <= 0 or pid == os.getpid():
         raise ValueError("Invalid saved dispatch PID")
+    if identity is None:
+        raise ValueError(
+            f"Refusing to stop saved dispatch PID {pid} without process_identity; "
+            "manual cleanup is required"
+        )
     if os.name == "nt":
         kernel = _process_api()
         process = kernel.OpenProcess(0x00101000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
@@ -73,7 +78,12 @@ def stop_recovered_process(pid, identity=None):
         return
 
     current_identity = process_identity(pid)
-    if identity is not None and current_identity is not None and current_identity != identity:
+    if current_identity is None:
+        raise ValueError(
+            f"Cannot verify saved dispatch PID {pid}; refusing to kill it. "
+            "Manual cleanup is required"
+        )
+    if current_identity != identity:
         return
     try:
         os.killpg(pid, signal.SIGKILL)
@@ -159,8 +169,15 @@ class PtyProcess:
                         raise
 
     def close(self):
-        """Release terminal I/O after output has been drained."""
-        self._backend.close()
+        """Release terminal I/O, killing a still-live process tree first."""
+        try:
+            if self.is_alive() and getattr(self._backend, "pid", None) is not None:
+                self.terminate()
+        finally:
+            close_console = getattr(self._backend, "close_console", None)
+            if close_console is not None:
+                close_console()
+            self._backend.close()
 
 
 def _write_all(fd, data):
@@ -410,7 +427,8 @@ if os.name == "nt":
                 console, self._console = self._console, None
             # Closing ConPTY can block on earlier Windows versions. The reader
             # drains the pipe on a different thread until ConPTY signals EOF.
-            kernel.ClosePseudoConsole(console)
+            if console:
+                kernel.ClosePseudoConsole(console)
 
         def read(self, size):
             return os.read(self._output, size)
@@ -428,7 +446,15 @@ if os.name == "nt":
             with self._lock:
                 return self._code
 
+        def close_console(self):
+            """Close a live PseudoConsole exactly once, without blocking on it."""
+            with self._lock:
+                console, self._console = self._console, None
+            if console:
+                self._kernel.ClosePseudoConsole(console)
+
         def close(self):
+            self.close_console()
             for attribute in ("_input", "_output"):
                 fd = getattr(self, attribute)
                 if fd is not None:
