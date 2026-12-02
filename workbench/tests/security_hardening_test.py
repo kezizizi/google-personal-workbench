@@ -20,7 +20,7 @@ from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-with patch.dict(os.environ, {"WORKBENCH_MODE": "test", "WORKBENCH_PORT": ""}):
+with patch.dict(os.environ, {"WORKBENCH_MODE": "test", "WORKBENCH_PORT": os.environ.get("WORKBENCH_PORT", "")}):
     import server
 
 
@@ -140,6 +140,141 @@ class SecurityHardeningTest(unittest.TestCase):
                     self.assertEqual(self.request("POST", path, body=body, headers=headers)[0], 400)
         self.assertFalse(self.handoff.exists())
         self.assertEqual(json.loads(self.projects.read_text(encoding="utf-8")), {"projects": []})
+
+
+    def test_overview_get_is_read_only_and_reconcile_post_requires_csrf(self):
+        server.atomic_write_json(self.projects, {"projects": [{"id": "CARD-1", "name": "原题",
+            "linked_source": {"kind": "event", "item_id": "E-1", "container_id": "C-1"}}]})
+        saved = self.projects.read_bytes()
+        event = {"id": "E-1", "cal_id": "C-1", "summary": "新题",
+                 "raw_start": "2031-04-04", "updated": "2031-04-04T00:00:00Z"}
+        with patch.multiple(server, PROJECTS_MD=self.projects.with_suffix(".md"),
+                            GOOGLE_CACHE={"calendar_fetch_status": {}}, google_available=lambda: True,
+                            get_gcalendar_bin=lambda: "fixture", google_tasks_available=lambda: False,
+                            get_cached_google_data=lambda: ([dict(event)], {"items": []}, [], time.time()),
+                            run_remote_refresh=lambda **kwargs: self.fail("GET refreshed remote state")):
+            status, _, raw = self.request("GET", "/api/overview?refresh=1")
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(raw)["reconciliation_pending"])
+            self.assertEqual(json.loads(raw)["projects"][0]["name"], "新题")
+            self.assertEqual(self.projects.read_bytes(), saved)
+            headers = self.post_headers()
+            without_csrf = {key: value for key, value in headers.items() if key.lower() != "x-csrf-token"}
+            status, _, _ = self.request("POST", "/api/overview/reconcile", body="{}", headers=without_csrf)
+            self.assertEqual(status, 403)
+            self.assertEqual(self.projects.read_bytes(), saved)
+            status, _, raw = self.request("POST", "/api/overview/reconcile", body="{}", headers=headers)
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(raw)["reconciliation_pending"])
+            self.assertEqual(json.loads(self.projects.read_bytes())["projects"][0]["name"], "新题")
+
+    def test_attachment_upload_and_link_roll_back_on_card_write_error(self):
+        server.atomic_write_json(self.projects, {"projects": [{"id": "CARD-1", "attachments": []}]})
+        project_before = self.projects.read_bytes()
+        index = self.uploads / "_index.json"
+        destination = self.uploads / "CARD-1" / "fixture.txt"
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(b"original")
+        server.atomic_write_json(index, {"items": [{"filename": "fixture.txt", "local_path": str(destination)}]})
+        index_before = json.loads(index.read_bytes())
+        before = {path.relative_to(self.uploads) for path in self.uploads.rglob("*")}
+        linked = self.uploads.parent / "linked.txt"
+        linked.write_text("fixture", encoding="utf-8")
+        real_write = server.atomic_write_json
+
+        scenarios = (
+            ("/api/attachments/upload", {"filename": "fixture.txt", "content_base64": "bmV3"}, self.projects),
+            ("/api/attachments/upload", {"filename": "new.txt", "content_base64": "bmV3"}, self.projects),
+            ("/api/attachments/upload", {"filename": "fixture.txt", "content_base64": "bmV3"}, index),
+            ("/api/attachments/link-local", {"files": [{"local_path": str(linked)}]}, self.projects),
+        )
+        headers = self.post_headers()
+        for path, payload, blocked_file in scenarios:
+            def fail_write(target, document):
+                if target == blocked_file:
+                    raise server.StateWriteError(target, 1, "fixture lock")
+                real_write(target, document)
+
+            with self.subTest(path=path, filename=payload.get("filename")), \
+                    patch.object(server, "atomic_write_json", side_effect=fail_write), \
+                    patch.object(server.LOGGER, "exception"):
+                status, _, raw = self.request("POST", path, body=json.dumps({"project_id": "CARD-1", **payload}), headers=headers)
+                self.assertEqual(status, 503)
+                error = json.loads(raw)
+                self.assertFalse(error["ok"])
+                self.assertTrue(error["write_state"]["rollback"]["ok"])
+                self.assertTrue(all(value == "previous" for value in error["write_state"]["persisted"].values()))
+                self.assertEqual(self.projects.read_bytes(), project_before)
+                self.assertEqual(json.loads(index.read_bytes()), index_before)
+                self.assertEqual(destination.read_bytes(), b"original")
+                self.assertEqual({path.relative_to(self.uploads) for path in self.uploads.rglob("*")}, before)
+
+    def test_attachment_writes_succeed_when_markdown_export_fails(self):
+        server.atomic_write_json(self.projects, {"projects": [{"id": "CARD-1", "attachments": []}]})
+        markdown = self.projects.with_suffix(".md")
+        linked = self.uploads.parent / "linked.txt"
+        linked.write_bytes(b"link fixture")
+        uploaded = self.uploads / "CARD-1" / "fixture.txt"
+        scenarios = (
+            ("/api/attachments/upload", {"filename": "fixture.txt", "content_base64": "bmV3"}, uploaded),
+            ("/api/attachments/link-local", {"files": [{"local_path": str(linked)}]}, linked),
+        )
+        headers = self.post_headers()
+        real_write = server.atomic_write_text
+
+        def fail_export(target, content):
+            if target == markdown:
+                raise server.StateWriteError(target, 1, "fixture lock")
+            return real_write(target, content)
+
+        with patch.object(server, "PROJECTS_MD", markdown), \
+                patch.object(server, "atomic_write_text", side_effect=fail_export), \
+                patch.object(server.LOGGER, "warning") as warn:
+            for route, payload, destination in scenarios:
+                with self.subTest(route=route):
+                    status, _, raw = self.request(
+                        "POST", route, body=json.dumps({"project_id": "CARD-1", **payload}), headers=headers)
+                    self.assertEqual(status, 200)
+                    self.assertTrue(json.loads(raw)["ok"])
+                    self.assertIn(str(destination), server.load_json(self.projects)["projects"][0]["attachments"])
+                    ledger = server.load_json(self.uploads / "_index.json")["items"]
+                    self.assertIn(str(destination), [row["local_path"] for row in ledger])
+            self.assertEqual(warn.call_count, len(scenarios))
+        self.assertEqual(uploaded.read_bytes(), b"new")
+
+    def test_schedule_write_reports_failed_compensation(self):
+        from unittest.mock import Mock
+        current, previous = [{"id": "new"}], [{"id": "old"}]
+        write_error = server.StateWriteError(self.projects, 1, "fixture card lock")
+        rollback_error = server.StateWriteError(self.projects.with_name("schedule.json"), 1, "fixture schedule lock")
+        with patch.multiple(server, render_projects_markdown=lambda doc: "", atomic_write_json=Mock(side_effect=write_error),
+                            save_local_schedules=Mock(side_effect=[None, rollback_error])):
+            with self.assertRaises(OSError) as caught:
+                server.write_schedule_and_projects(current, previous, {"projects": []})
+        details = caught.exception.write_state
+        self.assertEqual(details["failed_step"], "projects")
+        self.assertFalse(details["rollback"]["ok"])
+        self.assertEqual(details["persisted"], {"schedules": "new", "projects": "previous", "markdown": "previous"})
+        self.assertIs(caught.exception.__cause__, write_error)
+
+    def test_mcp_write_tools_require_http_even_when_workbench_is_offline(self):
+        import unittest.mock
+        from urllib.error import URLError
+        import workbench_mcp as mcp
+        server.atomic_write_json(self.projects, {"projects": [{"id": "CARD-1", "completed": [],
+            "action_graph": {"nodes": [{"id": "N1", "text": "Fixture"}]}}]})
+        before = self.projects.read_bytes()
+        for error in (ConnectionRefusedError(), URLError(ConnectionRefusedError())):
+            opener = unittest.mock.Mock()
+            opener.open.side_effect = error
+            with patch.multiple(mcp, PROJECTS_JSON=self.projects, build_opener=lambda *args: opener):
+                for name, args in (("patch_action_step", {"node_id": "N1", "status": "done"}),
+                                   ("append_card_progress", {"progress": "fixture"})):
+                    with self.subTest(name=name, error=type(error).__name__):
+                        response = mcp.handle_rpc({"id": 1, "method": "tools/call",
+                            "params": {"name": name, "arguments": {"project_id": "CARD-1", **args}}})
+                        self.assertIn("CSRF", json.dumps(response, ensure_ascii=False))
+                        self.assertEqual(self.projects.read_bytes(), before)
 
     def test_security_headers_on_json_and_static_responses(self):
         for path, expected in (("/", 200), ("/index.html", 200), ("/app.js", 200),

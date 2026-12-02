@@ -4,12 +4,16 @@ import io
 import json
 import os
 import sys
-import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
+
+if __package__:
+    from .workspace_temp import temp_directory
+else:
+    from workspace_temp import temp_directory
 
 ROOT = Path(__file__).resolve().parents[2]
 os.environ.update(WORKBENCH_MODE="test", WORKBENCH_PORT="19126")
@@ -136,6 +140,21 @@ class ProviderTests(unittest.TestCase):
                     self.assertIn("认证", reply)
 
 
+    def test_gemini_invalid_key_and_single_attempt(self):
+        for code, body, authentication in (
+            (400, b'{"error":{"reason":"API_KEY_INVALID"}}', True),
+            (503, b'{"error":{"message":"fixture overload"}}', False),
+        ):
+            with self.subTest(code=code):
+                opener = Mock(side_effect=HTTPError("https://example.test", code, "fixture", {}, io.BytesIO(body)))
+                ok, reply, _ = llm._call_gemini_rest_with_model(
+                    "fixture", "fixture-noncredential", opener=opener, single_attempt=True)
+                self.assertFalse(ok)
+                self.assertEqual(reply.error_kind == "auth", authentication)
+                self.assertIn(f"HTTP {code}", reply)
+                opener.assert_called_once()
+
+
 class ProposalTests(unittest.TestCase):
     def test_manual_text_chunks_keep_all_lines_and_split_long_single_line(self):
         lines = ["普通事项" + str(i) + "字" * 450 for i in range(16)]
@@ -176,7 +195,7 @@ class ProposalTests(unittest.TestCase):
         self.assertIn("学院通知", call.call_args.args[0])
 
     def test_append_preserves_existing_blockers_and_adds_new_ones(self):
-        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+        with temp_directory() as temp, ExitStack() as stack:
             path = Path(temp) / "projects.json"
             server.atomic_write_json(path, {"projects": [{
                 "id": "fixture", "name": "例会", "status": "in_progress",
@@ -196,7 +215,7 @@ class AssistantTests(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
-        self.data = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.data = Path(stack.enter_context(temp_directory()))
         for name, path in {
             "DATA_DIR": self.data, "BRIEFS_DIR": self.data / "briefs",
             "WECHAT_DIR": self.data / "wechat", "PROJECTS_JSON": self.data / "projects.json",
@@ -234,6 +253,7 @@ class AssistantTests(unittest.TestCase):
         (server.WECHAT_DIR / "fixture_wechat_raw.md").write_text("合成微信摘要", encoding="utf-8")
         with patch.object(server, "call_llm_with_meta", side_effect=[
             (False, llm.tool_rejection(), ""), (True, "回答", "fixture"), (False, "模型请求超时", ""),
+            (False, "模型请求超时", ""),
         ]) as call:
             server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "今天如何？"})
             reply = self.handler.send_json.call_args.args[1]
@@ -288,6 +308,154 @@ class AssistantTests(unittest.TestCase):
                     self.assertIn("error", json.loads(call.call_args.kwargs["messages"][-1]["content"]))
                     # Only the atomic persistence path can open a file in this turn.
                     self.assertFalse(any("wechat_raw" in str(entry) for entry in opened.call_args_list))
+
+
+    def _chat_tools(self, calls, question="请更新示例事项", answer=(True, "已处理", "fixture")):
+        tools = [{"id": f"fixture-{i}", "function": {"name": name, "arguments": json.dumps(args)}}
+                 for i, (name, args) in enumerate(calls)]
+        native = llm.ModelReply("", message={"role": "assistant", "tool_calls": tools})
+        with patch.object(server, "call_llm_with_meta", side_effect=[
+            (True, native, "fixture"), answer, (True, "降级回答", "fixture"),
+        ]) as call:
+            server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": question})
+        messages = call.call_args_list[1].kwargs["messages"]
+        return [json.loads(message["content"]) for message in messages if message["role"] == "tool"], call
+
+    def test_controlled_write_tools_and_completed_alias(self):
+        server.atomic_write_json(server.PROJECTS_JSON, {"projects": [{
+            "id": "fixture", "name": "示例卡片", "status": "in_progress",
+            "completed": ["原有进展"], "next_actions": ["原有步骤"], "blockers": ["原有卡点"],
+        }]})
+        with patch.multiple(server, PROJECTS_MD=self.data / "projects.md",
+                            LOCAL_SCHEDULES_JSON=self.data / "schedules.json"), \
+                patch.object(server, "_brief_context", return_value=([], [], {"items": []}, [], [], "")), \
+                patch.object(onboarding, "collect_wechat") as collect:
+            results, _ = self._chat_tools([
+                ("get_card_detail", {"card_id": "fixture"}),
+                ("update_card", {"card_id": "fixture", "background": "示例背景", "goal": "示例目标",
+                                 "add_progress": "新增进展"}),
+                ("update_card", {"card_id": "fixture", "action_graph": {"nodes": [], "allow_empty_graph": True},
+                                 "confirm": True}),
+                ("update_card", {"card_id": "fixture", "action": "delete", "confirm": True}),
+                ("update_card", {"card_id": "fixture", "status": "archived", "confirm": True}),
+                ("upsert_schedule", {"id": "fixture-task", "action": "create", "name": "示例待办", "kind": "task"}),
+                ("upsert_schedule", {"id": "fixture-task", "action": " delete "}),
+                ("collect_wechat", {}),
+            ])
+            detail, updated, clear, deletion, archive, created, remove, disabled = results
+            self.assertEqual(detail["completed"], ["原有进展"])
+            self.assertEqual(detail["progress"], detail["completed"])
+            self.assertTrue(updated["ok"])
+            for response in (clear, deletion, archive, remove):
+                self.assertTrue(response["requires_confirmation"])
+            self.assertTrue(created["ok"])
+            self.assertEqual(disabled["skipped"], "disabled")
+            collect.assert_not_called()
+            card = server.load_json(server.PROJECTS_JSON)["projects"][0]
+            self.assertEqual(card["status"], "in_progress")
+            self.assertEqual(card["next_actions"], ["原有步骤"])
+            self.assertTrue(any("新增进展" in item for item in card["completed"]))
+            results, _ = self._chat_tools([
+                ("upsert_schedule", {"id": "fixture-task", "action": "complete"}),
+                ("upsert_schedule", {"id": "fixture-task", "action": "delete", "confirm": True}),
+                ("update_card", {"card_id": "fixture", "action_graph": {"nodes": []}, "allow_empty_graph": True}),
+            ], question="请完成并删除示例待办")
+            self.assertTrue(results[0]["ok"])
+            self.assertTrue(results[1]["requires_confirmation"])
+            self.assertTrue(results[2]["requires_confirmation"])
+            self.assertEqual(server.load_local_schedules()[0]["id"], "fixture-task")
+            results, _ = self._chat_tools([
+                ("upsert_schedule", {"id": "fixture-task", "action": "update", "status": "archived",
+                                     "confirm": True}),
+                ("update_card", {"card_id": "fixture", "action_graph": {"nodes": [], "allow_empty_graph": True},
+                                 "confirm": True}),
+            ])
+            self.assertTrue(all(result["requires_confirmation"] for result in results))
+            self.assertEqual(server.load_local_schedules()[0]["status"], "done")
+            results, _ = self._chat_tools([
+                ("update_card", {"card_id": "fixture", "status": "archived", "actor": "user", "confirm": True}),
+            ])
+            self.assertEqual(results, [])
+            self.assertEqual(self.handler.send_json.call_args.args[1]["mode"], "context_fallback")
+            self.assertEqual(server.load_json(server.PROJECTS_JSON)["projects"][0]["status"], "in_progress")
+            with patch.object(server, "generate_daily_brief", return_value={"ok": True}) as refresh:
+                results, _ = self._chat_tools([("refresh_brief", {})])
+                self.assertTrue(results[0]["ok"])
+                refresh.assert_called_once_with("manual")
+
+    def test_invalid_tool_turns_fall_back_before_any_write(self):
+        for invalid in ({"function": {"name": "list_cards", "arguments": "{}"}},
+                        {"id": "bad", "function": {"name": "list_cards", "arguments": "{broken"}},
+                        {"id": "bad", "function": {"name": "missing_tool", "arguments": "{}"}}):
+            with self.subTest(invalid=invalid):
+                valid = {"id": "c1", "function": {"name": "save_memory", "arguments": '{"content":"每周复盘"}'}}
+                native = llm.ModelReply("", message={"role": "assistant", "tool_calls": [valid, invalid]})
+                with patch.object(server, "call_llm_with_meta", side_effect=[
+                    (True, native, "fixture"), (True, "降级回答", "fixture"),
+                ]) as call:
+                    server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "请记住：每周复盘"})
+                response = self.handler.send_json.call_args.args[1]
+                self.assertEqual(response["mode"], "context_fallback")
+                self.assertTrue(response["fallback_reason"])
+                self.assertEqual(call.call_count, 2)
+                self.assertFalse(call.call_args.kwargs.get("tools"))
+                self.assertFalse(server.MEMORY_MD.exists())
+
+    def test_non_auth_errors_preserve_first_reason_even_when_retry_fails(self):
+        for reason in ("模型请求超时", "HTTP 429", "HTTP 503"):
+            with self.subTest(reason=reason), patch.object(server, "call_llm_with_meta", side_effect=[
+                (False, reason, ""), (False, "降级请求失败", ""),
+            ]) as call:
+                server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "查询示例数据"})
+                response = self.handler.send_json.call_args.args[1]
+                self.assertEqual(response["mode"], "context_fallback")
+                self.assertEqual(response["fallback_reason"], reason)
+                self.assertEqual(response["error"], "降级请求失败")
+                self.assertEqual(call.call_count, 2)
+        for reason in ("HTTP 401", "HTTP 403", "尚未配置 API 密钥"):
+            with self.subTest(reason=reason), patch.object(server, "call_llm_with_meta",
+                                                           return_value=(False, reason, "")) as call:
+                server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "查询示例数据"})
+                self.assertEqual(self.handler.send_json.call_args.args[1]["mode"], "unavailable")
+                call.assert_called_once()
+
+    def test_tool_timeout_exception_and_unreadable_snapshot_still_fall_back(self):
+        with patch.object(server, "call_llm_with_meta", side_effect=[
+            TimeoutError(), (True, "降级回答", "fixture"),
+        ]) as call, patch.object(server, "_latest_wechat_excerpt", side_effect=OSError("fixture read error")):
+            server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "查询示例数据"})
+        response = self.handler.send_json.call_args.args[1]
+        self.assertEqual(response["mode"], "context_fallback")
+        self.assertIn("超时", response["fallback_reason"])
+        self.assertEqual(response["reply"], "降级回答")
+        self.assertFalse(call.call_args.kwargs.get("tools"))
+
+    def test_tool_round_exhaustion_falls_back_with_write_outcome(self):
+        write = {"id": "saved", "function": {"name": "save_memory", "arguments": '{"content":"每周复盘"}'}}
+        reads = [{"id": f"read-{i}", "function": {"name": "list_cards", "arguments": "{}"}} for i in range(4)]
+        replies = [(True, llm.ModelReply("", message={"role": "assistant", "tool_calls": [tool]}), "fixture")
+                   for tool in [write, *reads]]
+        with patch.object(server, "call_llm_with_meta", side_effect=[
+            *replies, (True, "降级回答", "fixture"),
+        ]) as call, patch.object(server, "atomic_write_text", wraps=server.atomic_write_text) as save:
+            server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "请记住：每周复盘"})
+        response = self.handler.send_json.call_args.args[1]
+        self.assertEqual(response["mode"], "context_fallback")
+        self.assertIn("上限", response["fallback_reason"])
+        self.assertEqual(save.call_count, 1)
+        self.assertFalse(call.call_args.kwargs.get("tools"))
+        self.assertIn("save_memory", call.call_args.kwargs["messages"][0]["content"])
+
+    def test_memory_needs_intent_beyond_matching_text(self):
+        for question in ("今天适合每周复盘吗？", "请不要记住：每周复盘", "你记住每周复盘了吗？"):
+            with self.subTest(question=question):
+                (result,), _ = self._chat_tools(
+                    [("save_memory", {"content": "每周复盘", "confirm": True})], question=question)
+                self.assertTrue(result["requires_confirmation"])
+                self.assertFalse(server.MEMORY_MD.exists())
+        (result,), _ = self._chat_tools([("save_memory", {"content": "每周复盘"})],
+                                        question="请记住：每周复盘")
+        self.assertTrue(result["ok"])
 
     def test_manual_brief_refresh_replaces_today_keeps_source_and_is_debounced(self):
         server.atomic_write_json(server.PROJECTS_JSON, {"projects": []})

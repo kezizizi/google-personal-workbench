@@ -187,7 +187,11 @@ def main():
             assert server.GOOGLE_CACHE["calendar_fetch_status"]["cal-1"] is True
             write_json(config.PROJECTS_JSON, {"projects": [tracked_card]})
             with patch.object(server, "google_available", return_value=True):
-                server.build_overview(local_only=True)
+                view = server.build_overview(local_only=True)
+                assert view["reconciliation_pending"]
+                assert view["projects"][0]["linked_source"]["calendar_event_deleted"] is True
+                assert not server.load_json(config.PROJECTS_JSON)["projects"][0]["linked_source"].get("calendar_event_deleted")
+                server.build_overview(local_only=True, persist_reconciliation=True)
             external_card = server.load_json(config.PROJECTS_JSON)["projects"][0]
             assert external_card["linked_source"]["calendar_event_deleted"] is True
 
