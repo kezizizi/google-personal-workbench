@@ -863,6 +863,83 @@ class ActionGraphFallbackTests(HandlerHarness):
         self.assertNotIn("allow_empty_graph", empty)
 
 
+class ActionGraphCardInterfaceTests(unittest.TestCase):
+    """Interface-level coverage for the card graph mutation/projection seam."""
+
+    @staticmethod
+    def _graph():
+        return {
+            "version": 1,
+            "nodes": [
+                {"id": "N1", "text": "已完成步骤", "owner": "agent", "status": "done",
+                 "blocker": "", "x": 28, "y": 28, "w": 216},
+                {"id": "N2", "text": "继续推进", "owner": "agent", "status": "todo",
+                 "blocker": "等待输入", "x": 284, "y": 28, "w": 216},
+            ],
+            "edges": [{"id": "E1", "from": "N1", "to": "N2", "style": "arrow", "label": ""}],
+        }
+
+    def test_store_card_graph_keeps_projected_lists_consistent(self):
+        from action_graph import read_card_graph, store_card_graph
+        card = {"action_graph": self._graph(),
+                "next_actions": ["旧步骤"], "blockers": ["旧卡点"]}
+        graph = read_card_graph(card)
+        store_card_graph(card, graph)
+        self.assertEqual(card["next_actions"], ["继续推进"])
+        self.assertEqual(card["blockers"], ["等待输入"])
+        self.assertIs(card["action_graph"], graph)
+
+    def test_edit_explicit_clear_is_not_refilled_from_legacy_lists(self):
+        from action_graph import apply_card_graph_edit
+        card = {"action_graph": self._graph(),
+                "next_actions": ["旧步骤"], "blockers": ["旧卡点"]}
+        apply_card_graph_edit(card, {"action_graph": {"nodes": []}, "allow_empty_graph": True})
+        self.assertEqual(card["action_graph"]["nodes"], [])
+        self.assertEqual((card["next_actions"], card["blockers"]), ([], []))
+        self.assertNotIn("allow_empty_graph", card["action_graph"])
+
+    def test_edit_unreadable_graph_prefers_existing_then_incoming_legacy(self):
+        from action_graph import apply_card_graph_edit
+        existing = self._graph()
+        card = {"action_graph": existing, "next_actions": ["旧步骤"], "blockers": ["旧卡点"]}
+        apply_card_graph_edit(card, {"action_graph": {"nodes": []},
+                                     "next_actions": ["新步骤"], "blockers": ["新卡点"]})
+        self.assertEqual([n["id"] for n in card["action_graph"]["nodes"]], ["N1", "N2"])
+        self.assertEqual(card["next_actions"], ["继续推进"])
+
+        card = {"next_actions": ["旧步骤"], "blockers": ["旧卡点"]}
+        apply_card_graph_edit(card, {"action_graph": {"nodes": [{"text": " "}]},
+                                     "next_actions": ["新步骤"], "blockers": ["新卡点"]})
+        self.assertEqual([n["text"] for n in card["action_graph"]["nodes"]], ["新步骤"])
+        self.assertEqual(card["blockers"], ["新卡点"])
+
+    def test_handoff_append_projects_card_lists(self):
+        from action_graph import append_handoff_to_card
+        card = {"action_graph": self._graph(),
+                "next_actions": ["旧步骤"], "blockers": ["旧卡点"]}
+        append_handoff_to_card(card, "复核交付", "补充资料")
+        texts = [n["text"] for n in card["action_graph"]["nodes"]]
+        self.assertIn("复核交付", texts)
+        self.assertIn("复核交付", card["next_actions"])
+        self.assertIn("补充资料", card["blockers"])
+
+    def test_scoped_patch_updates_only_selected_steps_and_never_adds_nodes(self):
+        from action_graph import patch_scoped_graph
+        graph = self._graph()
+        result = patch_scoped_graph(graph, blocker="补充资料", next_action="复核",
+                                    selected_ids=["N2"])
+        self.assertTrue(result["touched"])
+        self.assertEqual(result["ignored"], ["next_action"])
+        self.assertEqual(result["updated_nodes"], ["N2"])
+        nodes = {n["id"]: n for n in result["graph"]["nodes"]}
+        self.assertEqual(set(nodes), {"N1", "N2"})
+        self.assertEqual(result["graph"]["edges"],
+                         [{"id": "E1", "from": "N1", "to": "N2", "style": "arrow", "label": ""}])
+        self.assertEqual(nodes["N1"]["blocker"], "")
+        self.assertEqual(nodes["N2"]["blocker"], "等待输入；补充资料")
+
+
+
 class CardDeleteAndUnlinkTests(HandlerHarness):
     def test_unlink_source_keeps_remote_and_records_tombstone(self):
         self._doc(self._card())

@@ -169,13 +169,12 @@ from storage import (  # noqa: E402
     safe_wechat_file,
 )
 from action_graph import (
-    append_handoff_to_graph,
-    apply_node_updates,
+    append_handoff_to_card,
+    apply_card_graph_edit,
     format_graph_summary,
-    materialize_graph_from_legacy,
-    normalize_action_graph,
-    project_graph_to_legacy_fields,
-    reconcile_legacy_updates_into_graph,
+    initialize_card_graph,
+    read_card_graph,
+    update_card_blockers,
 )
 from agent_catalog import assistant_to_agent_map, canonical_agent_name, catalog_for_client, pty_metadata
 from artifact_discovery import validate_workspace
@@ -1322,9 +1321,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                         overwritten = "；".join(local_blockers)
                         if overwritten:
                             _note_once(p, f"{stamp} Google 端更新，覆盖前的卡点：{overwritten}")
-                        graph = reconcile_legacy_updates_into_graph(p.get("action_graph"), blockers=remote_blockers, replace_blockers=True, fallback_next=p.get("next_actions"), fallback_blockers=p.get("blockers"))
-                        p["action_graph"] = graph
-                        p["next_actions"], p["blockers"] = project_graph_to_legacy_fields(graph)
+                        update_card_blockers(p, remote_blockers)
                         dirty = True
                     else:
                         _note_once(p, f"{stamp} Google 端卡点已保留在 Google：{'；'.join(remote_blockers)}")
@@ -1364,7 +1361,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
     out_projects: List[Dict[str, Any]] = []
     for p in projects:
         p_copy = dict(p)
-        p_copy["action_graph"] = normalize_action_graph(p_copy.get("action_graph"), p_copy.get("next_actions"), p_copy.get("blockers"))
+        p_copy["action_graph"] = read_card_graph(p_copy)
         ls = p_copy.get("linked_source")
         if (
             tasks_fetch_ok
@@ -1956,8 +1953,8 @@ def _brief_context(now):
             "goal": p.get("goal", ""),
             "next": p.get("next_actions", [])[:2],
             "blockers": p.get("blockers", [])[:2],
-            "steps": format_graph_summary(normalize_action_graph(p.get("action_graph"), p.get("next_actions"), p.get("blockers")))["steps_text"],
-            "relations": format_graph_summary(normalize_action_graph(p.get("action_graph"), p.get("next_actions"), p.get("blockers")))["relations_text"],
+            "steps": format_graph_summary(read_card_graph(p))["steps_text"],
+            "relations": format_graph_summary(read_card_graph(p))["relations_text"],
         }
         for p in doc.get("projects", [])
         if p.get("status") not in {"done", "archived", "deprecated"}
@@ -2391,8 +2388,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
         if local:
             card["deadline_at"] = (due_for_card or "")[:10]
             card["local_schedule"] = {"kind": kind, "start_at": due_for_card, "end_at": end_at, "location": location}
-        card["action_graph"] = materialize_graph_from_legacy(card["next_actions"], card["blockers"])
-        card["next_actions"], card["blockers"] = project_graph_to_legacy_fields(card["action_graph"])
+        initialize_card_graph(card)
         if local:
             return {"idx": idx, "card": card,
                     "adopted": {"id": pid, "summary": summary, "kind": kind, "local": True}}
@@ -2507,12 +2503,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
                             keys.append(app["apply_key"])
                         auto["applied_keys"] = keys
                 if app["blockers"]:
-                    graph = normalize_action_graph(tcard.get("action_graph"), tcard.get("next_actions"), tcard.get("blockers"))
-                    _, existing_blockers = project_graph_to_legacy_fields(graph)
-                    graph = reconcile_legacy_updates_into_graph(
-                        graph, blockers=existing_blockers + app["blockers"], replace_blockers=True)
-                    tcard["action_graph"] = graph
-                    tcard["next_actions"], tcard["blockers"] = project_graph_to_legacy_fields(graph)
+                    update_card_blockers(tcard, app["blockers"], merge=True)
                 if app.get("local_file_path") and not tcard.get("local_file_path"):
                     tcard["local_file_path"] = app["local_file_path"]
                 if isinstance(tcard.get("linked_source"), dict):
@@ -4227,8 +4218,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if kind == "task" and local is not None:
                     new_item["deadline_at"] = due_at
                     new_item["linked_source"]["deadline_at"] = due_at
-                new_item["action_graph"] = materialize_graph_from_legacy(new_item["next_actions"], new_item["blockers"])
-                new_item["next_actions"], new_item["blockers"] = project_graph_to_legacy_fields(new_item["action_graph"])
+                initialize_card_graph(new_item)
                 projects.insert(0, new_item)
                 saved_project_copy = json.loads(json.dumps(new_item, ensure_ascii=False))
             elif action == "create":
@@ -4280,14 +4270,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     local_items = [dict(item) for item in previous_local_items]
                     if not detach_legacy_schedule(new_item, local_items):
                         local_items = None
-                if isinstance(body.get("action_graph"), dict):
-                    new_item["action_graph"] = normalize_action_graph(
-                        body["action_graph"], new_item["next_actions"], new_item["blockers"],
-                        allow_empty_graph=body.get("allow_empty_graph") is True,
-                    )
-                else:
-                    new_item["action_graph"] = materialize_graph_from_legacy(new_item["next_actions"], new_item["blockers"])
-                new_item["next_actions"], new_item["blockers"] = project_graph_to_legacy_fields(new_item["action_graph"])
+                if apply_card_graph_edit(new_item, body) is None:
+                    initialize_card_graph(new_item)
                 projects.insert(0, new_item)
                 saved_project_copy = json.loads(json.dumps(new_item, ensure_ascii=False))
             else:
@@ -4363,51 +4347,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         target["local_file_path"] = str(body["local_file_path"]).strip()
                     if "completed" in body and isinstance(body["completed"], list):
                         target["completed"] = [str(x).strip() for x in body["completed"] if str(x).strip()]
-                    if "action_graph" in body:
-                        raw_graph = body["action_graph"]
-                        allow_empty = body.get("allow_empty_graph") is True or (
-                            isinstance(raw_graph, dict) and raw_graph.get("allow_empty_graph") is True
-                        )
-                        graph = normalize_action_graph(raw_graph, allow_empty_graph=True)
-                        if not graph["nodes"] and not allow_empty:
-                            existing_graph = normalize_action_graph(target.get("action_graph"))
-                            if existing_graph["nodes"]:
-                                graph = existing_graph
-                            else:
-                                legacy = {}
-                                for field in ("next_actions", "blockers"):
-                                    incoming = body.get(field)
-                                    cleaned = [str(value).strip() for value in incoming
-                                               if str(value).strip()] if isinstance(incoming, list) else []
-                                    legacy[field] = cleaned or target.get(field) or []
-                                graph = materialize_graph_from_legacy(**legacy, updated_at=graph["updated_at"])
-                        target["action_graph"] = graph
-                        target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(graph)
-                    elif "node_updates" in body and isinstance(body["node_updates"], list):
-                        try:
-                            graph = apply_node_updates(
-                                target.get("action_graph"),
-                                body["node_updates"],
-                                strict=actor == "agent",
-                                fallback_next=target.get("next_actions"),
-                                fallback_blockers=target.get("blockers"),
-                            )
-                        except ValueError as exc:
-                            return (400, {"error": str(exc)})
-                        target["action_graph"] = graph
-                        target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(graph)
-                    elif (("next_actions" in body and isinstance(body["next_actions"], list)) or
-                          ("blockers" in body and isinstance(body["blockers"], list))):
-                        graph = reconcile_legacy_updates_into_graph(
-                            target.get("action_graph"),
-                            next_actions=body.get("next_actions") if isinstance(body.get("next_actions"), list) else None,
-                            blockers=body.get("blockers") if isinstance(body.get("blockers"), list) else None,
-                            replace_next=isinstance(body.get("next_actions"), list),
-                            replace_blockers=isinstance(body.get("blockers"), list),
-                            fallback_next=target.get("next_actions"), fallback_blockers=target.get("blockers"),
-                        )
-                        target["action_graph"] = graph
-                        target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(graph)
+                    try:
+                        apply_card_graph_edit(target, body, strict=actor == "agent")
+                    except ValueError as exc:
+                        return (400, {"error": str(exc)})
                     if "attachments" in body and isinstance(body["attachments"], list):
                         target["attachments"] = [str(x).strip() for x in body["attachments"] if str(x).strip()]
                     if "add_progress" in body and body.get("add_progress"):
@@ -5042,9 +4985,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         if parsed["progress"]:
                             p["completed"] = parsed["progress"]
                         if parsed["blockers"] and parsed["blockers"] != (p.get("blockers") or []):
-                            graph = reconcile_legacy_updates_into_graph(p.get("action_graph"), blockers=parsed["blockers"], replace_blockers=True, fallback_next=p.get("next_actions"), fallback_blockers=p.get("blockers"))
-                            p["action_graph"] = graph
-                            p["next_actions"], p["blockers"] = project_graph_to_legacy_fields(graph)
+                            update_card_blockers(p, parsed["blockers"])
                         if parsed.get("local_file_path"):
                             p["local_file_path"] = parsed["local_file_path"]
                         ls["last_remote_notes"] = str(notes)
@@ -5191,12 +5132,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if target.get("status") in {"in_progress", "pending", "blocked", "needs_decision"}:
                     target["status"] = "needs_verification"
                 if next_action is not None or blocker is not None:
-                    graph = normalize_action_graph(
-                        target.get("action_graph"), target.get("next_actions"), target.get("blockers"),
-                    )
-                    graph = append_handoff_to_graph(graph, next_action, blocker)
-                    target["action_graph"] = graph
-                    target["next_actions"], target["blockers"] = project_graph_to_legacy_fields(graph)
+                    append_handoff_to_card(target, next_action, blocker)
                 if isinstance(target.get("linked_source"), dict):
                     ls = target["linked_source"]
                     eff_lp = (target.get("workspace_dir") or target.get("local_file_path") or "").strip()
