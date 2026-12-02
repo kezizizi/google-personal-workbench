@@ -11,9 +11,12 @@ import time
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
 
-from config import RUNTIME_DIR
-from storage import atomic_write_json, load_json
+from collect_deadline import CollectionTimeout, TIMEOUT_DETAIL, TIMEOUT_ERROR_CODE, checkpoint, deadline
+from config import DATA_DIR, RUNTIME_DIR, WECHAT_DIR
+from storage import atomic_write_json, load_json, safe_wechat_file
+from wechat_diagnostics import configured_private_values, private_values, redact_error
 
 STAGES = {
     "prepare": ("Preparation failed", 120),
@@ -29,6 +32,7 @@ STAGES = {
     "apply": ("Automatic application failed", 900),
     "brief": ("Brief generation failed", 900),
 }
+RUN_TIMEOUT_SECONDS = 1800
 TRIGGERS = {"manual", "scheduled", "cli"}
 TERMINAL = {"success", "partial", "failed", "interrupted"}
 UNITS = {"sessions", "chunks", "items"}
@@ -102,7 +106,7 @@ class _Run:
         self.data = {
             "run_id": run_id, "trigger": trigger, "state": "running", "pid": os.getpid(),
             "process_start": process_start(os.getpid()), "started_at": now,
-            "last_progress_at": now, "finished_at": None, "stages": [],
+            "last_progress_at": now, "finished_at": None, "stages": [], "artifact_paths": [],
         }
 
     def save(self):
@@ -118,7 +122,7 @@ class _Run:
 
 
 @contextmanager
-def track(trigger):
+def track(trigger, *, private=()):
     """Journal an admitted run. The caller holds the OS lock until this exits."""
     for path, saved in _records():
         try:
@@ -133,32 +137,48 @@ def track(trigger):
     token = _CURRENT.set(run)
     run_id = run.data["run_id"]
     _ACTIVE_RUN_IDS.add(run_id)
+    budget = deadline.set(time.monotonic() + RUN_TIMEOUT_SECONDS)
+    privacy = private_values.set(private)
     try:
         begin("prepare")
         yield
-    except BaseException:
+        checkpoint()
+    except CollectionTimeout:
+        if run.data["stages"]:
+            run.stage.update(state="interrupted", error_code=TIMEOUT_ERROR_CODE, error_detail=TIMEOUT_DETAIL)
+        run.data.update(state="interrupted", error_code=TIMEOUT_ERROR_CODE, error_detail=TIMEOUT_DETAIL)
+        raise
+    except BaseException as exc:
         if run.data["stages"]:
             run.end_stage("failed")
+            _stage_error(run, exc)
         raise
     finally:
+        deadline.reset(budget)
         try:
             run.end_stage()
-            failed = next((row for row in run.data["stages"]
+            failed = next((row for row in reversed(run.data["stages"])
                            if row["state"] in {"partial", "failed"}), None)
-            run.data.update(
-                state=("partial" if run.usable else "failed") if failed else "success",
-                finished_at=time.time(),
-            )
+            if failed and run.data["state"] != "interrupted":
+                specific = next((row for row in reversed(run.data["stages"])
+                                 if row.get("error_detail")), failed)
+                run.data.update(error_code=specific.get("error_code"),
+                                error_detail=specific.get("error_detail"))
+            if run.data["state"] != "interrupted":
+                run.data["state"] = ("partial" if run.usable else "failed") if failed else "success"
+            run.data["finished_at"] = time.time()
             try:
                 run.save()
             except OSError as exc:
-                logging.getLogger(__name__).warning("Could not write terminal WeChat collection status: %s", exc)
+                logging.getLogger(__name__).warning("Could not write terminal WeChat collection status: %s", redact_error(exc))
         finally:
             _ACTIVE_RUN_IDS.remove(run_id)
             _CURRENT.reset(token)
+            private_values.reset(privacy)
 
 
 def begin(stage, *, unit=None, total=None):
+    checkpoint()
     run = _CURRENT.get()
     if run is None:
         return
@@ -175,7 +195,15 @@ def begin(stage, *, unit=None, total=None):
     run.save()
 
 
-def advance(*, failed=False):
+def _stage_error(run, detail=None):
+    stage = run.stage
+    stage["error_code"] = f"{stage['stage']}_failed"
+    if detail and (clean := redact_error(detail)):
+        stage["error_detail"] = clean
+
+
+def advance(*, failed=False, error_detail=None):
+    checkpoint()
     run = _CURRENT.get()
     if run is None:
         return
@@ -185,11 +213,13 @@ def advance(*, failed=False):
         progress["failed"] += int(failed)
     if failed:
         run.stage_failed = True
+        _stage_error(run, error_detail)
     run.data["last_progress_at"] = time.time()
     run.save()
 
 
 def set_progress(unit, total):
+    checkpoint()
     run = _CURRENT.get()
     if run is not None:
         run.stage["progress"] = {"unit": unit, "total": total, "completed": 0, "failed": 0}
@@ -198,28 +228,77 @@ def set_progress(unit, total):
 
 
 def heartbeat():
+    checkpoint()
     run = _CURRENT.get()
     if run is not None:
         run.data["last_progress_at"] = time.time()
         run.save()
 
 
-def complete(state="success"):
+def complete(state="success", *, error_detail=None):
+    checkpoint()
     run = _CURRENT.get()
     if run is None:
         return
+    if state in {"partial", "failed"}:
+        _stage_error(run, error_detail)
     run.end_stage("partial" if state == "success" and run.stage_failed else state)
     run.data["last_progress_at"] = time.time()
     run.save()
 
 
 def mark_usable():
+    checkpoint()
     run = _CURRENT.get()
     if run is not None:
         run.usable = True
 
 
+def current_run_id():
+    """Return this run's 32-hex ID, or None outside an admitted run."""
+    run = _CURRENT.get()
+    return run.data["run_id"] if run is not None else None
+
+
+def archive_stamp(end):
+    run_id = current_run_id() or uuid.uuid4().hex
+    return f"{end:%Y-%m-%d_%H%M%S}_{run_id}"
+
+
+def _artifact_paths(record):
+    paths = record.get("artifact_paths")
+    if not isinstance(paths, list):
+        return []
+    run_id = re.escape(record["run_id"])
+    allowed = re.compile(
+        rf"\d{{4}}-\d{{2}}-\d{{2}}_\d{{6}}_{run_id}"
+        r"(?:_wechat_raw\.(?:md|json)|_attachments\.md|_wechat_raw_(?:proposals|auto_apply)\.json)"
+    )
+    return list(dict.fromkeys(
+        path for path in paths if isinstance(path, str) and allowed.fullmatch(path)
+        and safe_wechat_file(WECHAT_DIR / path, WECHAT_DIR)
+    ))
+
+
+def record_artifacts(*paths):
+    checkpoint()
+    run = _CURRENT.get()
+    if run is not None:
+        for path in paths:
+            try:
+                relative = Path(path).relative_to(WECHAT_DIR)
+            except ValueError:
+                continue
+            run.data["artifact_paths"].append(relative.as_posix())
+        run.data["artifact_paths"] = _artifact_paths(run.data)
+        try:
+            run.save()
+        except OSError as exc:
+            logging.getLogger(__name__).warning("Could not record WeChat artifacts: %s", redact_error(exc))
+
+
 def fail_if_unreported():
+    checkpoint()
     run = _CURRENT.get()
     if run is not None and not run.stage_failed and not any(row["state"] in {"failed", "partial"}
                                   for row in run.data["stages"]):
@@ -260,7 +339,14 @@ def _timestamp(seconds):
     return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).isoformat(timespec="milliseconds")
 
 
-def _public_run(record, now):
+def _error_fields(row, private):
+    codes = {f"{stage}_failed" for stage in STAGES} | {TIMEOUT_ERROR_CODE}
+    code = row.get("error_code")
+    return {"error_code": code if isinstance(code, str) and code in codes else None,
+            "error_detail": redact_error(row.get("error_detail"), private=private) or None}
+
+
+def _public_run(record, now, private):
     state = record["state"]
     stages = []
     for row in record["stages"]:
@@ -276,25 +362,37 @@ def _public_run(record, now):
                 raise ValueError("Invalid WeChat collection counts")
             progress = {"unit": progress["unit"], **counts}
         stages.append({"stage": name, "state": result, "started_at": _timestamp(row["started_at"]),
-                       "progress": progress})
+                       "progress": progress, **_error_fields(row, private)})
     last = stages[-1]
     if state == "running" and now - record["last_progress_at"] >= STAGES[last["stage"]][1]:
         state = "stalled"
     errors = [STAGES[row["stage"]][0] for row in stages if row["state"] in {"partial", "failed"}]
     error = INTERRUPTED if state == "interrupted" else "; ".join(dict.fromkeys(errors))[:240]
-    end = record["finished_at"] if record["finished_at"] is not None else now
+    fields = _error_fields(record, private)
+    if not fields["error_detail"] and state in {"partial", "failed"}:
+        specific = next((row for row in reversed(stages) if row["error_detail"]), None)
+        if specific:
+            fields = {key: specific[key] for key in fields}
+    finished = record.get("finished_at") if state in TERMINAL else None
+    if finished is None and state in TERMINAL:
+        finished = record["last_progress_at"]
+    end = now if finished is None else finished
     return {
         "run_id": record["run_id"], "trigger": record["trigger"], "state": state,
         "stage": last["stage"], "started_at": _timestamp(record["started_at"]),
         "stage_started_at": last["started_at"], "last_progress_at": _timestamp(record["last_progress_at"]),
         "elapsed_seconds": int(max(0, end - record["started_at"])),
-        "progress": last["progress"], "stages": stages, "error": error or None,
+        "finished_at": _timestamp(finished) if finished is not None else None,
+        "artifact_paths": _artifact_paths(record),
+        "progress": last["progress"], "stages": stages, "error": fields["error_detail"] or error or None,
+        **fields,
     }
 
 
 def status(limit=10):
     now = time.time()
     active, recent = [], []
+    private = configured_private_values(DATA_DIR / "config" / "wechat.json")
     for path, record in _records():
         try:
             if record["state"] == "running" and _interrupted(record):
@@ -303,7 +401,7 @@ def status(limit=10):
                     record = load_json(path)
                 if record["state"] == "running":
                     _mark_interrupted(record)
-            public = _public_run(record, now)
+            public = _public_run(record, now, private)
             group = active if public["state"] in {"running", "stalled"} else recent
             group.append((record["started_at"], record["run_id"], public))
         except (KeyError, TypeError, ValueError, IndexError, OverflowError, OSError):

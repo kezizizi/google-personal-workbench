@@ -42,14 +42,49 @@ class ConfigError(ValueError):
 def _reject_reparse_points(path: Path) -> None:
     for candidate in (path, *path.parents):
         try:
-            if candidate.is_symlink() or (
-                candidate.exists()
-                and getattr(candidate.lstat(), "st_file_attributes", 0)
-                & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-            ):
-                raise ConfigError(f"Path contains a symbolic link or reparse point: {candidate.name}")
+            attributes = candidate.lstat()
+        except FileNotFoundError:
+            continue
         except OSError as exc:
             raise ConfigError(f"Path could not be checked safely: {candidate.name}") from exc
+        if (stat.S_ISLNK(attributes.st_mode)
+                or getattr(attributes, "st_file_attributes", 0)
+                & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
+            raise ConfigError(f"Path contains a symbolic link or reparse point: {candidate.name}")
+
+
+def resolve_wechat_child(root: Path, value: str) -> Path:
+    """Validate a portable relative path before and after resolution."""
+    text = value.replace("\\", "/") if isinstance(value, str) else ""
+    parts = text.split("/")
+    if (not text or any(not part or part in {".", ".."} or part != part.strip()
+                       or part.endswith(".") or any(ord(ch) < 32 or ch in ':*?"<>|' for ch in part)
+                       for part in parts)):
+        raise ConfigError("Expected a relative WeChat archive path")
+    candidate = root.joinpath(*parts)
+    try:
+        _reject_reparse_points(candidate)
+    except ConfigError:
+        raise ConfigError("WeChat archive path could not be checked for links") from None
+    try:
+        resolved = candidate.resolve()
+        resolved.relative_to(root.resolve())
+    except (OSError, RuntimeError, ValueError):
+        raise ConfigError("WeChat archive path escapes its root") from None
+    return resolved
+
+
+def protected_wechat_subtrees(root, values):
+    if not isinstance(values, list):
+        raise ConfigError("wechat.json: protected_subtrees must be an array of relative paths")
+    normalized = []
+    for value in values:
+        try:
+            resolve_wechat_child(root, value)
+        except ConfigError:
+            raise ConfigError("wechat.json: protected_subtrees must contain safe relative paths") from None
+        normalized.append(value.replace("\\", "/"))
+    return normalized
 
 
 def _expand_path(value: str, data_dir: Path) -> str:
@@ -98,6 +133,8 @@ def _validate(name: str, value: Any, data_dir: Path) -> Dict[str, Any]:
         for key in ("sessions", "exclude_group_keywords", "protected_subtrees"):
             if not isinstance(merged[key], list) or not all(isinstance(item, str) for item in merged[key]):
                 raise ConfigError(f"wechat.json: {key} must be an array of strings")
+        merged["protected_subtrees"] = protected_wechat_subtrees(
+            data_dir / "inbox" / "wechat", merged["protected_subtrees"])
         attachments = merged.get("attachments")
         if not isinstance(attachments, dict) or not isinstance(attachments.get("enabled"), bool):
             raise ConfigError("wechat.json: attachments.enabled must be a boolean")

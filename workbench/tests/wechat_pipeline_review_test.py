@@ -49,6 +49,8 @@ class WechatPipelineReviewTests(unittest.TestCase):
         for path in {onboarding.CONFIG / "wechat.json",
                      onboarding.CONFIG / "wechat_config.json"}:
             path.unlink(missing_ok=True)
+        onboarding.wechat_config_path().write_text(
+            json.dumps({"enabled": True, "cli_path": sys.executable}), encoding="utf-8")
 
     # --- 1. 统一进程内采集入口 ------------------------------------------------
     def test_collect_wechat_uses_wechat_dir_profile_config_and_bind_defaults(self):
@@ -112,7 +114,8 @@ class WechatPipelineReviewTests(unittest.TestCase):
         cfg_path = onboarding.wechat_config_path()
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_path.write_text(json.dumps({
-            "wechat_cli": str(self.data / "missing-wechat-cli.exe"),
+            "enabled": True, "cli_path": sys.executable,
+            "dynamic_context": {"enabled": False}, "attachments": {"enabled": False},
         }), encoding="utf-8")
         saved_path = list(sys.path)
         saved_modules = {name: module for name, module in sys.modules.items()
@@ -124,7 +127,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
                            if Path(entry or ".").resolve() != ROOT]
             self.assertNotIn(str(ROOT), sys.path)
             code, output, error = onboarding.collect_wechat(
-                require_enabled=False, allow_in_test=True)
+                no_advance=True, allow_in_test=True)
             root_injected = str(config.BASE_DIR) in sys.path
         finally:
             sys.path[:] = saved_path
@@ -134,10 +137,10 @@ class WechatPipelineReviewTests(unittest.TestCase):
             sys.modules.update(saved_modules)
 
         self.assertTrue(root_injected)
-        # 采集器已成功导入并执行，只是夹具 CLI 不存在，返回 2 而不是导入错误。
-        self.assertEqual(code, 2, error)
-        self.assertEqual(output, "")
-        self.assertIn("wechat-cli not found", error)
+        # A valid fixture reaches the real collector without launching the tool.
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)["total_messages"], 0)
+        self.assertEqual(error, "")
         self.assertNotIn("No module named", output + error)
         self.assertNotIn("scripts", output + error)
 
@@ -232,14 +235,14 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertIn("未找到", missing["reason"])
 
         not_ready = Mock(returncode=1, stdout="", stderr="微信未登录")
-        with patch.object(onboarding.subprocess, "run", return_value=not_ready):
+        with patch.object(onboarding, "run_process_tree", return_value=not_ready):
             offline = onboarding.probe_wechat_runtime(cli_path=str(self.cli))
         self.assertTrue(offline["available"])
         self.assertFalse(offline["ready"])
         self.assertIn("微信", offline["reason"])
 
         ready = Mock(returncode=0, stdout="[]", stderr="")
-        with patch.object(onboarding.subprocess, "run", return_value=ready):
+        with patch.object(onboarding, "run_process_tree", return_value=ready):
             online = onboarding.probe_wechat_runtime(cli_path=str(self.cli))
         self.assertTrue(online["available"])
         self.assertTrue(online["ready"])
@@ -260,7 +263,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         }
         proc = Mock(returncode=0, stdout="[]", stderr="")
         with patch.dict(onboarding.os.environ, dirty, clear=False), \
-                patch.object(onboarding.subprocess, "run", return_value=proc) as run:
+                patch.object(onboarding, "run_process_tree", return_value=proc) as run:
             result = onboarding.probe_wechat_runtime(cli_path=str(self.cli))
         self.assertTrue(result["ready"])
         env = run.call_args.kwargs["env"]
@@ -296,7 +299,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         proc = Mock(returncode=0, stdout="[]", stderr="")
         onboarding.update_settings(wechat=True)
         with patch.dict(onboarding.os.environ, dirty, clear=False), \
-                patch.object(collector.subprocess, "run", return_value=proc) as run:
+                patch.object(collector, "run_process_tree", return_value=proc) as run:
             onboarding.collect_wechat(allow_in_test=True, no_advance=True)
 
         self.assertTrue(run.called)
@@ -319,7 +322,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
             "AssertionError: SRE module mismatch",
         ])
         proc = Mock(returncode=1, stdout="", stderr=traceback)
-        with patch.object(onboarding.subprocess, "run", return_value=proc):
+        with patch.object(onboarding, "run_process_tree", return_value=proc):
             result = onboarding.probe_wechat_runtime(cli_path=str(self.cli))
         self.assertFalse(result["ready"])
         self.assertIn("AssertionError: SRE module mismatch", result["reason"])
@@ -346,7 +349,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertTrue(filters["scheduled_auto_bind"])
 
         saved = onboarding.load_json(onboarding.wechat_config_path())
-        self.assertEqual(saved["wechat_cli"], str(self.cli))
+        self.assertEqual(saved["cli_path"], str(self.cli))
         self.assertFalse(saved["dynamic_groups"]["enabled"])
 
         preferences = onboarding.settings()
@@ -392,6 +395,23 @@ class WechatPipelineReviewTests(unittest.TestCase):
         record = preferences["wechat_last_schedule"]
         self.assertEqual(record["total_messages"], 0)
         self.assertEqual(record["error"], "网络错误")
+
+    def test_scheduled_timeout_advances_slot_without_follow_up(self):
+        onboarding.update_settings(wechat=True, frequency="two_hours",
+                                   wechat_automation=True, wechat_schedule_slot="",
+                                   brief_mode="daily")
+        now = dt.datetime(2031, 5, 1, 16, 0, 0)
+        follow_up = Mock()
+        with patch.object(onboarding, "collect_wechat",
+                          return_value=(124, "", "微信采集超过 30 分钟执行期限，本轮采集已中止。")):
+            code = onboarding.run_scheduled_wechat(now, follow_up)
+
+        self.assertEqual(code, 124)
+        follow_up.assert_not_called()
+        preferences = onboarding.settings()
+        self.assertEqual(preferences["wechat_schedule_slot"], "2031-05-01 16")
+        self.assertEqual(preferences["wechat_last_schedule"]["code"], 124)
+        self.assertIn("30 分钟", preferences["wechat_last_schedule"]["error"])
 
     def test_scheduled_success_advances_slot_and_follows_up(self):
         onboarding.update_settings(wechat=True, frequency="two_hours",

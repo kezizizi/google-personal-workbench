@@ -187,7 +187,7 @@ GOOGLE_KERNEL_CONFIG = load_config(DATA_DIR, "google.json")
 WECHAT_CONFIG = load_config(DATA_DIR, "wechat.json")
 TOOLS_CONFIG = load_config(DATA_DIR, "tools.json")
 WECHAT_PROTECTED_SUBTREES = tuple(
-    tuple(part.casefold() for part in Path(value.replace("\\", "/")).parts if part not in {"/", ""})
+    tuple(part.casefold() for part in value.split("/"))
     for value in WECHAT_CONFIG.get("protected_subtrees", [])
 )
 
@@ -195,10 +195,11 @@ WECHAT_PROTECTED_SUBTREES = tuple(
 GOOGLE_SERVICES = ("calendar", "tasks", "drive")
 
 
-def is_protected_subtree(path: Path) -> bool:
-    parts = tuple(part.casefold() for part in Path(path).parts)
+def is_protected_subtree(path: Path, *, subtrees=None) -> bool:
+    parts = tuple(part.casefold() for part in str(path).replace("\\", "/").split("/") if part)
+    protected_subtrees = WECHAT_PROTECTED_SUBTREES if subtrees is None else subtrees
     return any(parts[index:index + len(protected)] == protected
-               for protected in WECHAT_PROTECTED_SUBTREES
+               for protected in protected_subtrees if protected
                for index in range(max(0, len(parts) - len(protected) + 1)))
 
 
@@ -693,6 +694,14 @@ def run_cmd(cmd: List[str], timeout: int = 45, stdin_text: Optional[str] = None)
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
+    from collect_deadline import deadline
+    if deadline.get() is not None:
+        from process_tree import run_process_tree
+        try:
+            result = run_process_tree(cmd, timeout=timeout, env=env, stdin_text=stdin_text)
+            return result.returncode, result.stdout, result.stderr
+        except subprocess.TimeoutExpired:
+            return 124, "", f"command timed out after {timeout}s"
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE if stdin_text is not None else None,
