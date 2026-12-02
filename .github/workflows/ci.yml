@@ -27,13 +27,17 @@ jobs:
         shell: pwsh
         env:
           WORKBENCH_MODE: test
-          WORKBENCH_PROFILE: private
         run: |
           $tests = @(
             "default_profile_test.py",
             "private_profile_test.py",
             "security_hardening_test.py",
             "google_health_test.py",
+            "google_sync_review_test.py",
+            "google_off_test.py",
+            "drive_off_test.py",
+            "manual_sync_test.py",
+            "public_config_test.py",
             "state_write_lock_test.py",
             "updater_sources_test.py",
             "pty_session_test.py",

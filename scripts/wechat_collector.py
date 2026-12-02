@@ -908,7 +908,7 @@ def record_result(code: int) -> None:
 
 
 def main() -> int:
-    from config import PORTABLE, TEST_MODE, WECHAT_DIR
+    from config import DRIVE_ENABLED, GOOGLE_ENABLED, TEST_MODE, WECHAT_DIR
     from onboarding import wechat_config_path
 
     parser = argparse.ArgumentParser(description="Phase 1-B 微信增量采集并上传 Google Drive")
@@ -923,7 +923,7 @@ def main() -> int:
         parser.error("WeChat collection is disabled in isolated test mode.")
 
     configure_paths(WECHAT_DIR)
-    args.no_upload = args.no_upload or PORTABLE
+    args.no_upload = args.no_upload or not (GOOGLE_ENABLED and DRIVE_ENABLED)
     lock = acquire_collector_lock()
     if lock is None:
         print(json.dumps({"ok": False, "locked": True, "error": "已有另一个微信采集进程正在运行，请稍候再试", "total_messages": 0}, ensure_ascii=False))

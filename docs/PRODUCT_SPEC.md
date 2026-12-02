@@ -277,7 +277,7 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 2. **路径边界**：所有用户提供的路径必须 resolve 后位于允许根内；拒绝符号链接/重解析点；受保护微信子树与 `Data Dir` 之外的个人目录不可读。
 3. **源码隐私**：
    - `workbench/`、`scripts/`、`config/`、测试与发行包中不得出现个人绝对路径、真实姓名、邮箱、`wxid`、真实日历/任务/Drive ID、个人会话名、私有 SOP 文件名。
-   - 现有 `示例7` 一类个人会话名必须改为配置项（如 `wechat.protected_subtrees`），默认空。
+   - 现有个人会话名（不在此记录具体名称）必须改为配置项（如 `wechat.protected_subtrees`），默认空。
    - `00_profile/`、`config/google_config.json`、`scripts/wechat_config.json` 只存在于 `Data Dir`，不进入源码树与发行包。
 4. **凭据**：OAuth 令牌、模型密钥、微信 CLI 凭据不写日志、不回传前端、不进示例；泄露过的令牌必须吊销重发。
 5. **发行包**：`package_release.py` 的 allowlist 必须包含公开模板，排除一切个人文件；打包时对路径与文件名做拒绝式校验。

@@ -14,7 +14,7 @@
 9. 跨片重复的候选在自动落地这一层也不会重复建卡
 
 全部使用合成夹具，落在隔离测试目录内，不触碰真实卡片 / 日历 / 微信资料，
-也不读取 02_inbox/wechat/示例7/。
+也不读取 02_inbox/wechat/restricted/。
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ def message_markers(text: str):
 
 class WechatChunkedAnalysisTests(unittest.TestCase):
     def setUp(self):
-        assert config.TEST_MODE and config.WORKBENCH_PROFILE == "private"
+        assert config.TEST_MODE and config.RUNTIME_PROFILE == "public"
         assert onboarding.SETTINGS.is_relative_to(config.DATA_DIR)
         self.log = config.WECHAT_DIR / LOG_NAME
         self.log.parent.mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,8 @@
+{
+  "enabled": false,
+  "cli_path": "",
+  "sessions": [],
+  "exclude_group_keywords": [],
+  "protected_subtrees": [],
+  "attachments": {"enabled": false, "max_mb": 20}
+}

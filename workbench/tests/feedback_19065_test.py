@@ -49,7 +49,7 @@ def main():
     import onboarding
     import server
 
-    assert config.TEST_MODE and config.WORKBENCH_PROFILE == "private"
+    assert config.TEST_MODE and config.RUNTIME_PROFILE == "public"
     assert config.DATA_DIR == ROOT / ".workbench-test" / str(config.PORT)
     config.PROJECTS_JSON.parent.mkdir(parents=True, exist_ok=True)
     write_json(config.PROJECTS_JSON, {"projects": []})
@@ -151,7 +151,8 @@ def main():
             "id": f"event-{index}", "start": {"dateTime": f"{due}T10:00:00+08:00"},
             "end": {"dateTime": f"{due}T11:00:00+08:00"},
         } for index in range(50)])
-        with patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"), \
+        with patch.object(google_sync, "GOOGLE_ENABLED", True), \
+                patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"), \
                 patch.object(google_sync, "google_tasks_available", return_value=False), \
                 patch.object(google_sync, "CALENDARS", [{"id": "cal-1", "name": "Synthetic", "color": "#fff"}]), \
                 patch.object(google_sync, "refresh_proxy_env_if_needed"), \
@@ -170,7 +171,8 @@ def main():
                 failed_card = server.load_json(config.PROJECTS_JSON)["projects"][0]
                 assert not failed_card["linked_source"].get("calendar_event_deleted")
 
-        with patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"), \
+        with patch.object(google_sync, "GOOGLE_ENABLED", True), \
+                patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"), \
                 patch.object(google_sync, "google_tasks_available", return_value=False), \
                 patch.object(google_sync, "CALENDARS", [{"id": "cal-1", "name": "Synthetic", "color": "#fff"}]), \
                 patch.object(google_sync, "refresh_proxy_env_if_needed"), \

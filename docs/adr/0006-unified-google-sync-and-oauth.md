@@ -1,6 +1,6 @@
 # 6. Unified Google sync, non-destructive merge, and opt-in Drive attachments
 
-Status: accepted
+Status: superseded by ADR-0008
 
 Move Google Calendar, Tasks, and Drive access onto one open-source runtime,
 `workbench/google_oauth.py`, for both the `portable` and `private` profiles. The

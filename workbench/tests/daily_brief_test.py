@@ -22,13 +22,14 @@ def assert_five_sections(text: str, titles):
 
 def main():
     import config
+    import config_kernel
     import onboarding
     import server
 
-    profile = os.environ.get("WORKBENCH_PROFILE", "private")
-    assert config.TEST_MODE and config.WORKBENCH_PROFILE == profile
+    profile = "public"
+    assert config.TEST_MODE and config.RUNTIME_PROFILE == profile
     assert config.DATA_DIR == ROOT / ".workbench-test" / str(config.PORT)
-    expected_brief_dir = config.DATA_DIR / ("briefs" if profile == "portable" else "03_daily_briefs")
+    expected_brief_dir = config.DATA_DIR / "briefs"
     assert server.BRIEFS_DIR == expected_brief_dir
     assert onboarding.SETTINGS.is_relative_to(config.DATA_DIR)
     server.BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
@@ -38,6 +39,13 @@ def main():
     config.PROJECTS_JSON.write_text(json.dumps({"projects": []}), encoding="utf-8")
     onboarding.SETTINGS.parent.mkdir(parents=True, exist_ok=True)
     onboarding.SETTINGS.write_text("{}", encoding="utf-8")
+    # This run may reuse a previous run's port/data dir: reset the shared
+    # workbench.json too, otherwise its stale brief_mode leaks through the
+    # settings() fallback for keys missing from onboarding.json.
+    workbench_json = config.CONFIG_DIR / "workbench.json"
+    config_kernel.atomic_write_json(workbench_json, config_kernel.DEFAULTS["workbench.json"])
+    config.WORKBENCH_CONFIG.clear()
+    config.WORKBENCH_CONFIG.update(config_kernel.DEFAULTS["workbench.json"])
 
     # Defaults and persisted mode/time are profile-local and timezone-aware.
     fresh = onboarding.settings()
