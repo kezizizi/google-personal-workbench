@@ -2,7 +2,7 @@
 
 Allows MCP-capable assistants (Cursor, VS Code, Claude Code, Codex, Antigravity)
 to pull scoped dispatch context and write back card/step updates without
-needing raw HTTP endpoints or browser CSRF tokens.
+handling HTTP or CSRF tokens themselves.
 """
 
 from __future__ import annotations
@@ -19,12 +19,10 @@ WORKBENCH_DIR = Path(__file__).resolve().parent
 if str(WORKBENCH_DIR) not in sys.path:
     sys.path.insert(0, str(WORKBENCH_DIR))
 
-from action_graph import apply_node_updates, project_graph_to_legacy_fields  # noqa: E402
-from config import (COMPILED, DATA_DIR, FROZEN, PORT, PROJECTS_JSON, PROJECTS_MD,
-                    STATE_LOCK, RUNTIME_PROFILE, workbench_now)  # noqa: E402
+from config import COMPILED, DATA_DIR, FROZEN, PORT, PROJECTS_JSON, RUNTIME_PROFILE  # noqa: E402
 from dispatch_history import read_dispatch_history
 from llm_service import build_scoped_dispatch_context  # noqa: E402
-from storage import atomic_write_json, atomic_write_text, load_json, render_projects_markdown  # noqa: E402
+from storage import load_json  # noqa: E402
 
 TOOLS = [
     {
@@ -118,20 +116,23 @@ def _find_dispatch(dispatch_id: str) -> Dict[str, Any]:
     return rec
 
 
-def _http_upsert(fields: Dict[str, Any]) -> Dict[str, Any] | None:
-    """Return None only when the local server refuses the initial connection."""
+def _open_workbench(opener, request, *, timeout):
+    try:
+        return opener.open(request, timeout=timeout)
+    except (ConnectionRefusedError, URLError) as exc:
+        if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError):
+            raise ValueError("工作台服务未启动或拒绝连接，禁止绕过 CSRF 直接写入。") from exc
+        raise
+
+
+def _http_upsert(fields: Dict[str, Any]) -> Dict[str, Any]:
     base = f"http://127.0.0.1:{PORT}"
     opener = build_opener(ProxyHandler({}))
-    try:
-        with opener.open(base + "/api/health", timeout=3) as response:
-            health = json.load(response)
-    except URLError as exc:
-        if isinstance(exc.reason, ConnectionRefusedError):
-            return None
-        raise
+    with _open_workbench(opener, base + "/api/health", timeout=3) as response:
+        health = json.load(response)
     if health.get("ok") is not True or health.get("profile") != RUNTIME_PROFILE or health.get("port") != PORT:
         raise ValueError("Workbench health response does not match this MCP instance")
-    with opener.open(base + "/", timeout=3) as response:
+    with _open_workbench(opener, base + "/", timeout=3) as response:
         token = re.search(rb'<meta name="workbench-csrf" content="([^"]+)">', response.read())
     if token is None:
         raise ValueError("Workbench CSRF token missing")
@@ -142,7 +143,7 @@ def _http_upsert(fields: Dict[str, Any]) -> Dict[str, Any] | None:
         method="POST",
     )
     try:
-        with opener.open(request, timeout=30) as response:
+        with _open_workbench(opener, request, timeout=30) as response:
             return json.load(response)
     except HTTPError as exc:
         with exc:
@@ -161,27 +162,8 @@ def _tool_patch_action_step(args: Dict[str, Any]) -> Dict[str, Any]:
         if rec.get("selected_node_ids") and nid not in rec["selected_node_ids"]:
             raise ValueError(f"Node is outside the dispatch scope: {nid}")
     update = {"id": nid, **{key: args[key] for key in ("status", "blocker") if key in args}}
-    result = {"ok": True, "project_id": pid, "node_id": nid}
-    if _http_upsert({"id": pid, "node_updates": [update]}) is not None:
-        return result
-    with STATE_LOCK:
-        doc = load_json(PROJECTS_JSON)
-        card = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
-        if not card:
-            raise ValueError(f"Action Card not found: {pid}")
-        graph = apply_node_updates(
-            card.get("action_graph"),
-            [update],
-            strict=True,
-            fallback_next=card.get("next_actions"),
-            fallback_blockers=card.get("blockers"),
-        )
-        card["action_graph"] = graph
-        card["next_actions"], card["blockers"] = project_graph_to_legacy_fields(graph)
-        doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-        atomic_write_json(PROJECTS_JSON, doc)
-        atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
-    return result
+    _http_upsert({"id": pid, "node_updates": [update]})
+    return {"ok": True, "project_id": pid, "node_id": nid}
 
 
 def _tool_append_card_progress(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -192,21 +174,7 @@ def _tool_append_card_progress(args: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("progress is required")
     line = f"[{agent}] {prog}"
     response = _http_upsert({"id": pid, "add_progress": line, "verify_progress": True})
-    if response is not None:
-        return {"ok": True, "project_id": pid, "status": response["project"]["status"]}
-    with STATE_LOCK:
-        doc = load_json(PROJECTS_JSON)
-        card = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
-        if not card:
-            raise ValueError(f"Action Card not found: {pid}")
-        stamp = workbench_now().strftime("%m-%d %H:%M")
-        card.setdefault("completed", []).append(f"{stamp} {line}")
-        if card.get("status") not in {"done", "archived"}:
-            card["status"] = "needs_verification"
-        doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-        atomic_write_json(PROJECTS_JSON, doc)
-        atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
-    return {"ok": True, "project_id": pid, "status": card["status"]}
+    return {"ok": True, "project_id": pid, "status": response["project"]["status"]}
 
 
 def handle_rpc(msg: Dict[str, Any]) -> Dict[str, Any] | None:

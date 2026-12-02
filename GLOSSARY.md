@@ -92,6 +92,9 @@ _Avoid_: Chatbot, copilot, agent
 A named capability the Built-in Assistant may invoke inside the workbench process to read or write local workbench data under the same path and scope rules as the UI.
 _Avoid_: Plugin, MCP tool, function
 
+**User Confirmation**:
+An explicit action by the user in the workbench UI that authorizes a destructive change to an Action Card or Schedule Source.
+
 **Context Fallback**:
 The reduced answer mode used when the configured model rejects tool calling: the Built-in Assistant answers from a bounded snapshot of the latest brief and collected messages instead of making live queries.
 _Avoid_: Silent retry, degraded prompt

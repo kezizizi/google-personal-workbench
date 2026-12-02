@@ -291,7 +291,7 @@ def main() -> int:
     assert st == 200
     assert ov_elapsed < 2.0, f"/api/overview?refresh=0 took too long: {ov_elapsed:.3f}s"
     assert isinstance(ov.get("sync_meta"), dict), ov.get("sync_meta")
-    assert ov.get("drive_sync", {}).get("state") == "disabled"
+    assert ov.get("drive_sync", {}).get("state") in {"disabled", "disabled_by_user"}, ov["drive_sync"]
     assert ov.get("calendar_events") == [] and ov.get("tasks", {}).get("items") == []
     assert isinstance(ov.get("projects"), list)
     print(f"5. LIVE_OVERVIEW_OK elapsed={ov_elapsed:.3f}s projects={len(ov['projects'])}")

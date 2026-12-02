@@ -77,16 +77,26 @@ def materialize_graph_from_legacy(next_actions: List[str], blockers: List[str], 
     return {"version": 1, "updated_at": updated_at, "nodes": nodes, "edges": edges}
 
 
-def normalize_action_graph(raw_graph: Any, fallback_next_actions: Optional[List[str]] = None, fallback_blockers: Optional[List[str]] = None) -> Dict[str, Any]:
+def normalize_action_graph(
+    raw_graph: Any,
+    fallback_next_actions: Optional[List[str]] = None,
+    fallback_blockers: Optional[List[str]] = None,
+    *,
+    legacy_next: Optional[List[str]] = None,
+    legacy_blockers: Optional[List[str]] = None,
+    allow_empty_graph: bool = False,
+) -> Dict[str, Any]:
+    next_actions = fallback_next_actions if legacy_next is None else legacy_next
+    blockers = fallback_blockers if legacy_blockers is None else legacy_blockers
     if not isinstance(raw_graph, dict) or not isinstance(raw_graph.get("nodes"), list):
-        return materialize_graph_from_legacy(fallback_next_actions or [], fallback_blockers or [])
+        return materialize_graph_from_legacy(next_actions or [], blockers or [])
     stamp = str(raw_graph.get("updated_at") or "")
     nodes: List[Dict[str, Any]] = []
     ids = set()
     for i, raw in enumerate(raw_graph["nodes"]):
-        if not isinstance(raw, dict):
+        if not isinstance(raw, dict) or not isinstance(raw.get("text"), str):
             continue
-        text = str(raw.get("text") or "").strip()
+        text = raw["text"].strip()
         if not text:
             continue
         nid = str(raw.get("id") or "").strip() or "n_%d" % (i + 1)
@@ -108,9 +118,12 @@ def normalize_action_graph(raw_graph: Any, fallback_next_actions: Optional[List[
         status = raw.get("status") if raw.get("status") in VALID_NODE_STATUSES else "todo"
         agents = _clean_agents(raw.get("agents")) if owner == "agent" else []
         nodes.append({"id": nid, "text": text, "owner": owner, "status": status, "blocker": blocker, "agents": agents, "x": x, "y": y, "w": w, "updated_at": str(raw.get("updated_at") or stamp)})
+    if not nodes and allow_empty_graph is not True and raw_graph.get("allow_empty_graph") is not True:
+        return materialize_graph_from_legacy(next_actions or [], blockers or [], stamp)
     edges: List[Dict[str, Any]] = []
+    raw_edges = raw_graph.get("edges")
     edge_ids, pairs = set(), set()
-    for i, raw in enumerate(raw_graph.get("edges") or []):
+    for i, raw in enumerate(raw_edges if isinstance(raw_edges, list) else []):
         if not isinstance(raw, dict):
             continue
         src, dst = str(raw.get("from") or ""), str(raw.get("to") or "")
