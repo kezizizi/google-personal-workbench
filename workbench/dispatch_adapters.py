@@ -111,17 +111,21 @@ def reconcile_dispatch_receipt(
             next_action = str(receipt.get("next_action") or "").strip()
             blocker = str(receipt.get("blocker") or "").strip()
             selected = {str(node_id) for node_id in selected_node_ids or ()}
-            patch = patch_scoped_graph(
-                read_card_graph(target),
-                blocker=blocker,
-                next_action=next_action,
-                selected_ids=selected,
-            )
-            graph = patch["graph"]
-            touched = patch["touched"]
-            updated_nodes = patch["updated_nodes"]
-            ignored = patch["ignored"]
+            graph = {}
+            touched = False
+            updated_nodes = []
+            ignored = []
             try:
+                patch = patch_scoped_graph(
+                    read_card_graph(target),
+                    blocker=blocker,
+                    next_action=next_action,
+                    selected_ids=selected,
+                )
+                graph = patch["graph"]
+                touched = patch["touched"]
+                updated_nodes = patch["updated_nodes"]
+                ignored = patch["ignored"]
                 progress_applied = False
                 if progress and progress not in {"无", "暂无"}:
                     entry = f"[{actor}] {progress}"
@@ -148,7 +152,9 @@ def reconcile_dispatch_receipt(
                         entries.pop(key, None)
                 ledger["version"] = 1
                 atomic_write_json(_RECEIPT_LEDGER_PATH, ledger)
-            except (OSError, ValueError, TypeError) as exc:
+            except Exception as exc:
+                # ADR 0007: every reconciliation attempt reports applied,
+                # skipped, or failed instead of leaking an unexpected error.
                 return {"status": "failed", "reason": str(exc),
                         "ignored": ignored, "updated_nodes": updated_nodes}
             result = {

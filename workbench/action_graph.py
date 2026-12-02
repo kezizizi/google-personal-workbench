@@ -421,6 +421,34 @@ def initialize_card_graph(card: Dict[str, Any]) -> Dict[str, Any]:
     return store_card_graph(card, graph)
 
 
+def create_card_graph(
+    card: Dict[str, Any],
+    body: Dict[str, Any],
+    *,
+    allow_empty_graph: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Initialize a newly created card's graph from its create body.
+
+    A missing or non-dict ``action_graph`` keeps the legacy
+    ``materialize_graph_from_legacy`` behaviour, so ``next_actions=[]`` plus a
+    blocker yields one todo blocker step instead of running the edit-time
+    replacement (which would close that step and append a duplicate).
+    """
+    raw_graph = body.get("action_graph") if isinstance(body, dict) else None
+    if not isinstance(raw_graph, dict):
+        return initialize_card_graph(card)
+    allow_empty = allow_empty_graph if allow_empty_graph is not None else (
+        body.get("allow_empty_graph") is True
+    )
+    graph = normalize_action_graph(
+        raw_graph,
+        card.get("next_actions"),
+        card.get("blockers"),
+        allow_empty_graph=allow_empty,
+    )
+    return store_card_graph(card, graph)
+
+
 def apply_card_graph_edit(
     card: Dict[str, Any],
     body: Dict[str, Any],
