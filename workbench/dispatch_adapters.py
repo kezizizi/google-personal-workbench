@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent_catalog import canonical_agent_name
+from agent_catalog import agent_option_args, canonical_agent_name
 from config import (
     ALLOWED_AGENTS,
     DATA_DIR,
@@ -282,23 +282,30 @@ def _resolve_cli_binary(agent_name: str) -> Tuple[str, str]:
 
 
 def build_local_cli_command(
-    agent_name: str, bin_path: str, workspace_dir: str, prompt: str, envelope_path: Path
+    agent_name: str, bin_path: str, workspace_dir: str, prompt: str, envelope_path: Path,
+    *, model: str = "", effort: str = "",
 ) -> Tuple[List[str], Optional[str]]:
-    """Build (argv, stdin_text) for headless local CLI execution."""
+    """Build (argv, stdin_text) for headless local CLI execution.
+
+    Model and effort flags are only added when the caller explicitly supplied
+    them; an empty choice keeps the local CLI defaults untouched.
+    """
     canon = canonical_agent_name(agent_name)
+    model_flags = agent_option_args(canon, model, effort, mode="headless")
     if canon == "Codex":
-        return [bin_path, "exec", "--skip-git-repo-check", "-C", workspace_dir, "-"], prompt
+        return [bin_path, "exec", "--skip-git-repo-check", "-C", workspace_dir,
+                *model_flags, "-"], prompt
     if canon == "Claude":
-        return [bin_path, "-p", "--output-format", "text"], prompt
+        return [bin_path, "-p", "--output-format", "text", *model_flags], prompt
     if canon == "Gemini":
-        return [bin_path, "--skip-trust", "-p", " ", "-o", "text"], prompt
+        return [bin_path, "--skip-trust", "-p", " ", "-o", "text", *model_flags], prompt
     if canon == "Cursor":
         return [bin_path, "--print", f"Please read and execute the task in {envelope_path}"], None
     if canon == "Kimi":
-        return [bin_path, "--print"], prompt
+        return [bin_path, "--print", *model_flags], prompt
     if canon == "DeepSeek":
-        return [bin_path, "--profile", "headless", "--", prompt], None
-    return [bin_path], prompt
+        return [bin_path, "--profile", "headless", *model_flags, "--", prompt], None
+    return [bin_path, *model_flags], prompt
 
 
 def _write_run_state(dispatch_id: str, payload: Dict[str, Any]) -> None:

@@ -12,11 +12,17 @@ import subprocess
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from agent_catalog import canonical_agent_name, pty_metadata
+from agent_catalog import (
+    agent_option_args,
+    canonical_agent_name,
+    pty_metadata,
+    resolve_agent_options,
+)
 from artifact_discovery import diff_workspace_artifacts, take_workspace_snapshot, validate_workspace
 from config import DATA_DIR, LOGGER, TEST_MODE, workbench_now
 from dispatch_adapters import (
@@ -31,12 +37,25 @@ from storage import atomic_write_json, load_json
 
 _ACTIVE = {"running", "idle", "waiting_input"}
 # Terminal session states. `idle` is advisory and never appears here.
-SETTLED_STATES = frozenset({"done", "failed", "cancelled", "interrupted"})
+SETTLED_STATES = frozenset({"done", "failed", "cancelled", "interrupted", "closed"})
 _LOG_TAIL_SIZE = 128 * 1024
 _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _ANSI = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)"
     r"|[PX^_][^\x1b]*\x1b\\|[@-_])"
+)
+# Box-drawing frames and repeated bottom hint rows are TUI chrome, not a
+# user-readable session summary.
+_BOX_DRAWING = re.compile(r"[\u2500-\u257f]")
+_TUI_HINT = re.compile(
+    r"(?i)(?:"
+    r"(?:press|按|输入)\s*(?:esc|ctrl|enter|tab|shift)"
+    r"|(?:esc|ctrl\+[a-z]|shift\+tab|enter|return|tab)[^\n]{0,24}\bto\b"
+    r"|for\s+(?:shortcuts|more|help|commands|options)"
+    r"|to\s+(?:quit|exit|interrupt|cancel|toggle|expand|navigate|submit|send|switch|close|scroll|pause)"
+    r"|^\s*[?/]\s*(?:for|help|shortcuts)\b"
+    r"|(?:enter|return|⏎|↵)[^\n]{0,20}(?:send|submit|newline)"
+    r")"
 )
 _WAITING = re.compile(
     r"(?:\[(?:y/n|yes/no)\]|\((?:y/n|yes/no)\)|press\s+enter\b[^\n]*"
@@ -62,6 +81,42 @@ def _now():
 def _clean_output(data):
     text = _ANSI.sub("", data.decode("utf-8", errors="replace")).replace("\r\n", "\n")
     return "".join(char for char in text.replace("\r", "\n") if char >= " " or char in "\n\t")
+
+
+def _clean_summary(output):
+    """Turn raw PTY bytes into a readable summary without TUI chrome noise.
+
+    ANSI is already removed by `_clean_output`; this pass additionally drops
+    box-drawing frames, collapses repeated blank lines, removes a repeated
+    bottom hint row (``esc to interrupt``, ``? for shortcuts`` and similar) and
+    de-duplicates immediately repeated repaint lines.
+    """
+    lines = []
+    for raw_line in _BOX_DRAWING.sub("", _ANSI.sub("", output)).split("\n"):
+        line = raw_line.rstrip()
+        line = "".join(char for char in line if char >= " " or char == "\t")
+        lines.append(line)
+    hint_counts = Counter(
+        line.strip() for line in lines if line.strip() and _TUI_HINT.search(line)
+    )
+    cleaned = []
+    previous_blank = False
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            if cleaned and not previous_blank:
+                cleaned.append("")
+            previous_blank = True
+            continue
+        if _TUI_HINT.search(stripped) and hint_counts[stripped] > 1:
+            continue
+        if cleaned and cleaned[-1] == line:
+            continue
+        cleaned.append(line)
+        previous_blank = False
+    while cleaned and not cleaned[-1].strip():
+        cleaned.pop()
+    return "\n".join(cleaned)
 
 
 def _native_argv(argv):
@@ -257,10 +312,20 @@ class SessionManager:
             "worktree_dir": None, "merge_status": "not_started",
         }
 
-    def list_sessions(self):
+    def list_sessions(self, *, include_closed=False, states=None):
+        allowed = {str(state) for state in (states or ()) if state}
         with self._lock:
             ids = tuple(self._sessions)
-        return [self.get_session(session_id) for session_id in ids]
+        sessions = []
+        for session_id in ids:
+            meta = self.get_session(session_id)
+            closed = meta.get("closed") is True or meta.get("state") == "closed"
+            if closed and not include_closed and "closed" not in allowed:
+                continue
+            if allowed and meta.get("state") not in allowed:
+                continue
+            sessions.append(meta)
+        return sessions
 
     def _save(self, session):
         session.meta["updated_at"] = _now()
@@ -345,12 +410,15 @@ class SessionManager:
 
     def start_session(self, agent, workspace_dir, prompt="", *, argv=None, mode="pty",
                       isolate_worktree=False, resume_argv=None, plan_mode=False,
-                      plan_args=(), env=None, project_id=None, node_ids=()):
+                      plan_args=(), env=None, project_id=None, node_ids=(),
+                      model=None, effort=None):
         """Start turn 1 and return a snapshot of its session metadata.
 
         Explicit argv templates may use entire-argument markers {prompt},
         {workspace_dir} and {native_session_id}. Otherwise prompts go to stdin.
         plan_args are optional trusted CLI flags for launches in plan mode.
+        model/effort are optional explicit choices; empty values keep the local
+        assistant configuration untouched.
         """
         self._check_launch_allowed()
         if mode not in {"pty", "headless"}:
@@ -363,8 +431,10 @@ class SessionManager:
             raise ValueError("Prompt must be text")
         workspace = validate_workspace(workspace_dir)
         agent = canonical_agent_name(agent)
+        model, effort = resolve_agent_options(agent, model, effort)
         session_id = uuid.uuid4().hex
         session_dir = self.root / session_id
+        launch_args = []
         if argv is None:
             command, resume_args = pty_metadata(agent)
             executable = shutil.which(command[0]) if command and mode == "pty" else None
@@ -375,9 +445,19 @@ class SessionManager:
             argv = [executable]
             use_adapter = mode == "headless"
             if mode == "pty":
-                argv.extend(arg for arg in command[1:] if arg != "{prompt}" or prompt or plan_mode)
+                launch_args = agent_option_args(agent, model, effort, mode="pty")
+                inserted_flags = False
+                for arg in command[1:]:
+                    if arg == "{prompt}" and not inserted_flags:
+                        argv.extend(launch_args)
+                        inserted_flags = True
+                    if arg == "{prompt}" and not (prompt or plan_mode):
+                        continue
+                    argv.append(arg)
+                if not inserted_flags:
+                    argv.extend(launch_args)
                 if resume_args and resume_argv is None:
-                    resume_argv = [executable, *resume_args]
+                    resume_argv = [executable, *launch_args, *resume_args]
         else:
             if not argv:
                 raise ValueError("argv must contain an executable")
@@ -391,7 +471,9 @@ class SessionManager:
             "turn_index": 0, "created_at": _now(), "native_session_id": None,
             "receipts": {}, "artifacts": [], "argv": list(argv),
             "resume_argv": list(resume_argv or ()), "plan_args": list(plan_args),
-            "use_adapter": use_adapter, "last_summary": "", "turn_log_offset": 0,
+            "launch_args": list(launch_args), "model": model, "effort": effort,
+            "closed": False, "use_adapter": use_adapter, "last_summary": "",
+            "turn_log_offset": 0,
         }, env=None if env is None else dict(env))
         with session.lock:
             with self._lock:
@@ -442,10 +524,11 @@ class SessionManager:
                     action = ["exec", "resume", "--skip-git-repo-check", "{native_session_id}", "-"]
                 else:
                     action = ["resume", "{native_session_id}", "{prompt}"]
-                argv = [argv[0], *action]
+                argv = [argv[0], *(meta.get("launch_args") or []), *action]
             elif meta["agent"] == "Claude":
                 flags = ["-p", "--output-format", "text"] if meta["mode"] == "headless" else []
-                argv = [argv[0], "--resume", "{native_session_id}", *flags]
+                argv = [argv[0], *(meta.get("launch_args") or []),
+                        "--resume", "{native_session_id}", *flags]
             else:
                 raise ValueError(f"Configure resume_argv for {meta['agent']}")
         elif meta["use_adapter"]:
@@ -454,6 +537,7 @@ class SessionManager:
                 envelope.write_text(session.prompt, encoding="utf-8")
             argv, stdin = build_local_cli_command(
                 meta["agent"], argv[0], meta["workspace_dir"], session.prompt, envelope,
+                model=meta.get("model", ""), effort=meta.get("effort", ""),
             )
         if meta["plan_mode"]:
             argv = [*argv, *meta["plan_args"]]
@@ -499,10 +583,34 @@ class SessionManager:
         if stdin is not None and (stdin or not run.pty):
             threading.Thread(target=self._send_initial_input, args=(session, run, stdin), daemon=True).start()
 
+    def _await_pty_ready(self, session, run, timeout=6.0):
+        """Wait for a freshly spawned TUI to paint and settle before typing.
+
+        Input written before an interactive CLI installs its line editor can be
+        swallowed during startup. We wait for output plus a short quiet period,
+        and fall back to writing after two seconds for commands that print
+        nothing while reading stdin.
+        """
+        started = time.monotonic()
+        tail = self._read_tail(session, _LOG_TAIL_SIZE)[1]
+        saw_output = bool(tail)
+        while not run.finished.is_set() and run.exit_code() is None:
+            now = time.monotonic()
+            if now - started >= timeout:
+                return
+            if not saw_output and now - started >= 2.0:
+                return
+            if saw_output and now - session.last_output >= 0.25:
+                return
+            if not saw_output:
+                saw_output = bool(self._read_tail(session, _LOG_TAIL_SIZE)[1])
+            time.sleep(0.05)
+
     def _send_initial_input(self, session, run, text):
         try:
             with run.input_lock:
                 if run.pty:
+                    self._await_pty_ready(session, run)
                     with session.lock:
                         _, tail = self._read_tail(session, _LOG_TAIL_SIZE)
                     paste = tail.rfind(b"\x1b[?2004h") > tail.rfind(b"\x1b[?2004l")
@@ -636,7 +744,7 @@ class SessionManager:
             prompt = session.prompt.replace("\r\n", "\n").rstrip("\n")
             echoed = re.compile(rf"(?m)^{re.escape(prompt)}\n")
             output = echoed.sub("", output, count=1)
-        meta["last_summary"] = output.strip()[-2000:]
+        meta["last_summary"] = _clean_summary(output)[-2000:]
         native = list(_NATIVE_ID.finditer(output))
         if native:
             meta["native_session_id"] = native[-1][1]
@@ -688,6 +796,14 @@ class SessionManager:
         return output
 
     def _finish(self, session, state, code=None, error=""):
+        if session.meta.get("closed"):
+            # An explicit close wins over the final process state so a closed
+            # session never reappears as running or failed in the board list.
+            session.meta.update(state="closed", exit_code=code, finished_at=_now(),
+                                pid=None, process_identity=None, orphaned=False)
+            self._save(session)
+            self._emit(session, "state", state="closed", exit_code=code)
+            return
         orphaned = bool(session.meta.get("orphaned"))
         existing_error = str(session.meta.get("error") or "")
         final_error = (existing_error or error) if orphaned else error
@@ -713,6 +829,8 @@ class SessionManager:
         session = self._find(session_id)
         with session.lock:
             self._check_launch_allowed()
+            if session.meta.get("closed") or session.meta.get("state") == "closed":
+                raise RuntimeError("Dispatch session is closed")
             if session.meta.get("orphaned"):
                 raise RuntimeError(
                     "Dispatch session has an orphaned process; retry cancel or clean up the "
@@ -740,12 +858,45 @@ class SessionManager:
                 self._launch(session, resume=True)
             return copy.deepcopy(session.meta)
 
-    def write_input(self, session_id, data):
-        """Send terminal input within the current turn."""
+    @staticmethod
+    def _needs_submit(data):
+        """Treat multi-character plain text as a prompt that needs Enter.
+
+        Single keystrokes and data that already carries a line ending stay raw
+        so arrow keys and interactive terminal typing keep working.
+        """
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+        if not text or text.endswith(("\r", "\n")):
+            return False
+        if len(text) < 2 or any(ord(char) < 32 for char in text):
+            return False
+        return True
+
+    @staticmethod
+    def _enter_bytes():
+        return b"\r" if os.name == "nt" else b"\n"
+
+    def write_input(self, session_id, data, *, submit=None):
+        """Send terminal input within the current turn.
+
+        `submit=True` appends the platform Enter sequence after plain text so a
+        one-shot prompt starts execution. With `submit=None`, multi-character
+        plain text is auto-submitted; single keystrokes stay raw.
+        """
         session = self._find(session_id)
         with session.lock:
             run = self._live_pty(session)
-        return self._write_terminal_input(session, run, data)
+            if session.meta.get("closed"):
+                raise RuntimeError("Dispatch session is closed")
+        payload = data
+        if submit is None:
+            submit = self._needs_submit(data)
+        if submit and not data.endswith((b"\r", b"\n")):
+            payload = data + self._enter_bytes()
+        return self._write_terminal_input(session, run, payload)
 
     def queue_input(self, session_id, data, disconnected):
         """Queue bounded WebSocket input without waiting on the terminal."""
@@ -815,6 +966,33 @@ class SessionManager:
         if run is None or not run.pty or run.interrupted or run.finished.is_set() or run.exit_code() is not None:
             raise RuntimeError("Dispatch session has no live terminal")
         return run
+
+    def close_session(self, session_id):
+        """Terminate a session's live PTY and hide it from the active board.
+
+        The closed state is terminal and idempotent. A process that cannot be
+        stopped keeps its saved PID/orphan marker so cancel can retry, but the
+        session still leaves the default `GET /api/sessions` listing.
+        """
+        session = self._find(session_id)
+        with session.lock:
+            if session.meta.get("closed") and session.meta.get("state") == "closed":
+                return copy.deepcopy(session.meta)
+            run = session.run
+            orphan_pid = (session.meta.get("pid")
+                          if session.meta.get("orphaned") and session.meta.get("pid") else None)
+            orphan_identity = session.meta.get("process_identity")
+        if orphan_pid is not None:
+            stop_recovered_process(orphan_pid, orphan_identity)
+        if run is not None and not run.finished.is_set() and run.exit_code() is None:
+            run.interrupted = True
+            self._stop_run(session, run, "Close could not stop the dispatch process")
+        with session.lock:
+            session.meta.update(state="closed", closed=True, finished_at=_now(),
+                                pid=None, process_identity=None, orphaned=False)
+            self._save(session)
+            self._emit(session, "state", state="closed")
+            return copy.deepcopy(session.meta)
 
     def interrupt_session(self, session_id):
         session = self._find(session_id)

@@ -9,10 +9,10 @@ import { Check, ChevronDown, ChevronUp } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export const buttonVariants = cva(
-  "inline-flex shrink-0 items-center justify-center gap-2 rounded-pill font-medium focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+  "inline-flex shrink-0 items-center justify-center gap-2 rounded-pill font-medium transition-all duration-150 ease-out active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
   {
     variants: {
-      variant: { primary: "bg-primary text-primary-foreground shadow-paper hover:bg-primary-hover", secondary: "bg-secondary hover:bg-muted", ghost: "hover:bg-secondary" },
+      variant: { primary: "bg-primary text-primary-foreground shadow-paper hover:bg-primary-hover hover:shadow-paper-hover", secondary: "border border-[var(--border-hairline)] bg-secondary hover:border-[var(--border-subtle)] hover:bg-muted", ghost: "hover:bg-secondary/80" },
       size: { default: "min-h-9 px-4 text-sm", sm: "min-h-8 px-3 text-xs", icon: "h-8 w-8" },
     },
     defaultVariants: { variant: "primary", size: "default" },
@@ -30,11 +30,11 @@ export function Input({ className, ...props }: ComponentProps<"input">) {
 }
 
 export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
-  return <textarea className={cn("w-full min-w-0 resize-y rounded-input bg-input px-3 py-2 text-sm leading-relaxed placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring", className)} {...props} />;
+  return <textarea className={cn("w-full min-w-0 resize-y rounded-input border border-[var(--border-hairline)] bg-[var(--surface-paper-elevated)] px-3.5 py-2.5 text-sm leading-[1.7] tracking-[0.01em] shadow-paper transition-all duration-200 placeholder:text-muted-foreground hover:border-[var(--border-subtle)] focus-visible:border-[var(--border-focus)] focus-visible:ring-2 focus-visible:ring-ring/25 focus-visible:shadow-paper-hover", className)} {...props} />;
 }
 
-const badgeVariants = cva("inline-flex items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium leading-tight tabular-nums", {
-  variants: { tone: { neutral: "bg-secondary text-slate", sage: "bg-accent text-accent-foreground", clay: "bg-clay-soft text-clay", amber: "bg-amber-soft text-amber" } },
+const badgeVariants = cva("inline-flex items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium leading-tight tabular-nums transition-colors", {
+  variants: { tone: { neutral: "border border-[var(--border-hairline)] bg-secondary text-slate", sage: "bg-accent text-accent-foreground shadow-paper", clay: "bg-clay-soft text-clay shadow-paper", amber: "bg-amber-soft text-amber shadow-paper" } },
   defaultVariants: { tone: "neutral" },
 });
 

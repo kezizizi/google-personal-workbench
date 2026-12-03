@@ -1,11 +1,12 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Check, FolderOpen, Paperclip, Pin, Plus, X } from "lucide-react";
+import { Activity, AlertTriangle, Check, FileText, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type, X } from "lucide-react";
 import { apiPost } from "@/lib/api";
-import { cardStates, dateLabel, dateOf, lines, type Graph, type Overview, type Project, type Session, type Wave } from "@/lib/model";
+import { cardStates, dateOf, dateRangeLabel, lines, type Graph, type Overview, type Project, type Session, type Wave } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
 import { Dispatch, WavePanel } from "./Dispatch";
 import { Badge, Button, Input, Select, Separator, Switch, Textarea } from "./ui/controls";
 import { Dialog } from "./ui/overlays";
+import { useToast } from "./ui/toast";
 import { Field, Notice, Status, useAction } from "./shared";
 
 const SessionTerminal = lazy(() => import("./SessionTerminal"));
@@ -25,7 +26,12 @@ function draftFrom(card: Project): Draft {
     completed: (card.completed || []).join("\n"), blockers: (card.blockers || []).join("\n"),
     workspace_dir: card.workspace_dir || "" };
 }
-const summary = [["background", "背景"], ["goal", "目标"], ["completed", "进展"], ["blockers", "卡点"]] as const;
+const summary = [
+  ["background", "背景", FileText],
+  ["goal", "目标", Target],
+  ["completed", "进展", TrendingUp],
+  ["blockers", "卡点", AlertTriangle],
+] as const;
 const emptyGraph: Graph = { version: 1, nodes: [], edges: [] };
 
 interface CardWorkspaceProps {
@@ -35,7 +41,10 @@ interface CardWorkspaceProps {
 }
 export function CardWorkspace({ card, overview, sessions, waves, terminal, openTerminal, dispatchFirst, pinned, pinDisabled,
   onPin, refresh, refreshDispatch, close }: CardWorkspaceProps) {
-  const action = useAction<"save" | "complete" | "reopen" | "delete">();
+  const [workspaceNotice, setWorkspaceNotice] = useState("");
+  const [workspaceError, setWorkspaceError] = useState("");
+  const toast = useToast();
+  const action = useAction<"save" | "complete" | "reopen" | "delete" | "workspace">();
   const [draft, setDraft] = useState(() => draftFrom(card));
   const [edited, setEdited] = useState<Partial<Draft>>({});
   const [selected, setSelected] = useState<string[]>([]);
@@ -43,6 +52,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
   const [saving, setSaving] = useState(false);
   const [graphError, setGraphError] = useState("");
   const [progress, setProgress] = useState("");
+  const [progressOpen, setProgressOpen] = useState(false);
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   const [localPath, setLocalPath] = useState("");
   const [deleteConfirm, setDeleteConfirm] = useState(false);
@@ -125,7 +135,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h1 className="break-words text-2xl font-semibold tracking-tight sm:text-3xl">{card.name}</h1>
         <Status value={card.status} />
-        {dateOf(card) && <Badge>{dateLabel(dateOf(card))}{card.linked_source?.location && ` · ${card.linked_source.location}`}</Badge>}
+        {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), card.linked_source?.end_at)}{card.linked_source?.location && ` · ${card.linked_source.location}`}</Badge>}
         {pinned && <Badge tone="sage"><Pin className="size-3" />置顶聚焦</Badge>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -145,23 +155,59 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
         <Button size="icon" variant="ghost" aria-label="返回聚焦流" onClick={close}><X className="size-5" /></Button>
       </div>
     </header>
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <Field label="标题"><Input value={values.name} onChange={event => set("name", event.target.value)} /></Field>
-      <Field label="状态"><Select value={values.status} onChange={event => set("status", event.target.value)}>
+    <div className="grid gap-3 sm:grid-cols-3">
+      <Field label="标题" icon={<Type className="size-3.5 text-primary/80" />}><Input value={values.name} onChange={event => set("name", event.target.value)} /></Field>
+      <Field label="状态" icon={<Activity className="size-3.5 text-primary/80" />}><Select value={values.status} onChange={event => set("status", event.target.value)}>
         {!(values.status in cardStates) && <option value={values.status}>{values.status}</option>}
         {Object.entries(cardStates).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </Select></Field>
-      <Field label="分类"><Select value={values.category} onChange={event => set("category", event.target.value)}>
+      <Field label="分类" icon={<FolderKanban className="size-3.5 text-primary/80" />}><Select value={values.category} onChange={event => set("category", event.target.value)}>
         {!overview.categories.some(category => category.id === values.category) && <option value={values.category}>{values.category || "默认分类"}</option>}
         {overview.categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}
       </Select></Field>
-      <Field label="负责人"><Input value={card.owners?.filter(Boolean).join("、") || ""} placeholder="未指定" readOnly /></Field>
     </div>
-    <div className="grid gap-3 sm:grid-cols-2">{summary.map(([key, label]) => <Field key={key} label={label}>
-      <Textarea className="bg-secondary" rows={2} value={values[key]} onChange={event => set(key, event.target.value)} />
+    <div className="grid gap-3.5 sm:grid-cols-2">{summary.map(([key, label, Icon]) => <Field key={key} label={label} icon={<Icon className="size-3.5 text-primary/80" />}>
+      <Textarea className="min-h-[152px] text-[15px]" rows={5} value={values[key]} onChange={event => set(key, event.target.value)} />
     </Field>)}</div>
     <ActionGraph graph={graph} agents={overview.agent_catalog} selected={selected} select={setSelected} save={saveGraph} saving={saving} />
     {graphError && <Notice error>{graphError}</Notice>}
+    <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-3.5">
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="min-w-[220px] flex-1">
+          <Field label="工作区路径" icon={<FolderOpen className="size-3.5 text-primary/80" />}>
+            <Input value={values.workspace_dir} placeholder="选择或输入本机绝对目录路径（派单给本机助手时必填）"
+              onChange={event => { set("workspace_dir", event.target.value); setWorkspaceNotice(""); setWorkspaceError(""); }} />
+          </Field>
+        </div>
+        <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
+          setWorkspaceNotice("");
+          setWorkspaceError("");
+          const result = await apiPost<{ ok?: boolean; path?: string; error?: string }>("/api/system/pick-folder");
+          if (!result.path) {
+            if (result.error) {
+              setWorkspaceError(result.error);
+              toast(result.error, "error");
+            } else {
+              setWorkspaceNotice("未选择目录");
+            }
+            return;
+          }
+          set("workspace_dir", result.path);
+          await apiPost("/api/projects/upsert", { action: "update", id: card.id, workspace_dir: result.path });
+          await refresh();
+          setWorkspaceNotice(`已绑定工作区：${result.path}`);
+          toast("工作区路径已保存");
+        }, "workspace")}><FolderOpen className="size-4" />{action.operation === "workspace" ? "选择中…" : "选择工作区"}</Button>
+        <Button size="sm" variant="secondary" disabled={action.busy || !values.workspace_dir.trim()} onClick={() => void action.run(async () => {
+          setWorkspaceNotice("");
+          setWorkspaceError("");
+          await apiPost("/api/system/open-path", { path: values.workspace_dir.trim() });
+          toast("已打开工作区目录", "info");
+        }, "workspace")}>打开工作区</Button>
+      </div>
+      {workspaceError && <Notice error>{workspaceError}</Notice>}
+      {workspaceNotice && <p className="text-xs text-accent-foreground">{workspaceNotice}</p>}
+    </div>
     <Dispatch card={{ ...card, workspace_dir: values.workspace_dir }} graph={graph} selected={selected} agents={overview.agent_catalog}
       initialAdapters={overview.dispatch_adapters} beforeDispatch={beforeDispatch} openTerminal={openTerminal} reload={reloadDispatch} />
     {currentSession && <><div className="flex justify-end"><Button variant="ghost" size="sm" onClick={() => openTerminal(undefined)}>收起终端</Button></div>
@@ -172,21 +218,30 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
       setTerminal={openTerminal} reload={reloadDispatch} beforeDispatch={beforeDispatch} selected={selected} />
     <Separator />
     <div className="flex flex-wrap items-center gap-2">
-      <Badge>进展记录 {card.completed?.length || 0} 条</Badge>
-      <Button variant="secondary" size="sm" aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(!attachmentsOpen)}><Paperclip className="size-4" />参考原件 {card.attachments?.length || 0} 份</Button>
+      <Button variant="secondary" size="sm" aria-expanded={progressOpen} onClick={() => setProgressOpen(!progressOpen)}>
+        <History className="size-4" />进展记录 {card.completed?.length || 0} 条
+      </Button>
+      <Button variant="secondary" size="sm" aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(!attachmentsOpen)}>
+        <Paperclip className="size-4" />参考原件 {card.attachments?.length || 0} 份
+      </Button>
       <Switch checked={pinned} disabled={!pinned && pinDisabled} onCheckedChange={onPin} label="置顶焦点" />
       {!pinned && pinDisabled && <span className="text-xs text-muted-foreground">最多置顶 3 张</span>}
     </div>
+    {progressOpen && <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary/80 p-4 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold text-foreground">历史进展记录</span>
+        <span className="text-xs text-muted-foreground">共 {card.completed?.length || 0} 条</span>
+      </div>
+      {!card.completed?.length ? <p className="text-xs text-slate">暂无进展记录，可在右上角输入框快速追加。</p> :
+        <ol className="grid gap-2">
+          {card.completed.map((entry, idx) => <li key={idx} className="flex items-start gap-2.5 rounded-input border border-[var(--border-hairline)] bg-card px-3 py-2 text-sm leading-relaxed shadow-paper">
+            <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-pill bg-accent text-[11px] font-semibold tabular-nums text-accent-foreground">{idx + 1}</span>
+            <span className="min-w-0 flex-1 break-words text-foreground">{entry}</span>
+          </li>)}
+        </ol>}
+    </div>}
     {attachmentsOpen && <div className="grid gap-3 rounded-node bg-secondary p-4">
-      <Field label="工作区路径"><Input value={values.workspace_dir} onChange={event => set("workspace_dir", event.target.value)} /></Field>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
-          const result = await apiPost<{ path?: string }>("/api/system/pick-folder");
-          if (result.path) set("workspace_dir", result.path);
-        })}><FolderOpen className="size-4" />选择工作区</Button>
-        <Button size="sm" variant="secondary" disabled={action.busy || !card.workspace_dir} onClick={() => void action.run(async () => {
-          await apiPost("/api/system/open-path", { path: card.workspace_dir });
-        })}>打开工作区</Button>
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => fileInput.current?.click()}><Plus className="size-4" />上传附件</Button>
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
           const result = await apiPost<{ files?: { local_path: string; filename?: string }[] }>("/api/system/pick-files");

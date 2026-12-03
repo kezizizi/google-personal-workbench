@@ -13,8 +13,11 @@ export function Notice({ children, error }: { children: ReactNode; error?: boole
     {error && <AlertCircle className="mt-0.5 size-4 shrink-0" />}{typeof children === "string" ? uiText(children) : children}
   </p>;
 }
-export function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <label className="grid min-w-0 gap-1 text-sm font-medium text-slate"><span>{label}</span>{children}</label>;
+export function Field({ label, icon, children }: { label: string; icon?: ReactNode; children: ReactNode }) {
+  return <label className="grid min-w-0 gap-1.5 text-sm font-medium text-slate">
+    <span className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate">{icon}{label}</span>
+    {children}
+  </label>;
 }
 export function useAction<Operation extends string = never>() {
   const running = useRef(false);

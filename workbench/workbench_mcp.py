@@ -27,7 +27,8 @@ from storage import load_json  # noqa: E402
 TOOLS = [
     {
         "name": "list_action_cards",
-        "description": "List active Action Cards from Personal Workbench.",
+        "description": "List active Action Cards from Personal Workbench. "
+                       "单个行动步骤标题应控制在 60 字以内，优先使用精炼动宾短语，前端节点将按文字量自动伸缩。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -48,7 +49,8 @@ TOOLS = [
     },
     {
         "name": "patch_action_step",
-        "description": "Update a single Action Graph step status/blocker without altering unselected steps.",
+        "description": "Update a single Action Graph step status/blocker without altering unselected steps. "
+                       "单个行动步骤标题应控制在 60 字以内，优先使用精炼动宾短语，前端节点将按文字量自动伸缩。",
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -1,16 +1,85 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { CheckCircle2, ChevronDown, CircleAlert, Copy, ExternalLink, Plus, Trash2, Upload } from "lucide-react";
 import { apiGet, apiPost } from "@/lib/api";
 import type { Overview, Setup } from "@/lib/model";
+import { cn } from "@/lib/utils";
 import { Badge, Button, Checkbox, Input, Select, Separator, Switch } from "./ui/controls";
+import { TimePicker } from "./ui/datetime";
 import { Tabs } from "./ui/overlays";
+import { useToast } from "./ui/toast";
 import { Field, Notice, useAction } from "./shared";
 
 const tabs = [{ value: "messages", label: "消息来源" }, { value: "ai", label: "AI 与分工" },
   { value: "google", label: "Google 与同步" }, { value: "tools", label: "本机工具与技能" },
   { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }];
 type Report = Record<string, unknown>;
-function ReportView({ data }: { data: Report }) {
-  return <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-input bg-secondary p-3 font-mono text-xs">{JSON.stringify(data, null, 2)}</pre>;
+type InstalledTool = { label?: string; command?: string; path?: string };
+
+function HumanReport({ data, onGoLegacy, onOverwriteSkill }: { data: Report; onGoLegacy?: () => void; onOverwriteSkill?: () => void }) {
+  const installed = Array.isArray(data.installed) ? (data.installed as InstalledTool[]) : null;
+  if (installed) {
+    return <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary p-4 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold">本机助手探测结果</span>
+        <Badge tone="sage">已探测 {installed.length} 项</Badge>
+      </div>
+      {!installed.length ? <p className="text-slate">未检测到已安装的命令行助手，可先安装后重新探测。</p> :
+        <div className="grid gap-2 sm:grid-cols-2">{installed.map((item, idx) => <div key={idx} className="flex items-center justify-between gap-2 rounded-input bg-card px-3 py-2 shadow-paper">
+          <div className="min-w-0">
+            <p className="truncate font-medium">{item.label || item.command || "本机助手"}</p>
+            {item.command && <p className="truncate text-xs text-muted-foreground">命令 · {item.command}</p>}
+          </div>
+          <Badge tone="sage"><CheckCircle2 className="size-3" />已就绪</Badge>
+        </div>)}</div>}
+    </div>;
+  }
+  if ("available" in data && "ready" in data) {
+    const ready = data.ready === true;
+    return <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary p-4 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold">微信采集工具状态</span>
+        <Badge tone={ready ? "sage" : "amber"}>{ready ? "已就绪" : "未配置完成"}</Badge>
+      </div>
+      <p className="text-slate">{typeof data.reason === "string" && data.reason ? data.reason : ready ? "微信采集工具可正常使用。" : "尚未检测到可用的微信采集工具。"}</p>
+      {!ready && <div className="grid gap-1.5 pt-1">
+        <p className="text-xs text-muted-foreground">若此前已在旧版或其他数据目录配置过微信采集，可核对当前实例的数据目录，或前往「旧数据迁移」导入。</p>
+        {onGoLegacy && <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" onClick={onGoLegacy}>前往旧数据迁移</Button>
+        </div>}
+      </div>}
+    </div>;
+  }
+  if ("actions" in data && "failures" in data) {
+    const actions = Array.isArray(data.actions) ? (data.actions as unknown[]) : [];
+    const failures = Array.isArray(data.failures) ? (data.failures as unknown[]) : [];
+    return <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary p-4 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold">{data.dry_run ? "迁移预览结果" : "迁移执行结果"}</span>
+        <Badge tone={failures.length ? "clay" : actions.length ? "sage" : "neutral"}>
+          {failures.length ? `失败 ${failures.length} 项` : actions.length ? `发现 ${actions.length} 项` : "无需迁移"}
+        </Badge>
+      </div>
+      {!actions.length && !failures.length && <p className="text-slate">当前数据目录已是干净或最新状态，没有检测到需要导入的旧版配置。</p>}
+      {actions.map((item, idx) => <p key={idx} className="flex items-center gap-1.5 text-slate"><CheckCircle2 className="size-3.5 shrink-0 text-primary" />{typeof item === "string" ? item : JSON.stringify(item)}</p>)}
+      {failures.map((item, idx) => <p key={idx} className="flex items-center gap-1.5 text-clay"><CircleAlert className="size-3.5 shrink-0" />{typeof item === "string" ? item : JSON.stringify(item)}</p>)}
+    </div>;
+  }
+  if (data.state === "exists" && onOverwriteSkill) {
+    return <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary p-4 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold">已存在同名工作台技能，当前未覆盖</span>
+        <Badge tone="amber">待确认</Badge>
+      </div>
+      {typeof data.target === "string" && data.target && <p className="break-all text-xs text-muted-foreground">目标目录 · {data.target}</p>}
+      <div className="flex flex-wrap gap-2 pt-1">
+        <Button size="sm" onClick={onOverwriteSkill}>覆盖升级技能</Button>
+      </div>
+    </div>;
+  }
+  const summary = typeof data.message === "string" ? data.message :
+    typeof data.warning === "string" ? data.warning :
+      data.available === false ? "当前已是最新版本，或暂未获取到更新信息。" : "操作已完成。";
+  return <Notice>{summary}</Notice>;
 }
 type SyncPreview = { direction: string; idempotency_key: string; remote_count: number; local: object[]; create_count?: number; update_count?: number;
   conflict_detail?: { id: string; name?: string; resolution: string }[]; conflict_policy?: string; cards?: Record<string, number>; targets?: { name?: string; count?: number }[] };
@@ -74,18 +143,35 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
   const [report, setReport] = useState<Report>();
   const [migration, setMigration] = useState<Report>();
   const [client, setClient] = useState<File>();
+  const [oauthGuide, setOauthGuide] = useState(false);
   const [wechat, setWechat] = useState(!!setup?.settings.wechat);
-  const [frequency, setFrequency] = useState(setup?.settings.frequency || "manual");
+  const initialMode = setup?.settings.wechat_schedule_mode ||
+    (setup?.settings.frequency === "custom" ? (setup?.settings.custom_mode === "fixed" ? "fixed_times" : "interval") :
+      setup?.settings.frequency === "manual" || !setup?.settings.frequency ? "manual" : "interval");
+  const [scheduleMode, setScheduleMode] = useState(initialMode);
+  const [intervalHours, setIntervalHours] = useState(String(setup?.settings.interval_hours || setup?.settings.custom_hours || 2));
+  const [fixedTimes, setFixedTimes] = useState<string[]>(() => {
+    if (setup?.settings.fixed_times?.length) return setup.settings.fixed_times;
+    if (setup?.settings.custom_times?.length) return setup.settings.custom_times.map(h => `${String(h).padStart(2, "0")}:00`);
+    return ["09:00", "21:00"];
+  });
   const [automation, setAutomation] = useState(!!setup?.settings.wechat_automation);
   const [timezone, setTimezone] = useState(setup?.settings.time_zone || "auto");
   const [briefMode, setBriefMode] = useState(setup?.settings.brief_mode || "daily");
   const [briefTime, setBriefTime] = useState(setup?.settings.brief_time || "09:00");
-  const [provider, setProvider] = useState("");
-  const [model, setModel] = useState("");
+  const [model, setModel] = useState(setup?.settings.builtin_model || "");
   const [key, setKey] = useState("");
-  const [customApi, setCustomApi] = useState("");
+  const [customApi, setCustomApi] = useState(setup?.settings.custom_api || "");
   const [agents, setAgents] = useState(setup?.settings.tools || []);
+  const oauthFileRef = useRef<HTMLInputElement>(null);
+  const toast = useToast();
   const action = useAction();
+
+  useEffect(() => {
+    if (!setup) return;
+    if (!model && setup.settings.builtin_model) setModel(setup.settings.builtin_model);
+    if (!customApi && setup.settings.custom_api) setCustomApi(setup.settings.custom_api);
+  }, [setup]);
 
   useEffect(() => {
     if (tab !== "legacy") return;
@@ -95,8 +181,13 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
   const post = (path: string, payload: object = {}, showReport = false) => action.run(async () => {
     setMessage("");
     const result = await apiPost<Report & { warning?: string; message?: string }>("/api/" + path, payload);
-    if (showReport) setReport(result);
-    setMessage(result.warning || result.message || "操作已完成");
+    if (showReport) {
+      setReport(result);
+    } else {
+      const notice = result.warning || result.message || "设置已保存";
+      setMessage(notice);
+      toast(notice);
+    }
     await refresh();
   });
   return <Tabs items={tabs} value={tab} onChange={value => { setTab(value); setReport(undefined); setMessage(""); }}>
@@ -104,37 +195,85 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
       {(action.error || message) && <Notice error={!!action.error}>{action.error || message}</Notice>}
       {tab === "messages" && <>
         <Switch checked={wechat} onCheckedChange={setWechat} label="启用微信采集" />
-        <Switch checked={automation} onCheckedChange={setAutomation} disabled={!wechat} label="开启自动整理" />
-        <Field label="采集频率"><Select value={frequency} onChange={event => setFrequency(event.target.value)} disabled={!wechat}>
-          <option value="manual">手动</option><option value="two_hours">每两小时</option><option value="morning_evening">早晚各一次</option>
-          {frequency === "custom" && <option value="custom">现有自定义频率</option>}
+        <div className="grid gap-1">
+          <Switch checked={automation} onCheckedChange={setAutomation} disabled={!wechat} label="开启自动整理" />
+          <p className="pl-12 text-xs leading-relaxed text-muted-foreground">每次微信采集完成后，自动用 AI 提炼待办并生成或更新行动卡</p>
+        </div>
+        <Field label="采集调度方式"><Select value={scheduleMode} onChange={event => setScheduleMode(event.target.value)} disabled={!wechat}>
+          <option value="manual">仅手动触发</option>
+          <option value="interval">按固定间隔</option>
+          <option value="fixed_times">每日定点采集</option>
         </Select></Field>
+        {scheduleMode === "interval" && <Field label="间隔小时数">
+          <Select value={intervalHours} disabled={!wechat} onChange={event => setIntervalHours(event.target.value)}>
+            {[1, 2, 3, 4, 6, 8, 12, 24].map(h => <option key={h} value={String(h)}>每 {h} 小时</option>)}
+          </Select>
+        </Field>}
+        {scheduleMode === "fixed_times" && <div className="grid gap-2 rounded-node bg-secondary p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate">每日定点时间</span>
+            <Button size="sm" variant="secondary" disabled={!wechat || fixedTimes.length >= 6} onClick={() => setFixedTimes(cur => [...cur, "12:00"])}>
+              <Plus className="size-3" />添加时间点
+            </Button>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {fixedTimes.map((timeVal, idx) => <div key={idx} className="flex items-center gap-1.5">
+              <div className="flex-1"><TimePicker value={timeVal} onChange={val => setFixedTimes(cur => cur.map((t, i) => i === idx ? val : t))} ariaLabel={`定点时间 ${idx + 1}`} /></div>
+              {fixedTimes.length > 1 && <Button size="icon" variant="ghost" aria-label="移除时间点" onClick={() => setFixedTimes(cur => cur.filter((_, i) => i !== idx))}><Trash2 className="size-3.5" /></Button>}
+            </div>)}
+          </div>
+        </div>}
         <div className="flex flex-wrap gap-2"><Button disabled={action.busy} onClick={() => void post("setup/messages", {
-          wechat, automation, frequency, ...(frequency === "custom" ? { custom_mode: setup?.settings.custom_mode,
-            custom_hours: setup?.settings.custom_hours, custom_times: setup?.settings.custom_times } : {}),
+          wechat, automation,
+          schedule_mode: scheduleMode,
+          frequency: scheduleMode === "manual" ? "manual" : "custom",
+          ...(scheduleMode === "interval" ? { interval_hours: Number(intervalHours) || 2, custom_mode: "hours", custom_hours: Number(intervalHours) || 2 } : {}),
+          ...(scheduleMode === "fixed_times" ? { fixed_times: fixedTimes, custom_mode: "fixed", custom_times: fixedTimes.map(t => Number(t.split(":")[0]) || 9) } : {}),
         })}>保存消息来源</Button>
         <Button variant="secondary" disabled={action.busy} onClick={() => void post("setup/probe-wechat", {}, true)}>检测采集工具</Button>
         <Button variant="secondary" disabled={action.busy} onClick={() => void post("setup/install-wechat-collector", {}, true)}>安装采集工具</Button></div>
       </>}
-      {tab === "ai" && <>
-        <Badge className="w-fit" tone={setup?.model_label ? "sage" : "neutral"}>{setup?.model_label || "内置助手模型未配置"}</Badge>
-        <div className="flex flex-wrap gap-3">{Object.entries(setup?.catalog || {}).map(([name, api]) => <Checkbox key={name}
-          label={name} checked={agents.includes(name)} onChange={checked => setAgents(current => checked ? [...current, name] : current.filter(agent => agent !== name))} />)}</div>
-        <Button className="justify-self-start" disabled={action.busy} onClick={() => void post("setup/ai", { selected: agents, preserve_routes: true })}>保存可用助手</Button>
-        <Separator />
-        <Field label="API 服务"><Select value={provider} onChange={event => setProvider(event.target.value)}>
-          <option value="">选择服务</option>{Object.entries(setup?.catalog || {}).filter(([, api]) => api).map(([name]) => <option key={name}>{name}</option>)}
-        </Select></Field>
-        <Field label="模型名称"><Input value={model} onChange={event => setModel(event.target.value)} /></Field>
-        <Field label="API 密钥"><Input type="password" autoComplete="off" value={key} onChange={event => setKey(event.target.value)} /></Field>
-        <Field label="自定义端点"><Input value={customApi} onChange={event => setCustomApi(event.target.value)} /></Field>
-        <Button className="justify-self-start" disabled={action.busy || !provider || !model.trim()} onClick={() => void action.run(async () => {
-          await apiPost("/api/setup/credential", { provider, key, builtin_model: model.trim(), ...(customApi.trim() && { custom_api: customApi.trim() }) });
-          setKey("");
-          setMessage("模型连接已保存");
-          await refresh();
-        })}>测试并保存模型</Button>
-      </>}
+      {tab === "ai" && <div className="grid gap-4">
+        <section className="grid gap-3 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-4">
+          <div className="grid gap-0.5">
+            <h3 className="text-sm font-semibold text-foreground">外部派单与协作助手</h3>
+            <p className="text-xs text-muted-foreground">勾选你常用的 AI 工具，用于行动卡步骤分配与一键派单</p>
+          </div>
+          <div className="flex flex-wrap gap-3">{Object.entries(setup?.catalog || {}).map(([name]) => <Checkbox key={name}
+            label={name} checked={agents.includes(name)} onChange={checked => setAgents(current => checked ? [...current, name] : current.filter(agent => agent !== name))} />)}</div>
+          <Button className="justify-self-start" disabled={action.busy} onClick={() => void post("setup/ai", { selected: agents, preserve_routes: true })}>保存可用助手</Button>
+        </section>
+        <section className="grid gap-3 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="grid gap-0.5">
+              <h3 className="text-sm font-semibold text-foreground">内置工作台模型</h3>
+              <p className="text-xs text-muted-foreground">驱动内置 AI 助手、每日简报与智能整理，支持硅基流动、玻尔、DeepSeek、OpenRouter 及任意 OpenAI 兼容接口</p>
+            </div>
+            <Badge tone={setup?.model_label ? "sage" : "neutral"}>{setup?.model_label || "未配置"}</Badge>
+          </div>
+          <Field label="接口地址 Base URL">
+            <Input value={customApi} placeholder="https://api.siliconflow.cn/v1" onChange={event => setCustomApi(event.target.value)} />
+          </Field>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-muted-foreground">常用接口示例：</span>
+            {([
+              ["硅基流动", "https://api.siliconflow.cn/v1"],
+              ["玻尔", "https://openapi.dp.tech/openapi/v1"],
+              ["DeepSeek", "https://api.deepseek.com/v1"],
+              ["OpenRouter", "https://openrouter.ai/api/v1"],
+            ] as const).map(([label, url]) => <Button key={label} type="button" size="sm" variant="secondary" onClick={() => setCustomApi(url)}>{label}</Button>)}
+          </div>
+          <Field label="模型名称"><Input value={model} placeholder="例如 deepseek-ai/DeepSeek-V3 或 gemini-2.5-pro" onChange={event => setModel(event.target.value)} /></Field>
+          <Field label="API 密钥"><Input type="password" autoComplete="off" value={key} placeholder="输入接口密钥，留空沿用已保存密钥" onChange={event => setKey(event.target.value)} /></Field>
+          <Button className="justify-self-start" disabled={action.busy || !customApi.trim() || !model.trim()} onClick={() => void action.run(async () => {
+            await apiPost("/api/setup/credential", { provider: "OpenAI 兼容", key, builtin_model: model.trim(), custom_api: customApi.trim() });
+            setKey("");
+            setMessage("模型连接已保存");
+            toast("模型连接已保存");
+            await refresh();
+          })}>测试并保存模型</Button>
+        </section>
+      </div>}
       {tab === "google" && <>
         <Switch checked={setup?.settings.google_enabled ?? !!overview?.google_capabilities.enabled} disabled={action.busy || !setup} label="Google 总开关"
           onCheckedChange={enabled => void post("settings/google-preferences", { google_enabled: enabled })} />
@@ -143,7 +282,48 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
         <Field label="日程模式"><Select value={setup?.settings.schedule_mode || "local"} disabled={action.busy || !setup}
           onChange={event => void post("setup/schedule", { mode: event.target.value })}><option value="local">本地日程</option>
           <option value="google" disabled={!setup?.google_linked || !setup?.settings.google_enabled}>Google 日程</option></Select></Field>
-        <Field label="OAuth 客户端配置"><Input type="file" accept=".json,application/json" onChange={event => setClient(event.target.files?.[0])} /></Field>
+        <Field label="OAuth 客户端配置">
+          <div className="flex flex-wrap items-center gap-2 rounded-input border border-[var(--border-hairline)] bg-secondary/70 px-3 py-2">
+            <input ref={oauthFileRef} type="file" accept=".json,application/json" className="hidden" aria-label="OAuth 客户端 JSON 文件"
+              onChange={event => setClient(event.target.files?.[0])} />
+            <Button type="button" size="sm" variant="secondary" onClick={() => oauthFileRef.current?.click()}>
+              <Upload className="size-3.5" />选择 JSON 文件
+            </Button>
+            <span className="min-w-0 flex-1 truncate text-xs text-slate">{client ? client.name : setup?.google_has_client ? "已保存客户端凭据，可直接授权或重新选择" : "未选择文件"}</span>
+          </div>
+        </Field>
+        <div className="grid gap-2.5 rounded-node border border-[var(--border-hairline)] bg-secondary p-3.5 text-sm">
+          <button type="button" onClick={() => setOauthGuide(!oauthGuide)} aria-expanded={oauthGuide}
+            className="flex items-center justify-between gap-2 text-left font-medium text-accent-foreground">
+            <span>配置引导与避免 7 日凭证失效说明</span>
+            <ChevronDown className={cn("size-4 transition-transform", oauthGuide && "rotate-180")} />
+          </button>
+          {oauthGuide && <div className="grid gap-3">
+            <ol className="grid list-decimal gap-2 pl-5 text-xs leading-relaxed text-slate">
+              <li>打开 <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 font-medium text-primary underline underline-offset-2">Google Cloud 创建项目 <ExternalLink className="size-3" /></a>，新建一个专属项目。</li>
+              <li>依次启用三个接口：<a href="https://console.cloud.google.com/apis/library/calendar-json.googleapis.com" target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline underline-offset-2">Google Calendar API</a>、<a href="https://console.cloud.google.com/apis/library/tasks.googleapis.com" target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline underline-offset-2">Google Tasks API</a>、<a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline underline-offset-2">Google Drive API</a>。</li>
+              <li>关键防过期：进入 <a href="https://console.cloud.google.com/apis/credentials/consent" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 font-medium text-primary underline underline-offset-2">OAuth 同意屏幕 <ExternalLink className="size-3" /></a>，选择外部用户类型并填写应用名称后，点击「发布应用」将状态切换为「已发布 · 生产环境」，否则刷新令牌会在 7 天后自动失效。</li>
+              <li>前往 <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 font-medium text-primary underline underline-offset-2">凭据页面 <ExternalLink className="size-3" /></a>，点击「创建凭据 · OAuth 客户端 ID」，应用类型选「桌面应用」。</li>
+              <li>下载生成的 JSON 文件，点击上方「选择 JSON 文件」上传后点击「授权 Google」。</li>
+            </ol>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Button type="button" size="sm" variant="secondary" onClick={() => {
+                const promptText = [
+                  "请帮我在当前浏览器中完成 Google Cloud OAuth 桌面应用凭据配置，目标如下：",
+                  "1. 打开 Google Cloud Console（https://console.cloud.google.com/projectcreate）新建或选择一个项目；",
+                  "2. 为该项目启用 Google Calendar API、Google Tasks API 与 Google Drive API；",
+                  "3. 进入 OAuth 同意屏幕（https://console.cloud.google.com/apis/credentials/consent），配置外部应用并把发布状态从「测试中」发布为「生产环境」，避免 7 天后刷新令牌失效；",
+                  "4. 进入凭据页（https://console.cloud.google.com/apis/credentials），创建类型为「桌面应用」的 OAuth 客户端 ID 并下载 JSON 文件；",
+                  "5. 如遇账号登录或验证码页面请暂停提示我手动接管，完成后把下载好的 JSON 文件路径告诉我。",
+                ].join("\n");
+                void navigator.clipboard.writeText(promptText).then(
+                  () => toast("已复制给 AI 助手的代办提示词"),
+                  () => toast("复制失败，请检查浏览器剪贴板权限", "error"),
+                );
+              }}><Copy className="size-3.5" />一键复制给 AI 助手代办的提示词</Button>
+            </div>
+          </div>}
+        </div>
         <Button className="justify-self-start" disabled={action.busy || (!client && !setup?.google_has_client)} onClick={() => void action.run(async () => {
           const payload = client ? { client: JSON.parse(await client.text()), services: { calendar: true, tasks: true } } : { reuse_saved: true };
           const result = await apiPost<{ url?: string }>("/api/setup/google", { enabled: true, ...payload });
@@ -163,19 +343,22 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
         <Separator />
         <Field label="简报生成"><Select value={briefMode} onChange={event => setBriefMode(event.target.value)}><option value="daily">每日定时</option>
           <option value="wechat">微信采集后</option><option value="off">关闭定时生成</option></Select></Field>
-        <Field label="每日生成时间"><Input type="time" value={briefTime} onChange={event => setBriefTime(event.target.value)} /></Field>
+        <Field label="每日生成时间"><TimePicker value={briefTime} onChange={setBriefTime} ariaLabel="每日生成时间" /></Field>
         <div className="flex flex-wrap gap-2"><Button disabled={action.busy || !briefTime} onClick={() => void post("setup/brief", { mode: briefMode, time: briefTime })}>保存简报设置</Button>
         <Button variant="secondary" disabled={action.busy} onClick={() => void post("update", {}, true)}>检查更新</Button></div>
       </>}
       {tab === "legacy" && <>
-        {migration ? <ReportView data={migration} /> : <Notice>正在读取旧数据迁移预览。</Notice>}
+        <Notice>旧数据迁移用于将旧版本工作台的个人配置、本地日程与微信规则无损导入当前数据目录，不会自动上传云端。</Notice>
+        {migration ? <HumanReport data={migration} /> : <Notice>正在读取旧数据迁移预览。</Notice>}
         <Button className="justify-self-start" disabled={action.busy || !migration} onClick={() => void action.run(async () => {
           setMigration(await apiPost<Report>("/api/migration/legacy", { dry_run: false }));
+          toast("旧数据迁移已完成");
           setMessage("迁移执行结束，请核对结果。");
           await refresh();
         })}>确认迁移</Button>
       </>}
-      {report && <ReportView data={report} />}
+      {report && <HumanReport data={report} onGoLegacy={() => { setTab("legacy"); setReport(undefined); setMessage(""); }}
+        onOverwriteSkill={() => void post("setup/install-skill", { overwrite: true }, true)} />}
     </div>
   </Tabs>;
 }

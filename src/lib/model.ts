@@ -1,4 +1,4 @@
-export interface Category { id: string; name: string }
+export interface Category { id: string; name: string; icon?: string; color?: string }
 export interface Source {
   id: string; summary: string; kind?: "event" | "task"; local?: boolean;
   date?: string; time?: string; raw_start?: string; raw_end?: string; due_date?: string; sort_ts?: string;
@@ -16,10 +16,13 @@ export interface Project {
   id: string; name: string; category: string; status: string; owners?: string[];
   background?: string; goal?: string; completed?: string[]; blockers?: string[]; next_actions?: string[];
   attachments?: string[]; workspace_dir?: string; local_file_path?: string; deadline_at?: string;
-  linked_source?: { item_id: string; container_id: string; kind: string; local?: boolean; due_at?: string; location?: string } | null;
+  linked_source?: { item_id: string; container_id: string; kind: string; local?: boolean; due_at?: string; end_at?: string; location?: string } | null;
   action_graph?: Graph;
 }
-export interface Agent { id: string; name: string; pty_command?: string[]; resume_args?: string[] }
+export interface Agent {
+  id: string; name: string; pty_command?: string[]; resume_args?: string[];
+  models?: string[]; default_model?: string; efforts?: string[]; default_effort?: string;
+}
 export interface Availability { status?: string; state?: string; available?: boolean; error?: string; reason?: string; ok?: boolean }
 export interface Adapters { local_cli?: { agents?: Record<string, Availability> }; direct_chat?: Availability; deeplink_envelope?: Availability }
 export interface Overview {
@@ -37,6 +40,8 @@ export interface Setup {
     google_enabled?: boolean; drive_enabled?: boolean; schedule_mode?: string; time_zone?: string;
     brief_mode?: string; brief_time?: string; assistants?: string[];
     tools?: string[]; custom_mode?: string; custom_hours?: number; custom_times?: number[];
+    interval_hours?: number; fixed_times?: string[]; wechat_schedule_mode?: string;
+    builtin_model?: string; custom_api?: string;
   };
   catalog?: Record<string, boolean>;
   assistants_catalog?: Array<string | { id: string; label?: string; name?: string }>;
@@ -59,9 +64,20 @@ export const cardStates: Record<string, string> = {
 };
 export const stepStates = { todo: "待办", in_progress: "进行中", done: "已完成" };
 export const sessionStates: Record<string, string> = {
-  running: "运行中", waiting_input: "待反馈", idle: "空闲", done: "已完成", failed: "失败", interrupted: "已中断",
+  running: "运行中", waiting_input: "待反馈", idle: "空闲", done: "已完成", failed: "失败", interrupted: "已中断", closed: "已关闭",
 };
 export const dateOf = (card: Project) => card.linked_source?.due_at || card.deadline_at || "";
-export const dateLabel = (value: string | undefined) => value?.slice(5,16).replace("T", " ") || "";
+export const dateLabel = (value: string | undefined) => value?.slice(5, 16).replace("T", " ") || "";
+export function dateRangeLabel(start?: string, end?: string): string {
+  const s = dateLabel(start);
+  if (!s) return "";
+  if (!end) return s;
+  if (start && end.slice(0, 10) === start.slice(0, 10)) {
+    const endTime = end.length >= 16 ? end.slice(11, 16) : "";
+    return endTime && endTime !== s.slice(6, 11) ? `${s}–${endTime}` : s;
+  }
+  const e = dateLabel(end);
+  return e ? `${s} – ${e}` : s;
+}
 export const lines = (text: string) => text.split("\n").map(line => line.trim()).filter(Boolean);
 export const segment = encodeURIComponent;
