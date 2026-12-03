@@ -135,7 +135,15 @@ def _run_file_dialog(title: str, pick_folders: bool, multiselect: bool) -> Dict[
             hwnd_owner = user32.GetForegroundWindow()
             hr_show = show_fn(p_dlg, hwnd_owner)
             if hr_show != 0:
-                return  # 用户取消或关闭窗口
+                if (hr_show & 0xFFFFFFFF) == 0x800704C7:
+                    return  # 用户取消或关闭窗口
+                hr_show = show_fn(p_dlg, None)
+                if hr_show != 0:
+                    if (hr_show & 0xFFFFFFFF) == 0x800704C7:
+                        return
+                    result["cancelled"] = False
+                    result["error"] = f"无法打开系统文件夹选择器 (0x{hr_show & 0xFFFFFFFF:08X})"
+                    return
 
             paths: List[str] = []
             if multiselect and not pick_folders:
@@ -193,7 +201,7 @@ def pick_folder_dialog() -> Dict[str, Any]:
     res = _run_file_dialog("选择卡片工作区母文件夹", pick_folders=True, multiselect=False)
     if res["ok"] and res["paths"]:
         return {"ok": True, "path": res["paths"][0]}
-    return {"ok": False, "cancelled": True, "error": res.get("error", "")}
+    return {"ok": False, "cancelled": bool(res.get("cancelled", True)), "error": res.get("error", "")}
 
 
 def pick_files_dialog() -> Dict[str, Any]:
@@ -208,7 +216,7 @@ def pick_files_dialog() -> Dict[str, Any]:
             for p in res["paths"]
         ]
         return {"ok": True, "files": files}
-    return {"ok": False, "cancelled": True, "error": res.get("error", "")}
+    return {"ok": False, "cancelled": bool(res.get("cancelled", True)), "error": res.get("error", "")}
 
 
 def open_in_explorer(raw_path: str) -> Dict[str, Any]:

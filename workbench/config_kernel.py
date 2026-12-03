@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -28,6 +29,7 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
         "enabled": False, "cli_path": "", "sessions": [],
         "exclude_group_keywords": [], "protected_subtrees": [],
         "attachments": {"enabled": False, "max_mb": 20},
+        "schedule_mode": "manual", "interval_hours": 2, "fixed_times": [],
     },
     "tools.json": {
         "terminal": "", "agent_cli": {}, "skills_dir": "", "workspace_root": "",
@@ -37,6 +39,113 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
 
 class ConfigError(ValueError):
     """A readable configuration schema error."""
+
+
+WECHAT_SCHEDULE_MODES = ("manual", "interval", "fixed_times")
+
+
+def _wechat_fixed_times(values) -> list:
+    """Normalize integer hours, ``HH`` strings and ``HH:MM`` strings."""
+    if values is None:
+        return []
+    if not isinstance(values, (list, tuple)):
+        raise ConfigError("wechat.json: fixed_times must be an array of HH:MM strings")
+    normalized = []
+    for value in values:
+        if isinstance(value, bool):
+            raise ConfigError("wechat.json: fixed_times must contain HH:MM strings")
+        if isinstance(value, int):
+            if not 0 <= value <= 23:
+                raise ConfigError("wechat.json: fixed_times hours must be from 0 to 23")
+            text = f"{value:02d}:00"
+        else:
+            text = str(value or "").strip()
+            if text.isdecimal() and 0 <= int(text) <= 23:
+                text = f"{int(text):02d}:00"
+            match = re.fullmatch(r"(\d{1,2}):([0-5]\d)", text)
+            if match and 0 <= int(match[1]) <= 23:
+                text = f"{int(match[1]):02d}:{match[2]}"
+        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", text):
+            raise ConfigError("wechat.json: fixed_times entries must use HH:MM")
+        if text not in normalized:
+            normalized.append(text)
+    return sorted(normalized)
+
+
+def _wechat_interval(value) -> int:
+    if isinstance(value, bool):
+        raise ConfigError("wechat.json: interval_hours must be an integer from 1 to 24")
+    try:
+        hours = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise ConfigError("wechat.json: interval_hours must be an integer from 1 to 24") from None
+    if not 1 <= hours <= 24:
+        raise ConfigError("wechat.json: interval_hours must be from 1 to 24")
+    return hours
+
+
+def normalize_wechat_schedule(value: Dict[str, Any], *, strict: bool = False) -> Dict[str, Any]:
+    """Return ``{schedule_mode, interval_hours, fixed_times}``.
+
+    New keys win. Legacy ``frequency`` / ``custom_mode`` / ``custom_hours`` /
+    ``custom_times`` values are mapped so existing installations keep their
+    cadence after upgrading. ``strict`` raises ``ConfigError`` for invalid
+    values; non-strict callers get a safe manual fallback.
+    """
+    source = value if isinstance(value, dict) else {}
+    mode = str(source.get("schedule_mode") or "").strip()
+
+    def manual():
+        return {"schedule_mode": "manual", "interval_hours": 2, "fixed_times": []}
+
+    try:
+        if mode == "manual":
+            return manual()
+        if mode == "interval":
+            return {"schedule_mode": "interval",
+                    "interval_hours": _wechat_interval(source.get("interval_hours", 2)),
+                    "fixed_times": []}
+        if mode == "fixed_times":
+            times = _wechat_fixed_times(source.get("fixed_times"))
+            if not times:
+                raise ConfigError("wechat.json: fixed_times must contain at least one HH:MM time")
+            return {"schedule_mode": "fixed_times", "interval_hours": 2, "fixed_times": times}
+
+        # Backward compatibility: old frequency values, including configs that
+        # mistakenly stored a legacy frequency under `schedule_mode`.
+        frequency = str(source.get("frequency") or "").strip()
+        if not frequency and mode not in WECHAT_SCHEDULE_MODES:
+            if mode in {"two_hours", "morning_evening", "custom", "off"}:
+                frequency = mode
+            elif mode:
+                raise ConfigError("wechat.json: unknown schedule_mode")
+        frequency = frequency or "manual"
+        if frequency in {"two_hours", "interval"}:
+            hours = 2
+            if frequency == "interval" and source.get("interval_hours") is not None:
+                hours = _wechat_interval(source.get("interval_hours"))
+            return {"schedule_mode": "interval", "interval_hours": hours, "fixed_times": []}
+        if frequency in {"morning_evening", "fixed_times"}:
+            times = _wechat_fixed_times(source.get("fixed_times")) if source.get("fixed_times") else []
+            return {"schedule_mode": "fixed_times", "interval_hours": 2,
+                    "fixed_times": times or ["09:00", "21:00"]}
+        if frequency == "custom":
+            custom_mode = str(source.get("custom_mode") or "hours").strip()
+            if custom_mode == "times":
+                times = _wechat_fixed_times(source.get("custom_times"))
+                if not times:
+                    raise ConfigError("wechat.json: custom_times must contain at least one hour")
+                return {"schedule_mode": "fixed_times", "interval_hours": 2, "fixed_times": times}
+            return {"schedule_mode": "interval",
+                    "interval_hours": _wechat_interval(source.get("custom_hours", 2)),
+                    "fixed_times": []}
+        if frequency not in {"manual", "off", ""}:
+            raise ConfigError("wechat.json: unknown schedule_mode or frequency")
+        return manual()
+    except ConfigError:
+        if strict:
+            raise
+        return manual()
 
 
 def _reject_reparse_points(path: Path) -> None:
@@ -135,6 +244,10 @@ def _validate(name: str, value: Any, data_dir: Path) -> Dict[str, Any]:
                 raise ConfigError(f"wechat.json: {key} must be an array of strings")
         merged["protected_subtrees"] = protected_wechat_subtrees(
             data_dir / "inbox" / "wechat", merged["protected_subtrees"])
+        # Only treat schedule_mode as authoritative when it was written. A
+        # legacy file may still carry frequency/custom_* without the new key.
+        schedule_source = merged if "schedule_mode" in value else {**merged, "schedule_mode": ""}
+        merged.update(normalize_wechat_schedule(schedule_source, strict=True))
         attachments = merged.get("attachments")
         if not isinstance(attachments, dict) or not isinstance(attachments.get("enabled"), bool):
             raise ConfigError("wechat.json: attachments.enabled must be a boolean")

@@ -34,6 +34,22 @@ def _clean_agents(raw: Any) -> List[str]:
     return out[:MAX_NODE_AGENTS]
 VALID_NODE_STATUSES = ("todo", "in_progress", "done")
 VALID_EDGE_STYLES = ("arrow", "dashed", "bi_arrow", "line")
+# Node width is a layout hint: 180 is the narrowest readable card and 360 the
+# widest before the canvas starts wasting horizontal space. Frontend nodes grow
+# with their text length inside this range.
+MIN_NODE_WIDTH = 180
+MAX_NODE_WIDTH = 360
+DEFAULT_NODE_WIDTH = 216
+# A single action-step title should stay a crisp verb-object phrase. Longer
+# text is preserved, never truncated, but clients and Skills should stay <=60.
+SUGGESTED_NODE_TEXT_LENGTH = 60
+# Compatibility alias for callers that describe the same budget as a hard limit.
+MAX_NODE_TEXT_LENGTH = SUGGESTED_NODE_TEXT_LENGTH
+
+
+def node_text_within_recommendation(text: str) -> bool:
+    """Whether a node title fits the recommended single-line 60-character budget."""
+    return len(str(text or "").strip()) <= SUGGESTED_NODE_TEXT_LENGTH
 
 
 def _clean_list(items: Optional[List[str]]) -> List[str]:
@@ -111,9 +127,9 @@ def normalize_action_graph(
         try:
             x = max(12, int(round(float(raw.get("x", 28)))))
             y = max(12, int(round(float(raw.get("y", 28)))))
-            w = max(160, min(360, int(round(float(raw.get("w") or 216)))))
+            w = max(MIN_NODE_WIDTH, min(MAX_NODE_WIDTH, int(round(float(raw.get("w") or DEFAULT_NODE_WIDTH)))))
         except (TypeError, ValueError, OverflowError):
-            x, y, w = 28, 28, 216
+            x, y, w = 28, 28, DEFAULT_NODE_WIDTH
         owner = raw.get("owner") if raw.get("owner") in VALID_OWNERS else infer_node_owner(text)
         status = raw.get("status") if raw.get("status") in VALID_NODE_STATUSES else "todo"
         agents = _clean_agents(raw.get("agents")) if owner == "agent" else []

@@ -13,7 +13,7 @@ function Overlay({ title, onClose, children, sheet, wide }: OverlayProps) {
 
   return <DialogPrimitive.Root open onOpenChange={(open: boolean) => { if (!open) onClose(); }}>
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[color-mix(in_srgb,var(--foreground)_20%,transparent)]" />
+      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[color-mix(in_srgb,var(--foreground)_22%,transparent)] backdrop-blur-[2px] transition-opacity" />
       <DialogPrimitive.Content aria-modal="true" aria-describedby={undefined}
         onOpenAutoFocus={() => {
           opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -22,8 +22,8 @@ function Overlay({ title, onClose, children, sheet, wide }: OverlayProps) {
           event.preventDefault();
           if (document.activeElement === document.body && opener.current?.isConnected) opener.current.focus();
         }}
-        className={cn("fixed z-50 flex flex-col bg-popover text-[color:var(--popover-foreground)] shadow-dock outline-none",
-          sheet ? "inset-y-0 right-0 w-full max-w-xl" : "left-1/2 top-1/2 max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-panel",
+        className={cn("fixed z-50 flex flex-col border border-[var(--border-hairline)] bg-popover text-[color:var(--popover-foreground)] shadow-dock outline-none",
+          sheet ? "inset-y-0 right-0 w-full max-w-xl animate-sheet-in" : "left-1/2 top-1/2 max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-lg rounded-panel animate-dialog-in",
           wide && "max-w-3xl")}>
         <header className="flex shrink-0 items-center justify-between gap-4 px-6 py-5">
           <DialogPrimitive.Title className="text-lg font-semibold">{title}</DialogPrimitive.Title>

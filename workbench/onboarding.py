@@ -30,7 +30,7 @@ from config import (BASE_DIR, CALENDARS, TASK_LISTS, DATA_DIR, GOOGLE_CONFIG, GO
                     WECHAT_COLLECTOR, WECHAT_DIR, SCRIPTS_DIR, effective_time_zone, get_gcalendar_bin, get_gdrive_bin,
                     google_sync_config_error, google_tasks_available, named_time_zone)
 from collect_deadline import bounded_lock, checkpoint
-from config_kernel import _expand_path
+from config_kernel import _expand_path, normalize_wechat_schedule
 from process_tree import run_process_tree
 from storage import atomic_write_json, load_json
 import wechat_collect_runtime as collect_runtime
@@ -421,7 +421,97 @@ def wechat_filter_config():
     }
 
 
-def save_wechat_filters(body, cli_path=None):
+def wechat_schedule_config():
+    """Resolve the effective collection cadence for this installation.
+
+    New schedule keys in settings win; a schedule stored only in wechat.json is
+    used next; otherwise legacy frequency/custom_* values are mapped.
+    """
+    preferences = settings()
+    cfg_path = wechat_config_path()
+    try:
+        document = load_json(cfg_path) if cfg_path.is_file() else {}
+    except (OSError, ValueError):
+        document = {}
+    if not isinstance(document, dict):
+        document = {}
+    if str(preferences.get("wechat_schedule_mode") or "").strip():
+        return normalize_wechat_schedule({
+            "schedule_mode": preferences.get("wechat_schedule_mode"),
+            "interval_hours": (preferences.get("wechat_interval_hours")
+                               or preferences.get("interval_hours")),
+            "fixed_times": (preferences.get("wechat_fixed_times")
+                            or preferences.get("fixed_times")),
+        })
+    if str(document.get("schedule_mode") or "").strip():
+        return normalize_wechat_schedule(document)
+    if preferences.get("frequency") or document.get("frequency"):
+        return normalize_wechat_schedule(preferences if preferences.get("frequency") else document)
+    return normalize_wechat_schedule(document or preferences)
+
+
+def save_wechat_schedule(schedule):
+    """Persist normalized schedule keys into wechat.json without touching filters."""
+    cfg_path = wechat_config_path()
+    try:
+        doc = load_json(cfg_path) if cfg_path.is_file() else {}
+    except (OSError, ValueError):
+        doc = {}
+    if not isinstance(doc, dict):
+        doc = {}
+    doc.update(normalize_wechat_schedule(schedule))
+    atomic_write_json(cfg_path, doc)
+
+
+def _legacy_schedule_fields(schedule):
+    """Mirror a new schedule onto the legacy frequency fields for old UIs."""
+    if schedule["schedule_mode"] == "manual":
+        return {"frequency": "manual", "custom_mode": "hours", "custom_hours": 0, "custom_times": []}
+    if schedule["schedule_mode"] == "interval":
+        hours = int(schedule["interval_hours"])
+        if hours == 2:
+            return {"frequency": "two_hours", "custom_mode": "hours",
+                    "custom_hours": 2, "custom_times": []}
+        return {"frequency": "custom", "custom_mode": "hours",
+                "custom_hours": hours, "custom_times": []}
+    times = list(schedule["fixed_times"])
+    if times == ["09:00", "21:00"]:
+        return {"frequency": "morning_evening", "custom_mode": "times",
+                "custom_hours": 0, "custom_times": [9, 21]}
+    return {"frequency": "custom", "custom_mode": "times", "custom_hours": 0,
+            "custom_times": sorted({int(item[:2]) for item in times})}
+
+
+def _schedule_from_messages_body(body):
+    """Validate `POST /api/setup/messages` schedule fields and legacy fallbacks."""
+    source = {}
+    if "schedule_mode" in body:
+        source = {
+            "schedule_mode": body.get("schedule_mode"),
+            "interval_hours": body.get("interval_hours"),
+            "fixed_times": body.get("fixed_times"),
+        }
+    else:
+        source = {
+            "frequency": body.get("frequency"),
+            "custom_mode": body.get("custom_mode"),
+            "custom_hours": body.get("custom_hours"),
+            "custom_times": body.get("custom_times"),
+        }
+    try:
+        return normalize_wechat_schedule(source, strict=True)
+    except ValueError as exc:
+        message = str(exc)
+        if "interval_hours" in message:
+            raise ValueError("采集间隔需为 1 到 24 的整数小时。") from None
+        if "fixed_times" in message:
+            raise ValueError("定点采集时间需使用 HH:MM 格式。") from None
+        if "schedule_mode" in message or "frequency" in message:
+            raise ValueError("请选择有效的采集周期。") from None
+        raise
+
+
+def save_wechat_filters(body, cli_path=None, schedule=None):
     cfg_path = wechat_config_path()
     try:
         doc = load_json(cfg_path) if cfg_path.is_file() else {}
@@ -435,6 +525,14 @@ def save_wechat_filters(body, cli_path=None):
         found = discover_wechat()
         if found:
             doc["cli_path"] = found
+    resolved_schedule = schedule
+    if resolved_schedule is None and not doc.get("schedule_mode") and not doc.get("frequency"):
+        preferences = settings()
+        resolved_schedule = normalize_wechat_schedule(
+            preferences if preferences.get("frequency") else doc,
+        )
+    if resolved_schedule is not None:
+        doc.update(normalize_wechat_schedule(resolved_schedule))
     dyn_groups = dict(doc.get("dynamic_groups") or {}) if isinstance(doc.get("dynamic_groups"), dict) else {}
     dyn_ctx = dict(doc.get("dynamic_context") or {}) if isinstance(doc.get("dynamic_context"), dict) else {}
     if "dynamic_groups" in body:
@@ -557,8 +655,8 @@ def install_wechat_collector(dry_run=False):
     return {"state": state, "message": message, "tool": tool}
 
 
-def install_skill(target_root=""):
-    """Copy the bundled generic workbench-ops skill without overwriting any existing copy."""
+def install_skill(target_root="", overwrite=False):
+    """Copy the bundled generic workbench-ops skill; optionally overwrite when requested."""
     source = BASE_DIR / "skills" / "workbench-ops"
     if not (source / "SKILL.md").is_file():
         return {"state": "missing", "message": "未找到内置工作台技能", "target": ""}
@@ -572,7 +670,7 @@ def install_skill(target_root=""):
                       Path.home() / ".codex" / "skills"]
         root = next((folder for folder in candidates if folder.is_dir()), candidates[0])
     target = root / "workbench-ops"
-    if target.exists():
+    if target.exists() and not overwrite:
         return {"state": "exists", "message": "已存在同名技能，未覆盖", "target": str(target)}
     try:
         for item in source.rglob("*"):
@@ -582,7 +680,7 @@ def install_skill(target_root=""):
                 shutil.copy2(item, destination)
     except OSError:
         return {"state": "error", "message": "技能安装失败", "target": str(target)}
-    return {"state": "ready", "message": "工作台技能已安装", "target": str(target)}
+    return {"state": "ready", "message": "工作台技能已覆盖升级" if overwrite else "工作台技能已安装", "target": str(target)}
 
 
 def google_containers(preferences=None, *, cached_only=False):
@@ -629,6 +727,7 @@ def status():
             "roles": ROLES, "preset": PRESET, "routing": routing,
             "keys": list(credentials), "wechat_available": bool(discover_wechat()),
             "wechat_filters": wechat_filter_config(),
+            "wechat_schedule": wechat_schedule_config(),
             "wechat_last_schedule": preferences.get("wechat_last_schedule"),
             "demo_workspace": str(DEMO_WORKSPACE),
             "data": str(DATA_DIR), "python": ".".join(map(str, sys.version_info[:3])), "port": PORT,
@@ -682,36 +781,25 @@ def save_step(step, body):
         return {"brief_mode": mode, "brief_time": time_value}
     if step == "messages":
         frequency = body.get("frequency")
-        if frequency not in {"manual", "two_hours", "morning_evening", "custom"}:
+        if frequency is not None and frequency not in {
+            "manual", "two_hours", "morning_evening", "custom",
+            "interval", "fixed_times",
+        }:
             raise ValueError("请选择采集频率。")
-        custom_mode = str(body.get("custom_mode") or "hours")
-        custom_hours = 0
-        custom_times = []
         if frequency == "custom":
+            custom_mode = str(body.get("custom_mode") or "hours")
             if custom_mode not in {"hours", "times"}:
                 raise ValueError("请选择自定义采集方式。")
-            if custom_mode == "hours":
-                try:
-                    custom_hours = int(body.get("custom_hours"))
-                except (TypeError, ValueError):
-                    raise ValueError("请填写小时数。") from None
-                if not 1 <= custom_hours <= 23:
-                    raise ValueError("小时数需在 1 到 23 之间。")
-            else:
-                for item in (body.get("custom_times") or []):
-                    text = str(item).strip()
-                    if re.fullmatch(r"\d{1,2}", text) and 0 <= int(text) <= 23:
-                        custom_times.append(int(text))
-                custom_times = sorted(set(custom_times))
-                if not custom_times:
-                    raise ValueError("请填写每天采集的整点。")
+        schedule = _schedule_from_messages_body(body)
+        custom_mode = "times" if schedule["schedule_mode"] == "fixed_times" else "hours"
         requested = body.get("wechat") is True
         wants_automation = body.get("automation") is True
         warning = ""
         cli = None
         has_filters = any(k in body for k in ("dynamic_groups", "dynamic_context",
                                               "exclude_group_keywords", "sessions",
-                                              "scheduled_auto_bind"))
+                                              "scheduled_auto_bind", "schedule_mode",
+                                              "interval_hours", "fixed_times"))
         # 发行版必须探测外置采集工具；工具缺失时如实降级为手动，并给出明确提示，
         # 不能把用户勾选的自动化静默存成 false。
         cli = discover_wechat() if requested else None
@@ -719,20 +807,29 @@ def save_step(step, body):
         automation = bool(cli and wants_automation)
         # 即使工具尚未安装，也保留用户填写的过滤配置，安装后可直接生效。
         if "wechat" in body or has_filters:
-            save_wechat_filters(body, cli_path=cli)
+            save_wechat_filters(body, cli_path=cli, schedule=schedule)
         if requested and not cli:
             warning = "未找到本机微信采集工具，已改为手动建卡；安装采集工具后可重新开启自动整理。"
         filter_updates = {}
         if "scheduled_auto_bind" in body:
             filter_updates["scheduled_auto_bind"] = body.get("scheduled_auto_bind") is True
+        legacy_fields = _legacy_schedule_fields(schedule)
         update_settings(step=2, message_source="wechat" if wechat_enabled else "manual",
-                        wechat=wechat_enabled, frequency=frequency, custom_mode=custom_mode,
-                        custom_hours=custom_hours, custom_times=custom_times,
+                        wechat=wechat_enabled, frequency=legacy_fields["frequency"],
+                        custom_mode=custom_mode,
+                        custom_hours=legacy_fields["custom_hours"],
+                        custom_times=legacy_fields["custom_times"],
+                        wechat_schedule_mode=schedule["schedule_mode"],
+                        wechat_interval_hours=schedule["interval_hours"],
+                        wechat_fixed_times=schedule["fixed_times"],
+                        interval_hours=schedule["interval_hours"],
+                        fixed_times=schedule["fixed_times"],
                         wechat_automation=automation, **filter_updates)
         result = {
             "wechat": wechat_enabled,
             "automation": automation,
             "fallback": bool(requested and not cli),
+            **schedule,
         }
         if warning:
             result["warning"] = warning
@@ -953,16 +1050,17 @@ def collect_wechat(*, hours=None, since_last=False, no_advance=False, no_bind=No
 
 def run_scheduled_wechat(now, follow_up):
     value = settings()
-    frequency = value.get("frequency")
-    if frequency == "custom" and value.get("custom_mode") == "times":
-        due = now.hour in {int(item) for item in (value.get("custom_times") or [])}
-    elif frequency == "custom":
-        hours = int(value.get("custom_hours") or 0)
-        due = bool(hours) and now.hour % hours == 0
+    schedule = wechat_schedule_config()
+    mode = schedule["schedule_mode"]
+    if mode == "interval":
+        hours = int(schedule["interval_hours"])
+        due = hours > 0 and now.hour % hours == 0
+    elif mode == "fixed_times":
+        due = now.strftime("%H:%M") in schedule["fixed_times"]
     else:
-        due = ((frequency == "two_hours" and now.hour % 2 == 0)
-               or (frequency == "morning_evening" and now.hour in {9, 21}))
-    slot = now.strftime("%Y-%m-%d %H")
+        due = False
+    slot = (now.strftime("%Y-%m-%d %H:%M") if mode == "fixed_times"
+            else now.strftime("%Y-%m-%d %H"))
     # 用户可见的 wechat 总开关必须先于采集配置生效：概览在 wechat=false 时报 manual，
     # 定时器就不能仍按 wechat.json 自动采集（例如采集工具被移除后遗留的 enabled=true）。
     if not value.get("wechat") or not due or slot == value.get("wechat_schedule_slot"):
@@ -1019,7 +1117,9 @@ def start_wechat_schedule(follow_up):
                     LOGGER.info("Scheduled WeChat collection completed with status %s", code)
             except Exception as exc:
                 LOGGER.warning("Scheduled WeChat pipeline failed: %s", type(exc).__name__)
-            sleep(120)
+            # Fixed-time slots are minute-precise; a 120-second poll can skip
+            # the whole minute, so check three times per minute instead.
+            sleep(20)
 
     if not TEST_MODE:
         threading.Thread(target=run, name="wechat-schedule", daemon=True).start()

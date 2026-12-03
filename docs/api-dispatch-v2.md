@@ -2,19 +2,20 @@
 
 Use the Workbench's loopback origin for HTTP, WebSocket, and SSE. The server checks the loopback peer, expected installation Host, and Origin when present. Cross-site requests are rejected. Every POST requires `Content-Type: application/json` and the `X-CSRF-Token` from the `workbench-csrf` meta element in the served page. Send `{}` for mutations without parameters. HTTP actions run in the local installation's data directory and are independent of the legacy dispatch history.
 
-Agent names, IDs, and aliases resolve to the same catalog entry. `GET /api/overview` exposes `agent_catalog` with `pty_command: string[]` and `resume_args: string[]` for each agent. Empty arrays indicate unavailable templates. Actual executables resolve on the server from the catalog, with supported Windows npm shims resolved directly to their targets. The API accepts prompt text and terminal input. Launch arguments, environment, and executable paths are controlled by the backend.
+Agent names, IDs, and aliases resolve to the same catalog entry. `GET /api/overview` exposes `agent_catalog` with `pty_command: string[]`, `resume_args: string[]`, `models: string[]`, `default_model`, `efforts: string[]`, and `default_effort` for each agent. Empty arrays indicate unavailable templates. An empty `default_model` or `default_effort` means the local CLI configuration is used and no flag is forced. Actual executables resolve on the server from the catalog, with supported Windows npm shims resolved directly to their targets. The API accepts prompt text and terminal input. Launch arguments, environment, and executable paths are controlled by the backend.
 
 ## Dispatch Sessions
 
 | Method and path | Request JSON | Success JSON |
 | --- | --- | --- |
 | `POST /api/sessions` | `SessionCreate` | `201 Session` |
-| `GET /api/sessions` | | `200 { "sessions": Session[] }` |
+| `GET /api/sessions` | optional `?include_closed=1&states=running,idle` | `200 { "sessions": Session[] }` |
 | `GET /api/sessions/{id}` | | `200 Session` |
 | `POST /api/sessions/{id}/continue` | `{ "prompt": string, "plan_mode"?: boolean }` | `200 Session` |
-| `POST /api/sessions/{id}/input` | `{ "data": string }` | `200 { "ok": true, "bytes_written": number }` |
+| `POST /api/sessions/{id}/input` | `{ "data": string, "submit"?: boolean }` | `200 { "ok": true, "bytes_written": number }` |
 | `POST /api/sessions/{id}/resize` | `{ "cols": integer, "rows": integer }` | `200 { "ok": true }` |
 | `POST /api/sessions/{id}/cancel` | `{}` | `200 { "ok": true, "interrupted": boolean }` |
+| `POST /api/sessions/{id}/close` | `{}` | `200 Session` |
 | `POST /api/sessions/{id}/artifacts/attach` | `{ "paths": string[], "project_id"?: string }` | `200 { "ok": true, "project_id": string, "attached": string[], "added": string[] }` |
 
 ```ts
@@ -27,9 +28,11 @@ type SessionCreate = {
   mode?: "pty" | "headless"
   isolate_worktree?: boolean
   plan_mode?: boolean
+  model?: string
+  effort?: string
 }
 
-type SessionState = "running" | "waiting_input" | "idle" | "done" | "failed" | "interrupted"
+type SessionState = "running" | "waiting_input" | "idle" | "done" | "failed" | "interrupted" | "closed"
 type Artifact = { path: string; change: "created" | "modified"; size: number; mtime_ns: number }
 type Receipt = { progress: string; next_action: string; blocker: string; output_body: string }
 type ReceiptReconciliation = {
@@ -51,6 +54,9 @@ type Session = {
   state: SessionState
   turn_index: number
   native_session_id: string | null
+  model: string
+  effort: string
+  closed: boolean
   created_at: string
   updated_at: string
   started_at: string
@@ -72,9 +78,11 @@ type Session = {
 
 - Use an existing absolute `workspace_dir` or pass an Action Card's `project_id` to use its saved workspace. An explicit workspace takes precedence. Nonempty `node_ids` require the card and every selected node must exist. Only the selected steps and their internal relations are added to the prompt.
 - Session mode defaults to `pty`. Both flags default to false. `plan_mode` adds an instruction to wait for approval before acting. Worktree isolation requires a Git repository with a commit and starts the process in a detached worktree. The source workspace and worktree are recorded separately.
+- `model` and `effort` are optional explicit choices from the agent's catalog lists. When omitted, the backend passes no flag and the local CLI configuration wins. Codex accepts `--model` and `-c model_reasoning_effort=<effort>`; Claude accepts `--model` and `--effort`; Gemini accepts `--model`; DeepSeek's headless runner accepts `--model`. A value outside the catalog list is rejected with `400 invalid_request`.
 - `idle` is an advisory display snapshot for a live interactive PTY only. A headless session stays `running` until it exits, so callers must not treat `idle` as completion. If a PTY cannot be stopped, the session becomes `interrupted` with `orphaned: true`; its saved PID and process identity remain available for a later cancel retry. Repeating `POST /api/sessions/{id}/cancel` on that orphan verifies and retries the saved PID, then clears it on success. Restart recovery refuses an unverified PID and reports a manual-cleanup error instead of staying `running`.
-- Continue requires a nonblank prompt. It starts a new turn on an idle or input-waiting live PTY, or resumes a stopped conversation if the agent has a supported resume template and reported a native session ID. An `orphaned` session rejects Continue with `409 conflict` until a cancel retry or manual cleanup clears its saved PID; after cleanup the same Continue can resume normally. Input writes UTF-8 bytes to a live PTY in the current turn, including any Enter or control character the client supplies. Resize takes integer dimensions from 1 through 32767.
-- Cancel returns whether it interrupted a live process. The session reports `interrupted` after that process settles. Restart also recovers active sessions as `interrupted`.
+- Continue requires a nonblank prompt. It starts a new turn on an idle or input-waiting live PTY, or resumes a stopped conversation if the agent has a supported resume template and reported a native session ID. An `orphaned` session rejects Continue with `409 conflict` until a cancel retry or manual cleanup clears its saved PID; after cleanup the same Continue can resume normally. Input writes UTF-8 bytes to a live PTY in the current turn. Plain multi-character input auto-submits with Enter; single keystrokes stay raw. Set `submit: true` to force Enter or `submit: false` to keep the bytes untouched. Initial `prompt` input waits for the PTY to paint and settle before writing. Resize takes integer dimensions from 1 through 32767.
+- Cancel returns whether it interrupted a live process. The session reports `interrupted` after that process settles. Close is terminal and idempotent: it stops the live PTY, sets `state: "closed"` and `closed: true`, and removes the session from the default `GET /api/sessions` listing. Pass `include_closed=1` to list closed sessions, and `states=running,idle,waiting_input,done,failed,interrupted,closed` to filter. Restart also recovers active sessions as `interrupted`.
+- `last_summary` is cleaned before storage: ANSI escapes, box-drawing frame characters, repeated blank lines, duplicate repaint lines, and repeated bottom TUI hint rows are removed.
 - Artifact paths are relative to `workspace_dir`, with forward slashes. Attach links the selected, currently discovered files to a card by absolute path. For a card-bound session the target defaults to that card and must match it. For a standalone session supply a card. All paths must still resolve to regular files inside the session workspace. `attached` is the requested set and `added` is the subset newly linked. Repetition leaves one card link per path.
 - Session creation returns the created session even when the process fails to start after allocation. Read `state` and `error` to distinguish a started process from a recorded launch failure. Session metadata and terminal bytes are stored in `DATA_DIR/runtime/sessions/{id}/meta.json` and `pty.log`. Artifact snapshots are turn-specific and receipt keys are decimal turn numbers. Timestamps are ISO 8601 strings.
 

@@ -3,6 +3,8 @@ import { Layers3, Send, Sparkles } from "lucide-react";
 import { apiGet, apiPost, resource } from "@/lib/api";
 import type { Adapters, Agent, Graph, Project, Session, Wave } from "@/lib/model";
 import { Badge, Button, Input, Select, Switch, Textarea } from "./ui/controls";
+import { Tooltip } from "./ui/overlays";
+import { useToast } from "./ui/toast";
 import { Notice, useAction } from "./shared";
 
 const availability: Record<string, string> = { available: "可用", not_installed: "未安装", unsupported: "未接入", unavailable: "不可用", unknown: "无法确认" };
@@ -12,6 +14,8 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
   beforeDispatch: () => Promise<void>; openTerminal: (session: Session) => void; reload: () => Promise<void>;
 }) {
   const [agent, setAgent] = useState("");
+  const [model, setModel] = useState("");
+  const [effort, setEffort] = useState("");
   const [adapters, setAdapters] = useState(initialAdapters);
   const [adapterError, setAdapterError] = useState("");
   const [channel, setChannel] = useState("local_cli");
@@ -24,11 +28,15 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
   const [online, setOnline] = useState(false);
   const [notice, setNotice] = useState("");
   const [dispatchRequest, setDispatchRequest] = useState<{ fingerprint: string; key: string }>();
+  const toast = useToast();
   const action = useAction<"generate" | "session" | "send">();
 
   useEffect(() => { apiGet<Adapters>("/api/dispatch/adapters").then(setAdapters).catch(error => setAdapterError(error.message)); }, []);
   const available = (name: string) => adapters?.local_cli?.agents?.[name]?.state || "unknown";
-  const target = agents.find(item => item.name === agent);
+  const selectableAgents = agents.filter(item => available(item.name) !== "unsupported");
+  const target = selectableAgents.find(item => item.name === agent);
+  const modelOptions = target?.models || [];
+  const effortOptions = target?.efforts || [];
   const localReady = available(agent) === "available";
   const canSession = channel === "local_cli" && localReady && !!target?.pty_command?.length;
   const scope = selected.map(id => graph.nodes.find(node => node.id === id)?.text).filter(Boolean);
@@ -57,10 +65,14 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
       setNotice("");
       await beforeDispatch();
       if (session) {
-        const result = await apiPost<Session>("/api/sessions", { project_id: card.id, agent, node_ids: selected,
-          prompt: currentPrompt.trim() || objective.trim(), mode: "pty", plan_mode: plan });
+        const result = await apiPost<Session>("/api/sessions", {
+          project_id: card.id, agent, node_ids: selected,
+          prompt: currentPrompt.trim() || objective.trim(), mode: "pty", plan_mode: plan,
+          ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+        });
         openTerminal(result);
-        setNotice(result.error || "会话已创建");
+        setNotice(result.error || "会话已创建并发送任务");
+        toast("已发起助手会话");
       } else {
         const payload = { ...args(), prompt: currentPrompt.trim() || objective.trim(),
           selected_node_texts: scope, selected_skills: currentPrompt ? skills : [], generated_prompt: currentPrompt };
@@ -85,15 +97,35 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
   return <section id="dispatch-panel" className="grid scroll-m-3 gap-3 rounded-panel bg-secondary p-4" aria-label="派单工作区">
     <div className="flex flex-wrap items-center gap-2">
       <Badge tone="sage">{selected.length ? `已选 ${selected.length} 步${scope.length === 1 ? ` · ${scope[0]}` : ""}` : "整卡派单"}</Badge>
-      <Select aria-label="执行助手" value={agent} onChange={event => { setAgent(event.target.value); setPrompt(""); setSkills([]); }}>
+      <Select aria-label="执行助手" value={agent} onChange={event => {
+        const nextName = event.target.value;
+        const nextAgent = selectableAgents.find(item => item.name === nextName);
+        setAgent(nextName);
+        setModel(nextAgent?.default_model || "");
+        setEffort(nextAgent?.default_effort || "");
+        setPrompt("");
+        setSkills([]);
+      }}>
         <option value="">选择执行助手</option>
-        {agents.map(item => <option key={item.id} value={item.name}>{item.name} · {availability[available(item.name)] || "无法确认"}</option>)}
+        {selectableAgents.map(item => <option key={item.id} value={item.name}>{item.name} · {availability[available(item.name)] || "无法确认"}</option>)}
       </Select>
+      {modelOptions.length > 0 && <Select aria-label="选择模型" value={model} onChange={event => setModel(event.target.value)}>
+        <option value="">默认模型</option>
+        {modelOptions.map(item => <option key={item} value={item}>{item}</option>)}
+      </Select>}
+      {effortOptions.length > 0 && <Select aria-label="思考强度" value={effort} onChange={event => setEffort(event.target.value)}>
+        <option value="">默认强度</option>
+        {effortOptions.map(item => <option key={item} value={item}>强度 · {item}</option>)}
+      </Select>}
       <Select aria-label="派单通道" value={channel} onChange={event => { setChannel(event.target.value); setPrompt(""); setSkills([]); }}>
         <option value="local_cli">本机 CLI</option><option value="direct_chat">直接对话任务包</option><option value="deeplink">深链任务包</option>
       </Select>
-      <span className="text-xs text-slate"><Switch checked={plan} onCheckedChange={checked => { setPlan(checked); setPrompt(""); }} label="先出方案" /></span>
-      <span className="text-xs text-slate"><Switch checked={online} onCheckedChange={setOnline} label="使用配置模型生成" /></span>
+      <Tooltip label="开启后助手先输出执行计划，待你确认后再改代码或文件">
+        <span className="text-xs text-slate"><Switch checked={plan} onCheckedChange={checked => { setPlan(checked); setPrompt(""); }} label="先出方案" /></span>
+      </Tooltip>
+      <Tooltip label="开启后调用已配置的大模型润色派单指令，关闭则使用本地模板">
+        <span className="text-xs text-slate"><Switch checked={online} onCheckedChange={setOnline} label="使用配置模型生成" /></span>
+      </Tooltip>
     </div>
     {adapterError && <Notice error>{adapterError}</Notice>}
     <div className="flex flex-wrap gap-2">

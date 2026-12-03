@@ -354,12 +354,17 @@ def save_local_schedules(items: List[Dict[str, Any]]) -> None:
 def normalize_local_schedule(item: Dict[str, Any]) -> None:
     start = str(item.get("start_at") or item.get("due_at") or item.get("deadline_at") or "")
     if item["kind"] == "task":
-        if not start.strip():
+        raw_start = start.strip()
+        if not raw_start:
             # 无截止日期的待办是合法状态（左栏归入「无截止日期 Tasks」）。
             # 只有真正写了一串日期却解析不了时才报错。
             item.update(start_at="", due_at="", deadline_at="", end_at="", location="")
             return
-        day = dt.date.fromisoformat(start[:10]).isoformat()
+        if len(raw_start) > 10:
+            normalized = _normalize_iso_datetime(raw_start)
+            item.update(start_at=normalized, due_at=normalized, deadline_at=normalized[:16], end_at="", location="")
+            return
+        day = dt.date.fromisoformat(raw_start[:10]).isoformat()
         item.update(start_at=day, due_at=day, deadline_at=day, end_at="", location="")
         return
     start = _normalize_iso_datetime(start)
@@ -2755,11 +2760,16 @@ def _dispatch_terminal_action(sessions, session_id, action, body, *, disconnecte
         data = body.get("data")
         if not isinstance(data, str) or not data:
             raise ValueError("data must be nonempty terminal input text")
+        submit = body.get("submit")
+        if submit is not None and not isinstance(submit, bool):
+            raise ValueError("submit must be a boolean")
         encoded = data.encode("utf-8")
         if disconnected is not None:
             sessions.queue_input(session_id, encoded, disconnected)
             return {"ok": True}
-        return {"ok": True, "bytes_written": sessions.write_input(session_id, encoded)}
+        return {"ok": True, "bytes_written": sessions.write_input(
+            session_id, encoded, submit=submit,
+        )}
     cols, rows = body.get("cols"), body.get("rows")
     if any(type(value) is not int or not 1 <= value <= 32767 for value in (cols, rows)):
         raise ValueError("cols and rows must be integers between 1 and 32767")
@@ -2871,8 +2881,22 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             is_session = resource == "sessions"
             if body is None and action is None:
                 getter = sessions.get_session if is_session else waves.get_wave
-                listing = sessions.list_sessions if is_session else waves.list_waves
-                status, payload = 200, getter(item_id) if item_id else {resource: listing()}
+                if item_id:
+                    status, payload = 200, getter(item_id)
+                else:
+                    query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                    if is_session:
+                        include_closed = (query.get("include_closed", ["0"])[0] or "").strip().lower() in {
+                            "1", "true", "yes", "all",
+                        }
+                        raw_states = (query.get("states", query.get("state", [""]))[0] or "")
+                        states = [item for item in re.split(r"[,\s]+", raw_states) if item]
+                        payload = {resource: sessions.list_sessions(
+                            include_closed=include_closed, states=states or None,
+                        )}
+                    else:
+                        payload = {resource: waves.list_waves()}
+                    status = 200
             elif body is not None:
                 if TEST_MODE:
                     raise PermissionError("Test mode disables dispatch mutations")
@@ -2895,6 +2919,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 _dispatch_agent(body, "agent"), workspace, prompt,
                 mode=_dispatch_text(body, "mode", "pty"), isolate_worktree=_dispatch_flag(body, "isolate_worktree"),
                 plan_mode=_dispatch_flag(body, "plan_mode"), project_id=project_id, node_ids=node_ids,
+                model=_dispatch_text(body, "model", "").strip() or None,
+                effort=_dispatch_text(body, "effort", "").strip() or None,
             )
         if action == "continue":
             session = sessions.get_session(session_id)
@@ -2908,6 +2934,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return 200, _dispatch_terminal_action(sessions, session_id, action, body)
         if action == "cancel":
             return 200, {"ok": True, "interrupted": sessions.interrupt_session(session_id)}
+        if action == "close":
+            return 200, sessions.close_session(session_id)
         if action == "artifacts/attach":
             return 200, self.attach_dispatch_artifacts(sessions, session_id, body)
         raise KeyError(action)
@@ -3483,7 +3511,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if TEST_MODE:
                     self.send_json(403, {"error": "隔离测试实例禁用技能安装"})
                     return
-                result = install_skill(str(body.get("target_root") or ""))
+                result = install_skill(str(body.get("target_root") or ""), overwrite=body.get("overwrite") is True)
             else:
                 result = save_step(action, body)
             self.send_json(200, {"ok": True, **result})
@@ -3762,6 +3790,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     self.send_json(400, {"error": "找不到分类或名称为空"})
                     return
                 target["name"] = name
+                if "icon" in body:
+                    target["icon"] = (body.get("icon") or "").strip()[:32]
+                if "color" in body:
+                    target["color"] = (body.get("color") or "").strip()[:32]
             elif action == "delete":
                 if len(cats) <= 1:
                     self.send_json(400, {"error": "至少保留一个分类"})

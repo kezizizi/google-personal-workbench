@@ -4,5 +4,8 @@
   "sessions": [],
   "exclude_group_keywords": [],
   "protected_subtrees": [],
-  "attachments": {"enabled": false, "max_mb": 20}
+  "attachments": {"enabled": false, "max_mb": 20},
+  "schedule_mode": "manual",
+  "interval_hours": 2,
+  "fixed_times": []
 }

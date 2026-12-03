@@ -1,20 +1,23 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { ArrowLeft, BookOpen, CloudDownload, Leaf, Plus, RefreshCw, Search, Settings, Sparkles } from "lucide-react";
+import { ArrowLeft, BookOpen, CheckCircle2, CloudDownload, Layers, Leaf, Plus, RefreshCw, Search, Settings, Sparkles } from "lucide-react";
 import { apiPost } from "@/lib/api";
-import { cardStates, type Session, type Source } from "@/lib/model";
+import { CategoryIcon } from "@/lib/icons";
+import { cardStates, type Project, type Session, type Source } from "@/lib/model";
 import { useWorkbench } from "@/hooks/useWorkbench";
 import { Board, Inbox } from "@/components/Board";
+import { DragOverlay, useBoardDrag } from "@/components/BoardDrag";
 import { AssistantPanel, BriefPanel } from "@/components/AssistantPanels";
 import { ImportPanel } from "@/components/ImportPanel";
 import { SettingsPanel, SyncPanel } from "@/components/SettingsPanels";
-import { CategoryForm, NewCardForm, ScheduleForm } from "@/components/BoardForms";
+import { CategoryForm, ScheduleForm, UnifiedCreatePanel } from "@/components/BoardForms";
 import { CardWorkspace } from "@/components/CardWorkspace";
 import { SessionBoard } from "@/components/Sessions";
 import { Badge, Button, Input, Select } from "@/components/ui/controls";
 import { Dialog, Sheet, Tooltip } from "@/components/ui/overlays";
+import { useToast } from "@/components/ui/toast";
 import { Notice, useAction } from "@/components/shared";
 
-type Overlay = "brief" | "assistant" | "import" | "sync" | "settings" | "card" | "category" | "schedule" | "setup" | "terminal";
+type Overlay = "brief" | "assistant" | "import" | "sync" | "settings" | "create" | "category" | "schedule" | "setup" | "terminal";
 const SessionTerminal = lazy(() => import("@/components/SessionTerminal"));
 const dock = [{ id: "brief", label: "每日简报", icon: BookOpen }, { id: "assistant", label: "AI 助手", icon: Sparkles },
   { id: "import", label: "智能导入", icon: CloudDownload }, { id: "sync", label: "手动同步", icon: RefreshCw },
@@ -51,6 +54,9 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState("messages");
   const [storedPins, setPins] = useLocalOrder("workbench.view.pins");
   const [ordering, setOrdering] = useLocalOrder("workbench.view.schedule");
+  const [ongoingOrdering, setOngoingOrdering] = useLocalOrder("workbench.view.ongoing");
+  const [createTab, setCreateTab] = useState<"card" | "schedule">("card");
+  const toast = useToast();
   const onboarding = useAction();
   const [setupStep, setSetupStep] = useState(0);
   const [setupSeen, setSetupSeen] = useState(false);
@@ -88,14 +94,69 @@ export function App() {
   }
   function openSettings(value = "messages") { setSettingsTab(value); setOverlay("settings"); }
   async function changed() { await refresh(); close(); }
-  function schedule(value?: Source) { setSource(value); setOverlay("schedule"); }
-  function reorder(type: "pins" | "schedule", ids: string[], index: number, offset: number) {
+  function schedule(value?: Source) {
+    if (value) { setSource(value); setOverlay("schedule"); }
+    else { setSource(undefined); setCreateTab("schedule"); setOverlay("create"); }
+  }
+  function openCreate(tab: "card" | "schedule" = "card") { setSource(undefined); setCreateTab(tab); setOverlay("create"); }
+  function pinCard(id: string) {
+    if (pins.includes(id)) { toast("该行动卡已在此刻聚焦", "info"); return; }
+    if (pins.length >= 3) { toast("此刻聚焦最多置顶 3 张卡片，请先取消一张", "error"); return; }
+    setPins(current => [id, ...current.filter(item => item !== id)]);
+    toast("已置顶到此刻聚焦");
+  }
+  function unpinCard(id: string) {
+    setPins(current => current.filter(pin => pin !== id));
+    toast("已取消置顶", "info");
+  }
+  async function completeCard(targetCard: Project) {
+    try {
+      await apiPost("/api/projects/upsert", { action: "update", id: targetCard.id, status: "done" });
+      setPins(current => current.filter(pin => pin !== targetCard.id));
+      await refresh();
+      toast("已标记完成");
+    } catch (reason) {
+      toast(reason instanceof Error ? reason.message : String(reason), "error");
+    }
+  }
+  function reorder(type: "pins" | "schedule" | "ongoing", ids: string[], from: number, to: number) {
+    if (to < 0 || to >= ids.length || from === to) return;
     const next = [...ids];
-    [next[index], next[index + offset]] = [next[index + offset], next[index]];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
     const updater = (current: string[]) => [...next, ...current.filter(id => !next.includes(id))];
     if (type === "pins") setPins(updater);
-    else setOrdering(updater);
+    else if (type === "schedule") setOrdering(updater);
+    else setOngoingOrdering(updater);
   }
+  async function dropSourceToBoard(item: Source, pinToFocus: boolean) {
+    try {
+      const result = await apiPost<{ id: string }>("/api/projects/upsert", {
+        action: "create_from_source", kind: item.kind, item_id: item.id, local: item.local === true,
+        container_id: item.local ? "local" : item.cal_id || item.list_id,
+        source_name: item.cal_name || item.list_title, summary: item.summary,
+        due_at: item.raw_start || item.sort_ts || item.due_date || item.date,
+        end_at: item.raw_end || item.end_at, location: item.location, notes: item.description || item.notes,
+      });
+      if (pinToFocus && result.id) {
+        if (pins.length >= 3) toast("已上板为行动卡，但此刻聚焦已满 3 张", "info");
+        else {
+          setPins(current => [result.id, ...current.filter(id => id !== result.id)]);
+          toast("已上板并置顶到此刻聚焦");
+        }
+      } else {
+        toast("已上板为行动卡");
+      }
+      await refresh();
+    } catch (reason) {
+      toast(reason instanceof Error ? reason.message : String(reason), "error");
+    }
+  }
+  const boardDrag = useBoardDrag({
+    onPinCard: pinCard,
+    onMoveCard: reorder,
+    onDropSource: (item, pinToFocus) => void dropSourceToBoard(item, pinToFocus),
+  });
   const google = overview?.google_capabilities;
   const googleEnabled = google?.enabled ?? health?.google.enabled;
   const driveEnabled = health?.drive.enabled ?? setup?.settings.drive_enabled ?? overview?.drive_sync.enabled;
@@ -119,10 +180,21 @@ export function App() {
         <Badge tone={driveTone}><span aria-hidden="true" className={`size-1.5 rounded-pill ${statusDots[driveTone]}`} />Drive {drive}</Badge>
       </div>
       {route.id ? <Button variant="ghost" className="ml-auto" onClick={home}><ArrowLeft className="size-4" />返回聚焦流</Button> : <>
-        <nav className="order-last flex max-w-full items-center gap-1 overflow-x-auto rounded-pill bg-secondary p-1 lg:order-none lg:mx-auto lg:max-w-[40%]" aria-label="卡片分类">
-          {[{ id: "@all", name: "全部" }, ...(overview?.categories || []), { id: "@done", name: "已完成" }].map(item => <Button key={item.id}
-            aria-pressed={category === item.id} variant={category === item.id ? "primary" : "ghost"} size="sm" onClick={() => setCategory(item.id)}>{item.name}</Button>)}
-          <Button variant="ghost" size="sm" disabled={!overview} onClick={() => setOverlay("category")}><Plus className="size-3" />分类</Button>
+        <nav className="order-last flex max-w-full items-center gap-1.5 overflow-x-auto rounded-pill border border-[var(--border-hairline)] bg-secondary/90 p-1.5 shadow-paper lg:order-none lg:mx-auto lg:max-w-[44%]" aria-label="卡片分类">
+          <Button aria-pressed={category === "@all"} variant={category === "@all" ? "primary" : "ghost"} size="sm"
+            className={category !== "@all" ? "border border-[var(--border-hairline)] bg-card/70" : ""} onClick={() => setCategory("@all")}>
+            <Layers className="size-3.5" />全部
+          </Button>
+          {(overview?.categories || []).map(item => <Button key={item.id} aria-pressed={category === item.id}
+            variant={category === item.id ? "primary" : "ghost"} size="sm"
+            className={category !== item.id ? "border border-[var(--border-hairline)] bg-card/70" : ""} onClick={() => setCategory(item.id)}>
+            <CategoryIcon icon={item.icon} categoryId={item.id} />{item.name}
+          </Button>)}
+          <Button aria-pressed={category === "@done"} variant={category === "@done" ? "primary" : "ghost"} size="sm"
+            className={category !== "@done" ? "border border-[var(--border-hairline)] bg-card/70" : ""} onClick={() => setCategory("@done")}>
+            <CheckCircle2 className="size-3.5" />已完成
+          </Button>
+          <Button variant="secondary" size="sm" disabled={!overview} onClick={() => setOverlay("category")}><Plus className="size-3.5" />分类</Button>
         </nav>
         <div className="flex min-w-0 grow flex-wrap items-center gap-2 sm:ml-auto sm:grow-0">
           <div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-slate" />
@@ -131,7 +203,7 @@ export function App() {
             <option value="">全部状态</option>
             {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </Select>
-          <Button disabled={!overview} onClick={() => setOverlay("card")}><Plus className="size-4" />新建行动卡</Button>
+          <Button disabled={!overview} onClick={() => openCreate("card")}><Plus className="size-4" />新建</Button>
         </div>
       </>}
     </header>
@@ -144,16 +216,19 @@ export function App() {
         refresh={refresh} refreshDispatch={refreshDispatch} close={home} pinned={pins.includes(card.id)}
         pinDisabled={pins.length >= 3 || closedStates.includes(card.status)}
         onPin={checked => setPins(checked ? [...pins, card.id] : pins.filter(id => id !== card.id))} />
-        : <Notice error>当前行动卡不存在或已移除。</Notice> : <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px]">
-        <Board overview={overview} pins={pins} ordering={ordering} category={category} status={boardStatus} query={search} open={openCard}
-          unpin={id => setPins(current => current.filter(pin => pin !== id))}
-          newCard={() => setOverlay("card")} createSchedule={() => schedule()} editSource={schedule} move={reorder} />
+        : <Notice error>当前行动卡不存在或已移除。</Notice> : <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_430px] xl:grid-cols-[minmax(0,1fr)_480px]">
+        <Board overview={overview} pins={pins} ordering={ordering} ongoingOrdering={ongoingOrdering} category={category} status={boardStatus} query={search} open={openCard}
+          pin={pinCard} unpin={unpinCard} complete={card => void completeCard(card)}
+          newCard={() => openCreate("card")} createSchedule={() => openCreate("schedule")} editSource={schedule} move={reorder}
+          activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} />
         <aside className="grid min-w-0 gap-5">
-          <Inbox overview={overview} open={openCard} createSchedule={() => schedule()} editSource={schedule} refresh={refresh} />
+          <Inbox overview={overview} open={openCard} createSchedule={() => schedule()} editSource={schedule} refresh={refresh}
+            activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} wasJustDragged={boardDrag.wasJustDragged} />
           {data.liveError && <Notice error>{data.liveError}</Notice>}
           <SessionBoard sessions={sessions} projects={overview.projects} agents={overview.agent_catalog} live={data.live}
             open={openCard} terminal={openTerminal} reload={refreshDispatch} />
         </aside>
+        <DragOverlay active={boardDrag.active} />
       </div>)}
     </main>
     {!route.id && <nav aria-label="工作台工具" className="fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 rounded-pill bg-dock px-2 py-2 shadow-dock backdrop-blur-md sm:gap-1 sm:px-3">
@@ -167,11 +242,13 @@ export function App() {
     {overlay === "import" && <Sheet title="智能导入" onClose={close}><ImportPanel overview={overview} setup={setup} refresh={refresh} openSettings={() => openSettings()} /></Sheet>}
     {overlay === "sync" && <Dialog title="手动 Google 同步" onClose={close}><SyncPanel overview={overview} driveEnabled={driveEnabled} refresh={refresh} /></Dialog>}
     {overlay === "settings" && <Dialog title="设置" onClose={close} wide><SettingsPanel setup={setup} overview={overview} refresh={refresh} initial={settingsTab} /></Dialog>}
-    {overlay === "card" && overview && <Dialog title="新建行动卡" onClose={close}><NewCardForm categories={overview.categories}
-      initial={category.startsWith("@") ? undefined : category} done={async id => { await refresh(); openCard(id); }} /></Dialog>}
+    {overlay === "create" && overview && <Dialog title="新建事务" onClose={close}><UnifiedCreatePanel initialTab={createTab}
+      categories={overview.categories} initialCategory={category.startsWith("@") ? undefined : category}
+      googleAllowed={!!google?.enabled && !!google.available && setup?.settings.schedule_mode === "google"}
+      onCardDone={async id => { await refresh(); openCard(id); }} onScheduleDone={changed} /></Dialog>}
     {overlay === "category" && overview && <Dialog title="管理分类" onClose={close}><CategoryForm categories={overview.categories}
       done={async () => { setCategory("@all"); await changed(); }} /></Dialog>}
-    {overlay === "schedule" && overview && <Dialog title={source ? "编辑日程" : "新建日程"} onClose={close}><ScheduleForm source={source} categories={overview.categories}
+    {overlay === "schedule" && overview && <Dialog title="编辑日程" onClose={close}><ScheduleForm source={source} categories={overview.categories}
       googleAllowed={!!google?.enabled && !!google.available && setup?.settings.schedule_mode === "google"} done={changed} /></Dialog>}
     {overlay === "terminal" && terminal && <Dialog title="助手终端" onClose={close} wide>
       <Suspense fallback={<Notice>正在载入终端…</Notice>}><SessionTerminal key={terminal.session_id} session={sessions.find(item => item.session_id === terminal.session_id) || terminal} reload={async () => { await Promise.all([refresh(), refreshDispatch()]); }} /></Suspense>
@@ -190,7 +267,8 @@ export function App() {
               await apiPost("/api/setup/complete");
               await refresh();
               setSource(undefined);
-              setOverlay(next);
+              if (!next) setOverlay(undefined);
+              else openCreate(next);
             })}>{label}</Button>)}
         </div>}
       </div>
