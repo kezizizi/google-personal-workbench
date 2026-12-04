@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
-from config_kernel import ConfigError, _reject_reparse_points, load_config, load_memory, migrate_legacy, save_config
+from config_kernel import ConfigError, WECHAT_ARCHIVE_ONLY_DIR, _reject_reparse_points, load_config, load_memory, migrate_legacy, save_config
 
 
 WORKBENCH_DIR = Path(__file__).resolve().parent
@@ -197,7 +197,7 @@ GOOGLE_SERVICES = ("calendar", "tasks", "drive")
 
 def is_protected_subtree(path: Path, *, subtrees=None) -> bool:
     parts = tuple(part.casefold() for part in str(path).replace("\\", "/").split("/") if part)
-    protected_subtrees = WECHAT_PROTECTED_SUBTREES if subtrees is None else subtrees
+    protected_subtrees = (*WECHAT_PROTECTED_SUBTREES, (WECHAT_ARCHIVE_ONLY_DIR,)) if subtrees is None else subtrees
     return any(parts[index:index + len(protected)] == protected
                for protected in protected_subtrees if protected
                for index in range(max(0, len(parts) - len(protected) + 1)))

@@ -2,7 +2,7 @@ import { type CSSProperties, type PointerEvent as ReactPointerEvent, useState } 
 import { ArrowRight, CalendarClock, CalendarDays, Check, CheckCircle2, ChevronDown, CircleAlert, GitBranch, GripVertical, MapPin, Paperclip, Pin, Plus, Sparkles } from "lucide-react";
 import { apiPost } from "@/lib/api";
 import { CategoryIcon, categoryTintToken } from "@/lib/icons";
-import { dateLabel, dateOf, dateRangeLabel, type Overview, type Project, type Source } from "@/lib/model";
+import { dateLabel, dateOf, dateRangeLabel, scheduleDateTime, type Overview, type Project, type Source } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import type { ActiveDrag, DragPayload, SectionKind } from "./BoardDrag";
 import { Badge, Button } from "./ui/controls";
@@ -58,7 +58,9 @@ function tiltProps(disabled?: boolean) {
   };
 }
 
-function calendarParts(raw?: string, endRaw?: string) {
+function calendarParts(start?: string, end?: string, timeZone?: string) {
+  const raw = scheduleDateTime(start, timeZone);
+  const endRaw = scheduleDateTime(end, timeZone);
   const label = dateLabel(raw);
   const match = /(\d{2})-(\d{2})/.exec(label);
   if (!match) return { month: "", day: "", time: label };
@@ -74,13 +76,14 @@ function calendarParts(raw?: string, endRaw?: string) {
   return { month: `${Number(match[1])}月`, day: match[2], time };
 }
 
-function isPastSource(source: Source) {
+function isPastSource(source: Source, timeZone?: string) {
   const raw = (source.kind === "event"
     ? source.raw_end || source.end_at || source.raw_start || source.sort_ts || source.due_date || source.date
     : source.due_date || source.sort_ts || source.raw_start || source.date) || "";
   const trimmed = raw.trim();
   if (!trimmed) return false;
-  const target = trimmed.length === 10 ? new Date(`${trimmed}T23:59:59`) : new Date(trimmed);
+  if (trimmed.length === 10) return trimmed < scheduleDateTime(new Date().toISOString(), timeZone).slice(0, 10);
+  const target = new Date(trimmed);
   if (Number.isNaN(target.getTime())) return false;
   return target.getTime() < Date.now();
 }
@@ -140,7 +143,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
               <GripVertical className="size-4 shrink-0 cursor-grab text-muted-foreground" aria-hidden="true" />
               <h3 className="text-[17px] font-semibold leading-snug">{card.name}</h3>
               <Status value={card.status} />
-              {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), card.linked_source?.end_at)}{card.linked_source?.location && ` · ${card.linked_source.location}`}</Badge>}
+              {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), card.linked_source?.end_at, overview.time_zone)}{card.linked_source?.location && ` · ${card.linked_source.location}`}</Badge>}
               <div className="ml-auto flex items-center gap-1">
                 <Button variant="ghost" size="icon" aria-label={`标记完成 ${card.name}`} title="快捷标记完成" onClick={() => complete(card)}>
                   <CheckCircle2 className="size-3.5 text-primary" />
@@ -192,7 +195,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
             <div className="flex flex-wrap items-center justify-between gap-1">
               <div className="flex items-center gap-1.5">
                 <GripVertical className="size-3.5 shrink-0 cursor-grab text-muted-foreground" aria-hidden="true" />
-                <Badge><CalendarDays className="size-3" />{dateRangeLabel(dateOf(card), card.linked_source?.end_at)}</Badge>
+                <Badge><CalendarDays className="size-3" />{dateRangeLabel(dateOf(card), card.linked_source?.end_at, overview.time_zone)}</Badge>
               </div>
               <div className="flex items-center gap-1">
                 <Status value={card.status} />
@@ -278,10 +281,10 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
   const sources: Source[] = [...overview.calendar_events.map(source => ({ ...source, kind: "event" as const })),
     ...overview.tasks.items.map(source => ({ ...source, kind: "task" as const }))];
   const unbound = sources.filter(source => !source.bound_project_id && source.status !== "done" && source.status !== "completed");
-  const archivedEvents = unbound.filter(source => source.kind === "event" && isPastSource(source));
+  const archivedEvents = unbound.filter(source => source.kind === "event" && isPastSource(source, overview.time_zone));
   const sourceSortKey = (s: Source) => (s.raw_start || s.sort_ts || s.due_date || s.date || "9999-99-99").trim();
   const pending = unbound
-    .filter(source => !(source.kind === "event" && isPastSource(source)))
+    .filter(source => !(source.kind === "event" && isPastSource(source, overview.time_zone)))
     .sort((a, b) => sourceSortKey(a).localeCompare(sourceSortKey(b)));
 
   const promote = (source: Source) => action.run(async () => {
@@ -331,10 +334,10 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
       {pending.map(source => {
         const isTask = source.kind === "task";
         const isCompleted = source.status === "done" || source.status === "completed";
-        const overdue = isTask && !isCompleted && isPastSource(source);
+        const overdue = isTask && !isCompleted && isPastSource(source, overview.time_zone);
         const rawDate = source.raw_start || source.sort_ts || source.due_date || source.date;
         const rawEnd = source.raw_end || source.end_at;
-        const { month, day, time } = calendarParts(rawDate, isTask ? undefined : rawEnd);
+        const { month, day, time } = calendarParts(rawDate, isTask ? undefined : rawEnd, overview.time_zone);
         const isDragging = activeDrag?.payload.type === "source" && activeDrag.payload.source.id === source.id && activeDrag.payload.source.kind === source.kind;
         return <article key={`${source.kind}:${source.id}`}
           onPointerDown={event => beginDrag({ type: "source", source }, event)}
@@ -379,7 +382,7 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
         {archivedEvents.map(source => <button key={`${source.kind}:${source.id}`} type="button" onClick={() => editSource(source)}
           className="flex items-center justify-between gap-2 rounded-input bg-secondary/60 px-3 py-2 text-left text-xs text-slate transition-colors hover:bg-secondary">
           <span className="truncate font-medium">{source.summary}</span>
-          <span className="shrink-0 tabular-nums text-muted-foreground">{dateRangeLabel(source.raw_start || source.sort_ts || source.date, source.raw_end || source.end_at)}</span>
+          <span className="shrink-0 tabular-nums text-muted-foreground">{dateRangeLabel(source.raw_start || source.sort_ts || source.date, source.raw_end || source.end_at, overview.time_zone)}</span>
         </button>)}
       </div>}
     </div>}

@@ -43,6 +43,17 @@ class ConfigError(ValueError):
 
 
 WECHAT_SCHEDULE_MODES = ("manual", "interval", "fixed_times")
+WECHAT_ARCHIVE_ONLY_DIR = "_archive_only"
+
+
+def wechat_session_rules(value):
+    if not isinstance(value, dict) or len(value) > 1000:
+        raise ConfigError("微信会话规则格式无效。")
+    for username, rule in value.items():
+        if (not isinstance(username, str) or not username.strip() or len(username) > 256
+                or any(ord(ch) < 32 for ch in username) or rule not in ("archive_only", "exclude")):
+            raise ConfigError("微信会话规则格式无效。")
+    return dict(value)
 
 
 def _wechat_fixed_times(values) -> list:
@@ -245,6 +256,8 @@ def _validate(name: str, value: Any, data_dir: Path) -> Dict[str, Any]:
                 raise ConfigError(f"wechat.json: {key} must be an array of strings")
         merged["protected_subtrees"] = protected_wechat_subtrees(
             data_dir / "inbox" / "wechat", merged["protected_subtrees"])
+        if "session_rules" in merged:
+            merged["session_rules"] = wechat_session_rules(merged["session_rules"])
         # Only treat schedule_mode as authoritative when it was written. A
         # legacy file may still carry frequency/custom_* without the new key.
         schedule_source = merged if "schedule_mode" in value else {**merged, "schedule_mode": ""}
@@ -502,8 +515,8 @@ def _wechat_session_names(value: Any) -> list:
 def _wechat_import(current: Dict[str, Any], legacy: Any) -> Dict[str, Any]:
     """Map the legacy ``wechat_config.json`` schema onto the current ``wechat.json``.
 
-    Legacy keys ``wechat_cli`` / ``isolated_sessions`` / ``attachments.max_size_mb``
-    become ``cli_path`` / ``sessions`` / ``attachments.max_mb``, and ``enabled``
+    Legacy keys ``wechat_cli`` / ``attachments.max_size_mb``
+    become ``cli_path`` / ``attachments.max_mb``, and ``enabled``
     is derived from a usable CLI or session list. Existing non-empty target
     values always win, so a second migration is a no-op.
     """
@@ -515,9 +528,17 @@ def _wechat_import(current: Dict[str, Any], legacy: Any) -> Dict[str, Any]:
         raise ConfigError("wechat_config.json: wechat_cli must be a string")
     if isinstance(cli, str) and cli.strip() and not str(merged.get("cli_path") or "").strip():
         merged["cli_path"] = cli.strip()
-    names = _wechat_session_names(legacy.get("sessions")) or _wechat_session_names(legacy.get("isolated_sessions"))
+    names = _wechat_session_names(legacy.get("sessions"))
     if names and not merged.get("sessions"):
         merged["sessions"] = names
+    isolated = _wechat_session_names(legacy.get("isolated_sessions"))
+    if isolated:
+        current_isolated = list(merged.get("isolated_sessions") or [])
+        existing_names = set(_wechat_session_names(current_isolated))
+        merged["isolated_sessions"] = current_isolated + [
+            {"chat": name, "subfolder": WECHAT_ARCHIVE_ONLY_DIR} for name in isolated if name not in existing_names
+        ]
+        merged["sessions"] = [name for name in merged.get("sessions", []) if name not in isolated]
     keywords = legacy.get("exclude_group_keywords")
     if not keywords and isinstance(legacy.get("dynamic_groups"), dict):
         keywords = legacy["dynamic_groups"].get("exclude_group_keywords")
@@ -546,7 +567,8 @@ def _wechat_import(current: Dict[str, Any], legacy: Any) -> Dict[str, Any]:
                 folders[key] = value.strip()
         if folders:
             merged["drive_folders"] = folders
-    if not merged.get("enabled") and (str(merged.get("cli_path") or "").strip() or merged.get("sessions")):
+    if not merged.get("enabled") and (str(merged.get("cli_path") or "").strip() or merged.get("sessions")
+                                      or merged.get("isolated_sessions")):
         merged["enabled"] = True
     return merged
 

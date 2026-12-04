@@ -31,6 +31,8 @@
 - `01_state/`：工作台的项目状态文件（事务卡片、进展记录等）；
 - `06_attachments/`：卡片的附件副本，只有在你另外打开“附件上传”开关时才会上传。
 
+微信聊天原文归档默认仅保存在本机。只有你在「设置 → 消息来源」中明确开启原文上传并配置 Drive 目录后，应用才会将普通会话的 Markdown 归档上传至该目录。归档可能包含未脱敏的会话名称、发送者、发送时间和消息正文。设为「仅归档」的会话仍保存在本机。
+
 这些文件存放于你自己的 Google 账号空间，归你所有。你可以在设置里关掉云盘同步，届时本应用不再向 Drive 写入任何内容，只在本地保存。
 
 Google 返回的访问凭据（令牌）只保存在你本机的配置文件中，不会被发送到除 Google 之外的任何地方。
@@ -63,5 +65,7 @@ gaozikai0506@gmail.com
 Personal Workbench is a desktop tool that runs on your own computer. With your explicit consent it reads and writes your Google Calendar, Google Tasks, and files in your own Google Drive, solely to provide those features.
 
 Data lives in two places: on your local disk, and — only when you turn on Drive sync — in a `Personal_Workbench` folder inside your own Google Drive account (state files, plus card attachment copies if you also enable attachment upload). You can disable Drive sync at any time so that nothing is written to Drive.
+
+WeChat archives are stored locally by default. If you enable original-message uploads in Message Sources and configure a Drive folder, Markdown archives of ordinary conversations can be uploaded to that folder. These archives may include conversation names, senders, timestamps, and unredacted message text. Archive-only conversations stay on your computer.
 
 There is no developer backend service: the developer cannot access your local data or your Drive files. Data is never shared, sold, or used for advertising. You can revoke access at any time from your Google Account permissions page. Contact: gaozikai0506@gmail.com.

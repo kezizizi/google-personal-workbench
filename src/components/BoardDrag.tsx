@@ -143,7 +143,7 @@ export function useBoardDrag({ onPinCard, onMoveCard, onDropSource }: UseBoardDr
   };
 }
 
-export function DragOverlay({ active }: { active?: ActiveDrag }) {
+export function DragOverlay({ active, timeZone }: { active?: ActiveDrag; timeZone?: string }) {
   if (!active || typeof document === "undefined") return null;
 
   const { payload, x, y, width, overZone } = active;
@@ -180,7 +180,7 @@ export function DragOverlay({ active }: { active?: ActiveDrag }) {
             </Badge>
             <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
               <CalendarDays className="size-3" />
-              {dateLabel(payload.source.raw_start || payload.source.sort_ts || payload.source.due_date || payload.source.date) || "待办"}
+              {dateLabel(payload.source.raw_start || payload.source.sort_ts || payload.source.due_date || payload.source.date, timeZone) || "待办"}
             </span>
           </div>
           <p className="text-sm font-semibold leading-snug text-foreground">{payload.source.summary}</p>
