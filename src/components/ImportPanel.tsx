@@ -19,12 +19,13 @@ type Runs = { active_runs: Run[]; recent_runs: Run[]; watermark?: { end: string 
 type Log = { filename: string; md_path: string; mtime: string; drive_uploaded?: boolean;
   window?: ArchiveWindow | null; messages?: number; chats_count?: number; analyzed?: boolean;
   landed?: { new_count: number; updated_count: number } | null };
-type ArchiveWindow = { start: string; end: string; hours?: number | null; backfilled?: boolean };
+type ArchiveWindow = { start: string; end: string; hours?: number | null; backfilled?: boolean; nominal_start?: string };
 type ArchiveAnalysis = {
   ok: boolean; status: string; model_used: string; generated_at: string;
   chunks: { total?: number; succeeded?: number; failed?: number };
   unprocessed_chunks: number; incomplete_reason: string;
-  input_chars: number; analyzed_chars: number; truncated: boolean; excluded_sessions: number;
+  input_chars: number; analyzed_chars: number; archive_chars: number; truncated: boolean;
+  excluded_sessions: number; unresolved_off_model_rules: number;
   chunk_failures: { chunk: number; reason: string; kind: string }[];
   proposals: { summary: string; kind: string; mode: string; container_name: string;
     due_at: string; start_at: string; goal: string }[];
@@ -59,7 +60,9 @@ const incompleteReasons: Record<string, string> = {
 function windowText(window?: ArchiveWindow | null) {
   if (!window?.end) return "归档抬头没有写时间范围";
   const hours = typeof window.hours === "number" ? `（${window.hours} 小时）` : "";
-  return `${window.start || "未记录"} → ${window.end}${hours}${window.backfilled ? " · 含补扫" : ""}`;
+  const nominal = window.nominal_start && window.nominal_start !== window.start
+    ? ` · 标称窗口 ${window.nominal_start} 起` : "";
+  return `${window.start || "未记录"} → ${window.end}${hours}${window.backfilled ? " · 含补扫" : ""}${nominal}`;
 }
 function coverageText(analysis: ArchiveAnalysis) {
   const total = analysis.chunks.total ?? 0;
@@ -92,8 +95,9 @@ function ArchiveDetailView({ detail }: { detail: ArchiveDetail }) {
       <h3 className="text-xs font-medium text-slate">分析了什么</h3>
       {analysis ? <>
         <p className="text-xs text-slate">{coverageText(analysis)}</p>
-        {analysis.truncated && <p className="text-xs text-clay">归档共 {analysis.input_chars} 字，本轮只把最近 {analysis.analyzed_chars} 字交给了模型。</p>}
-        {!!analysis.excluded_sessions && <p className="text-xs text-slate">按「仅归档」规则跳过了 {analysis.excluded_sessions} 个会话的正文，没有交给模型。</p>}
+        <p className="text-xs text-slate">归档正文 {analysis.archive_chars} 字{analysis.excluded_sessions ? `，按「仅归档」规则跳过 ${analysis.excluded_sessions} 个会话后` : ""}本轮读了 {analysis.analyzed_chars} 字。</p>
+        {analysis.truncated && <p className="text-xs text-clay">只读了其中一部分：输入上限 {analysis.input_chars} 字。</p>}
+        {!!analysis.unresolved_off_model_rules && <p className="text-xs text-clay">另有 {analysis.unresolved_off_model_rules} 条按会话 ID 或关键词写的规则在归档这一层判断不了，没有生效。</p>}
         {!!analysis.chunk_failures.length && <ul className="list-disc pl-5 text-xs text-clay">
           {analysis.chunk_failures.map(row => <li key={row.chunk}>{`第 ${row.chunk} 个分片：${uiText(row.reason)}`}</li>)}
         </ul>}

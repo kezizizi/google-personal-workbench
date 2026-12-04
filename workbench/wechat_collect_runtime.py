@@ -57,27 +57,28 @@ def collection_enabled(document, preferences):
     return document.get("enabled", preferences.get("wechat")) is True
 
 
-def off_model_labels(config_path):
-    """不该进模型的会话名：规则里被定为「仅归档」或「不采集」的那些。
+def off_model_rules(config_path):
+    """不该进模型的会话名，以及归档这一层判断不了的规则条数。
 
-    采集时这两类会话都不进普通归档；但改造之前采集的归档里仍然带着它们，
-    而分析只看文件路径、不看内容。名单取 `wechat_rules.effective_rules`
-    ——那是会话规则唯一的真相来源，新的三态规则与旧的设置组都由它翻译。
+    采集时「仅归档」和「不采集」的会话都不进普通归档；但改造之前采集的归档
+    里仍然带着它们，而分析只看文件路径、不看内容。名单取
+    `wechat_rules.effective_rules` —— 会话规则唯一的真相来源。
 
-    归档正文里只有会话名，没有用户名，所以只认按名字的规则；按 ID 或关键
-    词写的规则在归档这一层判断不了，这里不猜。
+    归档正文里只有会话名、没有用户名，所以只有按名字写的规则能在这一层判断。
+    按 ID 或关键词写的规则数出来交给调用方如实上报，而不是假装挡住了。
     """
     try:
         document = load_json(config_path) if Path(config_path).is_file() else {}
     except (OSError, ValueError):
-        return set()
+        return set(), 0
     try:
         rules = wechat_rules.effective_rules(document)
     except ValueError:
-        return set()
-    return {rule["value"].strip().casefold() for rule in rules
-            if rule.get("match") == "name" and rule.get("action") in ("archive_only", "exclude")
-            and rule.get("value", "").strip()}
+        return set(), 0
+    off_model = [rule for rule in rules if rule.get("action") in ("archive_only", "exclude")]
+    labels = {rule["value"].strip().casefold() for rule in off_model
+              if rule.get("match") == "name" and rule.get("value", "").strip()}
+    return labels, sum(1 for rule in off_model if rule.get("match") != "name")
 
 
 def _admit(config_path, preferences):

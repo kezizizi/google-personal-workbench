@@ -98,7 +98,8 @@
 - 采集不再调用 LLM 自动绑定：`binding` 阶段固定记 `skipped`，`binding_summary` 为 `{enabled: false, mode: manual}`。读取某个会话附件历史失败仍只损失该会话的附件，原因记入 `attachment_warnings`，不阻塞水位线。
 - 界面通过 `POST /api/wechat/analyze/start` 分析既有普通归档，从 `GET /api/wechat/jobs/<id>` 读取分片进度与结果。这项操作不启动采集。旧同步入口 `POST /api/wechat/analyze-proposals` 仍可直接取响应。
 - 分片分析对每片显式关闭模型推理（OpenAI 兼容接口的 `reasoning_effort: "none"`），并只在这一类提取任务上生效。同一片内容实测：开着推理 51~288 秒、隐藏推理 token 1156~4804；关掉后 0.6~12 秒，候选条数与字段值不降。接口拒绝该字段时去掉它重试一次。分析结果里的 `input_chars` / `analyzed_chars` / `truncated` 说明本轮实际读了多少正文（上限 100000 字，只兜极端大包）。
-- 分析一份既有归档前，会按配置把「仅归档」会话（`isolated_sessions[].chat` 与 `session_rules` 里值为 `archive_only` 的会话）的正文整段剔除，并把它们的会话名从抬头那张扫描统计表里划掉。被剔除的会话名记在分析结果的 `excluded_sessions` 里；`GET /api/wechat/archive` 只回个数。这一层是给改造之前产出的归档兜底的：那些归档里仍然带着仅归档会话的正文，而按路径的保护挡不住文件内容。
+- 分析一份既有归档前，会按会话规则把「仅归档」与「不采集」的会话正文整段剔除（名单取自 `wechat_rules.effective_rules`），并把它们的会话名从抬头那张扫描统计表里划掉；简报摘录走同一层保护。被剔除的会话名记在分析结果的 `excluded_sessions` 里，`GET /api/wechat/archive` 只回个数。归档这一层只有会话名、没有用户名，按 ID 或关键词写的规则判断不了，条数记在 `unresolved_off_model_rules` 里如实上报。这一层是给改造之前产出的归档兜底的：那些归档里仍然带着仅归档会话的正文，而按路径的保护挡不住文件内容。
+- 分析按片数收紧自己的时间预算，但收紧只在分片期间有效：整条采集链上后面还有自动落地与简报，它们的额度不受一份归档的分析影响。
 - 支持撤销的最新轮次在状态响应中带有 `watermark.undo_run_id`。 `POST /api/wechat/collect/undo-watermark` 在归档锁内核对当前水位线和轮次。
 - `public` 运行时启动进程内微信定时调度。隔离测试模式跳过调度。独立 CLI 记录 `trigger="cli"`，执行采集器阶段。`<Data Dir>/config/wechat.json` 的 `enabled` 与 `cli_path` 优先，默认关闭。旧配置缺少对应字段时读取旧版 onboarding 的 `wechat` 开关与配置中的 `wechat_cli`。
 

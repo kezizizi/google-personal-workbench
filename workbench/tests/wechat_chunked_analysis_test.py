@@ -474,8 +474,9 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
             result = llm_service.analyze_text_to_proposals(text, "微信增量采集记录")
 
         self.assertTrue(result["truncated"])
-        self.assertEqual(result["input_chars"], len(text.strip()))
+        self.assertEqual(result["archive_chars"], len(text.strip()))
         self.assertEqual(result["analyzed_chars"], llm_service.ANALYSIS_INPUT_CHAR_CAP)
+        self.assertLess(result["analyzed_chars"], result["archive_chars"])
 
     # --- 11. 预算耗尽 / 模型持续超时：保留已完成的分片 ---------------------
     def test_budget_exhaustion_keeps_finished_chunks(self):
@@ -645,8 +646,9 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
 
         def open_(request, timeout=None):
             calls.append(json.loads(request.data.decode()))
-            raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {},
-                                         io.BytesIO(b'{"error":{"message":"unknown parameter"}}'))
+            raise urllib.error.HTTPError(
+                request.full_url, 400, "Bad Request", {},
+                io.BytesIO(b'{"error":{"message":"unknown parameter: reasoning_effort"}}'))
 
         opener = Mock()
         opener.open.side_effect = open_
@@ -657,6 +659,25 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
 
         self.assertFalse(ok)
         self.assertEqual(len(calls), 2, "去掉开关只该重试一次，不能一直重试")
+
+    def test_unrelated_bad_request_does_not_buy_a_second_call(self):
+        calls = []
+
+        def open_(request, timeout=None):
+            calls.append(json.loads(request.data.decode()))
+            raise urllib.error.HTTPError(
+                request.full_url, 400, "Bad Request", {},
+                io.BytesIO(b'{"error":{"message":"invalid_request_error: model not found"}}'))
+
+        opener = Mock()
+        opener.open.side_effect = open_
+        with patch.object(onboarding, "provider_opener", return_value=opener):
+            ok, _, _ = llm_service.call_openai_compatible(
+                "prompt", "https://example.invalid/v1", "fixture-model", "synthetic-key", 30,
+                no_reasoning=True)
+
+        self.assertFalse(ok)
+        self.assertEqual(len(calls), 1, "没说是「不认识这个字段」就别重试，别把真正的错盖掉")
 
     # --- 14. 输入上限：大归档不再被切掉排在前面的大会话 ---------------------
     def test_a_big_archive_is_no_longer_cut_down_to_the_last_24000_chars(self):
@@ -735,16 +756,79 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
 
     def test_off_model_names_come_from_the_one_rule_model(self):
         cfg = self._rule_config(["只归档的会话"])
-        self.assertEqual(collect_runtime.off_model_labels(cfg), {"只归档的会话"})
+        self.assertEqual(collect_runtime.off_model_rules(cfg), ({"只归档的会话"}, 0))
         # 三态规则（新写法）与旧的 isolated_sessions（现场那份配置的写法）都要认。
         cfg.write_text(json.dumps({"rules": [
             {"match": "name", "value": "不采集的会话", "scope": "private", "action": "exclude"},
             {"match": "name", "value": "照常采集的会话", "scope": "private", "action": "collect"},
             {"match": "keyword", "value": "外卖|福利群", "scope": "group", "action": "exclude"},
+            {"match": "id", "value": "wxid_fixture", "scope": "private", "action": "archive_only"},
         ]}, ensure_ascii=False), encoding="utf-8")
-        self.assertEqual(collect_runtime.off_model_labels(cfg), {"不采集的会话"})
+        # 归档正文里只有会话名，按 ID/关键词写的规则在那一层判断不了 —— 数出来如实上报，
+        # 不能假装挡住了。
+        self.assertEqual(collect_runtime.off_model_rules(cfg), ({"不采集的会话"}, 2))
         cfg.unlink()
-        self.assertEqual(collect_runtime.off_model_labels(cfg), set())
+        self.assertEqual(collect_runtime.off_model_rules(cfg), (set(), 0))
+
+    def test_unresolved_rules_are_reported_but_names_are_not(self):
+        self._rule_config(["只归档的会话"])
+        cfg = onboarding.wechat_config_path()
+        # 有 rules 时它就是唯一在用的规则表（effective_rules 的口径），旧的
+        # isolated_sessions 不再参与翻译，所以这里两条都写进 rules。
+        cfg.write_text(json.dumps({"rules": [
+            {"match": "name", "value": "只归档的会话", "scope": "private", "action": "archive_only"},
+            {"match": "id", "value": "wxid_fixture", "scope": "private", "action": "archive_only"},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        path = self._rule_archive((("只归档的会话", 3), ("普通群", 3)))
+        prompts = []
+
+        def fake_llm(prompt, timeout=75, **_options):
+            prompts.append(prompt)
+            return True, json.dumps({"proposals": []}, ensure_ascii=False), "fixture"
+
+        with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
+            code, body = self._analyze_via_handler(path)
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body["unresolved_off_model_rules"], 1)
+        self.assertEqual(body["excluded_sessions"], ["只归档的会话"])
+        self.assertNotIn("只归档的会话", "\n".join(prompts))
+
+    def test_the_brief_excerpt_also_drops_archive_only_sessions(self):
+        # 简报和分析都从归档原文里取字，只挡一处等于没挡。
+        self._rule_config(["只归档的会话"])
+        self._rule_archive((("只归档的会话", 3), ("普通群", 3)))
+        excerpt = server._latest_wechat_excerpt()
+        self.assertIn("普通群", excerpt)
+        self.assertNotIn("只归档的会话", excerpt)
+        self.assertNotIn("第1条通知", excerpt)
+        self.assertIn("第4条通知", excerpt)
+
+    def test_analysis_budget_does_not_shrink_the_rest_of_the_chain(self):
+        text, _ = build_log()
+        outer = collect_deadline.deadline.set(time.monotonic() + 1800)
+        try:
+            with patch.object(llm_service, "call_llm_with_meta",
+                              return_value=(True, json.dumps({"proposals": []}), "fixture")):
+                llm_service.analyze_text_to_proposals(text, "微信增量采集记录")
+            # 分析只该在分片期间收紧自己的预算：后面还有自动落地与简报。
+            self.assertGreater(collect_deadline.remaining(10 ** 6), 1700)
+        finally:
+            collect_deadline.deadline.reset(outer)
+
+    def test_truncation_is_reported_against_the_real_archive_size(self):
+        text, _ = build_log(chats=(("一个大群", 400), ("另一个群", 400)))
+        long_text = text + "填充" * llm_service.ANALYSIS_INPUT_CHAR_CAP
+        self.assertGreater(len(long_text), llm_service.ANALYSIS_INPUT_CHAR_CAP)
+
+        with patch.object(llm_service, "call_llm_with_meta",
+                          return_value=(True, json.dumps({"proposals": []}), "fixture")):
+            result = llm_service.analyze_text_to_proposals(long_text, "微信增量采集记录")
+
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["archive_chars"], len(long_text.strip()))
+        self.assertEqual(result["analyzed_chars"], llm_service.ANALYSIS_INPUT_CHAR_CAP)
+        self.assertLess(result["analyzed_chars"], result["archive_chars"])
 
 
 if __name__ == "__main__":
