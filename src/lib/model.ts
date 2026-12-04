@@ -15,7 +15,7 @@ export interface Source {
   date?: string; time?: string; raw_start?: string; raw_end?: string; due_date?: string; sort_ts?: string;
   end_at?: string; location?: string; description?: string; notes?: string; status?: string;
   cal_id?: string; cal_name?: string; list_id?: string; list_title?: string;
-  bound_project_id?: string | null; category?: string;
+  bound_project_id?: string | null; category?: string; imported?: boolean;
 }
 export interface Step {
   id: string; text: string; owner: "human" | "agent"; status: "todo" | "in_progress" | "done";
@@ -37,6 +37,7 @@ export interface Agent {
 export interface Availability { status?: string; state?: string; available?: boolean; error?: string; reason?: string; ok?: boolean }
 export interface Adapters { local_cli?: { agents?: Record<string, Availability> }; direct_chat?: Availability; deeplink_envelope?: Availability }
 export interface Overview {
+  candidate_count?: number;
   projects: Project[]; categories: Category[]; calendar_events: Source[]; tasks: { items: Source[] };
   google_capabilities: { enabled: boolean; available: boolean; calendar: boolean; tasks: boolean; drive: boolean };
   google_health?: { actionable?: { code: string; label: string; hint?: string }[]; expiring_soon?: { label: string; hint?: string } | null };
@@ -88,17 +89,18 @@ export const sessionStates: Record<string, string> = {
 };
 export const dateOf = (card: Project) => card.linked_source?.due_at || card.deadline_at || "";
 const scheduleFormatters = new Map<string | undefined, Intl.DateTimeFormat>();
-export function scheduleDateTime(value?: string, timeZone?: string): string {
+export function scheduleDateTime(value?: string, timeZone?: string | null): string {
   const raw = value?.trim() || "";
   if (!/^[\d-]{10}[T ].*(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) return raw.slice(0, 16).replace(" ", "T");
   const date = new Date(raw.replace(" ", "T"));
   if (!Number.isFinite(date.getTime())) return raw.slice(0, 16).replace(" ", "T");
-  let formatter = scheduleFormatters.get(timeZone);
+  const zone = timeZone || undefined;
+  let formatter = scheduleFormatters.get(zone);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat("en-GB", {
-      timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
     });
-    scheduleFormatters.set(timeZone, formatter);
+    scheduleFormatters.set(zone, formatter);
   }
   const parts = Object.fromEntries(formatter.formatToParts(date).map(part => [part.type, part.value]));
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;

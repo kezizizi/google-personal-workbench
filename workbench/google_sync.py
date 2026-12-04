@@ -562,6 +562,20 @@ def _upload_project_file(gdrive_bin: str, local_path: Path) -> Tuple[int, str, s
     return 0, "", ""
 
 
+def _upload_shareable_state(gdrive_bin: str, path: Path) -> Tuple[int, str, str]:
+    if path not in (PROJECTS_JSON, PROJECTS_MD):
+        return _upload_project_file(gdrive_bin, path)
+    with STATE_LOCK:
+        doc = load_json(PROJECTS_JSON)
+        projects = doc.get("projects") or []
+        doc["projects"] = [card for card in projects if not card.get("local_card_only")]
+        content = render_projects_markdown(doc) if path == PROJECTS_MD else json.dumps(doc, ensure_ascii=False, indent=2)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        export = Path(directory) / path.name
+        export.write_text(content, encoding="utf-8")
+        return _upload_project_file(gdrive_bin, export)
+
+
 def _update_drive_file_with_retry(gdrive_bin: str, file_id: str, local_path: Path, retries: int = 2) -> Tuple[int, str, str]:
     last_rc, last_out, last_err = 1, "", ""
     for attempt in range(retries + 1):
@@ -585,7 +599,8 @@ def sync_card_attachments(gdrive_bin: str) -> None:
         return
     limit = preferences["drive_attachment_max_mb"] * 1024 * 1024
     projects = load_json(PROJECTS_JSON).get("projects", [])
-    refs = {ref for project in projects for ref in (project.get("attachments") or []) if isinstance(ref, str)}
+    refs = {ref for project in projects if not project.get("local_card_only")
+            for ref in (project.get("attachments") or []) if isinstance(ref, str)}
     if not refs:
         return
 
@@ -643,6 +658,8 @@ def _upload_card_attachments(gdrive_bin: str, project: Dict[str, Any], limit: fl
     Returns the metadata rows for the files actually uploaded this round. The
     matched basename/sha256 rules keep retries idempotent.
     """
+    if project.get("local_card_only"):
+        return []
     paths = _project_attachment_paths(project)
     if not paths:
         return []
@@ -714,7 +731,7 @@ def _record_drive_attachments(card_id: str, uploaded: List[Dict[str, str]]) -> N
 
 def sync_card_attachments_to_drive_async(project: Dict[str, Any]) -> bool:
     """Upload a card's local attachments to 06_attachments/<card_id>/ on Drive."""
-    if TEST_MODE or not DRIVE_ENABLED or not isinstance(project, dict) or not project.get("id"):
+    if TEST_MODE or not DRIVE_ENABLED or not isinstance(project, dict) or not project.get("id") or project.get("local_card_only"):
         return False
     from onboarding import settings
 
@@ -804,13 +821,13 @@ def sync_projects_to_drive_async(debounce_sec: float = 2.5) -> None:
                         rc2, out2, err2 = (0, "", "")
                         rc3, out3, err3 = (0, "", "")
                         if need_json:
-                            rc1, out1, err1 = _upload_project_file(
+                            rc1, out1, err1 = _upload_shareable_state(
                                 gdrive_bin, PROJECTS_JSON
                             )
                             if rc1 == 0:
                                 _LAST_UPLOADED_HASHES[json_key] = json_hash
                         if need_md:
-                            rc2, out2, err2 = _upload_project_file(
+                            rc2, out2, err2 = _upload_shareable_state(
                                 gdrive_bin, PROJECTS_MD
                             )
                             if rc2 == 0:
@@ -883,7 +900,7 @@ def _upload_handoff_file(gdrive_bin: str, fpath: Path) -> Tuple[int, str]:
 
 
 def sync_handoff_file_to_drive_async(fpath: Path) -> None:
-    if TEST_MODE or not DRIVE_ENABLED or not fpath.exists():
+    if TEST_MODE or not DRIVE_ENABLED or not fpath.exists() or "local-only" in fpath.parts:
         return
 
     def _worker() -> None:
@@ -927,7 +944,7 @@ def push_card_state_to_drive() -> List[Dict[str, Any]]:
                              "error": "本地文件不存在"})
             continue
         try:
-            rc, out, err = _upload_project_file(gdrive_bin, path)
+            rc, out, err = _upload_shareable_state(gdrive_bin, path)
         except (RuntimeError, ValueError, KeyError, OSError) as exc:
             outcomes.append({"id": path.name, "name": path.name, "state": "failed",
                              "error": str(exc)[:160]})
