@@ -21,6 +21,7 @@ from collect_deadline import CollectionTimeout, TIMEOUT_DETAIL, TIMEOUT_ERROR_CO
 from config import DATA_DIR, RUNTIME_DIR, WECHAT_DIR
 from config_kernel import _expand_path, resolve_wechat_child
 from storage import atomic_write_json, load_json, safe_wechat_file
+import wechat_rules
 from wechat_diagnostics import configured_private_values, private_values, redact_error
 
 STAGES = {
@@ -54,6 +55,30 @@ ADMISSION_ERRORS = {
 
 def collection_enabled(document, preferences):
     return document.get("enabled", preferences.get("wechat")) is True
+
+
+def off_model_rules(config_path):
+    """不该进模型的会话名，以及归档这一层判断不了的规则条数。
+
+    采集时「仅归档」和「不采集」的会话都不进普通归档；但改造之前采集的归档
+    里仍然带着它们，而分析只看文件路径、不看内容。名单取
+    `wechat_rules.effective_rules` —— 会话规则唯一的真相来源。
+
+    归档正文里只有会话名、没有用户名，所以只有按名字写的规则能在这一层判断。
+    按 ID 或关键词写的规则数出来交给调用方如实上报，而不是假装挡住了。
+    """
+    try:
+        document = load_json(config_path) if Path(config_path).is_file() else {}
+    except (OSError, ValueError):
+        return set(), 0
+    try:
+        rules = wechat_rules.effective_rules(document)
+    except ValueError:
+        return set(), 0
+    off_model = [rule for rule in rules if rule.get("action") in ("archive_only", "exclude")]
+    labels = {rule["value"].strip().casefold() for rule in off_model
+              if rule.get("match") == "name" and rule.get("value", "").strip()}
+    return labels, sum(1 for rule in off_model if rule.get("match") != "name")
 
 
 def _admit(config_path, preferences):

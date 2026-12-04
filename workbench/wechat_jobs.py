@@ -11,6 +11,10 @@ _lock = threading.Lock()
 _jobs = {}
 _RESULT_SECONDS = 3600
 _MAX_RESULTS = 20
+# 分析的真实预算是按分片数算的（llm_service.analysis_budget_seconds），这里只放一个
+# 硬上限兜住「连分片都还没切出来就卡住」的情况。原来所有归档共用 900 秒，
+# 大归档在模型变慢时必然撞线，而撞线会把已经分析好的分片一起丢掉。
+ANALYSIS_DEADLINE_CEILING = 3600
 
 
 def _snapshot(row):
@@ -50,11 +54,11 @@ def start(kind, operation, *, archive=None):
         _jobs[job_id] = row
 
     def run():
-        token = deadline.set(time.monotonic() + 900) if kind == "analysis" else None
+        token = deadline.set(time.monotonic() + ANALYSIS_DEADLINE_CEILING) if kind == "analysis" else None
         try:
             code, result = operation(job_id)
         except CollectionTimeout:
-            code, result = 504, {"ok": False, "error": "分析超时。可稍后重试或检查模型设置。"}
+            code, result = 504, {"ok": False, "error": "分析超出时间上限，已停止本轮分析。"}
         except Exception as exc:
             logging.getLogger(__name__).warning("WeChat %s worker failed: %s", kind, type(exc).__name__)
             code, result = 500, {"ok": False, "error": "操作中断，请稍后重试。"}

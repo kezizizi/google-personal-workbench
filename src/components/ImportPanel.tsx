@@ -16,14 +16,115 @@ type Stage = { stage: string; state: string; error_detail?: string; skip_reason?
 type Run = { run_id: string; state: string; stage: string; stages: Stage[]; elapsed_seconds: number; error?: string;
   progress?: Progress; last_progress_at?: string; outcomes?: { messages: number; watermark_before: string | null; watermark_after: string | null; upload_status?: string } };
 type Runs = { active_runs: Run[]; recent_runs: Run[]; watermark?: { end: string | null; source: "file" | "legacy_archive" | "unset"; undo_run_id?: string } };
-type Log = { filename: string; md_path: string; mtime: string; drive_uploaded?: boolean };
+type Log = { filename: string; md_path: string; mtime: string; drive_uploaded?: boolean;
+  window?: ArchiveWindow | null; messages?: number; chats_count?: number; analyzed?: boolean;
+  landed?: { new_count: number; updated_count: number } | null };
+type ArchiveWindow = { start: string; end: string; hours?: number | null; backfilled?: boolean; nominal_start?: string };
+type ArchiveAnalysis = {
+  ok: boolean; status: string; model_used: string; generated_at: string;
+  chunks: { total?: number; succeeded?: number; failed?: number };
+  unprocessed_chunks: number; incomplete_reason: string;
+  input_chars: number; analyzed_chars: number; archive_chars: number; truncated: boolean;
+  excluded_sessions: number; unresolved_off_model_rules: number;
+  chunk_failures: { chunk: number; reason: string; kind: string }[];
+  proposals: { summary: string; kind: string; mode: string; container_name: string;
+    due_at: string; start_at: string; goal: string }[];
+};
+type Landed = {
+  status: string; model_ok: boolean; generated_at: string; new_count: number; updated_count: number;
+  created: { name: string; card_id: string; kind: string; category: string; due_at: string }[];
+  updated: { name: string; card_id: string; progress_line: string }[];
+  skipped: { summary: string; reason: string }[];
+  failures: { summary: string; reason: string; kind: string }[];
+};
+type ArchiveDetail = {
+  archive: { filename: string; md_path: string; window: ArchiveWindow | null; messages: number;
+    chats: { chat: string; count: number }[]; chats_count: number; attachments: boolean;
+    analyzed: boolean; landed: { new_count: number; updated_count: number } | null };
+  analysis: ArchiveAnalysis | null;
+  landed: Landed | null;
+};
 type Analysis = { ok: boolean; proposals?: Proposal[]; error?: string; status?: string; chunks?: { total: number; failed: number } };
-type Collection = { md_path?: string; total_messages?: number; watermark_advanced?: boolean; upload_status?: string; error?: string; message?: string };
+type Collection = { md_path?: string; total_messages?: number; watermark_advanced?: boolean; upload_status?: string; error?: string; message?: string;
+  wechat_auto_apply?: { analyzed: boolean; status: string; new_count: number; updated_count: number;
+    created: string[]; updated: string[]; skipped_count: number;
+    failures: { reason: string; kind: string }[]; chunks?: { total?: number; succeeded?: number; failed?: number } } };
 type Job<T> = { job_id: string; state: "running" | "finished"; archive?: string; elapsed_seconds: number; progress?: Progress; result?: T };
 const stageNames = { prepare: "准备", discover: "发现会话", history: "读取历史", archive: "写入归档", attachments: "处理附件",
   isolated: "隔离归档", upload: "上传", binding: "绑定附件", watermark: "推进水位线", analysis: "分析提案", apply: "自动落地", brief: "生成简报" };
 const runStates: Record<string, string> = { running: "运行中", stalled: "进展停滞", success: "成功", partial: "部分完成", failed: "失败", interrupted: "已中断", skipped: "跳过" };
 const watermarkStates: Record<string, string> = { success: "已推进", skipped: "未推进", running: "正在写入", failed: "写入失败", interrupted: "写入中断" };
+const incompleteReasons: Record<string, string> = {
+  budget: "时间预算用完", model_unavailable: "模型连续超时",
+};
+function windowText(window?: ArchiveWindow | null) {
+  if (!window?.end) return "归档抬头没有写时间范围";
+  const hours = typeof window.hours === "number" ? `（${window.hours} 小时）` : "";
+  const nominal = window.nominal_start && window.nominal_start !== window.start
+    ? ` · 标称窗口 ${window.nominal_start} 起` : "";
+  return `${window.start || "未记录"} → ${window.end}${hours}${window.backfilled ? " · 含补扫" : ""}${nominal}`;
+}
+function coverageText(analysis: ArchiveAnalysis) {
+  const total = analysis.chunks.total ?? 0;
+  const succeeded = analysis.chunks.succeeded ?? 0;
+  const parts = [`分片 ${succeeded}/${total} 成功`];
+  if (analysis.unprocessed_chunks) parts.push(`${analysis.unprocessed_chunks} 个分片没有分析${incompleteReasons[analysis.incomplete_reason] ? `（${incompleteReasons[analysis.incomplete_reason]}）` : ""}`);
+  else if (analysis.chunks.failed) parts.push(`${analysis.chunks.failed} 个分片失败`);
+  if (analysis.model_used) parts.push(`模型 ${analysis.model_used}`);
+  if (analysis.generated_at) parts.push(analysis.generated_at);
+  return parts.join(" · ");
+}
+function landedRow(key: string, name: string, detail: string, card?: string) {
+  return <li key={key} className="rounded-input bg-card p-2 text-xs">
+    <span className="font-medium">{uiText(name)}</span>
+    <span className="block text-slate">{uiText(detail)}{card ? ` · 卡片 ${card}` : ""}</span>
+  </li>;
+}
+function ArchiveDetailView({ detail }: { detail: ArchiveDetail }) {
+  const { archive, analysis, landed } = detail;
+  const applied = landed ? landed.created.length + landed.updated.length + landed.skipped.length + landed.failures.length : 0;
+  return <article className="grid gap-3 rounded-node bg-secondary p-4">
+    <section className="grid gap-1">
+      <h3 className="text-xs font-medium text-slate">这份归档是什么</h3>
+      <p className="text-sm font-medium tabular-nums">{windowText(archive.window)}</p>
+      <p className="text-xs text-slate">{archive.messages} 条消息 · 扫描到 {archive.chats_count} 个会话{archive.attachments ? " · 另有附件归档" : ""}</p>
+      {!!archive.chats.length && <p className="text-xs text-slate">会话分布：{archive.chats.slice(0, 8).map(row => `${row.chat} ${row.count}`).join(" · ")}{archive.chats.length > 8 ? ` 等 ${archive.chats.length} 个` : ""}</p>}
+      <p className="break-all text-xs text-slate">{archive.md_path}</p>
+    </section>
+    <section className="grid gap-1">
+      <h3 className="text-xs font-medium text-slate">分析了什么</h3>
+      {analysis ? <>
+        <p className="text-xs text-slate">{coverageText(analysis)}</p>
+        <p className="text-xs text-slate">归档正文 {analysis.archive_chars} 字{analysis.excluded_sessions ? `，按「仅归档」规则跳过 ${analysis.excluded_sessions} 个会话后` : ""}本轮读了 {analysis.analyzed_chars} 字。</p>
+        {analysis.truncated && <p className="text-xs text-clay">只读了其中一部分：输入上限 {analysis.input_chars} 字。</p>}
+        {!!analysis.unresolved_off_model_rules && <p className="text-xs text-clay">另有 {analysis.unresolved_off_model_rules} 条按会话 ID 或关键词写的规则在归档这一层判断不了，没有生效。</p>}
+        {!!analysis.chunk_failures.length && <ul className="list-disc pl-5 text-xs text-clay">
+          {analysis.chunk_failures.map(row => <li key={row.chunk}>{`第 ${row.chunk} 个分片：${uiText(row.reason)}`}</li>)}
+        </ul>}
+        {analysis.proposals.length ? <ul className="grid gap-1">{analysis.proposals.map((proposal, index) => <li key={index} className="rounded-input bg-card p-2 text-xs">
+          <span className="font-medium">{uiText(proposal.summary)}</span>
+          <span className="block text-slate">{proposal.kind === "event" ? "日程" : "待办"} · {proposal.container_name || "未指定分类"}
+            {proposal.start_at ? ` · ${proposal.start_at}` : ""}{proposal.due_at ? ` · 截止 ${proposal.due_at}` : ""}
+            {proposal.mode === "append" ? " · 追加到已有卡片" : ""}</span>
+          {!!proposal.goal && <span className="block text-slate">{uiText(proposal.goal)}</span>}
+        </li>)}</ul> : <p className="text-xs text-slate">这一轮没有提出候选卡片。</p>}
+      </> : <p className="text-xs text-slate">这份归档还没有分析结果。</p>}
+    </section>
+    <section className="grid gap-1">
+      <h3 className="text-xs font-medium text-slate">落地了什么</h3>
+      {landed ? applied ? <>
+        <p className="text-xs text-slate">新建 {landed.new_count} 张 · 更新 {landed.updated_count} 张 · 跳过 {landed.skipped.length} 项{landed.failures.length ? ` · 失败 ${landed.failures.length} 项` : ""}{landed.generated_at ? ` · ${landed.generated_at}` : ""}</p>
+        <ul className="grid gap-1">
+          {landed.created.map((row, index) => landedRow(`created-${index}`, row.name || "未命名卡片", `新建${row.kind === "event" ? "日程" : "待办"}${row.due_at ? ` · 截止 ${row.due_at}` : ""}`, row.card_id))}
+          {landed.updated.map((row, index) => landedRow(`updated-${index}`, row.name || row.card_id, `追加进展：${row.progress_line}`, row.card_id))}
+          {landed.skipped.map((row, index) => landedRow(`skipped-${index}`, row.summary || "未命名候选", `跳过：${row.reason}`))}
+          {landed.failures.map((row, index) => landedRow(`failed-${index}`, row.summary || `失败项 ${index + 1}`, `失败：${row.reason}`))}
+        </ul>
+      </> : <p className="text-xs text-slate">这一轮没有需要落地的候选。</p>
+        : <p className="text-xs text-slate">没有自动落地记录。手动分析不会自动建卡，勾选后点「纳管所选」才会落到工作台。</p>}
+    </section>
+  </article>;
+}
 function RunSummary({ run }: { run: Run }) {
   const active = run.state === "running" || run.state === "stalled";
   return <article className="grid gap-2 rounded-node bg-secondary p-4">
@@ -69,12 +170,25 @@ export function ImportPanel({ overview, setup, refresh, openSettings }: { overvi
   const [collection, setCollection] = useState<Job<Collection>>();
   const [jobError, setJobError] = useState("");
   const [analysisMessage, setAnalysisMessage] = useState("");
+  const [detail, setDetail] = useState<ArchiveDetail>();
+  const detailLoad = useAction<string>();
   const resultRef = useRef<HTMLDivElement>(null);
+  const detailRef = useRef<HTMLDivElement>(null);
   const statusListener = useRef(refresh);
   statusListener.current = refresh;
   const enabled = !!setup?.settings.wechat || (!!overview?.messages_mode && overview.messages_mode !== "manual");
   const analysisId = analysis?.state === "running" ? analysis.job_id : undefined;
   const collectionId = collection?.state === "running" ? collection.job_id : undefined;
+
+  function openDetail(path: string) {
+    void detailLoad.run(async () => {
+      const loaded = await apiGet<ArchiveDetail>(`/api/wechat/archive?md_path=${encodeURIComponent(path)}`, AbortSignal.timeout(10000));
+      setDetail(loaded);
+      setLogs(current => current ? current.map(row => row.md_path === path
+        ? { ...row, analyzed: loaded.archive.analyzed, landed: loaded.archive.landed } : row) : current);
+      requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: "nearest" }));
+    }, path);
+  }
 
   function showAnalysis(result: Analysis) {
     const items = result.proposals || [];
@@ -107,6 +221,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings }: { overvi
         setJobError("");
         if (job.state === "finished") {
           showAnalysis(job.result ?? { ok: false });
+          if (job.archive) openDetail(job.archive);
           return;
         }
       } catch (error) {
@@ -145,7 +260,17 @@ export function ImportPanel({ overview, setup, refresh, openSettings }: { overvi
           const upload = uploadStatus === "success" ? " · 已上传 Drive" :
             uploadStatus?.startsWith("skipped:") ? ` · ${uploadStatus.slice("skipped:".length).trim()}` :
               uploadStatus?.startsWith("failed:") ? " · Drive 上传失败，可在近期归档补传" : "";
-          setMessage([typeof count === "number" ? `已归档 ${count} 条消息${watermark}${upload}` : "", result?.error || result?.message].filter(Boolean).join("。") || "采集已结束，请查看采集记录。");
+          const applied = result?.wechat_auto_apply;
+          const chain = applied ? [
+            applied.analyzed ? `分析 ${applied.chunks?.succeeded ?? 0}/${applied.chunks?.total ?? 0} 个分片` : "",
+            applied.status === "failed" ? "自动落地失败" : "",
+            applied.new_count ? `自动新建 ${applied.new_count} 张卡` : "",
+            applied.updated_count ? `更新 ${applied.updated_count} 张卡` : "",
+            applied.skipped_count ? `跳过 ${applied.skipped_count} 项` : "",
+            applied.failures?.length ? `${applied.failures.length} 项失败` : "",
+          ].filter(Boolean).join(" · ") : "";
+          setMessage([typeof count === "number" ? `已归档 ${count} 条消息${watermark}${upload}` : "", chain, result?.error || result?.message].filter(Boolean).join("。") || "采集已结束，请查看采集记录。");
+          if (result?.md_path) openDetail(result.md_path);
           void statusListener.current().catch(() => {});
           return;
         }
@@ -288,9 +413,16 @@ export function ImportPanel({ overview, setup, refresh, openSettings }: { overvi
           const label = mark && watermarkStates[mark.state];
           return <details key={run.run_id}><summary className="cursor-pointer py-1 text-sm">{runStates[run.state] || run.state} · {label ? `水位线${label}` : stageNames[run.stage as keyof typeof stageNames] || run.stage} · {run.elapsed_seconds} 秒</summary><RunSummary run={run} /></details>;
         })}
-        {logs && (!logs.length ? <Notice>暂无可分析的近期归档。</Notice> : logs.map(log => <div key={log.md_path} className="flex items-center justify-between gap-2 rounded-node bg-secondary p-3">
-          <span className="min-w-0 break-all text-xs">{log.mtime}<br /><span className="text-slate" title={log.filename}>微信消息归档</span></span>
-          <div className="flex shrink-0 items-center gap-1">
+        {logs && (!logs.length ? <Notice>暂无可分析的近期归档。</Notice> : logs.map(log => <div key={log.md_path} className="grid gap-2 rounded-node bg-secondary p-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <span className="text-sm font-medium tabular-nums">{log.window?.end || log.mtime}</span>
+            <span className="text-xs text-slate">{log.mtime} 写入归档</span>
+          </div>
+          <p className="text-xs text-slate">{windowText(log.window)}{log.messages ? ` · ${log.messages} 条消息` : ""}{log.chats_count ? ` · ${log.chats_count} 个会话` : ""}</p>
+          <p className="text-xs text-slate">{log.analyzed ? "已分析" : "未分析"}{log.landed ? ` · 已落地 新建 ${log.landed.new_count} / 更新 ${log.landed.updated_count}` : ""}</p>
+          <p className="break-all text-xs text-slate" title={log.filename}>{log.filename}</p>
+          <div className="flex flex-wrap items-center gap-1">
+            <Button size="sm" variant="ghost" disabled={detailLoad.busy} onClick={() => openDetail(log.md_path)}>{detailLoad.operation === log.md_path ? "读取中…" : "查看分析结果"}</Button>
             {(log.drive_uploaded || uploaded.includes(log.filename)) ? <span className="text-xs text-slate">已上传 Drive</span> : uploadConfigured &&
               <Button size="sm" variant="ghost" disabled={archiveUpload.busy} onClick={() => void archiveUpload.run(async () => {
                 await apiPost("/api/wechat/drive/retry", { filename: log.filename });
@@ -298,7 +430,9 @@ export function ImportPanel({ overview, setup, refresh, openSettings }: { overvi
               }, log.filename)}>{archiveUpload.operation === log.filename ? "上传中…" : "补传 Drive"}</Button>}
             <Button size="sm" variant="secondary" onClick={() => void analyze(log.md_path)} disabled={analyzing}>{analysisLabel(log.md_path)}</Button>
           </div>
+          {detail?.archive.md_path === log.md_path && <div ref={detailRef}><ArchiveDetailView detail={detail} /></div>}
         </div>))}
+        {detailLoad.error && <Notice error>{detailLoad.error}</Notice>}
         {analysisMessage && <div ref={resultRef} role="status"><Notice error={analysis?.result?.ok === false}>{analysisMessage}</Notice></div>}
       </>}
       {!!proposals.length && <>
