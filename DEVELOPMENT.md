@@ -120,6 +120,49 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
   - `direct_chat`（复制任务包直贴本机 Agent 聊天框，直读工作区）
 - **强度归属按 Agent 区分**：`effort_mode=model` 表示强度已含在模型名里（Antigravity 的 `gemini-4-argon-medium`、DeepSeek），页面只给模型下拉、不再多一个强度框，也不传 `--effort`；`effort_mode=separate` 才会单独选强度（Codex 的 `supported_reasoning_levels`）。未配置时自动判断：模型都带 efforts 就分开选，否则随模型。
 
+### 3.6 微信采集的会话规则模型
+
+采集谁、不采集谁，全部由 `<Data Dir>/config/wechat.json` 决定，不写在源码里（源码只留 `config/wechat.example.json` 的形状）。四层规则，逐层收窄：
+
+| 来源 | 键 | 语义 |
+| :--- | :--- | :--- |
+| 固定会话 | `sessions` | 按显示名固定监控；`dynamic_only: true` 时暂停这一层 |
+| 动态群聊 | `dynamic_groups` | 窗口内活跃的群聊全收，`exclude_group_keywords`（正则）／`exclude_group_names`／`exclude_group_usernames` 命中即排除；`include_override_*` 命中即强制收 |
+| 动态私聊 | `dynamic_context` | 窗口内的私聊全收，`exclude_username_prefixes`（如 `gh_`）／`exclude_usernames`／`exclude_names` 排除公众号、服务号与系统通知 |
+| 会话级规则 | `session_rules` | `{会话 ID: "archive_only" \| "exclude"}`；`isolated_sessions` 是旧名称写法，`archive_only` 的会话写进归档根目录下的独立子目录，落盘但不进 AI 分析、行动卡与简报 |
+
+配套窗口参数：`max_backfill_days`（回补上限）、`default_first_run_hours`（首次回看）、`history_limit`（单会话条数）、`attachments.enabled`（是否登记文件）。
+
+**附件只登记，不搬运**：采集阶段读到的文件留在微信自己的下载目录（`D:\xwechat_files\...\msg\file\<月>\`），工作台只记录会话、发送人、时间、文件名、大小与绝对路径，写进 `YYYY-MM-DD_HHMM_attachments.md/json`。不复制进归档目录、不上传 Drive、不抽正文预览；因此也没有体积与后缀上限。`GET /api/attachments/candidates` 把这些登记项交给卡片上的「参考原件」，由用户勾选后用 `/api/attachments/link-local` 零拷贝挂到卡片。采集不再做 LLM 自动绑定。
+
+改动规则只改配置，不要改采集器判断顺序；`discover_dynamic_groups` 与 `discover_dynamic_sessions` 是这两层唯一的实现。
+
+---
+
+## 3.7 Google Drive 目录规范
+
+Drive 只有一个根文件夹 `Personal_Workbench`（名称可被 `google.json` 的 `drive_root_name` 覆盖），其下的编号目录与 `Data Dir` 一一对应。**目录是规范的一部分，不由用户在界面里选**；代码按名称在根下查找，缺就建，找到的 ID 缓存进 `google.json` 的 `drive_ids`。
+
+| Drive 路径 | 本机对应 | 谁写 | 现状 |
+| :--- | :--- | :--- | :--- |
+| `00_profile/` | `<Data Dir>/00_profile/` | 用户画像与 Agent 路由 | 本机保留，工作台不上传 |
+| `01_state/` | `<Data Dir>/01_state/` | `ACTIVE_PROJECTS.json` / `.md` | 随卡片变更异步同步 |
+| `02_inbox/wechat/` | 同上 `wechat/` | 微信主归档与附件登记 | 仅在开启「上传原文」时上传；附件登记只是清单，文件本身不上传 |
+| `02_inbox/wechat/<子目录>/` | `02_inbox/wechat/<子目录>/` | 仅归档会话（如 `示例7`） | 跟随主归档上传 |
+| `02_inbox/attachments/` | 同上 `attachments/` | 历史上传过的附件原件副本 | **已废弃**：采集不再复制附件，新采集不会写入 |
+| `03_daily_briefs/` | `<Data Dir>/03_daily_briefs/` | 每日简报 | 本机保留，工作台不上传 |
+| `04_handoff/` | `<Data Dir>/04_handoff/` | `/api/handoff/save` 的 Agent 产出 | 上传（`handoff_folder`） |
+| `05_dispatch_logs/` | `<Data Dir>/05_dispatch_logs/` | 派单历史与 `dispatch_history.jsonl` | 上传，ID 记在 `05_dispatch_logs/_drive_ids.json` |
+| `06_attachments/<card_id>/` | 卡片附件原路径（零拷贝） | 卡片附件副本 | 仅在打开「附件上传」时上传 |
+
+实现位置：`google_sync._drive_subfolder()`（`01_state` / `04_handoff` / `05_dispatch_logs`）、`google_oauth.ensure_attachment_folder()`（`06_attachments`）、`wechat_drive.resolve_archive_folder()`（`02_inbox/wechat`）。三处必须共用同一套名称，新增目录先加进本表。
+
+**建目录是内置动作，不是用户操作**：`drive_layout.ensure_layout()` 在用户开启 Drive 时（`save_step("google-preferences")`）和每次启动时（`start_drive_layout()`）各跑一次，缺哪个建哪个，ID 缓存进 `google.json` 的 `drive_ids` 与 `wechat.json` 的 `drive_folders`。`drive_layout.resolve_root()` 会先验证配置的根目录还能不能打开，打不开就按名称在「我的云端硬盘」里重新找一个，避免换账号或目录被移走后所有上传静默失败。
+
+**产出即上传**：卡片状态变更 → `01_state`；`/api/handoff/save` → `04_handoff`；派单记录 → `05_dispatch_logs`；卡片附件 → `06_attachments/<card_id>/`；微信归档 → `02_inbox/wechat`；简报生成 → `03_daily_briefs`（`server._push_to_drive`）；用户记忆保存 → `00_profile`。上传一律尽力而为，失败只记日志，不阻塞本机动作。
+
+**权限范围决定「看得见什么」**：工作台的 Drive 授权用的是 `drive.file`，Drive 只把**本应用创建或用户主动打开过**的文件返回给它。用户用别的工具或手工建的目录，工作台既列不到也删不掉（按 ID 请求会 404）。所以目录必须由工作台自己创建才管得住；`drive_layout.push_tree()` 就是把一份本地目录树按工作台身份重建到 Drive 的入口（恢复、换机、重新授权后都用它），文件因此始终可见可管理。
+
 ---
 
 ## 4. 核心 HTTP API 速查
@@ -146,7 +189,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | `/api/wechat/collect`、`/api/collect/wechat` | 加锁执行微信增量采集及适用的自动后续流程，同步返回完整执行响应 |
 | `/api/wechat/collect/start` | 手动采集的异步入口：立即返回 `202` 与任务 ID（同时是本轮采集 ID），准入失败在回执里呈现 |
 | `/api/wechat/collect/undo-watermark` | 在归档锁内撤销最近一轮的水位线推进，回 `200 {end}` 或 `409` |
-| `/api/wechat/drive/folder` | 设置普通归档的 Drive 目的地，回 `200 {folder}`；目录不可用回 `400`，Drive 无法确认回 `502` |
+| `/api/wechat/drive/folder` | 检查并创建规范归档目录 `<Drive 根目录>/02_inbox/wechat`，回 `200 {folder}`；目录不可用回 `400`，Drive 无法确认回 `502`。不接受用户指定文件夹 |
 | `/api/wechat/drive/retry` | 对上一轮未确认的归档上传用同一 Drive 文件 ID 重试 |
 | `/api/wechat/analyze/start` | 分析既有普通归档的异步入口，立即返回 `202`，进度从 `/api/wechat/jobs/<id>` 读取；不启动采集 |
 | `/api/wechat/analyze-proposals` | 用 LLM 分析指定微信增量 `.md`，输出新建或追加（`mode: "append"`）候选卡 |
@@ -155,6 +198,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | `/api/llm/generate-prompt` | 结合卡片上下文、选中附件、`workspace_dir` 与初筛 Skills 生成派单 Prompt |
 | `/api/llm/chat` | 工作台全局 AI 助手问答 |
 | `/api/handoff/save` | 将外部 Agent 结果落盘至 `04_handoff/` 与 Drive，并可选写入进展 |
+| `/api/attachments/candidates?q=` | 列出微信采集登记过的原件（含是否已挂卡），供卡片「参考原件」勾选 |
 | `/api/attachments/link-local` | 按原路径零拷贝绑定本机文件到卡片与工作台附件索引 |
 | `/api/attachments/bindings/apply` | 人工绑定：按 `sha256` 或 `local_path` 把台账文件挂到指定卡片，状态置 `manual` |
 | `/api/attachments/bindings/rollback` | 手动回退：默认撤销最近一次采集的**自动**绑定（`{preview: true}` 只预览不写盘；可传 `run_id` 指定批次），人工绑定与其他批次仍引用的路径保留 |

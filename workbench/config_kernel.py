@@ -28,7 +28,8 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
     "wechat.json": {
         "enabled": False, "cli_path": "", "sessions": [],
         "exclude_group_keywords": [], "protected_subtrees": [],
-        "attachments": {"enabled": False, "max_mb": 20},
+        "rules": [], "sources": {"groups": True, "private": True},
+        "attachments": {"enabled": False},
         "drive_folders": {},
         "schedule_mode": "manual", "interval_hours": 2, "fixed_times": [],
     },
@@ -51,7 +52,8 @@ def wechat_session_rules(value):
         raise ConfigError("微信会话规则格式无效。")
     for username, rule in value.items():
         if (not isinstance(username, str) or not username.strip() or len(username) > 256
-                or any(ord(ch) < 32 for ch in username) or rule not in ("archive_only", "exclude")):
+                or any(ord(ch) < 32 for ch in username)
+                or rule not in ("collect", "archive_only", "exclude")):
             raise ConfigError("微信会话规则格式无效。")
     return dict(value)
 
@@ -255,9 +257,26 @@ def _validate(name: str, value: Any, data_dir: Path) -> Dict[str, Any]:
             if not isinstance(merged[key], list) or not all(isinstance(item, str) for item in merged[key]):
                 raise ConfigError(f"wechat.json: {key} must be an array of strings")
         merged["protected_subtrees"] = protected_wechat_subtrees(
-            data_dir / "inbox" / "wechat", merged["protected_subtrees"])
+            data_dir / "02_inbox" / "wechat", merged["protected_subtrees"])
         if "session_rules" in merged:
             merged["session_rules"] = wechat_session_rules(merged["session_rules"])
+        from wechat_rules import effective_rules, normalize_rules
+
+        if "rules" in value:
+            try:
+                merged["rules"] = normalize_rules(value.get("rules"))
+            except ValueError as exc:
+                raise ConfigError(f"wechat.json: {exc}") from exc
+        else:
+            # Older files describe the same decisions through the dynamic_groups /
+            # dynamic_context settings; translate them once, on read.
+            merged["rules"] = effective_rules(merged)
+        sources = merged.get("sources")
+        if not isinstance(sources, dict) or not all(
+                isinstance(sources.get(key, True), bool) for key in ("groups", "private")):
+            raise ConfigError("wechat.json: sources must hold boolean groups and private")
+        merged["sources"] = {"groups": bool(sources.get("groups", True)),
+                             "private": bool(sources.get("private", True))}
         # Only treat schedule_mode as authoritative when it was written. A
         # legacy file may still carry frequency/custom_* without the new key.
         schedule_source = merged if "schedule_mode" in value else {**merged, "schedule_mode": ""}
@@ -265,8 +284,8 @@ def _validate(name: str, value: Any, data_dir: Path) -> Dict[str, Any]:
         attachments = merged.get("attachments")
         if not isinstance(attachments, dict) or not isinstance(attachments.get("enabled"), bool):
             raise ConfigError("wechat.json: attachments.enabled must be a boolean")
-        if not isinstance(attachments.get("max_mb"), int) or not 1 <= attachments["max_mb"] <= 500:
-            raise ConfigError("wechat.json: attachments.max_mb must be from 1 to 500")
+        # 附件只登记文件名与路径，不复制也不上传，因此没有体积与后缀限制。
+        merged["attachments"] = {"enabled": attachments["enabled"]}
         drive_folders = merged.get("drive_folders")
         if not isinstance(drive_folders, dict):
             raise ConfigError("wechat.json: drive_folders must be an object")
@@ -482,19 +501,6 @@ def _tools_import(current: Dict[str, Any], legacy: Any) -> Dict[str, Any]:
     return merged
 
 
-def _wechat_max_mb(value: Any) -> int:
-    """Clamp a legacy ``max_size_mb`` onto the ``max_mb`` integer range."""
-    if isinstance(value, bool):
-        raise ConfigError("wechat_config.json: attachments.max_size_mb must be a number")
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise ConfigError("wechat_config.json: attachments.max_size_mb must be a number") from None
-    if number != number or number in (float("inf"), float("-inf")):
-        raise ConfigError("wechat_config.json: attachments.max_size_mb must be a finite number")
-    return min(500, max(1, int(round(number))))
-
-
 def _wechat_session_names(value: Any) -> list:
     """Legacy ``isolated_sessions`` entries carry chat names; keep the names only."""
     names: list = []
@@ -515,8 +521,8 @@ def _wechat_session_names(value: Any) -> list:
 def _wechat_import(current: Dict[str, Any], legacy: Any) -> Dict[str, Any]:
     """Map the legacy ``wechat_config.json`` schema onto the current ``wechat.json``.
 
-    Legacy keys ``wechat_cli`` / ``attachments.max_size_mb``
-    become ``cli_path`` / ``attachments.max_mb``, and ``enabled``
+    Legacy keys ``wechat_cli`` and ``attachments.enabled``
+    become ``cli_path`` and the current attachments block, and ``enabled``
     is derived from a usable CLI or session list. Existing non-empty target
     values always win, so a second migration is a no-op.
     """
@@ -549,15 +555,11 @@ def _wechat_import(current: Dict[str, Any], legacy: Any) -> Dict[str, Any]:
         merged["protected_subtrees"] = [item for item in protected if isinstance(item, str) and item]
     attachments = dict(merged.get("attachments")) if isinstance(merged.get("attachments"), dict) else {}
     attachments.setdefault("enabled", DEFAULTS["wechat.json"]["attachments"]["enabled"])
-    attachments.setdefault("max_mb", DEFAULTS["wechat.json"]["attachments"]["max_mb"])
     legacy_attachments = legacy.get("attachments")
     if isinstance(legacy_attachments, dict):
         if isinstance(legacy_attachments.get("enabled"), bool) and not attachments["enabled"]:
             attachments["enabled"] = legacy_attachments["enabled"]
-        legacy_max = legacy_attachments.get("max_mb", legacy_attachments.get("max_size_mb"))
-        if legacy_max is not None and attachments["max_mb"] == DEFAULTS["wechat.json"]["attachments"]["max_mb"]:
-            attachments["max_mb"] = _wechat_max_mb(legacy_max)
-    merged["attachments"] = attachments
+    merged["attachments"] = {"enabled": bool(attachments.get("enabled"))}
     legacy_folders = legacy.get("drive_folders")
     if isinstance(legacy_folders, dict):
         folders = dict(merged.get("drive_folders")) if isinstance(merged.get("drive_folders"), dict) else {}

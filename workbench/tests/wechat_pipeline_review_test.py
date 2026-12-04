@@ -3,7 +3,7 @@
 
 覆盖：
 1. onboarding.collect_wechat 统一使用 WECHAT_DIR / wechat_config_path()，
-   并按档案决定 no_upload 与 no_bind。
+   并按档案决定 no_upload。
 2. server.handle_collect_wechat 在 run_cmd 未被替换时走进程内入口；
    被测试替换时仍保留原来的子进程分支。
 3. probe_wechat_runtime 区分未安装 / 已安装未就绪 / 真正就绪。
@@ -54,7 +54,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
             json.dumps({"enabled": True, "cli_path": sys.executable}), encoding="utf-8")
 
     # --- 1. 统一进程内采集入口 ------------------------------------------------
-    def test_collect_wechat_uses_wechat_dir_profile_config_and_bind_defaults(self):
+    def test_collect_wechat_uses_wechat_dir_profile_config_and_upload_defaults(self):
         captured = {}
 
         def fake_run(namespace):
@@ -74,28 +74,21 @@ class WechatPipelineReviewTests(unittest.TestCase):
         namespace = captured["namespace"]
         self.assertEqual(collector.INBOX_DIR, config.WECHAT_DIR)
         self.assertEqual(collector.WATERMARK_PATH, config.WECHAT_DIR / "_watermark.json")
-        self.assertEqual(collector.ATTACHMENTS_LEDGER_PATH,
-                         config.WECHAT_DIR / "_attachments_ledger.json")
         self.assertTrue((config.WECHAT_DIR / ".collector.lock").is_file())
         self.assertEqual(Path(namespace.config), onboarding.wechat_config_path())
         self.assertEqual(namespace.hours, 6)
         self.assertFalse(namespace.since_last)
         self.assertTrue(namespace.no_advance)
-        # 未显式传 no_bind 时，默认跟随 scheduled_auto_bind（这里为 True -> no_bind=False）。
-        self.assertFalse(namespace.no_bind)
         expected_no_upload = not config.DRIVE_ENABLED
         self.assertEqual(namespace.no_upload, expected_no_upload)
 
         # 显式布尔值覆盖设置默认值。
         with patch.object(collector, "_run_collection", side_effect=fake_run):
-            onboarding.collect_wechat(no_bind=True, allow_in_test=True)
-        self.assertTrue(captured["namespace"].no_bind)
+            onboarding.collect_wechat(allow_in_test=True)
 
-        # 默认关闭自动绑定时，no_bind 应为 True。
         onboarding.update_settings(scheduled_auto_bind=False)
         with patch.object(collector, "_run_collection", side_effect=fake_run):
             onboarding.collect_wechat(allow_in_test=True)
-        self.assertTrue(captured["namespace"].no_bind)
 
     def test_collect_wechat_returns_clear_chinese_error_on_exception(self):
         onboarding.update_settings(wechat=True)
@@ -197,7 +190,6 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertEqual(namespace.hours, 48)
         self.assertTrue(namespace.no_advance)
         self.assertFalse(namespace.since_last)
-        self.assertTrue(namespace.no_bind)
         self.assertEqual(Path(namespace.config), onboarding.wechat_config_path())
         status, body = handler.send_json.call_args.args
         self.assertEqual(status, 200)
