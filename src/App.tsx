@@ -180,7 +180,7 @@ export function App() {
         <Badge tone={driveTone}><span aria-hidden="true" className={`size-1.5 rounded-pill ${statusDots[driveTone]}`} />Drive {drive}</Badge>
       </div>
       {route.id ? <Button variant="ghost" className="ml-auto" onClick={home}><ArrowLeft className="size-4" />返回聚焦流</Button> : <>
-        <nav className="order-last flex max-w-full items-center gap-1.5 overflow-x-auto rounded-pill border border-[var(--border-hairline)] bg-secondary/90 p-1.5 shadow-paper lg:order-none lg:mx-auto lg:max-w-[44%]" aria-label="卡片分类">
+        <nav className="order-last flex w-full flex-wrap items-center gap-1.5 pt-1" aria-label="卡片分类">
           <Button aria-pressed={category === "@all"} variant={category === "@all" ? "primary" : "ghost"} size="sm"
             className={category !== "@all" ? "border border-[var(--border-hairline)] bg-card/70" : ""} onClick={() => setCategory("@all")}>
             <Layers className="size-3.5" />全部

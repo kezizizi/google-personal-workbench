@@ -27,6 +27,7 @@
 
   --accent-amber-soft: #f7f0dc;      /* 待拍板 / 待核验柔和底色 */
   --accent-amber-text: #7a5c1e;      /* 待拍板 / 待核验文字 */
+  --accent-amber-dot: #d4a437;       /* 待办指示点明黄色 */
 
   /* === 分类卡片柔和梯度底色 === */
   --cat-sage-rgb: 214 232 222;
@@ -103,7 +104,7 @@
   .paper-panel { @apply rounded-panel border border-[var(--border-hairline)] bg-card p-4 shadow-paper transition-all duration-200 sm:p-7; }
   .paper-card { @apply min-w-0 rounded-card border border-[var(--border-hairline)] bg-card p-4 shadow-paper transition-all duration-200 ease-out hover:border-[var(--border-subtle)] hover:shadow-paper-hover sm:p-6; }
   .focus-spotlight {
-    background: linear-gradient(155deg, rgba(var(--accent-sage-soft-rgb) / 0.42) 0%, var(--surface-paper) 34%);
+    background: linear-gradient(155deg, rgba(var(--card-tint-rgb, var(--accent-sage-soft-rgb)) / 0.44) 0%, var(--surface-paper) 38%);
     box-shadow: 0 10px 30px -8px rgba(var(--accent-forest-rgb) / 0.14), var(--shadow-paper);
   }
   .focus-spotlight:hover {
