@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """v0.2.8 回归：手动采集接上与定时任务同一条链条 + 微信记录分片分析。
 
 覆盖：
@@ -40,6 +40,7 @@ import llm_service  # noqa: E402
 import onboarding  # noqa: E402
 import server  # noqa: E402
 import wechat_auto_apply  # noqa: E402
+import wechat_collect_runtime as collect_runtime  # noqa: E402
 
 RUN_STAMP = "2030-01-06_0900"
 RUN_ID = RUN_STAMP
@@ -656,6 +657,91 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
 
         self.assertFalse(ok)
         self.assertEqual(len(calls), 2, "去掉开关只该重试一次，不能一直重试")
+
+    # --- 14. 输入上限：大归档不再被切掉排在前面的大会话 ---------------------
+    def test_a_big_archive_is_no_longer_cut_down_to_the_last_24000_chars(self):
+        text, total = build_log(chats=(("早期大群", 400), ("后期私聊", 40)))
+        self.assertGreater(len(text), 24000, "夹具要跨过旧口径的上限才有意义")
+        self.assertLessEqual(len(text), llm_service.ANALYSIS_INPUT_CHAR_CAP)
+
+        analyzed, truncated = llm_service.analysis_input(text)
+
+        self.assertFalse(truncated)
+        self.assertEqual(len(analyzed), len(text.strip()))
+        # 旧口径「只留最后 24000 字」恰好会把排在正文最前面的大会话整段丢掉。
+        self.assertIn("### 早期大群", analyzed)
+        self.assertIn("### 后期私聊", analyzed)
+        self.assertEqual(total, 440)
+
+    # --- 15. 仅归档会话的正文不交给模型 ------------------------------------
+    def _rule_config(self, names):
+        cfg = config.DATA_DIR / "config" / "wechat-fixture-rules.json"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(json.dumps({
+            "isolated_sessions": [{"chat": name, "subfolder": "fixture-only"} for name in names],
+        }, ensure_ascii=False), encoding="utf-8")
+        self.addCleanup(cfg.unlink, missing_ok=True)
+        patcher = patch.object(onboarding, "wechat_config_path", return_value=cfg)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return cfg
+
+    def _rule_archive(self, chats):
+        text, _ = build_log(chats=chats)
+        path = config.WECHAT_DIR / "fixture_rules_wechat_raw.md"
+        path.write_text(text, encoding="utf-8")
+        self.addCleanup(path.unlink, missing_ok=True)
+        self.addCleanup(server.wechat_proposals_path(path).unlink, missing_ok=True)
+        return path
+
+    def test_archive_only_session_never_reaches_the_model(self):
+        self._rule_config(["只归档的会话"])
+        path = self._rule_archive((("只归档的会话", 3), ("普通群", 3)))
+        prompts = []
+
+        def fake_llm(prompt, timeout=75, **_options):
+            prompts.append(prompt)
+            return True, json.dumps({"proposals": []}, ensure_ascii=False), "fixture"
+
+        with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
+            code, body = self._analyze_via_handler(path)
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body["excluded_sessions"], ["只归档的会话"])
+        joined = "\n".join(prompts)
+        self.assertTrue(joined, "分析应该照常跑普通会话")
+        self.assertIn("普通群", joined)
+        self.assertNotIn("只归档的会话", joined, "仅归档会话的名字和正文都不该进模型")
+        self.assertNotIn("第1条通知", joined)
+        self.assertIn("第4条通知", joined)
+
+    def test_sessions_not_marked_archive_only_are_untouched(self):
+        self._rule_config(["只归档的会话"])
+        path = self._rule_archive((("甲方群", 3), ("乙方群", 3)))
+        prompts = []
+
+        def fake_llm(prompt, timeout=75, **_options):
+            prompts.append(prompt)
+            return True, json.dumps({"proposals": []}, ensure_ascii=False), "fixture"
+
+        with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
+            code, body = self._analyze_via_handler(path)
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body["excluded_sessions"], [])
+        joined = "\n".join(prompts)
+        self.assertIn("甲方群", joined)
+        self.assertIn("乙方群", joined)
+
+    def test_archive_only_names_are_read_from_the_config(self):
+        cfg = self._rule_config(["只归档的会话"])
+        self.assertEqual(collect_runtime.archive_only_labels(cfg), {"只归档的会话"})
+        cfg.write_text(json.dumps({"session_rules": {"wxid_fixture": "archive_only",
+                                                     "wxid_other": "exclude"}},
+                                  ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(collect_runtime.archive_only_labels(cfg), {"wxid_fixture"})
+        cfg.unlink()
+        self.assertEqual(collect_runtime.archive_only_labels(cfg), set())
 
 
 if __name__ == "__main__":

@@ -2162,6 +2162,39 @@ def wechat_proposals_path(raw_path):
     return raw_path.with_name(raw_path.stem + "_proposals.json")
 
 
+_WECHAT_SECTION_RE = re.compile(r"^### (.+?)（\d+ 条）\s*$", re.M)
+
+
+def _strip_archive_only_sections(text, labels):
+    """把「仅归档」会话的正文从送模型的文本里整段拿掉。
+
+    采集侧已经不会把这类会话写进普通归档，但改造之前产出的归档里还带着它们，
+    而分析只看文件路径不看内容——不挡的话，分析一份旧归档就等于把这些会话的
+    原文发给了模型。返回处理后的正文与被剔除的会话名。
+    """
+    if not labels:
+        return text, []
+    marks = list(_WECHAT_SECTION_RE.finditer(text))
+    if not marks:
+        return text, []
+    dropped = []
+    kept = [text[:marks[0].start()]]
+    for index, match in enumerate(marks):
+        end = marks[index + 1].start() if index + 1 < len(marks) else len(text)
+        if match.group(1).strip().casefold() in labels:
+            dropped.append(match.group(1).strip())
+            continue
+        kept.append(text[match.start():end])
+    if not dropped:
+        return text, []
+    stripped = "".join(kept)
+    for name in dropped:
+        # 抬头那张扫描统计表也把名字划掉，避免只是换个地方提它。
+        stripped = re.sub(rf"^\|[^|\n]*\|[ \t]*{re.escape(name)}[ \t]*\|.*$\n?", "",
+                          stripped, flags=re.M)
+    return stripped, dropped
+
+
 def analyze_wechat_log(raw_path, *, progress=None):
     raw_path = raw_path.resolve()
     relative = raw_path.relative_to(WECHAT_DIR.resolve())
@@ -2169,11 +2202,14 @@ def analyze_wechat_log(raw_path, *, progress=None):
             or not raw_path.name.endswith("_wechat_raw.md")):
         raise ValueError("Unknown WeChat collection record.")
     options = {"progress": progress} if progress is not None else {}
-    analyzed = analyze_text_to_proposals(normal_wechat_archive_bytes(raw_path).decode("utf-8", errors="ignore"),
-                                         "微信增量采集记录", **options)
+    text = normal_wechat_archive_bytes(raw_path).decode("utf-8", errors="ignore")
+    text, excluded = _strip_archive_only_sections(text, collect_runtime.archive_only_labels(
+        onboarding.wechat_config_path()))
+    analyzed = analyze_text_to_proposals(text, "微信增量采集记录", **options)
     analyzed["md_path"] = str(raw_path)
     analyzed["run_id"] = wechat_auto_apply.run_id_for(raw_path)
     analyzed["generated_at"] = workbench_now().strftime("%Y-%m-%d %H:%M:%S")
+    analyzed["excluded_sessions"] = excluded
     for index, proposal in enumerate(analyzed.get("proposals") or []):
         proposal["source_key"] = f"{relative.as_posix()}:{index}"
     return analyzed
@@ -2301,6 +2337,8 @@ def _wechat_analysis_summary(raw_path):
         "input_chars": int(stored.get("input_chars") or 0),
         "analyzed_chars": int(stored.get("analyzed_chars") or 0),
         "truncated": bool(stored.get("truncated")),
+        # 只回个数：被跳过的会话名不往外带，界面也不必知道是谁。
+        "excluded_sessions": len(stored.get("excluded_sessions") or []),
         "chunk_failures": [{"chunk": int(row.get("chunk") or 0), "reason": str(row.get("reason") or ""),
                             "kind": str(row.get("kind") or "other")}
                            for row in (stored.get("chunk_failures") or []) if isinstance(row, dict)],

@@ -24,7 +24,7 @@ type ArchiveAnalysis = {
   ok: boolean; status: string; model_used: string; generated_at: string;
   chunks: { total?: number; succeeded?: number; failed?: number };
   unprocessed_chunks: number; incomplete_reason: string;
-  input_chars: number; analyzed_chars: number; truncated: boolean;
+  input_chars: number; analyzed_chars: number; truncated: boolean; excluded_sessions: number;
   chunk_failures: { chunk: number; reason: string; kind: string }[];
   proposals: { summary: string; kind: string; mode: string; container_name: string;
     due_at: string; start_at: string; goal: string }[];
@@ -93,6 +93,7 @@ function ArchiveDetailView({ detail }: { detail: ArchiveDetail }) {
       {analysis ? <>
         <p className="text-xs text-slate">{coverageText(analysis)}</p>
         {analysis.truncated && <p className="text-xs text-clay">归档共 {analysis.input_chars} 字，本轮只把最近 {analysis.analyzed_chars} 字交给了模型。</p>}
+        {!!analysis.excluded_sessions && <p className="text-xs text-slate">按「仅归档」规则跳过了 {analysis.excluded_sessions} 个会话的正文，没有交给模型。</p>}
         {!!analysis.chunk_failures.length && <ul className="list-disc pl-5 text-xs text-clay">
           {analysis.chunk_failures.map(row => <li key={row.chunk}>{`第 ${row.chunk} 个分片：${uiText(row.reason)}`}</li>)}
         </ul>}

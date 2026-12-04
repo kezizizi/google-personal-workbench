@@ -599,7 +599,7 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
 # --- 候选卡分析：分片 / 重试 / 合并 ---------------------------------------
 # 一轮采集记录可能有好几万字，一次性塞进一个请求会把主力模型拖到超时。
 # 这里按消息边界切片，逐片分析，最后合并去重。
-ANALYSIS_INPUT_CHAR_CAP = 24000      # 单轮分析的输入上限（沿用 v0.2.7 口径，只留最近的部分）
+ANALYSIS_INPUT_CHAR_CAP = 100000     # 单轮分析的输入上限（分片本身已经限长，这里只防极端大包）
 ANALYSIS_CHUNK_MAX_CHARS = 3000      # 单片正文字符上限
 ANALYSIS_CHUNK_MAX_MESSAGES = 20     # 单片消息条数上限
 ANALYSIS_CHUNK_MAX_ATTEMPTS = 3      # 单片最多尝试几次（含第一次）
@@ -631,8 +631,9 @@ def analysis_budget_seconds(chunks: int) -> int:
 def analysis_input(source_text: str, *, manual: bool = False) -> Tuple[str, bool]:
     """分析实际交给模型的那段正文，以及它是否被输入上限截断。
 
-    截断是沿用的既有口径（只留最近的部分），但调用方需要知道发生了截断，
-    否则界面会把「这份归档分析了 24k / 43k 字」说成「整份都分析了」。
+    上限是给极端大包兜底的（分片本身已经限长），不再默认丢掉整段会话：
+    旧口径只留 24000 字，而归档正文是按会话排的，被切掉的恰好常常是排在最
+    前面的几个大会话。截断仍然如实上报，界面不会把「只分析了多少」说成整份。
     """
     text = (source_text or "").strip()
     if manual or len(text) <= ANALYSIS_INPUT_CHAR_CAP:
