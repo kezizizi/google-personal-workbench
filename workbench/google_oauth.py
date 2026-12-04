@@ -539,13 +539,20 @@ def tasks(args):
         for item in tasklists:
             for task in list_items("tasks", "/lists/" + url.quote(item["id"], safe="") + "/tasks",
                                    task_params):
+                status = task.get("status") or "needsAction"
+                if status == "completed" and not show_completed:
+                    continue
                 due = task.get("due", "")[:10]
                 gap = (dt.date.fromisoformat(due) - today).days if due else None
-                if gap is not None and gap > int(flags["--days"]):
+                if status != "completed" and gap is not None and gap > int(flags["--days"]):
                     continue
-                bucket = ("no_due" if gap is None else "overdue" if gap < 0 else "today" if gap == 0
+                bucket = ("completed" if status == "completed" else
+                          "no_due" if gap is None else "overdue" if gap < 0 else "today" if gap == 0
                           else "next_48h" if gap <= 2 else "within_14d")
-                buckets.setdefault(bucket, []).append(dict(task, list_id=item["id"], list_title=item["title"], due_date=due))
+                buckets.setdefault(bucket, []).append(dict(
+                    task, list_id=item["id"], list_title=item["title"], due_date=due,
+                    status=status, completed=task.get("completed") or "",
+                    updated=task.get("updated") or ""))
         return {"buckets": buckets}
     ref = flags["--list"]
     preferred = (settings().get("google") or {}).get("tasks")

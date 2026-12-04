@@ -461,12 +461,24 @@ def cmd_tasks(data_dir: Path, list_ref: Optional[str], include_completed: bool, 
     return 0
 
 
-def cmd_upcoming(data_dir: Path, days: int, include_no_due: bool, as_json: bool, list_ids=()) -> int:
+def _parse_api_time(value: Optional[str]) -> Optional[dt.datetime]:
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        return dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def cmd_upcoming(data_dir: Path, days: int, include_no_due: bool, as_json: bool, list_ids=(),
+                 show_completed: bool = False, updated_min: Optional[str] = None) -> int:
     token = get_valid_access_token(data_dir)
     lists = fetch_tasklists(token)
     if list_ids:
         lists = [row for row in lists if row["id"] in list_ids]
     today = dt.date.today()
+    updated_after = _parse_api_time(updated_min)
 
     buckets: Dict[str, List[Dict[str, Any]]] = {
         "overdue": [],
@@ -474,10 +486,22 @@ def cmd_upcoming(data_dir: Path, days: int, include_no_due: bool, as_json: bool,
         "next_48h": [],
         f"within_{days}d": [],
         "no_due": [],
+        "completed": [],
     }
-    for lst, tasks in _fetch_lists_tasks_parallel(token, lists, include_completed=False):
+    for lst, tasks in _fetch_lists_tasks_parallel(token, lists, include_completed=show_completed):
         for t in tasks:
-            bucket, due_date = classify_due(t.get("due"), today, days)
+            status = t.get("status") or "needsAction"
+            if status == "completed" and not show_completed:
+                continue
+            updated = t.get("updated") or ""
+            if updated_after is not None:
+                changed_at = _parse_api_time(updated)
+                if changed_at is None or changed_at < updated_after:
+                    continue
+            if status == "completed":
+                bucket, due_date = "completed", ((t.get("due") or "")[:10] or None)
+            else:
+                bucket, due_date = classify_due(t.get("due"), today, days)
             if bucket == "later":
                 continue
             if bucket == "no_due" and not include_no_due:
@@ -489,6 +513,9 @@ def cmd_upcoming(data_dir: Path, days: int, include_no_due: bool, as_json: bool,
                 "title": t.get("title"),
                 "due_date": due_date,
                 "notes": t.get("notes"),
+                "status": status,
+                "completed": t.get("completed") or "",
+                "updated": updated,
             })
 
     for k in buckets:
@@ -615,6 +642,10 @@ def main() -> int:
     p_up = sub.add_parser("upcoming", help="汇总逾期/今日/48h/N天内未完成任务")
     p_up.add_argument("--days", type=int, default=7)
     p_up.add_argument("--include-no-due", action="store_true")
+    p_up.add_argument("--show-completed", action="store_true",
+                      help="同时返回已完成任务（单独放在 completed 分组）")
+    p_up.add_argument("--updated-min", default=None,
+                      help="仅返回该 ISO 时间之后更新的任务")
     p_up.add_argument("--list-id", action="append", default=[])
     p_up.add_argument("--json", action="store_true")
 
@@ -653,7 +684,8 @@ def main() -> int:
         if args.cmd == "tasks":
             return cmd_tasks(data_dir, args.list, args.include_completed, args.json)
         if args.cmd == "upcoming":
-            return cmd_upcoming(data_dir, args.days, args.include_no_due, args.json, args.list_id)
+            return cmd_upcoming(data_dir, args.days, args.include_no_due, args.json, args.list_id,
+                                show_completed=args.show_completed, updated_min=args.updated_min)
         if args.cmd == "add":
             return cmd_add(data_dir, args.list, args.title, args.due, args.notes)
         if args.cmd == "complete":

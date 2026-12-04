@@ -1,4 +1,5 @@
 """Isolated collection status and lock regressions."""
+import argparse
 import datetime as dt
 import json
 import os
@@ -478,6 +479,43 @@ class CollectionStatusTests(unittest.TestCase):
         self.assertEqual(handler.send_json.call_args.args[0], 200)
         for field in ("run_id", "stage", "stages", "last_progress_at", "progress"):
             self.assertEqual(after[field], before[field])
+
+    def test_upload_skips_without_drive_folders_and_keeps_later_stages(self):
+        cfg = self.root / "wechat-no-drive.json"
+        cfg.write_text(json.dumps({
+            "enabled": True, "cli_path": sys.executable, "sessions": ["A"],
+            "dynamic_groups": {"enabled": False}, "dynamic_context": {"enabled": False},
+            "attachments": {"enabled": False},
+        }), encoding="utf-8")
+        args = argparse.Namespace(config=str(cfg), hours=1, since_last=False, no_upload=False,
+                                  no_advance=False, no_bind=True, cli_path=sys.executable)
+        self.inbox.mkdir(parents=True, exist_ok=True)
+
+        with patch.object(collector, "INBOX_DIR", self.inbox), \
+                patch.object(collector, "WATERMARK_PATH", self.inbox / "_watermark.json"), \
+                patch.object(collector, "ATTACHMENTS_LEDGER_PATH", self.inbox / "_attachments_ledger.json"), \
+                patch.object(collector, "fetch_recent_sessions", return_value=([], None)), \
+                patch.object(collector, "fetch_chat_history", return_value={
+                    "ok": True, "chat": "A", "count": 1, "messages": ["fixture"], "error": ""}), \
+                patch.object(collector, "collect_attachments_for_tiers", return_value=[]), \
+                patch.object(collector, "resolve_gdrive_bin", return_value="gdrive"), \
+                patch.object(collector, "upload_to_drive") as upload, \
+                patch.object(config, "GOOGLE_ENABLED", True), \
+                patch.object(config, "GOOGLE_CONFIG_ERROR", ""):
+            with runtime.track("manual"):
+                code = collector._run_collection(args)
+
+        self.assertEqual(code, 0)
+        upload.assert_not_called()
+        record = runtime.status()["recent_runs"][0]
+        stages = {stage["stage"]: stage for stage in record["stages"]}
+        self.assertEqual(record["state"], "success")
+        self.assertEqual(stages["upload"]["state"], "skipped")
+        self.assertEqual(stages["binding"]["state"], "skipped")
+        self.assertEqual(stages["watermark"]["state"], "success")
+        self.assertNotIn("upload", [name for name, stage in stages.items()
+                                    if stage["state"] in {"failed", "partial"}])
+        self.assertTrue((self.inbox / "_watermark.json").is_file())
 
     def test_scheduled_partial_collection_and_follow_up(self):
         cfg = self.root / "wechat.json"

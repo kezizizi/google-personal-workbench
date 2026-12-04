@@ -891,6 +891,14 @@ def isolated_archive_dir(subfolder, protected):
     return destination
 
 
+def resolve_drive_folders(cfg: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """Return ``(wechat_inbox, attachments_inbox)`` from either config shape."""
+    drive_folders = cfg.get("drive_folders") if isinstance(cfg.get("drive_folders"), dict) else {}
+    drive_ids = cfg.get("drive_ids") if isinstance(cfg.get("drive_ids"), dict) else {}
+    return (drive_folders.get("wechat_inbox") or drive_ids.get("wechat_inbox"),
+            drive_folders.get("attachments_inbox") or drive_ids.get("attachments_inbox"))
+
+
 def _run_collection(args: argparse.Namespace) -> int:
 
     cfg = load_json(Path(args.config))
@@ -1056,15 +1064,22 @@ def _run_collection(args: argparse.Namespace) -> int:
     runtime.begin("upload")
     upload_status = "skipped (--no-upload)"
     upload_ok = True
+    upload_skipped = args.no_upload
     att_upload_folder_id: Optional[str] = None
+    wechat_inbox, attachments_inbox = resolve_drive_folders(cfg)
     if not args.no_upload:
-        gdrive_bin = resolve_gdrive_bin(cfg.get("gdrive_bin"))
-        if not gdrive_bin:
+        gdrive_bin = resolve_gdrive_bin(cfg.get("gdrive_bin")) if wechat_inbox else None
+        if not wechat_inbox:
+            upload_skipped = True
+            upload_status = "skipped: 未配置微信 Drive 目录，已跳过上传"
+            runtime.skip("upload", reason="未配置微信 Drive 目录，已跳过上传")
+            print("WARN: 未配置微信 Drive 目录，已跳过上传", file=sys.stderr)
+        elif not gdrive_bin:
             upload_ok = False
             upload_status = "failed: gdrive CLI not found in PATH"
             errors.append(upload_status)
         else:
-            folder_id = cfg["drive_folders"]["wechat_inbox"]
+            folder_id = wechat_inbox
             ok, out = upload_to_drive(gdrive_bin, md_path, folder_id)
             upload_ok = ok
             upload_status = out if ok else f"failed: {out}"
@@ -1085,7 +1100,7 @@ def _run_collection(args: argparse.Namespace) -> int:
                     upload_ok = False
                     errors.append(f"Isolated Drive upload failed ({iso_out['chat']}): {iso_msg}")
 
-            att_root = cfg["drive_folders"].get("attachments_inbox")
+            att_root = attachments_inbox
             if att_records and att_root:
                 ledger = load_json(ATTACHMENTS_LEDGER_PATH) if ATTACHMENTS_LEDGER_PATH.exists() else {"files": {}, "date_folders": {}}
                 date_str = end_dt.strftime("%Y-%m-%d")
@@ -1131,6 +1146,8 @@ def _run_collection(args: argparse.Namespace) -> int:
 
     if args.no_upload:
         runtime.complete("skipped")
+    elif upload_skipped:
+        pass
     elif not upload_ok:
         runtime.complete("failed", error_detail=errors[-1])
 

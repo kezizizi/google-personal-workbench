@@ -157,9 +157,10 @@ def load_remote_cache_from_disk() -> None:
             )
             td = g.get("tasks_data")
             if isinstance(td, dict):
+                items = _normalize_task_items(list(td.get("items") or []))
                 GOOGLE_CACHE["tasks_data"] = {
-                    "counts": dict(td.get("counts") or {}),
-                    "items": list(td.get("items") or []),
+                    "counts": _recompute_task_counts(items),
+                    "items": items,
                 }
             tokens = g.get("sync_tokens")
             if isinstance(tokens, dict):
@@ -213,6 +214,21 @@ def get_cached_google_data() -> Tuple[List[Dict[str, Any]], Dict[str, Any], List
     return events, tasks_data, warnings, fetched_at
 
 
+def _task_is_completed(task: Dict[str, Any]) -> bool:
+    return isinstance(task, dict) and str(task.get("status") or "").strip().lower() in {"completed", "done"}
+
+
+def _normalize_task_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep completed tasks for card reconciliation but out of active buckets."""
+    normalized: List[Dict[str, Any]] = []
+    for task in items:
+        row = dict(task) if isinstance(task, dict) else task
+        if isinstance(row, dict) and _task_is_completed(row):
+            row["bucket"] = "completed"
+        normalized.append(row)
+    return normalized
+
+
 def _recompute_task_counts(items: List[Dict[str, Any]]) -> Dict[str, int]:
     counts: Dict[str, int] = {
         "overdue": 0,
@@ -223,7 +239,11 @@ def _recompute_task_counts(items: List[Dict[str, Any]]) -> Dict[str, int]:
         "no_due": 0,
     }
     for t in items:
+        if _task_is_completed(t):
+            continue
         b = str(t.get("bucket") or "no_due")
+        if b in {"completed", "done"}:
+            continue
         counts[b] = counts.get(b, 0) + 1
     return counts
 
@@ -331,11 +351,14 @@ def patch_google_cache_item_update(
                     if due_at is not None:
                         bucket, due_d = _bucket_for_due_date(due_at)
                         t["due_date"] = due_d
-                        t["bucket"] = bucket
+                        t["bucket"] = "completed" if t.get("status") == "completed" else bucket
                     if status:
                         t["status"] = status
                         if status != "completed":
                             t["completed_at"] = ""
+                            t["bucket"] = _bucket_for_due_date(t.get("due_date"))[0]
+                        else:
+                            t["bucket"] = "completed"
                     changed = True
             if changed:
                 td["counts"] = _recompute_task_counts(items)
@@ -359,7 +382,7 @@ def patch_google_cache_item_add(kind: str, item: Dict[str, Any], *, update: bool
             items = td.setdefault("items", [])
             container_field = "list_id"
             bucket, due_d = _bucket_for_due_date(row.get("due_date"))
-            row["bucket"] = row.get("bucket") or bucket
+            row["bucket"] = "completed" if _task_is_completed(row) else (row.get("bucket") or bucket)
             if due_d is not None:
                 row["due_date"] = due_d
         existing = next((entry for entry in items if entry.get("id") == row["id"]
@@ -1552,7 +1575,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                     try:
                         raw_t = json.loads(out)
                         flat_items: List[Dict[str, Any]] = []
-                        for raw_bucket in ["overdue", "today", "next_48h", "within_14d", "within_7d", "no_due"]:
+                        for raw_bucket in ["overdue", "today", "next_48h", "within_14d", "within_7d", "no_due", "completed"]:
                             for t in raw_t.get("buckets", {}).get(raw_bucket, []):
                                 ltitle = t.get("list_title") or "我的任务"
                                 due_d = t.get("due_date")
@@ -1563,9 +1586,10 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                                         bucket = "within_7d" if delta <= 7 else "within_14d"
                                     except Exception:
                                         pass
+                                completed = t.get("status") == "completed"
                                 flat_items.append({
                                     "kind": "task",
-                                    "bucket": bucket,
+                                    "bucket": "completed" if completed else bucket,
                                     "id": t.get("id"),
                                     "list_id": t.get("list_id"),
                                     "list_title": ltitle,
@@ -1651,6 +1675,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
             tasks.extend(t for t in GOOGLE_CACHE["tasks_data"]["items"]
                          if t.get("_added_at", 0) >= now and t["id"] not in task_ids)
             tasks_data["counts"] = _recompute_task_counts(tasks)
+            tasks_data["items"] = _normalize_task_items(tasks)
             GOOGLE_CACHE["fetched_at"] = time.time()
             GOOGLE_CACHE["calendar_events"] = events
             GOOGLE_CACHE["calendar_fetch_status"] = calendar_fetch_status

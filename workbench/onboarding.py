@@ -17,6 +17,7 @@ import urllib.request
 from urllib.parse import urlsplit
 from ctypes import wintypes
 from pathlib import Path
+from zoneinfo import ZoneInfoNotFoundError
 
 from agent_catalog import (
     AGENT_COMMANDS,
@@ -122,9 +123,9 @@ def settings(*, include_env=True):
         else:
             value = {}
         result = {**defaults, **value}
-        for key in ("brief_mode", "brief_time", "owner_name"):
+        for key in ("brief_mode", "brief_time", "owner_name", "time_zone"):
             if key not in value:
-                result[key] = WORKBENCH_CONFIG.get(key, "")
+                result[key] = WORKBENCH_CONFIG.get(key, "auto" if key == "time_zone" else "")
         result["google_enabled"] = GOOGLE_ENABLED
         result["drive_enabled"] = DRIVE_ENABLED
         result.pop("orca", None)  # Retire the setting when reading older profiles.
@@ -930,7 +931,10 @@ def save_step(step, body):
                 if not isinstance(name, str) or not name or len(name) > 100:
                     raise ValueError("请选择有效时区。")
                 if key != "time_zone" or name != "auto":
-                    named_time_zone(name)
+                    try:
+                        named_time_zone(name)
+                    except (ZoneInfoNotFoundError, KeyError, ValueError, OSError):
+                        raise ValueError("请选择有效时区。") from None
                 if current.get(key) != name:
                     changes[key] = name
             if changes:

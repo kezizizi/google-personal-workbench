@@ -277,7 +277,7 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
   const toast = useToast();
   const sources: Source[] = [...overview.calendar_events.map(source => ({ ...source, kind: "event" as const })),
     ...overview.tasks.items.map(source => ({ ...source, kind: "task" as const }))];
-  const unbound = sources.filter(source => !source.bound_project_id && source.status !== "done");
+  const unbound = sources.filter(source => !source.bound_project_id && source.status !== "done" && source.status !== "completed");
   const archivedEvents = unbound.filter(source => source.kind === "event" && isPastSource(source));
   const sourceSortKey = (s: Source) => (s.raw_start || s.sort_ts || s.due_date || s.date || "9999-99-99").trim();
   const pending = unbound
@@ -330,7 +330,8 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
     <div className="grid gap-2.5">
       {pending.map(source => {
         const isTask = source.kind === "task";
-        const overdue = isTask && isPastSource(source);
+        const isCompleted = source.status === "done" || source.status === "completed";
+        const overdue = isTask && !isCompleted && isPastSource(source);
         const rawDate = source.raw_start || source.sort_ts || source.due_date || source.date;
         const rawEnd = source.raw_end || source.end_at;
         const { month, day, time } = calendarParts(rawDate, isTask ? undefined : rawEnd);
