@@ -21,6 +21,7 @@ from collect_deadline import CollectionTimeout, TIMEOUT_DETAIL, TIMEOUT_ERROR_CO
 from config import DATA_DIR, RUNTIME_DIR, WECHAT_DIR
 from config_kernel import _expand_path, resolve_wechat_child
 from storage import atomic_write_json, load_json, safe_wechat_file
+import wechat_rules
 from wechat_diagnostics import configured_private_values, private_values, redact_error
 
 STAGES = {
@@ -56,26 +57,27 @@ def collection_enabled(document, preferences):
     return document.get("enabled", preferences.get("wechat")) is True
 
 
-def archive_only_labels(config_path):
-    """被配置成「仅归档」的会话名，用来把它们的正文挡在模型之外。
+def off_model_labels(config_path):
+    """不该进模型的会话名：规则里被定为「仅归档」或「不采集」的那些。
 
-    采集时这些会话写进隔离目录、不进普通归档；但改造之前采集的归档里仍然
-    带着它们的正文，而分析只看文件路径、不看内容。名额来自配置的
-    `isolated_sessions[].chat`（按显示名）与 `session_rules` 里值为
-    `archive_only` 的会话名。
+    采集时这两类会话都不进普通归档；但改造之前采集的归档里仍然带着它们，
+    而分析只看文件路径、不看内容。名单取 `wechat_rules.effective_rules`
+    ——那是会话规则唯一的真相来源，新的三态规则与旧的设置组都由它翻译。
+
+    归档正文里只有会话名，没有用户名，所以只认按名字的规则；按 ID 或关键
+    词写的规则在归档这一层判断不了，这里不猜。
     """
     try:
         document = load_json(config_path) if Path(config_path).is_file() else {}
     except (OSError, ValueError):
         return set()
-    if not isinstance(document, dict):
+    try:
+        rules = wechat_rules.effective_rules(document)
+    except ValueError:
         return set()
-    names = {row.get("chat") for row in document.get("isolated_sessions") or []
-             if isinstance(row, dict)}
-    rules = document.get("session_rules")
-    if isinstance(rules, dict):
-        names |= {name for name, rule in rules.items() if rule == "archive_only"}
-    return {str(name).strip().casefold() for name in names if str(name or "").strip()}
+    return {rule["value"].strip().casefold() for rule in rules
+            if rule.get("match") == "name" and rule.get("action") in ("archive_only", "exclude")
+            and rule.get("value", "").strip()}
 
 
 def _admit(config_path, preferences):

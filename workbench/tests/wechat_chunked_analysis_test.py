@@ -733,15 +733,18 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertIn("甲方群", joined)
         self.assertIn("乙方群", joined)
 
-    def test_archive_only_names_are_read_from_the_config(self):
+    def test_off_model_names_come_from_the_one_rule_model(self):
         cfg = self._rule_config(["只归档的会话"])
-        self.assertEqual(collect_runtime.archive_only_labels(cfg), {"只归档的会话"})
-        cfg.write_text(json.dumps({"session_rules": {"wxid_fixture": "archive_only",
-                                                     "wxid_example7": "exclude"}},
-                                  ensure_ascii=False), encoding="utf-8")
-        self.assertEqual(collect_runtime.archive_only_labels(cfg), {"wxid_fixture"})
+        self.assertEqual(collect_runtime.off_model_labels(cfg), {"只归档的会话"})
+        # 三态规则（新写法）与旧的 isolated_sessions（现场那份配置的写法）都要认。
+        cfg.write_text(json.dumps({"rules": [
+            {"match": "name", "value": "不采集的会话", "scope": "private", "action": "exclude"},
+            {"match": "name", "value": "照常采集的会话", "scope": "private", "action": "collect"},
+            {"match": "keyword", "value": "外卖|福利群", "scope": "group", "action": "exclude"},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(collect_runtime.off_model_labels(cfg), {"不采集的会话"})
         cfg.unlink()
-        self.assertEqual(collect_runtime.archive_only_labels(cfg), set())
+        self.assertEqual(collect_runtime.off_model_labels(cfg), set())
 
 
 if __name__ == "__main__":
