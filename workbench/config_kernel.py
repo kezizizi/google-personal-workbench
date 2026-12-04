@@ -28,6 +28,7 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
     "wechat.json": {
         "enabled": False, "cli_path": "", "sessions": [],
         "exclude_group_keywords": [], "protected_subtrees": [],
+        "rules": [], "sources": {"groups": True, "private": True},
         "attachments": {"enabled": False},
         "drive_folders": {},
         "schedule_mode": "manual", "interval_hours": 2, "fixed_times": [],
@@ -51,7 +52,8 @@ def wechat_session_rules(value):
         raise ConfigError("微信会话规则格式无效。")
     for username, rule in value.items():
         if (not isinstance(username, str) or not username.strip() or len(username) > 256
-                or any(ord(ch) < 32 for ch in username) or rule not in ("archive_only", "exclude")):
+                or any(ord(ch) < 32 for ch in username)
+                or rule not in ("collect", "archive_only", "exclude")):
             raise ConfigError("微信会话规则格式无效。")
     return dict(value)
 
@@ -258,6 +260,23 @@ def _validate(name: str, value: Any, data_dir: Path) -> Dict[str, Any]:
             data_dir / "02_inbox" / "wechat", merged["protected_subtrees"])
         if "session_rules" in merged:
             merged["session_rules"] = wechat_session_rules(merged["session_rules"])
+        from wechat_rules import effective_rules, normalize_rules
+
+        if "rules" in value:
+            try:
+                merged["rules"] = normalize_rules(value.get("rules"))
+            except ValueError as exc:
+                raise ConfigError(f"wechat.json: {exc}") from exc
+        else:
+            # Older files describe the same decisions through the dynamic_groups /
+            # dynamic_context settings; translate them once, on read.
+            merged["rules"] = effective_rules(merged)
+        sources = merged.get("sources")
+        if not isinstance(sources, dict) or not all(
+                isinstance(sources.get(key, True), bool) for key in ("groups", "private")):
+            raise ConfigError("wechat.json: sources must hold boolean groups and private")
+        merged["sources"] = {"groups": bool(sources.get("groups", True)),
+                             "private": bool(sources.get("private", True))}
         # Only treat schedule_mode as authoritative when it was written. A
         # legacy file may still carry frequency/custom_* without the new key.
         schedule_source = merged if "schedule_mode" in value else {**merged, "schedule_mode": ""}
