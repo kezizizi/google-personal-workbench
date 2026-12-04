@@ -641,13 +641,14 @@ def analysis_input(source_text: str, *, manual: bool = False) -> Tuple[str, bool
     return text[-ANALYSIS_INPUT_CHAR_CAP:], True
 
 
-def split_log_chunks(source_text: str, *, manual: bool = False) -> List[str]:
+def split_log_chunks(source_text: str, *, manual: bool = False, prepared: bool = False) -> List[str]:
     """把一份采集记录切成若干片，每片不超过设定的字符数与消息条数。
 
     切点落在消息行与标题行的边界上，不把一个会话的一份通知劈成两半；
     采集记录开头的窗口说明作为公共抬头，每片都带上，让模型知道这批消息的时间范围。
+    `prepared` 表示调用方已经做过 analysis_input，不要再做一遍。
     """
-    text, _ = analysis_input(source_text, manual=manual)
+    text = source_text if prepared else analysis_input(source_text, manual=manual)[0]
     if not text:
         return []
     lines = text.splitlines()
@@ -925,14 +926,24 @@ def analyze_text_to_proposals(source_text: str, source_label: str, *, progress=N
     `incomplete_reason`，不再抛出去把整轮结果一起丢掉。
     """
     manual = source_label == "手动粘贴文本"
-    input_text, truncated = analysis_input(source_text, manual=manual)
-    chunks = split_log_chunks(source_text, manual=manual)
+    prepared, truncated = analysis_input(source_text, manual=manual)
+    chunks = split_log_chunks(prepared, manual=manual, prepared=True)
+    coverage = {"input_chars": len(prepared), "archive_chars": len((source_text or "").strip()),
+                "analyzed_chars": len(prepared), "truncated": truncated}
+    # 分析自己按片数收紧预算，但收紧只在这一轮分片内有效：整条采集链上后面还有
+    # 自动落地与简报，它们的额度不该被一份小归档的分析改掉。
+    outer_deadline = collect_deadline.deadline.get()
     collect_deadline.limit(analysis_budget_seconds(len(chunks)))
+    try:
+        return _analyze_chunks(chunks, source_label, progress, coverage)
+    finally:
+        collect_deadline.deadline.set(outer_deadline)
+
+
+def _analyze_chunks(chunks, source_label, progress, coverage):
     collect_runtime.set_progress("chunks", len(chunks))
     if progress is not None:
         progress(0, len(chunks), 0)
-    coverage = {"input_chars": len((source_text or "").strip()),
-                "analyzed_chars": len(input_text), "truncated": truncated}
     if not chunks:
         return {
             "ok": False, "status": "failed", "proposals": [],

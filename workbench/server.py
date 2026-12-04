@@ -1585,11 +1585,24 @@ def _normalize_brief_sections(raw: str) -> str:
     return "\n\n".join(rendered) + "\n"
 
 
+def _archive_text_for_model(raw_path):
+    """一份归档里可以交给模型的正文：仅归档/不采集会话整段剔除。
+
+    写信箱摘要（简报）和分析走同一条路：两份都是从归档原文里取字，只保护
+    其中一处等于没保护。返回剔除后的正文、被剔除的会话名、以及归档这层判断
+    不了的规则条数。
+    """
+    text = normal_wechat_archive_bytes(raw_path).decode("utf-8", errors="replace")
+    labels, unresolved = collect_runtime.off_model_rules(onboarding.wechat_config_path())
+    stripped, excluded = _strip_archive_only_sections(text, labels)
+    return stripped, excluded, unresolved
+
+
 def _latest_wechat_excerpt():
     files = recent_wechat_files(WECHAT_DIR, "*_wechat_raw.md")
     if not files:
         return ""
-    text = normal_wechat_archive_bytes(files[0]).decode("utf-8", errors="replace")
+    text, _, _ = _archive_text_for_model(files[0])
     return text if len(text) <= 5000 else text[-5000:].partition("\n")[2]
 
 
@@ -2287,20 +2300,19 @@ def analyze_wechat_log(raw_path, *, progress=None):
             or not raw_path.name.endswith("_wechat_raw.md")):
         raise ValueError("Unknown WeChat collection record.")
     options = {"progress": progress} if progress is not None else {}
-    text = normal_wechat_archive_bytes(raw_path).decode("utf-8", errors="ignore")
-    text, excluded = _strip_archive_only_sections(text, collect_runtime.off_model_labels(
-        onboarding.wechat_config_path()))
+    text, excluded, unresolved = _archive_text_for_model(raw_path)
     analyzed = analyze_text_to_proposals(text, "微信增量采集记录", **options)
     analyzed["md_path"] = str(raw_path)
     analyzed["run_id"] = wechat_auto_apply.run_id_for(raw_path)
     analyzed["generated_at"] = workbench_now().strftime("%Y-%m-%d %H:%M:%S")
     analyzed["excluded_sessions"] = excluded
+    analyzed["unresolved_off_model_rules"] = unresolved
     for index, proposal in enumerate(analyzed.get("proposals") or []):
         proposal["source_key"] = f"{relative.as_posix()}:{index}"
     return analyzed
 
 
-_WECHAT_WINDOW_LINE = re.compile(r"\*\*实际窗口\*\*：`([^`]+)`\s*~\s*`([^`]+)`")
+_WECHAT_WINDOW_LINE = re.compile(r"\*\*实际窗口\*\*：`([^`]+)`\s*~\s*`([^`]+)`(?:（跨度 ([\d.]+) 小时）)?")
 _WECHAT_NOMINAL_LINE = re.compile(r"\*\*标称窗口\*\*：`([^`]+)`\s*~\s*`([^`]+)`")
 _WECHAT_COUNT_LINE = re.compile(r"\*\*消息总数\*\*：(\d+)")
 _WECHAT_BACKFILL_LINE = re.compile(r"\*\*补扫触发\*\*：(是|否)")
@@ -2312,6 +2324,8 @@ def _wechat_archive_header(text):
     found = {}
     if match := _WECHAT_WINDOW_LINE.search(head):
         found["start"], found["end"] = match.group(1), match.group(2)
+        if match.group(3):
+            found["hours"] = float(match.group(3))
     if match := _WECHAT_NOMINAL_LINE.search(head):
         found["nominal_start"], found["nominal_end"] = match.group(1), match.group(2)
     if match := _WECHAT_COUNT_LINE.search(head):
@@ -2421,9 +2435,11 @@ def _wechat_analysis_summary(raw_path):
         "incomplete_reason": str(stored.get("incomplete_reason") or ""),
         "input_chars": int(stored.get("input_chars") or 0),
         "analyzed_chars": int(stored.get("analyzed_chars") or 0),
+        "archive_chars": int(stored.get("archive_chars") or 0),
         "truncated": bool(stored.get("truncated")),
         # 只回个数：被跳过的会话名不往外带，界面也不必知道是谁。
         "excluded_sessions": len(stored.get("excluded_sessions") or []),
+        "unresolved_off_model_rules": int(stored.get("unresolved_off_model_rules") or 0),
         "chunk_failures": [{"chunk": int(row.get("chunk") or 0), "reason": str(row.get("reason") or ""),
                             "kind": str(row.get("kind") or "other")}
                            for row in (stored.get("chunk_failures") or []) if isinstance(row, dict)],
