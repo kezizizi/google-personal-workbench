@@ -570,16 +570,27 @@ def save_wechat_filters(body, cli_path=None, schedule=None):
     atomic_write_json(cfg_path, doc)
 
 
-def configure_wechat_drive(body):
-    from wechat_drive import choose_folder
+def ensure_drive_layout():
+    """Create the standard Personal_Workbench tree once Drive is connected."""
+    if not GOOGLE_KERNEL_CONFIG.get("enabled") or not GOOGLE_KERNEL_CONFIG.get("drive", {}).get("enabled"):
+        return {"ok": False, "reason": "drive_disabled"}
+    try:
+        import drive_layout
+        return drive_layout.ensure_layout()
+    except Exception as exc:  # noqa: BLE001 - 连接成功但目录没建好时仍要让用户进得去
+        logging.getLogger(__name__).warning("Drive layout setup failed: %s", exc)
+        return {"ok": False, "reason": "layout_failed"}
 
-    folder_id = body.get("folder_id", "")
-    if not isinstance(folder_id, str):
-        raise ValueError("请输入有效的 Drive 文件夹 ID。")
-    folder = choose_folder(folder_id.strip())
+
+def configure_wechat_drive(body=None):
+    """Point the WeChat archive at the standard Drive location for this installation."""
+    from wechat_drive import resolve_archive_folder
+
     path = wechat_config_path()
     document = load_json(path) if path.is_file() else {}
+    folder = resolve_archive_folder(document)
     folders = dict(document.get("drive_folders") or document.get("drive_ids") or {})
+    folders["root"] = folder["root"]
     folders["wechat_inbox"] = folder["id"]
     atomic_write_json(path, {**document, "drive_folders": folders})
     return folder
@@ -798,6 +809,8 @@ def save_step(step, body):
                                     drive_enabled=changes.get("drive_enabled"))
             changes["google_enabled"] = GOOGLE_KERNEL_CONFIG["enabled"]
             changes["drive_enabled"] = GOOGLE_KERNEL_CONFIG["drive"]["enabled"]
+            if changes["drive_enabled"]:
+                ensure_drive_layout()
         if changes:
             update_settings(**changes)
         return changes
@@ -1056,7 +1069,7 @@ def generate_for_route(kind, prompt):
     return generate_for_provider(row.get("agent"), row.get("model"), prompt)
 
 
-def collect_wechat(*, hours=None, since_last=False, no_advance=False, no_bind=None,
+def collect_wechat(*, hours=None, since_last=False, no_advance=False,
                    allow_in_test=False, trigger="manual", follow_up=None, on_result=None, run_id=None):
     """Run the in-process collector with this installation's configuration."""
     cfg_path = wechat_config_path()
@@ -1068,10 +1081,9 @@ def collect_wechat(*, hours=None, since_last=False, no_advance=False, no_bind=No
         from scripts import wechat_collector as collector
 
         collector.configure_paths(WECHAT_DIR)
-        skip_binding = not settings().get("scheduled_auto_bind", False) if no_bind is None else no_bind
         return collector.capture_collection(argparse.Namespace(
             config=cfg_path, cli_path=cli_path, hours=hours, since_last=since_last,
-            no_upload=not DRIVE_ENABLED, no_advance=no_advance, no_bind=bool(skip_binding),
+            no_upload=not DRIVE_ENABLED, no_advance=no_advance,
             public_drive=True,
         ))
 
