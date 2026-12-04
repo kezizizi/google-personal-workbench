@@ -4,7 +4,41 @@
   "sessions": [],
   "exclude_group_keywords": [],
   "protected_subtrees": [],
-  "attachments": {"enabled": false, "max_mb": 20},
+  "attachments": {"enabled": false, "max_mb": 20, "max_preview_chars": 4000, "allowed_extensions": []},
+  "drive_folders": {},
+  "dynamic_groups": {
+    "enabled": true,
+    "sessions_query_limit": 300,
+    "include_override_names": [],
+    "include_override_usernames": [],
+    "exclude_group_keywords": [],
+    "exclude_group_names": [],
+    "exclude_group_usernames": []
+  },
+  "dynamic_context": {
+    "enabled": true,
+    "sessions_query_limit": 300,
+    "exclude_username_prefixes": ["gh_"],
+    "exclude_usernames": [
+      "brandservicesessionholder",
+      "brandsessionholder",
+      "@placeholder_foldgroup",
+      "weixin",
+      "filehelper"
+    ],
+    "exclude_names": []
+  },
+  "isolated_sessions": [
+    {
+      "chat": "会话显示名",
+      "subfolder": "archive-only",
+      "history_limit": 2000,
+      "exclude_from_daily_brief": true
+    }
+  ],
+  "max_backfill_days": 7,
+  "default_first_run_hours": 24,
+  "history_limit": 500,
   "schedule_mode": "manual",
   "interval_hours": 2,
   "fixed_times": []

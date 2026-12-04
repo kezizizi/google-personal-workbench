@@ -179,7 +179,6 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
   const [automation, setAutomation] = useState(!!setup?.settings.wechat_automation);
   const [dynamicOnly, setDynamicOnly] = useState(!!setup?.wechat_filters?.dynamic_only);
   const [archiveToDrive, setArchiveToDrive] = useState(!!setup?.wechat_filters?.drive_archive_enabled);
-  const [folderId, setFolderId] = useState(setup?.wechat_filters?.drive_archive_folder || "");
   const [folderSaved, setFolderSaved] = useState(setup?.wechat_filters?.drive_archive_folder || "");
   const [sessionRules, setSessionRules] = useState(setup?.wechat_filters?.session_rules ?? {});
   const [wechatSessions, setWechatSessions] = useState<{ id: string; name: string }[]>();
@@ -236,23 +235,15 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
           </Select></Field>
           <p className="text-xs text-slate">上传文件含未脱敏的会话名、发送者、时间和消息正文。仅归档会话保存在本机。选择后点「保存消息来源」生效。</p>
           {archiveToDrive && <>
-            <p className="text-xs text-slate">{overview?.google_capabilities?.drive ? "Drive 已连接" : "请先在「Google 与同步」连接并启用 Drive"} · {folderSaved ? "已设置微信归档目录" : "尚未设置微信归档目录"}</p>
-            <Field label="工作台有权访问的 Drive 文件夹 ID"><Input value={folderId} onChange={event => setFolderId(event.target.value)} /></Field>
+            <p className="text-xs text-slate">{overview?.google_capabilities?.drive ? "Drive 已连接" : "请先在「Google 与同步」连接并启用 Drive"} · {folderSaved ? "归档目录已就绪" : "尚未创建归档目录"}</p>
+            <p className="text-xs text-slate">上传位置固定为 <code>Personal_Workbench/02_inbox/wechat</code>，不需要另选文件夹。</p>
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="secondary" disabled={action.busy || !folderId.trim()} onClick={() => void action.run(async () => {
-                const result = await apiPost<{ folder: { id: string; name: string } }>("/api/wechat/drive/folder", { folder_id: folderId.trim() });
-                setFolderId(result.folder.id);
-                setFolderSaved(result.folder.id);
-                setMessage(`微信归档目录已保存 · ${result.folder.name}`);
-                await refresh();
-              })}>验证并使用目录</Button>
               <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
                 const result = await apiPost<{ folder: { id: string; name: string } }>("/api/wechat/drive/folder");
-                setFolderId(result.folder.id);
                 setFolderSaved(result.folder.id);
-                setMessage(`微信归档目录已保存 · ${result.folder.name}`);
+                setMessage(`归档目录已就绪 · ${result.folder.name}`);
                 await refresh();
-              })}>在工作台 Drive 中创建或使用归档目录</Button>
+              })}>检查并创建归档目录</Button>
             </div>
           </>}
         </section>}

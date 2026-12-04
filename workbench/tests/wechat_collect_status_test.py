@@ -3,6 +3,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -197,7 +198,7 @@ class CollectionStatusTests(unittest.TestCase):
             self.assertEqual(active["artifact_paths"], [])
         journal, = (runtime.RUNTIME_DIR / "wechat-collect").glob("*.json")
         record = json.loads(journal.read_bytes())
-        basename = f"2031-05-01_120000_{record['run_id']}_wechat_raw.md"
+        basename = "2031-05-01_1200_wechat_raw.md"
         (self.inbox / basename).write_text("fixture", encoding="utf-8")
         record["artifact_paths"] = [basename, str(self.inbox / basename), "../" + basename,
                                     "restricted/" + basename, "fixture_unrelated.md"]
@@ -422,7 +423,7 @@ class CollectionStatusTests(unittest.TestCase):
             receipts = []
             for collection in (first, second):
                 self.assertRegex(collection["run_id"], r"^[0-9a-f]{32}$")
-                self.assertTrue(collection["archive_stamp"].endswith("_" + collection["run_id"]))
+                self.assertRegex(collection["archive_stamp"], r"^\d{4}-\d{2}-\d{2}_\d{4}(?:-\d+)?$")
                 raw = Path(collection["md_path"])
                 index = Path(collection["attachments_summary"]["index_md_path"])
                 isolated = Path(collection["isolated_outputs"][0]["md_path"])
@@ -442,7 +443,8 @@ class CollectionStatusTests(unittest.TestCase):
                                 receipts[1]["created"][0]["source_key"])
             for record in self.get_status()[1]["recent_runs"]:
                 self.assertEqual(len(record["artifact_paths"]), 5)
-                self.assertTrue(all(record["run_id"] in path for path in record["artifact_paths"]))
+                self.assertTrue(all(re.match(r"^\d{4}-\d{2}-\d{2}_\d{4}(?:-\d+)?_", path)
+                                    for path in record["artifact_paths"]))
 
     def test_stalled_run_keeps_lock_and_finishes_after_follow_up(self):
         def capture_run(args):
@@ -876,12 +878,13 @@ class CollectionStatusTests(unittest.TestCase):
             "drive_folders": {"wechat_inbox": "legacy"},
         }), encoding="utf-8")
         history = {"ok": True, "chat": "Normal", "count": 1, "messages": ["fixture message"]}
-        with (patch.object(wechat_drive, "choose_folder", return_value={"id": "new-folder", "name": "fixture"}),
+        with (patch.object(wechat_drive, "resolve_archive_folder",
+                           return_value={"id": "new-folder", "name": "02_inbox/wechat", "root": "root-folder"}),
               patch.object(wechat_drive, "upload") as upload,
               patch.object(onboarding, "DRIVE_ENABLED", True),
               patch.object(collector, "fetch_chat_history", return_value=history)):
             self.assertFalse(onboarding.wechat_filter_config()["drive_archive_enabled"])
-            onboarding.configure_wechat_drive({"folder_id": "new-folder"})
+            onboarding.configure_wechat_drive()
             self.assertFalse(onboarding.wechat_filter_config()["drive_archive_enabled"])
             result = onboarding.collect_wechat(allow_in_test=True)
             self.assertEqual(result.code, 0)
@@ -891,6 +894,31 @@ class CollectionStatusTests(unittest.TestCase):
             result = onboarding.collect_wechat(allow_in_test=True)
             self.assertEqual(result.code, 0, result.error)
             upload.assert_called_once_with(Path(result.payload["md_path"]), "new-folder")
+
+    def test_drive_archive_folder_follows_the_standard_layout(self):
+        calls = []
+
+        def ensure(parent, name):
+            calls.append((parent, name))
+            return f"id-{name}"
+
+        folder = {"id": "id-wechat", "name": "wechat", "mimeType": "application/vnd.google-apps.folder",
+                  "trashed": False, "ownedByMe": True, "capabilities": {"canAddChildren": True}}
+        with (patch.object(wechat_drive.google_oauth, "ensure_drive_folder", side_effect=ensure),
+              patch.object(wechat_drive.google_oauth, "available", return_value=True),
+              patch.object(wechat_drive.google_oauth, "call", return_value=folder)):
+            resolved = wechat_drive.resolve_archive_folder({})
+        self.assertEqual(calls, [("root", "Personal_Workbench"), ("id-Personal_Workbench", "02_inbox"),
+                                 ("id-02_inbox", "wechat")])
+        self.assertEqual(resolved["name"], "02_inbox/wechat")
+        self.assertEqual(resolved["root"], "id-Personal_Workbench")
+
+        with (patch.object(wechat_drive.google_oauth, "ensure_drive_folder", side_effect=ensure),
+              patch.object(wechat_drive.google_oauth, "available", return_value=True),
+              patch.object(wechat_drive.google_oauth, "call", return_value=folder)):
+            calls.clear()
+            wechat_drive.resolve_archive_folder({"drive_folders": {"root": "existing-root"}})
+        self.assertEqual(calls[0], ("existing-root", "02_inbox"))
 
     def test_drive_destination_must_be_owned_by_the_user(self):
         folder = {"id": "mine", "name": "微信归档", "mimeType": "application/vnd.google-apps.folder",
