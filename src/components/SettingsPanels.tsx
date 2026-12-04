@@ -108,14 +108,20 @@ type McpBindingRow = { agent: string; format: string; path: string; available: b
 function McpBindings() {
   const [rows, setRows] = useState<McpBindingRow[]>();
   const [server, setServer] = useState<{ name: string; command?: string }>();
+  const [unsupported, setUnsupported] = useState<string[]>([]);
   const [prompt, setPrompt] = useState("");
   const [showPrompt, setShowPrompt] = useState(false);
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const toast = useToast();
   useEffect(() => {
-    void apiGet<{ server?: { name: string; command?: string }; bindings?: McpBindingRow[]; prompt?: string }>("/api/mcp/bindings")
-      .then(result => { setServer(result.server); setRows(result.bindings || []); setPrompt(result.prompt || ""); })
+    void apiGet<{ server?: { name: string; command?: string }; bindings?: McpBindingRow[]; unsupported?: string[]; prompt?: string }>("/api/mcp/bindings")
+      .then(result => {
+        setServer(result.server);
+        setRows(result.bindings || []);
+        setUnsupported(result.unsupported || []);
+        setPrompt(result.prompt || "");
+      })
       .catch(reason => setError(reason instanceof Error ? reason.message : String(reason)));
   }, []);
   const copyPrompt = async () => {
@@ -166,10 +172,13 @@ function McpBindings() {
         </div>
         {row.available
           ? <Button size="sm" variant="secondary" disabled={pending === row.agent}
-            onClick={() => void toggle(row, !row.installed)}>{row.installed ? "卸载" : "装载"}</Button>
+            onClick={() => void toggle(row, !row.installed)}>{pending === row.agent ? "处理中…" : row.installed ? "卸载" : "装载"}</Button>
           : <span className="shrink-0 text-xs text-muted-foreground">不可用</span>}
       </div>)}
     </div>}
+    {!!unsupported.length && <p className="text-xs leading-relaxed text-muted-foreground">
+      {unsupported.join("、")} 没有稳定的 MCP 配置文件约定，这里不提供一键装载；可以用上面的提示词让它们自己接。
+    </p>}
   </section>;
 }
 

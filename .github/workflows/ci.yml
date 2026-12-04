@@ -35,6 +35,7 @@ jobs:
             "default_profile_test.py",
             "private_profile_test.py",
             "security_hardening_test.py",
+            "mcp_bindings_test.py",
             "google_health_test.py",
             "google_sync_review_test.py",
             "google_off_test.py",
