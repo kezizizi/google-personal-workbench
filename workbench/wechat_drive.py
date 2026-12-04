@@ -59,6 +59,11 @@ def upload(path: Path, folder_id: str):
             atomic_write_json(receipt_path, receipt)
         if receipt["confirmed"]:
             return
+        if receipt["folder_id"] != folder_id:
+            # Reusing the reserved file ID keeps an uncertain former upload
+            # from creating a duplicate while honoring the current destination.
+            receipt["folder_id"] = folder_id
+            atomic_write_json(receipt_path, receipt)
         payload = {"id": receipt["file_id"], "name": path.name, "parents": [receipt["folder_id"]]}
         fields = "id,name,parents,trashed"
         try:

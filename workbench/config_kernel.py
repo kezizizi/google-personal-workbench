@@ -532,8 +532,12 @@ def _wechat_import(current: Dict[str, Any], legacy: Any) -> Dict[str, Any]:
     if names and not merged.get("sessions"):
         merged["sessions"] = names
     isolated = _wechat_session_names(legacy.get("isolated_sessions"))
-    if isolated and not merged.get("isolated_sessions"):
-        merged["isolated_sessions"] = [{"chat": name, "subfolder": WECHAT_ARCHIVE_ONLY_DIR} for name in isolated]
+    if isolated:
+        current_isolated = list(merged.get("isolated_sessions") or [])
+        existing_names = set(_wechat_session_names(current_isolated))
+        merged["isolated_sessions"] = current_isolated + [
+            {"chat": name, "subfolder": WECHAT_ARCHIVE_ONLY_DIR} for name in isolated if name not in existing_names
+        ]
         merged["sessions"] = [name for name in merged.get("sessions", []) if name not in isolated]
     keywords = legacy.get("exclude_group_keywords")
     if not keywords and isinstance(legacy.get("dynamic_groups"), dict):
