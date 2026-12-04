@@ -41,7 +41,8 @@ from google_sync import fetch_google_data
 from config import TEST_MODE
 from storage import load_json
 from wechat_auto_apply import failure_kind, normalize_name
-from collect_deadline import call_transport, checkpoint, remaining
+import collect_deadline
+from collect_deadline import CollectionTimeout, call_transport, checkpoint, remaining
 from wechat_diagnostics import redact_error
 import wechat_collect_runtime as collect_runtime
 from llm_protocol import (
@@ -590,6 +591,13 @@ ANALYSIS_CHUNK_MAX_CHARS = 3000      # 单片正文字符上限
 ANALYSIS_CHUNK_MAX_MESSAGES = 20     # 单片消息条数上限
 ANALYSIS_CHUNK_MAX_ATTEMPTS = 3      # 单片最多尝试几次（含第一次）
 ANALYSIS_RETRY_BASE_SECONDS = 0.4    # 重试退避基数：0.4s、0.8s
+# 时间预算按分片数给：单片 3 次尝试的上限约 195 秒，这里给 120 秒，
+# 让「分片多但模型正常」的归档能跑完，同时在模型变慢时逐片收紧。
+ANALYSIS_BASE_SECONDS = 120
+ANALYSIS_SECONDS_PER_CHUNK = 120
+# 连续多少个分片都只剩「传输超时」时，认定模型当前不可用，收手并把
+# 已完成的分片交出去。继续逐片重试只是把等待时间乘上剩余分片数。
+ANALYSIS_TIMEOUT_STREAK = 3
 
 _MESSAGE_LINE_RE = re.compile(r"^(?:[-*]\s|\d+[.、]\s)")
 # 这些原因重试也没用，没必要把同一份配置错误再打三遍。
@@ -602,17 +610,32 @@ def looks_like_message_line(line: str) -> bool:
     return bool(_MESSAGE_LINE_RE.match(str(line or "").strip()))
 
 
+def analysis_budget_seconds(chunks: int) -> int:
+    """一轮分片分析的执行预算：按片数给，而不是一个固定的统一上限。"""
+    return ANALYSIS_BASE_SECONDS + ANALYSIS_SECONDS_PER_CHUNK * max(0, int(chunks))
+
+
+def analysis_input(source_text: str, *, manual: bool = False) -> Tuple[str, bool]:
+    """分析实际交给模型的那段正文，以及它是否被输入上限截断。
+
+    截断是沿用的既有口径（只留最近的部分），但调用方需要知道发生了截断，
+    否则界面会把「这份归档分析了 24k / 43k 字」说成「整份都分析了」。
+    """
+    text = (source_text or "").strip()
+    if manual or len(text) <= ANALYSIS_INPUT_CHAR_CAP:
+        return text, False
+    return text[-ANALYSIS_INPUT_CHAR_CAP:], True
+
+
 def split_log_chunks(source_text: str, *, manual: bool = False) -> List[str]:
     """把一份采集记录切成若干片，每片不超过设定的字符数与消息条数。
 
     切点落在消息行与标题行的边界上，不把一个会话的一份通知劈成两半；
     采集记录开头的窗口说明作为公共抬头，每片都带上，让模型知道这批消息的时间范围。
     """
-    text = (source_text or "").strip()
+    text, _ = analysis_input(source_text, manual=manual)
     if not text:
         return []
-    if not manual and len(text) > ANALYSIS_INPUT_CHAR_CAP:
-        text = text[-ANALYSIS_INPUT_CHAR_CAP:]
     lines = text.splitlines()
     collected = not manual and any(looks_like_message_line(line) for line in lines)
     header_end = next((index for index, line in enumerate(lines) if line.startswith("## ")), 0) if collected else 0
@@ -881,16 +904,27 @@ def analyze_text_to_proposals(source_text: str, source_label: str, *, progress=N
     记录先按消息边界分片（见 split_log_chunks），每片单独请求模型并各自重试，
     再合并去重。这样一份几万字的大包不会压成一次超时请求；
     单片失败也不至于让整轮白跑，回执里按「全部成功 / 部分成功 / 失败」如实记录。
+
+    时间预算按片数给（analysis_budget_seconds），不是所有归档共用一个固定上限：
+    几十片的大归档在模型正常时本来就该跑得久。预算耗尽或模型连续超时时，
+    已经拿到的分片照常返回，剩下的分片记进 `unprocessed_chunks` 和
+    `incomplete_reason`，不再抛出去把整轮结果一起丢掉。
     """
-    chunks = split_log_chunks(source_text, manual=source_label == "手动粘贴文本")
+    manual = source_label == "手动粘贴文本"
+    input_text, truncated = analysis_input(source_text, manual=manual)
+    chunks = split_log_chunks(source_text, manual=manual)
+    collect_deadline.limit(analysis_budget_seconds(len(chunks)))
     collect_runtime.set_progress("chunks", len(chunks))
     if progress is not None:
         progress(0, len(chunks), 0)
+    coverage = {"input_chars": len((source_text or "").strip()),
+                "analyzed_chars": len(input_text), "truncated": truncated}
     if not chunks:
         return {
             "ok": False, "status": "failed", "proposals": [],
             "model_used": "", "chunks": {"total": 0, "succeeded": 0, "failed": 0},
-            "chunk_failures": [], "error": "没有可分析的内容", "failure_kind": "other",
+            "chunk_failures": [], "unprocessed_chunks": 0, "incomplete_reason": "",
+            **coverage, "error": "没有可分析的内容", "failure_kind": "other",
         }
 
     context = _proposal_context(source_label)
@@ -898,9 +932,21 @@ def analyze_text_to_proposals(source_text: str, source_label: str, *, progress=N
     failures: List[Dict[str, Any]] = []
     model_used = ""
     succeeded = 0
+    timeout_streak = 0
+    incomplete_reason = ""
+    stopped_at = 0
     for index, chunk in enumerate(chunks):
-        ok, proposals, reason, model = _analyze_chunk(
-            _proposal_prompt(context, source_label, chunk), offset=len(collected))
+        try:
+            ok, proposals, reason, model = _analyze_chunk(
+                _proposal_prompt(context, source_label, chunk), offset=len(collected))
+        except CollectionTimeout:
+            # 预算耗尽：已经完成的分片照常保留，这片与后面的分片如实记为未分析。
+            stopped_at = index + 1
+            failures.append({"chunk": stopped_at,
+                             "reason": "本轮分析超出时间预算，本片没有完成",
+                             "kind": "timeout"})
+            incomplete_reason = "budget"
+            break
         error = redact_error(reason) if not ok else ""
         collect_runtime.advance(failed=not ok, error_detail=error)
         if progress is not None:
@@ -911,18 +957,38 @@ def analyze_text_to_proposals(source_text: str, source_label: str, *, progress=N
                 "reason": error or "模型未返回可用结果",
                 "kind": failure_kind(reason),
             })
+            timeout_streak = timeout_streak + 1 if failure_kind(reason) == "timeout" else 0
+            if timeout_streak >= ANALYSIS_TIMEOUT_STREAK:
+                stopped_at = index + 1
+                incomplete_reason = "model_unavailable"
+                break
             continue
         succeeded += 1
+        timeout_streak = 0
         model_used = model_used or model
         collected.extend(proposals)
 
+    # 提前收手时，剩下的分片用一个区间行概括，不必逐片写一遍同样的理由。
+    unprocessed = len(chunks) - succeeded - len(failures)
+    if incomplete_reason and unprocessed:
+        failures.append({
+            "chunk": stopped_at + 1,
+            "reason": (f"第 {stopped_at + 1}–{len(chunks)} 个分片没有分析：模型连续多次超时，本轮分析已提前收手"
+                       if incomplete_reason == "model_unavailable"
+                       else f"第 {stopped_at + 1}–{len(chunks)} 个分片没有分析：时间预算已用完"),
+            "kind": "timeout",
+        })
     result: Dict[str, Any] = {
         "ok": succeeded > 0,
         "status": "success" if not failures else ("partial" if succeeded else "failed"),
         "proposals": merge_chunk_proposals(collected),
         "model_used": model_used,
-        "chunks": {"total": len(chunks), "succeeded": succeeded, "failed": len(failures)},
+        # failed 数的是「没产出结果的分片数」；chunk_failures 里可能有一行代表一段区间。
+        "chunks": {"total": len(chunks), "succeeded": succeeded, "failed": len(chunks) - succeeded},
         "chunk_failures": failures,
+        "unprocessed_chunks": unprocessed,
+        "incomplete_reason": incomplete_reason,
+        **coverage,
     }
     if not result["ok"]:
         result["error"] = failures[0]["reason"] if failures else "模型未返回可用结果"

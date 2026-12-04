@@ -228,6 +228,10 @@ Drive 关闭后，以下数据只写 `Data Dir`，不读不写 Drive：
 - 最近一轮的水位线推进可在归档锁内撤销（`POST /api/wechat/collect/undo-watermark`），需要同时匹配轮次 ID 与当前水位线端点，已落盘的归档和被应用的结果不受影响。
 - 附件阶段读取某个会话附件历史失败时，只损失该会话的附件，不阻塞水位线推进，失败原因记入该轮结果。
 - 自动落地在逐项失败或缺失结果时记录 `partial`。账本写入失败时保留已写回执并继续生成简报，重试以卡片的 `applied_keys` 去重。
+- 分片分析的时间预算按分片数给（`analysis_budget_seconds`），不是所有归档共用一个固定上限；上限为 1 小时的硬顶。预算用完或模型连续三次分片超时时，已拿到的分片照常返回：结果标为 `partial`，`unprocessed_chunks` 记下没分析的分片数，`incomplete_reason` 区分 `budget` 与 `model_unavailable`。分析结果只要 `ok` 就落盘；再次请求分析时，只有完整成功（`status=success`）的那一份才当缓存复用，部分成功的那份会被重算。
+- 分析结果同时记录输入覆盖：`input_chars`、`analyzed_chars` 与 `truncated`。单轮输入上限沿用 24000 字，界面必须说明「只分析了最近多少字」，不能把它说成整份归档。
+- 归档明细 `GET /api/wechat/archive?md_path=<路径>`（也接受 `filename`）回答「这份归档是什么、分析了什么、落地了什么」：实际窗口与跨度、消息数、会话分布、这轮分析的分片结果与候选、自动落地逐条的新建 / 更新 / 跳过 / 失败。路径必须是归档根目录下的 `*_wechat_raw.md`。
+- `GET /api/wechat/recent-logs` 的每一项也带窗口、消息数、会话数与落地计数，界面据此把列表里的一行对上具体归档。
 
 详见[微信采集运行态接口](wechat-collect-status.md)。
 
@@ -244,7 +248,7 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 - 看板：`/api/overview`、`/api/projects/upsert`、`/api/categories/upsert`；
 - 日程：`/api/schedules/create`、`/api/local-schedules/upsert`、`/api/tasks/complete`、`/api/source/update`、`/api/source/delete`；
 - 简报与助手：`/api/brief/refresh`、`/api/llm/chat`、`/api/llm/chat/history`、`/api/memory`；
-- 微信：`/api/wechat/collect`、`/api/wechat/collect/start`、`/api/wechat/collect/status`、`/api/wechat/collect/undo-watermark`、`/api/wechat/recent-logs`、`/api/wechat/sessions`、`/api/wechat/jobs/<id>`、`/api/wechat/analyze-proposals`、`/api/wechat/analyze/start`、`/api/wechat/adopt-proposals`、`/api/wechat/drive/folder`、`/api/wechat/drive/retry`；
+- 微信：`/api/wechat/collect`、`/api/wechat/collect/start`、`/api/wechat/collect/status`、`/api/wechat/collect/undo-watermark`、`/api/wechat/recent-logs`、`/api/wechat/archive`、`/api/wechat/sessions`、`/api/wechat/jobs/<id>`、`/api/wechat/analyze-proposals`、`/api/wechat/analyze/start`、`/api/wechat/adopt-proposals`、`/api/wechat/drive/folder`、`/api/wechat/drive/retry`；
 - 安装/生态：`/api/setup`、`/api/settings`、`/api/setup/google`、`/api/setup/schedule`、`/api/setup/google-preferences`；
 - 派单：`/api/dispatch/*`、`/api/sessions/*`、`/api/waves/*`、`/ws/*`；
 - 健康：`/api/health`。
