@@ -73,8 +73,15 @@ class RuleResolutionTests(unittest.TestCase):
         result = summarize(sessions, rules=rules)
         self.assertEqual(result["counts"], {"collect": 1, "archive_only": 1, "exclude": 2})
         reasons = {row["name"]: row["reason"] for row in result["rows"]}
-        self.assertEqual(reasons["外卖福利群"], "由规则「外卖|福利群」不采集")
+        self.assertEqual(reasons["外卖福利群"], "由规则「外卖|福利群」不采集（关键词）")
+        self.assertEqual(reasons["照晴宝宝"], "由规则「照晴宝宝」仅归档")
         self.assertEqual(reasons["某公众号"], "系统号，已默认忽略")
+
+    def test_id_rule_reason_shows_the_conversation_name(self):
+        rules = normalize_rules([{"match": "id", "value": "43557661025@chatroom",
+                                  "scope": "group", "action": "exclude"}])
+        decision = resolve_action(group("43557661025@chatroom", "军师团🔥（干饭版）"), rules=rules)
+        self.assertEqual(decision["reason"], "由规则「军师团🔥（干饭版）」不采集（按会话 ID）")
 
 
 class LegacyTranslationTests(unittest.TestCase):

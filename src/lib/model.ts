@@ -1,4 +1,15 @@
 export interface Category { id: string; name: string; icon?: string; color?: string }
+export type WechatAction = "collect" | "archive_only" | "exclude";
+export interface WechatRule {
+  match: "keyword" | "name" | "id";
+  value: string;
+  scope: "group" | "private" | "any";
+  action: WechatAction;
+}
+export interface WechatSessionRow {
+  id: string; name: string; kind: "group" | "private";
+  action: WechatAction; reason: string; source: "session" | "rule" | "builtin" | "default";
+}
 export interface Source {
   id: string; summary: string; kind?: "event" | "task"; local?: boolean;
   date?: string; time?: string; raw_start?: string; raw_end?: string; due_date?: string; sort_ts?: string;
@@ -48,8 +59,10 @@ export interface Setup {
     dynamic_only?: boolean;
     drive_archive_enabled?: boolean;
     drive_archive_folder?: string;
-    session_rules?: Record<string, "archive_only" | "exclude">;
+    session_rules?: Record<string, "collect" | "archive_only" | "exclude">;
     legacy_archive_names?: string[];
+    rules?: WechatRule[];
+    sources?: { groups: boolean; private: boolean };
   };
   assistants_catalog?: Array<string | { id: string; label?: string; name?: string }>;
   model_label?: string; time_zone?: string; wechat_available?: boolean; google_linked?: boolean; google_has_client?: boolean;
