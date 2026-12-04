@@ -570,16 +570,15 @@ def save_wechat_filters(body, cli_path=None, schedule=None):
     atomic_write_json(cfg_path, doc)
 
 
-def configure_wechat_drive(body):
-    from wechat_drive import choose_folder
+def configure_wechat_drive(body=None):
+    """Point the WeChat archive at the standard Drive location for this installation."""
+    from wechat_drive import resolve_archive_folder
 
-    folder_id = body.get("folder_id", "")
-    if not isinstance(folder_id, str):
-        raise ValueError("请输入有效的 Drive 文件夹 ID。")
-    folder = choose_folder(folder_id.strip())
     path = wechat_config_path()
     document = load_json(path) if path.is_file() else {}
+    folder = resolve_archive_folder(document)
     folders = dict(document.get("drive_folders") or document.get("drive_ids") or {})
+    folders["root"] = folder["root"]
     folders["wechat_inbox"] = folder["id"]
     atomic_write_json(path, {**document, "drive_folders": folders})
     return folder

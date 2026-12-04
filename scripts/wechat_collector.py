@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -692,7 +693,9 @@ def collect_attachments_for_tiers(
         if track_progress:
             runtime.skip("attachments")
         return []
-    max_bytes = int(float(att_cfg.get("max_size_mb", 2.0)) * 1024 * 1024)
+    # ``max_mb`` is the canonical config key; ``max_size_mb`` is the older name.
+    max_mb = float(att_cfg.get("max_mb", att_cfg.get("max_size_mb", 2.0)))
+    max_bytes = int(max_mb * 1024 * 1024)
     max_chars = int(att_cfg.get("max_preview_chars", 4000))
     allowed_exts = {e.lower() for e in att_cfg.get("allowed_extensions", [])}
 
@@ -938,6 +941,16 @@ def main() -> int:
     return result.code
 
 
+def unique_archive_stamp(directory: Path, stamp: str) -> str:
+    """Keep archive names at minute precision; suffix a second run in the same minute."""
+    candidate = stamp
+    index = 2
+    while (directory / f"{candidate}_wechat_raw.md").exists() or (directory / f"{candidate}_wechat_raw.json").exists():
+        candidate = f"{stamp}-{index}"
+        index += 1
+    return candidate
+
+
 def isolated_archive_dir(subfolder, protected):
     destination = resolve_wechat_child(INBOX_DIR, subfolder)
     relative = destination.relative_to(INBOX_DIR.resolve())
@@ -1098,8 +1111,8 @@ def _run_collection(args: argparse.Namespace) -> int:
 
     INBOX_DIR.mkdir(parents=True, exist_ok=True)
     runtime.begin("archive")
-    stamp = runtime.archive_stamp(end_dt)
-    run_id = runtime.current_run_id() or stamp.rsplit("_", 1)[-1]
+    stamp = unique_archive_stamp(INBOX_DIR, runtime.archive_stamp(end_dt))
+    run_id = runtime.current_run_id() or uuid.uuid4().hex
     md_path = INBOX_DIR / f"{stamp}_wechat_raw.md"
     json_path = INBOX_DIR / f"{stamp}_wechat_raw.json"
 

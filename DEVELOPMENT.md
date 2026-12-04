@@ -120,6 +120,21 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
   - `direct_chat`（复制任务包直贴本机 Agent 聊天框，直读工作区）
 - **强度归属按 Agent 区分**：`effort_mode=model` 表示强度已含在模型名里（Antigravity 的 `gemini-4-argon-medium`、DeepSeek），页面只给模型下拉、不再多一个强度框，也不传 `--effort`；`effort_mode=separate` 才会单独选强度（Codex 的 `supported_reasoning_levels`）。未配置时自动判断：模型都带 efforts 就分开选，否则随模型。
 
+### 3.6 微信采集的会话规则模型
+
+采集谁、不采集谁，全部由 `<Data Dir>/config/wechat.json` 决定，不写在源码里（源码只留 `config/wechat.example.json` 的形状）。四层规则，逐层收窄：
+
+| 来源 | 键 | 语义 |
+| :--- | :--- | :--- |
+| 固定会话 | `sessions` | 按显示名固定监控；`dynamic_only: true` 时暂停这一层 |
+| 动态群聊 | `dynamic_groups` | 窗口内活跃的群聊全收，`exclude_group_keywords`（正则）／`exclude_group_names`／`exclude_group_usernames` 命中即排除；`include_override_*` 命中即强制收 |
+| 动态私聊 | `dynamic_context` | 窗口内的私聊全收，`exclude_username_prefixes`（如 `gh_`）／`exclude_usernames`／`exclude_names` 排除公众号、服务号与系统通知 |
+| 会话级规则 | `session_rules` | `{会话 ID: "archive_only" \| "exclude"}`；`isolated_sessions` 是旧名称写法，`archive_only` 的会话写进归档根目录下的独立子目录，落盘但不进 AI 分析、行动卡与简报 |
+
+配套窗口参数：`max_backfill_days`（回补上限）、`default_first_run_hours`（首次回看）、`history_limit`（单会话条数）、`attachments`（附件提取开关与体积上限）。
+
+改动规则只改配置，不要改采集器判断顺序；`discover_dynamic_groups` 与 `discover_dynamic_sessions` 是这两层唯一的实现。
+
 ---
 
 ## 4. 核心 HTTP API 速查
@@ -145,7 +160,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | `/api/wechat/collect`、`/api/collect/wechat` | 加锁执行微信增量采集及适用的自动后续流程，同步返回完整执行响应 |
 | `/api/wechat/collect/start` | 手动采集的异步入口：立即返回 `202` 与任务 ID（同时是本轮采集 ID），准入失败在回执里呈现 |
 | `/api/wechat/collect/undo-watermark` | 在归档锁内撤销最近一轮的水位线推进，回 `200 {end}` 或 `409` |
-| `/api/wechat/drive/folder` | 设置普通归档的 Drive 目的地，回 `200 {folder}`；目录不可用回 `400`，Drive 无法确认回 `502` |
+| `/api/wechat/drive/folder` | 检查并创建规范归档目录 `<Drive 根目录>/02_inbox/wechat`，回 `200 {folder}`；目录不可用回 `400`，Drive 无法确认回 `502`。不接受用户指定文件夹 |
 | `/api/wechat/drive/retry` | 对上一轮未确认的归档上传用同一 Drive 文件 ID 重试 |
 | `/api/wechat/analyze/start` | 分析既有普通归档的异步入口，立即返回 `202`，进度从 `/api/wechat/jobs/<id>` 读取；不启动采集 |
 | `/api/wechat/analyze-proposals` | 用 LLM 分析指定微信增量 `.md`，输出新建或追加（`mode: "append"`）候选卡 |
