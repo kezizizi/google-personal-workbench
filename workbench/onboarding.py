@@ -570,6 +570,18 @@ def save_wechat_filters(body, cli_path=None, schedule=None):
     atomic_write_json(cfg_path, doc)
 
 
+def ensure_drive_layout():
+    """Create the standard Personal_Workbench tree once Drive is connected."""
+    if not GOOGLE_KERNEL_CONFIG.get("enabled") or not GOOGLE_KERNEL_CONFIG.get("drive", {}).get("enabled"):
+        return {"ok": False, "reason": "drive_disabled"}
+    try:
+        import drive_layout
+        return drive_layout.ensure_layout()
+    except Exception as exc:  # noqa: BLE001 - 连接成功但目录没建好时仍要让用户进得去
+        logging.getLogger(__name__).warning("Drive layout setup failed: %s", exc)
+        return {"ok": False, "reason": "layout_failed"}
+
+
 def configure_wechat_drive(body=None):
     """Point the WeChat archive at the standard Drive location for this installation."""
     from wechat_drive import resolve_archive_folder
@@ -797,6 +809,8 @@ def save_step(step, body):
                                     drive_enabled=changes.get("drive_enabled"))
             changes["google_enabled"] = GOOGLE_KERNEL_CONFIG["enabled"]
             changes["drive_enabled"] = GOOGLE_KERNEL_CONFIG["drive"]["enabled"]
+            if changes["drive_enabled"]:
+                ensure_drive_layout()
         if changes:
             update_settings(**changes)
         return changes

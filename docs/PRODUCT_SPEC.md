@@ -222,6 +222,7 @@ Drive 关闭后，以下数据只写 `Data Dir`，不读不写 Drive：
 - 手动采集及其别名在开关关闭时返回 `403 wechat_collect_disabled`，工具配置无效时返回 `400 wechat_cli_unavailable`，进程锁或文件锁被占用时返回 `409 wechat_collect_busy`。拒绝请求不会创建轮次或推进水位线。
 - 界面走异步入口：`POST /api/wechat/collect/start` 与 `POST /api/wechat/analyze/start` 立即返回 `202` 与任务 ID，进度和结果从 `GET /api/wechat/jobs/<id>` 读取；任务 ID 同时是采集轮次 ID，只有采集任务写运行态 journal，分析任务不写。准入失败在上述异步入口同样返回 `202`，错误码落在任务回执里。任务回执保留 3600 秒、最多 20 条。
 - 普通消息归档上传到 `<Drive 根目录>/02_inbox/wechat`：这是工作台的固定目录规范，由工作台按需创建，不由用户选择文件夹；目录必须属于本人「我的云端硬盘」。上传结果不确定时可按同一 Drive 文件 ID 重试（`POST /api/wechat/drive/retry`）。本地归档与水位线的成功不依赖上传成功。
+- 连接并启用 Drive 后，工作台自动在根目录下建立整套 `Personal_Workbench` 目录树（`00_profile` ～ `06_attachments`），并在启动时与运行中补齐缺失目录；用户不需要、也不应该在界面里指定目录。配置里记下的根目录若已失效，按名称重新解析，不静默失败。所有用户得到同样的目录结构。
 - 归档文件按采集窗口名以分钟精度命名（`YYYY-MM-DD_HHMM_wechat_raw.md/json`），同一分钟内的第二次采集追加 `-2`、`-3`；附件索引、候选与自动落地回执共享同一名前缀。仅归档会话写入归档根目录下自己的子目录，不进入主归档。
 - 整轮执行期限为 30 分钟，涵盖自动分析、落地与简报。超时会终止活跃 CLI 进程树，将轮次持久化为 `interrupted` 并释放锁。手动请求返回 `504 wechat_collect_timeout`。
 - 轮次和阶段记录稳定的 `error_code` 与脱敏后的 `error_detail`。GET 对崩溃进程只读投影为 `interrupted`，由下一个锁持有者补记终态。

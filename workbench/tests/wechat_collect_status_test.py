@@ -20,6 +20,7 @@ sys.path[:0] = [str(ROOT / "workbench"), str(ROOT)]
 
 import onboarding
 import config
+import drive_layout
 import llm_service
 import server
 import wechat_auto_apply
@@ -904,21 +905,26 @@ class CollectionStatusTests(unittest.TestCase):
 
         folder = {"id": "id-wechat", "name": "wechat", "mimeType": "application/vnd.google-apps.folder",
                   "trashed": False, "ownedByMe": True, "capabilities": {"canAddChildren": True}}
-        with (patch.object(wechat_drive.google_oauth, "ensure_drive_folder", side_effect=ensure),
-              patch.object(wechat_drive.google_oauth, "available", return_value=True),
-              patch.object(wechat_drive.google_oauth, "call", return_value=folder)):
-            resolved = wechat_drive.resolve_archive_folder({})
-        self.assertEqual(calls, [("root", "Personal_Workbench"), ("id-Personal_Workbench", "02_inbox"),
-                                 ("id-02_inbox", "wechat")])
-        self.assertEqual(resolved["name"], "02_inbox/wechat")
-        self.assertEqual(resolved["root"], "id-Personal_Workbench")
+        with (patch.object(drive_layout.google_oauth, "available", return_value=True),
+              patch.object(drive_layout.google_oauth, "call", return_value=folder),
+              patch.object(drive_layout.google_oauth, "drive_child", return_value=None),
+              patch.object(drive_layout.google_oauth, "ensure_drive_folder", side_effect=ensure),
+              patch.object(drive_layout, "_folder_alive", return_value=False),
+              patch.object(drive_layout, "_persist")):
+            result = drive_layout.ensure_layout()
+        self.assertTrue(result["ok"])
+        self.assertEqual(calls[0], ("root", "Personal_Workbench"))
+        self.assertIn(("id-02_inbox", "wechat"), calls)
+        self.assertIn(("id-02_inbox", "attachments_inbox"), calls)
+        self.assertEqual(result["folders"]["wechat_inbox"], "id-wechat")
 
-        with (patch.object(wechat_drive.google_oauth, "ensure_drive_folder", side_effect=ensure),
-              patch.object(wechat_drive.google_oauth, "available", return_value=True),
-              patch.object(wechat_drive.google_oauth, "call", return_value=folder)):
-            calls.clear()
-            wechat_drive.resolve_archive_folder({"drive_folders": {"root": "existing-root"}})
-        self.assertEqual(calls[0], ("existing-root", "02_inbox"))
+    def test_drive_root_self_heals_a_stale_configured_id(self):
+        folder = {"id": "fresh-root", "mimeType": "application/vnd.google-apps.folder", "trashed": False}
+        with (patch.object(drive_layout, "_folder_alive", return_value=False),
+              patch.object(drive_layout.google_oauth, "drive_child",
+                           return_value={"id": "fresh-root"}),
+              patch.object(drive_layout.google_oauth, "call", return_value=folder)):
+            self.assertEqual(drive_layout.resolve_root(), "fresh-root")
 
     def test_drive_destination_must_be_owned_by_the_user(self):
         folder = {"id": "mine", "name": "微信归档", "mimeType": "application/vnd.google-apps.folder",

@@ -155,6 +155,10 @@ Drive 只有一个根文件夹 `Personal_Workbench`（名称可被 `google.json`
 
 实现位置：`google_sync._drive_subfolder()`（`01_state` / `04_handoff` / `05_dispatch_logs`）、`google_oauth.ensure_attachment_folder()`（`06_attachments`）、`wechat_drive.resolve_archive_folder()`（`02_inbox/wechat`）。三处必须共用同一套名称，新增目录先加进本表。
 
+**建目录是内置动作，不是用户操作**：`drive_layout.ensure_layout()` 在用户开启 Drive 时（`save_step("google-preferences")`）和每次启动时（`start_drive_layout()`）各跑一次，缺哪个建哪个，ID 缓存进 `google.json` 的 `drive_ids` 与 `wechat.json` 的 `drive_folders`。`drive_layout.resolve_root()` 会先验证配置的根目录还能不能打开，打不开就按名称在「我的云端硬盘」里重新找一个，避免换账号或目录被移走后所有上传静默失败。
+
+**产出即上传**：卡片状态变更 → `01_state`；`/api/handoff/save` → `04_handoff`；派单记录 → `05_dispatch_logs`；卡片附件 → `06_attachments/<card_id>/`；微信归档 → `02_inbox/wechat`；简报生成 → `03_daily_briefs`（`server._push_to_drive`）；用户记忆保存 → `00_profile`。上传一律尽力而为，失败只记日志，不阻塞本机动作。
+
 ---
 
 ## 4. 核心 HTTP API 速查

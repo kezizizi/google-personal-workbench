@@ -56,6 +56,7 @@ from config import (  # noqa: E402
     DATA_DIR,
     DRIVE_ENABLED,
     GOOGLE_ENABLED,
+    GOOGLE_KERNEL_CONFIG,
     DEFAULT_PORT,
     DRIVE_SYNC_STATUS,
     GOOGLE_CACHE,
@@ -2071,6 +2072,20 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
     ))), "local_fallback"
 
 
+def _push_to_drive(local_path, key: str) -> None:
+    """Best-effort upload into the standard Drive layout; never breaks the action."""
+    try:
+        from config import GOOGLE_ENABLED
+        if not GOOGLE_ENABLED:
+            return
+        import drive_layout
+        if not drive_layout.google_oauth.available("drive"):
+            return
+        drive_layout.upload(local_path, key)
+    except Exception as exc:  # noqa: BLE001 - Drive is a mirror, not the source of truth
+        LOGGER.warning("Drive push failed (%s): %s", key, exc)
+
+
 def generate_daily_brief(mode: str, now=None):
     from onboarding import update_settings
 
@@ -2100,6 +2115,7 @@ def generate_daily_brief(mode: str, now=None):
             return {"ok": False, "skipped": "mode_changed"}
         atomic_write_text(out_path, content)
         generation["generated_at"] = workbench_now().isoformat(timespec="seconds")
+        _push_to_drive(out_path, "briefs")
         update_settings(brief_last_success_date=today_str, brief_last_success_mode=mode,
                         brief_generation=generation)
         return {"ok": True, "mode": generation["mode"], "brief_generation": generation, "human_brief": {
@@ -2132,6 +2148,22 @@ def _brief_schedule_loop():
             run_daily_brief_schedule(workbench_now())
         except Exception as exc:
             LOGGER.warning("Daily brief generation failed: %s", type(exc).__name__)
+
+
+def start_drive_layout() -> None:
+    """Keep the Drive tree in place for installations that connected Drive earlier."""
+    if not GOOGLE_ENABLED or not (GOOGLE_KERNEL_CONFIG.get("drive") or {}).get("enabled"):
+        return
+
+    def run() -> None:
+        try:
+            import drive_layout
+            result = drive_layout.ensure_layout()
+            LOGGER.info("Drive layout ready: %s", "ok" if result.get("ok") else result.get("reason"))
+        except Exception as exc:  # noqa: BLE001 - 启动时目录没建好不影响本地使用
+            LOGGER.warning("Drive layout startup check failed: %s", exc)
+
+    threading.Thread(target=run, name="drive-layout", daemon=True).start()
 
 
 def start_brief_schedule():
@@ -4887,6 +4919,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         with _MEMORY_LOCK:
             atomic_write_text(MEMORY_MD, content)
+        _push_to_drive(MEMORY_MD, "profile")
         self.send_json(200, {"ok": True, "content": content})
 
     def handle_brief_refresh(self, body: Dict[str, Any]) -> None:
@@ -5442,6 +5475,7 @@ def main() -> None:
         print(msg, flush=True)
         start_wechat_schedule(run_wechat_follow_up)
         start_brief_schedule()
+        start_drive_layout()
         server.serve_forever()
 
 
