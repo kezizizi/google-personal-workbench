@@ -1,5 +1,5 @@
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, useState } from "react";
-import { ArrowDown, ArrowRight, ArrowUp, CalendarClock, CalendarDays, Check, CheckCircle2, ChevronDown, CircleAlert, GripVertical, MapPin, Pin, Plus, Sparkles, UserRound } from "lucide-react";
+import { ArrowRight, CalendarClock, CalendarDays, Check, CheckCircle2, ChevronDown, CircleAlert, GitBranch, GripVertical, MapPin, Paperclip, Pin, Plus, Sparkles } from "lucide-react";
 import { apiPost } from "@/lib/api";
 import { CategoryIcon, categoryTintToken } from "@/lib/icons";
 import { dateLabel, dateOf, dateRangeLabel, type Overview, type Project, type Source } from "@/lib/model";
@@ -24,12 +24,6 @@ function ordered(cards: Project[], order: string[]) {
   const byId = new Map(cards.map(card => [card.id, card]));
   const first = order.flatMap(id => byId.has(id) ? [byId.get(id)!] : []);
   return [...first, ...cards.filter(card => !order.includes(card.id))];
-}
-function Reorder({ index, length, move }: { index: number; length: number; move: (offset: number) => void }) {
-  return <span className="flex shrink-0 items-center">
-    <Button variant="ghost" size="icon" aria-label="上移" disabled={!index} onClick={() => move(-1)}><ArrowUp className="size-3.5" /></Button>
-    <Button variant="ghost" size="icon" aria-label="下移" disabled={index === length - 1} onClick={() => move(1)}><ArrowDown className="size-3.5" /></Button>
-  </span>;
 }
 
 function tiltProps(disabled?: boolean) {
@@ -130,12 +124,15 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
             : activePins.length > 0 && <span className="text-xs text-muted-foreground">可拖动排序 · 最多 3 张</span>}
         </div>
         {activePins.map((card, index) => {
+          const catIdx = overview.categories.findIndex(item => item.id === card.category);
+          const cat = catIdx >= 0 ? overview.categories[catIdx] : undefined;
           const nodes = card.action_graph?.nodes || [];
           const step = nodes.find(node => node.status === "in_progress") || nodes.find(node => node.status !== "done");
           const blocker = step?.blocker || card.blockers?.[0];
           const isDragging = activeDrag?.payload.type === "card" && activeDrag.payload.card.id === card.id;
           const isOver = activeDrag?.overCard?.kind === "pins" && activeDrag.overCard.index === index && !isDragging;
           return <article key={card.id} {...dragCardProps("pins", pinIds, card, index)} {...tiltProps(!!activeDrag)}
+            style={{ "--card-tint-rgb": categoryTintToken(cat?.color, Math.max(0, catIdx)) } as CSSProperties}
             className={cn("paper-card tilt-card focus-spotlight grid cursor-grab gap-4 sm:gap-5 active:cursor-grabbing",
               isDragging && "border-dashed border-primary/45 opacity-35 shadow-none",
               isOver && "ring-2 ring-ring")}>
@@ -151,7 +148,6 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
                 <Button variant="secondary" size="sm" aria-label={`取消置顶 ${card.name}`} onClick={() => unpin(card.id)}>
                   <Pin className="size-3 text-primary" />已置顶
                 </Button>
-                <Reorder index={index} length={activePins.length} move={delta => move("pins", pinIds, index, index + delta)} />
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary/90 p-4 text-sm">
@@ -167,7 +163,9 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
             </div>
             {blocker && <div className="flex items-center gap-2 rounded-input bg-clay-soft px-3 py-2 text-sm text-clay"><CircleAlert className="size-4 shrink-0" />卡点 · {blocker}</div>}
             <div className="flex flex-wrap items-center gap-2">
-              {card.owners?.filter(Boolean).length ? <span className="inline-flex items-center gap-2 text-sm text-slate"><UserRound className="size-4" />{card.owners.filter(Boolean).join("、")}</span> : null}
+              <Badge><CategoryIcon icon={cat?.icon} categoryId={cat?.id || card.category} className="size-3" />{cat?.name || card.category}</Badge>
+              {!!card.completed?.length && <span className="text-xs tabular-nums text-muted-foreground">进展 {card.completed.length} 条</span>}
+              {!!card.attachments?.length && <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground"><Paperclip className="size-3" />原件 {card.attachments.length} 份</span>}
               <Button className="ml-auto" onClick={() => open(card.id)}>派单 <ArrowRight className="size-4" /></Button>
             </div>
           </article>;
@@ -207,9 +205,14 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
               </div>
             </div>
             <h3 className="text-[15px] font-semibold">{card.name}</h3>
-            {(card.owners?.filter(Boolean).length || card.next_actions?.length) ? <p className="line-clamp-2 text-sm text-slate">{[card.owners?.filter(Boolean).join("、"), card.next_actions?.[0]].filter(Boolean).join(" · ")}</p> : null}
-            <div className="flex items-center justify-between gap-1 pt-1">
-              <Reorder index={index} length={dated.length} move={delta => move("schedule", datedIds, index, index + delta)} />
+            {(card.next_actions?.[0] || card.goal) ? <p className="line-clamp-2 text-sm text-slate">{card.next_actions?.[0] || card.goal}</p> : null}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <Badge><CategoryIcon icon={cat?.icon} categoryId={cat?.id || card.category} className="size-3" />{cat?.name || card.category}</Badge>
+                {!!card.action_graph?.nodes?.length && <span className="inline-flex items-center gap-1 tabular-nums">
+                  <GitBranch className="size-3" />已完成 {card.action_graph.nodes.filter(n => n.status === "done").length} · 共 {card.action_graph.nodes.length} 步
+                </span>}
+              </div>
               <Button variant="secondary" size="sm" onClick={() => open(card.id)}>进入协作 <ArrowRight className="size-3" /></Button>
             </div>
           </article>;
@@ -251,8 +254,14 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
           </div>
           <h3 className="text-[15px] font-semibold">{card.name}</h3>
           {(card.completed?.at(-1) || card.goal) && <p className="line-clamp-2 text-sm text-slate">{card.completed?.at(-1) || card.goal}</p>}
-          <div className="flex items-center justify-between gap-1 pt-1">
-            <Reorder index={index} length={ongoingList.length} move={delta => move("ongoing", ongoingIds, index, index + delta)} />
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs tabular-nums text-muted-foreground">
+              {!!card.action_graph?.nodes?.length && <span className="inline-flex items-center gap-1">
+                <GitBranch className="size-3" />{card.action_graph.nodes.filter(n => n.status === "done").length} 已完成 · 共 {card.action_graph.nodes.length} 步
+              </span>}
+              {!!card.attachments?.length && <span className="inline-flex items-center gap-1"><Paperclip className="size-3" />{card.attachments.length} 份</span>}
+              {!!card.blockers?.length && <span className="inline-flex items-center gap-1 text-clay"><CircleAlert className="size-3" />{card.blockers.length} 卡点</span>}
+            </div>
             <Button variant="ghost" size="sm" onClick={() => open(card.id)}>展开 <ArrowRight className="size-3" /></Button>
           </div>
         </article>;
@@ -270,7 +279,10 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
     ...overview.tasks.items.map(source => ({ ...source, kind: "task" as const }))];
   const unbound = sources.filter(source => !source.bound_project_id && source.status !== "done");
   const archivedEvents = unbound.filter(source => source.kind === "event" && isPastSource(source));
-  const pending = unbound.filter(source => !(source.kind === "event" && isPastSource(source)));
+  const sourceSortKey = (s: Source) => (s.raw_start || s.sort_ts || s.due_date || s.date || "9999-99-99").trim();
+  const pending = unbound
+    .filter(source => !(source.kind === "event" && isPastSource(source)))
+    .sort((a, b) => sourceSortKey(a).localeCompare(sourceSortKey(b)));
 
   const promote = (source: Source) => action.run(async () => {
     const result = await apiPost<{ id: string }>("/api/projects/upsert", {
@@ -308,7 +320,7 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
     {pending.length > 0 && <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
       <div className="flex items-center gap-2">
         <span className="inline-flex items-center gap-1"><i className="size-2 rounded-pill bg-primary" />活动</span>
-        <span className="inline-flex items-center gap-1"><i className="size-2 rounded-pill bg-amber" />待办</span>
+        <span className="inline-flex items-center gap-1"><i className="size-2 rounded-pill bg-[var(--accent-amber-dot)]" />待办</span>
         <span className="inline-flex items-center gap-1"><i className="size-2 rounded-pill bg-destructive" />逾期</span>
       </div>
       <span>拖动卡片至看板即可上板</span>
