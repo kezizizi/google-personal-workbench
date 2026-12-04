@@ -56,7 +56,7 @@
 | `finished_at` | 活跃轮次为 `null`。终态为带 UTC 偏移的 ISO 8601 时间 |
 | `artifact_paths` | 已落盘且通过校验的归档目录相对路径。白名单包括本轮的主归档 Markdown/JSON、附件索引、候选和自动落地回执 |
 | `progress` | 当前或最后一个阶段的计数。分母确定时含 `unit`、`completed`、`total`、`failed`。失败项计入已处理数，分母未知时为 `null` |
-| `stages` | 阶段摘要。每项包含 `stage`、`state`、`started_at`、`progress`、`error_code` 和 `error_detail`。阶段状态支持 `running`、`success`、`partial`、`failed`、`skipped`、`interrupted` |
+| `stages` | 阶段摘要。每项包含 `stage`、`state`、`started_at`、`progress`、`error_code`、`error_detail` 和 `skip_reason`（阶段被跳过时的稳定原因码，未跳过为 `null`）。阶段状态支持 `running`、`success`、`partial`、`failed`、`skipped`、`interrupted` |
 | `error_code`、`error_detail` | 稳定错误码与最多 240 字符的脱敏原因。无对应数据时为 `null`，旧 journal 也按此规则读取 |
 | `error` | 优先展示最近一条具体阶段错误，缺少具体原因时使用阶段或中断摘要。路径、会话名、凭据和 traceback 从诊断文字中移除 |
 | `outcomes` | 在支持的轮次中记录本机归档消息数、云端上传结果和水位线前后值 |
@@ -90,9 +90,11 @@
 ## 3. 与现有接口的关系
 
 - 界面通过 `POST /api/wechat/collect/start` 启动手动采集，拿到 `202` 和任务 ID 后轮询状态。任务 ID 同时是采集日志的轮次 ID。旧同步调用入口 `POST /api/wechat/collect` 和 `POST /api/collect/wechat` 继续提供完整执行响应。
+- 异步入口的准入失败不在 HTTP 状态码上体现：开关关闭、工具路径无效或已有采集在跑时，`POST /api/wechat/collect/start` 仍返回 `202`，随后 `GET /api/wechat/jobs/<id>` 的回执里 `status` 为 `403`／`400`／`409`，`result.error_code` 为 `wechat_collect_disabled`／`wechat_cli_unavailable`／`wechat_collect_busy`。任务回执保留 3600 秒、最多 20 条，过期后该 GET 返回 `404`。
 - 增量采集可传布尔值 `no_advance: true`，保留本轮归档和当前水位线。显式按天回补也保留水位线。初次手动增量默认回看 3 天，采集成功时建立水位线。新格式归档本身不作为增量起点。
 - 在消息来源启用「仅按近期活跃会话采集」后，手动和定时采集都从微信最近会话中发现窗口内已启用类型的活跃会话。该选项暂停固定会话清单，仍按配置进行过滤和隔离归档。折叠群聊、公众号和服务号聚合入口不参与动态采集。
 - 手动采集仍在采集器退出码为 0 时接后续流程。定时采集沿用部分失败时有消息落盘即可推进档位、按设置触发后续流程的行为。轮次状态覆盖自动后续步骤，因此 POST 成功也可能对应 `partial`。
+- 附件阶段读取某个会话的附件历史失败时，只损失该会话的附件：失败原因记入运行的 `attachment_warnings` 并让 `attachments` 阶段置 `failed`，但消息已经落盘，因此不写 `errors_count`、不阻塞水位线，退出码仍为 0。这样同一个窗口不会被反复重读重失败。
 - 界面通过 `POST /api/wechat/analyze/start` 分析既有普通归档，从 `GET /api/wechat/jobs/<id>` 读取分片进度与结果。这项操作不启动采集。旧同步入口 `POST /api/wechat/analyze-proposals` 仍可直接取响应。
 - 支持撤销的最新轮次在状态响应中带有 `watermark.undo_run_id`。 `POST /api/wechat/collect/undo-watermark` 在归档锁内核对当前水位线和轮次。
 - `public` 运行时启动进程内微信定时调度。隔离测试模式跳过调度。独立 CLI 记录 `trigger="cli"`，执行采集器阶段。`<Data Dir>/config/wechat.json` 的 `enabled` 与 `cli_path` 优先，默认关闭。旧配置缺少对应字段时读取旧版 onboarding 的 `wechat` 开关与配置中的 `wechat_cli`。
