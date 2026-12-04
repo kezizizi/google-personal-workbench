@@ -144,6 +144,14 @@ from dispatch_adapters import (  # noqa: E402
 )
 from dispatch_history import read_dispatch_history, record_dispatch_history
 from workbench_mcp import mcp_client_config  # noqa: E402
+from mcp_bindings import (  # noqa: E402
+    SERVER_NAME,
+    agent_prompt,
+    binding_status,
+    server_payload,
+    set_binding,
+    unsupported_agents,
+)
 from attachment_binder import (  # noqa: E402
     apply_manual_binding,
     list_binding_entries,
@@ -3697,6 +3705,18 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/mcp/config":
             self.send_json(200, {"ok": True, **mcp_client_config()})
             return
+        if parsed.path == "/api/mcp/bindings":
+            try:
+                server = {"name": SERVER_NAME, **server_payload()}
+                bindings = binding_status()
+                unsupported = unsupported_agents()
+                prompt = agent_prompt()
+            except (OSError, ValueError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            self.send_json(200, {"ok": True, "server": server, "bindings": bindings,
+                                 "unsupported": unsupported, "prompt": prompt})
+            return
         if parsed.path == "/api/dispatch/status":
             qs = urllib.parse.parse_qs(parsed.query)
             pid = qs.get("project_id", [""])[0]
@@ -3785,6 +3805,18 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         test_allowed.add("/api/llm/generate-prompt")
         if TEST_MODE and parsed.path not in test_allowed:
             self.send_json(403, {"error": "该操作在隔离测试实例中不可用。"})
+            return
+        if parsed.path == "/api/mcp/bindings":
+            enabled = body.get("enabled")
+            if not isinstance(enabled, bool):
+                self.send_json(400, {"error": "enabled 必须是 true 或 false。"})
+                return
+            try:
+                binding = set_binding(str(body.get("agent") or ""), enabled)
+            except (OSError, ValueError) as exc:
+                self.send_json(400, {"error": str(exc)})
+                return
+            self.send_json(200, {"ok": True, "binding": binding})
             return
         if parsed.path == "/api/sync/manual/preview":
             self.handle_manual_sync_preview(body)

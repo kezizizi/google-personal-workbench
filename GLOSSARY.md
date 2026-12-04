@@ -99,6 +99,10 @@ _Avoid_: Chatbot, copilot, agent
 A named capability the Built-in Assistant may invoke inside the workbench process to read or write local workbench data under the same path and scope rules as the UI.
 _Avoid_: Plugin, MCP tool, function
 
+**MCP Binding**:
+The per-assistant record of whether the workbench MCP server is written into that assistant's own MCP config file, so a Dispatch to it can call workbench tools instead of relying on a pasted snippet. Only one server entry is added or removed, with a backup, and an assistant whose config directory is absent reports unavailable rather than a guessed path.
+_Avoid_: MCP plugin, MCP install
+
 **User Confirmation**:
 An explicit action by the user in the workbench UI that authorizes a destructive change to an Action Card or Schedule Source.
 
