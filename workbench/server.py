@@ -97,6 +97,7 @@ from config import (  # noqa: E402
     get_gdrive_bin,
     is_protected_subtree,
     migrate_legacy,
+    reload_runtime_configs,
     google_available,
     google_tasks_available,
     normalize_schedule_time,
@@ -3406,7 +3407,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self.send_json(200, migrate_legacy(DATA_DIR, APP_DIR, dry_run=True))
             else:
                 with STATE_LOCK:
-                    self.send_json(200, migrate_legacy(DATA_DIR, APP_DIR, dry_run=False))
+                    report = migrate_legacy(DATA_DIR, APP_DIR, dry_run=False)
+                    reload_runtime_configs()
+                self.send_json(200, report)
             return
         if parsed.path == "/api/sync/manual/confirm":
             self.handle_manual_sync_confirm(body)

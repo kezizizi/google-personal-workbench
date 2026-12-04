@@ -211,7 +211,12 @@ load_memory(DATA_DIR)
 
 def update_google_flags(*, enabled=None, drive_enabled=None, service_enabled=None):
     global GOOGLE_ENABLED, DRIVE_ENABLED
-    updated = dict(GOOGLE_KERNEL_CONFIG)
+    # Re-read from disk first: a migration or another writer may have changed
+    # the file since this process cached GOOGLE_KERNEL_CONFIG at import time.
+    try:
+        updated = load_config(DATA_DIR, "google.json")
+    except (ConfigError, OSError, ValueError):
+        updated = dict(GOOGLE_KERNEL_CONFIG)
     if enabled is not None:
         updated["enabled"] = bool(enabled)
     if drive_enabled is not None:
@@ -320,6 +325,62 @@ def configured_path(value: str) -> Path:
 
 
 GOOGLE_TOOLS = GOOGLE_CONFIG.get("tools", {}) if not TEST_MODE else {}
+
+_RELOAD_MODULES = ("onboarding", "google_oauth", "google_sync", "google_health", "server", "workbench_mcp")
+
+
+def reload_runtime_configs() -> Dict[str, Any]:
+    """Re-read every public config file and refresh this process's runtime globals.
+
+    Call after ``migrate_legacy(..., dry_run=False)`` so the already-running
+    server stops serving the pre-migration in-memory snapshots (Google switches,
+    calendars, task lists, Drive ids, WeChat rules and the workbench/onboarding
+    mapping). Modules that imported these names by value are refreshed too.
+    """
+    global GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, GOOGLE_ENABLED, DRIVE_ENABLED
+    global DRIVE_IDS, CALENDARS, TASK_LISTS, GOOGLE_TOOLS, SOURCE_CATEGORY_MAP
+    global WECHAT_PROTECTED_SUBTREES
+    workbench = load_config(DATA_DIR, "workbench.json")
+    google_kernel = load_config(DATA_DIR, "google.json")
+    wechat = load_config(DATA_DIR, "wechat.json")
+    tools = load_config(DATA_DIR, "tools.json")
+    WORKBENCH_CONFIG.clear()
+    WORKBENCH_CONFIG.update(workbench)
+    GOOGLE_KERNEL_CONFIG.clear()
+    GOOGLE_KERNEL_CONFIG.update(google_kernel)
+    WECHAT_CONFIG.clear()
+    WECHAT_CONFIG.update(wechat)
+    TOOLS_CONFIG.clear()
+    TOOLS_CONFIG.update(tools)
+    GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR = load_google_config()
+    GOOGLE_ENABLED = not TEST_MODE and bool(google_kernel.get("enabled", False))
+    DRIVE_ENABLED = GOOGLE_ENABLED and bool(google_kernel.get("drive", {}).get("enabled", False))
+    DRIVE_IDS = dict(GOOGLE_CONFIG.get("drive_ids", {}))
+    CALENDARS = list(GOOGLE_CONFIG.get("calendars", []))
+    TASK_LISTS = dict(GOOGLE_CONFIG.get("task_lists", {}))
+    SOURCE_CATEGORY_MAP = dict(GOOGLE_CONFIG.get("source_category_map", {}))
+    GOOGLE_TOOLS = GOOGLE_CONFIG.get("tools", {}) if not TEST_MODE else {}
+    WECHAT_PROTECTED_SUBTREES = tuple(
+        tuple(part.casefold() for part in value.split("/"))
+        for value in WECHAT_CONFIG.get("protected_subtrees", [])
+    )
+    refreshed = {
+        "GOOGLE_CONFIG": GOOGLE_CONFIG, "GOOGLE_CONFIG_ERROR": GOOGLE_CONFIG_ERROR,
+        "GOOGLE_ENABLED": GOOGLE_ENABLED, "DRIVE_ENABLED": DRIVE_ENABLED,
+        "DRIVE_IDS": DRIVE_IDS, "CALENDARS": CALENDARS, "TASK_LISTS": TASK_LISTS,
+        "SOURCE_CATEGORY_MAP": SOURCE_CATEGORY_MAP,
+        "GOOGLE_KERNEL_CONFIG": GOOGLE_KERNEL_CONFIG, "WECHAT_CONFIG": WECHAT_CONFIG,
+        "TOOLS_CONFIG": TOOLS_CONFIG, "WORKBENCH_CONFIG": WORKBENCH_CONFIG,
+    }
+    for module_name in _RELOAD_MODULES:
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
+        for name, value in refreshed.items():
+            if hasattr(module, name):
+                setattr(module, name, value)
+    return {"google_enabled": GOOGLE_ENABLED, "drive_enabled": DRIVE_ENABLED,
+            "google_error": GOOGLE_CONFIG_ERROR}
 
 
 def _resolve_skills_dir() -> Path:

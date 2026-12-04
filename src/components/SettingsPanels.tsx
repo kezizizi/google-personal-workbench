@@ -52,14 +52,22 @@ function HumanReport({ data, onGoLegacy, onOverwriteSkill }: { data: Report; onG
   if ("actions" in data && "failures" in data) {
     const actions = Array.isArray(data.actions) ? (data.actions as unknown[]) : [];
     const failures = Array.isArray(data.failures) ? (data.failures as unknown[]) : [];
+    const dryRun = data.dry_run === true;
+    const applied = typeof data.applied === "number" ? data.applied : 0;
+    const skipped = typeof data.skipped === "number" ? data.skipped : 0;
     return <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary p-4 text-sm">
       <div className="flex items-center justify-between gap-2">
-        <span className="font-semibold">{data.dry_run ? "迁移预览结果" : "迁移执行结果"}</span>
-        <Badge tone={failures.length ? "clay" : actions.length ? "sage" : "neutral"}>
-          {failures.length ? `失败 ${failures.length} 项` : actions.length ? `发现 ${actions.length} 项` : "无需迁移"}
+        <span className="font-semibold">{dryRun ? "迁移预览结果" : "迁移执行结果"}</span>
+        <Badge tone={failures.length ? "clay" : applied || actions.length ? "sage" : "neutral"}>
+          {failures.length ? `失败 ${failures.length} 项` : dryRun ? (actions.length ? `待写入 ${actions.length} 项` : "无需迁移")
+            : applied ? `已写入 ${applied} 项` : "无需迁移"}
         </Badge>
       </div>
-      {!actions.length && !failures.length && <p className="text-slate">当前数据目录已是干净或最新状态，没有检测到需要导入的旧版配置。</p>}
+      {!dryRun && <p className="text-slate">
+        {applied ? `本次实际写入或合并 ${applied} 项文件` : "本次没有写入任何文件"}
+        {skipped ? ` · 已跳过 ${skipped} 项（目标已有内容，保持不动）` : ""}
+      </p>}
+      {dryRun && !actions.length && !failures.length && <p className="text-slate">当前数据目录已是干净或最新状态，没有检测到需要导入的旧版配置。</p>}
       {actions.map((item, idx) => <p key={idx} className="flex items-center gap-1.5 text-slate"><CheckCircle2 className="size-3.5 shrink-0 text-primary" />{typeof item === "string" ? item : JSON.stringify(item)}</p>)}
       {failures.map((item, idx) => <p key={idx} className="flex items-center gap-1.5 text-clay"><CircleAlert className="size-3.5 shrink-0" />{typeof item === "string" ? item : JSON.stringify(item)}</p>)}
     </div>;
@@ -351,9 +359,13 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
         <Notice>旧数据迁移用于将旧版本工作台的个人配置、本地日程与微信规则无损导入当前数据目录，不会自动上传云端。</Notice>
         {migration ? <HumanReport data={migration} /> : <Notice>正在读取旧数据迁移预览。</Notice>}
         <Button className="justify-self-start" disabled={action.busy || !migration} onClick={() => void action.run(async () => {
-          setMigration(await apiPost<Report>("/api/migration/legacy", { dry_run: false }));
-          toast("旧数据迁移已完成");
-          setMessage("迁移执行结束，请核对结果。");
+          const result = await apiPost<Report>("/api/migration/legacy", { dry_run: false });
+          setMigration(result);
+          const failures = Array.isArray(result.failures) ? result.failures.length : 0;
+          const applied = typeof result.applied === "number" ? result.applied : 0;
+          toast(failures ? `迁移完成，但有 ${failures} 项失败` : applied ? `已迁移 ${applied} 项` : "没有需要迁移的内容",
+            failures ? "error" : applied ? "success" : "info");
+          setMessage(failures ? `迁移执行结束，有 ${failures} 项失败，请核对下方结果。` : "迁移执行结束，请核对结果。");
           await refresh();
         })}>确认迁移</Button>
       </>}
