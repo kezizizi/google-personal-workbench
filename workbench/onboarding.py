@@ -414,10 +414,20 @@ def wechat_filter_config():
     dyn_groups = doc.get("dynamic_groups") if isinstance(doc.get("dynamic_groups"), dict) else {}
     dyn_ctx = doc.get("dynamic_context") if isinstance(doc.get("dynamic_context"), dict) else {}
     from wechat_drive import archive_folder
+    from wechat_rules import effective_rules
     folder = archive_folder(doc)
+    if isinstance(doc.get("sources"), dict):
+        sources = {"groups": doc["sources"].get("groups", True) is True,
+                   "private": doc["sources"].get("private", True) is True}
+    else:
+        # A file written before the sources switch keeps its historical defaults.
+        sources = {"groups": bool(dyn_groups.get("enabled", False)),
+                   "private": bool(dyn_ctx.get("enabled", True))}
     return {
         "dynamic_groups": bool(dyn_groups.get("enabled", True)),
         "dynamic_context": bool(dyn_ctx.get("enabled", True)),
+        "sources": sources,
+        "rules": effective_rules(doc),
         "exclude_group_keywords": _parse_csv_list(dyn_groups.get("exclude_group_keywords")),
         "sessions": _parse_csv_list(doc.get("sessions")),
         "dynamic_only": doc.get("dynamic_only") is True,
@@ -563,6 +573,13 @@ def save_wechat_filters(body, cli_path=None, schedule=None):
     if "session_rules" in body:
         from config_kernel import wechat_session_rules
         doc["session_rules"] = wechat_session_rules(body["session_rules"])
+    if "rules" in body:
+        from wechat_rules import normalize_rules
+        doc["rules"] = normalize_rules(body["rules"])
+    if "sources" in body:
+        sources = body["sources"] if isinstance(body["sources"], dict) else {}
+        doc["sources"] = {"groups": sources.get("groups", True) is True,
+                          "private": sources.get("private", True) is True}
     if "wechat" in body:
         doc["enabled"] = body["wechat"] is True and bool(cli_path)
     doc["dynamic_groups"] = dyn_groups
