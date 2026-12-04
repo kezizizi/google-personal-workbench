@@ -3408,14 +3408,22 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self.send_json(409, {"error": "请先安装并检测微信采集工具。"})
                 return
             from scripts.wechat_collector import DYNAMIC_SESSION_CONTAINERS, fetch_recent_sessions
+            from wechat_rules import builtin_filters, effective_rules, summarize
             rows, error = fetch_recent_sessions(cli, 300)
             if error:
                 self.send_json(502, {"error": "无法读取微信会话，请检查微信和采集工具。"})
                 return
-            self.send_json(200, {"sessions": [
-                {"id": row["username"], "name": row.get("chat") or row["username"]}
-                for row in rows if row.get("username") and row["username"] not in DYNAMIC_SESSION_CONTAINERS
-            ]})
+            sessions = [{"username": row["username"], "chat": row.get("chat") or row["username"],
+                         "is_group": bool(row.get("is_group"))}
+                        for row in rows
+                        if row.get("username") and row["username"] not in DYNAMIC_SESSION_CONTAINERS]
+            document = onboarding.load_json(onboarding.wechat_config_path()) \
+                if onboarding.wechat_config_path().is_file() else {}
+            summary = summarize(sessions, rules=effective_rules(document),
+                                session_rules=document.get("session_rules") or {},
+                                filters=builtin_filters(document))
+            self.send_json(200, {"sessions": summary["rows"], "counts": summary["counts"],
+                                 "total": summary["total"]})
             return
         if parsed.path == "/api/attachments/candidates":
             self.handle_wechat_attachment_candidates(parsed)

@@ -165,8 +165,17 @@ def resolve_action(
                 best = candidate
     if best is not None:
         rule = best[2]
+        # An ID rule matches something the user never sees; show the conversation
+        # name instead, because a reason like 「示例2」 is unreadable.
+        if rule["match"] == "id":
+            label = str(session.get("chat") or rule["value"])
+            detail = "（按会话 ID）"
+        elif rule["match"] == "keyword":
+            label, detail = rule["value"], "（关键词）"
+        else:
+            label, detail = rule["value"], ""
         return {"action": rule["action"],
-                "reason": f"由规则「{rule['value']}」{ACTION_LABELS[rule['action']]}", "source": "rule"}
+                "reason": f"由规则「{label}」{ACTION_LABELS[rule['action']]}{detail}", "source": "rule"}
 
     builtin = builtin_action(session, filters)
     if builtin:
