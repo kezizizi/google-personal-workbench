@@ -56,6 +56,28 @@ def collection_enabled(document, preferences):
     return document.get("enabled", preferences.get("wechat")) is True
 
 
+def archive_only_labels(config_path):
+    """被配置成「仅归档」的会话名，用来把它们的正文挡在模型之外。
+
+    采集时这些会话写进隔离目录、不进普通归档；但改造之前采集的归档里仍然
+    带着它们的正文，而分析只看文件路径、不看内容。名额来自配置的
+    `isolated_sessions[].chat`（按显示名）与 `session_rules` 里值为
+    `archive_only` 的会话名。
+    """
+    try:
+        document = load_json(config_path) if Path(config_path).is_file() else {}
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(document, dict):
+        return set()
+    names = {row.get("chat") for row in document.get("isolated_sessions") or []
+             if isinstance(row, dict)}
+    rules = document.get("session_rules")
+    if isinstance(rules, dict):
+        names |= {name for name, rule in rules.items() if rule == "archive_only"}
+    return {str(name).strip().casefold() for name in names if str(name or "").strip()}
+
+
 def _admit(config_path, preferences):
     try:
         document = load_json(config_path) if config_path.is_file() else {}
