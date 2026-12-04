@@ -39,7 +39,7 @@ from config import (
 )
 from google_sync import fetch_google_data
 from config import TEST_MODE
-from storage import load_json
+from storage import get_categories, load_json
 from wechat_auto_apply import failure_kind, normalize_name
 import collect_deadline
 from collect_deadline import CollectionTimeout, call_transport, checkpoint, remaining
@@ -694,8 +694,7 @@ def split_log_chunks(source_text: str, *, manual: bool = False, prepared: bool =
 def merge_chunk_proposals(proposals: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """合并各片候选：同一条候选在多片里重复出现时只留最先出现的那条。
 
-    去重键与自动落地的幂等键同源（模式 + 目标卡 + 归一标题），
-    所以跨片重复不会变成两张卡。
+    同名事项可能发生在不同日期。合并时保留时间和来源证据不同的候选。
     """
     merged: List[Dict[str, Any]] = []
     seen: set = set()
@@ -705,7 +704,9 @@ def merge_chunk_proposals(proposals: List[Dict[str, Any]]) -> List[Dict[str, Any
         mode = "append" if (str(proposal.get("mode") or "").strip().lower() == "append"
                             and str(proposal.get("target_project_id") or "").strip()) else "create"
         target = str(proposal.get("target_project_id") or "").strip() if mode == "append" else ""
-        identity = f"{mode}|{target}|{normalize_name(proposal.get('summary'))}"
+        identity = (mode, target, proposal.get("kind"), normalize_name(proposal.get("summary")),
+                    proposal.get("due_at"), proposal.get("start_at"), proposal.get("evidence"),
+                    proposal.get("goal") if mode == "append" else "")
         if identity in seen:
             continue
         seen.add(identity)
@@ -716,6 +717,8 @@ def merge_chunk_proposals(proposals: List[Dict[str, Any]]) -> List[Dict[str, Any
 def _proposal_context(source_label: str) -> Dict[str, Any]:
     """分析用的共享上下文：每片复用，避免重复拉取卡片与日程。"""
     doc = load_json(PROJECTS_JSON)
+    from onboarding import google_containers
+    containers = google_containers()
     existing_cards = [
         f"- [{p.get('id', '')}] {p.get('name', '')} ({p.get('status', '')})"
         f" 目标：{str(p.get('goal') or '')[:160]} 背景：{str(p.get('background') or '')[:160]}"
@@ -734,7 +737,11 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
         "existing_cards": existing_cards,
         "existing_cal": existing_cal,
         "existing_tasks": existing_tasks,
-        "allowed_containers": list(LIST_COLORS),
+        "workbench_categories": [{"id": row["id"], "name": row["name"]} for row in get_categories(doc)],
+        "google_targets": {"event": [{"id": row["id"], "name": row["name"]}
+                                     for row in containers.get("calendars", []) if row.get("writable", True)],
+                           "task": [{"id": row["id"], "name": row["title"]}
+                                    for row in containers.get("tasklists", [])]},
     }
 
 
@@ -744,7 +751,8 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
     existing_cards = context["existing_cards"]
     existing_cal = context["existing_cal"]
     existing_tasks = context["existing_tasks"]
-    allowed_containers = context["allowed_containers"]
+    categories = context.get("workbench_categories", [])
+    google_targets = context.get("google_targets", {})
     is_manual_paste = source_label == "手动粘贴文本"
     rule_1 = (
         f"用户主动粘贴的文本默认包含需要办理的日程、会议、提醒或待办意图。群发公告和公共办事通知即使未点名{actor}，也请拆出对应的候选卡片。"
@@ -765,7 +773,8 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
 2. 一件事一张卡，不要把多件独立事项合并到一张卡里。
 3. 若某条消息属于以下【已有工作台卡片】的催办/进展补充，请将 `mode` 设为 `"append"` 并填写对应 `target_project_id`；若已在日历/Tasks 存在且无新增信息则跳过不要重复生成；若是全新事项则 `mode` 设为 `"create"`。
 4. 时间识别口径：
-   - 若是单日有明确日期和开始时间的会议/活动（如“明天下午三点开会”），`kind` 设为 `"event"`，`start_at` 设为 `YYYY-MM-DDTHH:MM:SS`，`end_at` 未说明时默认在开始时间基础上加 1 小时。
+   - 需要出席或占用时段的是活动。明确约定的开始、结束和全天日期如实提取，缺失时保留空白。
+   - 引用提出或确认该事项的完整原始消息行，含原始时间戳。按该消息日期理解“今天”“明天”等相对日期。没有明确截止日期的待办保留空白，程序会依据可验证的聊天日期填入。
    - 若是**跨多日的集中办理/截止窗口**（如“11月24日至11月27日 9:00—17:00”或“某日至某日办理”），优先将 `kind` 设为 `"task"`，`due_at` 取窗口截止日期（如 `YYYY-11-27`），并在 `background` 和 `goal` 中写明每日办理时段与地点、前置条件。
 现有工作台卡片：
 {chr(10).join(existing_cards) or '- 暂无'}
@@ -780,9 +789,12 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
     {{
       "mode": "create 或 append",
       "target_project_id": "仅当 mode=append 时填写已有卡片ID，否则空字符串",
-      "kind": "task 或 event（单日明确起止时段的会议/活动选 event；待办/截止提交/跨多日办事窗口选 task）",
+      "kind": "task、event 或 unknown（类型确实无法判断）",
       "summary": "简短清晰的任务或活动标题",
-      "container_name": "必须从以下列表选一：{json.dumps(allowed_containers, ensure_ascii=False)}（注意：kind=event 时不要选我的任务）",
+      "category": "独立选择工作台分类 ID：{json.dumps(categories, ensure_ascii=False)}",
+      "event_container_id": "按活动归类选择 Google 日历 ID，无法确定时留空：{json.dumps(google_targets.get('event', []), ensure_ascii=False)}",
+      "task_container_id": "按待办归类选择 Google 清单 ID，无法确定时留空：{json.dumps(google_targets.get('task', []), ensure_ascii=False)}",
+      "evidence": "支持该事项的一整行输入原文，包含该行时间戳；无法定位时留空",
       "due_at": "仅 task 填 YYYY-MM-DD，无明确截止日期则空字符串",
       "start_at": "仅 event 填 YYYY-MM-DDTHH:MM:SS 或全天 YYYY-MM-DD，task 填空字符串",
       "end_at": "仅 event 填 YYYY-MM-DDTHH:MM:SS 或全天 YYYY-MM-DD，task 填空字符串",
@@ -809,7 +821,7 @@ def _proposal_times(item, kind):
         except (ValueError, OverflowError):
             return ""
 
-    if kind == "task":
+    if kind != "event":
         return parse("due_at")[:10], "", ""
     start, end = parse("start_at"), parse("end_at")
     if not start:
@@ -817,9 +829,6 @@ def _proposal_times(item, kind):
     if len(start) == 10:
         return "", start, end if len(end) == 10 and end > start else (
             dt.date.fromisoformat(start) + dt.timedelta(days=1)).isoformat()
-    start_dt = dt.datetime.fromisoformat(start)
-    if len(end) <= 10 or dt.datetime.fromisoformat(end) <= start_dt:
-        end = (start_dt + dt.timedelta(hours=1)).isoformat(timespec="seconds")
     return "", start, end
 
 
@@ -849,8 +858,9 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
         summary = str(item.get("summary") or "").strip()
         if not summary:
             continue
-        mode_val = "append" if str(item.get("mode") or "").strip().lower() == "append" and item.get("target_project_id") else "create"
-        kind = "event" if str(item.get("kind") or "").strip().lower() == "event" else "task"
+        mode_val = "append" if str(item.get("mode") or "").strip().lower() == "append" else "create"
+        raw_kind = str(item.get("kind") or "").strip().lower()
+        kind = raw_kind if raw_kind in {"event", "task"} else "unknown"
         cname = str(item.get("container_name") or "").strip()
         if kind == "event" and cname not in valid_cals:
             preferred = "个人生活"
@@ -869,6 +879,11 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
             "mode": mode_val,
             "target_project_id": str(item.get("target_project_id") or "").strip(),
             "kind": kind,
+            "category": str(item.get("category") or "").strip(),
+            "container_id": str(item.get(f"{kind}_container_id") or "").strip(),
+            "event_container_id": str(item.get("event_container_id") or "").strip(),
+            "task_container_id": str(item.get("task_container_id") or "").strip(),
+            "evidence": str(item.get("evidence") or "").strip(),
             "summary": summary,
             "container_name": cname,
             "due_at": due_at,
@@ -991,6 +1006,18 @@ def _analyze_chunks(chunks, source_label, progress, coverage):
         succeeded += 1
         timeout_streak = 0
         model_used = model_used or model
+        for proposal in proposals:
+            evidence = proposal.get("evidence", "")
+            if evidence and evidence in chunk.splitlines():
+                source_day = re.search(r"\b(\d{4}-\d{2}-\d{2})[ T]\d{2}:\d{2}", evidence)
+                if source_day:
+                    proposal["source_day"] = source_day[1]
+                    if proposal["kind"] == "task" and not proposal["due_at"]:
+                        proposal.update(due_at=source_day[1], date_from_message=True)
+            else:
+                proposal["evidence"] = ""
+            if proposal["kind"] == "task" and not proposal["due_at"]:
+                proposal["needs_due_confirmation"] = True
         collected.extend(proposals)
 
     # 提前收手时，剩下的分片用一个区间行概括，不必逐片写一遍同样的理由。
