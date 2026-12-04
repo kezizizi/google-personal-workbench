@@ -425,7 +425,8 @@ def write_google_schedule(request: Dict[str, Any], *, remote_id: str = "",
         cmd = [PYTHON_EXE, str(GTASKS_CLI), "update" if remote_id else "add", "--list", container_id]
         if remote_id:
             cmd.extend(["--task-id", remote_id])
-        cmd += ["--title", request["name"], "--due", request["due_at"], "--notes", request["notes"]]
+        cmd += ["--title", request["name"], "--due", str(request["due_at"]).strip()[:10],
+                "--notes", request["notes"]]
         if uses_google_oauth():
             cmd.append("--existing-list")
     try:
