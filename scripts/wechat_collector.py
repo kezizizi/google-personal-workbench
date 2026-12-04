@@ -35,6 +35,7 @@ if _WORKBENCH_DIR not in sys.path:
     sys.path.insert(0, _WORKBENCH_DIR)
 from config import is_protected_subtree
 from config_kernel import WECHAT_ARCHIVE_ONLY_DIR, protected_wechat_subtrees, resolve_wechat_child, wechat_session_rules
+from wechat_rules import builtin_filters, effective_rules, resolve_action
 from collect_deadline import checkpoint, remaining
 from process_tree import run_process_tree
 from storage import atomic_write_text, safe_wechat_file
@@ -266,25 +267,16 @@ def discover_dynamic_groups(
     group_cfg: Dict[str, Any],
     exclude_seen: set,
     use_session_ids: bool = False,
+    *,
+    rules: Optional[List[Dict[str, Any]]] = None,
+    session_rules: Optional[Dict[str, str]] = None,
+    filters: Optional[Dict[str, Any]] = None,
 ) -> List[str]:
     if not group_cfg.get("enabled", False):
         return []
 
     start_ts = start_dt.timestamp()
     end_ts = end_dt.timestamp()
-    override_names = set(group_cfg.get("include_override_names", []))
-    override_usernames = set(group_cfg.get("include_override_usernames", []))
-    excl_names = set(group_cfg.get("exclude_group_names", []))
-    excl_usernames = set(group_cfg.get("exclude_group_usernames", [])) | {"@placeholder_foldgroup"}
-    excl_patterns: List[re.Pattern[str]] = []
-    for raw_pat in group_cfg.get("exclude_group_keywords", []):
-        pat = str(raw_pat or "").strip()
-        if pat:
-            try:
-                excl_patterns.append(re.compile(pat, re.IGNORECASE))
-            except re.error:
-                pass
-
     raw_max = group_cfg.get("max_sessions")
     max_sessions = int(raw_max) if raw_max is not None and int(raw_max) > 0 else None
 
@@ -302,15 +294,9 @@ def discover_dynamic_groups(
         target = username if use_session_ids else chat_name
         if not target or not chat_name or target in seen or chat_name in exclude_seen:
             continue
-        if username in DYNAMIC_SESSION_CONTAINERS:
+        if resolve_action(item, rules=rules or (), session_rules=session_rules,
+                          filters=filters)["action"] != "collect":
             continue
-
-        is_override = (chat_name in override_names) or (username in override_usernames)
-        if not is_override:
-            if username in excl_usernames or chat_name in excl_names:
-                continue
-            if any(rx.search(chat_name) for rx in excl_patterns):
-                continue
 
         seen.add(target)
         picked.append((ts, target))
@@ -329,6 +315,10 @@ def discover_dynamic_sessions(
     static_names: set,
     prefetched_items: Optional[List[Dict[str, Any]]] = None,
     use_session_ids: bool = False,
+    *,
+    rules: Optional[List[Dict[str, Any]]] = None,
+    session_rules: Optional[Dict[str, str]] = None,
+    filters: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[str], Optional[str]]:
     if not dyn_cfg.get("enabled", True):
         return [], None
@@ -343,9 +333,6 @@ def discover_dynamic_sessions(
 
     start_ts = start_dt.timestamp()
     end_ts = end_dt.timestamp()
-    excl_prefixes = tuple(dyn_cfg.get("exclude_username_prefixes", []))
-    excl_usernames = set(dyn_cfg.get("exclude_usernames", []))
-    excl_names = set(dyn_cfg.get("exclude_names", []))
     raw_max = dyn_cfg.get("max_sessions")
     max_sessions = int(raw_max) if raw_max is not None and int(raw_max) > 0 else None
 
@@ -363,11 +350,8 @@ def discover_dynamic_sessions(
         target = username if use_session_ids else chat_name
         if not target or not chat_name or target in seen or chat_name in static_names:
             continue
-        if username in DYNAMIC_SESSION_CONTAINERS:
-            continue
-        if excl_prefixes and username.startswith(excl_prefixes):
-            continue
-        if username in excl_usernames or chat_name in excl_names:
+        if resolve_action(item, rules=rules or (), session_rules=session_rules,
+                          filters=filters)["action"] != "collect":
             continue
         seen.add(target)
         picked.append((ts, target))
@@ -819,6 +803,9 @@ def _run_collection(args: argparse.Namespace) -> int:
     limit = int(cfg.get("history_limit", 500))
 
     rules = wechat_session_rules(cfg.get("session_rules", {}))
+    rule_list = effective_rules(cfg)
+    filters = builtin_filters(cfg)
+    sources = cfg.get("sources") if isinstance(cfg.get("sources"), dict) else {}
     isolated_cfgs: List[Dict[str, Any]] = list(cfg.get("isolated_sessions", []))
     protected = [
         tuple(part.casefold() for part in value.split("/"))
@@ -828,8 +815,17 @@ def _run_collection(args: argparse.Namespace) -> int:
     fixed_names = [] if dynamic_only else cfg.get("sessions", [])
 
     errors: List[str] = []
-    dyn_group_cfg = cfg.get("dynamic_groups", {})
-    dyn_dm_cfg = cfg.get("dynamic_context", {})
+    dyn_group_cfg = dict(cfg.get("dynamic_groups") or {})
+    dyn_dm_cfg = dict(cfg.get("dynamic_context") or {})
+    # A config written in the new shape carries `sources` instead of a per-source
+    # flag. Configs that predate it keep their historical defaults: dynamic groups
+    # off unless switched on, private chats on.
+    if isinstance(sources, dict) and sources:
+        dyn_group_cfg.setdefault("enabled", bool(sources.get("groups", True)))
+        dyn_dm_cfg.setdefault("enabled", bool(sources.get("private", True)))
+    else:
+        dyn_group_cfg.setdefault("enabled", False)
+        dyn_dm_cfg.setdefault("enabled", True)
     if dynamic_only and not (dyn_group_cfg.get("enabled") or dyn_dm_cfg.get("enabled", True)
                              or isolated_cfgs or "archive_only" in rules.values()):
         detail = "仅动态采集模式下，至少需要启用一种会话来源。"
@@ -876,7 +872,19 @@ def _run_collection(args: argparse.Namespace) -> int:
     isolated_cfgs = [item for item in isolated_cfgs if item["chat"] not in superseded_names]
     isolated_cfgs.extend({"chat": username, "subfolder": WECHAT_ARCHIVE_ONLY_DIR}
                          for username, rule in rules.items() if rule == "archive_only")
+    # A rule (or the legacy name list) can also ask for archive-only. Those are
+    # matched against the sessions we just listed, so they land in the isolated
+    # tier the same way a per-session setting does.
+    already_isolated = {item["chat"] for item in isolated_cfgs}
+    isolated_cfgs.extend(
+        {"chat": item["username"], "subfolder": WECHAT_ARCHIVE_ONLY_DIR}
+        for item in recent_items
+        if item.get("username") and item["username"] not in rules
+        and item.get("chat") not in already_isolated
+        and resolve_action(item, rules=rule_list, session_rules=rules,
+                           filters=filters)["action"] == "archive_only")
     isolated_names = [item["chat"] for item in isolated_cfgs]
+    isolated_ids = {item["chat"] for item in isolated_cfgs}
     for item in isolated_cfgs:
         checkpoint()
         isolated_archive_dir(item["subfolder"], protected)
@@ -888,8 +896,11 @@ def _run_collection(args: argparse.Namespace) -> int:
         start_dt=start_dt,
         end_dt=end_dt,
         group_cfg=dyn_group_cfg,
-        exclude_seen=static_set,
+        exclude_seen=static_set | isolated_ids,
         use_session_ids=use_session_ids,
+        rules=rule_list,
+        session_rules=rules,
+        filters=filters,
     )
     seen_all = static_set | set(dyn_group_names)
     dyn_dm_names, dyn_err = discover_dynamic_sessions(
@@ -897,9 +908,12 @@ def _run_collection(args: argparse.Namespace) -> int:
         start_dt=start_dt,
         end_dt=end_dt,
         dyn_cfg=dyn_dm_cfg,
-        static_names=seen_all,
+        static_names=seen_all | isolated_ids,
         prefetched_items=recent_items,
         use_session_ids=use_session_ids,
+        rules=rule_list,
+        session_rules=rules,
+        filters=filters,
     )
     if dyn_err and dyn_err not in errors:
         errors.append(dyn_err)
