@@ -12,6 +12,8 @@ from storage import atomic_write_json, load_json, normal_wechat_archive_bytes, s
 
 _lock = threading.Lock()
 
+STANDARD_ARCHIVE_PATH = ("02_inbox", "wechat")
+
 
 def archive_folder(document):
     folders = document.get("drive_folders") or document.get("drive_ids") or {}
@@ -46,6 +48,20 @@ def choose_folder(folder_id):
     if not owned_by_me(folder):
         raise ValueError("请选择你自己「我的云端硬盘」里的文件夹，共享来的文件夹不能作为归档位置。")
     return {"id": folder_id, "name": folder.get("name", "")}
+
+
+def resolve_archive_folder(document):
+    """Return the standard archive folder, creating the path when it is missing.
+
+    The destination is part of the shared Drive layout, not a user choice:
+    ``<root>/02_inbox/wechat`` under the configured workbench root.
+    """
+    import drive_layout
+
+    folder_id = drive_layout.folder_for("wechat_inbox")
+    folder = choose_folder(folder_id)
+    return {"id": folder["id"], "name": "/".join(STANDARD_ARCHIVE_PATH),
+            "root": drive_layout.resolve_root()}
 
 
 def uploaded(path: Path) -> bool:

@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import builtins
 import datetime as dt
-import hashlib
 import io
 import json
 import os
@@ -20,8 +19,7 @@ import shutil
 import subprocess
 import sys
 import time
-import xml.etree.ElementTree as ET
-import zipfile
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -29,7 +27,6 @@ from typing import Any, Dict, List, Optional, Tuple
 BASE_DIR = Path(__file__).resolve().parent.parent
 INBOX_DIR = BASE_DIR / "02_inbox" / "wechat"
 WATERMARK_PATH = INBOX_DIR / "_watermark.json"
-ATTACHMENTS_LEDGER_PATH = INBOX_DIR / "_attachments_ledger.json"
 DRIVE_TIMEOUT_SECONDS = 120
 # Navigation containers appear in SessionTable but have no chat message table.
 DYNAMIC_SESSION_CONTAINERS = {"@placeholder_foldgroup", "brandsessionholder", "brandservicesessionholder"}
@@ -46,10 +43,9 @@ from wechat_diagnostics import configured_private_values, redact_error
 
 
 def configure_paths(inbox: Path) -> None:
-    global INBOX_DIR, WATERMARK_PATH, ATTACHMENTS_LEDGER_PATH
+    global INBOX_DIR, WATERMARK_PATH
     INBOX_DIR = inbox
     WATERMARK_PATH = inbox / "_watermark.json"
-    ATTACHMENTS_LEDGER_PATH = inbox / "_attachments_ledger.json"
 
 
 def load_json(path: Path) -> Dict[str, Any]:
@@ -509,11 +505,6 @@ def render_isolated_markdown(window_meta: Dict[str, Any], result: Dict[str, Any]
     return "\n".join(lines)
 
 
-def parse_drive_id(output: str) -> Optional[str]:
-    m = re.search(r"\(ID:\s*([A-Za-z0-9_-]+)\)", output)
-    return m.group(1) if m else None
-
-
 def run_drive(args: List[str]) -> subprocess.CompletedProcess:
     try:
         return run_process_tree(args, timeout=DRIVE_TIMEOUT_SECONDS)
@@ -532,151 +523,6 @@ def upload_to_drive(gdrive_bin: str, file_path: Path, folder_id: str) -> Tuple[b
     return proc.returncode == 0, output
 
 
-def ensure_drive_subfolder(
-    gdrive_bin: str,
-    parent_id: str,
-    name: str,
-    ledger: Dict[str, Any],
-) -> Optional[str]:
-    cached = ledger.setdefault("date_folders", {}).get(name)
-    if cached:
-        return cached
-    proc = run_drive([gdrive_bin, "readonly", "ls", parent_id, "--json"])
-    runtime.advance()
-    if proc.returncode == 124:
-        return None
-    if proc.returncode == 0 and proc.stdout.strip():
-        try:
-            for item in json.loads(proc.stdout):
-                if item.get("name") == name and item.get("mimeType") == "application/vnd.google-apps.folder":
-                    ledger["date_folders"][name] = item["id"]
-                    return item["id"]
-        except json.JSONDecodeError:
-            pass
-    mk = run_drive([gdrive_bin, "mutate", "mkdir", name, "--parent", parent_id])
-    runtime.advance()
-    out = (mk.stdout + "\n" + mk.stderr).strip()
-    fid = parse_drive_id(out)
-    if mk.returncode == 0 and fid:
-        ledger["date_folders"][name] = fid
-        return fid
-    return None
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def read_office_xml(archive: zipfile.ZipFile, name: str) -> ET.Element:
-    if archive.getinfo(name).file_size > 16 * 1024 * 1024:
-        raise ValueError("Office XML exceeds preview size limit.")
-    raw = archive.read(name)
-    encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
-    source = raw.decode(encoding)
-    if "\x00" in source or "<!DOCTYPE" in source or "<!ENTITY" in source:
-        raise ValueError("Unsupported Office XML.")
-    return ET.fromstring(source)  # nosec B314 - bounded Unicode with DTD and declarations rejected above
-
-
-def extract_docx_text(path: Path) -> str:
-    with zipfile.ZipFile(path) as zf:
-        if "word/document.xml" not in zf.namelist():
-            return ""
-        root = read_office_xml(zf, "word/document.xml")
-    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    paras: List[str] = []
-    for p in root.iter(f"{ns}p"):
-        texts = [t.text for t in p.iter(f"{ns}t") if t.text]
-        line = "".join(texts).strip()
-        if line:
-            paras.append(line)
-    return "\n".join(paras)
-
-
-def extract_xlsx_text(path: Path) -> str:
-    with zipfile.ZipFile(path) as zf:
-        names = set(zf.namelist())
-        shared: List[str] = []
-        if "xl/sharedStrings.xml" in names:
-            s_root = read_office_xml(zf, "xl/sharedStrings.xml")
-            for si in s_root:
-                shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
-        sheets = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
-        out_lines: List[str] = []
-        for s_name in sheets[:5]:
-            out_lines.append(f"[Sheet: {Path(s_name).stem}]")
-            root = read_office_xml(zf, s_name)
-            for row in root.iter():
-                if not row.tag.endswith("}row"):
-                    continue
-                vals: List[str] = []
-                for c in row:
-                    if not c.tag.endswith("}c"):
-                        continue
-                    ctype = c.attrib.get("t")
-                    v_el = next((ch for ch in c if ch.tag.endswith("}v")), None)
-                    is_el = next((ch for ch in c if ch.tag.endswith("}is")), None)
-                    val = ""
-                    if ctype == "s" and v_el is not None and v_el.text:
-                        idx = int(v_el.text)
-                        val = shared[idx] if 0 <= idx < len(shared) else v_el.text
-                    elif ctype == "inlineStr" and is_el is not None:
-                        val = "".join(t.text or "" for t in is_el.iter() if t.tag.endswith("}t"))
-                    elif v_el is not None and v_el.text:
-                        val = v_el.text
-                    if val.strip():
-                        vals.append(val.strip())
-                if vals:
-                    out_lines.append(" | ".join(vals))
-        return "\n".join(out_lines)
-
-
-def extract_pptx_text(path: Path) -> str:
-    with zipfile.ZipFile(path) as zf:
-        slides = sorted(
-            (n for n in zf.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)),
-            key=lambda x: int(re.search(r"(\d+)", Path(x).stem).group(1)),
-        )
-        out_lines: List[str] = []
-        for s_name in slides:
-            root = read_office_xml(zf, s_name)
-            texts = [t.text.strip() for t in root.iter() if t.tag.endswith("}t") and t.text and t.text.strip()]
-            if texts:
-                out_lines.append(f"[{Path(s_name).stem}] " + " / ".join(texts))
-        return "\n".join(out_lines)
-
-
-def extract_text_preview(path: Path, max_chars: int) -> str:
-    ext = path.suffix.lower()
-    try:
-        if ext == ".docx":
-            text = extract_docx_text(path)
-        elif ext == ".xlsx":
-            text = extract_xlsx_text(path)
-        elif ext == ".pptx":
-            text = extract_pptx_text(path)
-        elif ext in {".txt", ".md", ".csv", ".json"}:
-            try:
-                text = path.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
-                text = path.read_text(encoding="gb18030", errors="replace")
-        elif ext == ".pdf":
-            return "(PDF 原件已随目录上传 Drive，可由 Gemini 直接读取解析)"
-        else:
-            return "(非文本后缀)"
-    except Exception as exc:
-        return f"(正文提取失败: {redact_error(exc)})"
-
-    text = re.sub(r"\n{3,}", "\n\n", text.strip())
-    if len(text) > max_chars:
-        return text[:max_chars] + f"\n...（已截断，原文共 {len(text)} 字）"
-    return text or "(文件内容为空)"
-
-
 def collect_attachments_for_tiers(
     cli_path: str,
     tiers: List[Tuple[str, List[Dict[str, Any]]]],
@@ -692,9 +538,6 @@ def collect_attachments_for_tiers(
         if track_progress:
             runtime.skip("attachments")
         return []
-    max_bytes = int(float(att_cfg.get("max_size_mb", 2.0)) * 1024 * 1024)
-    max_chars = int(att_cfg.get("max_preview_chars", 4000))
-    allowed_exts = {e.lower() for e in att_cfg.get("allowed_extensions", [])}
 
     records: List[Dict[str, Any]] = []
     seen_paths: set = set()
@@ -737,9 +580,6 @@ def collect_attachments_for_tiers(
                     "eligible": False,
                     "skip_reason": None,
                     "size_bytes": None,
-                    "sha256": None,
-                    "preview": None,
-                    "drive_status": None,
                 }
                 if not local_path_str:
                     item["skip_reason"] = "未解析到本地路径（微信端可能未下载）"
@@ -755,21 +595,9 @@ def collect_attachments_for_tiers(
                     continue
                 seen_paths.add(key)
 
-                size_bytes = p.stat().st_size
-                item["size_bytes"] = size_bytes
-                ext = p.suffix.lower()
-                if allowed_exts and ext not in allowed_exts:
-                    item["skip_reason"] = f"后缀 {ext or '无'} 不在采集白名单"
-                    records.append(item)
-                    continue
-                if size_bytes > max_bytes:
-                    item["skip_reason"] = f"文件大小 {round(size_bytes / 1048576, 2)} MB 超过上限"
-                    records.append(item)
-                    continue
-
+                # 只登记文件名与路径：文件留在微信自己的目录里，不复制、不上传。
+                item["size_bytes"] = p.stat().st_size
                 item["eligible"] = True
-                item["sha256"] = sha256_file(p)
-                item["preview"] = extract_text_preview(p, max_chars=max_chars)
                 records.append(item)
 
         except Exception:
@@ -786,35 +614,29 @@ def render_attachments_markdown(window_meta: Dict[str, Any], records: List[Dict[
     eligible = [r for r in records if r["eligible"]]
     skipped = [r for r in records if not r["eligible"]]
     lines: List[str] = [
-        "# 微信群聊与私聊文件附件索引与正文预提取（< 2MB）",
+        "# 微信群聊与私聊文件登记（只记文件名与路径，不复制文件）",
         "",
         f"- **实际窗口**：`{window_meta['actual_start']}` ~ `{window_meta['end']}`",
-        f"- **命中文件总数**：{len(records)} 份（已提取/待上传 {len(eligible)} 份，跳过 {len(skipped)} 份）",
+        f"- **命中文件总数**：{len(records)} 份（可挂卡 {len(eligible)} 份，跳过 {len(skipped)} 份）",
+        f"- **文件位置**：仍在微信自己的下载目录里，工作台只登记路径，不搬运、不上传",
         "",
         "## 文件清单",
-        "| 时间 | 会话 | 发送人 | 文件名 | 大小 | 状态 / Drive |",
+        "| 时间 | 会话 | 发送人 | 文件名 | 大小 | 状态 |",
         "| :--- | :--- | :--- | :--- | ---: | :--- |",
     ]
     for r in records:
         sz = f"{round(r['size_bytes'] / 1024, 1)} KB" if r["size_bytes"] is not None else "-"
-        st = r["drive_status"] or ("已提取" if r["eligible"] else r["skip_reason"])
+        st = "可挂到卡片" if r["eligible"] else (r["skip_reason"] or "跳过")
         lines.append(f"| {r['time']} | {r['chat']} | {r['sender']} | {r['filename']} | {sz} | {st} |")
     lines.append("")
 
     if eligible:
-        lines.append("## 合格文件正文预提取")
+        lines.append("## 本机路径（零拷贝）")
         lines.append("")
         for r in eligible:
-            lines.append(f"### {r['filename']}（来源：{r['chat']} · {r['sender']} · {r['time']}）")
-            if r.get("local_path"):
-                lines.append(f"- **本机路径**：`{r['local_path']}`")
-            if r.get("drive_status"):
-                lines.append(f"- **Drive**：{r['drive_status']}")
-            lines.append("")
-            lines.append("```text")
-            lines.append(r["preview"] or "")
-            lines.append("```")
-            lines.append("")
+            lines.append(f"- **{r['filename']}**（{r['chat']} · {r['sender']} · {r['time']}）")
+            lines.append(f"  `{r['local_path']}`")
+        lines.append("")
 
     return "\n".join(lines)
 
@@ -898,7 +720,6 @@ def main() -> int:
     parser.add_argument("--since-last", action="store_true", help="从上次成功采集的开始时间回溯")
     parser.add_argument("--no-upload", action="store_true", help="仅本地落盘，不上传 Google Drive")
     parser.add_argument("--no-advance", action="store_true", help="不推进水位线 _watermark.json")
-    parser.add_argument("--no-bind", action="store_true", help="跳过文件→事务卡 LLM 自动绑定")
     args = parser.parse_args()
     if TEST_MODE:
         parser.error("WeChat collection is disabled in isolated test mode.")
@@ -936,6 +757,16 @@ def main() -> int:
     elif result.output:
         print(result.output, end="")
     return result.code
+
+
+def unique_archive_stamp(directory: Path, stamp: str) -> str:
+    """Keep archive names at minute precision; suffix a second run in the same minute."""
+    candidate = stamp
+    index = 2
+    while (directory / f"{candidate}_wechat_raw.md").exists() or (directory / f"{candidate}_wechat_raw.json").exists():
+        candidate = f"{stamp}-{index}"
+        index += 1
+    return candidate
 
 
 def isolated_archive_dir(subfolder, protected):
@@ -1098,8 +929,8 @@ def _run_collection(args: argparse.Namespace) -> int:
 
     INBOX_DIR.mkdir(parents=True, exist_ok=True)
     runtime.begin("archive")
-    stamp = runtime.archive_stamp(end_dt)
-    run_id = runtime.current_run_id() or stamp.rsplit("_", 1)[-1]
+    stamp = unique_archive_stamp(INBOX_DIR, runtime.archive_stamp(end_dt))
+    run_id = runtime.current_run_id() or uuid.uuid4().hex
     md_path = INBOX_DIR / f"{stamp}_wechat_raw.md"
     json_path = INBOX_DIR / f"{stamp}_wechat_raw.json"
 
@@ -1130,8 +961,10 @@ def _run_collection(args: argparse.Namespace) -> int:
         warnings=attachment_warnings,
     )
     att_md_path: Optional[Path] = None
+    att_json_path: Optional[Path] = None
     if att_records:
         att_md_path = INBOX_DIR / f"{stamp}_attachments.md"
+        att_json_path = INBOX_DIR / f"{stamp}_attachments.json"
 
     runtime.begin("isolated", unit="sessions", total=len(isolated_cfgs))
     isolated_outputs: List[Dict[str, Any]] = []
@@ -1157,14 +990,8 @@ def _run_collection(args: argparse.Namespace) -> int:
                 cli_path, [("仅归档", [iso_res])], start_str, end_str, iso_limit,
                 att_cfg, attachment_warnings, track_progress=False)
         for attachment in local_attachments:
-            if attachment["eligible"]:
-                folder = resolve_wechat_child(INBOX_DIR, f"{sub}/{stamp}_isolated_{index}_files")
-                folder.mkdir(parents=True, exist_ok=True)
-                source = Path(attachment["local_path"])
-                suffix = source.suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,12}", source.suffix) else ""
-                target = folder / (attachment["sha256"] + suffix)
-                shutil.copyfile(source, target)
-                attachment["local_path"] = str(target)
+            # 只登记路径：文件留在微信自己的目录，不复制进归档子目录。
+            attachment.setdefault("source", "isolated")
         atomic_write_json(iso_json, {"window": window_meta, "result": iso_res, "attachments": local_attachments})
         runtime.advance(failed=not iso_res["ok"] or len(errors) > previous_errors
                         or len(attachment_warnings) > previous_warnings,
@@ -1188,7 +1015,7 @@ def _run_collection(args: argparse.Namespace) -> int:
     upload_skipped = args.no_upload
     att_upload_folder_id: Optional[str] = None
     upload_config = load_json(Path(args.config)) if public_drive else cfg
-    wechat_inbox, attachments_inbox = resolve_drive_folders(upload_config)
+    wechat_inbox, _attachments_inbox = resolve_drive_folders(upload_config)
     archive_drive_enabled = upload_config.get("drive_archive_enabled") is True
     if public_drive:
         from wechat_drive import upload
@@ -1240,49 +1067,13 @@ def _run_collection(args: argparse.Namespace) -> int:
                     upload_ok = False
                     errors.append(f"Isolated Drive upload failed ({iso_out['chat']}): {iso_msg}")
 
-            att_root = attachments_inbox
-            if att_records and att_root:
-                ledger = load_json(ATTACHMENTS_LEDGER_PATH) if ATTACHMENTS_LEDGER_PATH.exists() else {"files": {}, "date_folders": {}}
-                date_str = end_dt.strftime("%Y-%m-%d")
-                att_upload_folder_id = ensure_drive_subfolder(gdrive_bin, att_root, date_str, ledger)
-                if not att_upload_folder_id:
-                    upload_ok = False
-                    errors.append(f"Failed to create/resolve Drive attachments subfolder: {date_str}")
-                else:
-                    uploaded_files = ledger.setdefault("files", {})
-                    for rec in att_records:
-                        if not rec["eligible"]:
-                            continue
-                        digest = rec["sha256"]
-                        if digest in uploaded_files:
-                            rec["drive_status"] = f"已去重跳过 (Drive ID: {uploaded_files[digest]['drive_id']})"
-                            continue
-                        a_ok, a_out = upload_to_drive(gdrive_bin, Path(rec["local_path"]), att_upload_folder_id)
-                        if a_ok:
-                            fid = parse_drive_id(a_out)
-                            rec["drive_status"] = f"已上传 (ID: {fid})" if fid else a_out
-                            if fid:
-                                uploaded_files[digest] = {
-                                    "filename": rec["filename"],
-                                    "drive_id": fid,
-                                    "date": date_str,
-                                    "local_path": rec.get("local_path", ""),
-                                }
-                        else:
-                            rec["drive_status"] = f"上传失败: {a_out}"
-                            upload_ok = False
-                            errors.append(f"Attachment upload failed ({rec['filename']}): {a_out}")
-                    atomic_write_json(ATTACHMENTS_LEDGER_PATH, ledger)
-
     if att_md_path is not None:
         checkpoint()
         atomic_write_text(att_md_path, render_attachments_markdown(window_meta, att_records))
         runtime.record_artifacts(att_md_path)
-        if not public_drive and not args.no_upload and att_upload_folder_id and gdrive_bin:
-            idx_ok, idx_out = upload_to_drive(gdrive_bin, att_md_path, att_upload_folder_id)
-            if not idx_ok:
-                upload_ok = False
-                errors.append(f"Attachments index upload failed: {idx_out}")
+        if att_json_path is not None:
+            atomic_write_json(att_json_path, {"window": window_meta, "records": att_records})
+            runtime.record_artifacts(att_json_path)
 
     if args.no_upload and not public_drive:
         runtime.complete("skipped")
@@ -1292,39 +1083,11 @@ def _run_collection(args: argparse.Namespace) -> int:
         runtime.complete("failed", error_detail=errors[-1])
 
     try:
-        runtime.begin("binding")
+        runtime.skip("binding", reason="附件只登记路径，由用户在卡片「参考原件」里手动勾选")
     except Exception as exc:  # noqa: BLE001 - 状态日志异常也不能阻断水位线
         print(f"WARN: 无法记录附件绑定运行状态: {redact_error(exc)}", file=sys.stderr)
-    binding_summary: Dict[str, Any] = {"enabled": False}
-    if not args.no_bind and att_records:
-        try:
-            binding_summary = run_auto_binding(
-                att_records=att_records,
-                tiers=tiers,
-                stamp=stamp,
-                run_id=run_id,
-                isolated_names=isolated_names,
-                allow_sync=not args.no_upload and (not public_drive or (archive_drive_enabled and bool(wechat_inbox))),
-            )
-        except Exception as exc:  # noqa: BLE001 - 绑定失败绝不阻塞采集
-            binding_summary = {"enabled": True, "ok": False, "error": redact_error(exc)}
-            print(f"WARN: 附件自动绑定失败（不影响采集）: {redact_error(exc)}", file=sys.stderr)
-
-    if isinstance(binding_summary.get("errors"), list):
-        binding_summary["errors"] = [redact_error(detail) for detail in binding_summary["errors"]]
-    binding_failed = (binding_summary.get("failed") or binding_summary.get("ok") is False
-                      or (binding_summary.get("attempted") and not binding_summary.get("llm_ok")))
-    if binding_failed:
-        try:
-            details = binding_summary.get("errors") or []
-            runtime.complete("failed", error_detail=binding_summary.get("error") or (details[-1] if details else None))
-        except Exception as exc:  # noqa: BLE001 - 状态日志异常也不能阻断水位线
-            print(f"WARN: 无法记录附件绑定运行状态: {redact_error(exc)}", file=sys.stderr)
-    elif not binding_summary.get("attempted"):
-        try:
-            runtime.complete("skipped")
-        except Exception as exc:  # noqa: BLE001 - 状态日志异常也不能阻断水位线
-            print(f"WARN: 无法记录附件绑定运行状态: {redact_error(exc)}", file=sys.stderr)
+    binding_summary: Dict[str, Any] = {"enabled": False, "mode": "manual"}
+    binding_failed = False
 
     try:
         runtime.begin("watermark")
@@ -1358,10 +1121,11 @@ def _run_collection(args: argparse.Namespace) -> int:
         "total_messages": total_msgs,
         "attachments_summary": {
             "total_found": len(att_records),
-            "eligible_extracted": att_eligible,
+            "registered": att_eligible,
             "skipped": len(att_records) - att_eligible,
             "index_md_path": str(att_md_path) if att_md_path else None,
-            "drive_folder_id": att_upload_folder_id,
+            "index_json_path": str(att_json_path) if att_json_path else None,
+            "mode": "index_only",
         },
         "isolated_outputs": isolated_outputs,
         "binding_summary": binding_summary,
