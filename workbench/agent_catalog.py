@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import os
+import re
+from pathlib import Path
 from typing import Any, Dict, List, Set
 
 
@@ -66,7 +70,8 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "default_public": True,
         "selectable_in_settings": True,
         "cli_commands": ["gemini"],
-        "models": ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],
+        "models": ["gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-3-pro-preview",
+                   "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],
         "default_model": "",
         "efforts": [],
         "default_effort": "",
@@ -276,11 +281,33 @@ def agent_option_choices(agent) -> Dict[str, Any]:
     """Expose the selectable models and efforts for one assistant."""
     item = agent_catalog_entry(agent)
     return {
-        "models": list(item.get("models") or []),
+        "models": selectable_models(item),
         "default_model": str(item.get("default_model") or ""),
         "efforts": list(item.get("efforts") or []),
         "default_effort": str(item.get("default_effort") or ""),
     }
+
+
+def selectable_models(item):
+    defaults = item.get("models") or []
+    if item.get("id") != "codex":
+        return list(defaults)
+    # Codex refreshes this list in its own CLI. Only consume public model slugs.
+    path = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
+    try:
+        if path.stat().st_size > 2_000_000:
+            return list(defaults)
+        models = json.loads(path.read_text(encoding="utf-8")).get("models", [])
+        slugs = [
+            model["slug"] for model in models
+            if isinstance(model, dict) and model.get("visibility") == "list"
+            and isinstance(model.get("slug"), str)
+            and re.fullmatch(r"gpt-[a-z0-9.-]{1,95}", model["slug"])
+            and model["slug"] != "gpt-6.2-sol"
+        ]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return list(defaults)
+    return list(dict.fromkeys([*slugs, *defaults]))
 
 
 def resolve_agent_options(agent, model=None, effort=None):
@@ -301,7 +328,7 @@ def resolve_agent_options(agent, model=None, effort=None):
         # Synthetic test agents and future adapters may use explicit argv. The
         # HTTP route still requires a catalog agent before reaching this point.
         return model_text, effort_text
-    models = list(item.get("models") or [])
+    models = selectable_models(item)
     efforts = list(item.get("efforts") or [])
     if model_text and models and model_text not in models:
         raise ValueError(f"model is not supported for {item['name']}: {model_text}")
@@ -344,7 +371,8 @@ def catalog_for_client() -> List[Dict[str, Any]]:
             "pty_command": pty_metadata(item["name"])[0],
             "resume_args": pty_metadata(item["name"])[1],
             "selectable": bool(item.get("selectable_in_settings")),
-            "models": list(item.get("models") or []),
+            "models": selectable_models(item),
+            "pty_model_supported": bool(item.get("pty_model_args", item.get("model_args"))),
             "default_model": str(item.get("default_model") or ""),
             "efforts": list(item.get("efforts") or []),
             "default_effort": str(item.get("default_effort") or ""),

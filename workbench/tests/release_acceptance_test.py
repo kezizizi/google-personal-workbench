@@ -96,6 +96,7 @@ def verify_optional_integrations(root):
     sys.path.insert(0, str(root / "app/workbench"))
     import google_oauth as google
     import onboarding
+    assert onboarding.CONFIG.resolve() == (root / "data/config").resolve()
 
     with patch.object(onboarding, "probe_provider", return_value=True):
         assert onboarding.save_step("credential", {"provider": "Gemini", "key": "fixture-only"})["saved"]
@@ -278,8 +279,10 @@ def verify_optional_integrations(root):
         return 0
 
     collector = Mock(side_effect=collect_fixture)
+    fake_wechat_cli = root / "fixture-wechat-cli.cmd"
+    fake_wechat_cli.write_text("@exit /b 1\n", encoding="ascii")
     onboarding.wechat_config_path().write_text(
-        json.dumps({"enabled": True, "cli_path": sys.executable}), encoding="utf-8")
+        json.dumps({"enabled": True, "cli_path": str(fake_wechat_cli)}), encoding="utf-8")
     with (
         patch.object(onboarding, "settings", return_value={"wechat": True}),
         patch.object(wechat_collector, "_run_collection", collector),
@@ -288,7 +291,7 @@ def verify_optional_integrations(root):
         server.WorkbenchHandler.handle_collect_wechat(handler, {})
         handler.send_json.assert_called_with(200, {"ok": True, "total_messages": 0})
         args = collector.call_args.args[0]
-        assert args.hours == 72 and args.no_advance and not args.since_last
+        assert args.hours == 72 and not args.no_advance and not args.since_last
         archive = server.WECHAT_DIR / "2030-01-08_1200_wechat_raw.json"
         archive.write_text('{"window":{"end":"2030-01-08 12:00:00"},"errors":[]}', encoding="utf-8")
         assert server.wechat_collection_start() == "2030-01-08 12:00:00"
@@ -353,8 +356,8 @@ def verify_optional_integrations(root):
     import server
     fixture_log = root / "data/inbox/wechat/fixture_wechat_raw.md"
     fixture_log.write_text("Synthetic inbox: schedule a fixture task on Jan 2.", encoding="utf-8")
-    onboarding.update_settings(wechat=True, wechat_automation=True, frequency="morning_evening",
-                             brief_mode="wechat")
+    onboarding.update_settings(wechat=True, wechat_automation=True, wechat_schedule_mode="fixed_times",
+                               wechat_fixed_times=["09:00", "18:00"], brief_mode="wechat")
     scope = dt.datetime(2030, 1, 1, 9)
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as model:
         thread = threading.Thread(target=model.serve_forever, daemon=True)

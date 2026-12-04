@@ -249,7 +249,7 @@ class WechatScheduleTests(unittest.TestCase):
                                         usable=True)
             self.assertIsNone(onboarding.run_scheduled_wechat(dt.datetime(2031, 5, 1, 8, 0), None))
             self.assertEqual(onboarding.run_scheduled_wechat(dt.datetime(2031, 5, 1, 8, 30), None), 1)
-            update.assert_any_call(wechat_schedule_slot="2031-05-01 08:30")
+            self.assertEqual(update.call_args.kwargs["wechat_schedule_slot"], "2031-05-01 08:30")
 
     def _wechat_config(self, payload):
         directory = temp_directory()

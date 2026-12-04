@@ -21,7 +21,7 @@ export interface Project {
 }
 export interface Agent {
   id: string; name: string; pty_command?: string[]; resume_args?: string[];
-  models?: string[]; default_model?: string; efforts?: string[]; default_effort?: string;
+  models?: string[]; default_model?: string; efforts?: string[]; default_effort?: string; pty_model_supported?: boolean;
 }
 export interface Availability { status?: string; state?: string; available?: boolean; error?: string; reason?: string; ok?: boolean }
 export interface Adapters { local_cli?: { agents?: Record<string, Availability> }; direct_chat?: Availability; deeplink_envelope?: Availability }
@@ -44,6 +44,13 @@ export interface Setup {
     builtin_model?: string; custom_api?: string;
   };
   catalog?: Record<string, boolean>;
+  wechat_filters?: {
+    dynamic_only?: boolean;
+    drive_archive_enabled?: boolean;
+    drive_archive_folder?: string;
+    session_rules?: Record<string, "archive_only" | "exclude">;
+    legacy_archive_names?: string[];
+  };
   assistants_catalog?: Array<string | { id: string; label?: string; name?: string }>;
   model_label?: string; time_zone?: string; wechat_available?: boolean; google_linked?: boolean; google_has_client?: boolean;
 }
@@ -67,16 +74,35 @@ export const sessionStates: Record<string, string> = {
   running: "运行中", waiting_input: "待反馈", idle: "空闲", done: "已完成", failed: "失败", interrupted: "已中断", closed: "已关闭",
 };
 export const dateOf = (card: Project) => card.linked_source?.due_at || card.deadline_at || "";
-export const dateLabel = (value: string | undefined) => value?.slice(5, 16).replace("T", " ") || "";
-export function dateRangeLabel(start?: string, end?: string): string {
-  const s = dateLabel(start);
-  if (!s) return "";
-  if (!end) return s;
-  if (start && end.slice(0, 10) === start.slice(0, 10)) {
-    const endTime = end.length >= 16 ? end.slice(11, 16) : "";
-    return endTime && endTime !== s.slice(6, 11) ? `${s}–${endTime}` : s;
+const scheduleFormatters = new Map<string | undefined, Intl.DateTimeFormat>();
+export function scheduleDateTime(value?: string, timeZone?: string): string {
+  const raw = value?.trim() || "";
+  if (!/^[\d-]{10}[T ].*(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) return raw.slice(0, 16).replace(" ", "T");
+  const date = new Date(raw.replace(" ", "T"));
+  if (!Number.isFinite(date.getTime())) return raw.slice(0, 16).replace(" ", "T");
+  let formatter = scheduleFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-GB", {
+      timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    });
+    scheduleFormatters.set(timeZone, formatter);
   }
-  const e = dateLabel(end);
+  const parts = Object.fromEntries(formatter.formatToParts(date).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+
+export const dateLabel = (value?: string, timeZone?: string) => scheduleDateTime(value, timeZone).slice(5).replace("T", " ");
+export function dateRangeLabel(start?: string, end?: string, timeZone?: string): string {
+  const startLocal = scheduleDateTime(start, timeZone);
+  const endLocal = scheduleDateTime(end, timeZone);
+  const s = dateLabel(startLocal);
+  if (!s) return "";
+  if (!endLocal) return s;
+  if (endLocal.slice(0, 10) === startLocal.slice(0, 10)) {
+    const endTime = endLocal.slice(11);
+    return endTime && endTime !== startLocal.slice(11) ? `${s}–${endTime}` : s;
+  }
+  const e = dateLabel(endLocal);
   return e ? `${s} – ${e}` : s;
 }
 export const lines = (text: string) => text.split("\n").map(line => line.trim()).filter(Boolean);

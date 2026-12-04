@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent_catalog import agent_option_args, canonical_agent_name
+from agent_catalog import agent_option_args, canonical_agent_name, resolve_agent_options
 from config import (
     ALLOWED_AGENTS,
     DATA_DIR,
@@ -480,6 +480,11 @@ def send_local_cli_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     if not target or target not in LOCAL_AGENTS:
         return 400, {"error": f"目标助手「{target or '未指定'}」不支持本机 CLI 直发，请改选本机助手或复制任务包。"}
 
+    try:
+        model, effort = resolve_agent_options(target, body.get("model"), body.get("effort"))
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+
     cmd_name, bin_path = _resolve_cli_binary(target)
     if not bin_path:
         return 400, {"error": f"未在 PATH 检测到 {target}（{cmd_name}），请先安装或改用复制任务包。"}
@@ -503,7 +508,7 @@ def send_local_cli_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
 
     dispatch_id = f"DSP-{int(time.time() * 1000) % 10000000}-{uuid.uuid4().hex[:4]}"
     envelope = _write_envelope(dispatch_id, prompt, ws_dir)
-    cmd, stdin_text = build_local_cli_command(target, bin_path, ws_dir, prompt, envelope)
+    cmd, stdin_text = build_local_cli_command(target, bin_path, ws_dir, prompt, envelope, model=model, effort=effort)
 
     rec = record_dispatch_history(
         {

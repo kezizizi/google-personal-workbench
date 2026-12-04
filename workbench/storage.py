@@ -580,6 +580,12 @@ def safe_wechat_file(path: Path, directory: Path) -> bool:
         return False
 
 
+def normal_wechat_archive_bytes(path: Path) -> bytes:
+    legacy_header = "- **已单独分流（不进日报主归档）**：".encode()
+    return b"".join(line for line in path.read_bytes().splitlines(keepends=True)
+                    if not line.startswith(legacy_header))
+
+
 def recent_wechat_files(directory: Path, pattern: str) -> List[Path]:
     return sorted((path for path in directory.glob(pattern) if safe_wechat_file(path, directory)),
                   key=lambda path: path.stat().st_mtime, reverse=True)

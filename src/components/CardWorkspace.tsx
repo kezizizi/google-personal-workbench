@@ -135,7 +135,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h1 className="break-words text-2xl font-semibold tracking-tight sm:text-3xl">{card.name}</h1>
         <Status value={card.status} />
-        {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), card.linked_source?.end_at)}{card.linked_source?.location && ` · ${card.linked_source.location}`}</Badge>}
+        {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), card.linked_source?.end_at, overview.time_zone)}{card.linked_source?.location && ` · ${card.linked_source.location}`}</Badge>}
         {pinned && <Badge tone="sage"><Pin className="size-3" />置顶聚焦</Badge>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">

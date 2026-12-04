@@ -117,3 +117,15 @@ _Avoid_: Scraper, crawler, bot
 **WeChat Collection Run**:
 One admitted execution of WeChat collection, including any automatic analysis, application, and brief generation it triggers. Its identity ties the archive and application receipt to the execution that produced them. A run can end as success, partial success, failure, or interruption.
 _Avoid_: Collection job, sync run, scrape
+
+**WeChat Archive Analysis**
+
+A request to generate proposals from a saved normal archive. It uses the existing archive and leaves the collection watermark unchanged.
+
+**Archive-only WeChat Session**
+
+A selected conversation whose messages and eligible attachments stay in a separate local archive. Its content is excluded from analysis, proposals, briefs, and attachment binding.
+
+**WeChat Collection Watermark**
+
+The saved end time used as the starting point for the next incremental collection. A collection can archive messages while keeping the previous watermark.

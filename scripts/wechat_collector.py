@@ -31,11 +31,13 @@ INBOX_DIR = BASE_DIR / "02_inbox" / "wechat"
 WATERMARK_PATH = INBOX_DIR / "_watermark.json"
 ATTACHMENTS_LEDGER_PATH = INBOX_DIR / "_attachments_ledger.json"
 DRIVE_TIMEOUT_SECONDS = 120
+# Navigation containers appear in SessionTable but have no chat message table.
+DYNAMIC_SESSION_CONTAINERS = {"@placeholder_foldgroup", "brandsessionholder", "brandservicesessionholder"}
 _WORKBENCH_DIR = str(BASE_DIR / "workbench")
 if _WORKBENCH_DIR not in sys.path:
     sys.path.insert(0, _WORKBENCH_DIR)
 from config import is_protected_subtree
-from config_kernel import protected_wechat_subtrees, resolve_wechat_child
+from config_kernel import WECHAT_ARCHIVE_ONLY_DIR, protected_wechat_subtrees, resolve_wechat_child, wechat_session_rules
 from collect_deadline import checkpoint, remaining
 from process_tree import run_process_tree
 from storage import atomic_write_text, safe_wechat_file
@@ -146,21 +148,52 @@ def resolve_gdrive_bin(config_path_override: Optional[str] = None) -> Optional[s
 
 
 def last_collection_start(watermark_path: Path) -> Optional[str]:
+    return collection_watermark(watermark_path)[0]
+
+
+def collection_watermark(watermark_path: Path) -> Tuple[Optional[str], str]:
     try:
-        stamp = load_json(watermark_path).get("last_end_time")
-        return format_dt(parse_dt(stamp))
+        saved = load_json(watermark_path)
+        stamp = saved.get("last_end_time")
+        if stamp is None and saved.get("reset") is True:
+            return None, "unset"
+        return format_dt(parse_dt(stamp)), "file"
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     for path in sorted(watermark_path.parent.glob("*_wechat_raw.json"), reverse=True):
+        # Only the pre-journal format can supply a migrated cursor. New archives
+        # are written before upload and may deliberately leave the cursor unchanged.
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{4}_wechat_raw\.json", path.name):
+            continue
         if not safe_wechat_file(path, watermark_path.parent):
             continue
         try:
             report = load_json(path)
             if not report.get("errors"):
-                return format_dt(parse_dt(report["window"]["end"]))
+                return format_dt(parse_dt(report["window"]["end"])), "legacy_archive"
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-    return None
+    return None, "unset"
+
+
+def undo_watermark(inbox, expected_end, run_id):
+    if not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id):
+        raise ValueError("Missing run identity")
+    path = resolve_wechat_child(inbox, "_watermark.json")
+    lock = runtime.acquire_archive_lock(inbox)
+    if lock is None:
+        raise ValueError("Collection in progress")
+    with lock:
+        saved = load_json(path)
+        latest = runtime.status(1).get("last_run") or {}
+        if (not isinstance(saved, dict) or saved.get("run_id") != run_id or latest.get("run_id") != run_id
+                or not expected_end or saved.get("last_end_time") != expected_end
+                or "previous_end_time" not in saved):
+            raise ValueError("Collection or watermark has changed")
+        previous = saved["previous_end_time"]
+        atomic_write_json(path, {"last_end_time": previous, "reset": previous is None,
+                                 "undone_run_id": run_id})
+        return previous
 
 
 def compute_window(
@@ -271,7 +304,7 @@ def discover_dynamic_groups(
         chat_name = (item.get("chat") or "").strip()
         if not chat_name or chat_name in seen:
             continue
-        if username == "@placeholder_foldgroup":
+        if username in DYNAMIC_SESSION_CONTAINERS:
             continue
 
         is_override = (chat_name in override_names) or (username in override_usernames)
@@ -329,6 +362,8 @@ def discover_dynamic_sessions(
         username = (item.get("username") or "").strip()
         chat_name = (item.get("chat") or "").strip()
         if not chat_name or chat_name in seen:
+            continue
+        if username in DYNAMIC_SESSION_CONTAINERS:
             continue
         if excl_prefixes and username.startswith(excl_prefixes):
             continue
@@ -419,7 +454,7 @@ def render_markdown(
         f"- **检索异常数**：{len(errors)}",
     ]
     if isolated_names:
-        lines.append(f"- **已单独分流（不进日报主归档）**：{', '.join(isolated_names)}")
+        lines.append(f"- **仅归档会话**：{len(isolated_names)} 个")
     lines.append("")
 
     if errors:
@@ -645,10 +680,13 @@ def collect_attachments_for_tiers(
     end_str: str,
     limit: int,
     att_cfg: Dict[str, Any],
+    errors: List[str],
+    *,
+    track_progress: bool = True,
 ) -> List[Dict[str, Any]]:
     if not att_cfg.get("enabled", True):
-        runtime.begin("attachments")
-        runtime.complete("skipped")
+        if track_progress:
+            runtime.skip("attachments")
         return []
     max_bytes = int(float(att_cfg.get("max_size_mb", 2.0)) * 1024 * 1024)
     max_chars = int(att_cfg.get("max_preview_chars", 4000))
@@ -660,12 +698,16 @@ def collect_attachments_for_tiers(
 
     candidates = [(label, row) for label, results in tiers for row in results
                   if row["ok"] and row["count"] and any("[文件]" in m for m in row["messages"])]
-    runtime.begin("attachments", unit="sessions", total=len(candidates))
+    if track_progress:
+        runtime.begin("attachments", unit="sessions", total=len(candidates))
     for tier_label, r in candidates:
         try:
             media_res = fetch_chat_history(cli_path, r["chat"], start_str, end_str, limit, with_media=True)
             if not media_res["ok"]:
-                runtime.advance(failed=True, error_detail=media_res.get("error"))
+                detail = redact_error(media_res.get("error"), private=(r["chat"],)) or "读取附件历史失败"
+                errors.append(detail)
+                if track_progress:
+                    runtime.advance(failed=True, error_detail=detail)
                 continue
             for m in media_res["messages"]:
                 if "[文件]" not in m:
@@ -723,10 +765,12 @@ def collect_attachments_for_tiers(
                 records.append(item)
 
         except Exception:
-            runtime.advance(failed=True)
+            if track_progress:
+                runtime.advance(failed=True)
             raise
         else:
-            runtime.advance()
+            if track_progress:
+                runtime.advance()
     return records
 
 
@@ -819,7 +863,9 @@ def capture_collection(args, *, stderr=None):
     output = io.StringIO()
     diagnostics = io.StringIO() if stderr is None else stderr
     def capture(*values, **kwargs):
-        stream = kwargs.pop("file", None)
+        # pythonw.exe has no standard streams. An omitted file still means
+        # result output even when the explicit sys.stderr argument is None.
+        stream = kwargs.pop("file", output)
         builtins.print(*values, **kwargs, file=diagnostics if stream is sys.stderr else output)
 
     previous_print = globals().get("print")
@@ -838,7 +884,7 @@ def main() -> int:
     from config import DRIVE_ENABLED, GOOGLE_ENABLED, TEST_MODE, WECHAT_DIR
     from onboarding import settings, wechat_config_path
 
-    parser = argparse.ArgumentParser(description="Phase 1-B 微信增量采集并上传 Google Drive")
+    parser = argparse.ArgumentParser(description="微信增量采集与可选的 Drive 原文归档")
     parser.add_argument("--config", default=str(wechat_config_path()), help="配置文件路径")
     parser.add_argument("--hours", type=float, default=None, help="手动指定回溯小时数（忽略水位线回退）")
     parser.add_argument("--since-last", action="store_true", help="从上次成功采集的开始时间回溯")
@@ -851,6 +897,7 @@ def main() -> int:
 
     config_path = Path(args.config)
     args.no_upload = args.no_upload or not (GOOGLE_ENABLED and DRIVE_ENABLED)
+    args.public_drive = True
 
     def collect(cli_path):
         args.cli_path = cli_path
@@ -886,7 +933,8 @@ def main() -> int:
 def isolated_archive_dir(subfolder, protected):
     destination = resolve_wechat_child(INBOX_DIR, subfolder)
     relative = destination.relative_to(INBOX_DIR.resolve())
-    if is_protected_subtree(relative) or is_protected_subtree(relative, subtrees=protected):
+    if (relative.as_posix() != WECHAT_ARCHIVE_ONLY_DIR
+            and (is_protected_subtree(relative) or is_protected_subtree(relative, subtrees=protected))):
         raise ValueError("Isolated archive subfolder is protected")
     return destination
 
@@ -902,7 +950,8 @@ def resolve_drive_folders(cfg: Dict[str, Any]) -> Tuple[Optional[str], Optional[
 def _run_collection(args: argparse.Namespace) -> int:
 
     cfg = load_json(Path(args.config))
-    if not args.no_upload:
+    public_drive = getattr(args, "public_drive", False)
+    if not public_drive and not args.no_upload:
         sys.path.insert(0, str(BASE_DIR / "workbench"))
         from config import GOOGLE_CONFIG_ERROR, GOOGLE_ENABLED
         if GOOGLE_CONFIG_ERROR or not GOOGLE_ENABLED:
@@ -917,6 +966,7 @@ def _run_collection(args: argparse.Namespace) -> int:
         return 2
 
     now = dt.datetime.now()
+    previous_end, _ = collection_watermark(WATERMARK_PATH)
     start_dt, end_dt, window_meta = compute_window(
         now=now,
         hours=args.hours,
@@ -929,27 +979,28 @@ def _run_collection(args: argparse.Namespace) -> int:
     end_str = format_dt(end_dt)
     limit = int(cfg.get("history_limit", 500))
 
+    rules = wechat_session_rules(cfg.get("session_rules", {}))
     isolated_cfgs: List[Dict[str, Any]] = list(cfg.get("isolated_sessions", []))
     protected = [
         tuple(part.casefold() for part in value.split("/"))
         for value in protected_wechat_subtrees(INBOX_DIR, cfg.get("protected_subtrees", []))
     ]
-    for item in isolated_cfgs:
-        checkpoint()
-        isolated_archive_dir(item["subfolder"], protected)
-    isolated_names = [item["chat"] for item in isolated_cfgs if item.get("chat")]
-    isolated_set = set(isolated_names)
-
-    primary_names: List[str] = [n for n in cfg.get("sessions", []) if n not in isolated_set]
-    static_set = set(primary_names) | isolated_set
+    dynamic_only = cfg.get("dynamic_only") is True
+    fixed_names = [] if dynamic_only else cfg.get("sessions", [])
 
     errors: List[str] = []
     dyn_group_cfg = cfg.get("dynamic_groups", {})
     dyn_dm_cfg = cfg.get("dynamic_context", {})
+    if dynamic_only and not (dyn_group_cfg.get("enabled") or dyn_dm_cfg.get("enabled", True)
+                             or isolated_cfgs or "archive_only" in rules.values()):
+        detail = "仅动态采集模式下，至少需要启用一种会话来源。"
+        runtime.complete("failed", error_detail=detail)
+        print(json.dumps({"ok": False, "error": detail}, ensure_ascii=False))
+        return 1
 
     runtime.begin("discover")
     recent_items: List[Dict[str, Any]] = []
-    if dyn_group_cfg.get("enabled", False) or dyn_dm_cfg.get("enabled", True):
+    if rules or dyn_group_cfg.get("enabled", False) or dyn_dm_cfg.get("enabled", True):
         query_limit = max(
             int(dyn_group_cfg.get("sessions_query_limit", 300)),
             int(dyn_dm_cfg.get("sessions_query_limit", 300)),
@@ -957,6 +1008,24 @@ def _run_collection(args: argparse.Namespace) -> int:
         recent_items, sess_err = fetch_recent_sessions(cli_path, query_limit)
         if sess_err:
             errors.append(sess_err)
+
+    legacy_names = {item["chat"] for item in isolated_cfgs}
+    recent_rules = {item.get("username"): item.get("chat") for item in recent_items
+                    if item.get("username") in rules}
+    # A legacy fixed name can resolve to the same session as a rule. If discovery
+    # failed, only stable IDs can safely be compared against the rule table.
+    protected_names = legacy_names | set(rules) | {name for name in recent_rules.values() if name}
+    primary_names = [name for name in fixed_names if name not in protected_names and not (rules and errors)]
+    static_set = set(primary_names) | protected_names
+    superseded_names = set(rules) | set(recent_rules.values())
+    isolated_cfgs = [item for item in isolated_cfgs if item["chat"] not in superseded_names]
+    isolated_cfgs.extend({"chat": username, "subfolder": WECHAT_ARCHIVE_ONLY_DIR}
+                         for username, rule in rules.items() if rule == "archive_only")
+    isolated_names = [item["chat"] for item in isolated_cfgs]
+    for item in isolated_cfgs:
+        checkpoint()
+        isolated_archive_dir(item["subfolder"], protected)
+    recent_items = [item for item in recent_items if item.get("username") not in rules]
 
     dyn_group_names = discover_dynamic_groups(
         items=recent_items,
@@ -1012,7 +1081,7 @@ def _run_collection(args: argparse.Namespace) -> int:
     raw_payload = {
         "window": window_meta,
         "errors": errors,
-        "isolated_excluded": isolated_names,
+        "isolated_count": len(isolated_names),
         "tiers": {label: results for label, results in tiers},
     }
     atomic_write_json(json_path, raw_payload)
@@ -1020,13 +1089,15 @@ def _run_collection(args: argparse.Namespace) -> int:
     if not errors or any(r["ok"] for _, results in tiers for r in results):
         runtime.mark_usable()
 
+    att_cfg = cfg.get("attachments", {})
     att_records = collect_attachments_for_tiers(
         cli_path=cli_path,
         tiers=tiers,
         start_str=start_str,
         end_str=end_str,
         limit=limit,
-        att_cfg=cfg.get("attachments", {}),
+        att_cfg=att_cfg,
+        errors=errors,
     )
     att_md_path: Optional[Path] = None
     if att_records:
@@ -1048,8 +1119,24 @@ def _run_collection(args: argparse.Namespace) -> int:
         iso_json = iso_dir / f"{stamp}_isolated_{index}.json"
         checkpoint()
         atomic_write_text(iso_md, render_isolated_markdown(window_meta, iso_res))
-        atomic_write_json(iso_json, {"window": window_meta, "result": iso_res})
-        runtime.advance(failed=not iso_res["ok"], error_detail=iso_res.get("error"))
+        previous_errors = len(errors)
+        local_attachments = []
+        if iso_res["ok"] and any("[文件]" in message for message in iso_res["messages"]):
+            local_attachments = collect_attachments_for_tiers(
+                cli_path, [("仅归档", [iso_res])], start_str, end_str, iso_limit,
+                att_cfg, errors, track_progress=False)
+        for attachment in local_attachments:
+            if attachment["eligible"]:
+                folder = resolve_wechat_child(INBOX_DIR, f"{sub}/{stamp}_isolated_{index}_files")
+                folder.mkdir(parents=True, exist_ok=True)
+                source = Path(attachment["local_path"])
+                suffix = source.suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,12}", source.suffix) else ""
+                target = folder / (attachment["sha256"] + suffix)
+                shutil.copyfile(source, target)
+                attachment["local_path"] = str(target)
+        atomic_write_json(iso_json, {"window": window_meta, "result": iso_res, "attachments": local_attachments})
+        runtime.advance(failed=not iso_res["ok"] or len(errors) > previous_errors,
+                        error_detail=iso_res.get("error") or (errors[-1] if len(errors) > previous_errors else None))
         if iso_res["ok"]:
             runtime.mark_usable()
         isolated_outputs.append({
@@ -1066,8 +1153,27 @@ def _run_collection(args: argparse.Namespace) -> int:
     upload_ok = True
     upload_skipped = args.no_upload
     att_upload_folder_id: Optional[str] = None
-    wechat_inbox, attachments_inbox = resolve_drive_folders(cfg)
-    if not args.no_upload:
+    upload_config = load_json(Path(args.config)) if public_drive else cfg
+    wechat_inbox, attachments_inbox = resolve_drive_folders(upload_config)
+    archive_drive_enabled = upload_config.get("drive_archive_enabled") is True
+    if public_drive:
+        from wechat_drive import upload
+        if not archive_drive_enabled:
+            upload_status = "skipped: 未开启 Drive 原文上传，归档仅存本机"
+        elif args.no_upload:
+            upload_status = "skipped: 工作台 Drive 未启用"
+        elif not wechat_inbox:
+            upload_status = "skipped: 未设置微信 Drive 归档目录"
+        else:
+            try:
+                upload(md_path, wechat_inbox)
+                upload_status = "success"
+            except (OSError, ValueError, KeyError) as exc:
+                upload_status = "failed: " + str(redact_error(exc) or "Drive 未确认上传")
+                runtime.complete("failed", error_detail=upload_status)
+        if upload_status.startswith("skipped:"):
+            runtime.skip("upload", reason=upload_status.removeprefix("skipped: "))
+    elif not args.no_upload:
         gdrive_bin = resolve_gdrive_bin(cfg.get("gdrive_bin")) if wechat_inbox else None
         if not wechat_inbox:
             upload_skipped = True
@@ -1138,13 +1244,13 @@ def _run_collection(args: argparse.Namespace) -> int:
         checkpoint()
         atomic_write_text(att_md_path, render_attachments_markdown(window_meta, att_records))
         runtime.record_artifacts(att_md_path)
-        if not args.no_upload and att_upload_folder_id and gdrive_bin:
+        if not public_drive and not args.no_upload and att_upload_folder_id and gdrive_bin:
             idx_ok, idx_out = upload_to_drive(gdrive_bin, att_md_path, att_upload_folder_id)
             if not idx_ok:
                 upload_ok = False
                 errors.append(f"Attachments index upload failed: {idx_out}")
 
-    if args.no_upload:
+    if args.no_upload and not public_drive:
         runtime.complete("skipped")
     elif upload_skipped:
         pass
@@ -1164,7 +1270,7 @@ def _run_collection(args: argparse.Namespace) -> int:
                 stamp=stamp,
                 run_id=run_id,
                 isolated_names=isolated_names,
-                allow_sync=not args.no_upload,
+                allow_sync=not args.no_upload and (not public_drive or (archive_drive_enabled and bool(wechat_inbox))),
             )
         except Exception as exc:  # noqa: BLE001 - 绑定失败绝不阻塞采集
             binding_summary = {"enabled": True, "ok": False, "error": redact_error(exc)}
@@ -1200,11 +1306,13 @@ def _run_collection(args: argparse.Namespace) -> int:
                 "last_end_time": end_str,
                 "last_run_at": format_dt(dt.datetime.now()),
                 "last_file": md_path.name,
+                "run_id": run_id,
+                "previous_end_time": previous_end,
             },
         )
         watermark_advanced = True
     else:
-        runtime.complete("skipped")
+        runtime.skip("watermark", reason="本次选择保留水位线" if args.no_advance else "采集阶段有错误，保留原水位线")
 
     total_msgs = sum(r["count"] for _, results in tiers for r in results)
     att_eligible = sum(1 for r in att_records if r["eligible"])
@@ -1229,6 +1337,9 @@ def _run_collection(args: argparse.Namespace) -> int:
         "upload_status": upload_status,
         "watermark_advanced": watermark_advanced,
     }
+    runtime.record_outcomes(messages=total_msgs, watermark_before=previous_end,
+                            watermark_after=end_str if watermark_advanced else previous_end,
+                            upload_status=upload_status if public_drive else None)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if not errors else 1
 
