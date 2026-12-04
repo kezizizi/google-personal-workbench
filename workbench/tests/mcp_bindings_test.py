@@ -14,7 +14,7 @@ else:
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import mcp_bindings
-from mcp_bindings import SERVER_NAME, binding_status, set_binding
+from mcp_bindings import SERVER_NAME, binding_status, set_binding, unsupported_agents
 
 PAYLOAD = {
     "command": r"C:\Python\python.exe",
@@ -186,6 +186,27 @@ class AgentSelectionTests(unittest.TestCase):
         self.assertFalse(rows["Cursor"]["available"])
         self.assertIn("配置目录", rows["Cursor"]["note"])
 
+    def test_home_directory_is_not_evidence_of_installation(self):
+        # Claude 的配置文件直接躺在用户主目录下，home 永远存在，不能算"已安装"。
+        missing = Path.home() / ".workbench-binding-does-not-exist.json"
+        with patch.object(mcp_bindings, "_config_targets", return_value={
+            "Claude": {"format": "json", "path": missing},
+        }):
+            rows = {row["agent"]: row for row in binding_status()}
+        self.assertFalse(rows["Claude"]["available"])
+        self.assertIn("配置目录", rows["Claude"]["note"])
+
+    def test_unsupported_agents_lists_local_assistants_without_a_binding(self):
+        with patch.object(mcp_bindings, "_config_targets", return_value={
+            "Codex": {"format": "toml", "path": Path("nope.toml")},
+        }):
+            names = unsupported_agents()
+        self.assertNotIn("Codex", names)
+        self.assertIn("Antigravity", names)
+        self.assertIn("DeepSeek", names)
+        self.assertNotIn("ChatGPT", names)
+        self.assertNotIn("Muse", names)
+
     def test_server_payload_matches_the_mcp_client_config(self):
         payload = mcp_bindings.server_payload()
         self.assertTrue(payload["command"])
@@ -237,6 +258,17 @@ class PromptTests(unittest.TestCase):
             self.assertIn(agent, prompt)
         self.assertNotIn("给当前这个 DSH 会话", prompt)
         self.assertIn("install_bundle", prompt)
+
+    def test_prompt_uses_one_server_name_everywhere(self):
+        prompt = mcp_bindings.agent_prompt()
+        self.assertIn("serverName: personal-workbench", prompt)
+        self.assertNotIn("serverName: workbench", prompt)
+        self.assertIn(SERVER_NAME, prompt)
+
+    def test_prompt_lists_the_real_config_paths(self):
+        prompt = mcp_bindings.agent_prompt()
+        for target in mcp_bindings._config_targets().values():
+            self.assertIn(str(target["path"]), prompt)
 
     def test_prompt_has_no_unexpanded_placeholders(self):
         prompt = mcp_bindings.agent_prompt()

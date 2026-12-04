@@ -21,7 +21,7 @@ from workbench_mcp import mcp_client_config
 
 SERVER_NAME = "personal-workbench"
 MAX_BACKUPS = 3
-_SECTION = re.compile(r"^\[\[?\s*mcp_servers\.personal-workbench(?:\.[^\]\s]*)?\s*\]\]?$")
+_SECTION = re.compile(r"^\[\[?\s*mcp_servers\." + re.escape(SERVER_NAME) + r"(?:\.[^\]\s]*)?\s*\]\]?$")
 
 
 def _config_targets() -> Dict[str, Dict[str, Any]]:
@@ -44,9 +44,19 @@ def server_payload() -> Dict[str, Any]:
     return payload
 
 
+def unsupported_agents(targets: Optional[Dict[str, Dict[str, Any]]] = None) -> List[str]:
+    """本机助手清单里有、但没有稳定 MCP 配置文件约定的那些，用于告诉用户为什么这里没有开关。"""
+    targets = targets if targets is not None else _config_targets()
+    return [
+        item["name"] for item in sorted(AGENT_CATALOG, key=lambda entry: entry["order"])
+        if item["name"] not in targets and item.get("kind") in {"local_cli", "ide"}
+    ]
+
+
 def binding_status(targets: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """按 Agent Catalog 顺序报告每个助手能否装配、配置文件在哪、当前是否已装配。"""
     targets = targets if targets is not None else _config_targets()
+    home = Path.home()
     rows: List[Dict[str, Any]] = []
     for item in sorted(AGENT_CATALOG, key=lambda entry: entry["order"]):
         name = item["name"]
@@ -55,7 +65,8 @@ def binding_status(targets: Optional[Dict[str, Dict[str, Any]]] = None) -> List[
             continue
         path = Path(target["path"])
         exists = path.is_file()
-        available = exists or path.parent.is_dir()
+        # Claude 的配置文件直接放在用户主目录下，home 永远存在，不能当作"已安装"的证据。
+        available = exists or (path.parent != home and path.parent.is_dir())
         rows.append({
             "agent": name,
             "format": target["format"],
@@ -85,9 +96,28 @@ def set_binding(agent: str, enabled: bool, targets: Optional[Dict[str, Dict[str,
     return {**row, "changed": changed}
 
 
+_AGENT_HINTS = {
+    "Codex": "TOML：加 [mcp_servers.{name}] 与 [mcp_servers.{name}.env] 两张表，command/args/env 用上面的值；已有表原样保留",
+    "Claude": "JSON：也可以 claude mcp add --transport stdio {name} -- <command> <args...>",
+}
+
+
+def _agent_lines(targets: Dict[str, Dict[str, Any]]) -> str:
+    """按 Agent Catalog 顺序列出各助手的配置文件，位置与装配表同源，不会各写一份。"""
+    lines: List[str] = []
+    for item in sorted(AGENT_CATALOG, key=lambda entry: entry["order"]):
+        target = targets.get(item["name"])
+        if not target:
+            continue
+        hint = _AGENT_HINTS.get(item["name"], "JSON：在 mcpServers 里加一条")
+        lines.append(f"- {item['name']}：{target['path']}\n  {hint.format(name=SERVER_NAME)}")
+    return "\n".join(lines)
+
+
 def agent_prompt() -> str:
     """给任意 Agent 的提示词：让它按自己的方式接上工作台 MCP，路径按本机实际解析。"""
     from config import PROJECTS_JSON
+    from workbench_mcp import TOOLS
 
     payload = server_payload()
     command = str(payload.get("command") or "")
@@ -95,38 +125,31 @@ def agent_prompt() -> str:
     env = {str(key): str(value) for key, value in (payload.get("env") or {}).items()}
     env_lines = "\n".join(f"  {key}={value}" for key, value in env.items()) or "  无"
     env_inline = ", ".join(f"{key}: '{value}'" for key, value in env.items())
-    bundle = Path.home() / "dsh-workbench-mcp"
-    reference = (
-        f"- 已有同样用途的配置型 bundle 可参考（DSH 场景）：{bundle}\n"
-        if (bundle / "cordis.patch.yml").is_file() else ""
-    )
+    tools = " / ".join(str(tool.get("name")) for tool in TOOLS)
     return f"""任务：把「谷歌个人工作台」的 MCP 服务器接进你自己（不管你跑在哪个 CLI 或 IDE 里），
 接完你要能列出工作台的行动卡片。验收标准是你能调用到工作台工具并读到真实卡片，
 不是"配置看起来对了"。
 
 【服务器事实（本机已核实，直接用，不要猜）】
-- 服务器名建议：personal-workbench
+- 服务器名统一用：personal-workbench
+  （如果你那边已经装了同一条但名字不同，沿用已有的那条，不要重复装第二份）
 - 传输方式：stdio
 - 启动命令：{command}
-- 启动参数：{_py_literal(args)}
+- 启动参数：{_quoted_list(args)}
 - 环境变量：
 {env_lines}
 - 数据文件：{PROJECTS_JSON}（工具直接读它，不依赖工作台 REST 后端是否在跑）
-- 它提供 4 个工具：list_action_cards / get_dispatch_context / patch_action_step / append_card_progress
-  工具名会按你自己的命名规则带前缀（例如 mcp__personal-workbench__list_action_cards、
-  personal-workbench.list_action_cards），能调用到其中一个就是接通了。
-{reference}
+- 它提供 {len(TOOLS)} 个工具：{tools}
+  工具名会按你自己的命名规则带前缀（例如 mcp__{SERVER_NAME}__list_action_cards、
+  {SERVER_NAME}.list_action_cards），能调用到其中一个就是接通了。
+
 【按你是谁这样加】
-- Codex CLI：写 ~/.codex/config.toml，加 [mcp_servers.personal-workbench] 与
-  [mcp_servers.personal-workbench.env] 两张表，command/args/env 用上面的值；已有表一律原样保留。
-- Claude Code：claude mcp add --transport stdio personal-workbench -- <command> <args...>，
-  或改 ~/.claude.json 里的 mcpServers。
-- Gemini CLI：改 ~/.gemini/settings.json 里的 mcpServers。
-- Cursor：改 ~/.cursor/mcp.json 里的 mcpServers。
+{_agent_lines(_config_targets())}
 - DeepSeek Harness / DSH：先加载 dsh-doc 技能读 references/mcp-bundle.md，做一个配置型 bundle
-  （package.json + cordis.patch.yml，patch 里 insert @deepseek-ai/dsh-mcp-client，serverName: workbench，
-  transport: stdio，command: {command}，args: {_py_literal(args)}，
-  env: {{{env_inline}}}，startupTimeoutMs: 60000，failOnStartupError: true），
+  （package.json + cordis.patch.yml，patch 里 insert @deepseek-ai/dsh-mcp-client，
+  serverName: personal-workbench，transport: stdio，command: {command}，
+  args: {_quoted_list(args)}，env: {{{env_inline}}}，
+  startupTimeoutMs: 60000，failOnStartupError: true），
   再用 plugin_manager 的 install_bundle 装进当前 profile；也可以直接在「设置 → MCP 服务器」里加同一条目。
   不要手改 profile 的 package.json 或 cordis.patch.yml，不要在 $DSH_HOME 下建包。
 - 其它助手：按你自己的 MCP 配置格式加一条 stdio 服务器，字段就用上面的 command / args / env。
@@ -146,15 +169,16 @@ def agent_prompt() -> str:
 - 不要改工作台的任何数据文件，不要停掉或重启正在运行的工作台后端，不要动 Google 同步配置。"""
 
 
-def _py_literal(values: List[str]) -> str:
-    """单引号字面量按原文输出，路径里的反斜杠不再二次转义，粘进 YAML/TOML 才是对的。"""
-    items: List[str] = []
-    for value in values:
-        if "'" not in value:
-            items.append("'" + value + "'")
-        else:
-            items.append('"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"')
-    return "[" + ", ".join(items) + "]"
+def _quote(value: str) -> str:
+    """TOML 字面量与提示词共用：无反斜杠二次转义，路径才粘得对。"""
+    text = str(value)
+    if "'" not in text:
+        return "'" + text + "'"
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _quoted_list(values: List[str]) -> str:
+    return "[" + ", ".join(_quote(value) for value in values) + "]"
 
 
 def _is_installed(path: Path, fmt: str) -> bool:
@@ -271,21 +295,15 @@ def _apply_toml(original: str, payload: Dict[str, Any]) -> str:
 
 
 def _toml_block(payload: Dict[str, Any]) -> List[str]:
-    lines = [f"[mcp_servers.{SERVER_NAME}]", f"command = {_toml_str(payload.get('command') or '')}"]
+    lines = [f"[mcp_servers.{SERVER_NAME}]", f"command = {_quote(payload.get('command') or '')}"]
     args = payload.get("args") or []
     if args:
-        lines.append("args = [" + ", ".join(_toml_str(str(arg)) for arg in args) + "]")
+        lines.append("args = [" + ", ".join(_quote(str(arg)) for arg in args) + "]")
     lines.append("startup_timeout_sec = 60")
     env = payload.get("env") or {}
     if env:
         lines.append("")
         lines.append(f"[mcp_servers.{SERVER_NAME}.env]")
-        lines.extend(f"{key} = {_toml_str(str(env[key]))}" for key in sorted(env))
+        lines.extend(f"{key} = {_quote(str(env[key]))}" for key in sorted(env))
     return lines
 
-
-def _toml_str(value: str) -> str:
-    # 单引号字面量不处理转义，Windows 路径最安全；含单引号时才退回基本字符串。
-    if "'" not in value:
-        return "'" + value + "'"
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
