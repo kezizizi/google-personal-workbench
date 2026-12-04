@@ -18,6 +18,13 @@ def archive_folder(document):
     return folders.get("wechat_inbox", "") if isinstance(folders, dict) else ""
 
 
+def owned_by_me(folder):
+    if "ownedByMe" in folder:
+        return folder.get("ownedByMe") is True
+    owners = folder.get("owners") or []
+    return any(owner.get("me") is True for owner in owners if isinstance(owner, dict))
+
+
 def choose_folder(folder_id):
     if not google_oauth.available("drive"):
         raise ValueError("请先在 Google 与同步中连接并启用 Drive。")
@@ -28,11 +35,16 @@ def choose_folder(folder_id):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", folder_id):
         raise ValueError("请输入有效的 Drive 文件夹 ID。")
     folder = google_oauth.call("drive", "GET", "/files/" + quote(folder_id, safe=""),
-                               {"fields": "id,name,mimeType,trashed,capabilities(canAddChildren)",
+                               {"fields": "id,name,mimeType,trashed,ownedByMe,owners(me),"
+                                          "capabilities(canAddChildren)",
                                 "supportsAllDrives": "true"})
     if (folder.get("mimeType") != "application/vnd.google-apps.folder" or folder.get("trashed")
             or not folder.get("capabilities", {}).get("canAddChildren")):
         raise ValueError("这个 Drive 文件夹不可写，请选择有写入权限的文件夹。")
+    # Original chat archives must land in the user's own space; a folder shared
+    # by someone else is writable but not the user's to publish into.
+    if not owned_by_me(folder):
+        raise ValueError("请选择你自己「我的云端硬盘」里的文件夹，共享来的文件夹不能作为归档位置。")
     return {"id": folder_id, "name": folder.get("name", "")}
 
 
