@@ -854,7 +854,8 @@ def _analyze_chunk(prompt: str, *, offset: int = 0) -> Tuple[bool, List[Dict[str
     attempts = max(1, int(ANALYSIS_CHUNK_MAX_ATTEMPTS))
     reason = "模型未返回可用结果"
     for attempt in range(1, attempts + 1):
-        ok, output, model = call_llm_with_meta(prompt, timeout=75)
+        checkpoint()
+        ok, output, model = call_llm_with_meta(prompt, timeout=remaining(75))
         if ok:
             parsed_ok, proposals, error = _parse_proposal_payload(output, offset=offset)
             if parsed_ok:
@@ -874,7 +875,7 @@ def _is_retryable(reason: str) -> bool:
     return not any(hint in text for hint in _NON_RETRYABLE_HINTS)
 
 
-def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, Any]:
+def analyze_text_to_proposals(source_text: str, source_label: str, *, progress=None) -> Dict[str, Any]:
     """分析一份记录，产出候选卡片。
 
     记录先按消息边界分片（见 split_log_chunks），每片单独请求模型并各自重试，
@@ -883,6 +884,8 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
     """
     chunks = split_log_chunks(source_text, manual=source_label == "手动粘贴文本")
     collect_runtime.set_progress("chunks", len(chunks))
+    if progress is not None:
+        progress(0, len(chunks), 0)
     if not chunks:
         return {
             "ok": False, "status": "failed", "proposals": [],
@@ -900,6 +903,8 @@ def analyze_text_to_proposals(source_text: str, source_label: str) -> Dict[str, 
             _proposal_prompt(context, source_label, chunk), offset=len(collected))
         error = redact_error(reason) if not ok else ""
         collect_runtime.advance(failed=not ok, error_detail=error)
+        if progress is not None:
+            progress(index + 1, len(chunks), len(failures) + int(not ok))
         if not ok:
             failures.append({
                 "chunk": index + 1,

@@ -53,11 +53,14 @@ $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction 
 if ($listeners.Count -gt 0) {
     $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($listeners[0].OwningProcess)"
     if ($listeners.Count -ne 1 -or -not $owner -or
-        $owner.Name -ne "python.exe" -or
+        $owner.Name -notin @("python.exe", "pythonw.exe") -or
         $owner.CommandLine -notmatch ([regex]::Escape('"' + $serverPath + '"'))) {
         throw "Port $port is occupied by a different process. Set WORKBENCH_PORT to a free port."
     }
     if ($Restart) {
+        if ($owner.ExecutablePath -and (Test-Path -LiteralPath $owner.ExecutablePath -PathType Leaf)) {
+            $python = $owner.ExecutablePath
+        }
         Stop-Process -Id $owner.ProcessId -ErrorAction Stop
         Wait-Process -Id $owner.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
     }
@@ -67,7 +70,7 @@ if ($listeners.Count -eq 0 -or $Restart) {
     $previousPort = $env:WORKBENCH_PORT
     try {
         $env:WORKBENCH_PORT = "$port"
-        $process = Start-Process -FilePath $python -ArgumentList ('"' + $serverPath + '"') -WorkingDirectory $root -WindowStyle Hidden -PassThru
+        $process = Start-Process -FilePath $python -ArgumentList ('-X utf8 "' + $serverPath + '"') -WorkingDirectory $root -WindowStyle Hidden -PassThru
     } finally {
         $env:WORKBENCH_PORT = $previousPort
     }

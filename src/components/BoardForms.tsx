@@ -2,7 +2,7 @@ import { useState } from "react";
 import { X } from "lucide-react";
 import { apiPost } from "@/lib/api";
 import { CATEGORY_COLORS, CATEGORY_ICONS } from "@/lib/icons";
-import { cardStates, type Category, type Source } from "@/lib/model";
+import { cardStates, scheduleDateTime, type Category, type Source } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import { Button, Input, Select, Textarea } from "./ui/controls";
 import { DatePicker, TimePicker } from "./ui/datetime";
@@ -10,8 +10,8 @@ import { Tabs } from "./ui/overlays";
 import { useToast } from "./ui/toast";
 import { Field, Notice, useAction } from "./shared";
 
-function DateTimeField({ label, value, dateOnly, optionalTime, onChange }: {
-  label: string; value: string; dateOnly: boolean; optionalTime?: boolean; onChange: (value: string) => void;
+function DateTimeField({ label, value, dateOnly, optionalTime, timeZone, onChange }: {
+  label: string; value: string; dateOnly: boolean; optionalTime?: boolean; timeZone?: string; onChange: (value: string) => void;
 }) {
   const datePart = value.slice(0, 10);
   const hasTime = value.length >= 16;
@@ -23,7 +23,7 @@ function DateTimeField({ label, value, dateOnly, optionalTime, onChange }: {
     onChange(`${nextDate}T${timePart}`);
   };
   const updateTime = (nextTime: string) => {
-    const base = datePart || new Date().toISOString().slice(0, 10);
+    const base = datePart || scheduleDateTime(new Date().toISOString(), timeZone).slice(0, 10);
     onChange(nextTime ? `${base}T${nextTime}` : base);
   };
   return <Field label={label}>
@@ -41,8 +41,8 @@ function DateTimeField({ label, value, dateOnly, optionalTime, onChange }: {
   </Field>;
 }
 
-export function UnifiedCreatePanel({ initialTab = "card", categories, initialCategory, googleAllowed, onCardDone, onScheduleDone }: {
-  initialTab?: "card" | "schedule"; categories: Category[]; initialCategory?: string; googleAllowed: boolean;
+export function UnifiedCreatePanel({ initialTab = "card", categories, initialCategory, googleAllowed, timeZone, onCardDone, onScheduleDone }: {
+  initialTab?: "card" | "schedule"; categories: Category[]; initialCategory?: string; googleAllowed: boolean; timeZone?: string;
   onCardDone: (id: string) => Promise<void>; onScheduleDone: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<string>(initialTab);
@@ -52,7 +52,7 @@ export function UnifiedCreatePanel({ initialTab = "card", categories, initialCat
       <NewCardForm categories={categories} initial={initialCategory} done={onCardDone} />
     </div> : <div className="grid gap-3">
       <Notice>适合按日期时间提醒的活动或待办；创建后可在右侧栏一键上板转为行动卡。</Notice>
-      <ScheduleForm categories={categories} googleAllowed={googleAllowed} done={onScheduleDone} />
+      <ScheduleForm categories={categories} googleAllowed={googleAllowed} timeZone={timeZone} done={onScheduleDone} />
     </div>}
   </Tabs>;
 }
@@ -157,16 +157,20 @@ export function CategoryForm({ categories, done }: { categories: Category[]; don
   </form>;
 }
 
-export function ScheduleForm({ source, categories, googleAllowed, done }: { source?: Source; categories: Category[]; googleAllowed: boolean; done: () => Promise<void> }) {
+export function ScheduleForm({ source, categories, googleAllowed, timeZone, done }: {
+  source?: Source; categories: Category[]; googleAllowed: boolean; timeZone?: string; done: () => Promise<void>;
+}) {
   const action = useAction();
   const toast = useToast();
   const [kind, setKind] = useState(source?.kind || "event");
   const [name, setName] = useState(source?.summary || "");
   const startRaw = source?.raw_start || source?.sort_ts || source?.due_date || source?.date || "";
   const endRaw = source?.raw_end || source?.end_at || "";
+  const initialStart = scheduleDateTime(startRaw, timeZone);
+  const initialEnd = scheduleDateTime(endRaw, timeZone);
   const [allDay, setAllDay] = useState(!!source && startRaw.length === 10 && kind === "event");
-  const [start, setStart] = useState(startRaw.slice(0, 16));
-  const [end, setEnd] = useState(endRaw.slice(0, 16));
+  const [start, setStart] = useState(initialStart);
+  const [end, setEnd] = useState(initialEnd);
   const [location, setLocation] = useState(source?.location || "");
   const [notes, setNotes] = useState(source?.description || source?.notes || "");
   const [category, setCategory] = useState(source?.category || "");
@@ -175,10 +179,10 @@ export function ScheduleForm({ source, categories, googleAllowed, done }: { sour
   const [confirm, setConfirm] = useState(false);
   const ids = { kind, item_id: source?.id, container_id: kind === "event" ? source?.cal_id : source?.list_id, local: source?.local === true };
   const submit = () => action.run(async () => {
-    const startValue = kind === "task" ? start.trim() : (allDay ? start.slice(0, 10) : start.slice(0, 16));
-    const endValue = allDay ? end.slice(0, 10) : end.slice(0, 16);
+    const startValue = !allDay && start === initialStart ? startRaw : (allDay ? start.slice(0, 10) : start);
+    const endValue = !allDay && end === initialEnd ? endRaw : (allDay ? end.slice(0, 10) : end);
     const values = { kind, name: name.trim(), category, location, start_at: startValue, end_at: kind === "event" ? endValue : "",
-      deadline_at: startValue.slice(0, 10), background: notes };
+      deadline_at: start.slice(0, 10), background: notes };
     if (!google) await apiPost("/api/local-schedules/upsert", { ...values, action: source ? "update" : "create", id: source?.id || key,
       bound_project_id: source?.bound_project_id || undefined, ...(source && { notes }) });
     else if (source) await apiPost("/api/source/update", { ...ids, title: name.trim(), category, notes,
@@ -205,9 +209,9 @@ export function ScheduleForm({ source, categories, googleAllowed, done }: { sour
       {kind === "event" && <Field label="日期类型"><Select value={allDay ? "all" : "timed"} onChange={event => { setAllDay(event.target.value === "all"); setStart(""); setEnd(""); }}>
         <option value="timed">指定时间</option><option value="all">全天</option>
       </Select></Field>}
-      <DateTimeField label={kind === "task" ? "截止日期" : "开始时间"} value={start} dateOnly={kind === "event" && allDay} optionalTime={kind === "task"} onChange={setStart} />
+      <DateTimeField label={kind === "task" ? "截止日期" : "开始时间"} value={start} dateOnly={kind === "event" && allDay} optionalTime={kind === "task"} timeZone={timeZone} onChange={setStart} />
       {kind === "event" && <>
-        <DateTimeField label="结束时间" value={end} dateOnly={allDay} onChange={setEnd} />
+        <DateTimeField label="结束时间" value={end} dateOnly={allDay} timeZone={timeZone} onChange={setEnd} />
         <Field label="地点"><Input value={location} placeholder="可选" onChange={event => setLocation(event.target.value)} /></Field>
       </>}
     </div>

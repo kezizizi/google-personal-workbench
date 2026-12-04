@@ -163,7 +163,7 @@ def _rejected(code):
 
 
 def run_collection(trigger, config_path, inbox, preferences, collect, *,
-                   disabled=False, follow_up=None, on_result=None):
+                   disabled=False, follow_up=None, on_result=None, run_id=None):
     """Run the collector and any callbacks under the same lock and deadline.
 
     The collector receives the admitted CLI path and returns (code, stdout, stderr).
@@ -183,7 +183,7 @@ def run_collection(trigger, config_path, inbox, preferences, collect, *,
             raise ArchiveLockError(str(exc)) from exc
         if lock is None:
             return _rejected(3)
-        with lock, track(trigger, private=configured_private_values(config_path)):
+        with lock, track(trigger, private=configured_private_values(config_path), run_id=run_id):
             result = CollectionResult(*collect(cli_path))
             if result.usable:
                 mark_usable()
@@ -255,9 +255,9 @@ def process_start(pid: int):
 
 
 class _Run:
-    def __init__(self, trigger):
+    def __init__(self, trigger, run_id=None):
         now = time.time()
-        run_id = uuid.uuid4().hex
+        run_id = run_id or uuid.uuid4().hex
         self.path = RUNTIME_DIR / "wechat-collect" / f"{run_id}.json"
         self.usable = False
         self.stage_failed = False
@@ -280,7 +280,7 @@ class _Run:
 
 
 @contextmanager
-def track(trigger, *, private=()):
+def track(trigger, *, private=(), run_id=None):
     """Journal an admitted run. The caller holds the OS lock until this exits."""
     for path, saved in _records():
         try:
@@ -291,7 +291,7 @@ def track(trigger, *, private=()):
         except (KeyError, TypeError, ValueError, IndexError):
             continue
         atomic_write_json(path, saved)
-    run = _Run(trigger)
+    run = _Run(trigger, run_id)
     token = _CURRENT.set(run)
     run_id = run.data["run_id"]
     _ACTIVE_RUN_IDS.add(run_id)
@@ -415,6 +415,7 @@ def skip(stage, *, reason=None):
         begin(stage)
     if reason:
         logging.getLogger(__name__).info("Skipped WeChat stage %s: %s", stage, reason)
+        run.stage["skip_reason"] = redact_error(reason)
     complete("skipped")
 
 
@@ -466,6 +467,13 @@ def record_artifacts(*paths):
             run.save()
         except OSError as exc:
             logging.getLogger(__name__).warning("Could not record WeChat artifacts: %s", redact_error(exc))
+
+
+def record_outcomes(**outcomes):
+    checkpoint()
+    run = _CURRENT.get()
+    if run is not None:
+        run.data["outcomes"] = outcomes
 
 
 def fail_if_unreported():
@@ -533,7 +541,8 @@ def _public_run(record, now, private):
                 raise ValueError("Invalid WeChat collection counts")
             progress = {"unit": progress["unit"], **counts}
         stages.append({"stage": name, "state": result, "started_at": _timestamp(row["started_at"]),
-                       "progress": progress, **_error_fields(row, private)})
+                       "progress": progress, "skip_reason": redact_error(row.get("skip_reason") or "", private=private),
+                       **_error_fields(row, private)})
     last = stages[-1]
     if state == "running" and now - record["last_progress_at"] >= STAGES[last["stage"]][1]:
         state = "stalled"
@@ -555,6 +564,7 @@ def _public_run(record, now, private):
         "elapsed_seconds": int(max(0, end - record["started_at"])),
         "finished_at": _timestamp(finished) if finished is not None else None,
         "artifact_paths": _artifact_paths(record),
+        "outcomes": record.get("outcomes"),
         "progress": last["progress"], "stages": stages, "error": fields["error_detail"] or error or None,
         **fields,
     }

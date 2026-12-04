@@ -23,6 +23,8 @@ import llm_service
 import server
 import wechat_auto_apply
 import wechat_collect_runtime as runtime
+import wechat_drive
+import wechat_jobs
 from scripts import wechat_collector as collector
 
 
@@ -42,6 +44,7 @@ class CollectionStatusTests(unittest.TestCase):
             (runtime, "RUNTIME_DIR", self.root / "runtime"),
             (runtime, "WECHAT_DIR", self.inbox),
             (onboarding, "WECHAT_DIR", self.inbox),
+            (server, "WECHAT_DIR", self.inbox),
         ):
             replacement = patch.object(module, name, value)
             replacement.start()
@@ -52,6 +55,84 @@ class CollectionStatusTests(unittest.TestCase):
         handler.path = "/api/wechat/collect/status" + query
         server.WorkbenchHandler.do_GET(handler)
         return handler.send_json.call_args.args
+
+    def test_recent_session_containers_are_excluded_without_dropping_unknown_chats(self):
+        start = dt.datetime(2030, 1, 8, 12)
+        end = start + dt.timedelta(hours=1)
+        rows = [{"chat": name, "username": name, "is_group": False, "timestamp": start.timestamp()}
+                for name in ("@placeholder_foldgroup", "brandsessionholder", "brandservicesessionholder",
+                             "someone-without-contact-record")]
+        names, error = collector.discover_dynamic_sessions("", start, end, {}, set(), prefetched_items=rows)
+        self.assertIsNone(error)
+        self.assertEqual(names, ["someone-without-contact-record"])
+
+    def test_dynamic_only_preserves_fixed_configuration(self):
+        cfg = onboarding.wechat_config_path()
+        cfg.write_text(json.dumps({
+            "enabled": True, "cli_path": sys.executable, "sessions": ["fixed"],
+            "dynamic_context": {"enabled": True}, "dynamic_groups": {"enabled": False},
+            "attachments": {"enabled": False},
+        }), encoding="utf-8")
+        onboarding.save_wechat_filters({"dynamic_only": True})
+        self.assertEqual(onboarding.wechat_filter_config()["sessions"], ["fixed"])
+        now = dt.datetime.now()
+        rows = [
+            {"chat": chat, "username": username, "is_group": group,
+             "timestamp": (now - dt.timedelta(minutes=1)).timestamp()}
+            for chat, username, group in (("recent", "wxid_fixture", False), ("group", "fixture@chatroom", True))
+        ]
+        with (patch.object(collector, "fetch_recent_sessions", return_value=(rows, None)),
+              patch.object(collector, "fetch_chat_history", return_value={
+                  "ok": True, "chat": "recent", "count": 0, "messages": [], "error": None}) as fetch,
+              patch.object(onboarding, "DRIVE_ENABLED", False)):
+            result = onboarding.collect_wechat(hours=1, no_advance=True, allow_in_test=True, no_bind=True)
+        self.assertEqual(result.code, 0)
+        self.assertEqual([call.args[1] for call in fetch.call_args_list], ["recent"])
+
+    def test_status_uses_committed_watermark_or_legacy_archive_only(self):
+        self.inbox.mkdir()
+        legacy = "2026-12-02 11:37:14"
+        newer = "2026-12-04 02:40:45"
+        for stamp, end in (("2026-12-02_1137", legacy),
+                           ("2026-12-04_024045_" + "a" * 32, newer)):
+            (self.inbox / f"{stamp}_wechat_raw.json").write_text(json.dumps({
+                "window": {"end": end}, "errors": [],
+            }), encoding="utf-8")
+        self.assertEqual(server.wechat_collection_start(), legacy)
+        self.assertEqual(self.get_status()[1]["watermark"], {"end": legacy, "source": "legacy_archive"})
+        (self.inbox / "_watermark.json").write_text(json.dumps({"last_end_time": newer}), encoding="utf-8")
+        self.assertEqual(self.get_status()[1]["watermark"], {"end": newer, "source": "file"})
+
+    def test_manual_incremental_can_keep_watermark(self):
+        handler = Mock(spec=server.WorkbenchHandler)
+        result = runtime.CollectionResult(0, '{"total_messages": 0, "watermark_advanced": false}')
+        with (patch.object(server, "wechat_collection_start", return_value="2026-12-02 11:37:14"),
+              patch.object(onboarding, "collect_wechat", return_value=result) as collect):
+            server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "since_last", "no_advance": True})
+        self.assertTrue(collect.call_args.kwargs["since_last"])
+        self.assertTrue(collect.call_args.kwargs["no_advance"])
+
+    def test_attachment_history_failure_keeps_watermark(self):
+        cfg = onboarding.wechat_config_path()
+        cfg.write_text(json.dumps({
+            "enabled": True, "cli_path": sys.executable, "sessions": ["sample"],
+            "dynamic_context": {"enabled": False},
+        }), encoding="utf-8")
+        self.inbox.mkdir()
+        watermark = self.inbox / "_watermark.json"
+        original = '{"last_end_time": "2026-12-02 11:37:14"}'
+        watermark.write_text(original, encoding="utf-8")
+
+        def fetch(_cli, chat, *_window, with_media=False):
+            return {"ok": not with_media, "chat": chat, "count": 1,
+                    "messages": ["[文件] sample"], "error": "fixture" if with_media else None}
+
+        with (patch.object(collector, "fetch_chat_history", side_effect=fetch),
+              patch.object(onboarding, "DRIVE_ENABLED", False)):
+            result = onboarding.collect_wechat(allow_in_test=True, no_bind=True, since_last=True)
+        self.assertEqual(result.code, 1)
+        self.assertFalse(result.payload["watermark_advanced"])
+        self.assertEqual(watermark.read_text(encoding="utf-8"), original)
 
     def test_collection_run_rejects_admission_before_creating_a_journal(self):
         cfg = self.root / "admission.json"
@@ -319,6 +400,9 @@ class CollectionStatusTests(unittest.TestCase):
               patch.object(onboarding, "DRIVE_ENABLED", False),
               patch.object(collector, "compute_window",
                            side_effect=lambda **kw: compute_window(**{**kw, "now": fixed_time})),
+              patch.object(collector, "fetch_recent_sessions", return_value=([
+                  {"username": "fixture-main-id", "chat": "synthetic-main"},
+              ], None)),
               patch.object(collector, "fetch_chat_history", side_effect=fetch),
               patch.object(collector, "collect_attachments_for_tiers", return_value=[{"eligible": True}]),
               patch.object(collector, "render_attachments_markdown", return_value="synthetic attachment"),
@@ -423,6 +507,7 @@ class CollectionStatusTests(unittest.TestCase):
     def test_recent_limits_and_access_control(self):
         self.assertEqual(self.get_status()[1], {
             "ok": True, "active_runs": [], "last_run": None, "recent_runs": [],
+            "watermark": {"end": None, "source": "unset"},
         })
         self.assertFalse(runtime.RUNTIME_DIR.exists())
         for i in range(22):
@@ -562,7 +647,7 @@ class CollectionStatusTests(unittest.TestCase):
               patch.object(server, "maybe_generate_brief_from_collection", side_effect=brief)):
             self.assertEqual(onboarding.run_scheduled_wechat(
                 dt.datetime(2031, 5, 1, 10), server.run_wechat_follow_up), 1)
-        update.assert_any_call(wechat_schedule_slot="2031-05-01 10")
+        self.assertEqual(update.call_args.kwargs["wechat_schedule_slot"], "2031-05-01 10")
         self.assertEqual(observed, [0, 1])
         status = self.get_status()[1]
         result = status["last_run"]
@@ -612,11 +697,14 @@ class CollectionStatusTests(unittest.TestCase):
             collector.print('{"total_messages": 1}')
             return 0
 
-        with patch.object(collector, "_run_collection", side_effect=collect):
-            result = onboarding.collect_wechat(allow_in_test=True)
-        self.assertEqual(result.code, 0)
-        self.assertEqual(result.total_messages, 1)
-        self.assertIn("binding warning", result.error)
+        for stderr in (sys.stderr, None):
+            with (self.subTest(stderr_available=stderr is not None),
+                  patch.object(sys, "stderr", stderr),
+                  patch.object(collector, "_run_collection", side_effect=collect)):
+                result = onboarding.collect_wechat(allow_in_test=True)
+                self.assertEqual(result.code, 0)
+                self.assertEqual(result.total_messages, 1)
+                self.assertIn("binding warning", result.error)
 
     def test_failed_binding_journal_write_does_not_block_watermark(self):
         cfg = self.root / "wechat.json"
@@ -714,6 +802,138 @@ class CollectionStatusTests(unittest.TestCase):
         self.assertEqual(result.returncode, 7)
         self.assertEqual(result.stdout, "Drive output\n")
         self.assertEqual(result.stderr, "Drive error\n")
+
+    def test_manual_analysis_job_reports_progress_without_starting_collection(self):
+        self.inbox.mkdir(parents=True, exist_ok=True)
+        raw = self.inbox / "fixture_wechat_raw.md"
+        raw.write_text("synthetic archive", encoding="utf-8")
+        handler = Mock(spec=server.WorkbenchHandler)
+        began = threading.Event()
+        proceed = threading.Event()
+
+        def analyze(_text, _label, *, progress):
+            progress(1, 2, 0)
+            began.set()
+            self.assertTrue(proceed.wait(3))
+            return {"ok": True, "status": "success", "proposals": [{"summary": "synthetic proposal"}]}
+
+        try:
+            with patch.object(server, "analyze_text_to_proposals", side_effect=analyze):
+                server.WorkbenchHandler.handle_wechat_analyze_proposals(handler, {"md_path": str(raw)}, background=True)
+                code, accepted = handler.send_json.call_args.args
+                self.assertEqual(code, 202)
+                self.assertTrue(began.wait(3))
+                job_id = accepted["job_id"]
+                self.assertEqual(wechat_jobs.status(job_id)["progress"], {"completed": 1, "total": 2, "failed": 0})
+                self.assertEqual(runtime.status()["active_runs"], [])
+                proceed.set()
+                for _ in range(100):
+                    receipt = wechat_jobs.status(job_id)
+                    if receipt["state"] == "finished":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(receipt["result"]["proposals"][0]["summary"], "synthetic proposal")
+                self.assertTrue(server.wechat_proposals_path(raw).is_file())
+        finally:
+            proceed.set()
+
+    def test_public_drive_retry_reuses_file_id_and_cleans_legacy_metadata(self):
+        self.inbox.mkdir(parents=True, exist_ok=True)
+        raw = self.inbox / "fixture_wechat_raw.md"
+        raw.write_text("- **已单独分流（不进日报主归档）**：secret\nnormal\n", encoding="utf-8")
+        attempts = []
+
+        def drive(_service, method, path, _params, payload=None, *, media=None):
+            if path == "/files/generateIds":
+                return {"ids": ["pinned"]}
+            self.assertEqual(method, "POST")
+            self.assertEqual(media.read_text(encoding="utf-8"), "normal\n")
+            attempts.append(payload)
+            if len(attempts) == 1:
+                raise TimeoutError()
+            return {"id": "pinned", "name": raw.name, "parents": ["new-folder"]}
+
+        with (patch.object(wechat_drive, "WECHAT_DIR", self.inbox),
+              patch.object(wechat_drive, "RUNTIME_DIR", self.root),
+              patch.object(wechat_drive.google_oauth, "available", return_value=True),
+              patch.object(wechat_drive.google_oauth, "call", side_effect=drive)):
+            with self.assertRaises(TimeoutError):
+                wechat_drive.upload(raw, "folder")
+            wechat_drive.upload(raw, "new-folder")
+            wechat_drive.upload(raw, "new-folder")
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0]["id"], attempts[1]["id"])
+        self.assertEqual([row["parents"] for row in attempts], [["folder"], ["new-folder"]])
+
+    def test_public_drive_requires_saved_opt_in_even_with_a_folder(self):
+        cfg = onboarding.wechat_config_path()
+        cfg.write_text(json.dumps({
+            "enabled": True, "cli_path": sys.executable, "sessions": ["Normal"],
+            "dynamic_groups": {"enabled": False}, "dynamic_context": {"enabled": False},
+            "attachments": {"enabled": False},
+            "drive_folders": {"wechat_inbox": "legacy"},
+        }), encoding="utf-8")
+        history = {"ok": True, "chat": "Normal", "count": 1, "messages": ["fixture message"]}
+        with (patch.object(wechat_drive, "choose_folder", return_value={"id": "new-folder", "name": "fixture"}),
+              patch.object(wechat_drive, "upload") as upload,
+              patch.object(onboarding, "DRIVE_ENABLED", True),
+              patch.object(collector, "fetch_chat_history", return_value=history)):
+            self.assertFalse(onboarding.wechat_filter_config()["drive_archive_enabled"])
+            onboarding.configure_wechat_drive({"folder_id": "new-folder"})
+            self.assertFalse(onboarding.wechat_filter_config()["drive_archive_enabled"])
+            result = onboarding.collect_wechat(allow_in_test=True)
+            self.assertEqual(result.code, 0)
+            self.assertIn("未开启", result.payload["upload_status"])
+            upload.assert_not_called()
+            onboarding.save_wechat_filters({"drive_archive_enabled": True})
+            result = onboarding.collect_wechat(allow_in_test=True)
+            self.assertEqual(result.code, 0, result.error)
+            upload.assert_called_once_with(Path(result.payload["md_path"]), "new-folder")
+
+    def test_watermark_undo_restores_previous_only_for_latest_run(self):
+        self.inbox.mkdir(parents=True, exist_ok=True)
+        cursor = self.inbox / "_watermark.json"
+        run_id = uuid.uuid4().hex
+        cursor.write_text(json.dumps({"last_end_time": "2026-12-04 04:00:00", "run_id": run_id,
+                                      "previous_end_time": None}), encoding="utf-8")
+        with patch.object(runtime, "status", return_value={"last_run": {"run_id": "different"}}):
+            with self.assertRaises(ValueError):
+                collector.undo_watermark(self.inbox, "2026-12-04 04:00:00", run_id)
+        with patch.object(runtime, "status", return_value={"last_run": {"run_id": run_id}}):
+            self.assertIsNone(collector.undo_watermark(self.inbox, "2026-12-04 04:00:00", run_id))
+        self.assertEqual(collector.collection_watermark(cursor), (None, "unset"))
+
+    def test_archive_only_and_excluded_sessions_do_not_enter_normal_archive(self):
+        cfg = self.root / "rules.json"
+        cfg.write_text(json.dumps({
+            "enabled": True, "cli_path": sys.executable, "sessions": ["Private alias", "Normal", "Unresolved"],
+            "session_rules": {"private-id": "archive_only", "excluded-id": "exclude"},
+            "dynamic_groups": {"enabled": False}, "dynamic_context": {"enabled": True},
+            "attachments": {"enabled": False},
+        }), encoding="utf-8")
+        recent = [
+            {"username": "private-id", "chat": "Private alias", "is_group": False, "timestamp": time.time() - 60},
+            {"username": "excluded-id", "chat": "Excluded", "is_group": False, "timestamp": time.time() - 60},
+            {"username": "normal-id", "chat": "Normal", "is_group": False, "timestamp": time.time() - 60},
+        ]
+
+        def fetch(_cli, chat, *_args):
+            return {"ok": True, "chat": chat, "count": 1, "messages": [chat + " fixture content"]}
+
+        with (patch.object(onboarding, "wechat_config_path", return_value=cfg),
+              patch.object(collector, "fetch_recent_sessions", return_value=(recent, None)),
+              patch.object(collector, "fetch_chat_history", side_effect=fetch) as history):
+            result = onboarding.collect_wechat(allow_in_test=True)
+        self.assertEqual(result.code, 1, result.error)
+        self.assertFalse(result.payload["watermark_advanced"])
+        self.assertEqual([call.args[1] for call in history.call_args_list], ["normal-id", "private-id"])
+        ordinary = Path(result.payload["md_path"]).read_text(encoding="utf-8")
+        self.assertIn("normal-id fixture content", ordinary)
+        self.assertNotIn("Private alias", ordinary)
+        self.assertNotIn("private-id", ordinary)
+        isolated = Path(result.payload["isolated_outputs"][0]["md_path"])
+        self.assertIn("private-id fixture content", isolated.read_text(encoding="utf-8"))
+        self.assertTrue(config.is_protected_subtree(isolated))
 
 
 if __name__ == "__main__":

@@ -152,6 +152,7 @@ import google_health  # noqa: E402
 import wechat_auto_apply  # noqa: E402
 from collect_deadline import bounded_lock, checkpoint, deadline, remaining
 import wechat_collect_runtime as collect_runtime  # noqa: E402
+import wechat_jobs  # noqa: E402
 
 from storage import (  # noqa: E402
     StateWriteError,
@@ -168,6 +169,7 @@ from storage import (  # noqa: E402
     parse_structured_notes,
     read_latest_matching,
     recent_wechat_files,
+    normal_wechat_archive_bytes,
     record_project_deletion,
     render_projects_markdown,
     resolve_selected_attachments,
@@ -1586,7 +1588,7 @@ def _latest_wechat_excerpt():
     files = recent_wechat_files(WECHAT_DIR, "*_wechat_raw.md")
     if not files:
         return ""
-    text = files[0].read_text(encoding="utf-8", errors="replace")
+    text = normal_wechat_archive_bytes(files[0]).decode("utf-8", errors="replace")
     return text if len(text) <= 5000 else text[-5000:].partition("\n")[2]
 
 
@@ -1659,7 +1661,8 @@ def _assistant_tool_handlers(question):
         path = WECHAT_DIR / filename
         if not safe_wechat_file(path, WECHAT_DIR):
             return {"error": "微信记录不可用"}
-        return {"filename": filename, "content": _read_memory_file(path)}
+        content = normal_wechat_archive_bytes(path).decode("utf-8", errors="replace")
+        return {"filename": filename, "content": content[:_MEMORY_LIMIT + 1]}
 
     def list_attachments():
         return [{key: item.get(key) for key in ("filename", "source", "chat", "time", "preview")}
@@ -2159,13 +2162,15 @@ def wechat_proposals_path(raw_path):
     return raw_path.with_name(raw_path.stem + "_proposals.json")
 
 
-def analyze_wechat_log(raw_path):
+def analyze_wechat_log(raw_path, *, progress=None):
     raw_path = raw_path.resolve()
     relative = raw_path.relative_to(WECHAT_DIR.resolve())
     if (is_protected_subtree(relative) or not raw_path.is_file()
             or not raw_path.name.endswith("_wechat_raw.md")):
         raise ValueError("Unknown WeChat collection record.")
-    analyzed = analyze_text_to_proposals(raw_path.read_text(encoding="utf-8", errors="ignore"), "微信增量采集记录")
+    options = {"progress": progress} if progress is not None else {}
+    analyzed = analyze_text_to_proposals(normal_wechat_archive_bytes(raw_path).decode("utf-8", errors="ignore"),
+                                         "微信增量采集记录", **options)
     analyzed["md_path"] = str(raw_path)
     analyzed["run_id"] = wechat_auto_apply.run_id_for(raw_path)
     for index, proposal in enumerate(analyzed.get("proposals") or []):
@@ -3261,6 +3266,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "limit": MANUAL_SYNC_RECEIPT_LIMIT,
                                  "receipts": recent_manual_sync_receipts(limit)})
             return
+        if parsed.path.startswith("/api/wechat/jobs/"):
+            job = wechat_jobs.status(parsed.path.rsplit("/", 1)[-1])
+            self.send_json(200, job) if job else self.send_json(
+                404, {"error": "任务记录已不可用，请查看最近采集记录或重新分析。"})
+            return
         if parsed.path == "/api/wechat/collect/status":
             limits = urllib.parse.parse_qs(parsed.query, keep_blank_values=True).get("limit", ["10"])
             try:
@@ -3272,7 +3282,19 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self.send_json(400, {"ok": False, "error": "limit must be a positive integer"})
                 return
-            self.send_json(200, collect_runtime.status(min(limit, 20)))
+            from scripts.wechat_collector import collection_watermark
+            watermark_path = WECHAT_DIR / "_watermark.json"
+            end, source = collection_watermark(watermark_path)
+            runs = collect_runtime.status(min(limit, 20))
+            try:
+                saved = load_json(watermark_path)
+            except (OSError, ValueError):
+                saved = {}
+            latest = runs.get("last_run") or {}
+            undo = (latest.get("run_id") if not runs["active_runs"] and isinstance(saved, dict)
+                    and saved.get("run_id") == latest.get("run_id") and "previous_end_time" in saved else None)
+            self.send_json(200, {**runs, "watermark": {"end": end, "source": source,
+                                                      **({"undo_run_id": undo} if undo else {})}})
             return
         if parsed.path == "/api/llm/chat/history":
             self.send_json(200, {"ok": True, "messages": _chat_history(), **_assistant_state()})
@@ -3291,6 +3313,24 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/wechat/recent-logs":
             self.handle_wechat_recent_logs()
+            return
+        if parsed.path == "/api/wechat/sessions":
+            if TEST_MODE:
+                self.send_json(403, {"error": "隔离测试实例不可读取本机微信会话。"})
+                return
+            cli = onboarding.discover_wechat()
+            if not cli:
+                self.send_json(409, {"error": "请先安装并检测微信采集工具。"})
+                return
+            from scripts.wechat_collector import DYNAMIC_SESSION_CONTAINERS, fetch_recent_sessions
+            rows, error = fetch_recent_sessions(cli, 300)
+            if error:
+                self.send_json(502, {"error": "无法读取微信会话，请检查微信和采集工具。"})
+                return
+            self.send_json(200, {"sessions": [
+                {"id": row["username"], "name": row.get("chat") or row["username"]}
+                for row in rows if row.get("username") and row["username"] not in DYNAMIC_SESSION_CONTAINERS
+            ]})
             return
         if parsed.path == "/api/attachments/bindings":
             qs = urllib.parse.parse_qs(parsed.query)
@@ -3398,6 +3438,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         }
         # 隔离测试实例不调用真实模型（call_llm_with_meta 直接降级），放行会话接口以便核对多轮上下文请求体。
         test_allowed.add("/api/llm/chat")
+        test_allowed.add("/api/wechat/analyze/start")
         # 本地预览允许直接生成提示词（不写 Drive、不发外部消息）。
         test_allowed.add("/api/llm/generate-prompt")
         if TEST_MODE and parsed.path not in test_allowed:
@@ -3475,8 +3516,26 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.handle_system_open_path(body)
         elif parsed.path in {"/api/collect/wechat", "/api/wechat/collect"}:
             self.handle_collect_wechat(body)
-        elif parsed.path == "/api/wechat/analyze-proposals":
-            self.handle_wechat_analyze_proposals(body)
+        elif parsed.path == "/api/wechat/collect/start":
+            self.send_json(*wechat_jobs.start("collect", lambda job_id: self._collect_wechat(body, run_id=job_id)))
+        elif parsed.path == "/api/wechat/drive/folder":
+            try:
+                self.send_json(200, {"folder": onboarding.configure_wechat_drive(body)})
+            except ValueError as exc:
+                self.send_json(400, {"error": str(exc)})
+            except (OSError, KeyError):
+                self.send_json(502, {"error": "Drive 无法确认此目录，请检查授权或目录权限。"})
+        elif parsed.path == "/api/wechat/drive/retry":
+            self.send_json(*self._retry_wechat_upload(body))
+        elif parsed.path == "/api/wechat/collect/undo-watermark":
+            from scripts.wechat_collector import undo_watermark
+            try:
+                previous = undo_watermark(WECHAT_DIR, body.get("end"), body.get("run_id"))
+                self.send_json(200, {"end": previous})
+            except (OSError, ValueError):
+                self.send_json(409, {"error": "水位线已改变、采集正在进行或这条记录无法安全撤销。"})
+        elif parsed.path in {"/api/wechat/analyze-proposals", "/api/wechat/analyze/start"}:
+            self.handle_wechat_analyze_proposals(body, background=parsed.path.endswith("/start"))
         else:
             self.send_json(404, {"error": "Unknown API endpoint"})
 
@@ -3536,6 +3595,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(500, {"error": "操作失败，请查看工作台日志。"})
 
     def handle_wechat_recent_logs(self) -> None:
+        import wechat_drive
+
         logs: List[Dict[str, Any]] = []
         for f in recent_wechat_files(WECHAT_DIR, "*_wechat_raw.md")[:5]:
             st = f.stat()
@@ -3545,6 +3606,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 "size_bytes": st.st_size,
                 "mtime": dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
                 "proposals_ready": wechat_proposals_path(f).is_file(),
+                "drive_uploaded": wechat_drive.uploaded(f),
             })
         self.send_json(200, {"ok": True, "logs": logs})
 
@@ -5121,15 +5183,37 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         self.send_json(*WorkbenchHandler._collect_wechat(body))
 
     @staticmethod
-    def _collect_wechat(body: Dict[str, Any], *, require_enabled: bool = False) -> tuple[int, Dict[str, Any]]:
+    def _retry_wechat_upload(body):
+        import wechat_drive
+
+        filename = body.get("filename")
+        if not isinstance(filename, str) or filename != Path(filename).name:
+            return 400, {"error": "请选择有效的微信归档。"}
+        filters = onboarding.wechat_filter_config()
+        folder = filters["drive_archive_folder"]
+        if not filters["drive_archive_enabled"] or not folder:
+            return 409, {"error": "请先在消息来源设置中启用 Drive 并选择微信归档目录。"}
+        try:
+            wechat_drive.upload(WECHAT_DIR / filename, folder)
+        except (OSError, ValueError, KeyError):
+            return 502, {"error": "Drive 未确认上传。请检查连接或目录权限后重试。"}
+        return 200, {"ok": True}
+
+    @staticmethod
+    def _collect_wechat(body: Dict[str, Any], *, require_enabled: bool = False,
+                        run_id=None) -> tuple[int, Dict[str, Any]]:
         mode = body.get("mode", "since_last")
         days = body.get("days")
+        no_advance = body.get("no_advance", False)
+        if type(no_advance) is not bool:
+            return (400, {"ok": False, "error": "no_advance 必须为布尔值"})
         if mode not in ("since_last", "days"):
             return (400, {"ok": False, "error": "请选择采集范围"})
         if mode == "days" and (type(days) is not int or not 1 <= days < dt.date.today().toordinal()):
             return (400, {"ok": False, "error": "请输入有效的采集天数"})
         if require_enabled and (TEST_MODE or not onboarding_settings().get("wechat")):
             return 200, {"ok": False, "skipped": "disabled", "message": "微信采集未启用。"}
+        no_advance = no_advance or mode == "days"
         if mode == "since_last" and not wechat_collection_start():
             mode, days = "days", 3
         try:
@@ -5139,17 +5223,20 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 result = onboarding.collect_wechat(
                     hours=days * 24 if mode == "days" else None,
                     since_last=mode == "since_last",
-                    no_advance=mode == "days",
+                    no_advance=no_advance,
                     no_bind=True,
                     allow_in_test=not require_enabled,
                     follow_up=run_wechat_follow_up,
+                    **({"run_id": run_id} if run_id else {}),
                 )
             else:
                 command = [PYTHON_EXE, str(WECHAT_COLLECTOR), "--no-bind"]
                 if mode == "days":
-                    command.extend(["--hours", str(days * 24), "--no-advance"])
+                    command.extend(["--hours", str(days * 24)])
                 else:
                     command.append("--since-last")
+                if no_advance:
+                    command.append("--no-advance")
                 result = collect_runtime.CollectionResult(*run_cmd(command, timeout=600))
                 result.run_follow_up("manual", run_wechat_follow_up)
         except Exception as exc:  # noqa: BLE001 - 超时/启动失败也要回结构化错误
@@ -5169,13 +5256,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             error = detail or "采集失败，请检查采集工具配置"
             return (500, {"ok": False, "error": error})
         data = result.payload
+        if result.code == 1 and isinstance(data, dict) and data.get("watermark_advanced") is False:
+            data = {**data, "error": "本轮采集有错误，水位线未推进。可展开采集记录查看失败阶段。"}
         outcome = result.follow_up or {}
         if result.code == 0 and isinstance(data, dict) and outcome.get("receipt"):
             data = {**data, "wechat_auto_apply": _auto_apply_api_summary(outcome)}
         return (200 if result.code == 0 else 500, data)
 
-    def handle_wechat_analyze_proposals(self, body: Dict[str, Any]) -> None:
-        raw_path = (body.get("md_path") or "").strip()
+    def handle_wechat_analyze_proposals(self, body: Dict[str, Any], *, background=False) -> None:
+        raw_path = body.get("md_path")
+        raw_path = raw_path.strip() if isinstance(raw_path, str) else ""
         if not raw_path:
             self.send_json(400, {"error": "md_path is required"})
             return
@@ -5186,18 +5276,29 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         except ValueError:
             self.send_json(400, {"error": "md_path must be inside 02_inbox/wechat"})
             return
-        if is_protected_subtree(Path(*rel_parts)) or not md_path.exists():
+        if is_protected_subtree(Path(*rel_parts)) or not md_path.is_file() or not md_path.name.endswith("_wechat_raw.md"):
             self.send_json(404, {"error": "wechat log not found or restricted"})
             return
-
-        try:
-            previous = wechat_proposals_path(md_path)
-            res = (load_json(previous) if previous.is_file()
-                   and md_path.name.endswith("_wechat_raw.md") else analyze_wechat_log(md_path))
-        except (ValueError, OSError):
-            self.send_json(404, {"error": "微信采集记录不存在。"})
+        if background and any(md_path.name in run["artifact_paths"] for run in collect_runtime.status(1)["active_runs"]):
+            self.send_json(409, {"error": "这一轮采集仍在处理，请在采集完成后再分析这份归档。"})
             return
-        self.send_json(200, res)
+
+        def analyze(job_id=None):
+            try:
+                previous = wechat_proposals_path(md_path)
+                if previous.is_file():
+                    return 200, load_json(previous)
+                if not job_id:
+                    return 200, analyze_wechat_log(md_path)
+                result = analyze_wechat_log(md_path, progress=lambda *counts: wechat_jobs.progress(job_id, *counts))
+                if result.get("ok") and result.get("status") == "success":
+                    atomic_write_json(previous, result)
+                return 200, result
+            except (ValueError, OSError):
+                return 404, {"error": "无法读取微信归档或分析结果。"}
+
+        self.send_json(*(wechat_jobs.start("analysis", analyze, archive=str(md_path))
+                         if background else analyze()))
 
     def handle_parse_text_proposals(self, body: Dict[str, Any]) -> None:
         raw_text = (body.get("text") or "").strip()
