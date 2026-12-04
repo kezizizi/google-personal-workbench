@@ -10,6 +10,7 @@ change instead of three.
 """
 
 import logging
+import time
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -194,24 +195,38 @@ def push_tree(source, *, folder_id: Optional[str] = None, progress=None) -> Dict
     folders = 0
     failures = []
 
+    def retry(operation, *, attempts: int = 3, delay: float = 2.0):
+        """Ride out a dropped connection instead of abandoning the whole tree."""
+        last = None
+        for index in range(attempts):
+            try:
+                return operation()
+            except Exception as exc:  # noqa: BLE001 - 只在这里决定要不要重试
+                last = exc
+                if index + 1 < attempts:
+                    time.sleep(delay * (index + 1))
+        raise last
+
     def walk(local_dir: Path, remote_id: str) -> None:
         nonlocal uploaded, folders
         for entry in sorted(local_dir.iterdir(), key=lambda item: (item.is_file(), item.name)):
-            if entry.is_dir():
-                child = google_oauth.drive_child(remote_id, entry.name, folder=True)
-                child_id = child["id"] if child else google_oauth.ensure_drive_folder(remote_id, entry.name)
-                folders += 1
-                if progress:
-                    progress(entry.relative_to(root).as_posix(), "folder")
-                walk(entry, child_id)
-            elif entry.is_file():
-                try:
-                    upload_to(remote_id, entry)
+            relative = entry.relative_to(root).as_posix()
+            try:
+                if entry.is_dir():
+                    child = retry(lambda: google_oauth.drive_child(remote_id, entry.name, folder=True))
+                    child_id = child["id"] if child else retry(
+                        lambda: google_oauth.ensure_drive_folder(remote_id, entry.name))
+                    folders += 1
+                    if progress:
+                        progress(relative, "folder")
+                    walk(entry, child_id)
+                elif entry.is_file():
+                    retry(lambda: upload_to(remote_id, entry))
                     uploaded += 1
                     if progress:
-                        progress(entry.relative_to(root).as_posix(), "file")
-                except Exception as exc:  # noqa: BLE001 - 单个文件失败不放弃整棵树
-                    failures.append({"path": entry.relative_to(root).as_posix(), "error": str(exc)[:200]})
+                        progress(relative, "file")
+            except Exception as exc:  # noqa: BLE001 - 单项失败不放弃整棵树
+                failures.append({"path": relative, "error": f"{type(exc).__name__}: {str(exc)[:180]}"})
 
     walk(root, str(target))
     return {"ok": not failures, "root": target, "folders": folders, "uploaded": uploaded,
