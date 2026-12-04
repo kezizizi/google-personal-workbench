@@ -54,7 +54,7 @@ class LegacyMigrationCompatibility(unittest.TestCase):
             cli.write_text("", encoding="utf-8")
             (legacy / "scripts" / "wechat_config.json").write_text(json.dumps({
                 "wechat_cli": str(cli),
-                "isolated_sessions": [{"chat": "示例13", "subfolder": "示例7"}],
+                "isolated_sessions": [{"chat": "示例仅归档会话", "subfolder": "fixture"}],
                 "attachments": {"enabled": True, "max_size_mb": 2.0,
                                 "max_preview_chars": 4000},
                 "drive_folders": {"wechat_inbox": "folder-wechat",
@@ -90,7 +90,10 @@ class LegacyMigrationCompatibility(unittest.TestCase):
 
             wechat = load_config(data, "wechat.json")
             self.assertEqual(Path(wechat["cli_path"]), cli.resolve())
-            self.assertEqual(wechat["sessions"], ["示例13"])
+            self.assertEqual(wechat["sessions"], [])
+            self.assertEqual(wechat["isolated_sessions"], [
+                {"chat": "示例仅归档会话", "subfolder": "_archive_only"},
+            ])
             self.assertEqual(wechat["attachments"]["max_mb"], 2)
             self.assertEqual(wechat["drive_folders"],
                              {"wechat_inbox": "folder-wechat", "attachments_inbox": "folder-att"})

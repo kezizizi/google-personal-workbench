@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Layers3, Send, Sparkles } from "lucide-react";
 import { apiGet, apiPost, resource } from "@/lib/api";
 import type { Adapters, Agent, Graph, Project, Session, Wave } from "@/lib/model";
-import { Badge, Button, Input, Select, Switch, Textarea } from "./ui/controls";
+import { Badge, Button, Checkbox, Input, Select, Switch, Textarea } from "./ui/controls";
 import { Tooltip } from "./ui/overlays";
 import { useToast } from "./ui/toast";
 import { Notice, useAction } from "./shared";
@@ -13,9 +13,8 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
   card: Project; graph: Graph; selected: string[]; agents: Agent[]; initialAdapters?: Adapters;
   beforeDispatch: () => Promise<void>; openTerminal: (session: Session) => void; reload: () => Promise<void>;
 }) {
-  const [agent, setAgent] = useState("");
-  const [model, setModel] = useState("");
-  const [effort, setEffort] = useState("");
+  const [recipients, setRecipients] = useState<string[]>([]);
+  const [options, setOptions] = useState<Record<string, { model?: string; effort?: string }>>({});
   const [adapters, setAdapters] = useState(initialAdapters);
   const [adapterError, setAdapterError] = useState("");
   const [channel, setChannel] = useState("local_cli");
@@ -27,27 +26,27 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
   const [plan, setPlan] = useState(false);
   const [online, setOnline] = useState(false);
   const [notice, setNotice] = useState("");
-  const [dispatchRequest, setDispatchRequest] = useState<{ fingerprint: string; key: string }>();
+  const [dispatchRequest, setDispatchRequest] = useState<{ fingerprint: string; key: string; sent: string[] }>();
   const toast = useToast();
   const action = useAction<"generate" | "session" | "send">();
 
   useEffect(() => { apiGet<Adapters>("/api/dispatch/adapters").then(setAdapters).catch(error => setAdapterError(error.message)); }, []);
   const available = (name: string) => adapters?.local_cli?.agents?.[name]?.state || "unknown";
   const selectableAgents = agents.filter(item => available(item.name) !== "unsupported");
-  const target = selectableAgents.find(item => item.name === agent);
-  const modelOptions = target?.models || [];
-  const effortOptions = target?.efforts || [];
-  const localReady = available(agent) === "available";
-  const canSession = channel === "local_cli" && localReady && !!target?.pty_command?.length;
+  const targets = recipients.flatMap(name => selectableAgents.find(item => item.name === name) ?? []);
+  const localReady = recipients.every(name => available(name) === "available");
+  const canSession = channel === "local_cli" && localReady && targets.every(target => target.pty_command?.length);
   const scope = selected.map(id => graph.nodes.find(node => node.id === id)?.text).filter(Boolean);
-  const scopeKey = JSON.stringify([agent, channel, plan, online, objective, selected,
+  const scopeKey = JSON.stringify([recipients, channel, plan, online, objective, selected,
     graph.nodes.filter(node => !selected.length || selected.includes(node.id))
       .map(node => [node.id, node.text, node.owner, node.status, node.blocker, node.agents || []]),
     graph.edges.filter(edge => !selected.length || (selected.includes(edge.from) && selected.includes(edge.to)))]);
   const currentPrompt = promptScope === scopeKey ? prompt : "";
-  const valid = !!agent && scope.length === selected.length;
-  const args = () => ({ project_id: card.id, workspace_dir: card.workspace_dir || undefined, agents: [agent], lead_agent: agent,
+  const valid = !!recipients.length && targets.length === recipients.length && scope.length === selected.length;
+  const args = () => ({ project_id: card.id, workspace_dir: card.workspace_dir || undefined, agents: recipients, lead_agent: recipients[0],
     channel, objective: objective.trim(), selected_node_ids: selected, plan_mode: plan });
+  const choose = (name: string, choice: { model?: string; effort?: string }) =>
+    setOptions(current => ({ ...current, [name]: { ...current[name], ...choice } }));
 
   function generate() {
     return action.run(async () => {
@@ -64,59 +63,85 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     return action.run(async () => {
       setNotice("");
       await beforeDispatch();
-      if (session) {
-        const result = await apiPost<Session>("/api/sessions", {
-          project_id: card.id, agent, node_ids: selected,
-          prompt: currentPrompt.trim() || objective.trim(), mode: "pty", plan_mode: plan,
-          ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+      const payload = { ...args(), prompt: currentPrompt.trim() || objective.trim(),
+        selected_node_texts: scope, selected_skills: currentPrompt ? skills : [], generated_prompt: currentPrompt };
+      if (channel === "local_cli") {
+        const fingerprint = JSON.stringify([session, payload, options]);
+        const batch = dispatchRequest?.fingerprint === fingerprint ? dispatchRequest :
+          { fingerprint, key: crypto.randomUUID(), sent: [] };
+        const pending = targets.filter(target => !batch.sent.includes(target.name));
+        const settled = await Promise.allSettled(pending.map(async target => {
+          const { name } = target;
+          const model = options[name]?.model ?? target.default_model ?? "";
+          const effort = options[name]?.effort ?? target.default_effort ?? "";
+          const launch = { ...(model && (!session || target.pty_model_supported !== false) ? { model } : {}),
+            ...(effort ? { effort } : {}) };
+          if (session) {
+            const result = await apiPost<Session>("/api/sessions", {
+              project_id: card.id, agent: name, node_ids: selected, prompt: payload.prompt,
+              mode: "pty", plan_mode: plan, ...launch,
+            });
+            if (result.state === "failed") throw new Error(result.error || "会话启动失败");
+            return result;
+          }
+          const result = await apiPost<{ ok?: boolean; error?: string }>("/api/dispatch/send", {
+            ...payload, agents: [name], lead_agent: name, client_key: `${batch.key}-${target.id}`, ...launch,
+          });
+          if (!result.ok) throw new Error(result.error || "派单未完成");
+          return undefined;
+        }));
+        const sent = [...batch.sent];
+        const errors: string[] = [];
+        let firstSession: Session | undefined;
+        settled.forEach((result, index) => {
+          const name = pending[index].name;
+          if (result.status === "fulfilled") {
+            sent.push(name);
+            firstSession ??= result.value;
+          } else {
+            errors.push(`${name}：${result.reason instanceof Error ? result.reason.message : String(result.reason)}`);
+          }
         });
-        openTerminal(result);
-        setNotice(result.error || "会话已创建并发送任务");
-        toast("已发起助手会话");
-      } else {
-        const payload = { ...args(), prompt: currentPrompt.trim() || objective.trim(),
-          selected_node_texts: scope, selected_skills: currentPrompt ? skills : [], generated_prompt: currentPrompt };
-        const fingerprint = JSON.stringify(payload);
-        const key = dispatchRequest?.fingerprint === fingerprint ? dispatchRequest.key : crypto.randomUUID();
-        setDispatchRequest({ fingerprint, key });
-        const result = await apiPost<{ ok?: boolean; error?: string; warning?: string; dispatch_id?: string; output?: string }>("/api/dispatch/send",
-          { ...payload, client_key: key });
-        if (result.ok === false) throw new Error(result.error || "派单未完成");
-        const output = result.output || currentPrompt.trim() || objective.trim();
-        const detail = result.warning || result.dispatch_id;
-        if (channel !== "local_cli" && output) {
-          setPrompt(output);
-          setPromptScope(scopeKey);
+        setDispatchRequest(errors.length ? { ...batch, sent } : undefined);
+        if (firstSession) openTerminal(firstSession);
+        if (sent.length) setNotice(`已${session ? "发起会话" : "提交派单"} ${sent.length}/${targets.length} · ${sent.join("、")}`);
+        if (sent.length > batch.sent.length) toast(session ? "已发起助手会话" : "已提交派单");
+        if (errors.length) {
+          await reload().catch(() => undefined);
+          throw new Error(`已提交 ${sent.length}/${targets.length}。${errors.join("；")}`);
         }
-        setNotice(detail || (channel === "local_cli" ? "已提交派单" : "任务包已生成，可复制发送"));
-        setDispatchRequest(undefined);
+        await reload();
+        return;
       }
+      const fingerprint = JSON.stringify(payload);
+      const key = dispatchRequest?.fingerprint === fingerprint ? dispatchRequest.key : crypto.randomUUID();
+      setDispatchRequest({ fingerprint, key, sent: [] });
+      const result = await apiPost<{ ok?: boolean; error?: string; warning?: string; dispatch_id?: string; output?: string }>("/api/dispatch/send",
+        { ...payload, client_key: key });
+      if (result.ok === false) throw new Error(result.error || "派单未完成");
+      const output = result.output || payload.prompt;
+      if (output) {
+        setPrompt(output);
+        setPromptScope(scopeKey);
+      }
+      setNotice(result.warning || result.dispatch_id || "任务包已生成，可复制发送");
+      setDispatchRequest(undefined);
       await reload();
     }, session ? "session" : "send");
   }
   return <section id="dispatch-panel" className="grid scroll-m-3 gap-3 rounded-panel bg-secondary p-4" aria-label="派单工作区">
     <div className="flex flex-wrap items-center gap-2">
       <Badge tone="sage">{selected.length ? `已选 ${selected.length} 步${scope.length === 1 ? ` · ${scope[0]}` : ""}` : "整卡派单"}</Badge>
-      <Select aria-label="执行助手" value={agent} onChange={event => {
-        const nextName = event.target.value;
-        const nextAgent = selectableAgents.find(item => item.name === nextName);
-        setAgent(nextName);
-        setModel(nextAgent?.default_model || "");
-        setEffort(nextAgent?.default_effort || "");
-        setPrompt("");
-        setSkills([]);
-      }}>
-        <option value="">选择执行助手</option>
-        {selectableAgents.map(item => <option key={item.id} value={item.name}>{item.name} · {availability[available(item.name)] || "无法确认"}</option>)}
-      </Select>
-      {modelOptions.length > 0 && <Select aria-label="选择模型" value={model} onChange={event => setModel(event.target.value)}>
-        <option value="">默认模型</option>
-        {modelOptions.map(item => <option key={item} value={item}>{item}</option>)}
-      </Select>}
-      {effortOptions.length > 0 && <Select aria-label="思考强度" value={effort} onChange={event => setEffort(event.target.value)}>
-        <option value="">默认强度</option>
-        {effortOptions.map(item => <option key={item} value={item}>强度 · {item}</option>)}
-      </Select>}
+      <details className="relative">
+        <summary className="cursor-pointer rounded-input bg-card px-3 py-2 text-sm">
+          {recipients.length ? `已选 ${recipients.length} 位助手` : "选择执行助手"}
+        </summary>
+        <div className="absolute z-10 mt-1 grid min-w-48 gap-2 rounded-node border border-input bg-card p-3 shadow-md">
+          {selectableAgents.map(item => <Checkbox key={item.id} checked={recipients.includes(item.name)}
+            disabled={action.busy} label={`${item.name} · ${availability[available(item.name)] || "无法确认"}`}
+            onChange={checked => setRecipients(current => checked ? [...current, item.name] : current.filter(name => name !== item.name))} />)}
+        </div>
+      </details>
       <Select aria-label="派单通道" value={channel} onChange={event => { setChannel(event.target.value); setPrompt(""); setSkills([]); }}>
         <option value="local_cli">本机 CLI</option><option value="direct_chat">直接对话任务包</option><option value="deeplink">深链任务包</option>
       </Select>
@@ -127,6 +152,25 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         <span className="text-xs text-slate"><Switch checked={online} onCheckedChange={setOnline} label="使用配置模型生成" /></span>
       </Tooltip>
     </div>
+    {targets.length > 0 && <ul className="grid gap-1.5 text-sm">
+      {targets.map(target => <li key={target.id} className="flex flex-wrap items-center gap-2">
+        <span className="min-w-20 font-medium">{target.name}</span>
+        {channel === "local_cli" && !!target.models?.length &&
+          <Select aria-label={`${target.name} 模型`} value={options[target.name]?.model ?? target.default_model ?? ""}
+            disabled={action.busy} onChange={event => choose(target.name, { model: event.target.value })}>
+            <option value="">使用 CLI 默认模型</option>
+            {target.models.map(model => <option key={model} value={model}>{model}</option>)}
+          </Select>}
+        {channel === "local_cli" && !!target.efforts?.length &&
+          <Select aria-label={`${target.name} 思考强度`} value={options[target.name]?.effort ?? target.default_effort ?? ""}
+            disabled={action.busy} onChange={event => choose(target.name, { effort: event.target.value })}>
+            <option value="">默认强度</option>
+            {target.efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
+          </Select>}
+        {channel === "local_cli" && !!target.models?.length && target.pty_model_supported === false &&
+          <span className="text-xs text-slate">模型选择仅用于一次性派单</span>}
+      </li>)}
+    </ul>}
     {adapterError && <Notice error>{adapterError}</Notice>}
     <div className="flex flex-wrap gap-2">
       <Input className="flex-1 basis-48 bg-card" placeholder="补充本步交付要求" aria-label="补充交付要求" value={objective} onChange={event => setObjective(event.target.value)} />

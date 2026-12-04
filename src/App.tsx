@@ -228,7 +228,7 @@ export function App() {
           <SessionBoard sessions={sessions} projects={overview.projects} agents={overview.agent_catalog} live={data.live}
             open={openCard} terminal={openTerminal} reload={refreshDispatch} />
         </aside>
-        <DragOverlay active={boardDrag.active} />
+        <DragOverlay active={boardDrag.active} timeZone={overview.time_zone} />
       </div>)}
     </main>
     {!route.id && <nav aria-label="工作台工具" className="fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 rounded-pill bg-dock px-2 py-2 shadow-dock backdrop-blur-md sm:gap-1 sm:px-3">
@@ -243,12 +243,12 @@ export function App() {
     {overlay === "sync" && <Dialog title="手动 Google 同步" onClose={close}><SyncPanel overview={overview} driveEnabled={driveEnabled} refresh={refresh} /></Dialog>}
     {overlay === "settings" && <Dialog title="设置" onClose={close} wide><SettingsPanel setup={setup} overview={overview} refresh={refresh} initial={settingsTab} /></Dialog>}
     {overlay === "create" && overview && <Dialog title="新建事务" onClose={close}><UnifiedCreatePanel initialTab={createTab}
-      categories={overview.categories} initialCategory={category.startsWith("@") ? undefined : category}
+      categories={overview.categories} initialCategory={category.startsWith("@") ? undefined : category} timeZone={overview.time_zone}
       googleAllowed={!!google?.enabled && !!google.available && setup?.settings.schedule_mode === "google"}
       onCardDone={async id => { await refresh(); openCard(id); }} onScheduleDone={changed} /></Dialog>}
     {overlay === "category" && overview && <Dialog title="管理分类" onClose={close}><CategoryForm categories={overview.categories}
       done={async () => { setCategory("@all"); await changed(); }} /></Dialog>}
-    {overlay === "schedule" && overview && <Dialog title="编辑日程" onClose={close}><ScheduleForm source={source} categories={overview.categories}
+    {overlay === "schedule" && overview && <Dialog title="编辑日程" onClose={close}><ScheduleForm source={source} categories={overview.categories} timeZone={overview.time_zone}
       googleAllowed={!!google?.enabled && !!google.available && setup?.settings.schedule_mode === "google"} done={changed} /></Dialog>}
     {overlay === "terminal" && terminal && <Dialog title="助手终端" onClose={close} wide>
       <Suspense fallback={<Notice>正在载入终端…</Notice>}><SessionTerminal key={terminal.session_id} session={sessions.find(item => item.session_id === terminal.session_id) || terminal} reload={async () => { await Promise.all([refresh(), refreshDispatch()]); }} /></Suspense>

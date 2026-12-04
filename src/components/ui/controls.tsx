@@ -141,10 +141,10 @@ export function Switch({ checked, onCheckedChange, label, disabled, id }: { chec
   </label>;
 }
 
-export function Checkbox({ checked, onChange, label }: { checked: boolean; onChange: (value: boolean) => void; label: string }) {
+export function Checkbox({ checked, onChange, label, disabled }: { checked: boolean; onChange: (value: boolean) => void; label: string; disabled?: boolean }) {
   const id = useId();
   return <label htmlFor={id} className="inline-flex cursor-pointer items-center gap-2">
-    <CheckboxPrimitive.Root id={id} checked={checked} onCheckedChange={(value: boolean | "indeterminate") => onChange(value === true)}
+    <CheckboxPrimitive.Root id={id} checked={checked} disabled={disabled} onCheckedChange={(value: boolean | "indeterminate") => onChange(value === true)}
       className="flex size-4 shrink-0 items-center justify-center rounded border border-ring focus-visible:ring-2 focus-visible:ring-ring data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground">
       <CheckboxPrimitive.Indicator><Check aria-hidden="true" className="size-3.5" /></CheckboxPrimitive.Indicator>
     </CheckboxPrimitive.Root>

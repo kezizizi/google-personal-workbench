@@ -39,6 +39,7 @@ import scripts.wechat_collector as collector  # noqa: E402
 
 class WechatPipelineReviewTests(unittest.TestCase):
     def setUp(self):
+        self.assertTrue(config.TEST_MODE, "Set WORKBENCH_MODE=test before running these tests.")
         self.data = config.DATA_DIR / "wechat-pipeline-review"
         self.data.mkdir(parents=True, exist_ok=True)
         self.cli = self.data / "wechat-cli.exe"
@@ -356,6 +357,15 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertTrue(preferences["scheduled_auto_bind"])
         self.assertTrue(preferences["wechat"])
 
+    def test_save_fixed_schedule_uses_minute_precise_fields_over_legacy_aliases(self):
+        with patch.object(onboarding, "discover_wechat", return_value=str(self.cli)):
+            result = onboarding.save_step("messages", {
+                "wechat": True, "schedule_mode": "fixed_times", "fixed_times": ["09:15", "20:35"],
+                "frequency": "custom", "custom_mode": "fixed",
+            })
+        self.assertEqual(result["fixed_times"], ["09:15", "20:35"])
+        self.assertEqual(onboarding.wechat_schedule_config()["fixed_times"], ["09:15", "20:35"])
+
     # --- 5. run_scheduled_wechat 部分失败容错 ---------------------------------
     def run_scheduled_fixture(self, now, follow_up, code, payload=None):
         def collect(_args):
@@ -401,10 +411,11 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertEqual(code, 1)
         follow_up.assert_not_called()
         preferences = onboarding.settings()
-        self.assertEqual(preferences["wechat_schedule_slot"], "")
+        self.assertEqual(preferences["wechat_schedule_slot"], "2031-05-01 12")
         record = preferences["wechat_last_schedule"]
         self.assertEqual(record["total_messages"], 0)
         self.assertEqual(record["error"], "网络错误")
+        self.assertIsNone(self.run_scheduled_fixture(now + dt.timedelta(seconds=20), follow_up, 1, failed))
 
     def test_scheduled_timeout_advances_slot_without_follow_up(self):
         onboarding.update_settings(wechat=True, frequency="two_hours",

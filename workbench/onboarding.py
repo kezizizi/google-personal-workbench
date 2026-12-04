@@ -413,11 +413,19 @@ def wechat_filter_config():
         doc = {}
     dyn_groups = doc.get("dynamic_groups") if isinstance(doc.get("dynamic_groups"), dict) else {}
     dyn_ctx = doc.get("dynamic_context") if isinstance(doc.get("dynamic_context"), dict) else {}
+    from wechat_drive import archive_folder
+    folder = archive_folder(doc)
     return {
         "dynamic_groups": bool(dyn_groups.get("enabled", True)),
         "dynamic_context": bool(dyn_ctx.get("enabled", True)),
         "exclude_group_keywords": _parse_csv_list(dyn_groups.get("exclude_group_keywords")),
         "sessions": _parse_csv_list(doc.get("sessions")),
+        "dynamic_only": doc.get("dynamic_only") is True,
+        "drive_archive_enabled": doc.get("drive_archive_enabled") is True,
+        "drive_archive_folder": folder,
+        "session_rules": doc.get("session_rules", {}),
+        "legacy_archive_names": [row["chat"] for row in doc.get("isolated_sessions", [])
+                                 if isinstance(row, dict) and isinstance(row.get("chat"), str)],
         "scheduled_auto_bind": bool(settings().get("scheduled_auto_bind", False)),
     }
 
@@ -548,11 +556,33 @@ def save_wechat_filters(body, cli_path=None, schedule=None):
         dyn_ctx.setdefault("enabled", True)
     if "sessions" in body:
         doc["sessions"] = _parse_csv_list(body.get("sessions"))
+    if "dynamic_only" in body:
+        doc["dynamic_only"] = body["dynamic_only"] is True
+    if "drive_archive_enabled" in body:
+        doc["drive_archive_enabled"] = body["drive_archive_enabled"] is True
+    if "session_rules" in body:
+        from config_kernel import wechat_session_rules
+        doc["session_rules"] = wechat_session_rules(body["session_rules"])
     if "wechat" in body:
         doc["enabled"] = body["wechat"] is True and bool(cli_path)
     doc["dynamic_groups"] = dyn_groups
     doc["dynamic_context"] = dyn_ctx
     atomic_write_json(cfg_path, doc)
+
+
+def configure_wechat_drive(body):
+    from wechat_drive import choose_folder
+
+    folder_id = body.get("folder_id", "")
+    if not isinstance(folder_id, str):
+        raise ValueError("请输入有效的 Drive 文件夹 ID。")
+    folder = choose_folder(folder_id.strip())
+    path = wechat_config_path()
+    document = load_json(path) if path.is_file() else {}
+    folders = dict(document.get("drive_folders") or document.get("drive_ids") or {})
+    folders["wechat_inbox"] = folder["id"]
+    atomic_write_json(path, {**document, "drive_folders": folders})
+    return folder
 
 
 def _wechat_cli_env():
@@ -782,12 +812,12 @@ def save_step(step, body):
         return {"brief_mode": mode, "brief_time": time_value}
     if step == "messages":
         frequency = body.get("frequency")
-        if frequency is not None and frequency not in {
+        if "schedule_mode" not in body and frequency is not None and frequency not in {
             "manual", "two_hours", "morning_evening", "custom",
             "interval", "fixed_times",
         }:
             raise ValueError("请选择采集频率。")
-        if frequency == "custom":
+        if "schedule_mode" not in body and frequency == "custom":
             custom_mode = str(body.get("custom_mode") or "hours")
             if custom_mode not in {"hours", "times"}:
                 raise ValueError("请选择自定义采集方式。")
@@ -798,9 +828,10 @@ def save_step(step, body):
         warning = ""
         cli = None
         has_filters = any(k in body for k in ("dynamic_groups", "dynamic_context",
-                                              "exclude_group_keywords", "sessions",
+                                              "exclude_group_keywords", "sessions", "dynamic_only",
                                               "scheduled_auto_bind", "schedule_mode",
-                                              "interval_hours", "fixed_times"))
+                                              "interval_hours", "fixed_times", "drive_archive_enabled",
+                                              "session_rules"))
         # 发行版必须探测外置采集工具；工具缺失时如实降级为手动，并给出明确提示，
         # 不能把用户勾选的自动化静默存成 false。
         cli = discover_wechat() if requested else None
@@ -1026,7 +1057,7 @@ def generate_for_route(kind, prompt):
 
 
 def collect_wechat(*, hours=None, since_last=False, no_advance=False, no_bind=None,
-                   allow_in_test=False, trigger="manual", follow_up=None, on_result=None):
+                   allow_in_test=False, trigger="manual", follow_up=None, on_result=None, run_id=None):
     """Run the in-process collector with this installation's configuration."""
     cfg_path = wechat_config_path()
 
@@ -1041,12 +1072,14 @@ def collect_wechat(*, hours=None, since_last=False, no_advance=False, no_bind=No
         return collector.capture_collection(argparse.Namespace(
             config=cfg_path, cli_path=cli_path, hours=hours, since_last=since_last,
             no_upload=not DRIVE_ENABLED, no_advance=no_advance, no_bind=bool(skip_binding),
+            public_drive=True,
         ))
 
     try:
         return collect_runtime.run_collection(
             trigger, cfg_path, WECHAT_DIR, settings(), collect,
             disabled=TEST_MODE and not allow_in_test, follow_up=follow_up, on_result=on_result,
+            run_id=run_id,
         )
     except Exception as exc:  # noqa: BLE001 - 采集失败必须回结构化中文原因
         return collect_runtime.CollectionResult(1, error=f"采集失败：{_summarize_wechat_failure(exc)}")
@@ -1098,16 +1131,19 @@ def _report_scheduled_wechat(now, slot, result):
     if result.code != 0 and not reason and result.errors_count:
         reason = f"有 {result.errors_count} 个会话采集失败"
     checkpoint()
-    update_settings(wechat_last_schedule={
+    last_attempt = {
         "at": now.strftime("%Y-%m-%d %H:%M:%S"),
         "code": result.code,
         "total_messages": result.total_messages,
         "errors_count": result.errors_count,
         "error": reason or "",
-    })
-    # 超时也占用本小时档位，以免在同一小时内反复重试。
-    if result.usable or result.code == 124:
-        update_settings(wechat_schedule_slot=slot)
+    }
+    # A busy collector can free the slot before the scheduled window closes.
+    # A finished attempt already produced its receipt, even when it failed.
+    if result.code == 3:
+        update_settings(wechat_last_schedule=last_attempt)
+    else:
+        update_settings(wechat_last_schedule=last_attempt, wechat_schedule_slot=slot)
 
 
 def start_wechat_schedule(follow_up):

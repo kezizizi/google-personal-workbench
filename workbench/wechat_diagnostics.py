@@ -35,6 +35,8 @@ def configured_private_values(config_path):
                     values.append(value)
                 if key in {"sessions", "protected_subtrees", "exclude_group_keywords"} and isinstance(value, list):
                     values.extend(value)
+                if key == "session_rules" and isinstance(value, dict):
+                    values.extend(value)
                 visit(value)
         elif isinstance(item, list):
             for child in item:
