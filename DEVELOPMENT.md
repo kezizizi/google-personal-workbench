@@ -127,7 +127,8 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 ### GET 接口
 | 路径 | 说明 |
 | :--- | :--- |
-| `/api/wechat/recent-logs` | 获取最近 5 份非隔离区微信增量日志路径 |
+| `/api/wechat/recent-logs` | 获取最近 5 份非隔离区微信增量日志路径，附带窗口、消息数、会话数与落地计数 |
+| `/api/wechat/archive?md_path=…`（或 `filename=…`） | 一份归档的明细：实际窗口与跨度、消息数、会话分布、这轮分析的分片结果与候选、自动落地逐条结果；路径必须是归档根目录下的 `*_wechat_raw.md` |
 | `/api/wechat/collect/status?limit=N` | 只读查询微信采集运行态及最近结束的轮次，默认 10 条、最多 20 条，见 [接口契约](docs/wechat-collect-status.md) |
 | `/api/wechat/sessions` | 列出本机微信会话（`id`、`name`），供消息来源里选固定会话或按 ID 配置规则 |
 | `/api/wechat/jobs/<id>` | 读取手动采集／分析任务的回执：`state`、`progress`、`status` 与 `result`；任务过期或不认识时回 `404` |

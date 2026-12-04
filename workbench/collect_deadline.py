@@ -30,6 +30,20 @@ def remaining(timeout):
     return min(timeout, budget)
 
 
+def limit(seconds):
+    """Clamp the remaining budget to `seconds`; never extends it.
+
+    A stage that knows the size of its work may narrow the budget it was
+    admitted with, so a small run fails fast instead of sitting on the
+    caller's whole allowance. Outside an admitted run there is no budget and
+    this is a no-op.
+    """
+    end = deadline.get()
+    if end is None:
+        return
+    deadline.set(min(end, time.monotonic() + seconds))
+
+
 @contextmanager
 def bounded_lock(lock):
     budget = remaining(-1 if deadline.get() is None else float("inf"))

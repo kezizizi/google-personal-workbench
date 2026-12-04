@@ -2173,9 +2173,198 @@ def analyze_wechat_log(raw_path, *, progress=None):
                                          "微信增量采集记录", **options)
     analyzed["md_path"] = str(raw_path)
     analyzed["run_id"] = wechat_auto_apply.run_id_for(raw_path)
+    analyzed["generated_at"] = workbench_now().strftime("%Y-%m-%d %H:%M:%S")
     for index, proposal in enumerate(analyzed.get("proposals") or []):
         proposal["source_key"] = f"{relative.as_posix()}:{index}"
     return analyzed
+
+
+_WECHAT_WINDOW_LINE = re.compile(r"\*\*实际窗口\*\*：`([^`]+)`\s*~\s*`([^`]+)`")
+_WECHAT_NOMINAL_LINE = re.compile(r"\*\*标称窗口\*\*：`([^`]+)`\s*~\s*`([^`]+)`")
+_WECHAT_COUNT_LINE = re.compile(r"\*\*消息总数\*\*：(\d+)")
+_WECHAT_BACKFILL_LINE = re.compile(r"\*\*补扫触发\*\*：(是|否)")
+
+
+def _wechat_archive_header(text):
+    """归档抬头里的窗口与条数（老归档只有 markdown，没有同目录的 json）。"""
+    head = "\n".join(str(text or "").splitlines()[:40])
+    found = {}
+    if match := _WECHAT_WINDOW_LINE.search(head):
+        found["start"], found["end"] = match.group(1), match.group(2)
+    if match := _WECHAT_NOMINAL_LINE.search(head):
+        found["nominal_start"], found["nominal_end"] = match.group(1), match.group(2)
+    if match := _WECHAT_COUNT_LINE.search(head):
+        found["messages"] = int(match.group(1))
+    if match := _WECHAT_BACKFILL_LINE.search(head):
+        found["backfilled"] = match.group(1) == "是"
+    found.setdefault("nominal_start", "")
+    found.setdefault("nominal_end", "")
+    found.setdefault("backfilled", False)
+    return found
+
+
+def _wechat_archive_chats(payload):
+    """同目录 json 里的会话分布：只看会话名与条数，不带任何消息正文。"""
+    tiers = payload.get("tiers") if isinstance(payload, dict) else None
+    if not isinstance(tiers, dict):
+        return []
+    chats = []
+    for rows in tiers.values():
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("chat") or "").strip()
+            count = row.get("count")
+            if name and type(count) is int and count > 0:
+                chats.append({"chat": name, "count": count})
+    return sorted(chats, key=lambda row: row["count"], reverse=True)
+
+
+def wechat_archive_record(raw_path):
+    """一份归档的身份：文件、实际窗口、消息数、会话分布、有没有分析/落地结果。
+
+    界面此前只显示一个笼统的「微信消息归档」+ 修改时间，用户没法把列表里的
+    一条对上自己说的「12-04 03:36 那份」。这里把归档自己能说清的事实集中起来。
+    """
+    raw_path = Path(raw_path).resolve()
+    record: Dict[str, Any] = {
+        "filename": raw_path.name, "md_path": str(raw_path),
+        "window": None, "messages": 0, "chats": [], "chats_count": 0,
+        "attachments": False, "analyzed": False, "landed": None,
+    }
+    json_path = raw_path.with_name(raw_path.stem + ".json")
+    payload = load_json(json_path) if json_path.is_file() else {}
+    window = payload.get("window") if isinstance(payload, dict) else None
+    if isinstance(window, dict) and window.get("end"):
+        record["window"] = {
+            "start": str(window.get("actual_start") or ""),
+            "end": str(window.get("end") or ""),
+            "nominal_start": str(window.get("nominal_start") or ""),
+            "nominal_end": str(window.get("end") or ""),
+            "hours": window.get("window_hours") if type(window.get("window_hours")) in (int, float) else None,
+            "backfilled": bool(window.get("backfill_used")),
+        }
+    else:
+        try:
+            header = _wechat_archive_header(normal_wechat_archive_bytes(raw_path).decode("utf-8", "ignore"))
+        except OSError:
+            header = {}
+        if header.get("start"):
+            record["window"] = {"start": header["start"], "end": header.get("end", ""),
+                                "nominal_start": header.get("nominal_start", ""),
+                                "nominal_end": header.get("nominal_end", ""),
+                                "hours": None, "backfilled": bool(header.get("backfilled"))}
+        record["messages"] = int(header.get("messages") or 0)
+    record["chats"] = _wechat_archive_chats(payload)
+    record["chats_count"] = len(record["chats"])
+    if not record["messages"]:
+        record["messages"] = sum(row["count"] for row in record["chats"])
+    attachments = raw_path.with_name(raw_path.stem.replace("_wechat_raw", "") + "_attachments.md")
+    if not attachments.is_file():
+        attachments = raw_path.with_name(raw_path.stem + "_attachments.md")
+    record["attachments"] = safe_wechat_file(attachments, WECHAT_DIR)
+    proposals = wechat_proposals_path(raw_path)
+    record["analyzed"] = proposals.is_file()
+    receipt = wechat_auto_apply.receipt_path(raw_path)
+    if receipt.is_file():
+        try:
+            stored = load_json(receipt)
+        except (OSError, ValueError):
+            stored = {}
+        if isinstance(stored, dict):
+            record["landed"] = {"new_count": int(stored.get("new_count") or 0),
+                                "updated_count": int(stored.get("updated_count") or 0)}
+    return record
+
+
+def _wechat_analysis_summary(raw_path):
+    """已落盘的一轮分析：覆盖到哪一段、跑了多少分片、提了哪些候选。"""
+    path = wechat_proposals_path(raw_path)
+    if not path.is_file():
+        return None
+    try:
+        stored = load_json(path)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(stored, dict):
+        return None
+    return {
+        "ok": bool(stored.get("ok")),
+        "status": str(stored.get("status") or ""),
+        "model_used": str(stored.get("model_used") or ""),
+        "generated_at": str(stored.get("generated_at") or ""),
+        "chunks": stored.get("chunks") if isinstance(stored.get("chunks"), dict) else {},
+        "unprocessed_chunks": int(stored.get("unprocessed_chunks") or 0),
+        "incomplete_reason": str(stored.get("incomplete_reason") or ""),
+        "input_chars": int(stored.get("input_chars") or 0),
+        "analyzed_chars": int(stored.get("analyzed_chars") or 0),
+        "truncated": bool(stored.get("truncated")),
+        "chunk_failures": [{"chunk": int(row.get("chunk") or 0), "reason": str(row.get("reason") or ""),
+                            "kind": str(row.get("kind") or "other")}
+                           for row in (stored.get("chunk_failures") or []) if isinstance(row, dict)],
+        "proposals": [{"summary": str(row.get("summary") or ""), "kind": str(row.get("kind") or "task"),
+                       "mode": str(row.get("mode") or "create"), "container_name": str(row.get("container_name") or ""),
+                       "due_at": str(row.get("due_at") or ""), "start_at": str(row.get("start_at") or ""),
+                       "goal": str(row.get("goal") or "")}
+                      for row in (stored.get("proposals") or []) if isinstance(row, dict)],
+    }
+
+
+def _wechat_landed_summary(raw_path):
+    """上一轮自动落地实际做了什么：新建/更新/跳过/失败都逐条列出来。"""
+    path = wechat_auto_apply.receipt_path(raw_path)
+    if not path.is_file():
+        return None
+    try:
+        stored = load_json(path)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(stored, dict):
+        return None
+
+    def rows(key, fields):
+        return [{name: str(row.get(name) or "") for name in fields}
+                for row in (stored.get(key) or []) if isinstance(row, dict)]
+
+    return {
+        "status": str(stored.get("status") or ""),
+        "model_ok": bool(stored.get("model_ok")),
+        "generated_at": str(stored.get("generated_at") or ""),
+        "new_count": int(stored.get("new_count") or 0),
+        "updated_count": int(stored.get("updated_count") or 0),
+        "created": rows("created", ("name", "card_id", "kind", "category", "due_at")),
+        "updated": rows("updated", ("name", "card_id", "progress_line")),
+        "skipped": rows("skipped", ("summary", "reason")),
+        "failures": rows("failures", ("summary", "reason", "kind")),
+    }
+
+
+def wechat_archive_detail(raw_path):
+    raw_path = Path(raw_path).resolve()
+    return {"archive": wechat_archive_record(raw_path),
+            "analysis": _wechat_analysis_summary(raw_path),
+            "landed": _wechat_landed_summary(raw_path)}
+
+
+def resolve_wechat_archive(value):
+    """把界面给的 md_path / filename 收成 WECHAT_DIR 里的一份归档，别的都拒绝。"""
+    raw_path = Path(str(value or "").strip())
+    if not raw_path.name or raw_path.name in {".", ".."}:
+        raise ValueError("请选择有效的微信归档。")
+    if not raw_path.is_absolute():
+        raw_path = WECHAT_DIR / raw_path.name
+    raw_path = raw_path.resolve()
+    root = WECHAT_DIR.resolve()
+    try:
+        relative = raw_path.relative_to(root)
+    except ValueError:
+        raise ValueError("只能查看本机微信归档目录里的记录。") from None
+    if (len(relative.parts) != 1 or is_protected_subtree(relative) or not raw_path.is_file()
+            or not raw_path.name.endswith("_wechat_raw.md")):
+        raise ValueError("只能查看本机微信归档目录里的记录。")
+    return raw_path
 
 
 def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback: bool = False) -> Dict[str, Any]:
@@ -3314,6 +3503,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/wechat/recent-logs":
             self.handle_wechat_recent_logs()
             return
+        if parsed.path == "/api/wechat/archive":
+            self.handle_wechat_archive()
+            return
         if parsed.path == "/api/wechat/sessions":
             if TEST_MODE:
                 self.send_json(403, {"error": "隔离测试实例不可读取本机微信会话。"})
@@ -3600,6 +3792,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         logs: List[Dict[str, Any]] = []
         for f in recent_wechat_files(WECHAT_DIR, "*_wechat_raw.md")[:5]:
             st = f.stat()
+            record = wechat_archive_record(f)
             logs.append({
                 "filename": f.name,
                 "md_path": str(f),
@@ -3607,8 +3800,29 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 "mtime": dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
                 "proposals_ready": wechat_proposals_path(f).is_file(),
                 "drive_uploaded": wechat_drive.uploaded(f),
+                "window": record["window"],
+                "messages": record["messages"],
+                "chats_count": record["chats_count"],
+                "analyzed": record["analyzed"],
+                "landed": record["landed"],
             })
         self.send_json(200, {"ok": True, "logs": logs})
+
+    def handle_wechat_archive(self) -> None:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query, keep_blank_values=True)
+        values = query.get("md_path") or query.get("filename") or []
+        if len(values) != 1:
+            self.send_json(400, {"error": "请选择一份微信归档。"})
+            return
+        try:
+            raw_path = resolve_wechat_archive(values[0])
+        except ValueError as exc:
+            self.send_json(400, {"error": str(exc)})
+            return
+        try:
+            self.send_json(200, {"ok": True, **wechat_archive_detail(raw_path)})
+        except OSError:
+            self.send_json(404, {"error": "无法读取这份微信归档。"})
 
     def handle_system_pick_folder(self) -> None:
         if not self.is_loopback_client():
@@ -5286,12 +5500,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         def analyze(job_id=None):
             try:
                 previous = wechat_proposals_path(md_path)
-                if previous.is_file():
-                    return 200, load_json(previous)
+                cached = load_json(previous) if previous.is_file() else None
+                # 只有完整跑完的一轮才当缓存复用；部分成功的那份留在盘上是给界面
+                # 看的，再点一次分析应该重跑，否则永远补不齐没跑完的分片。
+                if isinstance(cached, dict) and cached.get("status") == "success":
+                    return 200, cached
                 if not job_id:
-                    return 200, analyze_wechat_log(md_path)
-                result = analyze_wechat_log(md_path, progress=lambda *counts: wechat_jobs.progress(job_id, *counts))
-                if result.get("ok") and result.get("status") == "success":
+                    result = analyze_wechat_log(md_path)
+                else:
+                    result = analyze_wechat_log(md_path, progress=lambda *counts: wechat_jobs.progress(job_id, *counts))
+                if result.get("ok"):
                     atomic_write_json(previous, result)
                 return 200, result
             except (ValueError, OSError):

@@ -22,6 +22,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -30,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "workbench"))
 sys.path.insert(0, str(ROOT))
 
+import collect_deadline  # noqa: E402
 import config  # noqa: E402
 import llm_service  # noqa: E402
 import onboarding  # noqa: E402
@@ -412,6 +414,164 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertEqual(timed_out["failures"][0]["kind"], "timeout")
         other = wechat_auto_apply.record_failure(self.log, "本轮分析或落地未能完成：ValueError")
         self.assertEqual(other["failures"][0]["kind"], "other")
+
+    # --- 10. 时间预算按分片数给，而不是所有归档共用一个上限 ----------------
+    def test_analysis_budget_grows_with_chunk_count(self):
+        one = llm_service.analysis_budget_seconds(1)
+        many = llm_service.analysis_budget_seconds(23)
+        self.assertEqual(one, llm_service.ANALYSIS_BASE_SECONDS + llm_service.ANALYSIS_SECONDS_PER_CHUNK)
+        self.assertEqual(many, llm_service.ANALYSIS_BASE_SECONDS
+                         + 23 * llm_service.ANALYSIS_SECONDS_PER_CHUNK)
+        # 23 片的归档在旧口径下拿到的仍是 900 秒，那正是它撞线的直接原因。
+        self.assertGreater(many, 900)
+
+    def test_budget_limit_only_narrows_the_admitted_allowance(self):
+        token = collect_deadline.deadline.set(time.monotonic() + 3600)
+        try:
+            collect_deadline.limit(120)
+            self.assertLessEqual(collect_deadline.remaining(10 ** 6), 121)
+            collect_deadline.limit(10 ** 6)
+            self.assertLessEqual(collect_deadline.remaining(10 ** 6), 121,
+                                 "阶段只能收紧预算，不能给自己续时间")
+        finally:
+            collect_deadline.deadline.reset(token)
+
+    def test_limit_outside_an_admitted_run_changes_nothing(self):
+        collect_deadline.limit(1)
+        self.assertEqual(collect_deadline.remaining(75), 75)
+
+    def test_analysis_reports_how_much_of_the_archive_it_read(self):
+        text, _ = build_log()
+        text += "\n".join(f"- 2030-01-06 08:1{i} 张三：第{i}条通知" for i in range(20))
+        text = text + "填充" * llm_service.ANALYSIS_INPUT_CHAR_CAP
+        chunks = llm_service.split_log_chunks(text)
+        self.assertGreaterEqual(len(chunks), 2)
+
+        def fake_llm(prompt, timeout=75):
+            return True, json.dumps({"proposals": [create_proposal()]}, ensure_ascii=False), "fixture"
+
+        with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
+            result = llm_service.analyze_text_to_proposals(text, "微信增量采集记录")
+
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["input_chars"], len(text.strip()))
+        self.assertEqual(result["analyzed_chars"], llm_service.ANALYSIS_INPUT_CHAR_CAP)
+
+    # --- 11. 预算耗尽 / 模型持续超时：保留已完成的分片 ---------------------
+    def test_budget_exhaustion_keeps_finished_chunks(self):
+        text, _ = build_log()
+        chunks = len(llm_service.split_log_chunks(text))
+        self.assertGreaterEqual(chunks, 3)
+        calls = []
+
+        def fake_llm(prompt, timeout=75):
+            calls.append(prompt)
+            if len(calls) == 2:
+                raise collect_deadline.CollectionTimeout(collect_deadline.TIMEOUT_DETAIL)
+            return True, json.dumps({"proposals": [create_proposal(summary=f"事项{len(calls)}")]},
+                                    ensure_ascii=False), "fixture"
+
+        with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
+            result = llm_service.analyze_text_to_proposals(text, "微信增量采集记录")
+
+        # 关键：时间到点时不再把整轮结果一起丢掉。
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["incomplete_reason"], "budget")
+        self.assertEqual(len(result["proposals"]), 1)
+        self.assertEqual(result["chunks"], {"total": chunks, "succeeded": 1, "failed": chunks - 1})
+        self.assertEqual(result["unprocessed_chunks"], chunks - 2)
+        self.assertEqual(result["chunk_failures"][0]["chunk"], 2)
+        self.assertEqual(result["chunk_failures"][0]["kind"], "timeout")
+        self.assertIn(f"第 3–{chunks} 个分片", result["chunk_failures"][-1]["reason"])
+
+        # 已完成的那一片照常落地。
+        receipt = self._execute(result)
+        self.assertEqual(receipt["status"], "partial")
+        self.assertEqual(receipt["new_count"], 1)
+
+    def test_sustained_model_timeouts_stop_before_grinding_through_every_chunk(self):
+        text, _ = build_log(chats=(("班群", 60), ("课题组群", 60)))
+        chunks = len(llm_service.split_log_chunks(text))
+        attempts = llm_service.ANALYSIS_CHUNK_MAX_ATTEMPTS
+        self.assertGreater(chunks, llm_service.ANALYSIS_TIMEOUT_STREAK)
+        calls = []
+
+        def slow(prompt, timeout=75):
+            calls.append(prompt)
+            if len(calls) == 1:
+                return True, json.dumps({"proposals": [create_proposal()]}, ensure_ascii=False), "fixture"
+            return False, "连接主力模型超时，请检查网络后重试。", ""
+
+        with (patch.object(llm_service, "call_llm_with_meta", side_effect=slow),
+              patch("time.sleep")):
+            result = llm_service.analyze_text_to_proposals(text, "微信增量采集记录")
+
+        # 首片成功，之后连着三个分片都只剩超时 → 收手，而不是把剩余分片逐个耗完。
+        self.assertEqual(len(calls), 1 + llm_service.ANALYSIS_TIMEOUT_STREAK * attempts)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["incomplete_reason"], "model_unavailable")
+        self.assertGreater(result["unprocessed_chunks"], 0)
+        self.assertEqual(result["chunks"]["succeeded"], 1)
+        self.assertEqual(result["chunk_failures"][-1]["kind"], "timeout")
+        self.assertIn("提前收手", result["chunk_failures"][-1]["reason"])
+
+    # --- 12. 分析结果落盘：部分成功也看得见，重试仍会重算 -------------------
+    def _archive(self, name="fixture_partial_wechat_raw.md"):
+        text, _ = build_log()
+        path = config.WECHAT_DIR / name
+        path.write_text(text, encoding="utf-8")
+        self.addCleanup(path.unlink, missing_ok=True)
+        self.addCleanup(server.wechat_proposals_path(path).unlink, missing_ok=True)
+        return path
+
+    def _analyze_via_handler(self, path):
+        handler = Mock(spec=server.WorkbenchHandler)
+        server.WorkbenchHandler.handle_wechat_analyze_proposals(handler, {"md_path": str(path)})
+        return handler.send_json.call_args.args
+
+    def test_partial_analysis_is_persisted_so_the_panel_can_show_it(self):
+        path = self._archive()
+        calls = []
+
+        def fake_llm(prompt, timeout=75):
+            calls.append(prompt)
+            if len(calls) == 2:
+                raise collect_deadline.CollectionTimeout(collect_deadline.TIMEOUT_DETAIL)
+            return True, json.dumps({"proposals": [create_proposal()]}, ensure_ascii=False), "fixture"
+
+        with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
+            code, body = self._analyze_via_handler(path)
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body["status"], "partial")
+        self.assertEqual(body["incomplete_reason"], "budget")
+        stored = server.load_json(server.wechat_proposals_path(path))
+        self.assertEqual(stored["status"], "partial")
+        self.assertEqual(len(stored["proposals"]), 1)
+        self.assertTrue(stored["generated_at"])
+
+    def test_partial_result_is_recomputed_instead_of_served_from_cache(self):
+        path = self._archive()
+        server.atomic_write_json(server.wechat_proposals_path(path),
+                                 {"ok": True, "status": "partial", "proposals": []})
+        answer = (True, json.dumps({"proposals": [create_proposal()]}, ensure_ascii=False), "fixture")
+        with patch.object(llm_service, "call_llm_with_meta", return_value=answer) as call:
+            code, body = self._analyze_via_handler(path)
+        self.assertTrue(call.called, "部分成功的缓存不能挡住重试")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["status"], "success")
+        self.assertEqual(server.load_json(server.wechat_proposals_path(path))["status"], "success")
+
+    def test_complete_result_is_reused_without_calling_the_model(self):
+        path = self._archive()
+        server.atomic_write_json(server.wechat_proposals_path(path),
+                                 {"ok": True, "status": "success", "proposals": []})
+        with patch.object(llm_service, "call_llm_with_meta") as call:
+            code, body = self._analyze_via_handler(path)
+        call.assert_not_called()
+        self.assertEqual((code, body["status"]), (200, "success"))
 
 
 if __name__ == "__main__":
