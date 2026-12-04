@@ -152,12 +152,16 @@ def _persist(ids: Dict[str, str], folders: Dict[str, str]) -> None:
 
 def upload(local_path, key: str, *, name: Optional[str] = None) -> Dict[str, str]:
     """Upload one file into the layout folder for ``key`` (overwriting by name)."""
+    return upload_to(folder_for(key), local_path, name=name)
+
+
+def upload_to(folder_id: str, local_path, *, name: Optional[str] = None) -> Dict[str, str]:
+    """Upload one file into a Drive folder, replacing a same-name file."""
     path = Path(local_path)
     if not path.is_file():
         raise ValueError("找不到要上传的文件。")
-    folder = folder_for(key)
     remote_name = (name or path.name).strip()
-    existing = google_oauth.drive_child(folder, remote_name)
+    existing = google_oauth.drive_child(folder_id, remote_name)
     if existing:
         result = google_oauth.call("drive", "PATCH", "/files/" + existing["id"],
                                    {"uploadType": "multipart", "fields": "id,name,webViewLink"},
@@ -165,6 +169,50 @@ def upload(local_path, key: str, *, name: Optional[str] = None) -> Dict[str, str
     else:
         result = google_oauth.call("drive", "POST", "/files",
                                    {"uploadType": "multipart", "fields": "id,name,webViewLink"},
-                                   {"name": remote_name, "parents": [folder]}, media=path)
+                                   {"name": remote_name, "parents": [folder_id]}, media=path)
     return {"id": result.get("id", ""), "name": result.get("name", remote_name),
             "webViewLink": result.get("webViewLink", "")}
+
+
+def push_tree(source, *, folder_id: Optional[str] = None, progress=None) -> Dict[str, object]:
+    """Mirror a local folder tree into the workbench root.
+
+    Files are created by this application, which is what keeps them visible
+    afterwards under the ``drive.file`` scope: Drive only returns files the app
+    itself created, so anything restored by hand stays invisible to it.
+    """
+    root = Path(source)
+    if not root.is_dir():
+        raise ValueError("找不到要上传的目录。")
+    if not google_oauth.available("drive"):
+        raise ValueError("请先连接并启用 Drive。")
+    target = folder_id or resolve_root()
+    if not target:
+        raise ValueError("Drive 根目录不可用。")
+
+    uploaded = 0
+    folders = 0
+    failures = []
+
+    def walk(local_dir: Path, remote_id: str) -> None:
+        nonlocal uploaded, folders
+        for entry in sorted(local_dir.iterdir(), key=lambda item: (item.is_file(), item.name)):
+            if entry.is_dir():
+                child = google_oauth.drive_child(remote_id, entry.name, folder=True)
+                child_id = child["id"] if child else google_oauth.ensure_drive_folder(remote_id, entry.name)
+                folders += 1
+                if progress:
+                    progress(entry.relative_to(root).as_posix(), "folder")
+                walk(entry, child_id)
+            elif entry.is_file():
+                try:
+                    upload_to(remote_id, entry)
+                    uploaded += 1
+                    if progress:
+                        progress(entry.relative_to(root).as_posix(), "file")
+                except Exception as exc:  # noqa: BLE001 - 单个文件失败不放弃整棵树
+                    failures.append({"path": entry.relative_to(root).as_posix(), "error": str(exc)[:200]})
+
+    walk(root, str(target))
+    return {"ok": not failures, "root": target, "folders": folders, "uploaded": uploaded,
+            "failures": failures}

@@ -159,6 +159,8 @@ Drive 只有一个根文件夹 `Personal_Workbench`（名称可被 `google.json`
 
 **产出即上传**：卡片状态变更 → `01_state`；`/api/handoff/save` → `04_handoff`；派单记录 → `05_dispatch_logs`；卡片附件 → `06_attachments/<card_id>/`；微信归档 → `02_inbox/wechat`；简报生成 → `03_daily_briefs`（`server._push_to_drive`）；用户记忆保存 → `00_profile`。上传一律尽力而为，失败只记日志，不阻塞本机动作。
 
+**权限范围决定「看得见什么」**：工作台的 Drive 授权用的是 `drive.file`，Drive 只把**本应用创建或用户主动打开过**的文件返回给它。用户用别的工具或手工建的目录，工作台既列不到也删不掉（按 ID 请求会 404）。所以目录必须由工作台自己创建才管得住；`drive_layout.push_tree()` 就是把一份本地目录树按工作台身份重建到 Drive 的入口（恢复、换机、重新授权后都用它），文件因此始终可见可管理。
+
 ---
 
 ## 4. 核心 HTTP API 速查
