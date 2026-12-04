@@ -54,7 +54,8 @@ def main() -> int:
     with urllib.request.urlopen(f"{BASE_URL}/api/wechat/collect/status?limit=1", timeout=10) as resp:
         assert resp.status == 200 and resp.headers.get("Cache-Control") == "no-store"
         status = json.load(resp)
-        assert status["ok"] and set(status) == {"ok", "active_runs", "last_run", "recent_runs"}, status
+        assert status["ok"] and {"active_runs", "last_run", "recent_runs", "watermark"} <= status.keys(), status
+        assert status["watermark"]["source"] in {"file", "legacy_archive", "unset"}, status
         assert len(status["recent_runs"]) <= 1
     with urllib.request.urlopen(f"{BASE_URL}/", timeout=10) as resp:
         match = re.search(rb'name="workbench-csrf" content="([^"]+)"', resp.read())

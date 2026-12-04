@@ -237,7 +237,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
           <p className="text-xs text-slate">上传文件含未脱敏的会话名、发送者、时间和消息正文。仅归档会话保存在本机。选择后点「保存消息来源」生效。</p>
           {archiveToDrive && <>
             <p className="text-xs text-slate">{overview?.google_capabilities?.drive ? "Drive 已连接" : "请先在「Google 与同步」连接并启用 Drive"} · {folderSaved ? "已设置微信归档目录" : "尚未设置微信归档目录"}</p>
-            <Field label="已有 Drive 文件夹 ID"><Input value={folderId} onChange={event => setFolderId(event.target.value)} /></Field>
+            <Field label="工作台有权访问的 Drive 文件夹 ID"><Input value={folderId} onChange={event => setFolderId(event.target.value)} /></Field>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="secondary" disabled={action.busy || !folderId.trim()} onClick={() => void action.run(async () => {
                 const result = await apiPost<{ folder: { id: string; name: string } }>("/api/wechat/drive/folder", { folder_id: folderId.trim() });

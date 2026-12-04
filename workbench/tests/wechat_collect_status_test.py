@@ -400,6 +400,9 @@ class CollectionStatusTests(unittest.TestCase):
               patch.object(onboarding, "DRIVE_ENABLED", False),
               patch.object(collector, "compute_window",
                            side_effect=lambda **kw: compute_window(**{**kw, "now": fixed_time})),
+              patch.object(collector, "fetch_recent_sessions", return_value=([
+                  {"username": "fixture-main-id", "chat": "synthetic-main"},
+              ], None)),
               patch.object(collector, "fetch_chat_history", side_effect=fetch),
               patch.object(collector, "collect_attachments_for_tiers", return_value=[{"eligible": True}]),
               patch.object(collector, "render_attachments_markdown", return_value="synthetic attachment"),
@@ -848,7 +851,7 @@ class CollectionStatusTests(unittest.TestCase):
             attempts.append(payload)
             if len(attempts) == 1:
                 raise TimeoutError()
-            return {"id": "pinned", "name": raw.name, "parents": ["folder"]}
+            return {"id": "pinned", "name": raw.name, "parents": ["new-folder"]}
 
         with (patch.object(wechat_drive, "WECHAT_DIR", self.inbox),
               patch.object(wechat_drive, "RUNTIME_DIR", self.root),
@@ -859,7 +862,8 @@ class CollectionStatusTests(unittest.TestCase):
             wechat_drive.upload(raw, "new-folder")
             wechat_drive.upload(raw, "new-folder")
         self.assertEqual(len(attempts), 2)
-        self.assertEqual(attempts[0], attempts[1])
+        self.assertEqual(attempts[0]["id"], attempts[1]["id"])
+        self.assertEqual([row["parents"] for row in attempts], [["folder"], ["new-folder"]])
 
     def test_public_drive_requires_saved_opt_in_even_with_a_folder(self):
         cfg = onboarding.wechat_config_path()
@@ -902,7 +906,7 @@ class CollectionStatusTests(unittest.TestCase):
     def test_archive_only_and_excluded_sessions_do_not_enter_normal_archive(self):
         cfg = self.root / "rules.json"
         cfg.write_text(json.dumps({
-            "enabled": True, "cli_path": sys.executable, "sessions": ["Private alias", "Normal"],
+            "enabled": True, "cli_path": sys.executable, "sessions": ["Private alias", "Normal", "Unresolved"],
             "session_rules": {"private-id": "archive_only", "excluded-id": "exclude"},
             "dynamic_groups": {"enabled": False}, "dynamic_context": {"enabled": True},
             "attachments": {"enabled": False},
@@ -910,6 +914,7 @@ class CollectionStatusTests(unittest.TestCase):
         recent = [
             {"username": "private-id", "chat": "Private alias", "is_group": False, "timestamp": time.time() - 60},
             {"username": "excluded-id", "chat": "Excluded", "is_group": False, "timestamp": time.time() - 60},
+            {"username": "normal-id", "chat": "Normal", "is_group": False, "timestamp": time.time() - 60},
         ]
 
         def fetch(_cli, chat, *_args):
@@ -919,10 +924,11 @@ class CollectionStatusTests(unittest.TestCase):
               patch.object(collector, "fetch_recent_sessions", return_value=(recent, None)),
               patch.object(collector, "fetch_chat_history", side_effect=fetch) as history):
             result = onboarding.collect_wechat(allow_in_test=True)
-        self.assertEqual(result.code, 0, result.error)
-        self.assertEqual([call.args[1] for call in history.call_args_list], ["Normal", "private-id"])
+        self.assertEqual(result.code, 1, result.error)
+        self.assertFalse(result.payload["watermark_advanced"])
+        self.assertEqual([call.args[1] for call in history.call_args_list], ["normal-id", "private-id"])
         ordinary = Path(result.payload["md_path"]).read_text(encoding="utf-8")
-        self.assertIn("Normal fixture content", ordinary)
+        self.assertIn("normal-id fixture content", ordinary)
         self.assertNotIn("Private alias", ordinary)
         self.assertNotIn("private-id", ordinary)
         isolated = Path(result.payload["isolated_outputs"][0]["md_path"])

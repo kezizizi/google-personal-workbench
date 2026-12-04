@@ -269,6 +269,7 @@ def discover_dynamic_groups(
     end_dt: dt.datetime,
     group_cfg: Dict[str, Any],
     exclude_seen: set,
+    use_session_ids: bool = False,
 ) -> List[str]:
     if not group_cfg.get("enabled", False):
         return []
@@ -302,7 +303,8 @@ def discover_dynamic_groups(
             continue
         username = (item.get("username") or "").strip()
         chat_name = (item.get("chat") or "").strip()
-        if not chat_name or chat_name in seen:
+        target = username if use_session_ids else chat_name
+        if not target or not chat_name or target in seen or chat_name in exclude_seen:
             continue
         if username in DYNAMIC_SESSION_CONTAINERS:
             continue
@@ -314,8 +316,8 @@ def discover_dynamic_groups(
             if any(rx.search(chat_name) for rx in excl_patterns):
                 continue
 
-        seen.add(chat_name)
-        picked.append((ts, chat_name))
+        seen.add(target)
+        picked.append((ts, target))
 
     picked.sort(key=lambda x: x[0], reverse=True)
     if max_sessions is not None:
@@ -330,6 +332,7 @@ def discover_dynamic_sessions(
     dyn_cfg: Dict[str, Any],
     static_names: set,
     prefetched_items: Optional[List[Dict[str, Any]]] = None,
+    use_session_ids: bool = False,
 ) -> Tuple[List[str], Optional[str]]:
     if not dyn_cfg.get("enabled", True):
         return [], None
@@ -361,7 +364,8 @@ def discover_dynamic_sessions(
             continue
         username = (item.get("username") or "").strip()
         chat_name = (item.get("chat") or "").strip()
-        if not chat_name or chat_name in seen:
+        target = username if use_session_ids else chat_name
+        if not target or not chat_name or target in seen or chat_name in static_names:
             continue
         if username in DYNAMIC_SESSION_CONTAINERS:
             continue
@@ -369,8 +373,8 @@ def discover_dynamic_sessions(
             continue
         if username in excl_usernames or chat_name in excl_names:
             continue
-        seen.add(chat_name)
-        picked.append((ts, chat_name))
+        seen.add(target)
+        picked.append((ts, target))
 
     picked.sort(key=lambda x: x[0], reverse=True)
     if max_sessions is not None:
@@ -702,7 +706,8 @@ def collect_attachments_for_tiers(
         runtime.begin("attachments", unit="sessions", total=len(candidates))
     for tier_label, r in candidates:
         try:
-            media_res = fetch_chat_history(cli_path, r["chat"], start_str, end_str, limit, with_media=True)
+            media_res = fetch_chat_history(cli_path, r.get("session_id", r["chat"]),
+                                           start_str, end_str, limit, with_media=True)
             if not media_res["ok"]:
                 detail = redact_error(media_res.get("error"), private=(r["chat"],)) or "读取附件历史失败"
                 errors.append(detail)
@@ -1000,7 +1005,8 @@ def _run_collection(args: argparse.Namespace) -> int:
 
     runtime.begin("discover")
     recent_items: List[Dict[str, Any]] = []
-    if rules or dyn_group_cfg.get("enabled", False) or dyn_dm_cfg.get("enabled", True):
+    use_session_ids = bool(rules or isolated_cfgs)
+    if use_session_ids or dyn_group_cfg.get("enabled", False) or dyn_dm_cfg.get("enabled", True):
         query_limit = max(
             int(dyn_group_cfg.get("sessions_query_limit", 300)),
             int(dyn_dm_cfg.get("sessions_query_limit", 300)),
@@ -1012,10 +1018,25 @@ def _run_collection(args: argparse.Namespace) -> int:
     legacy_names = {item["chat"] for item in isolated_cfgs}
     recent_rules = {item.get("username"): item.get("chat") for item in recent_items
                     if item.get("username") in rules}
-    # A legacy fixed name can resolve to the same session as a rule. If discovery
-    # failed, only stable IDs can safely be compared against the rule table.
     protected_names = legacy_names | set(rules) | {name for name in recent_rules.values() if name}
-    primary_names = [name for name in fixed_names if name not in protected_names and not (rules and errors)]
+    primary_names = [name for name in fixed_names if name not in protected_names]
+    session_labels = {row["username"].strip(): row["chat"].strip() for row in recent_items
+                      if row.get("username") and row.get("chat")}
+    protected_labels = {name.casefold() for name in protected_names}
+    if use_session_ids:
+        # With isolation rules, never pass an unverified display name to history.
+        unambiguous = {}
+        for username, name in session_labels.items():
+            key = name.casefold()
+            unambiguous[key] = None if key in unambiguous else username
+        candidates = [name if name in session_labels else unambiguous.get(name.casefold())
+                      for name in primary_names if name.casefold() not in protected_labels]
+        if None in candidates:
+            errors.append("有固定会话无法确认身份，本轮保留原采集水位线。")
+        primary_names = list(dict.fromkeys(
+            target for target in candidates
+            if target and target not in protected_names and session_labels[target].casefold() not in protected_labels
+        ))
     static_set = set(primary_names) | protected_names
     superseded_names = set(rules) | set(recent_rules.values())
     isolated_cfgs = [item for item in isolated_cfgs if item["chat"] not in superseded_names]
@@ -1025,7 +1046,8 @@ def _run_collection(args: argparse.Namespace) -> int:
     for item in isolated_cfgs:
         checkpoint()
         isolated_archive_dir(item["subfolder"], protected)
-    recent_items = [item for item in recent_items if item.get("username") not in rules]
+    recent_items = [item for item in recent_items if item.get("username") not in rules and
+                    (not use_session_ids or (item.get("chat") or "").strip().casefold() not in protected_labels)]
 
     dyn_group_names = discover_dynamic_groups(
         items=recent_items,
@@ -1033,6 +1055,7 @@ def _run_collection(args: argparse.Namespace) -> int:
         end_dt=end_dt,
         group_cfg=dyn_group_cfg,
         exclude_seen=static_set,
+        use_session_ids=use_session_ids,
     )
     seen_all = static_set | set(dyn_group_names)
     dyn_dm_names, dyn_err = discover_dynamic_sessions(
@@ -1042,6 +1065,7 @@ def _run_collection(args: argparse.Namespace) -> int:
         dyn_cfg=dyn_dm_cfg,
         static_names=seen_all,
         prefetched_items=recent_items,
+        use_session_ids=use_session_ids,
     )
     if dyn_err and dyn_err not in errors:
         errors.append(dyn_err)
@@ -1060,6 +1084,8 @@ def _run_collection(args: argparse.Namespace) -> int:
         results = []
         for name in names:
             r = fetch_chat_history(cli_path, name, start_str, end_str, limit)
+            if use_session_ids:
+                r.update(chat=session_labels.get(name, name), session_id=name)
             results.append(r)
             if not r["ok"]:
                 r["error"] = redact_error(r.get("error"), private=(name,))

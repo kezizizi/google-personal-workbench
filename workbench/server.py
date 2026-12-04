@@ -3315,6 +3315,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.handle_wechat_recent_logs()
             return
         if parsed.path == "/api/wechat/sessions":
+            if TEST_MODE:
+                self.send_json(403, {"error": "隔离测试实例不可读取本机微信会话。"})
+                return
             cli = onboarding.discover_wechat()
             if not cli:
                 self.send_json(409, {"error": "请先安装并检测微信采集工具。"})
