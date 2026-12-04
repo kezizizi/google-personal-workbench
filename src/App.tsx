@@ -8,6 +8,7 @@ import { Board, Inbox } from "@/components/Board";
 import { DragOverlay, useBoardDrag } from "@/components/BoardDrag";
 import { AssistantPanel, BriefPanel } from "@/components/AssistantPanels";
 import { ImportPanel } from "@/components/ImportPanel";
+import { ImportCandidates } from "@/components/ImportCandidates";
 import { SettingsPanel, SyncPanel } from "@/components/SettingsPanels";
 import { CategoryForm, ScheduleForm, UnifiedCreatePanel } from "@/components/BoardForms";
 import { CardWorkspace } from "@/components/CardWorkspace";
@@ -17,11 +18,11 @@ import { Dialog, Sheet, Tooltip } from "@/components/ui/overlays";
 import { useToast } from "@/components/ui/toast";
 import { Notice, useAction } from "@/components/shared";
 
-type Overlay = "brief" | "assistant" | "import" | "sync" | "settings" | "create" | "category" | "schedule" | "setup" | "terminal";
+type Overlay = "brief" | "assistant" | "import" | "candidates" | "sync" | "settings" | "create" | "category" | "schedule" | "setup" | "terminal";
 const SessionTerminal = lazy(() => import("@/components/SessionTerminal"));
 const dock = [{ id: "brief", label: "每日简报", icon: BookOpen }, { id: "assistant", label: "AI 助手", icon: Sparkles },
   { id: "import", label: "智能导入", icon: CloudDownload }, { id: "sync", label: "手动同步", icon: RefreshCw },
-  { id: "settings", label: "设置", icon: Settings }] as const;
+  { id: "candidates", label: "候选卡", icon: Layers }, { id: "settings", label: "设置", icon: Settings }] as const;
 const driveStates: Record<string, string> = { idle: "已就绪", syncing: "同步中", synced: "已同步", error: "同步异常",
   pending: "待同步", queued: "待同步", unavailable: "暂不可用", disabled: "本地保存", disabled_by_user: "本地保存" };
 const closedStates = ["done", "archived", "deprecated"];
@@ -46,6 +47,8 @@ export function App() {
   const { overview, setup, health, sessions, waves, refresh, refreshDispatch } = data;
   const [route, setRoute] = useState(readLocation);
   const [overlay, setOverlay] = useState<Overlay>();
+  const [candidateMessage, setCandidateMessage] = useState("");
+  const [locatedSource, setLocatedSource] = useState("");
   const [category, setCategory] = useState("@all");
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
@@ -77,6 +80,10 @@ export function App() {
   }, [setup, overview, setupSeen, overlay, route.id]);
 
   const close = () => setOverlay(undefined);
+  function openCandidates(message = "") {
+    setCandidateMessage(message);
+    setOverlay("candidates");
+  }
   function openCard(id: string, dispatch = false) {
     setTerminal(undefined);
     close();
@@ -136,7 +143,7 @@ export function App() {
         container_id: item.local ? "local" : item.cal_id || item.list_id,
         source_name: item.cal_name || item.list_title, summary: item.summary,
         due_at: item.raw_start || item.sort_ts || item.due_date || item.date,
-        end_at: item.raw_end || item.end_at, location: item.location, notes: item.description || item.notes,
+        end_at: item.raw_end || item.end_at, location: item.location, notes: item.description || item.notes, category: item.category,
       });
       if (pinToFocus && result.id) {
         if (pins.length >= 3) toast("已上板为行动卡，但此刻聚焦已满 3 张", "info");
@@ -223,7 +230,7 @@ export function App() {
           activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} />
         <aside className="grid min-w-0 gap-5">
           <Inbox overview={overview} open={openCard} createSchedule={() => schedule()} editSource={schedule} refresh={refresh}
-            activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} wasJustDragged={boardDrag.wasJustDragged} />
+            activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} wasJustDragged={boardDrag.wasJustDragged} locatedSource={locatedSource} />
           {data.liveError && <Notice error>{data.liveError}</Notice>}
           <SessionBoard sessions={sessions} projects={overview.projects} agents={overview.agent_catalog} live={data.live}
             open={openCard} terminal={openTerminal} reload={refreshDispatch} />
@@ -234,12 +241,18 @@ export function App() {
     {!route.id && <nav aria-label="工作台工具" className="fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 rounded-pill bg-dock px-2 py-2 shadow-dock backdrop-blur-md sm:gap-1 sm:px-3">
       {dock.map(({ id, label, icon: Icon }) => <Tooltip key={id} label={id === "sync" && !googleEnabled ? "Google 未启用 · 仅本地保存" : label}>
         <Button variant="ghost" aria-label={label} aria-haspopup="dialog" className="h-auto min-w-0 flex-col gap-0.5 px-2.5 py-1.5 text-xs sm:flex-row sm:gap-2 sm:px-3 sm:py-2 sm:text-sm"
-          onClick={() => id === "settings" ? openSettings() : setOverlay(id)}><Icon className="size-4 shrink-0" /><span className="whitespace-nowrap">{label}</span></Button>
+          onClick={() => id === "settings" ? openSettings() : id === "candidates" ? openCandidates() : setOverlay(id)}><Icon className="size-4 shrink-0" /><span className="whitespace-nowrap">{label}{id === "candidates" && !!overview?.candidate_count && ` · ${overview.candidate_count}`}</span></Button>
       </Tooltip>)}
     </nav>}
     {overlay === "brief" && <Sheet title="每日简报" onClose={close}><BriefPanel overview={overview} refresh={refresh} /></Sheet>}
     {overlay === "assistant" && <Sheet title="AI 助手" onClose={close}><AssistantPanel /></Sheet>}
-    {overlay === "import" && <Sheet title="智能导入" onClose={close}><ImportPanel overview={overview} setup={setup} refresh={refresh} openSettings={() => openSettings()} /></Sheet>}
+    {overlay === "import" && <Sheet title="智能导入" onClose={close}><ImportPanel overview={overview} setup={setup} refresh={refresh} openSettings={() => openSettings()} openCandidates={openCandidates} /></Sheet>}
+    {overlay === "candidates" && <Dialog title="候选卡" onClose={close} wide><ImportCandidates overview={overview} message={candidateMessage} refresh={refresh}
+      openCard={id => { close(); openCard(id); }} locateSource={id => {
+        close();
+        setLocatedSource("");
+        requestAnimationFrame(() => setLocatedSource(id));
+      }} /></Dialog>}
     {overlay === "sync" && <Dialog title="手动 Google 同步" onClose={close}><SyncPanel overview={overview} driveEnabled={driveEnabled} refresh={refresh} /></Dialog>}
     {overlay === "settings" && <Dialog title="设置" onClose={close} wide><SettingsPanel setup={setup} overview={overview} refresh={refresh} initial={settingsTab} /></Dialog>}
     {overlay === "create" && overview && <Dialog title="新建事务" onClose={close}><UnifiedCreatePanel initialTab={createTab}

@@ -2707,7 +2707,7 @@ function renderWechatProposals() {
           <label class="proposal-field">
             <span>处理方式</span>
             <select class="prop-mode">
-              <option value="create" ${!isAppend ? "selected" : ""}>新建日程并上板</option>
+              <option value="create" ${!isAppend ? "selected" : ""}>新建待处理日程或待办</option>
               <option value="append" ${isAppend ? "selected" : ""}>追加进展到已有卡片</option>
             </select>
           </label>
@@ -2838,8 +2838,8 @@ $("btn-adopt-all-proposals").addEventListener("click", async () => {
       const completed = new Set((res.adopted_indices || []).map((index) => selected[index]));
       STATE.wechatProposals = STATE.wechatProposals.filter((item) => !completed.has(item));
       result.textContent = errors.length
-        ? `已纳管 ${count} 张，失败 ${errors.length} 张：${errors[0]}`
-        : `已纳管 ${count} 张卡片`;
+        ? `已处理 ${count} 项，失败 ${errors.length} 项：${errors[0]}`
+        : `已处理 ${count} 项候选`;
       result.hidden = false;
       $("wechat-proposals-list").replaceChildren();
       renderWechatProposals();

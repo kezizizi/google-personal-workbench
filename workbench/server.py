@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 from contextlib import ExitStack, contextmanager, nullcontext
 import datetime as dt
+from difflib import SequenceMatcher
 import errno
 import hashlib
 import json
@@ -1118,6 +1119,7 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
             local_tasks.append({
                 "id": str(schedule.get("id") or ""), "kind": "task",
                 "summary": str(schedule.get("name") or ""), "due_date": date,
+                "raw_start": start_at,
                 "bucket": bucket,
                 "list_id": "local", "list_title": "本地日程", "color": "#1F5EFF",
                 "notes": schedule_notes(schedule), "local": True,
@@ -1192,6 +1194,16 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
         inject_local_schedules(events, tasks_data)
         ev_map = {e["id"]: e for e in events if e.get("id") and not e.get("local")}
         task_map = {t["id"]: t for t in tasks_data.get("items", []) if t.get("id") and not t.get("local")}
+        for record in load_schedule_requests().values():
+            if "import_category" not in record:
+                continue
+            remote = (ev_map if record.get("kind") == "event" else task_map).get(record.get("item_id"))
+            if remote:
+                remote["category"] = record["import_category"]
+                remote["imported"] = True
+                due_at = str(record.get("due_at") or "")
+                if record.get("kind") == "task" and len(due_at) >= 16 and due_at[:10] == str(remote.get("due_date") or "")[:10]:
+                    remote["raw_start"] = due_at
         proj_doc = load_json(PROJECTS_JSON)
         categories = get_categories(proj_doc)
         projects = proj_doc.get("projects", [])
@@ -1387,6 +1399,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
         "reconciliation_pending": dirty and not persist_reconciliation,
         "categories": categories,
         "proposal_containers": {"event": list(LIST_COLORS), "task": list(LIST_COLORS)},
+        "candidate_count": sum(row["state"] == "pending" for row in load_import_candidates().values()),
         "projects": out_projects,
         "assistant_agents": assistant_agents,
         "calendar_events": events,
@@ -1986,9 +1999,11 @@ def _receipt_brief_lines(receipt) -> List[str]:
     created = receipt.get("created") if isinstance(receipt.get("created"), list) else []
     updated = receipt.get("updated") if isinstance(receipt.get("updated"), list) else []
     failures = receipt.get("failures") if isinstance(receipt.get("failures"), list) else []
-    if not created and not updated and not failures:
+    pending = receipt.get("skipped", []) if receipt.get("candidate_workflow") else []
+    if not created and not updated and not failures and not pending:
         return []
-    lines = [f"- 本轮自动新增 {len(created)} 张待办"]
+    lines = [f"- 本轮自动接纳 {len(created)} 项日程与待办" if receipt.get("candidate_workflow")
+             else f"- 本轮自动新增 {len(created)} 张待办"]
     lines.extend(f"  - {str(row.get('name') or '').strip() or '未命名待办'}" for row in created)
     if updated:
         lines.append(f"- 本轮自动更新 {len(updated)} 张卡片")
@@ -1999,6 +2014,8 @@ def _receipt_brief_lines(receipt) -> List[str]:
             name = str(row.get("summary") or "").strip()
             reason = str(row.get("reason") or "原因未记录").strip()
             lines.append(f"  - {name}：{reason}" if name else f"  - {reason}")
+    if pending:
+        lines.append(f"- {len(pending)} 条候选待审")
     return lines
 
 
@@ -2452,7 +2469,7 @@ def _wechat_analysis_summary(raw_path):
                             "kind": str(row.get("kind") or "other")}
                            for row in (stored.get("chunk_failures") or []) if isinstance(row, dict)],
         "proposals": [{"summary": str(row.get("summary") or ""), "kind": str(row.get("kind") or "task"),
-                       "mode": str(row.get("mode") or "create"), "container_name": str(row.get("container_name") or ""),
+                       "mode": str(row.get("mode") or "create"), "category": str(row.get("category") or ""),
                        "due_at": str(row.get("due_at") or ""), "start_at": str(row.get("start_at") or ""),
                        "goal": str(row.get("goal") or "")}
                       for row in (stored.get("proposals") or []) if isinstance(row, dict)],
@@ -2896,9 +2913,529 @@ def _auto_apply_api_summary(outcome: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+IMPORT_CANDIDATE_LOCK = threading.RLock()
+IMPORT_CANDIDATE_FIELDS = ("summary", "kind", "mode", "category", "container_id",
+                           "target_project_id", "due_at", "start_at", "end_at", "date_type",
+                           "location", "background", "goal")
+
+
+def import_candidate_path():
+    return PROJECTS_JSON.parent / "import_candidates.json"
+
+
+def load_import_candidates():
+    path = import_candidate_path()
+    return load_json(path) if path.is_file() else {}
+
+
+def register_import_candidates(items, source, batch, applied_keys=()):
+    with IMPORT_CANDIDATE_LOCK:
+        rows = load_import_candidates()
+        registered = []
+        for item in items:
+            identity = [item.get("kind"), item.get("mode"), item.get("target_project_id"),
+                        wechat_auto_apply.normalize_name(item.get("summary")),
+                        item.get("due_at"), item.get("start_at"), item.get("end_at"), item.get("location"),
+                        item.get("goal") if item.get("mode") == "append" else ""]
+            evidence = str(item.get("evidence") or "").strip()
+            origin = [source, item.get("source_day"), evidence] if evidence else [source, batch]
+            candidate_id = hashlib.sha256(json.dumps([origin, identity], ensure_ascii=False).encode()).hexdigest()[:32]
+            fields = {key: str(item.get(key) or "").strip() for key in IMPORT_CANDIDATE_FIELDS}
+            row = rows.setdefault(candidate_id, {
+                **fields, "id": candidate_id, "source": source, "evidence": evidence,
+                "event_container_id": str(item.get("event_container_id") or ""),
+                "task_container_id": str(item.get("task_container_id") or ""),
+                "date_from_message": bool(item.get("date_from_message")),
+                "needs_due_confirmation": bool(item.get("needs_due_confirmation")), "revision": 0,
+                "state": "historical" if item.get("source_key") in applied_keys else "pending",
+                "legacy_review": source == "微信" and "category" not in item,
+            })
+            registered.append(row)
+        atomic_write_json(import_candidate_path(), rows)
+        return registered
+
+
+def import_remote_options(kind):
+    containers = google_containers(onboarding_settings())
+    if kind == "event":
+        return [entry for entry in containers.get("calendars", []) if entry.get("writable", True)]
+    return [entry for entry in containers.get("tasklists", []) if entry.get("writable", True)]
+
+
+def import_source_inventory():
+    events, tasks, _, _ = get_cached_google_data()
+    if not get_gcalendar_bin():
+        events = []
+    if not google_tasks_available():
+        tasks = {"items": []}
+    inject_local_schedules(events, tasks)
+    return {"event": events, "task": tasks.get("items", [])}
+
+
+def import_source_matches(row, inventory=None):
+    if row.get("mode") != "create" or row.get("kind") not in {"task", "event"}:
+        return []
+    kind = row["kind"]
+    title = wechat_auto_apply.normalize_name(row["summary"])
+    sources = import_source_inventory() if inventory is None else inventory
+
+    def similar(item):
+        current = wechat_auto_apply.normalize_name(item.get("summary"))
+        return bool(title and (current == title or
+                    (min(len(title), len(current)) >= 5 and SequenceMatcher(None, title, current).ratio() >= 0.85)))
+
+    return [{"id": item["id"], "kind": kind, "local": bool(item.get("local")),
+             "container_id": item.get("cal_id") or item.get("list_id") or "",
+             "summary": item["summary"], "start_at": item.get("raw_start") or "",
+             "end_at": item.get("raw_end") or "",
+             "due_at": (item.get("raw_start") or item.get("due_date") or "") if kind == "task" else "",
+             "location": item.get("location") or ""}
+            for item in sources[kind]
+            if item.get("id") and item.get("status") not in {"done", "archived", "completed", "deprecated"}
+            and similar(item)]
+
+
+class ImportScheduleResponse:
+    def send_json(self, status, payload):
+        self.status, self.payload = status, payload
+
+    def handle_local_schedule_upsert(self, body):
+        self.send_json(*WorkbenchHandler._upsert_local_schedule(body))
+
+
+def update_candidate_source(source, fields):
+    kind = source["kind"]
+    if source["local"]:
+        doc = load_json(PROJECTS_JSON)
+        bound = next((card["id"] for card in doc.get("projects", [])
+                      if (card.get("linked_source") or {}).get("item_id") == source["id"]), "")
+        status, result = WorkbenchHandler._upsert_local_schedule({
+            **fields, "action": "update", "id": source["id"], "bound_project_id": bound,
+            "start_at": fields["due_at"] if kind == "task" else fields["start_at"],
+        })
+    else:
+        response = ImportScheduleResponse()
+        payload = {**fields, "kind": kind, "item_id": source["id"], "container_id": source["container_id"]}
+        WorkbenchHandler.handle_source_update(response, payload)
+        status, result = response.status, response.payload
+    if status != 200:
+        raise ValueError(result.get("error") or "事项更新失败")
+
+
+def accept_import_schedule(row, operation, automatic):
+    kind = row["kind"]
+    if kind not in {"event", "task"}:
+        raise ValueError("请选择活动或待办")
+    if kind == "task" and row.get("needs_due_confirmation"):
+        raise ValueError("请补充截止日期或确认无截止日期")
+    item = {"kind": kind, "name": row["summary"], "category": row["category"],
+            "start_at": row["start_at"] if kind == "event" else row["due_at"],
+            "end_at": row["end_at"] if kind == "event" else "",
+            "location": row["location"], "background": row["background"], "goal": row["goal"]}
+    try:
+        normalize_local_schedule(item)
+    except (ValueError, TypeError):
+        raise ValueError("请核对日期和时间") from None
+    if kind == "event" and (not item["end_at"] or item["end_at"] <= item["start_at"] or
+                            (len(item["end_at"]) == 10) != (len(item["start_at"]) == 10)):
+        raise ValueError("请填写有效的活动开始和结束时间")
+    remote_enabled = bool(get_gcalendar_bin()) if kind == "event" else google_tasks_available()
+    with SCHEDULE_CREATE_LOCK:
+        ledger = load_schedule_requests()
+        previous = ledger.get(operation) or {}
+        target_id = row.get("container_id") or ""
+        target = next((entry for entry in import_remote_options(kind) if entry["id"] == target_id), None) if (
+            remote_enabled and target_id and not previous) else None
+        if not previous and not target:
+            if remote_enabled and automatic:
+                raise ValueError("Google 目标待确认")
+            local_id = schedule_local_id(operation)
+            local = next((entry for entry in load_local_schedules() if entry["id"] == local_id), None)
+            if not local:
+                status, result = WorkbenchHandler._upsert_local_schedule({**item, "id": local_id, "action": "create"})
+                if status != 200:
+                    raise ValueError(result["error"])
+            return {"id": local_id, "kind": kind, "local": True,
+                    "sync_state": "target_required" if remote_enabled else "local"}
+        response = ImportScheduleResponse()
+        WorkbenchHandler.create_schedule_once(response, {
+            **item, "client_key": operation, "container_id": target_id, "import_candidate": True,
+        }, item, operation, ledger, "")
+        if response.status != 200:
+            raise ValueError(response.payload["error"])
+        result = response.payload
+        remote = bool(result.get("google"))
+        return {"id": (result.get("item") or {}).get("id") if remote else schedule_local_id(operation),
+                "kind": kind, "local": not remote, "sync_state": result.get("sync_state", "local")}
+
+
+def retry_import_schedule(row):
+    with SCHEDULE_CREATE_LOCK:
+        operation = row["operation"]
+        ledger = load_schedule_requests()
+        previous = ledger.get(operation) or {}
+        if previous.get("sync_state") == "remote_unknown":
+            raise ValueError("请先核对 Google 写入结果")
+        local_id = (previous.get("local_id") or row["result"]["id"])
+        item = next((item for item in load_local_schedules() if item["id"] == local_id), None)
+        if not item:
+            raise ValueError("本地事项已变化，请刷新核对")
+        if not previous:
+            kind = row["result"]["kind"]
+            target_id = row.get("container_id") or ""
+            target = next((entry for entry in import_remote_options(kind) if entry["id"] == target_id), None)
+            if not target:
+                raise ValueError("请选择当前可写的 Google 目标")
+            target_name = target.get("name") or target.get("title") or ""
+            request = schedule_write_request(item, target["id"], target_name)
+            previous = {"request": request, "local_id": local_id, "sync_state": "pending_remote",
+                        "kind": kind, "name": item["name"], "import_category": item["category"]}
+            ledger[operation] = previous
+            save_schedule_requests(ledger)
+        response = ImportScheduleResponse()
+        WorkbenchHandler.create_schedule_once(response, {"import_candidate": True}, dict(item), operation, ledger, local_id)
+        if response.status != 200:
+            raise ValueError(response.payload["error"])
+        payload = response.payload
+        row["result"].update(sync_state=payload.get("sync_state", row["result"]["sync_state"]),
+                             local=not payload.get("google"),
+                             id=(payload.get("item") or {}).get("id") if payload.get("google") else local_id)
+
+
+def reconcile_import_schedule(row):
+    """A fresh read may identify the original write, but never sends it again."""
+    with SCHEDULE_CREATE_LOCK:
+        ledger = load_schedule_requests()
+        operation = row["operation"]
+        previous = ledger.get(operation) or {}
+        if previous.get("sync_state") != "remote_unknown":
+            raise ValueError("没有需要核对的 Google 写入")
+        request = previous.get("request") or {}
+        kind = previous["kind"]
+        events, tasks, warnings = fetch_google_data(force=True)
+        service = "Google Calendar" if kind == "event" else "Google Tasks"
+        if any(service in warning for warning in warnings) or not request:
+            raise ValueError("未能读取原 Google 目标，请稍后再核对")
+        def matches(source):
+            if source.get("summary") != request.get("name"):
+                return False
+            if kind == "task":
+                return (source.get("list_id") == request.get("container_id") and
+                        str(source.get("due_date") or "")[:10] == str(request.get("due_at") or "")[:10] and
+                        str(source.get("notes") or "") == request.get("notes"))
+            try:
+                return (source.get("cal_id") == request.get("container_id") and
+                        normalize_schedule_time(source.get("raw_start") or "") == request.get("due_at") and
+                        normalize_schedule_time(source.get("raw_end") or "") == request.get("end_at") and
+                        str(source.get("description") or "") == request.get("notes") and
+                        str(source.get("location") or "") == request.get("location"))
+            except ValueError:
+                return False
+        found = [source for source in (events if kind == "event" else tasks.get("items", []))
+                 if source.get("id") and matches(source)]
+        if len(found) != 1:
+            raise ValueError("原目标没有唯一匹配，请在 Google 中核对，系统保留本地事项")
+        record = {**previous, **request, "item_id": found[0]["id"], "sync_state": "synced"}
+        with STATE_LOCK:
+            ledger = load_schedule_requests()
+            ledger[operation] = record
+            save_schedule_requests(ledger)
+        finish_schedule_fallback(record)
+        project_google_schedule_write(record)
+        row["result"].update(id=record["item_id"], local=False, sync_state="synced")
+
+
+def apply_import_card(row, operation, ongoing):
+    with STATE_LOCK:
+        doc = load_json(PROJECTS_JSON)
+        projects = doc.setdefault("projects", [])
+        if ongoing:
+            pid = "CARD-" + hashlib.sha256(operation.encode()).hexdigest()[:16]
+            saved = next((card for card in projects if card["id"] == pid), None)
+            if not saved:
+                saved = {"id": pid, "name": row["summary"], "category": row["category"],
+                         "background": row["background"], "goal": row["goal"], "status": "in_progress",
+                         "local_card_only": True, "completed": [], "blockers": [], "next_actions": [],
+                         "provenance": "持续推进", "linked_source": None}
+                initialize_card_graph(saved)
+                projects.insert(0, saved)
+                _write_project_state(doc)
+            return {"id": pid, "kind": "ongoing", "snapshot": json.dumps(saved, sort_keys=True)}
+        saved = next((card for card in projects if card["id"] == row["target_project_id"]
+                      and card.get("status") not in {"done", "archived", "deprecated"}), None)
+        if not saved or not row["goal"]:
+            raise ValueError("请选择可追加的目标卡片并填写进展")
+        operations = saved.setdefault("import_progress", {})
+        if operation not in operations:
+            progress = saved.setdefault("completed", [])
+            line = f"{workbench_now():%m-%d %H:%M} {row['goal']}"
+            operations[operation] = {"index": len(progress), "line": line}
+            progress.append(line)
+            _write_project_state(doc)
+        result = {"id": saved["id"], "kind": "append", **operations[operation]}
+    if isinstance(saved.get("linked_source"), dict):
+        sync_source_back_async(saved)
+    return result
+
+
+def change_import_candidate(candidate_id, action, edits, *, automatic=False, revision=None):
+    with IMPORT_CANDIDATE_LOCK:
+        rows = load_import_candidates()
+        row = rows.get(candidate_id)
+        if not row:
+            raise ValueError("找不到候选卡")
+        if automatic and (action not in {"accept", "append"} or edits):
+            raise ValueError("自动化只能接纳日程待办或追加进展")
+        if action == "retry_sync" and row["state"] == "applied" and row.get("result", {}).get("sync_state") in {
+            "target_required", "pending_remote",
+        }:
+            if revision is None or revision != row["revision"]:
+                raise ValueError("候选已更新，请刷新后重试")
+            if row.get("result", {}).get("sync_state") == "target_required":
+                kind = row.get("kind")
+                target_id = edits.get("container_id") if isinstance(edits, dict) else ""
+                target = next((entry for entry in import_remote_options(kind)
+                               if entry.get("id") == target_id and entry.get("writable", True)), None)
+                if not target:
+                    raise ValueError("请选择当前可写的 Google 目标")
+                row["container_id"] = target["id"]
+                row[f"{kind}_container_id"] = target["id"]
+            retry_import_schedule(row)
+        elif action == "reconcile_sync" and row["state"] == "applied" and row.get("result", {}).get("sync_state") == "remote_unknown":
+            if revision is None or revision != row["revision"]:
+                raise ValueError("候选已更新，请刷新后重试")
+            reconcile_import_schedule(row)
+        elif action == "restore" and row["state"] == "ignored":
+            if revision is None or revision != row["revision"]:
+                raise ValueError("候选已更新，请刷新后重试")
+            row["state"] = "pending"
+        elif action == "withdraw" and row["state"] == "applied":
+            if revision is None or revision != row["revision"]:
+                raise ValueError("候选已更新，请刷新后重试")
+            try:
+                withdraw_import_candidate(row, edits.get("confirmed") is True)
+            except ValueError:
+                if row.get("withdraw_pending"):
+                    atomic_write_json(import_candidate_path(), rows)
+                raise
+            row.setdefault("history", []).append({
+                "action": "withdraw", "result": {key: value for key, value in row["result"].items()
+                                                  if key != "snapshot"},
+                "at": workbench_now().isoformat(timespec="seconds"),
+            })
+            row.pop("result", None)
+            row.pop("operation", None)
+            row.pop("withdraw_pending", None)
+            row["state"] = "pending"
+        elif row["state"] != "pending":
+            return row
+        elif revision is None or revision != row["revision"]:
+            raise ValueError("候选已更新，请刷新后重试")
+        elif row.get("applying") and action != row.get("applying_action"):
+            raise ValueError("请先查询或继续上一项操作")
+        elif action == "ignore":
+            row["state"] = "ignored"
+        elif action in {"edit", "accept", "append", "ongoing"}:
+            if not row.get("operation"):
+                previous_kind = row["kind"]
+                for field in IMPORT_CANDIDATE_FIELDS:
+                    if field in edits and isinstance(edits[field], str):
+                        row[field] = edits[field].strip()
+                if previous_kind != row["kind"]:
+                    row["container_id"] = row.get(f"{row['kind']}_container_id", "")
+                    if row["kind"] == "task" and not row["due_at"]:
+                        row["needs_due_confirmation"] = True
+                row["manual_only"] = bool(edits) or row.get("manual_only", False)
+                if "due_at" in edits:
+                    row["date_from_message"] = False
+                    row["needs_due_confirmation"] = False
+            if action != "edit":
+                if not row["summary"]:
+                    raise ValueError("请填写标题")
+                if (action == "append") != (row["mode"] == "append"):
+                    raise ValueError("请使用与候选类型对应的操作")
+                if (action == "ongoing") != (row["mode"] == "ongoing"):
+                    raise ValueError("请先由用户选择持续推进")
+                if action != "append":
+                    categories = get_categories(load_json(PROJECTS_JSON))
+                    if row["category"] not in {category["id"] for category in categories}:
+                        if automatic:
+                            raise ValueError("工作台分类待确认")
+                        row["category"] = categories[0]["id"]
+                operation = row.setdefault("operation", f"import-{candidate_id}-{row['revision']}")
+                choice = edits.get("duplicate_choice")
+                chosen_source = None
+                if action == "accept" and not row.get("applying"):
+                    matches = import_source_matches(row)
+                    if matches and (automatic or choice not in {"associate", "update", "create"}):
+                        row.pop("operation", None)
+                        raise ValueError("发现同名事项，请确认关联、更新或另建")
+                    if choice in {"associate", "update"}:
+                        chosen_source = next((entry for entry in matches if entry["id"] == edits.get("match_id")), None)
+                        if not chosen_source:
+                            row.pop("operation", None)
+                            raise ValueError("已有事项已变化，请刷新后核对")
+                        row["duplicate_resolution"] = {"choice": choice, "source": chosen_source}
+                row["applying"] = True
+                row["applying_action"] = action
+                atomic_write_json(import_candidate_path(), rows)
+                try:
+                    resolution = row.get("duplicate_resolution")
+                    if resolution:
+                        source = resolution["source"]
+                        fields = {field: row[field] for field in ("start_at", "end_at", "due_at", "location")}
+                        if resolution["choice"] == "update":
+                            update_candidate_source(source, fields)
+                        result = {"id": source["id"], "kind": source["kind"], "local": source["local"],
+                                  "existing": resolution["choice"], "before": source, "after": fields}
+                    else:
+                        result = (accept_import_schedule(row, operation, automatic) if action == "accept"
+                                  else apply_import_card(row, operation, action == "ongoing"))
+                except ValueError:
+                    row.pop("operation", None)
+                    row.pop("applying", None)
+                    row.pop("applying_action", None)
+                    row.pop("duplicate_resolution", None)
+                    atomic_write_json(import_candidate_path(), rows)
+                    raise
+                row["result"] = result
+                row["state"] = "applied"
+                row.setdefault("history", []).append({
+                    "action": action, "id": result["id"], "at": workbench_now().isoformat(timespec="seconds"),
+                })
+                row.pop("applying", None)
+                row.pop("applying_action", None)
+                row.pop("duplicate_resolution", None)
+        else:
+            raise ValueError("当前状态不支持该操作")
+        row["revision"] += 1
+        atomic_write_json(import_candidate_path(), rows)
+        return row
+
+
+def withdraw_import_candidate(row, confirmed):
+    result = row["result"]
+    kind, item_id = result["kind"], result["id"]
+    if result.get("existing"):
+        if result["existing"] == "update":
+            current = next((item for item in import_source_matches(row) if item["id"] == item_id), None)
+            fields = ("due_at",) if kind == "task" else ("start_at", "end_at", "location")
+            if not current or any(current[field].replace("T", " ")[:16] !=
+                                  result["after"][field].replace("T", " ")[:16] for field in fields):
+                raise ValueError("事项已有后续修改，请核对差异后手动恢复")
+            update_candidate_source(current, {field: result["before"][field]
+                                               for field in ("start_at", "end_at", "due_at", "location")})
+        return
+    if kind in {"event", "task"}:
+        with SCHEDULE_CREATE_LOCK:
+            record = load_schedule_requests().get(row["operation"]) or {}
+            if record.get("sync_state") == "remote_unknown":
+                raise ValueError("请先核对 Google 写入结果")
+            item_id = record.get("item_id") or item_id
+            with STATE_LOCK:
+                doc = load_json(PROJECTS_JSON)
+                if any((card.get("linked_source") or {}).get("item_id") == item_id
+                       for card in doc.get("projects", [])):
+                    raise ValueError("请先取消上板")
+            if record.get("item_id"):
+                if not confirmed:
+                    raise ValueError("请确认撤回会移除本次创建的 Google 事项")
+                code, error = delete_google_source(kind, item_id, record["container_id"])
+                if code != 200:
+                    if code == 502:
+                        row["withdraw_pending"] = True
+                    raise ValueError(error or "Google 删除结果待核对")
+                remove_cached_google_source(kind, item_id, record["container_id"])
+            local_id = record.get("local_id") or (item_id if result["local"] else "")
+            if local_id:
+                status, response = WorkbenchHandler._upsert_local_schedule({"action": "delete", "id": local_id})
+                if status != 200:
+                    raise ValueError(response["error"])
+        return
+    with STATE_LOCK:
+        doc = load_json(PROJECTS_JSON)
+        projects = doc.get("projects", [])
+        card = next((project for project in projects if project["id"] == item_id), None)
+        if card and kind == "ongoing":
+            if json.dumps(card, sort_keys=True) != result["snapshot"] and not confirmed:
+                raise ValueError("持续推进卡已有修改，请查看卡片后确认移除")
+            projects.remove(card)
+        elif card:
+            progress = card.get("completed", [])
+            operations = card.get("import_progress") or {}
+            entry = operations.get(row["operation"]) or result
+            index = entry["index"]
+            if index >= len(progress) or progress[index] != entry["line"]:
+                raise ValueError("进展已有修改，请核对原进展后处理")
+            progress.pop(index)
+            operations.pop(row["operation"], None)
+            for entry in operations.values():
+                if entry["index"] > index:
+                    entry["index"] -= 1
+        _write_project_state(doc)
+    if kind == "append" and card and card.get("linked_source"):
+        sync_source_back_async(card)
+
+
 def _auto_apply_items(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     """采集后自动落地的写盘回调：允许 Google 不可用时落成本地卡片。"""
     return apply_wechat_proposals(items, allow_local_fallback=True)
+
+
+def register_wechat_analysis(result, source):
+    receipt_path = wechat_auto_apply.receipt_path(source)
+    receipt = load_json(receipt_path) if receipt_path.is_file() else {}
+    historical = {entry.get("source_key") for kind in ("created", "updated") for entry in receipt.get(kind, [])}
+    proposals = result.get("proposals") or []
+    rows = register_import_candidates(proposals, "微信", source.name, historical)
+    for proposal, row in zip(proposals, rows):
+        proposal["candidate_id"] = row["id"]
+        proposal["candidate_revision"] = row["revision"]
+    return rows
+
+
+def apply_automatic_import(result, source):
+    if not result.get("ok"):
+        return wechat_auto_apply.record_failure(source, result.get("error") or "识别失败")
+    rows = register_wechat_analysis(result, source)
+    path = wechat_auto_apply.receipt_path(source)
+    receipt = load_json(path) if path.is_file() else {}
+    receipt.update(run_id=wechat_auto_apply.run_id_for(source), md_path=str(source), candidate_workflow=True,
+                   source_log=source.name, model_ok=True,
+                   generated_at=workbench_now().isoformat(timespec="seconds"))
+    receipt.setdefault("created", [])
+    receipt.setdefault("updated", [])
+    receipt.update(skipped=[], failures=[])
+    receipt.update(wechat_auto_apply._analysis_receipt_fields(result))
+    receipt["failures"].extend({**item, "source_key": "", "summary": ""} for item in receipt.get("chunk_failures", []))
+    collect_runtime.set_progress("items", len(rows))
+    for item, row in zip(result.get("proposals") or [], rows):
+        collect_runtime.advance()
+        if row["state"] != "pending" or row.get("manual_only"):
+            continue
+        if not row["evidence"]:
+            receipt["skipped"].append({"summary": row["summary"], "reason": "来源证据待确认"})
+            continue
+        try:
+            applied = change_import_candidate(row["id"], "append" if row["mode"] == "append" else "accept",
+                                              {}, automatic=True, revision=row["revision"])
+        except ValueError as error:
+            receipt["skipped"].append({"summary": row["summary"], "reason": str(error),
+                                       "source_key": item.get("source_key", "")})
+            continue
+        outcome = applied.get("result")
+        if not outcome:
+            continue
+        entry = {"name": row["summary"], "kind": outcome["kind"], "source_key": item.get("source_key", ""),
+                 "candidate_id": row["id"], "category": row["category"]}
+        if outcome["kind"] == "append":
+            receipt["updated"].append({**entry, "card_id": outcome["id"], "progress_line": outcome["line"]})
+        else:
+            receipt["created"].append({**entry, "item_id": outcome["id"], "local": outcome["local"]})
+    receipt.update(status="partial" if result.get("status") == "partial" else "success",
+                   new_count=len(receipt["created"]), updated_count=len(receipt["updated"]))
+    atomic_write_json(path, receipt)
+    return receipt
 
 
 def run_wechat_follow_up(collection):
@@ -2927,13 +3464,15 @@ def run_wechat_follow_up(collection):
                     collect_runtime.complete("failed", error_detail=proposals.get("error"))
                     LOGGER.info("Scheduled proposal analysis could not obtain model output.")
                 collect_runtime.begin("apply")
-                outcome["receipt"] = wechat_auto_apply.execute(proposals, source, _auto_apply_items)
+                outcome["receipt"] = apply_automatic_import(proposals, source)
                 if not proposals.get("ok"):
                     collect_runtime.complete("skipped")
                 elif outcome["receipt"].get("status") == "failed":
                     collect_runtime.complete("failed")
-                elif any(not row.get("chunk") for row in outcome["receipt"].get("failures", [])):
+                elif outcome["receipt"].get("status") == "partial":
                     collect_runtime.complete("partial")
+                else:
+                    collect_runtime.complete("success")
             else:
                 collect_runtime.complete("skipped")
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -3653,6 +4192,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/wechat/archive":
             self.handle_wechat_archive()
             return
+        if parsed.path == "/api/wechat/candidates":
+            inventory = import_source_inventory()
+            self.send_json(200, {"candidates": [
+                {**row, "matches": import_source_matches(row, inventory) if row["state"] == "pending" else []}
+                for row in load_import_candidates().values()
+            ], "remote_targets": {
+                "event": import_remote_options("event"),
+                "task": import_remote_options("task"),
+            }})
+            return
         if parsed.path == "/api/wechat/sessions":
             if TEST_MODE:
                 self.send_json(403, {"error": "隔离测试实例不可读取本机微信会话。"})
@@ -3801,6 +4350,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         # 隔离测试实例不调用真实模型（call_llm_with_meta 直接降级），放行会话接口以便核对多轮上下文请求体。
         test_allowed.add("/api/llm/chat")
         test_allowed.add("/api/wechat/analyze/start")
+        test_allowed.update({"/api/wechat/candidates", "/api/wechat/adopt-proposals", "/api/llm/parse-text-proposals"})
         # 本地预览允许直接生成提示词（不写 Drive、不发外部消息）。
         test_allowed.add("/api/llm/generate-prompt")
         if TEST_MODE and parsed.path not in test_allowed:
@@ -3844,6 +4394,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             "/api/tasks/complete": self.handle_task_complete,
             "/api/source/update": self.handle_source_update,
             "/api/wechat/adopt-proposals": self.handle_wechat_adopt_proposals,
+            "/api/wechat/candidates": self.handle_import_candidate,
         }
         if parsed.path in state_handlers:
             try:
@@ -4412,6 +4963,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         previous = {**previous, "request": request, "kind": kind, "name": item["name"],
                     "created_at": workbench_now().isoformat(timespec="seconds")}
+        if body.get("import_candidate") is True:
+            previous["import_category"] = item["category"]
         staged = store_schedule_fallback(item, client_key, previous, "remote_unknown")
         previous["local_id"] = staged["id"]
         result = write_google_schedule(request)
@@ -4565,6 +5118,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             projects = doc.setdefault("projects", [])
 
             if action == "create_from_source":
+                if local_only:
+                    return (403, {"error": "请由用户在界面上执行上板"})
                 kind = (body.get("kind") or "").strip()
                 item_id = (body.get("item_id") or "").strip()
                 container_id = (body.get("container_id") or "").strip()
@@ -4743,7 +5298,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                                 deleted_remote = kind, item_id, container_id
                     projects[:] = [p for p in projects if p.get("id") != pid]
                     deleted_id = pid
-                    record_project_deletion(doc, pid)
+                    if not target.get("local_card_only"):
+                        record_project_deletion(doc, pid)
                 else:
                     if "name" in body and body["name"]:
                         target["name"] = body["name"].strip()
@@ -5518,6 +6074,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         stamp = workbench_now().strftime("%Y-%m-%d_%H%M%S")
         safe_agent = re.sub(r"[^A-Za-z0-9_-]", "", agent) or "Agent"
         handoff_root = HANDOFF_DIR.resolve()
+        if any(card.get("id") == pid and card.get("local_card_only")
+               for card in load_json(PROJECTS_JSON).get("projects", [])):
+            handoff_root /= "local-only"
+            handoff_root.mkdir(exist_ok=True)
         fpath = (handoff_root / f"{stamp}_{uuid.uuid4().hex[:6]}_{pid}_{safe_agent}.md").resolve()
         if not fpath.is_relative_to(handoff_root):
             self.send_json(400, {"error": "Invalid handoff path."})
@@ -5695,6 +6255,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 # 只有完整跑完的一轮才当缓存复用；部分成功的那份留在盘上是给界面
                 # 看的，再点一次分析应该重跑，否则永远补不齐没跑完的分片。
                 if isinstance(cached, dict) and cached.get("status") == "success":
+                    register_wechat_analysis(cached, md_path)
                     return 200, cached
                 if not job_id:
                     result = analyze_wechat_log(md_path)
@@ -5702,6 +6263,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     result = analyze_wechat_log(md_path, progress=lambda *counts: wechat_jobs.progress(job_id, *counts))
                 if result.get("ok"):
                     atomic_write_json(previous, result)
+                    register_wechat_analysis(result, md_path)
                 return 200, result
             except (ValueError, OSError):
                 return 404, {"error": "无法读取微信归档或分析结果。"}
@@ -5715,7 +6277,42 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "text is required"})
             return
         res = analyze_text_to_proposals(raw_text, "手动粘贴文本")
+        if res.get("ok"):
+            proposals = res.get("proposals") or []
+            rows = register_import_candidates(proposals, "粘贴文本", hashlib.sha256(raw_text.encode()).hexdigest())
+            for proposal, row in zip(proposals, rows):
+                proposal["candidate_id"] = row["id"]
+                proposal["candidate_revision"] = row["revision"]
         self.send_json(200, res)
+
+    def handle_import_candidate(self, body: Dict[str, Any]) -> None:
+        ids = body.get("ids")
+        action = body.get("action")
+        if (not isinstance(ids, list) or not ids or len(ids) > 100 or
+                any(not isinstance(value, str) for value in ids) or
+                action not in {"accept", "append", "ongoing", "ignore", "restore", "edit", "withdraw",
+                               "retry_sync", "reconcile_sync"}):
+            self.send_json(400, {"error": "候选操作无效"})
+            return
+        if len(ids) > 1 and action != "accept":
+            self.send_json(400, {"error": "该操作需要逐条确认"})
+            return
+        edits = body.get("edits") if isinstance(body.get("edits"), dict) and len(ids) == 1 else {}
+        results = []
+        for candidate_id in dict.fromkeys(ids):
+            try:
+                revision = body.get("revision")
+                if isinstance(revision, dict):
+                    revision = revision.get(candidate_id)
+                candidate = change_import_candidate(candidate_id, action, edits, revision=revision)
+                results.append({"id": candidate_id, "candidate": {
+                    **candidate, "matches": import_source_matches(candidate) if candidate["state"] == "pending" else [],
+                }})
+            except ValueError as error:
+                row = load_import_candidates().get(candidate_id) or {}
+                results.append({"id": candidate_id, "error": str(error), "matches": import_source_matches(row),
+                                "withdraw_pending": bool(row.get("withdraw_pending"))})
+        self.send_json(200, {"results": results})
 
     def handle_wechat_adopt_proposals(self, body: Dict[str, Any]) -> None:
         items = body.get("proposals")
@@ -5723,15 +6320,29 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "proposals list is required"})
             return
 
-        result = apply_wechat_proposals(items)
-        self.send_json(200, {
-            "ok": result["ok"],
-            "adopted": result["adopted"],
-            "adopted_indices": result["adopted_indices"],
-            "created_projects": result["created_projects"],
-            "updated_projects": result["updated_projects"],
-            "errors": result["errors"],
-        })
+        adopted, indices, errors = [], [], []
+        for index, item in enumerate(items):
+            try:
+                if not isinstance(item, dict):
+                    raise ValueError("候选格式不正确")
+                candidate_id = item.get("candidate_id")
+                if candidate_id is not None and not isinstance(candidate_id, str):
+                    raise ValueError("候选编号无效")
+                expected_revision = item.get("candidate_revision")
+                if expected_revision is None:
+                    raise ValueError("候选版本已过期，请刷新候选后重试")
+                if not candidate_id:
+                    row, = register_import_candidates([item], "导入", "legacy")
+                    candidate_id = row["id"]
+                candidate = change_import_candidate(candidate_id, "append" if item.get("mode") == "append" else "accept",
+                                                    item, revision=expected_revision)
+                if candidate.get("result"):
+                    adopted.append(candidate["result"])
+                    indices.append(index)
+            except ValueError as error:
+                errors.append(str(error))
+        self.send_json(200, {"ok": not errors, "adopted": adopted, "adopted_indices": indices,
+                             "created_projects": [], "updated_projects": [], "errors": errors})
 
 
 class WorkbenchServer(ThreadingHTTPServer):
