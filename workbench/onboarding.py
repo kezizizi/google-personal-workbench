@@ -1069,7 +1069,7 @@ def generate_for_route(kind, prompt):
     return generate_for_provider(row.get("agent"), row.get("model"), prompt)
 
 
-def collect_wechat(*, hours=None, since_last=False, no_advance=False, no_bind=None,
+def collect_wechat(*, hours=None, since_last=False, no_advance=False,
                    allow_in_test=False, trigger="manual", follow_up=None, on_result=None, run_id=None):
     """Run the in-process collector with this installation's configuration."""
     cfg_path = wechat_config_path()
@@ -1081,10 +1081,9 @@ def collect_wechat(*, hours=None, since_last=False, no_advance=False, no_bind=No
         from scripts import wechat_collector as collector
 
         collector.configure_paths(WECHAT_DIR)
-        skip_binding = not settings().get("scheduled_auto_bind", False) if no_bind is None else no_bind
         return collector.capture_collection(argparse.Namespace(
             config=cfg_path, cli_path=cli_path, hours=hours, since_last=since_last,
-            no_upload=not DRIVE_ENABLED, no_advance=no_advance, no_bind=bool(skip_binding),
+            no_upload=not DRIVE_ENABLED, no_advance=no_advance,
             public_drive=True,
         ))
 

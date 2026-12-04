@@ -1,10 +1,10 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Activity, AlertTriangle, Check, FileText, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type, X } from "lucide-react";
-import { apiPost } from "@/lib/api";
+import { apiGet, apiPost } from "@/lib/api";
 import { cardStates, dateOf, dateRangeLabel, lines, type Graph, type Overview, type Project, type Session, type Wave } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
 import { Dispatch, WavePanel } from "./Dispatch";
-import { Badge, Button, Input, Select, Separator, Switch, Textarea } from "./ui/controls";
+import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea } from "./ui/controls";
 import { Dialog } from "./ui/overlays";
 import { useToast } from "./ui/toast";
 import { Field, Notice, Status, useAction } from "./shared";
@@ -20,8 +20,11 @@ function uploadData(file: File) {
     reader.readAsDataURL(file);
   });
 }
-type Draft = { name: string; category: string; status: string; background: string; goal: string; completed: string; blockers: string; workspace_dir: string };
-function draftFrom(card: Project): Draft {
+type Candidate = {
+  filename: string; local_path: string; chat: string; sender: string; time: string;
+  size_bytes: number | null; bound_cards: string[]; exists: boolean;
+};
+type Draft = { name: string; category: string; status: string; background: string; goal: string; completed: string; blockers: string; workspace_dir: string };function draftFrom(card: Project): Draft {
   return { name: card.name, category: card.category, status: card.status, background: card.background || "", goal: card.goal || "",
     completed: (card.completed || []).join("\n"), blockers: (card.blockers || []).join("\n"),
     workspace_dir: card.workspace_dir || "" };
@@ -53,6 +56,10 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
   const [graphError, setGraphError] = useState("");
   const [progress, setProgress] = useState("");
   const [progressOpen, setProgressOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [candidates, setCandidates] = useState<Candidate[] | null>(null);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   const [localPath, setLocalPath] = useState("");
   const [deleteConfirm, setDeleteConfirm] = useState(false);
@@ -129,6 +136,11 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
     setLocalPath("");
     await refresh();
   }
+
+  const visibleCandidates = (candidates || []).filter(row => {
+    const needle = pickerQuery.trim().toLowerCase();
+    return !needle || `${row.filename} ${row.chat} ${row.sender}`.toLowerCase().includes(needle);
+  });
 
   return <article className="paper-panel grid gap-5 sm:p-8" aria-label="行动卡编排">
     <header className="flex flex-wrap items-center justify-between gap-3">
@@ -247,6 +259,12 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
           const result = await apiPost<{ files?: { local_path: string; filename?: string }[] }>("/api/system/pick-files");
           await link(result.files || []);
         })}>选择本地原件</Button>
+        <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
+          setPicked(new Set());
+          setPickerQuery("");
+          setPickerOpen(true);
+          if (!candidates) setCandidates((await apiGet<{ candidates: Candidate[] }>("/api/attachments/candidates")).candidates);
+        })}>从微信原件中选择</Button>
         <Input ref={fileInput} type="file" className="hidden" aria-label="选择上传附件" onChange={event => {
           const file = event.target.files?.[0];
           event.target.value = "";
@@ -290,6 +308,39 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
           await refresh();
           close();
         }, "delete")}>{action.operation === "delete" ? "删除中…" : "确认删除"}</Button></div>
+    </Dialog>}
+    {pickerOpen && <Dialog title="从微信原件中选择" onClose={() => setPickerOpen(false)} wide>
+      <p className="mb-3 text-xs text-slate">这些是微信采集时登记过的文件，仍留在微信自己的目录里，工作台只记住路径。勾选后加入本卡的「参考原件」。</p>
+      <Input className="mb-3" placeholder="搜索文件名、会话或发送人" aria-label="搜索微信原件" value={pickerQuery} onChange={event => setPickerQuery(event.target.value)} />
+      {!candidates ? <p className="text-sm text-slate">读取中…</p> : !visibleCandidates.length ? <p className="text-sm text-slate">没有登记过的原件。先在「消息来源」里跑一次微信采集。</p> :
+        <div className="grid max-h-80 gap-1 overflow-auto">
+          {visibleCandidates.map(row => <label key={row.local_path} className="flex items-start gap-3 rounded-input border border-[var(--border-hairline)] bg-card px-3 py-2">
+            <span className="pt-0.5"><Checkbox checked={picked.has(row.local_path)} label={row.filename} onChange={next => setPicked(previous => {
+              const copy = new Set(previous);
+              if (next) copy.add(row.local_path); else copy.delete(row.local_path);
+              return copy;
+            })} /></span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm text-foreground" title={row.filename}>{row.filename}</span>
+              <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span>{row.chat}{row.sender ? ` · ${row.sender}` : ""}{row.time ? ` · ${row.time}` : ""}</span>
+                {row.size_bytes != null && <span className="tabular-nums">{Math.max(1, Math.round(row.size_bytes / 1024))} KB</span>}
+                {!row.exists && <Badge tone="clay">文件已不在本机</Badge>}
+                {!!row.bound_cards.length && <Badge tone="sage">已挂 {row.bound_cards.length} 张卡</Badge>}
+              </span>
+            </span>
+          </label>)}
+        </div>}
+      {action.error && <Notice error>{action.error}</Notice>}
+      <div className="mt-3 flex items-center justify-end gap-2">
+        <span className="mr-auto text-xs text-muted-foreground">已选 {picked.size} 份</span>
+        <Button variant="ghost" onClick={() => setPickerOpen(false)}>取消</Button>
+        <Button disabled={action.busy || !picked.size} onClick={() => void action.run(async () => {
+          await link(Array.from(picked).map(local_path => ({ local_path })));
+          setPicked(new Set());
+          setPickerOpen(false);
+        })}>加入本卡</Button>
+      </div>
     </Dialog>}
   </article>;
 }

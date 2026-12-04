@@ -2072,6 +2072,59 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
     ))), "local_fallback"
 
 
+def attachment_bound_cards() -> Dict[str, List[str]]:
+    """Map each registered local file path to the cards referencing it."""
+    try:
+        document = load_json(PROJECTS_JSON)
+    except (OSError, ValueError):
+        return {}
+    mapping: Dict[str, List[str]] = {}
+    for project in (document or {}).get("projects", []) or []:
+        for ref in project.get("attachments") or []:
+            mapping.setdefault(str(ref).strip(), []).append(str(project.get("id") or ""))
+    return mapping
+
+
+def wechat_attachment_candidates(search: str = "", limit: int = 300) -> Dict[str, Any]:
+    """Registered WeChat originals, newest run first — for manual card binding."""
+    bound = attachment_bound_cards()
+    needle = search.strip().casefold()
+    rows: List[Dict[str, Any]] = []
+    seen: set = set()
+    files = sorted(WECHAT_DIR.glob("*_attachments.json"), key=lambda item: item.name, reverse=True)[:30]
+    for path in files:
+        try:
+            document = load_json(path)
+        except (OSError, ValueError):
+            continue
+        window = (document or {}).get("window") or {}
+        for record in (document or {}).get("records", []) or []:
+            local = str(record.get("local_path") or "").strip()
+            if not record.get("eligible") or not local or local in seen:
+                continue
+            seen.add(local)
+            haystack = f"{record.get('filename', '')} {record.get('chat', '')}".casefold()
+            if needle and needle not in haystack:
+                continue
+            rows.append({
+                "filename": record.get("filename", ""),
+                "local_path": local,
+                "chat": record.get("chat", ""),
+                "sender": record.get("sender", ""),
+                "time": record.get("time", ""),
+                "size_bytes": record.get("size_bytes"),
+                "run": path.name.removesuffix("_attachments.json"),
+                "window_end": window.get("end"),
+                "bound_cards": bound.get(local, []),
+                "exists": Path(local).is_file(),
+            })
+            if len(rows) >= limit:
+                break
+        if len(rows) >= limit:
+            break
+    return {"ok": True, "candidates": rows, "total": len(rows), "runs": len(files)}
+
+
 def _push_to_drive(local_path, key: str) -> None:
     """Best-effort upload into the standard Drive layout; never breaks the action."""
     try:
@@ -3364,6 +3417,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 for row in rows if row.get("username") and row["username"] not in DYNAMIC_SESSION_CONTAINERS
             ]})
             return
+        if parsed.path == "/api/attachments/candidates":
+            self.handle_wechat_attachment_candidates(parsed)
+            return
         if parsed.path == "/api/attachments/bindings":
             qs = urllib.parse.parse_qs(parsed.query)
             raw_status = (qs.get("status", [""])[0] or "").strip()
@@ -3641,6 +3697,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 "drive_uploaded": wechat_drive.uploaded(f),
             })
         self.send_json(200, {"ok": True, "logs": logs})
+
+    def handle_wechat_attachment_candidates(self, parsed) -> None:
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        try:
+            limit = int(query.get("limit", ["300"])[0] or 300)
+        except ValueError:
+            self.send_json(400, {"ok": False, "error": "limit must be an integer"})
+            return
+        self.send_json(200, wechat_attachment_candidates(query.get("q", [""])[0], max(1, min(limit, 1000))))
 
     def handle_system_pick_folder(self) -> None:
         if not self.is_loopback_client():
@@ -5257,13 +5322,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     hours=days * 24 if mode == "days" else None,
                     since_last=mode == "since_last",
                     no_advance=no_advance,
-                    no_bind=True,
                     allow_in_test=not require_enabled,
                     follow_up=run_wechat_follow_up,
                     **({"run_id": run_id} if run_id else {}),
                 )
             else:
-                command = [PYTHON_EXE, str(WECHAT_COLLECTOR), "--no-bind"]
+                command = [PYTHON_EXE, str(WECHAT_COLLECTOR)]
                 if mode == "days":
                     command.extend(["--hours", str(days * 24)])
                 else:

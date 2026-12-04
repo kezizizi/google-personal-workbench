@@ -4,7 +4,7 @@
   "sessions": [],
   "exclude_group_keywords": [],
   "protected_subtrees": [],
-  "attachments": {"enabled": false, "max_mb": 20, "max_preview_chars": 4000, "allowed_extensions": []},
+  "attachments": {"enabled": false},
   "drive_folders": {},
   "dynamic_groups": {
     "enabled": true,

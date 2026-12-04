@@ -87,7 +87,7 @@ class CollectionStatusTests(unittest.TestCase):
               patch.object(collector, "fetch_chat_history", return_value={
                   "ok": True, "chat": "recent", "count": 0, "messages": [], "error": None}) as fetch,
               patch.object(onboarding, "DRIVE_ENABLED", False)):
-            result = onboarding.collect_wechat(hours=1, no_advance=True, allow_in_test=True, no_bind=True)
+            result = onboarding.collect_wechat(hours=1, no_advance=True, allow_in_test=True)
         self.assertEqual(result.code, 0)
         self.assertEqual([call.args[1] for call in fetch.call_args_list], ["recent"])
 
@@ -131,7 +131,7 @@ class CollectionStatusTests(unittest.TestCase):
 
         with (patch.object(collector, "fetch_chat_history", side_effect=fetch),
               patch.object(onboarding, "DRIVE_ENABLED", False)):
-            result = onboarding.collect_wechat(allow_in_test=True, no_bind=True, since_last=True)
+            result = onboarding.collect_wechat(allow_in_test=True, since_last=True)
         self.assertEqual(result.code, 0, result.error)
         self.assertTrue(result.payload["watermark_advanced"])
         self.assertEqual(len(result.payload["attachment_warnings"]), 1)
@@ -388,7 +388,7 @@ class CollectionStatusTests(unittest.TestCase):
 
         def collect():
             result = onboarding.collect_wechat(
-                allow_in_test=True, no_bind=False, follow_up=server.run_wechat_follow_up)
+                allow_in_test=True, follow_up=server.run_wechat_follow_up)
             self.assertEqual(result.code, 0, result.error)
             return result.payload
 
@@ -579,12 +579,11 @@ class CollectionStatusTests(unittest.TestCase):
             "attachments": {"enabled": False},
         }), encoding="utf-8")
         args = argparse.Namespace(config=str(cfg), hours=1, since_last=False, no_upload=False,
-                                  no_advance=False, no_bind=True, cli_path=sys.executable)
+                                  no_advance=False, cli_path=sys.executable)
         self.inbox.mkdir(parents=True, exist_ok=True)
 
         with patch.object(collector, "INBOX_DIR", self.inbox), \
                 patch.object(collector, "WATERMARK_PATH", self.inbox / "_watermark.json"), \
-                patch.object(collector, "ATTACHMENTS_LEDGER_PATH", self.inbox / "_attachments_ledger.json"), \
                 patch.object(collector, "fetch_recent_sessions", return_value=([], None)), \
                 patch.object(collector, "fetch_chat_history", return_value={
                     "ok": True, "chat": "A", "count": 1, "messages": ["fixture"], "error": ""}), \
@@ -712,36 +711,6 @@ class CollectionStatusTests(unittest.TestCase):
                 self.assertEqual(result.total_messages, 1)
                 self.assertIn("binding warning", result.error)
 
-    def test_failed_binding_journal_write_does_not_block_watermark(self):
-        cfg = self.root / "wechat.json"
-        cfg.write_text(json.dumps({"enabled": True, "cli_path": sys.executable, "dynamic_context": {"enabled": False}}),
-                       encoding="utf-8")
-        write = runtime.atomic_write_json
-        failed_stages = []
-
-        def write_journal(path, record):
-            stage = record["stages"][-1]
-            if record["state"] == "running" and (
-                (stage["stage"] == "binding" and stage["state"] == "failed")
-                or stage["stage"] == "watermark"
-            ):
-                failed_stages.append(stage["stage"])
-                raise OSError("journal unavailable")
-            write(path, record)
-
-        with (patch.object(onboarding, "wechat_config_path", return_value=cfg),
-              patch.object(onboarding, "GOOGLE_ENABLED", False),
-              patch.object(collector, "collect_attachments_for_tiers", return_value=[{"eligible": True}]),
-              patch.object(collector, "render_attachments_markdown", return_value="fixture"),
-              patch.object(collector, "run_auto_binding", side_effect=RuntimeError("binding failed")),
-              patch.object(runtime, "atomic_write_json", side_effect=write_journal)):
-            result = onboarding.collect_wechat(no_bind=False, allow_in_test=True)
-        self.assertEqual(result.code, 0, result.error)
-        self.assertEqual(failed_stages, ["binding", "watermark"])
-        self.assertTrue(result.payload["watermark_advanced"])
-        self.assertTrue((self.inbox / "_watermark.json").is_file())
-        self.assertIn("journal unavailable", result.error)
-
     def test_terminal_write_failure_in_this_process_is_interrupted_immediately(self):
         write = runtime.atomic_write_json
 
@@ -766,15 +735,12 @@ class CollectionStatusTests(unittest.TestCase):
         timeout = collector.DRIVE_TIMEOUT_SECONDS
         with patch.object(collector, "run_process_tree", side_effect=[
             subprocess.TimeoutExpired("gdrive", timeout),
-            subprocess.CompletedProcess([], 0, "[]", ""),
-            subprocess.TimeoutExpired("gdrive", timeout),
         ]) as call:
             ok, reason = collector.upload_to_drive("gdrive", self.root / "file", "folder")
             self.assertFalse(ok)
             self.assertIn("timed out", reason)
-            self.assertIsNone(collector.ensure_drive_subfolder("gdrive", "folder", "date", {}))
-        self.assertEqual([entry.kwargs["timeout"] for entry in call.call_args_list], [timeout] * 3)
-        self.assertEqual([entry.args[0][2] for entry in call.call_args_list], ["upload", "ls", "mkdir"])
+        self.assertEqual([entry.kwargs["timeout"] for entry in call.call_args_list], [timeout])
+        self.assertEqual([entry.args[0][2] for entry in call.call_args_list], ["upload"])
 
     @unittest.skipUnless(os.name == "nt", "Windows command wrapper")
     def test_drive_cmd_timeout_terminates_child_inheriting_output(self):
@@ -896,6 +862,30 @@ class CollectionStatusTests(unittest.TestCase):
             result = onboarding.collect_wechat(allow_in_test=True)
             self.assertEqual(result.code, 0, result.error)
             upload.assert_called_once_with(Path(result.payload["md_path"]), "new-folder")
+
+    def test_attachment_candidates_list_registered_originals(self):
+        self.inbox.mkdir(parents=True, exist_ok=True)
+        target = self.root / "原件.docx"
+        target.write_text("x", encoding="utf-8")
+        (self.inbox / "2031-05-01_1200_attachments.json").write_text(json.dumps({
+            "window": {"end": "2031-05-01 12:00"},
+            "records": [
+                {"filename": "原件.docx", "local_path": str(target), "chat": "某群", "sender": "甲",
+                 "time": "2031-05-01 11:00", "size_bytes": 1, "eligible": True},
+                {"filename": "未下载.docx", "local_path": "", "chat": "某群", "sender": "乙",
+                 "time": "2031-05-01 11:01", "size_bytes": None, "eligible": False},
+            ],
+        }, ensure_ascii=False), encoding="utf-8")
+        projects = self.root / "projects.json"
+        projects.write_text(json.dumps({"projects": [{"id": "CARD-1", "attachments": [str(target)]}]},
+                                       ensure_ascii=False), encoding="utf-8")
+        with (patch.object(server, "WECHAT_DIR", self.inbox),
+              patch.object(server, "PROJECTS_JSON", projects)):
+            payload = server.wechat_attachment_candidates()
+            self.assertEqual([row["filename"] for row in payload["candidates"]], ["原件.docx"])
+            self.assertEqual(payload["candidates"][0]["bound_cards"], ["CARD-1"])
+            self.assertTrue(payload["candidates"][0]["exists"])
+            self.assertEqual(server.wechat_attachment_candidates(search="查无此人")["total"], 0)
 
     def test_drive_archive_folder_follows_the_standard_layout(self):
         calls = []
