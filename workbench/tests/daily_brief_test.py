@@ -29,7 +29,7 @@ def main():
     profile = "public"
     assert config.TEST_MODE and config.RUNTIME_PROFILE == profile
     assert config.DATA_DIR == ROOT / ".workbench-test" / str(config.PORT)
-    expected_brief_dir = config.DATA_DIR / "briefs"
+    expected_brief_dir = config.DATA_DIR / "03_daily_briefs"
     assert server.BRIEFS_DIR == expected_brief_dir
     assert onboarding.SETTINGS.is_relative_to(config.DATA_DIR)
     server.BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
