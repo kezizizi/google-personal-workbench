@@ -255,7 +255,7 @@ def _validate(name: str, value: Any, data_dir: Path) -> Dict[str, Any]:
             if not isinstance(merged[key], list) or not all(isinstance(item, str) for item in merged[key]):
                 raise ConfigError(f"wechat.json: {key} must be an array of strings")
         merged["protected_subtrees"] = protected_wechat_subtrees(
-            data_dir / "inbox" / "wechat", merged["protected_subtrees"])
+            data_dir / "02_inbox" / "wechat", merged["protected_subtrees"])
         if "session_rules" in merged:
             merged["session_rules"] = wechat_session_rules(merged["session_rules"])
         # Only treat schedule_mode as authoritative when it was written. A

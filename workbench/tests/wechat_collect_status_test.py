@@ -232,7 +232,7 @@ class CollectionStatusTests(unittest.TestCase):
         outside.mkdir()
         receipt = outside / "fixture_auto_apply.json"
         receipt.write_text('{"status":"success"}', encoding="utf-8")
-        redirected = self.root / "inbox" / "wechat"
+        redirected = self.root / "02_inbox" / "wechat"
         redirected.parent.mkdir()
         if os.name == "nt":
             env = {**os.environ, "WB_TEST_LINK": str(redirected), "WB_TEST_TARGET": str(outside)}

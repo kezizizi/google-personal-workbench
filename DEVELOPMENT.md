@@ -137,6 +137,26 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 
 ---
 
+## 3.7 Google Drive 目录规范
+
+Drive 只有一个根文件夹 `Personal_Workbench`（名称可被 `google.json` 的 `drive_root_name` 覆盖），其下的编号目录与 `Data Dir` 一一对应。**目录是规范的一部分，不由用户在界面里选**；代码按名称在根下查找，缺就建，找到的 ID 缓存进 `google.json` 的 `drive_ids`。
+
+| Drive 路径 | 本机对应 | 谁写 | 现状 |
+| :--- | :--- | :--- | :--- |
+| `00_profile/` | `<Data Dir>/00_profile/` | 用户画像与 Agent 路由 | 本机保留，工作台不上传 |
+| `01_state/` | `<Data Dir>/01_state/` | `ACTIVE_PROJECTS.json` / `.md` | 随卡片变更异步同步 |
+| `02_inbox/wechat/` | 同上 `wechat/` | 微信主归档与附件索引 | 仅在开启「上传原文」时上传 |
+| `02_inbox/wechat/<子目录>/` | `02_inbox/wechat/<子目录>/` | 仅归档会话（如 `示例7`） | 跟随主归档上传 |
+| `02_inbox/attachments_inbox/` | `02_inbox/` 附件 | 采集到的附件原件 | 按配置上传 |
+| `03_daily_briefs/` | `<Data Dir>/03_daily_briefs/` | 每日简报 | 本机保留，工作台不上传 |
+| `04_handoff/` | `<Data Dir>/04_handoff/` | `/api/handoff/save` 的 Agent 产出 | 上传（`handoff_folder`） |
+| `05_dispatch_logs/` | `<Data Dir>/05_dispatch_logs/` | 派单历史与 `dispatch_history.jsonl` | 上传，ID 记在 `05_dispatch_logs/_drive_ids.json` |
+| `06_attachments/<card_id>/` | 卡片附件原路径（零拷贝） | 卡片附件副本 | 仅在打开「附件上传」时上传 |
+
+实现位置：`google_sync._drive_subfolder()`（`01_state` / `04_handoff` / `05_dispatch_logs`）、`google_oauth.ensure_attachment_folder()`（`06_attachments`）、`wechat_drive.resolve_archive_folder()`（`02_inbox/wechat`）。三处必须共用同一套名称，新增目录先加进本表。
+
+---
+
 ## 4. 核心 HTTP API 速查
 
 ### GET 接口
