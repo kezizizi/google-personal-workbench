@@ -56,6 +56,7 @@ from config import (  # noqa: E402
     DATA_DIR,
     DRIVE_ENABLED,
     GOOGLE_ENABLED,
+    GOOGLE_KERNEL_CONFIG,
     DEFAULT_PORT,
     DRIVE_SYNC_STATUS,
     GOOGLE_CACHE,
@@ -2071,6 +2072,73 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
     ))), "local_fallback"
 
 
+def attachment_bound_cards() -> Dict[str, List[str]]:
+    """Map each registered local file path to the cards referencing it."""
+    try:
+        document = load_json(PROJECTS_JSON)
+    except (OSError, ValueError):
+        return {}
+    mapping: Dict[str, List[str]] = {}
+    for project in (document or {}).get("projects", []) or []:
+        for ref in project.get("attachments") or []:
+            mapping.setdefault(str(ref).strip(), []).append(str(project.get("id") or ""))
+    return mapping
+
+
+def wechat_attachment_candidates(search: str = "", limit: int = 300) -> Dict[str, Any]:
+    """Registered WeChat originals, newest run first — for manual card binding."""
+    bound = attachment_bound_cards()
+    needle = search.strip().casefold()
+    rows: List[Dict[str, Any]] = []
+    seen: set = set()
+    files = sorted(WECHAT_DIR.glob("*_attachments.json"), key=lambda item: item.name, reverse=True)[:30]
+    for path in files:
+        try:
+            document = load_json(path)
+        except (OSError, ValueError):
+            continue
+        window = (document or {}).get("window") or {}
+        for record in (document or {}).get("records", []) or []:
+            local = str(record.get("local_path") or "").strip()
+            if not record.get("eligible") or not local or local in seen:
+                continue
+            seen.add(local)
+            haystack = f"{record.get('filename', '')} {record.get('chat', '')}".casefold()
+            if needle and needle not in haystack:
+                continue
+            rows.append({
+                "filename": record.get("filename", ""),
+                "local_path": local,
+                "chat": record.get("chat", ""),
+                "sender": record.get("sender", ""),
+                "time": record.get("time", ""),
+                "size_bytes": record.get("size_bytes"),
+                "run": path.name.removesuffix("_attachments.json"),
+                "window_end": window.get("end"),
+                "bound_cards": bound.get(local, []),
+                "exists": Path(local).is_file(),
+            })
+            if len(rows) >= limit:
+                break
+        if len(rows) >= limit:
+            break
+    return {"ok": True, "candidates": rows, "total": len(rows), "runs": len(files)}
+
+
+def _push_to_drive(local_path, key: str) -> None:
+    """Best-effort upload into the standard Drive layout; never breaks the action."""
+    try:
+        from config import GOOGLE_ENABLED
+        if not GOOGLE_ENABLED:
+            return
+        import drive_layout
+        if not drive_layout.google_oauth.available("drive"):
+            return
+        drive_layout.upload(local_path, key)
+    except Exception as exc:  # noqa: BLE001 - Drive is a mirror, not the source of truth
+        LOGGER.warning("Drive push failed (%s): %s", key, exc)
+
+
 def generate_daily_brief(mode: str, now=None):
     from onboarding import update_settings
 
@@ -2100,6 +2168,7 @@ def generate_daily_brief(mode: str, now=None):
             return {"ok": False, "skipped": "mode_changed"}
         atomic_write_text(out_path, content)
         generation["generated_at"] = workbench_now().isoformat(timespec="seconds")
+        _push_to_drive(out_path, "briefs")
         update_settings(brief_last_success_date=today_str, brief_last_success_mode=mode,
                         brief_generation=generation)
         return {"ok": True, "mode": generation["mode"], "brief_generation": generation, "human_brief": {
@@ -2132,6 +2201,22 @@ def _brief_schedule_loop():
             run_daily_brief_schedule(workbench_now())
         except Exception as exc:
             LOGGER.warning("Daily brief generation failed: %s", type(exc).__name__)
+
+
+def start_drive_layout() -> None:
+    """Keep the Drive tree in place for installations that connected Drive earlier."""
+    if not GOOGLE_ENABLED or not (GOOGLE_KERNEL_CONFIG.get("drive") or {}).get("enabled"):
+        return
+
+    def run() -> None:
+        try:
+            import drive_layout
+            result = drive_layout.ensure_layout()
+            LOGGER.info("Drive layout ready: %s", "ok" if result.get("ok") else result.get("reason"))
+        except Exception as exc:  # noqa: BLE001 - 启动时目录没建好不影响本地使用
+            LOGGER.warning("Drive layout startup check failed: %s", exc)
+
+    threading.Thread(target=run, name="drive-layout", daemon=True).start()
 
 
 def start_brief_schedule():
@@ -3553,14 +3638,25 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self.send_json(409, {"error": "请先安装并检测微信采集工具。"})
                 return
             from scripts.wechat_collector import DYNAMIC_SESSION_CONTAINERS, fetch_recent_sessions
+            from wechat_rules import builtin_filters, effective_rules, summarize
             rows, error = fetch_recent_sessions(cli, 300)
             if error:
                 self.send_json(502, {"error": "无法读取微信会话，请检查微信和采集工具。"})
                 return
-            self.send_json(200, {"sessions": [
-                {"id": row["username"], "name": row.get("chat") or row["username"]}
-                for row in rows if row.get("username") and row["username"] not in DYNAMIC_SESSION_CONTAINERS
-            ]})
+            sessions = [{"username": row["username"], "chat": row.get("chat") or row["username"],
+                         "is_group": bool(row.get("is_group"))}
+                        for row in rows
+                        if row.get("username") and row["username"] not in DYNAMIC_SESSION_CONTAINERS]
+            document = onboarding.load_json(onboarding.wechat_config_path()) \
+                if onboarding.wechat_config_path().is_file() else {}
+            summary = summarize(sessions, rules=effective_rules(document),
+                                session_rules=document.get("session_rules") or {},
+                                filters=builtin_filters(document))
+            self.send_json(200, {"sessions": summary["rows"], "counts": summary["counts"],
+                                 "total": summary["total"]})
+            return
+        if parsed.path == "/api/attachments/candidates":
+            self.handle_wechat_attachment_candidates(parsed)
             return
         if parsed.path == "/api/attachments/bindings":
             qs = urllib.parse.parse_qs(parsed.query)
@@ -3861,6 +3957,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, **wechat_archive_detail(raw_path)})
         except OSError:
             self.send_json(404, {"error": "无法读取这份微信归档。"})
+
+    def handle_wechat_attachment_candidates(self, parsed) -> None:
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        try:
+            limit = int(query.get("limit", ["300"])[0] or 300)
+        except ValueError:
+            self.send_json(400, {"ok": False, "error": "limit must be an integer"})
+            return
+        self.send_json(200, wechat_attachment_candidates(query.get("q", [""])[0], max(1, min(limit, 1000))))
 
     def handle_system_pick_folder(self) -> None:
         if not self.is_loopback_client():
@@ -5139,6 +5244,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         with _MEMORY_LOCK:
             atomic_write_text(MEMORY_MD, content)
+        _push_to_drive(MEMORY_MD, "profile")
         self.send_json(200, {"ok": True, "content": content})
 
     def handle_brief_refresh(self, body: Dict[str, Any]) -> None:
@@ -5476,13 +5582,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     hours=days * 24 if mode == "days" else None,
                     since_last=mode == "since_last",
                     no_advance=no_advance,
-                    no_bind=True,
                     allow_in_test=not require_enabled,
                     follow_up=run_wechat_follow_up,
                     **({"run_id": run_id} if run_id else {}),
                 )
             else:
-                command = [PYTHON_EXE, str(WECHAT_COLLECTOR), "--no-bind"]
+                command = [PYTHON_EXE, str(WECHAT_COLLECTOR)]
                 if mode == "days":
                     command.extend(["--hours", str(days * 24)])
                 else:
@@ -5698,6 +5803,7 @@ def main() -> None:
         print(msg, flush=True)
         start_wechat_schedule(run_wechat_follow_up)
         start_brief_schedule()
+        start_drive_layout()
         server.serve_forever()
 
 

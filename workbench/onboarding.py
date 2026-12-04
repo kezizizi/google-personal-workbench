@@ -414,10 +414,20 @@ def wechat_filter_config():
     dyn_groups = doc.get("dynamic_groups") if isinstance(doc.get("dynamic_groups"), dict) else {}
     dyn_ctx = doc.get("dynamic_context") if isinstance(doc.get("dynamic_context"), dict) else {}
     from wechat_drive import archive_folder
+    from wechat_rules import effective_rules
     folder = archive_folder(doc)
+    if isinstance(doc.get("sources"), dict):
+        sources = {"groups": doc["sources"].get("groups", True) is True,
+                   "private": doc["sources"].get("private", True) is True}
+    else:
+        # A file written before the sources switch keeps its historical defaults.
+        sources = {"groups": bool(dyn_groups.get("enabled", False)),
+                   "private": bool(dyn_ctx.get("enabled", True))}
     return {
         "dynamic_groups": bool(dyn_groups.get("enabled", True)),
         "dynamic_context": bool(dyn_ctx.get("enabled", True)),
+        "sources": sources,
+        "rules": effective_rules(doc),
         "exclude_group_keywords": _parse_csv_list(dyn_groups.get("exclude_group_keywords")),
         "sessions": _parse_csv_list(doc.get("sessions")),
         "dynamic_only": doc.get("dynamic_only") is True,
@@ -563,6 +573,13 @@ def save_wechat_filters(body, cli_path=None, schedule=None):
     if "session_rules" in body:
         from config_kernel import wechat_session_rules
         doc["session_rules"] = wechat_session_rules(body["session_rules"])
+    if "rules" in body:
+        from wechat_rules import normalize_rules
+        doc["rules"] = normalize_rules(body["rules"])
+    if "sources" in body:
+        sources = body["sources"] if isinstance(body["sources"], dict) else {}
+        doc["sources"] = {"groups": sources.get("groups", True) is True,
+                          "private": sources.get("private", True) is True}
     if "wechat" in body:
         doc["enabled"] = body["wechat"] is True and bool(cli_path)
     doc["dynamic_groups"] = dyn_groups
@@ -570,16 +587,27 @@ def save_wechat_filters(body, cli_path=None, schedule=None):
     atomic_write_json(cfg_path, doc)
 
 
-def configure_wechat_drive(body):
-    from wechat_drive import choose_folder
+def ensure_drive_layout():
+    """Create the standard Personal_Workbench tree once Drive is connected."""
+    if not GOOGLE_KERNEL_CONFIG.get("enabled") or not GOOGLE_KERNEL_CONFIG.get("drive", {}).get("enabled"):
+        return {"ok": False, "reason": "drive_disabled"}
+    try:
+        import drive_layout
+        return drive_layout.ensure_layout()
+    except Exception as exc:  # noqa: BLE001 - 连接成功但目录没建好时仍要让用户进得去
+        logging.getLogger(__name__).warning("Drive layout setup failed: %s", exc)
+        return {"ok": False, "reason": "layout_failed"}
 
-    folder_id = body.get("folder_id", "")
-    if not isinstance(folder_id, str):
-        raise ValueError("请输入有效的 Drive 文件夹 ID。")
-    folder = choose_folder(folder_id.strip())
+
+def configure_wechat_drive(body=None):
+    """Point the WeChat archive at the standard Drive location for this installation."""
+    from wechat_drive import resolve_archive_folder
+
     path = wechat_config_path()
     document = load_json(path) if path.is_file() else {}
+    folder = resolve_archive_folder(document)
     folders = dict(document.get("drive_folders") or document.get("drive_ids") or {})
+    folders["root"] = folder["root"]
     folders["wechat_inbox"] = folder["id"]
     atomic_write_json(path, {**document, "drive_folders": folders})
     return folder
@@ -798,6 +826,8 @@ def save_step(step, body):
                                     drive_enabled=changes.get("drive_enabled"))
             changes["google_enabled"] = GOOGLE_KERNEL_CONFIG["enabled"]
             changes["drive_enabled"] = GOOGLE_KERNEL_CONFIG["drive"]["enabled"]
+            if changes["drive_enabled"]:
+                ensure_drive_layout()
         if changes:
             update_settings(**changes)
         return changes
@@ -1059,7 +1089,7 @@ def generate_for_route(kind, prompt):
     return generate_for_provider(row.get("agent"), row.get("model"), prompt)
 
 
-def collect_wechat(*, hours=None, since_last=False, no_advance=False, no_bind=None,
+def collect_wechat(*, hours=None, since_last=False, no_advance=False,
                    allow_in_test=False, trigger="manual", follow_up=None, on_result=None, run_id=None):
     """Run the in-process collector with this installation's configuration."""
     cfg_path = wechat_config_path()
@@ -1071,10 +1101,9 @@ def collect_wechat(*, hours=None, since_last=False, no_advance=False, no_bind=No
         from scripts import wechat_collector as collector
 
         collector.configure_paths(WECHAT_DIR)
-        skip_binding = not settings().get("scheduled_auto_bind", False) if no_bind is None else no_bind
         return collector.capture_collection(argparse.Namespace(
             config=cfg_path, cli_path=cli_path, hours=hours, since_last=since_last,
-            no_upload=not DRIVE_ENABLED, no_advance=no_advance, no_bind=bool(skip_binding),
+            no_upload=not DRIVE_ENABLED, no_advance=no_advance,
             public_drive=True,
         ))
 

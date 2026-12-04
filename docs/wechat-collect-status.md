@@ -48,7 +48,7 @@
 | `active_runs` | 当前 `running` 或 `stalled` 的轮次，按开始时间倒序 |
 | `last_run` | 最近结束轮次，等于 `recent_runs[0]`。暂无历史时为 `null` |
 | `recent_runs` | 最多 N 条结束轮次（含 `interrupted`），按开始时间倒序 |
-| `run_id` | 32 位十六进制轮次 ID。新归档、附件索引、候选、附件绑定及自动落地回执使用带此 ID 的秒级时间前缀 |
+| `run_id` | 32 位十六进制轮次 ID。主归档、附件登记、候选与自动落地回执共享同一分钟级名前缀 |
 | `trigger` | `scheduled`、`manual` 或 `cli` |
 | `stage` | 当前或最后一个执行阶段 |
 | `started_at`、`stage_started_at`、`last_progress_at` | 带 UTC 偏移的 ISO 8601 时间。阶段切换、计数更新和其他明确的执行进展会更新最后进展时间 |
@@ -78,10 +78,10 @@
 | `discover` | 发现动态会话 | — | 300 秒 |
 | `history` | 读取主归档会话历史 | `sessions` | 300 秒 |
 | `archive` | 写入主归档 Markdown 和 JSON | — | 300 秒 |
-| `attachments` | 读取附件信息并提取本地预览 | `sessions` | 300 秒 |
+| `attachments` | 读取附件信息并登记本地路径（不复制文件、不上传） | `sessions` | 300 秒 |
 | `isolated` | 读取和写入隔离归档 | `sessions` | 300 秒 |
 | `upload` | 将普通消息归档上传到用户配置的 Drive 目录 | — | 300 秒 |
-| `binding` | 执行附件自动绑定 | — | 900 秒 |
+| `binding` | 固定跳过：附件由用户手动勾选绑定 | — | 900 秒 |
 | `watermark` | 按原有规则推进水位线 | — | 120 秒 |
 | `analysis` | 分片分析并写入候选 | `chunks` | 按分片数给（`120 + 120 × 分片数` 秒），上限 3600 秒 |
 | `apply` | 自动落地候选并写入回执 | `items` | 900 秒 |
@@ -94,7 +94,8 @@
 - 增量采集可传布尔值 `no_advance: true`，保留本轮归档和当前水位线。显式按天回补也保留水位线。初次手动增量默认回看 3 天，采集成功时建立水位线。新格式归档本身不作为增量起点。
 - 在消息来源启用「仅按近期活跃会话采集」后，手动和定时采集都从微信最近会话中发现窗口内已启用类型的活跃会话。该选项暂停固定会话清单，仍按配置进行过滤和隔离归档。折叠群聊、公众号和服务号聚合入口不参与动态采集。
 - 手动采集仍在采集器退出码为 0 时接后续流程。定时采集沿用部分失败时有消息落盘即可推进档位、按设置触发后续流程的行为。轮次状态覆盖自动后续步骤，因此 POST 成功也可能对应 `partial`。
-- 附件阶段读取某个会话的附件历史失败时，只损失该会话的附件：失败原因记入运行的 `attachment_warnings` 并让 `attachments` 阶段置 `failed`，但消息已经落盘，因此不写 `errors_count`、不阻塞水位线，退出码仍为 0。这样同一个窗口不会被反复重读重失败。
+- 附件阶段只登记文件名与本地路径：文件留在微信自己的下载目录（如 `D:\xwechat_files\...\msg\file\<月>\`），工作台不复制、不迁移、不上传（本机不留副本，云端也不传）。登记结果写进 `YYYY-MM-DD_HHMM_attachments.md` 与同名 `.json`，并由 `GET /api/attachments/candidates` 提供给卡片「参考原件」手动勾选；体积与后缀不再过滤，找不到路径或本地文件不存在只记原因、不进候选。
+- 采集不再调用 LLM 自动绑定：`binding` 阶段固定记 `skipped`，`binding_summary` 为 `{enabled: false, mode: manual}`。读取某个会话附件历史失败仍只损失该会话的附件，原因记入 `attachment_warnings`，不阻塞水位线。
 - 界面通过 `POST /api/wechat/analyze/start` 分析既有普通归档，从 `GET /api/wechat/jobs/<id>` 读取分片进度与结果。这项操作不启动采集。旧同步入口 `POST /api/wechat/analyze-proposals` 仍可直接取响应。
 - 分片分析对每片显式关闭模型推理（OpenAI 兼容接口的 `reasoning_effort: "none"`），并只在这一类提取任务上生效。同一片内容实测：开着推理 51~288 秒、隐藏推理 token 1156~4804；关掉后 0.6~12 秒，候选条数与字段值不降。接口拒绝该字段时去掉它重试一次。分析结果里的 `input_chars` / `analyzed_chars` / `truncated` 说明本轮实际读了多少正文（上限 100000 字，只兜极端大包）。
 - 分析一份既有归档前，会按配置把「仅归档」会话（`isolated_sessions[].chat` 与 `session_rules` 里值为 `archive_only` 的会话）的正文整段剔除，并把它们的会话名从抬头那张扫描统计表里划掉。被剔除的会话名记在分析结果的 `excluded_sessions` 里；`GET /api/wechat/archive` 只回个数。这一层是给改造之前产出的归档兜底的：那些归档里仍然带着仅归档会话的正文，而按路径的保护挡不住文件内容。
@@ -108,5 +109,7 @@
 手动、定时和 CLI 使用归档目录中的同一个 `.collector.lock`。锁由操作系统在句柄关闭或进程退出时释放，锁文件本身保留。阶段超期显示 `stalled`。30 分钟整轮期限覆盖自动后续步骤。整轮超时时终止活跃 CLI 进程树、记录 `interrupted` 并释放锁。已经落盘的产物保留。单条 CLI 调用也保留自己的超时，Drive 的目录查询、创建及上传各为 120 秒。
 
 路径白名单以 `<Data Dir>/inbox/wechat` 为根。受保护子树、重解析点、绝对路径和隔离归档不会进入 `artifact_paths`。旧分钟级命名的归档仍可从现有归档读取入口访问。
+
+本机归档就写在归档根目录下：主归档 `YYYY-MM-DD_HHMM_wechat_raw.md/json`，附件登记 `YYYY-MM-DD_HHMM_attachments.md/json`，仅归档会话写进各自的子目录（默认 `_archive_only`，沿用旧配置的会话保留原子目录名）。同一分钟内再有采集就追加 `-2`、`-3`，文件名保持分钟精度。
 
 升级切换时先结束仍在运行的旧版采集脚本。旧版脚本使用锁文件存在性判断，升级后的脚本和工作台均使用操作系统锁。

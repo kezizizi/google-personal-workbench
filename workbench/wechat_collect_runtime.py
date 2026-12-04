@@ -455,17 +455,16 @@ def current_run_id():
 
 
 def archive_stamp(end):
-    run_id = current_run_id() or uuid.uuid4().hex
-    return f"{end:%Y-%m-%d_%H%M%S}_{run_id}"
+    """Minute-precision archive name; two runs in the same minute get a suffix."""
+    return f"{end:%Y-%m-%d_%H%M}"
 
 
 def _artifact_paths(record):
     paths = record.get("artifact_paths")
     if not isinstance(paths, list):
         return []
-    run_id = re.escape(record["run_id"])
     allowed = re.compile(
-        rf"\d{{4}}-\d{{2}}-\d{{2}}_\d{{6}}_{run_id}"
+        r"\d{4}-\d{2}-\d{2}_\d{4}(?:-\d+)?"
         r"(?:_wechat_raw\.(?:md|json)|_attachments\.md|_wechat_raw_(?:proposals|auto_apply)\.json)"
     )
     return list(dict.fromkeys(

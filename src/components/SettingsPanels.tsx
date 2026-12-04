@@ -8,6 +8,7 @@ import { TimePicker } from "./ui/datetime";
 import { Tabs } from "./ui/overlays";
 import { useToast } from "./ui/toast";
 import { Field, Notice, useAction } from "./shared";
+import { WechatSessionRules } from "./WechatSessionRules";
 
 const tabs = [{ value: "messages", label: "消息来源" }, { value: "ai", label: "AI 与分工" },
   { value: "google", label: "Google 与同步" }, { value: "tools", label: "本机工具与技能" },
@@ -177,13 +178,8 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
     return ["09:00", "21:00"];
   });
   const [automation, setAutomation] = useState(!!setup?.settings.wechat_automation);
-  const [dynamicOnly, setDynamicOnly] = useState(!!setup?.wechat_filters?.dynamic_only);
   const [archiveToDrive, setArchiveToDrive] = useState(!!setup?.wechat_filters?.drive_archive_enabled);
-  const [folderId, setFolderId] = useState(setup?.wechat_filters?.drive_archive_folder || "");
   const [folderSaved, setFolderSaved] = useState(setup?.wechat_filters?.drive_archive_folder || "");
-  const [sessionRules, setSessionRules] = useState(setup?.wechat_filters?.session_rules ?? {});
-  const [wechatSessions, setWechatSessions] = useState<{ id: string; name: string }[]>();
-  const [sessionQuery, setSessionQuery] = useState("");
   const [timezone, setTimezone] = useState(setup?.settings.time_zone || setup?.time_zone || "auto");
   const [briefMode, setBriefMode] = useState(setup?.settings.brief_mode || "daily");
   const [briefTime, setBriefTime] = useState(setup?.settings.brief_time || "09:00");
@@ -223,8 +219,6 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
       {(action.error || message) && <Notice error={!!action.error}>{action.error || message}</Notice>}
       {tab === "messages" && <>
         <Switch checked={wechat} onCheckedChange={setWechat} label="启用微信采集" />
-        {typeof setup?.wechat_filters?.dynamic_only === "boolean" &&
-          <Switch checked={dynamicOnly} onCheckedChange={setDynamicOnly} disabled={!wechat} label="仅按近期活跃会话采集" />}
         <div className="grid gap-1">
           <Switch checked={automation} onCheckedChange={setAutomation} disabled={!wechat} label="开启自动整理" />
           <p className="pl-12 text-xs leading-relaxed text-muted-foreground">每次微信采集完成后，自动用 AI 提炼待办并生成或更新行动卡</p>
@@ -236,57 +230,19 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
           </Select></Field>
           <p className="text-xs text-slate">上传文件含未脱敏的会话名、发送者、时间和消息正文。仅归档会话保存在本机。选择后点「保存消息来源」生效。</p>
           {archiveToDrive && <>
-            <p className="text-xs text-slate">{overview?.google_capabilities?.drive ? "Drive 已连接" : "请先在「Google 与同步」连接并启用 Drive"} · {folderSaved ? "已设置微信归档目录" : "尚未设置微信归档目录"}</p>
-            <Field label="工作台有权访问的 Drive 文件夹 ID"><Input value={folderId} onChange={event => setFolderId(event.target.value)} /></Field>
+            <p className="text-xs text-slate">{overview?.google_capabilities?.drive ? "Drive 已连接" : "请先在「Google 与同步」连接并启用 Drive"} · {folderSaved ? "归档目录已就绪" : "尚未创建归档目录"}</p>
+            <p className="text-xs text-slate">上传位置固定为 <code>Personal_Workbench/02_inbox/wechat</code>，不需要另选文件夹。</p>
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="secondary" disabled={action.busy || !folderId.trim()} onClick={() => void action.run(async () => {
-                const result = await apiPost<{ folder: { id: string; name: string } }>("/api/wechat/drive/folder", { folder_id: folderId.trim() });
-                setFolderId(result.folder.id);
-                setFolderSaved(result.folder.id);
-                setMessage(`微信归档目录已保存 · ${result.folder.name}`);
-                await refresh();
-              })}>验证并使用目录</Button>
               <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
                 const result = await apiPost<{ folder: { id: string; name: string } }>("/api/wechat/drive/folder");
-                setFolderId(result.folder.id);
                 setFolderSaved(result.folder.id);
-                setMessage(`微信归档目录已保存 · ${result.folder.name}`);
+                setMessage(`归档目录已就绪 · ${result.folder.name}`);
                 await refresh();
-              })}>在工作台 Drive 中创建或使用归档目录</Button>
+              })}>检查并创建归档目录</Button>
             </div>
           </>}
         </section>}
-        {setup?.wechat_filters?.session_rules && <section className="grid gap-2 rounded-node bg-secondary p-3">
-          <h3 className="text-sm font-medium">会话规则</h3>
-          <p className="text-xs text-slate">仅归档的会话从下次采集起单独保存在本机，不进入 AI 分析、行动卡或简报。</p>
-          {!!setup.wechat_filters.legacy_archive_names?.length && <details className="text-xs">
-            <summary>迁移保留的仅归档会话（按旧名称）</summary>
-            <ul>{setup.wechat_filters.legacy_archive_names.map(name => <li key={name}>{name}</li>)}</ul>
-          </details>}
-          <Button size="sm" variant="secondary" className="justify-self-start" disabled={action.busy} onClick={() => void action.run(async () => {
-            setWechatSessions((await apiGet<{ sessions: { id: string; name: string }[] }>("/api/wechat/sessions", AbortSignal.timeout(20000))).sessions);
-          })}>读取近期微信会话</Button>
-          {wechatSessions && <Field label="搜索会话"><Input value={sessionQuery} onChange={event => setSessionQuery(event.target.value)} /></Field>}
-          <div className="grid max-h-64 gap-2 overflow-auto">
-            {Array.from(new Map([...(wechatSessions ?? []).map(row => [row.id, row] as const),
-              ...Object.keys(sessionRules).filter(id => !wechatSessions?.some(row => row.id === id)).map(id => [id, { id, name: id }] as const)]).values())
-              .filter(row => !sessionQuery.trim() || `${row.name} ${row.id}`.toLowerCase().includes(sessionQuery.trim().toLowerCase()))
-              .map(row => <div key={row.id} className="grid items-center gap-2 sm:grid-cols-2">
-                <span className="truncate text-sm" title={row.id}>{row.name}</span>
-                <Select aria-label={`${row.name}的采集规则`} value={sessionRules[row.id] ?? "normal"} onChange={event => {
-                  const rule = event.target.value;
-                  setSessionRules(current => {
-                    const next = { ...current };
-                    if (rule === "archive_only" || rule === "exclude") next[row.id] = rule;
-                    else delete next[row.id];
-                    return next;
-                  });
-                }}>
-                  <option value="normal">正常处理</option><option value="archive_only">仅归档</option><option value="exclude">不采集</option>
-                </Select>
-              </div>)}
-          </div>
-        </section>}
+        <WechatSessionRules setup={setup} refresh={refresh} />
         <Field label="采集调度方式"><Select value={scheduleMode} onChange={event => setScheduleMode(event.target.value)} disabled={!wechat}>
           <option value="manual">仅手动触发</option>
           <option value="interval">按固定间隔</option>
@@ -313,8 +269,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
         </div>}
         <div className="flex flex-wrap gap-2"><Button disabled={action.busy} onClick={() => void post("setup/messages", {
           wechat, automation,
-          ...(typeof setup?.wechat_filters?.dynamic_only === "boolean" ? { dynamic_only: dynamicOnly } : {}),
-          ...(typeof setup?.wechat_filters?.drive_archive_enabled === "boolean" ? { drive_archive_enabled: archiveToDrive, session_rules: sessionRules } : {}),
+          ...(typeof setup?.wechat_filters?.drive_archive_enabled === "boolean" ? { drive_archive_enabled: archiveToDrive } : {}),
           schedule_mode: scheduleMode,
           ...(scheduleMode === "interval" ? { interval_hours: Number(intervalHours) || 2 } : {}),
           ...(scheduleMode === "fixed_times" ? { fixed_times: fixedTimes } : {}),
