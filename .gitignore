@@ -3,6 +3,7 @@
 /*
 !/.gitignore
 !/README.md
+!/PRIVACY.md
 !/CHANGELOG.md
 !/DEVELOPMENT.md
 !/pyproject.toml
@@ -15,7 +16,7 @@
 !/SECURITY.md
 !/CONTRIBUTING.md
 !/.github/
-!/启动工作台.bat
+!/启动工作�?bat
 !/workbench/
 !/scripts/
 !/src/
@@ -40,15 +41,15 @@ client_secret*.json
 credentials*.json
 *token*.json
 
-!/一键启动.bat
-!/环境检测.bat
+!/一键启�?bat
+!/环境检�?bat
 !/build_release.ps1
 !/build_compiled_release.ps1
 !/VERSION
 !/launcher.py
 !/updater.py
-!/初始化配置.bat
-!/检查更新.bat
+!/初始化配�?bat
+!/检查更�?bat
 !/RELEASE_README.md
 !/.env.example
 !/1_state/
