@@ -131,7 +131,9 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | 动态私聊 | `dynamic_context` | 窗口内的私聊全收，`exclude_username_prefixes`（如 `gh_`）／`exclude_usernames`／`exclude_names` 排除公众号、服务号与系统通知 |
 | 会话级规则 | `session_rules` | `{会话 ID: "archive_only" \| "exclude"}`；`isolated_sessions` 是旧名称写法，`archive_only` 的会话写进归档根目录下的独立子目录，落盘但不进 AI 分析、行动卡与简报 |
 
-配套窗口参数：`max_backfill_days`（回补上限）、`default_first_run_hours`（首次回看）、`history_limit`（单会话条数）、`attachments`（附件提取开关与体积上限）。
+配套窗口参数：`max_backfill_days`（回补上限）、`default_first_run_hours`（首次回看）、`history_limit`（单会话条数）、`attachments.enabled`（是否登记文件）。
+
+**附件只登记，不搬运**：采集阶段读到的文件留在微信自己的下载目录（`D:\xwechat_files\...\msg\file\<月>\`），工作台只记录会话、发送人、时间、文件名、大小与绝对路径，写进 `YYYY-MM-DD_HHMM_attachments.md/json`。不复制进归档目录、不上传 Drive、不抽正文预览；因此也没有体积与后缀上限。`GET /api/attachments/candidates` 把这些登记项交给卡片上的「参考原件」，由用户勾选后用 `/api/attachments/link-local` 零拷贝挂到卡片。采集不再做 LLM 自动绑定。
 
 改动规则只改配置，不要改采集器判断顺序；`discover_dynamic_groups` 与 `discover_dynamic_sessions` 是这两层唯一的实现。
 
@@ -145,9 +147,9 @@ Drive 只有一个根文件夹 `Personal_Workbench`（名称可被 `google.json`
 | :--- | :--- | :--- | :--- |
 | `00_profile/` | `<Data Dir>/00_profile/` | 用户画像与 Agent 路由 | 本机保留，工作台不上传 |
 | `01_state/` | `<Data Dir>/01_state/` | `ACTIVE_PROJECTS.json` / `.md` | 随卡片变更异步同步 |
-| `02_inbox/wechat/` | 同上 `wechat/` | 微信主归档与附件索引 | 仅在开启「上传原文」时上传 |
+| `02_inbox/wechat/` | 同上 `wechat/` | 微信主归档与附件登记 | 仅在开启「上传原文」时上传；附件登记只是清单，文件本身不上传 |
 | `02_inbox/wechat/<子目录>/` | `02_inbox/wechat/<子目录>/` | 仅归档会话（如 `示例7`） | 跟随主归档上传 |
-| `02_inbox/attachments/` | 同上 `attachments/` | 采集到的附件原件（按日期分子目录） | 跟随主归档上传 |
+| `02_inbox/attachments/` | 同上 `attachments/` | 历史上传过的附件原件副本 | **已废弃**：采集不再复制附件，新采集不会写入 |
 | `03_daily_briefs/` | `<Data Dir>/03_daily_briefs/` | 每日简报 | 本机保留，工作台不上传 |
 | `04_handoff/` | `<Data Dir>/04_handoff/` | `/api/handoff/save` 的 Agent 产出 | 上传（`handoff_folder`） |
 | `05_dispatch_logs/` | `<Data Dir>/05_dispatch_logs/` | 派单历史与 `dispatch_history.jsonl` | 上传，ID 记在 `05_dispatch_logs/_drive_ids.json` |
@@ -195,6 +197,7 @@ Drive 只有一个根文件夹 `Personal_Workbench`（名称可被 `google.json`
 | `/api/llm/generate-prompt` | 结合卡片上下文、选中附件、`workspace_dir` 与初筛 Skills 生成派单 Prompt |
 | `/api/llm/chat` | 工作台全局 AI 助手问答 |
 | `/api/handoff/save` | 将外部 Agent 结果落盘至 `04_handoff/` 与 Drive，并可选写入进展 |
+| `/api/attachments/candidates?q=` | 列出微信采集登记过的原件（含是否已挂卡），供卡片「参考原件」勾选 |
 | `/api/attachments/link-local` | 按原路径零拷贝绑定本机文件到卡片与工作台附件索引 |
 | `/api/attachments/bindings/apply` | 人工绑定：按 `sha256` 或 `local_path` 把台账文件挂到指定卡片，状态置 `manual` |
 | `/api/attachments/bindings/rollback` | 手动回退：默认撤销最近一次采集的**自动**绑定（`{preview: true}` 只预览不写盘；可传 `run_id` 指定批次），人工绑定与其他批次仍引用的路径保留 |

@@ -94,7 +94,7 @@ class LegacyMigrationCompatibility(unittest.TestCase):
             self.assertEqual(wechat["isolated_sessions"], [
                 {"chat": "示例仅归档会话", "subfolder": "_archive_only"},
             ])
-            self.assertEqual(wechat["attachments"]["max_mb"], 2)
+            self.assertEqual(wechat["attachments"], {"enabled": True})
             self.assertEqual(wechat["drive_folders"],
                              {"wechat_inbox": "folder-wechat", "attachments_inbox": "folder-att"})
             self.assertTrue(wechat["enabled"])
