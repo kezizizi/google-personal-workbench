@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """v0.2.8 回归：手动采集接上与定时任务同一条链条 + 微信记录分片分析。
 
 覆盖：
@@ -20,10 +20,12 @@
 from __future__ import annotations
 
 import datetime as dt
+import io
 import json
 import sys
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -33,6 +35,7 @@ sys.path.insert(0, str(ROOT))
 
 import collect_deadline  # noqa: E402
 import config  # noqa: E402
+import llm_protocol  # noqa: E402
 import llm_service  # noqa: E402
 import onboarding  # noqa: E402
 import server  # noqa: E402
@@ -42,6 +45,22 @@ RUN_STAMP = "2030-01-06_0900"
 RUN_ID = RUN_STAMP
 LOG_NAME = f"{RUN_STAMP}_wechat_raw.md"
 NOW = dt.datetime(2030, 1, 6, 9, 0, tzinfo=config.named_time_zone("Asia/Shanghai"))
+
+
+class _FakeResponse:
+    """Minimal stand-in for the opener's response object."""
+
+    def __init__(self, payload):
+        self._body = json.dumps(payload).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def read(self):
+        return self._body
 
 
 def write_json(path: Path, data) -> None:
@@ -234,7 +253,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         text, _ = build_log()
         calls = []
 
-        def fake_llm(prompt, timeout=75):
+        def fake_llm(prompt, timeout=75, **_options):
             calls.append(prompt)
             index = len(calls)
             return True, json.dumps({"proposals": [
@@ -258,7 +277,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         text, _ = build_log()
         same = {"proposals": [create_proposal(index=0)]}
 
-        def fake_llm(prompt, timeout=75):
+        def fake_llm(prompt, timeout=75, **_options):
             return True, json.dumps(same, ensure_ascii=False), "fixture"
 
         # 走 server 的分析入口，source_key 才和真实链路一致。
@@ -289,7 +308,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         text, _ = build_log()
         attempts = []
 
-        def flaky(prompt, timeout=75):
+        def flaky(prompt, timeout=75, **_options):
             attempts.append(prompt)
             if len(attempts) == 1:
                 return False, "连接主力模型超时，请检查网络后重试。", ""
@@ -309,7 +328,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         text, _ = build_log()
         attempts = []
 
-        def always_timeout(prompt, timeout=75):
+        def always_timeout(prompt, timeout=75, **_options):
             attempts.append(prompt)
             return False, "连接主力模型超时，请检查网络后重试。", ""
 
@@ -328,7 +347,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         text, _ = build_log()
         attempts = []
 
-        def bad_config(prompt, timeout=75):
+        def bad_config(prompt, timeout=75, **_options):
             attempts.append(prompt)
             return False, "模型认证失败，请在设置中检查主力模型密钥。", ""
 
@@ -349,7 +368,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertGreaterEqual(chunks, 2)
         seen = []
 
-        def half_broken(prompt, timeout=75):
+        def half_broken(prompt, timeout=75, **_options):
             seen.append(prompt)
             # 第一片正常，其余片第一次成功；把第二片的前三次打成超时。
             if len(seen) in {2, 3, 4}:
@@ -447,7 +466,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         chunks = llm_service.split_log_chunks(text)
         self.assertGreaterEqual(len(chunks), 2)
 
-        def fake_llm(prompt, timeout=75):
+        def fake_llm(prompt, timeout=75, **_options):
             return True, json.dumps({"proposals": [create_proposal()]}, ensure_ascii=False), "fixture"
 
         with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
@@ -464,7 +483,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertGreaterEqual(chunks, 3)
         calls = []
 
-        def fake_llm(prompt, timeout=75):
+        def fake_llm(prompt, timeout=75, **_options):
             calls.append(prompt)
             if len(calls) == 2:
                 raise collect_deadline.CollectionTimeout(collect_deadline.TIMEOUT_DETAIL)
@@ -497,7 +516,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertGreater(chunks, llm_service.ANALYSIS_TIMEOUT_STREAK)
         calls = []
 
-        def slow(prompt, timeout=75):
+        def slow(prompt, timeout=75, **_options):
             calls.append(prompt)
             if len(calls) == 1:
                 return True, json.dumps({"proposals": [create_proposal()]}, ensure_ascii=False), "fixture"
@@ -535,7 +554,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         path = self._archive()
         calls = []
 
-        def fake_llm(prompt, timeout=75):
+        def fake_llm(prompt, timeout=75, **_options):
             calls.append(prompt)
             if len(calls) == 2:
                 raise collect_deadline.CollectionTimeout(collect_deadline.TIMEOUT_DETAIL)
@@ -572,6 +591,71 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
             code, body = self._analyze_via_handler(path)
         call.assert_not_called()
         self.assertEqual((code, body["status"]), (200, "success"))
+
+    # --- 13. 分片分析关掉推理：同样的候选，几十秒变成几秒 -------------------
+    def test_analysis_asks_the_model_not_to_reason(self):
+        text, _ = build_log()
+        seen = []
+
+        def fake_llm(prompt, timeout=75, **options):
+            seen.append(options)
+            return True, json.dumps({"proposals": [create_proposal()]}, ensure_ascii=False), "fixture"
+
+        with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
+            llm_service.analyze_text_to_proposals(text, "微信增量采集记录")
+
+        self.assertTrue(seen)
+        self.assertTrue(all(row.get("no_reasoning") for row in seen),
+                        "分片分析必须显式要求模型不要先推理")
+
+    def test_reasoning_switch_only_lands_in_the_payload_when_asked(self):
+        plain = llm_protocol.openai_payload("fixture-model", "prompt", None, None)
+        terse = llm_protocol.openai_payload("fixture-model", "prompt", None, None, no_reasoning=True)
+        self.assertNotIn(llm_protocol.NO_REASONING_FIELD, plain)
+        self.assertEqual(terse[llm_protocol.NO_REASONING_FIELD], "none")
+        self.assertEqual(terse["messages"], plain["messages"])
+
+    def test_endpoint_that_rejects_the_switch_is_retried_without_it(self):
+        payloads = []
+
+        def open_(request, timeout=None):
+            body = json.loads(request.data.decode())
+            payloads.append(body)
+            if llm_protocol.NO_REASONING_FIELD in body:
+                raise urllib.error.HTTPError(
+                    request.full_url, 400, "Bad Request", {},
+                    io.BytesIO(b'{"error":{"message":"unknown parameter: reasoning_effort"}}'))
+            return _FakeResponse({"choices": [{"message": {"content": '{"proposals": []}'}}]})
+
+        opener = Mock()
+        opener.open.side_effect = open_
+        with patch.object(onboarding, "provider_opener", return_value=opener):
+            ok, output, _ = llm_service.call_openai_compatible(
+                "prompt", "https://example.invalid/v1", "fixture-model", "synthetic-key", 30,
+                no_reasoning=True)
+
+        self.assertTrue(ok, output)
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual(payloads[0][llm_protocol.NO_REASONING_FIELD], "none")
+        self.assertNotIn(llm_protocol.NO_REASONING_FIELD, payloads[1])
+
+    def test_rejected_switch_is_not_retried_twice(self):
+        calls = []
+
+        def open_(request, timeout=None):
+            calls.append(json.loads(request.data.decode()))
+            raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {},
+                                         io.BytesIO(b'{"error":{"message":"unknown parameter"}}'))
+
+        opener = Mock()
+        opener.open.side_effect = open_
+        with patch.object(onboarding, "provider_opener", return_value=opener):
+            ok, _, _ = llm_service.call_openai_compatible(
+                "prompt", "https://example.invalid/v1", "fixture-model", "synthetic-key", 30,
+                no_reasoning=True)
+
+        self.assertFalse(ok)
+        self.assertEqual(len(calls), 2, "去掉开关只该重试一次，不能一直重试")
 
 
 if __name__ == "__main__":
