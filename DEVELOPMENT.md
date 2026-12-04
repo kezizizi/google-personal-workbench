@@ -147,7 +147,7 @@ Drive 只有一个根文件夹 `Personal_Workbench`（名称可被 `google.json`
 | `01_state/` | `<Data Dir>/01_state/` | `ACTIVE_PROJECTS.json` / `.md` | 随卡片变更异步同步 |
 | `02_inbox/wechat/` | 同上 `wechat/` | 微信主归档与附件索引 | 仅在开启「上传原文」时上传 |
 | `02_inbox/wechat/<子目录>/` | `02_inbox/wechat/<子目录>/` | 仅归档会话（如 `示例7`） | 跟随主归档上传 |
-| `02_inbox/attachments_inbox/` | `02_inbox/` 附件 | 采集到的附件原件 | 按配置上传 |
+| `02_inbox/attachments/` | 同上 `attachments/` | 采集到的附件原件（按日期分子目录） | 跟随主归档上传 |
 | `03_daily_briefs/` | `<Data Dir>/03_daily_briefs/` | 每日简报 | 本机保留，工作台不上传 |
 | `04_handoff/` | `<Data Dir>/04_handoff/` | `/api/handoff/save` 的 Agent 产出 | 上传（`handoff_folder`） |
 | `05_dispatch_logs/` | `<Data Dir>/05_dispatch_logs/` | 派单历史与 `dispatch_history.jsonl` | 上传，ID 记在 `05_dispatch_logs/_drive_ids.json` |

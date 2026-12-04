@@ -27,7 +27,7 @@ LAYOUT = {
     "state": "01_state",
     "inbox": "02_inbox",
     "wechat_inbox": "02_inbox/wechat",
-    "attachments_inbox": "02_inbox/attachments_inbox",
+    "attachments_inbox": "02_inbox/attachments",
     "briefs": "03_daily_briefs",
     "handoff": "04_handoff",
     "dispatch_logs": "05_dispatch_logs",
