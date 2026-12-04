@@ -13,8 +13,17 @@ A directed step-flow canvas attached to an Action Card that projects progress an
 _Avoid_: Workflow chart, DAG diagram
 
 **Schedule Source**:
-A local or remote calendar or task item shown in the 14-day timeline that can be promoted onto the board.
+A local or remote calendar event or task that can be linked to an Action Card through Board Promotion.
 _Avoid_: Event item, reminder
+
+**Import Candidate** (候选卡):
+A reviewable proposal extracted from imported text or WeChat messages to create a Schedule Source or append progress to an existing Action Card. The user may also designate a proposal as Ongoing Work.
+
+**Candidate Acceptance** (接纳):
+Applying an Import Candidate by creating its Schedule Source for the pending list. The source is available for subsequent Board Promotion.
+
+**Ongoing Work** (持续推进):
+A user-designated Import Candidate whose confirmation creates a local Action Card without an associated Schedule Source.
 
 **Board Promotion**:
 The explicit user-confirmed action of linking a Schedule Source to an Action Card without deleting or mutating the source on removal.

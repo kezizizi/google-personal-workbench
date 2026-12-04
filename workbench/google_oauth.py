@@ -163,7 +163,8 @@ def list_calendars(*, refresh=False, cached_only=False):
     def read():
         return [
             {"id": item["id"], "name": item.get("summaryOverride") or item.get("summary") or item["id"],
-             "color": item.get("backgroundColor") or "#0284C7"}
+             "color": item.get("backgroundColor") or "#0284C7",
+             "writable": item.get("accessRole") in {"owner", "writer"}}
             for item in list_items("calendar", "/users/me/calendarList")
             if item.get("id") and not item.get("deleted")
         ]

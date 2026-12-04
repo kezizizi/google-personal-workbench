@@ -10,7 +10,7 @@ import { Tabs } from "./ui/overlays";
 import { useToast } from "./ui/toast";
 import { Field, Notice, useAction } from "./shared";
 
-function DateTimeField({ label, value, dateOnly, optionalTime, timeZone, onChange }: {
+export function DateTimeField({ label, value, dateOnly, optionalTime, timeZone, onChange }: {
   label: string; value: string; dateOnly: boolean; optionalTime?: boolean; timeZone?: string; onChange: (value: string) => void;
 }) {
   const datePart = value.slice(0, 10);

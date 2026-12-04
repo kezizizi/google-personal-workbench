@@ -1,16 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPost } from "@/lib/api";
-import type { Overview, Project, Setup } from "@/lib/model";
+import type { Overview, Setup } from "@/lib/model";
 import { uiText } from "@/lib/utils";
-import { Badge, Button, Checkbox, ScrollArea, Textarea } from "./ui/controls";
+import { Badge, Button, Checkbox, Textarea } from "./ui/controls";
 import { Tabs } from "./ui/overlays";
 import { Notice, useAction } from "./shared";
 
 type Proposal = { summary?: string; name?: string; title?: string; goal?: string; kind?: string; project_id?: string };
-type Adoption = {
-  adopted: { id: string; summary: string }[]; adopted_indices: number[];
-  errors: string[]; created_projects: Project[]; updated_projects: Project[];
-};
 type Progress = { completed: number; total: number; failed: number; unit: string };
 type Stage = { stage: string; state: string; error_detail?: string; skip_reason?: string; progress?: Progress };
 type Run = { run_id: string; state: string; stage: string; stages: Stage[]; elapsed_seconds: number; error?: string;
@@ -27,7 +23,7 @@ type ArchiveAnalysis = {
   input_chars: number; analyzed_chars: number; archive_chars: number; truncated: boolean;
   excluded_sessions: number; unresolved_off_model_rules: number;
   chunk_failures: { chunk: number; reason: string; kind: string }[];
-  proposals: { summary: string; kind: string; mode: string; container_name: string;
+  proposals: { summary: string; kind: string; mode: string; category: string;
     due_at: string; start_at: string; goal: string }[];
 };
 type Landed = {
@@ -80,7 +76,7 @@ function landedRow(key: string, name: string, detail: string, card?: string) {
     <span className="block text-slate">{uiText(detail)}{card ? ` · 卡片 ${card}` : ""}</span>
   </li>;
 }
-function ArchiveDetailView({ detail }: { detail: ArchiveDetail }) {
+function ArchiveDetailView({ detail, overview }: { detail: ArchiveDetail; overview?: Overview }) {
   const { archive, analysis, landed } = detail;
   const applied = landed ? landed.created.length + landed.updated.length + landed.skipped.length + landed.failures.length : 0;
   return <article className="grid gap-3 rounded-node bg-secondary p-4">
@@ -103,7 +99,7 @@ function ArchiveDetailView({ detail }: { detail: ArchiveDetail }) {
         </ul>}
         {analysis.proposals.length ? <ul className="grid gap-1">{analysis.proposals.map((proposal, index) => <li key={index} className="rounded-input bg-card p-2 text-xs">
           <span className="font-medium">{uiText(proposal.summary)}</span>
-          <span className="block text-slate">{proposal.kind === "event" ? "日程" : "待办"} · {proposal.container_name || "未指定分类"}
+          <span className="block text-slate">{proposal.kind === "event" ? "活动" : proposal.kind === "task" ? "待办" : "类型待确认"} · {overview?.categories.find(category => category.id === proposal.category)?.name || "未指定分类"}
             {proposal.start_at ? ` · ${proposal.start_at}` : ""}{proposal.due_at ? ` · 截止 ${proposal.due_at}` : ""}
             {proposal.mode === "append" ? " · 追加到已有卡片" : ""}</span>
           {!!proposal.goal && <span className="block text-slate">{uiText(proposal.goal)}</span>}
@@ -113,15 +109,15 @@ function ArchiveDetailView({ detail }: { detail: ArchiveDetail }) {
     <section className="grid gap-1">
       <h3 className="text-xs font-medium text-slate">落地了什么</h3>
       {landed ? applied ? <>
-        <p className="text-xs text-slate">新建 {landed.new_count} 张 · 更新 {landed.updated_count} 张 · 跳过 {landed.skipped.length} 项{landed.failures.length ? ` · 失败 ${landed.failures.length} 项` : ""}{landed.generated_at ? ` · ${landed.generated_at}` : ""}</p>
+        <p className="text-xs text-slate">接纳 {landed.new_count} 项 · 更新 {landed.updated_count} 张卡 · 待审 {landed.skipped.length} 项{landed.failures.length ? ` · 失败 ${landed.failures.length} 项` : ""}{landed.generated_at ? ` · ${landed.generated_at}` : ""}</p>
         <ul className="grid gap-1">
           {landed.created.map((row, index) => landedRow(`created-${index}`, row.name || "未命名卡片", `新建${row.kind === "event" ? "日程" : "待办"}${row.due_at ? ` · 截止 ${row.due_at}` : ""}`, row.card_id))}
           {landed.updated.map((row, index) => landedRow(`updated-${index}`, row.name || row.card_id, `追加进展：${row.progress_line}`, row.card_id))}
           {landed.skipped.map((row, index) => landedRow(`skipped-${index}`, row.summary || "未命名候选", `跳过：${row.reason}`))}
           {landed.failures.map((row, index) => landedRow(`failed-${index}`, row.summary || `失败项 ${index + 1}`, `失败：${row.reason}`))}
         </ul>
-      </> : <p className="text-xs text-slate">这一轮没有需要落地的候选。</p>
-        : <p className="text-xs text-slate">没有自动落地记录。手动分析不会自动建卡，勾选后点「纳管所选」才会落到工作台。</p>}
+      </> : <p className="text-xs text-slate">这一轮没有自动处理候选。</p>
+        : <p className="text-xs text-slate">没有自动处理记录。可以在「候选卡」弹窗中审阅识别结果。</p>}
     </section>
   </article>;
 }
@@ -146,18 +142,15 @@ function RunSummary({ run }: { run: Run }) {
     {run.error && <Notice error>{run.error}</Notice>}
   </article>;
 }
-export function ImportPanel({ overview, setup, refresh, openSettings }: { overview?: Overview; setup?: Setup; refresh: () => Promise<void>; openSettings: () => void }) {
+export function ImportPanel({ overview, setup, refresh, openSettings, openCandidates }: { overview?: Overview; setup?: Setup; refresh: () => Promise<void>; openSettings: () => void; openCandidates: (message?: string) => void }) {
   const [tab, setTab] = useState("text");
   const [text, setText] = useState("");
-  const [proposals, setProposals] = useState<Proposal[]>([]);
-  const [selection, setSelection] = useState<number[]>([]);
   const [runs, setRuns] = useState<Runs>();
   const [runError, setRunError] = useState("");
   const [keepWatermark, setKeepWatermark] = useState(false);
   const [logs, setLogs] = useState<Log[]>();
   const [archive, setArchive] = useState("");
   const [message, setMessage] = useState("");
-  const [adoptionErrors, setAdoptionErrors] = useState<string[]>([]);
   const action = useAction();
   const analysisStart = useAction();
   const collectionStart = useAction();
@@ -192,12 +185,11 @@ export function ImportPanel({ overview, setup, refresh, openSettings }: { overvi
 
   function showAnalysis(result: Analysis) {
     const items = result.proposals || [];
-    setProposals(items);
-    setSelection(items.map((_, index) => index));
     const message = !result.ok ? result.error || "本次分析未完成，请检查模型设置后重试。" :
       result.status === "partial" ? `分析部分完成 · ${result.chunks?.failed ?? 0} 个分片失败 · 得到 ${items.length} 条提案` :
       items.length ? `分析完成 · 得到 ${items.length} 条提案` : "分析完成，没有发现可纳管的提案。";
     setAnalysisMessage(message);
+    if (result.ok && items.length) openCandidates(message);
     requestAnimationFrame(() => resultRef.current?.scrollIntoView({ block: "nearest" }));
   }
 
@@ -264,9 +256,9 @@ export function ImportPanel({ overview, setup, refresh, openSettings }: { overvi
           const chain = applied ? [
             applied.analyzed ? `分析 ${applied.chunks?.succeeded ?? 0}/${applied.chunks?.total ?? 0} 个分片` : "",
             applied.status === "failed" ? "自动落地失败" : "",
-            applied.new_count ? `自动新建 ${applied.new_count} 张卡` : "",
+            applied.new_count ? `自动接纳 ${applied.new_count} 项日程与待办` : "",
             applied.updated_count ? `更新 ${applied.updated_count} 张卡` : "",
-            applied.skipped_count ? `跳过 ${applied.skipped_count} 项` : "",
+            applied.skipped_count ? `${applied.skipped_count} 条候选待审` : "",
             applied.failures?.length ? `${applied.failures.length} 项失败` : "",
           ].filter(Boolean).join(" · ") : "";
           setMessage([typeof count === "number" ? `已归档 ${count} 条消息${watermark}${upload}` : "", chain, result?.error || result?.message].filter(Boolean).join("。") || "采集已结束，请查看采集记录。");
@@ -308,22 +300,17 @@ export function ImportPanel({ overview, setup, refresh, openSettings }: { overvi
     if (path) return analysisStart.run(async () => {
       setAnalysisMessage("");
       setJobError("");
-      setAdoptionErrors([]);
-      setProposals([]);
-      setSelection([]);
       const job = await apiPost<Job<Analysis>>("/api/wechat/analyze/start", { md_path: path }, AbortSignal.timeout(10000));
       sessionStorage.setItem("workbench-wechat-analysis", job.job_id);
       setAnalysis(job);
       if (job.state === "finished") showAnalysis(job.result ?? { ok: false });
     });
     return action.run(async () => {
-      setAdoptionErrors([]);
       const result = await apiPost<Analysis>("/api/llm/parse-text-proposals", { text: text.trim() });
       if (!result.ok) throw new Error(result.error || "本次分析未生成提案。");
       const items = result.proposals || [];
       setMessage(items.length ? "" : "没有发现可纳管的提案。");
-      setProposals(items);
-      setSelection(items.map((_, index) => index));
+      if (items.length) openCandidates();
     });
   }
   const collecting = collectionStart.busy || !!collectionId || !!runs?.active_runs.length;
@@ -334,20 +321,13 @@ export function ImportPanel({ overview, setup, refresh, openSettings }: { overvi
     onChange={value => {
       if (action.busy) return;
       setTab(value);
-      setProposals([]);
-      setSelection([]);
       setMessage("");
       setAnalysis(undefined);
       setAnalysisMessage("");
-      setAdoptionErrors([]);
     }}>
     <div className="grid gap-3">
       {(action.error || runError) && <Notice error>{(action.error || runError).includes("restricted") ? "该归档位于受保护子树，工作台无法分析。" : action.error || runError}</Notice>}
       {message && <Notice>{message}</Notice>}
-      {!!adoptionErrors.length && <div role="alert" className="rounded-input bg-clay-soft px-3 py-2 text-sm text-clay">
-        <p>纳管失败 {adoptionErrors.length} 项</p>
-        <ul className="list-disc pl-5">{adoptionErrors.map((error, index) => <li key={index}>{uiText(error)}</li>)}</ul>
-      </div>}
       {tab === "text" ? <>
         <Textarea rows={7} aria-label="待解析文本" placeholder="粘贴待整理的消息、会议纪要或笔记…" value={text} onChange={event => setText(event.target.value)} />
         <Button className="justify-self-start" disabled={action.busy || !text.trim()} onClick={() => void analyze()}>解析提案</Button>
@@ -430,32 +410,10 @@ export function ImportPanel({ overview, setup, refresh, openSettings }: { overvi
               }, log.filename)}>{archiveUpload.operation === log.filename ? "上传中…" : "补传 Drive"}</Button>}
             <Button size="sm" variant="secondary" onClick={() => void analyze(log.md_path)} disabled={analyzing}>{analysisLabel(log.md_path)}</Button>
           </div>
-          {detail?.archive.md_path === log.md_path && <div ref={detailRef}><ArchiveDetailView detail={detail} /></div>}
+          {detail?.archive.md_path === log.md_path && <div ref={detailRef}><ArchiveDetailView detail={detail} overview={overview} /></div>}
         </div>))}
         {detailLoad.error && <Notice error>{detailLoad.error}</Notice>}
         {analysisMessage && <div ref={resultRef} role="status"><Notice error={analysis?.result?.ok === false}>{analysisMessage}</Notice></div>}
-      </>}
-      {!!proposals.length && <>
-        <ScrollArea className="grid max-h-72 gap-2">{proposals.map((proposal, index) => <article key={index} className="grid gap-1 rounded-node bg-secondary p-3">
-          <Checkbox checked={selection.includes(index)} onChange={checked => {
-            if (!action.busy) setSelection(current => checked ? [...current, index] : current.filter(item => item !== index));
-          }}
-            label={proposal.summary || proposal.name || proposal.title || `提案 ${index + 1}`} />
-          {proposal.goal && <p className="text-sm text-slate">{proposal.goal}</p>}
-        </article>)}</ScrollArea>
-        <Button className="justify-self-start" disabled={action.busy || !selection.length} onClick={() => void action.run(async () => {
-          setAdoptionErrors([]);
-          setMessage("");
-          const picked = proposals.flatMap((_, index) => selection.includes(index) ? [index] : []);
-          const result = await apiPost<Adoption>("/api/wechat/adopt-proposals", { proposals: picked.map(index => proposals[index]) });
-          const succeeded = new Set(result.adopted_indices.map(index => picked[index]));
-          const remaining = proposals.map((proposal, index) => ({ proposal, index })).filter(({ index }) => !succeeded.has(index));
-          setProposals(remaining.map(({ proposal }) => proposal));
-          setSelection(remaining.flatMap(({ index }, nextIndex) => selection.includes(index) ? [nextIndex] : []));
-          setAdoptionErrors(result.errors);
-          setMessage(result.adopted.length ? `已纳管 ${result.adopted.length} 项 · 新建 ${result.created_projects.length} 张卡 · 更新 ${result.updated_projects.length} 张卡` : "");
-          if (result.adopted.length) await refresh();
-        })}>纳管所选 {selection.length} 项</Button>
       </>}
     </div>
   </Tabs>;
