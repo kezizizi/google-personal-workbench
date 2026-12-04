@@ -220,9 +220,13 @@ Drive 关闭后，以下数据只写 `Data Dir`，不读不写 Drive：
 - 阶段至少覆盖：准备、会话发现、历史拉取、归档、附件、隔离会话、上传（仅 Drive 开启）、绑定、水位线、分析、自动落地、简报。
 - `GET /api/wechat/collect/status?limit=N` 返回活跃轮次与最近 N 次结束轮次，N 的上限为 20。活跃轮次的 `finished_at` 为 `null`。终态包含结束时间，`artifact_paths` 仅列出本轮允许公开的归档目录相对路径。
 - 手动采集及其别名在开关关闭时返回 `403 wechat_collect_disabled`，工具配置无效时返回 `400 wechat_cli_unavailable`，进程锁或文件锁被占用时返回 `409 wechat_collect_busy`。拒绝请求不会创建轮次或推进水位线。
+- 界面走异步入口：`POST /api/wechat/collect/start` 与 `POST /api/wechat/analyze/start` 立即返回 `202` 与任务 ID，进度和结果从 `GET /api/wechat/jobs/<id>` 读取；任务 ID 同时是采集轮次 ID，只有采集任务写运行态 journal，分析任务不写。准入失败在上述异步入口同样返回 `202`，错误码落在任务回执里。任务回执保留 3600 秒、最多 20 条。
+- 普通消息归档上传到用户自己选择的 Drive 目录：该目录必须可写且属于本人「我的云端硬盘」。上传结果不确定时可按同一 Drive 文件 ID 重试（`POST /api/wechat/drive/retry`）。本地归档与水位线的成功不依赖上传成功。
 - 整轮执行期限为 30 分钟，涵盖自动分析、落地与简报。超时会终止活跃 CLI 进程树，将轮次持久化为 `interrupted` 并释放锁。手动请求返回 `504 wechat_collect_timeout`。
 - 轮次和阶段记录稳定的 `error_code` 与脱敏后的 `error_detail`。GET 对崩溃进程只读投影为 `interrupted`，由下一个锁持有者补记终态。
-- 受保护会话子树使用归档根目录下的有效相对路径。受保护路径及重解析点禁止作为隔离归档写入目标。状态查询和回执读取遵循同样的路径边界。
+- 受保护会话子树使用归档根目录下的有效相对路径。受保护路径及重解析点禁止作为隔离归档写入目标；唯一的例外是默认的仅归档子树 `_archive_only` 本身，它既是受保护子树，也是采集器写入仅归档会话的位置。状态查询和回执读取遵循同样的路径边界。
+- 最近一轮的水位线推进可在归档锁内撤销（`POST /api/wechat/collect/undo-watermark`），需要同时匹配轮次 ID 与当前水位线端点，已落盘的归档和被应用的结果不受影响。
+- 附件阶段读取某个会话附件历史失败时，只损失该会话的附件，不阻塞水位线推进，失败原因记入该轮结果。
 - 自动落地在逐项失败或缺失结果时记录 `partial`。账本写入失败时保留已写回执并继续生成简报，重试以卡片的 `applied_keys` 去重。
 
 详见[微信采集运行态接口](wechat-collect-status.md)。
@@ -240,7 +244,7 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 - 看板：`/api/overview`、`/api/projects/upsert`、`/api/categories/upsert`；
 - 日程：`/api/schedules/create`、`/api/local-schedules/upsert`、`/api/tasks/complete`、`/api/source/update`、`/api/source/delete`；
 - 简报与助手：`/api/brief/refresh`、`/api/llm/chat`、`/api/llm/chat/history`、`/api/memory`；
-- 微信：`/api/wechat/collect`、`/api/wechat/collect/status`、`/api/wechat/recent-logs`；
+- 微信：`/api/wechat/collect`、`/api/wechat/collect/start`、`/api/wechat/collect/status`、`/api/wechat/collect/undo-watermark`、`/api/wechat/recent-logs`、`/api/wechat/sessions`、`/api/wechat/jobs/<id>`、`/api/wechat/analyze-proposals`、`/api/wechat/analyze/start`、`/api/wechat/adopt-proposals`、`/api/wechat/drive/folder`、`/api/wechat/drive/retry`；
 - 安装/生态：`/api/setup`、`/api/settings`、`/api/setup/google`、`/api/setup/schedule`、`/api/setup/google-preferences`；
 - 派单：`/api/dispatch/*`、`/api/sessions/*`、`/api/waves/*`、`/ws/*`；
 - 健康：`/api/health`。

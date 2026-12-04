@@ -684,7 +684,7 @@ def collect_attachments_for_tiers(
     end_str: str,
     limit: int,
     att_cfg: Dict[str, Any],
-    errors: List[str],
+    warnings: List[str],
     *,
     track_progress: bool = True,
 ) -> List[Dict[str, Any]]:
@@ -709,8 +709,11 @@ def collect_attachments_for_tiers(
             media_res = fetch_chat_history(cli_path, r.get("session_id", r["chat"]),
                                            start_str, end_str, limit, with_media=True)
             if not media_res["ok"]:
+                # A media read failure only loses this session's attachments; the
+                # messages themselves already landed. Counting it as a hard error
+                # would freeze the watermark and replay the same window forever.
                 detail = redact_error(media_res.get("error"), private=(r["chat"],)) or "读取附件历史失败"
-                errors.append(detail)
+                warnings.append(detail)
                 if track_progress:
                     runtime.advance(failed=True, error_detail=detail)
                 continue
@@ -1116,6 +1119,7 @@ def _run_collection(args: argparse.Namespace) -> int:
         runtime.mark_usable()
 
     att_cfg = cfg.get("attachments", {})
+    attachment_warnings: List[str] = []
     att_records = collect_attachments_for_tiers(
         cli_path=cli_path,
         tiers=tiers,
@@ -1123,7 +1127,7 @@ def _run_collection(args: argparse.Namespace) -> int:
         end_str=end_str,
         limit=limit,
         att_cfg=att_cfg,
-        errors=errors,
+        warnings=attachment_warnings,
     )
     att_md_path: Optional[Path] = None
     if att_records:
@@ -1146,11 +1150,12 @@ def _run_collection(args: argparse.Namespace) -> int:
         checkpoint()
         atomic_write_text(iso_md, render_isolated_markdown(window_meta, iso_res))
         previous_errors = len(errors)
+        previous_warnings = len(attachment_warnings)
         local_attachments = []
         if iso_res["ok"] and any("[文件]" in message for message in iso_res["messages"]):
             local_attachments = collect_attachments_for_tiers(
                 cli_path, [("仅归档", [iso_res])], start_str, end_str, iso_limit,
-                att_cfg, errors, track_progress=False)
+                att_cfg, attachment_warnings, track_progress=False)
         for attachment in local_attachments:
             if attachment["eligible"]:
                 folder = resolve_wechat_child(INBOX_DIR, f"{sub}/{stamp}_isolated_{index}_files")
@@ -1161,8 +1166,11 @@ def _run_collection(args: argparse.Namespace) -> int:
                 shutil.copyfile(source, target)
                 attachment["local_path"] = str(target)
         atomic_write_json(iso_json, {"window": window_meta, "result": iso_res, "attachments": local_attachments})
-        runtime.advance(failed=not iso_res["ok"] or len(errors) > previous_errors,
-                        error_detail=iso_res.get("error") or (errors[-1] if len(errors) > previous_errors else None))
+        runtime.advance(failed=not iso_res["ok"] or len(errors) > previous_errors
+                        or len(attachment_warnings) > previous_warnings,
+                        error_detail=iso_res.get("error")
+                        or (attachment_warnings[-1] if len(attachment_warnings) > previous_warnings
+                            else (errors[-1] if len(errors) > previous_errors else None)))
         if iso_res["ok"]:
             runtime.mark_usable()
         isolated_outputs.append({
@@ -1357,6 +1365,7 @@ def _run_collection(args: argparse.Namespace) -> int:
         },
         "isolated_outputs": isolated_outputs,
         "binding_summary": binding_summary,
+        "attachment_warnings": attachment_warnings,
         "errors_count": len(errors),
         "md_path": str(md_path),
         "json_path": str(json_path),

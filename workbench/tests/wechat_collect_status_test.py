@@ -112,7 +112,7 @@ class CollectionStatusTests(unittest.TestCase):
         self.assertTrue(collect.call_args.kwargs["since_last"])
         self.assertTrue(collect.call_args.kwargs["no_advance"])
 
-    def test_attachment_history_failure_keeps_watermark(self):
+    def test_attachment_history_failure_keeps_messages_and_advances_watermark(self):
         cfg = onboarding.wechat_config_path()
         cfg.write_text(json.dumps({
             "enabled": True, "cli_path": sys.executable, "sessions": ["sample"],
@@ -130,9 +130,11 @@ class CollectionStatusTests(unittest.TestCase):
         with (patch.object(collector, "fetch_chat_history", side_effect=fetch),
               patch.object(onboarding, "DRIVE_ENABLED", False)):
             result = onboarding.collect_wechat(allow_in_test=True, no_bind=True, since_last=True)
-        self.assertEqual(result.code, 1)
-        self.assertFalse(result.payload["watermark_advanced"])
-        self.assertEqual(watermark.read_text(encoding="utf-8"), original)
+        self.assertEqual(result.code, 0, result.error)
+        self.assertTrue(result.payload["watermark_advanced"])
+        self.assertEqual(len(result.payload["attachment_warnings"]), 1)
+        self.assertNotEqual(json.loads(watermark.read_text(encoding="utf-8"))["last_end_time"],
+                            "2026-12-02 11:37:14")
 
     def test_collection_run_rejects_admission_before_creating_a_journal(self):
         cfg = self.root / "admission.json"
@@ -889,6 +891,28 @@ class CollectionStatusTests(unittest.TestCase):
             result = onboarding.collect_wechat(allow_in_test=True)
             self.assertEqual(result.code, 0, result.error)
             upload.assert_called_once_with(Path(result.payload["md_path"]), "new-folder")
+
+    def test_drive_destination_must_be_owned_by_the_user(self):
+        folder = {"id": "mine", "name": "微信归档", "mimeType": "application/vnd.google-apps.folder",
+                  "trashed": False, "ownedByMe": True, "capabilities": {"canAddChildren": True}}
+        with (patch.object(wechat_drive.google_oauth, "available", return_value=True),
+              patch.object(wechat_drive.google_oauth, "call", return_value=folder) as call):
+            self.assertEqual(wechat_drive.choose_folder("mine"), {"id": "mine", "name": "微信归档"})
+        self.assertIn("ownedByMe", call.call_args.args[3]["fields"])
+
+        legacy = {key: value for key, value in folder.items() if key != "ownedByMe"}
+        legacy["owners"] = [{"me": True}]
+        with (patch.object(wechat_drive.google_oauth, "available", return_value=True),
+              patch.object(wechat_drive.google_oauth, "call", return_value=legacy)):
+            self.assertEqual(wechat_drive.choose_folder("mine")["id"], "mine")
+
+        for not_mine in ({**folder, "ownedByMe": False},
+                         {**legacy, "owners": [{"me": False}]},
+                         {key: value for key, value in folder.items() if key != "ownedByMe"}):
+            with (patch.object(wechat_drive.google_oauth, "available", return_value=True),
+                  patch.object(wechat_drive.google_oauth, "call", return_value=not_mine)):
+                with self.assertRaisesRegex(ValueError, "我的云端硬盘"):
+                    wechat_drive.choose_folder("shared")
 
     def test_watermark_undo_restores_previous_only_for_latest_run(self):
         self.inbox.mkdir(parents=True, exist_ok=True)

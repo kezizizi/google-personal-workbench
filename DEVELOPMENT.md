@@ -88,6 +88,9 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | [google_sync.py](workbench/google_sync.py) | `fetch_google_data`, `sync_projects_to_drive_async`, `sync_dispatch_logs_to_drive_async`, `sync_source_back_async` | 聚合 14 天日程与 Tasks、双向写回、Drive 同步与 `05_dispatch_logs` 自动建目录同步 |
 | [llm_service.py](workbench/llm_service.py) | `call_gemini_cli`, `call_gemini_rest_api`, `call_coding_plan_api`, `prefilter_skills`, `analyze_text_to_proposals` | 统一 LLM 入口（Gemini REST 失败自动切换 Bohrium Coding Plan）、Skills 两阶段初筛（最多 14 个）、微信/粘贴文本拆卡 |
 | [attachment_binder.py](workbench/attachment_binder.py) | `run_binding`, `decide`, `parse_binding_response`, `list_binding_entries`, `apply_manual_binding` | 采集文件 → 事务卡 LLM 自动绑定：置信度判定、幂等台账、人工补绑 |
+| [wechat_collect_runtime.py](workbench/wechat_collect_runtime.py) | `run_collection`, `track`, `begin`, `advance`, `status`, `acquire_archive_lock` | 微信采集的准入、轮次 journal、阶段进度与归档锁；`ADMISSION_ERRORS` 定义准入错误码 |
+| [wechat_jobs.py](workbench/wechat_jobs.py) | `start`, `status`, `progress` | 手动采集与分析的短任务：即时返回 `202`，后台线程执行，回执保留 `_RESULT_SECONDS`（3600 秒）或最多 20 条 |
+| [wechat_drive.py](workbench/wechat_drive.py) | `choose_folder`, `upload`, `uploaded`, `archive_folder` | 普通微信归档的 Drive 目的地校验（必须可写且属于本人「我的云端硬盘」）与可重试上传 |
 | [system_picker.py](workbench/system_picker.py) | `pick_folder_dialog`, `pick_files_dialog`, `open_in_explorer` | Loopback 限定的 Windows 原生文件夹/多文件选择框及资源管理器定位 |
 | [server.py](workbench/server.py) | `WorkbenchHandler`, `build_overview`, `_normalize_iso_datetime` | HTTP 静态资源托管与全部 REST API 路由 |
 
@@ -126,6 +129,8 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | :--- | :--- |
 | `/api/wechat/recent-logs` | 获取最近 5 份非隔离区微信增量日志路径 |
 | `/api/wechat/collect/status?limit=N` | 只读查询微信采集运行态及最近结束的轮次，默认 10 条、最多 20 条，见 [接口契约](docs/wechat-collect-status.md) |
+| `/api/wechat/sessions` | 列出本机微信会话（`id`、`name`），供消息来源里选固定会话或按 ID 配置规则 |
+| `/api/wechat/jobs/<id>` | 读取手动采集／分析任务的回执：`state`、`progress`、`status` 与 `result`；任务过期或不认识时回 `404` |
 | `/api/attachments/bindings?status=pending,unmatched|all` | 读取文件→事务卡绑定台账（含状态计数、最近 run 记录与卡片名映射），供后续拖拽面板使用 |
 | `/api/dispatch/history?project_id=...` | 查询全局或指定卡片的派单历史 |
 | `/api/sessions`、`/api/waves` | 本机派单会话、分阶段执行和 Steward 审阅，见[后端接口文档](docs/api-dispatch-v2.md) |
@@ -137,7 +142,12 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | `/api/categories/upsert` | 新增或重命名所属分类 |
 | `/api/source/update` | 修改左栏日程或 Google Task（标题、时间、地点、四段备注），同步回写绑定卡片 |
 | `/api/tasks/complete` | 勾选完成 Google Task 并联动更新绑定卡片 |
-| `/api/wechat/collect`、`/api/collect/wechat` | 加锁执行微信增量采集及适用的自动后续流程 |
+| `/api/wechat/collect`、`/api/collect/wechat` | 加锁执行微信增量采集及适用的自动后续流程，同步返回完整执行响应 |
+| `/api/wechat/collect/start` | 手动采集的异步入口：立即返回 `202` 与任务 ID（同时是本轮采集 ID），准入失败在回执里呈现 |
+| `/api/wechat/collect/undo-watermark` | 在归档锁内撤销最近一轮的水位线推进，回 `200 {end}` 或 `409` |
+| `/api/wechat/drive/folder` | 设置普通归档的 Drive 目的地，回 `200 {folder}`；目录不可用回 `400`，Drive 无法确认回 `502` |
+| `/api/wechat/drive/retry` | 对上一轮未确认的归档上传用同一 Drive 文件 ID 重试 |
+| `/api/wechat/analyze/start` | 分析既有普通归档的异步入口，立即返回 `202`，进度从 `/api/wechat/jobs/<id>` 读取；不启动采集 |
 | `/api/wechat/analyze-proposals` | 用 LLM 分析指定微信增量 `.md`，输出新建或追加（`mode: "append"`）候选卡 |
 | `/api/llm/parse-text-proposals` | 粘贴任意通知/聊天文本由 LLM 拆出候选卡 |
 | `/api/wechat/adopt-proposals` | 采纳候选卡，批量创建日历/Task 或追加至已有卡片 |
