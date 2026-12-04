@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfoNotFoundError
 
 # Keep direct launches from creating Python cache files in the source checkout.
 if __name__ == "__main__":
@@ -1942,7 +1943,9 @@ def _brief_context(now):
     inject_local_schedules(events, tasks_data, today=now.date())
     events = _brief_events(events, now.date())
     cal_snip = [f"{e.get('date')} {e.get('time_label')} [{e.get('cal_name')}] {e.get('summary')}" for e in events[:20]]
-    task_snip = [f"[{t.get('bucket')}] {t.get('list_title')}: {t.get('summary')} (due={t.get('due_date') or '无'})" for t in tasks_data.get("items", [])[:25]]
+    task_snip = [f"[{t.get('bucket')}] {t.get('list_title')}: {t.get('summary')} (due={t.get('due_date') or '无'})"
+                 for t in tasks_data.get("items", [])
+                 if t.get("status") not in {"completed", "done"}][:25]
 
     return active_cards, events, tasks_data, cal_snip, task_snip, _latest_wechat_excerpt()
 
@@ -2038,7 +2041,8 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
 
     today = now.date().isoformat()
     last = (now.date() + dt.timedelta(days=2)).isoformat()
-    tasks = tasks_data.get("items", [])
+    tasks = [task for task in tasks_data.get("items", [])
+             if task.get("status") not in {"completed", "done"}]
     upcoming = [task for task in tasks if today <= (task.get("due_date") or "") <= last][:10]
     overdue = [task for task in tasks if (date := task.get("due_date")) and date < today][:10]
     agenda = [f"- {e.get('date')} {e.get('time_label')} [{e.get('cal_name')}] {e.get('summary')}"
@@ -3518,8 +3522,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             else:
                 result = save_step(action, body)
             self.send_json(200, {"ok": True, **result})
-        except (ValueError, TypeError, AttributeError, OSError, KeyError):
-            self.send_json(400, {"error": "操作失败。请核对配置、服务授权或网络连接。"})
+        except (ValueError, TypeError, AttributeError, OSError, KeyError, ZoneInfoNotFoundError) as exc:
+            LOGGER.warning("Installation request failed (%s): %s: %s", path, type(exc).__name__, exc)
+            if isinstance(exc, ZoneInfoNotFoundError):
+                message = "未知时区，请从下拉列表选择有效时区。"
+            elif isinstance(exc, ValueError) and str(exc).strip():
+                message = str(exc)
+            else:
+                message = "操作失败。请核对配置、服务授权或网络连接。"
+            self.send_json(400, {"error": message})
         except Exception:
             LOGGER.exception("Installation request failed: %s", path)
             self.send_json(500, {"error": "操作失败，请查看工作台日志。"})

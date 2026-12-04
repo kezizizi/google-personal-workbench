@@ -26,10 +26,11 @@ import sys
 import time
 import types
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest.mock import call, patch
 from urllib.error import HTTPError
+from zoneinfo import ZoneInfoNotFoundError
 
 if __package__:
     from .workspace_temp import temp_directory
@@ -46,6 +47,7 @@ import google_sync  # noqa: E402
 import onboarding  # noqa: E402
 import server  # noqa: E402
 import storage  # noqa: E402
+from scripts import gtasks_cli  # noqa: E402
 
 UTC = dt.timezone.utc
 
@@ -232,6 +234,126 @@ class TasksOAuthTests(unittest.TestCase):
         self.assertEqual(captured[0]["showCompleted"], "false")
         self.assertNotIn("showHidden", captured[0])
         self.assertNotIn("updatedMin", captured[0])
+
+
+class CompletedTaskTests(unittest.TestCase):
+    def test_upcoming_keeps_completed_tasks_out_of_active_buckets(self):
+        completed = {
+            "id": "t-done", "title": "已完成的旧任务", "status": "completed",
+            "due": "2020-01-01T00:00:00.000Z", "completed": "2020-01-02T00:00:00.000Z",
+            "updated": "2020-01-02T00:00:00.000Z",
+        }
+        active = {
+            "id": "t-open", "title": "仍未完成", "status": "needsAction",
+            "due": "2020-01-01T00:00:00.000Z", "updated": "2020-01-02T00:00:00.000Z",
+        }
+
+        with patch.object(google_oauth, "list_tasklists",
+                          return_value=[{"id": "L1", "title": "工作"}]), \
+                patch.object(google_oauth, "list_items", return_value=[completed, active]):
+            result = google_oauth.tasks(["upcoming", "--days", "14", "--show-completed"])
+
+        self.assertEqual([row["id"] for row in result["buckets"]["completed"]], ["t-done"])
+        self.assertEqual([row["id"] for row in result["buckets"]["overdue"]], ["t-open"])
+        self.assertNotIn("t-done", result["buckets"]["overdue"])
+        self.assertEqual(result["buckets"]["completed"][0]["status"], "completed")
+        self.assertEqual(result["buckets"]["completed"][0]["completed"], "2020-01-02T00:00:00.000Z")
+        self.assertEqual(result["buckets"]["completed"][0]["updated"], "2020-01-02T00:00:00.000Z")
+
+    def test_recompute_and_cache_normalization_ignore_completed_tasks(self):
+        items = [
+            {"id": "done", "status": "completed", "bucket": "overdue"},
+            {"id": "open", "status": "needsAction", "bucket": "today"},
+            {"id": "old", "status": "needsAction", "bucket": "within_7d"},
+        ]
+        self.assertEqual(google_sync._recompute_task_counts(items),
+                         {"overdue": 0, "today": 1, "next_48h": 0, "within_7d": 1,
+                          "within_14d": 0, "no_due": 0})
+        normalized = google_sync._normalize_task_items(items)
+        self.assertEqual(normalized[0]["bucket"], "completed")
+
+        with temp_directory() as root:
+            cache_path = root / "remote_cache.json"
+            cache_path.write_text(json.dumps({"google": {"tasks_data": {
+                "counts": {"overdue": 1},
+                "items": [{"id": "done", "status": "completed", "bucket": "overdue"}],
+            }}}), encoding="utf-8")
+            cache = {"tasks_data": {"counts": {}, "items": []}}
+            with patch.object(google_sync, "REMOTE_CACHE_JSON", cache_path), \
+                    patch.object(google_sync, "TEST_MODE", False), \
+                    patch.object(google_sync, "GOOGLE_CACHE", cache):
+                google_sync.load_remote_cache_from_disk()
+            self.assertEqual(cache["tasks_data"]["items"][0]["bucket"], "completed")
+            self.assertEqual(cache["tasks_data"]["counts"]["overdue"], 0)
+
+
+class GtasksCliCompletedTests(unittest.TestCase):
+    def test_upcoming_show_completed_uses_completed_bucket_and_reports_status(self):
+        tasklist = {"id": "L1", "title": "工作"}
+        tasks = [
+            {"id": "done", "title": "旧任务", "status": "completed",
+             "due": "2020-01-01T00:00:00.000Z", "completed": "2020-01-02T00:00:00.000Z",
+             "updated": "2020-01-02T00:00:00.000Z"},
+            {"id": "open", "title": "逾期任务", "status": "needsAction",
+             "due": "2020-01-01T00:00:00.000Z", "updated": "2020-01-02T00:00:00.000Z"},
+        ]
+        output = io.StringIO()
+        with patch.object(gtasks_cli, "get_valid_access_token", return_value="token"), \
+                patch.object(gtasks_cli, "fetch_tasklists", return_value=[tasklist]), \
+                patch.object(gtasks_cli, "_fetch_lists_tasks_parallel",
+                             return_value=[(tasklist, tasks)]), \
+                redirect_stdout(output):
+            rc = gtasks_cli.cmd_upcoming(Path("."), 14, True, True, show_completed=True)
+        self.assertEqual(rc, 0)
+        payload = json.loads(output.getvalue())
+        self.assertEqual([row["id"] for row in payload["buckets"]["completed"]], ["done"])
+        self.assertEqual([row["id"] for row in payload["buckets"]["overdue"]], ["open"])
+        self.assertNotIn("done", [row["id"] for row in payload["buckets"]["overdue"]])
+        row = payload["buckets"]["completed"][0]
+        self.assertEqual(row["status"], "completed")
+        self.assertEqual(row["completed"], "2020-01-02T00:00:00.000Z")
+        self.assertEqual(row["updated"], "2020-01-02T00:00:00.000Z")
+
+
+class OnboardingTimezoneTests(unittest.TestCase):
+    def test_settings_exposes_saved_time_zone(self):
+        with temp_directory() as root, \
+                patch.object(onboarding, "SETTINGS", root / "onboarding.json"), \
+                patch.object(onboarding, "WORKBENCH_CONFIG", {"time_zone": "Asia/Shanghai"}):
+            self.assertEqual(onboarding.settings(include_env=False)["time_zone"], "Asia/Shanghai")
+
+    def test_invalid_time_zone_returns_readable_value_error(self):
+        with temp_directory() as root, \
+                patch.object(onboarding, "SETTINGS", root / "onboarding.json"), \
+                patch.object(onboarding, "WORKBENCH_CONFIG", {"time_zone": "auto"}):
+            with self.assertRaisesRegex(ValueError, "请选择有效时区。"):
+                onboarding.save_step("timezone", {"time_zone": "Mars/Olympus"})
+
+
+class InstallationRequestErrorTests(unittest.TestCase):
+    class Handler:
+        sent = ()
+
+        def send_json(self, code, body):
+            self.sent = (code, body)
+
+    def _handle(self, error):
+        handler = self.Handler()
+        with patch.object(server, "save_step", side_effect=error):
+            server.WorkbenchHandler.handle_installation_request(handler, "/api/setup/timezone", {})
+        return handler.sent
+
+    def test_value_error_is_returned_to_the_user(self):
+        self.assertEqual(self._handle(ValueError("请选择有效时区。")),
+                         (400, {"error": "请选择有效时区。"}))
+
+    def test_zoneinfo_not_found_error_has_a_readable_message(self):
+        self.assertEqual(self._handle(ZoneInfoNotFoundError("No time zone found with key Mars/Olympus")),
+                         (400, {"error": "未知时区，请从下拉列表选择有效时区。"}))
+
+    def test_empty_validation_message_falls_back(self):
+        self.assertEqual(self._handle(ValueError("")),
+                         (400, {"error": "操作失败。请核对配置、服务授权或网络连接。"}))
 
 
 class DriveOAuthTests(unittest.TestCase):

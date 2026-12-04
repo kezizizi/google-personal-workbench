@@ -29,6 +29,7 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
         "enabled": False, "cli_path": "", "sessions": [],
         "exclude_group_keywords": [], "protected_subtrees": [],
         "attachments": {"enabled": False, "max_mb": 20},
+        "drive_folders": {},
         "schedule_mode": "manual", "interval_hours": 2, "fixed_times": [],
     },
     "tools.json": {
@@ -253,6 +254,13 @@ def _validate(name: str, value: Any, data_dir: Path) -> Dict[str, Any]:
             raise ConfigError("wechat.json: attachments.enabled must be a boolean")
         if not isinstance(attachments.get("max_mb"), int) or not 1 <= attachments["max_mb"] <= 500:
             raise ConfigError("wechat.json: attachments.max_mb must be from 1 to 500")
+        drive_folders = merged.get("drive_folders")
+        if not isinstance(drive_folders, dict):
+            raise ConfigError("wechat.json: drive_folders must be an object")
+        for key, value in drive_folders.items():
+            if not isinstance(value, str):
+                raise ConfigError(f"wechat.json: drive_folders.{key} must be a string")
+        merged["drive_folders"] = {key: value.strip() for key, value in drive_folders.items() if value.strip()}
         merged["cli_path"] = _expand_path(merged["cli_path"], data_dir) if merged["cli_path"] else ""
     elif name == "tools.json":
         if not isinstance(merged["agent_cli"], dict) or not all(isinstance(v, str) for v in merged["agent_cli"].values()):
@@ -529,6 +537,15 @@ def _wechat_import(current: Dict[str, Any], legacy: Any) -> Dict[str, Any]:
         if legacy_max is not None and attachments["max_mb"] == DEFAULTS["wechat.json"]["attachments"]["max_mb"]:
             attachments["max_mb"] = _wechat_max_mb(legacy_max)
     merged["attachments"] = attachments
+    legacy_folders = legacy.get("drive_folders")
+    if isinstance(legacy_folders, dict):
+        folders = dict(merged.get("drive_folders")) if isinstance(merged.get("drive_folders"), dict) else {}
+        for key in ("wechat_inbox", "attachments_inbox"):
+            value = legacy_folders.get(key)
+            if isinstance(value, str) and value.strip() and not str(folders.get(key) or "").strip():
+                folders[key] = value.strip()
+        if folders:
+            merged["drive_folders"] = folders
     if not merged.get("enabled") and (str(merged.get("cli_path") or "").strip() or merged.get("sessions")):
         merged["enabled"] = True
     return merged

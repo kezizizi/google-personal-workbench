@@ -14,6 +14,19 @@ const tabs = [{ value: "messages", label: "消息来源" }, { value: "ai", label
   { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }];
 type Report = Record<string, unknown>;
 type InstalledTool = { label?: string; command?: string; path?: string };
+const timeZones = [
+  { value: "auto", label: "自动跟随浏览器时区" },
+  { value: "Asia/Shanghai", label: "Asia/Shanghai（中国标准时间）" },
+  { value: "Asia/Tokyo", label: "Asia/Tokyo（日本标准时间）" },
+  { value: "Asia/Singapore", label: "Asia/Singapore（新加坡时间）" },
+  { value: "Asia/Hong_Kong", label: "Asia/Hong_Kong（香港时间）" },
+  { value: "UTC", label: "UTC（协调世界时）" },
+  { value: "America/Los_Angeles", label: "America/Los_Angeles（美国太平洋时间）" },
+  { value: "America/New_York", label: "America/New_York（美国东部时间）" },
+  { value: "Europe/London", label: "Europe/London（英国时间）" },
+  { value: "Europe/Paris", label: "Europe/Paris（中欧时间）" },
+  { value: "Australia/Sydney", label: "Australia/Sydney（悉尼时间）" },
+];
 
 function HumanReport({ data, onGoLegacy, onOverwriteSkill }: { data: Report; onGoLegacy?: () => void; onOverwriteSkill?: () => void }) {
   const installed = Array.isArray(data.installed) ? (data.installed as InstalledTool[]) : null;
@@ -164,7 +177,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
     return ["09:00", "21:00"];
   });
   const [automation, setAutomation] = useState(!!setup?.settings.wechat_automation);
-  const [timezone, setTimezone] = useState(setup?.settings.time_zone || "auto");
+  const [timezone, setTimezone] = useState(setup?.settings.time_zone || setup?.time_zone || "auto");
   const [briefMode, setBriefMode] = useState(setup?.settings.brief_mode || "daily");
   const [briefTime, setBriefTime] = useState(setup?.settings.brief_time || "09:00");
   const [model, setModel] = useState(setup?.settings.builtin_model || "");
@@ -344,7 +357,10 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
         <Button variant="secondary" disabled={action.busy} onClick={() => void post("setup/install-skill", {}, true)}>安装工作台技能</Button>
       </div>}
       {tab === "time" && <>
-        <Field label="时区"><Input value={timezone} placeholder="auto" onChange={event => setTimezone(event.target.value)} /></Field>
+        <Field label="时区"><Select value={timezone} onChange={event => setTimezone(event.target.value)}>
+          {timeZones.map(zone => <option value={zone.value} key={zone.value}>{zone.label}</option>)}
+          {timezone && !timeZones.some(zone => zone.value === timezone) && <option value={timezone}>{timezone}（当前值）</option>}
+        </Select></Field>
         <Button className="justify-self-start" disabled={action.busy || !timezone.trim()} onClick={() => void post("setup/timezone", {
           time_zone: timezone.trim(), browser_time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         })}>保存时区</Button>

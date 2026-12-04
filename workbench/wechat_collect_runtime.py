@@ -405,6 +405,19 @@ def complete(state="success", *, error_detail=None):
     run.save()
 
 
+def skip(stage, *, reason=None):
+    """Start and immediately close a stage as skipped without failing the run."""
+    run = _CURRENT.get()
+    if run is None:
+        begin(stage)
+        return
+    if run.stage["stage"] != stage or run.stage["state"] != "running":
+        begin(stage)
+    if reason:
+        logging.getLogger(__name__).info("Skipped WeChat stage %s: %s", stage, reason)
+    complete("skipped")
+
+
 def mark_usable():
     checkpoint()
     run = _CURRENT.get()
