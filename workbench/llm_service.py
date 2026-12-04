@@ -46,8 +46,9 @@ from collect_deadline import CollectionTimeout, call_transport, checkpoint, rema
 from wechat_diagnostics import redact_error
 import wechat_collect_runtime as collect_runtime
 from llm_protocol import (
-    ModelReply, claude_payload, claude_reply, gemini_payload, gemini_reply,
-    openai_payload, openai_reply, provider_error, tool_rejection, tools_rejected,
+    NO_REASONING_FIELD, ModelReply, claude_payload, claude_reply, gemini_payload, gemini_reply,
+    openai_payload, openai_reply, provider_error, rejects_request_field, tool_rejection,
+    tools_rejected,
 )
 
 
@@ -258,7 +259,8 @@ def has_gemini_auth() -> bool:
     return (gemini_dir / "oauth_creds.json").exists()
 
 
-def call_openai_compatible(prompt, base_url, model, api_key, timeout, *, messages=None, tools=None):
+def call_openai_compatible(prompt, base_url, model, api_key, timeout, *, messages=None, tools=None,
+                           no_reasoning=False):
     try:
         base = urllib.parse.urlsplit(base_url)
         _ = base.port
@@ -271,7 +273,7 @@ def call_openai_compatible(prompt, base_url, model, api_key, timeout, *, message
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
-    payload = openai_payload(model, prompt, messages, tools)
+    payload = openai_payload(model, prompt, messages, tools, no_reasoning=no_reasoning)
     endpoint = base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         endpoint += "/chat/completions"
@@ -292,6 +294,14 @@ def _call_chat_endpoint(endpoint, headers, payload, timeout, label, parse_reply)
         reply = parse_reply(json.loads(_read_model_body(provider_opener(endpoint).open, request, timeout)))
     except urllib.error.HTTPError as exc:
         body = _read_model_error(exc, 4096)
+        field = NO_REASONING_FIELD
+        if payload.get(field) and rejects_request_field(body, field):
+            # 有些兼容接口不认这个可选开关。为它丢掉整轮分析不值得：
+            # 去掉这一项重试一次，慢一点也比失败好。
+            LOGGER.info("Model endpoint rejected %s; retrying without it.", field)
+            return _call_chat_endpoint(endpoint, headers,
+                                       {key: value for key, value in payload.items() if key != field},
+                                       timeout, label, parse_reply)
         error = provider_error(exc.code, body)
         if payload.get("tools") and not error.error_kind and tools_rejected(exc.code, body):
             return False, tool_rejection(), ""
@@ -339,6 +349,7 @@ def call_llm_with_meta(
     messages=None,
     tools=None,
     single_attempt=False,
+    no_reasoning=False,
 ) -> Tuple[bool, str, str]:
     """Call the configured model. Tool turns and capability errors use ModelReply."""
     global _last_llm_status
@@ -349,6 +360,8 @@ def call_llm_with_meta(
         options["messages"] = messages
     if tools:
         options["tools"] = tools
+    if no_reasoning:
+        options["no_reasoning"] = True
     try:
         ok, output, label = _route_llm(prompt_text, timeout, prefer_model, target,
                                       single_attempt=single_attempt, **options)
@@ -878,7 +891,7 @@ def _analyze_chunk(prompt: str, *, offset: int = 0) -> Tuple[bool, List[Dict[str
     reason = "模型未返回可用结果"
     for attempt in range(1, attempts + 1):
         checkpoint()
-        ok, output, model = call_llm_with_meta(prompt, timeout=remaining(75))
+        ok, output, model = call_llm_with_meta(prompt, timeout=remaining(75), no_reasoning=True)
         if ok:
             parsed_ok, proposals, error = _parse_proposal_payload(output, offset=offset)
             if parsed_ok:
