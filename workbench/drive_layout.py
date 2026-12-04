@@ -122,8 +122,9 @@ def _persist(ids: Dict[str, str], folders: Dict[str, str]) -> None:
     if ids.get("workbench_root"):
         document = dict(config.GOOGLE_KERNEL_CONFIG or {})
         drive = dict(document.get("drive") or {})
-        if not drive.get("id"):
-            drive["id"] = ids["workbench_root"]
+        # The resolved root wins: a stale configured id is exactly what
+        # resolve_root() just recovered from, and every other module reads it here.
+        drive["id"] = ids["workbench_root"]
         document["drive"] = drive
         document["drive_ids"] = {**{k: v for k, v in (document.get("drive_ids") or {}).items()}, **ids}
         try:
