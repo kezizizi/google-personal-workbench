@@ -434,7 +434,8 @@ class CollectionStatusTests(unittest.TestCase):
                              isolated.with_suffix(".json"), proposals, receipt):
                     self.assertTrue(path.is_file())
                     self.assertTrue(path.name.startswith(collection["archive_stamp"]))
-                self.assertEqual(collection["binding_summary"]["run_id"], collection["run_id"])
+                self.assertEqual(collection["binding_summary"]["mode"], "manual")
+                self.assertFalse(collection["binding_summary"]["enabled"])
                 receipts.append(json.loads(receipt.read_bytes()))
                 analyzed = server.analyze_wechat_log(raw)
                 wechat_auto_apply.execute(analyzed, raw, apply)
@@ -915,7 +916,7 @@ class CollectionStatusTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(calls[0], ("root", "Personal_Workbench"))
         self.assertIn(("id-02_inbox", "wechat"), calls)
-        self.assertIn(("id-02_inbox", "attachments_inbox"), calls)
+        self.assertIn(("id-02_inbox", "attachments"), calls)
         self.assertEqual(result["folders"]["wechat_inbox"], "id-wechat")
 
     def test_drive_root_self_heals_a_stale_configured_id(self):
