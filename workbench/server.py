@@ -2288,7 +2288,7 @@ def analyze_wechat_log(raw_path, *, progress=None):
         raise ValueError("Unknown WeChat collection record.")
     options = {"progress": progress} if progress is not None else {}
     text = normal_wechat_archive_bytes(raw_path).decode("utf-8", errors="ignore")
-    text, excluded = _strip_archive_only_sections(text, collect_runtime.archive_only_labels(
+    text, excluded = _strip_archive_only_sections(text, collect_runtime.off_model_labels(
         onboarding.wechat_config_path()))
     analyzed = analyze_text_to_proposals(text, "微信增量采集记录", **options)
     analyzed["md_path"] = str(raw_path)
