@@ -340,7 +340,7 @@ def resolve_agent_options(agent, model=None, effort=None):
         return model_text, effort_text
     models = selectable_models(item)
     efforts = list(item.get("efforts") or [])
-    if model_text and models and model_text not in models:
+    if model_text and model_text not in models:
         raise ValueError(f"model is not supported for {item['name']}: {model_text}")
     if effort_text:
         if not efforts:

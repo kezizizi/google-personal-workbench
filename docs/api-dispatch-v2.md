@@ -4,6 +4,8 @@ Use the Workbench's loopback origin for HTTP, WebSocket, and SSE. The server che
 
 Agent names, IDs, and aliases resolve to the same catalog entry. `GET /api/overview` exposes `agent_catalog` with `pty_command: string[]`, `resume_args: string[]`, `models: string[]`, `default_model`, `efforts: string[]`, and `default_effort` for each agent. Empty arrays indicate unavailable templates. An empty `default_model` or `default_effort` means the local CLI configuration is used and no flag is forced. Actual executables resolve on the server from the catalog, with supported Windows npm shims resolved directly to their targets. The API accepts prompt text and terminal input. Launch arguments, environment, and executable paths are controlled by the backend.
 
+`GET /api/dispatch/adapters` reports generic local CLI availability as `local_cli.agents[name].state`. Agents with `structured_chat` also include `structured_chat_state` and its matching command/path fields; card chat and coordination use this separate result without changing generic CLI dispatch selection.
+
 ## Dispatch Sessions
 
 | Method and path | Request JSON | Success JSON |

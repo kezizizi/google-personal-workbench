@@ -359,10 +359,14 @@ print(json.dumps({'event': 'init', 'conversation_id': 'agy-native'}))
 print(json.dumps({'event': 'step_update', 'step_update': {
     'step_type': 'thinking', 'text_delta': 'private reasoning'}}))
 print(json.dumps({'event': 'step_update', 'step_update': {
-    'step_type': 'agent_response', 'text_delta': 'checking the selected assistant'}}))
+    'step_type': 'agent_response', 'text_delta': 'checking the '}}))
+print(json.dumps({'event': 'step_update', 'step_update': {
+    'step_type': 'agent_response', 'text_delta': 'selected assistant'}}))
 if text == 'timeout':
     result = {'status': 'SUCCESS', 'response': '', 'finished_reason': 'print_timeout'}
 else:
+    print(json.dumps({'event': 'step_update', 'step_update': {
+        'step_type': 'agent_response', 'text_delta': text}}))
     result = {'status': 'SUCCESS', 'response': text}
 print(json.dumps({'event': 'result', 'result': result}))
 """

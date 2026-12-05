@@ -48,6 +48,8 @@ class CatalogOptionTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             agent_catalog.resolve_agent_options("Codex", "gpt-6.2-sol", None)
+        with self.assertRaises(ValueError):
+            agent_catalog.resolve_agent_options("Antigravity", "unknown-model", None)
 
     def test_headless_builder_only_adds_explicit_flags(self):
         import dispatch_adapters
