@@ -3893,8 +3893,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 rows = body["assignments"]
                 if not conversation or not project_id or not isinstance(rows, list) or not 2 <= len(rows) <= 6:
                     raise ValueError("多助手编排需要行动卡和至少两位执行助手")
-                if _dispatch_flag(body, "plan_mode") and not _dispatch_flag(body, "plan_confirmed"):
-                    raise ValueError("请先确认任务分工")
                 assignments = []
                 options = {}
                 for item in rows:
@@ -3919,6 +3917,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     workspace, project_id, node_ids, agent, assignments, prompt,
                     _dispatch_text(body, "request_id"), isolate, scope_context=scope_context,
                     project_name=project_name, shared_read_only=isolate_requested and not isolate,
+                    plan_mode=_dispatch_flag(body, "plan_mode"),
                     options=options,
                 )
             return 201, sessions.start_session(
@@ -3936,6 +3935,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if task_number is not None and (type(task_number) is not int or task_number < 1):
                 raise ValueError("无效的任务编号。")
             return 200, self.server.dispatch_coordination.retry(session["coordination_id"], configured, task_number)
+        if action == "coordination/approve":
+            session = sessions.get_session(session_id)
+            instructions = body.get("instructions")
+            if instructions is not None and not isinstance(instructions, dict):
+                raise ValueError("计划指令格式有误")
+            return 200, self.server.dispatch_coordination.approve_plan(session["coordination_id"], instructions)
+        if action == "coordination/replan":
+            session = sessions.get_session(session_id)
+            return 200, self.server.dispatch_coordination.replan(session["coordination_id"])
         if action == "handoff":
             source = sessions.get_session(session_id)
             project_id = source.get("project_id")
@@ -3971,44 +3979,46 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 with coordination.lock:
                     if coordination.session_is_managed(session_id):
                         raise RuntimeError("编排正在运行，请在当前任务结束后发送消息。")
-                    with sessions.accounts.lock:
-                        session = sessions.get_session(session_id)
-                        scope_context = _dispatch_frozen_scope(sessions, session)
-                        parts = [prompt, scope_context]
-                        if session.get("coordination_id"):
-                            parts.append("这是用户追问。请直接用 Markdown 回答，不要使用编排 JSON 或启动执行任务。")
-                        options = None
-                        if action == "continuation":
-                            agent = _dispatch_agent(body, "agent", structured=True)
-                            configured = {canonical_agent_name(key) for key in onboarding.settings().get("tools", [])}
-                            if agent != session["agent"] and agent not in configured:
-                                raise ValueError("请选择已配置的卡内会话助手")
-                            options = _dispatch_text(body, "model"), _dispatch_text(body, "effort")
-                            if session["state"] in {"running", "idle", "waiting_input", "closed"} or session.get("orphaned"):
-                                raise RuntimeError("请等待当前会话结束后再续聊")
-                            needs_new = (agent != session["agent"] or not session.get("native_session_id")
-                                         or session.get("assistant_account", "") != sessions.accounts.active(agent)
-                                         or (not options[0] and bool(session.get("model")))
-                                         or (not options[1] and bool(session.get("effort")))
-                                         or (agent != "Codex" and options != (session.get("model", ""), session.get("effort", ""))))
-                            confirmed = _dispatch_flag(body, "confirmed")
-                            if needs_new or confirmed:
-                                if not confirmed:
-                                    return 200, {"confirmation_required": True}
-                                if type(body.get("turn_index")) is not int or body["turn_index"] != session["turn_index"]:
-                                    raise RuntimeError("原会话已有新消息，请重新确认续聊内容")
-                                history = _dispatch_text(body, "history").strip()
-                                text = "\n\n".join(filter(None, [history, prompt, scope_context]))
-                                next_session = sessions.start_session(
-                                    agent, session["workspace_dir"], text, mode="headless", conversation=True,
-                                    model=options[0], effort=options[1], plan_mode=plan_mode,
-                                    project_id=session.get("project_id"), node_ids=session.get("node_ids", []),
-                                    project_name=session.get("project_name"), scope_context=scope_context,
-                                    execution_read_only=bool(session.get("coordination_id") or session.get("execution_read_only")),
-                                )
-                                return 201, {"session": next_session, "created": True}
-                        result = sessions.continue_session(session_id, "\n\n".join(filter(None, parts)), plan_mode, options=options)
-                        return 200, {"session": result} if action == "continuation" else result
+                    # Admission belongs to continue_session/start_session below,
+                    # which read the provider before they take the account lock.
+                    # Holding it here would probe inside it again.
+                    session = sessions.get_session(session_id)
+                    scope_context = _dispatch_frozen_scope(sessions, session)
+                    parts = [prompt, scope_context]
+                    if session.get("coordination_id"):
+                        parts.append("这是用户追问。请直接用 Markdown 回答，不要使用编排 JSON 或启动执行任务。")
+                    options = None
+                    if action == "continuation":
+                        agent = _dispatch_agent(body, "agent", structured=True)
+                        configured = {canonical_agent_name(key) for key in onboarding.settings().get("tools", [])}
+                        if agent != session["agent"] and agent not in configured:
+                            raise ValueError("请选择已配置的卡内会话助手")
+                        options = _dispatch_text(body, "model"), _dispatch_text(body, "effort")
+                        if session["state"] in {"running", "idle", "waiting_input", "closed"} or session.get("orphaned"):
+                            raise RuntimeError("请等待当前会话结束后再续聊")
+                        needs_new = (agent != session["agent"] or not session.get("native_session_id")
+                                     or session.get("assistant_account", "") != sessions.accounts.active(agent)
+                                     or (not options[0] and bool(session.get("model")))
+                                     or (not options[1] and bool(session.get("effort")))
+                                     or (agent != "Codex" and options != (session.get("model", ""), session.get("effort", ""))))
+                        confirmed = _dispatch_flag(body, "confirmed")
+                        if needs_new or confirmed:
+                            if not confirmed:
+                                return 200, {"confirmation_required": True}
+                            if type(body.get("turn_index")) is not int or body["turn_index"] != session["turn_index"]:
+                                raise RuntimeError("原会话已有新消息，请重新确认续聊内容")
+                            history = _dispatch_text(body, "history").strip()
+                            text = "\n\n".join(filter(None, [history, prompt, scope_context]))
+                            next_session = sessions.start_session(
+                                agent, session["workspace_dir"], text, mode="headless", conversation=True,
+                                model=options[0], effort=options[1], plan_mode=plan_mode,
+                                project_id=session.get("project_id"), node_ids=session.get("node_ids", []),
+                                project_name=session.get("project_name"), scope_context=scope_context,
+                                execution_read_only=bool(session.get("coordination_id") or session.get("execution_read_only")),
+                            )
+                            return 201, {"session": next_session, "created": True}
+                    result = sessions.continue_session(session_id, "\n\n".join(filter(None, parts)), plan_mode, options=options)
+                    return 200, {"session": result} if action == "continuation" else result
             if action == "continuation":
                 raise ValueError("当前会话不支持卡内续聊")
             if node_ids := session.get("node_ids"):

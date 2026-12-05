@@ -526,13 +526,18 @@ def _run_local_cli_worker(
 
 def resolve_local_target(body: Dict[str, Any]) -> str:
     """Name the assistant a local-CLI dispatch would run, without side effects."""
+    requested = resolve_local_agents(body)
+    lead = canonical_agent_name(str(body.get("lead_agent") or "").strip())
+    return lead or (requested[0] if requested else "")
+
+
+def resolve_local_agents(body: Dict[str, Any]) -> list:
+    """Canonical names of every assistant a local-CLI dispatch names."""
     agents = body.get("agents", [])
     if not isinstance(agents, list):
         agents = []
-    lead = canonical_agent_name(str(body.get("lead_agent") or "").strip())
-    requested = [canonical_agent_name(str(a).strip())
-                 for a in agents if isinstance(a, str) and str(a).strip()]
-    return lead or (requested[0] if requested else "")
+    return [canonical_agent_name(str(a).strip())
+            for a in agents if isinstance(a, str) and str(a).strip()]
 
 
 def send_local_cli_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[str, Any]]:
@@ -550,6 +555,7 @@ def send_local_cli_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, D
     target = resolve_local_target(body)
     if not target or target not in LOCAL_AGENTS:
         return 400, {"error": f"目标助手「{target or '未指定'}」不支持本机 CLI 直发，请改选本机助手或复制任务包。"}
+    requested = resolve_local_agents(body)
 
     try:
         validate = sessions.validate_options_cached if sessions else resolve_agent_options

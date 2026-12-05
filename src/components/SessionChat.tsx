@@ -9,10 +9,11 @@ import { Notice, useAction } from "./shared";
 import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
 
 type Turn = { turn: number; prompt: string; reply: string; prompt_author?: string; updates?: string[] };
-type Coordination = { state: string; summary?: string; error?: string;
-  tasks: { number: number; agent: string; task: string; state: string; session_id?: string }[] };
+type CoordinationTask = { number: number; agent: string; task: string; state: string; session_id?: string; instruction?: string };
+type Coordination = { state: string; summary?: string; error?: string; plan_summary?: string;
+  plan?: CoordinationTask[]; tasks: CoordinationTask[] };
 export const coordinationStates: Record<string, string> = { starting: "启动中", coordinating: "编排中", executing: "执行中",
-  awaiting_review: "待你验收", blocked: "编排受阻", interrupted: "已中断", pending: "待启动" };
+  awaiting_plan: "待确认计划", awaiting_review: "待你验收", blocked: "编排受阻", interrupted: "已中断", pending: "待启动" };
 
 const displayedPrompt = (text: string) =>
   text.split(/\nWork only on the selected Action Graph steps|\n选定步骤及其内部关系|\n这是用户追问。请直接用 Markdown 回答/)[0].trim();
@@ -23,8 +24,8 @@ function protocolReply(text: string) {
   for (const candidate of [...blocks, text, object]) {
     try {
       const data: unknown = JSON.parse(candidate);
-      if (data && typeof data === "object" && ("summary" in data || "start" in data || "follow_up" in data)) {
-        return data as { summary?: unknown; start?: unknown; follow_up?: { number?: number } };
+      if (data && typeof data === "object" && ("summary" in data || "start" in data || "follow_up" in data || "plan" in data)) {
+        return data as { summary?: unknown; start?: unknown; plan?: unknown; follow_up?: { number?: number } };
       }
     } catch { /* Plain Markdown and incomplete protocol replies are both possible. */ }
   }
@@ -42,18 +43,30 @@ function summaryText(summary: unknown): string {
 function visibleTurn(turn: Turn, session: Session, coordination?: Coordination) {
   const internal = !!session.coordination_id && /^(你是本次编排助手|当前任务与结果：|最新任务结果：|本批已完成：)/.test(turn.prompt.trim());
   const clean = displayedPrompt(turn.prompt);
-  const prompt = internal ? "" : clean.startsWith("【任务派单") ? "已发送行动卡任务" : clean;
-  if (!session.coordination_id) return { prompt, reply: turn.reply };
+  let prompt = internal ? "" : clean.startsWith("【任务派单") ? "已发送行动卡任务" : clean;
+  let background = "";
+  const marker = clean.indexOf("【任务派单");
+  if (!internal && !clean.startsWith("【任务派单") && marker > 0) {
+    prompt = clean.slice(0, marker).trim();
+    background = clean.slice(marker).trim();
+  }
+  if (!session.coordination_id) return { prompt, reply: turn.reply, background };
   const text = turn.reply.trim();
   const action = protocolReply(text);
   const name = (number: number) => coordination?.tasks.find(task => task.number === number)?.agent || `任务 ${number}`;
-  if (Array.isArray(action?.start) && action.start.every(Number.isInteger)) return { prompt, reply: `安排执行 · ${action.start.map(name).join("、")}` };
+  if (Array.isArray(action?.start)) {
+    const started = action.start.map(item => typeof item === "number" ? item
+      : item && typeof item === "object" && "number" in item ? (item as { number?: unknown }).number : undefined)
+      .filter((value): value is number => Number.isInteger(value));
+    if (started.length) return { prompt, reply: `安排执行 · ${started.map(name).join("、")}`, background };
+  }
+  if (Array.isArray(action?.plan)) return { prompt, reply: internal ? "" : "已给出编排计划，等你确认。", background };
   const taskNumber = action?.follow_up?.number;
-  if (typeof taskNumber === "number" && Number.isInteger(taskNumber)) return { prompt, reply: `安排补做 · ${name(taskNumber)}` };
+  if (typeof taskNumber === "number" && Number.isInteger(taskNumber)) return { prompt, reply: `安排补做 · ${name(taskNumber)}`, background };
   const summary = summaryText(action?.summary);
-  if (summary) return { prompt, reply: internal && coordination?.summary === summary ? "" : summary };
-  const opaqueProtocol = action || (text.trimStart().startsWith("{") && /"(?:summary|start|follow_up)"\s*:/.test(text));
-  return { prompt, reply: internal ? "" : opaqueProtocol ? "助手返回的结构化回复无法读取，可在终端查看原文。" : turn.reply };
+  if (summary) return { prompt, reply: internal && coordination?.summary === summary ? "" : summary, background };
+  const opaqueProtocol = action || (text.trimStart().startsWith("{") && /"(?:summary|start|follow_up|plan)"\s*:/.test(text));
+  return { prompt, reply: internal ? "" : opaqueProtocol ? "助手返回的结构化回复无法读取，可在终端查看原文。" : turn.reply, background };
 }
 
 const markdownClass = "min-w-0 [overflow-wrap:anywhere] text-sm leading-relaxed [&_p+p]:mt-3 [&_li]:ml-4 [&_ol]:list-decimal [&_ul]:list-disc [&_pre]:overflow-auto [&_table]:block [&_table]:overflow-auto";
@@ -66,6 +79,7 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
   const [draft, setDraft] = useState("");
   const [failure, setFailure] = useState("");
   const [coordination, setCoordination] = useState<Coordination>();
+  const [planEdits, setPlanEdits] = useState<Record<number, string>>({});
   const [handoff, setHandoff] = useState<{ agent: string; summary: string; paths: string[] }>();
   const [selection, setSelection] = useState<{ agent: string; model: string; effort: string }>();
   const [transfer, setTransfer] = useState<{ turn: number; summary: string; history: string; full: boolean }>();
@@ -83,10 +97,12 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
   const invalidChoice = choiceChecked && (
     (!!choice.model && !providerModels.includes(choice.model))
     || (!!choice.effort && !providerEfforts.includes(choice.effort)));
-  const action = useAction();
+  const action = useAction<"approve" | "replan">();
   const base = resource("sessions", session.session_id);
-  const busy = ["running", "idle", "waiting_input"].includes(session.state);
-  const coordinationActive = !!session.coordination_id && (!coordination || ["starting", "coordinating", "executing"].includes(coordination.state));
+  const busy = session.state === "running";
+  const composing = ["running", "idle", "waiting_input"].includes(session.state);
+  const coordinationActive = !!session.coordination_id && (!coordination || ["starting", "coordinating", "executing", "awaiting_plan"].includes(coordination.state));
+  const planTasks = coordination?.plan || [];
   const canCompose = !readOnly && !coordinationActive && !session.managed_by_coordination && !session.orphaned && session.state !== "closed";
   const recipients = agents.filter(agent => agent.name !== session.agent && agent.structured_chat);
   const sessionError = /usage limit/i.test(session.error || "") ? "Codex 已达到用量上限，请在额度恢复后重试。" : session.error;
@@ -123,6 +139,18 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
     if (result.created && result.session) openChat(result.session);
     await reload();
   });
+  const approvePlan = () => void action.run(async () => {
+    const instructions: Record<string, string> = {};
+    for (const task of planTasks) instructions[String(task.number)] = (planEdits[task.number] ?? task.instruction ?? "").trim();
+    setCoordination(await apiPost<Coordination>(`${base}/coordination/approve`, { instructions }));
+    setPlanEdits({});
+    await reload();
+  }, "approve");
+  const replan = () => void action.run(async () => {
+    setPlanEdits({});
+    setCoordination(await apiPost<Coordination>(`${base}/coordination/replan`, {}));
+    await reload();
+  }, "replan");
 
   useEffect(() => {
     if (!session.structured_chat) return;
@@ -171,8 +199,21 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
       <AssistantQuota status={statuses[choice.agent]} pending={statusLoading} />
     </div>
     {coordination && <div className="grid gap-2 border-b border-input pb-3 text-sm">
-      <p className="text-muted-foreground">编排会话负责启动、跟进和汇总。它名下的执行任务会开在另一段会话里。</p>
+      <p className="text-muted-foreground">编排会话负责为每项任务写执行指令、启动、跟进和汇总。它名下的执行任务会开在另一段会话里。</p>
       {coordination.error && <Notice error>{coordination.error}</Notice>}
+      {coordination.state === "awaiting_plan" && !!planTasks.length && <div className="grid gap-2 rounded-node border border-input bg-card p-3">
+        <p className="text-xs font-semibold text-muted-foreground">{session.agent} · 编排计划</p>
+        {coordination.plan_summary && <p className="whitespace-pre-wrap text-sm">{coordination.plan_summary}</p>}
+        <div className="grid gap-2">{planTasks.map(task => <label key={task.number} className="grid gap-1 text-sm">
+          <span className="text-xs text-muted-foreground">{task.agent} · 执行指令</span>
+          <Textarea rows={2} aria-label={`${task.agent} 执行指令`} value={planEdits[task.number] ?? task.instruction ?? ""}
+            onChange={event => setPlanEdits({ ...planEdits, [task.number]: event.target.value })} />
+        </label>)}</div>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" disabled={action.busy} onClick={approvePlan}>{action.operation === "approve" ? "启动中…" : "批准并启动"}</Button>
+          <Button size="sm" variant="ghost" disabled={action.busy} onClick={replan}>{action.operation === "replan" ? "生成中…" : "重新生成"}</Button>
+        </div>
+      </div>}
       {canRetry && <Button size="sm" variant="secondary" className="justify-self-start"
         disabled={action.busy} onClick={() => retry()}>恢复编排</Button>}
       <ol className="grid gap-2">{coordination.tasks.map(task => <li key={task.number} className="flex min-w-0 flex-wrap items-center gap-2">
@@ -180,7 +221,8 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
         <Badge>{coordinationStates[task.state] || sessionStates[task.state] || "状态未知"}</Badge>
         {canRetry && task.state === "failed" && <Button size="sm" variant="secondary" disabled={action.busy}
           onClick={() => retry(task.number)}>重试 {task.agent}</Button>}
-        <details className="w-full"><summary className="cursor-pointer text-xs text-muted-foreground">查看分工</summary>
+        <details className="w-full"><summary className="cursor-pointer text-xs text-muted-foreground">查看指令与分工</summary>
+          {task.instruction && <p className="mt-1 whitespace-pre-wrap break-words"><span className="text-xs text-muted-foreground">执行指令：</span>{task.instruction}</p>}
           <p className="mt-1 whitespace-pre-wrap break-words">{displayedPrompt(task.task)}</p>
         </details>
       </li>)}</ol>
@@ -192,7 +234,7 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
     {!session.structured_chat ? <p className="text-sm text-muted-foreground">{session.last_summary || "此会话可在终端查看和回复。"}</p>
       : <div role="log" aria-label="对话" className="grid max-h-[60vh] min-w-0 gap-4 overflow-auto py-2">
         {turns.map((turn, index) => {
-          const { prompt, reply } = visibleTurn(turn, session, coordination);
+          const { prompt, reply, background } = visibleTurn(turn, session, coordination);
           const running = busy && index === turns.length - 1;
           const coordinator = turn.prompt_author || (turn.turn === 1 || turn.prompt.startsWith("在原派单范围内补做：") ? session.coordinated_by : undefined);
           const updates = session.coordination_id ? [] : [...turn.updates || [], ...(running && reply ? [reply] : [])];
@@ -202,6 +244,10 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
               <p className="mb-1 text-xs font-semibold text-muted-foreground">{coordinator ? `${coordinator} · 编排助手` : "你"}</p>
               <p className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed">{prompt}</p>
             </div>}
+            {background && <details className="min-w-0 max-w-[92%] justify-self-end rounded-node border border-dashed border-input px-3 py-2 sm:max-w-[82%]">
+              <summary className="cursor-pointer text-xs text-muted-foreground">派单背景</summary>
+              <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-xs leading-relaxed text-slate">{background}</p>
+            </details>}
             {!!updates.length && <details className="min-w-0 max-w-[92%] justify-self-start rounded-node border border-dashed border-input px-3 py-2">
               <summary className="cursor-pointer text-xs text-muted-foreground">{session.agent} · 执行过程</summary>
               <div className={`mt-2 grid gap-2 ${markdownClass}`}>
@@ -262,7 +308,7 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
           {efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
         </Select>}
       </div>
-      {busy && <p className="text-xs text-muted-foreground">当前回复结束后可发送，模型和强度在下一条消息生效。</p>}
+      {composing && <p className="text-xs text-muted-foreground">当前回复结束后可发送，模型和强度在下一条消息生效。</p>}
       {invalidChoice && <p className="text-xs text-muted-foreground">当前账号无法核实所选模型或强度，请重新选择。</p>}
       {transfer && <div role="group" aria-label="确认另开续聊" className="grid gap-2 rounded-node border border-input p-3">
         <p className="text-sm">另开会话将发送下方历史和待发送消息，附件不会随同发送。</p>
@@ -278,8 +324,8 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
       <Textarea aria-label="继续会话" rows={3} placeholder="发消息给助手" value={draft} onChange={event => setDraft(event.target.value)} />
       <div className="flex flex-wrap justify-end gap-2">
         {!transfer && (offerNew || session.state === "failed") && <Button type="button" variant="secondary"
-          disabled={busy || action.busy || invalidChoice || !draft.trim()} onClick={prepareTransfer}>准备另开续聊</Button>}
-        <Button type="submit" disabled={busy || action.busy || invalidChoice || !draft.trim()}><Send className="size-4" />{transfer ? "确认并发送" : "发送"}</Button>
+          disabled={composing || action.busy || invalidChoice || !draft.trim()} onClick={prepareTransfer}>准备另开续聊</Button>}
+        <Button type="submit" disabled={composing || action.busy || invalidChoice || !draft.trim()}><Send className="size-4" />{transfer ? "确认并发送" : "发送"}</Button>
       </div>
     </form>}
     {session.managed_by_coordination && !busy && !readOnly && <p className="text-sm text-muted-foreground">编排正在运行，结束后可继续发消息。</p>}
