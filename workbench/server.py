@@ -197,7 +197,9 @@ from action_graph import (
     read_card_graph,
     update_card_blockers,
 )
-from agent_catalog import CHAT_AGENTS, assistant_to_agent_map, canonical_agent_name, catalog_for_client, pty_metadata
+from agent_catalog import (
+    CHAT_AGENTS, assistant_to_agent_map, canonical_agent_name, catalog_for_client, pty_metadata,
+)
 from artifact_discovery import validate_workspace
 from session_manager import SessionManager
 from wave_orchestrator import WaveOrchestrator, normalize_stages
@@ -3844,6 +3846,36 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             status, payload = _dispatch_error(exc)
         self.send_json(status, payload)
 
+    def handle_assistant_accounts(self, body=None):
+        from assistant_accounts import PROVIDERS
+
+        try:
+            sessions, _ = _dispatch_runtime(self.server)
+            accounts = sessions.accounts
+            if body is None:
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                names = set(query.get("agent", [])) & PROVIDERS
+                result = {name: accounts.snapshot(name) for name in sorted(names)}
+            else:
+                if TEST_MODE:
+                    raise PermissionError("隔离测试实例禁用本机账号变更")
+                action = _dispatch_text(body, "action")
+                if action == "login":
+                    with accounts.lock:
+                        result = {"account": accounts.login(_dispatch_text(body, "label"), _dispatch_text(body, "account"))}
+                elif action == "switch":
+                    result = sessions.switch_account(_dispatch_text(body, "account"), body.get("confirmation"))
+                elif action == "refresh":
+                    name = _dispatch_text(body, "agent")
+                    if name not in PROVIDERS:
+                        raise KeyError(name)
+                    result = {name: accounts.snapshot(name, refresh=True)}
+                else:
+                    raise KeyError(action)
+            self.send_json(200, result)
+        except (KeyError, ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            self.send_json(*_dispatch_error(exc))
+
     def dispatch_session_action(self, sessions, session_id, action, body):
         if session_id is None:
             workspace, project_id, project = _dispatch_workspace(body)
@@ -3862,6 +3894,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if not conversation or not project_id or not isinstance(rows, list) or not 2 <= len(rows) <= 6:
                     raise ValueError("多助手编排需要行动卡和至少两位执行助手")
                 assignments = []
+                options = {}
                 for item in rows:
                     if not isinstance(item, dict):
                         raise ValueError("任务分工格式有误")
@@ -3870,6 +3903,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     if worker not in configured or not task or len(task) > 8000:
                         raise ValueError("任务分工须使用已选且支持卡内会话的助手，并填写任务")
                     assignments.append((worker, task))
+                    model, effort = sessions.validate_options(
+                        worker, _dispatch_text(item, "model"), _dispatch_text(item, "effort"), structured=True,
+                    )
+                    if model or effort:
+                        options[worker] = {"model": model, "effort": effort}
                 workers = {worker for worker, _ in assignments}
                 if len(workers) != len(assignments) or agent not in workers:
                     raise ValueError("每位助手须有一项任务，编排助手须来自本次选项")
@@ -3880,6 +3918,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     _dispatch_text(body, "request_id"), isolate, scope_context=scope_context,
                     project_name=project_name,
                     plan_mode=_dispatch_flag(body, "plan_mode"),
+                    options=options,
                 )
             return 201, sessions.start_session(
                 agent, workspace, prompt,
@@ -3928,7 +3967,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 project_id=project_id, node_ids=nodes, mode="headless", conversation=True,
                 project_name=project.get("name"), scope_context=scope_context,
             )
-        if action == "continue":
+        if action in {"continue", "continuation"}:
             session = sessions.get_session(session_id)
             prompt = _dispatch_text(body, "prompt")
             if not prompt.strip():
@@ -3939,11 +3978,47 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 with coordination.lock:
                     if coordination.session_is_managed(session_id):
                         raise RuntimeError("编排正在运行，请在当前任务结束后发送消息。")
+                    # Admission belongs to continue_session/start_session below,
+                    # which read the provider before they take the account lock.
+                    # Holding it here would probe inside it again.
+                    session = sessions.get_session(session_id)
                     scope_context = _dispatch_frozen_scope(sessions, session)
                     parts = [prompt, scope_context]
                     if session.get("coordination_id"):
                         parts.append("这是用户追问。请直接用 Markdown 回答，不要使用编排 JSON 或启动执行任务。")
-                    return 200, sessions.continue_session(session_id, "\n\n".join(filter(None, parts)), plan_mode)
+                    options = None
+                    if action == "continuation":
+                        agent = _dispatch_agent(body, "agent", structured=True)
+                        configured = {canonical_agent_name(key) for key in onboarding.settings().get("tools", [])}
+                        if agent != session["agent"] and agent not in configured:
+                            raise ValueError("请选择已配置的卡内会话助手")
+                        options = _dispatch_text(body, "model"), _dispatch_text(body, "effort")
+                        if session["state"] in {"running", "idle", "waiting_input", "closed"} or session.get("orphaned"):
+                            raise RuntimeError("请等待当前会话结束后再续聊")
+                        needs_new = (agent != session["agent"] or not session.get("native_session_id")
+                                     or session.get("assistant_account", "") != sessions.accounts.active(agent)
+                                     or (not options[0] and bool(session.get("model")))
+                                     or (not options[1] and bool(session.get("effort")))
+                                     or (agent != "Codex" and options != (session.get("model", ""), session.get("effort", ""))))
+                        confirmed = _dispatch_flag(body, "confirmed")
+                        if needs_new or confirmed:
+                            if not confirmed:
+                                return 200, {"confirmation_required": True}
+                            if type(body.get("turn_index")) is not int or body["turn_index"] != session["turn_index"]:
+                                raise RuntimeError("原会话已有新消息，请重新确认续聊内容")
+                            history = _dispatch_text(body, "history").strip()
+                            text = "\n\n".join(filter(None, [history, prompt, scope_context]))
+                            next_session = sessions.start_session(
+                                agent, session["workspace_dir"], text, mode="headless", conversation=True,
+                                model=options[0], effort=options[1], plan_mode=plan_mode,
+                                project_id=session.get("project_id"), node_ids=session.get("node_ids", []),
+                                project_name=session.get("project_name"), scope_context=scope_context,
+                            )
+                            return 201, {"session": next_session, "created": True}
+                    result = sessions.continue_session(session_id, "\n\n".join(filter(None, parts)), plan_mode, options=options)
+                    return 200, {"session": result} if action == "continuation" else result
+            if action == "continuation":
+                raise ValueError("当前会话不支持卡内续聊")
             if node_ids := session.get("node_ids"):
                 prompt = _dispatch_scoped_prompt(_dispatch_project(session["project_id"]), node_ids, prompt)
             return 200, sessions.continue_session(session_id, prompt, plan_mode)
@@ -4240,6 +4315,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if parsed.path.split("/")[1:3] in (["api", "sessions"], ["api", "waves"]):
             self.handle_dispatch_rest(parsed.path)
             return
+        if parsed.path == "/api/assistant-accounts":
+            self.handle_assistant_accounts()
+            return
         if parsed.path in {"/api/setup", "/api/settings"}:
             self.send_json(200, onboarding_status())
             return
@@ -4464,6 +4542,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if parsed.path.split("/")[1:3] in (["api", "sessions"], ["api", "waves"]):
             self.handle_dispatch_rest(parsed.path, body)
             return
+        if parsed.path == "/api/assistant-accounts":
+            self.handle_assistant_accounts(body)
+            return
         if google_sync_config_error() and parsed.path == "/api/source/update":
             self.send_json(503, {"error": google_sync_config_error()})
             return
@@ -4556,7 +4637,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/source/delete":
             self.handle_source_delete(body)
         elif parsed.path == "/api/dispatch/send":
-            status, payload = dispatch_unified(body)
+            sessions = _dispatch_runtime(self.server)[0] if body.get("channel", "local_cli") == "local_cli" and not TEST_MODE else None
+            status, payload = dispatch_unified(body, sessions)
             self.send_json(status, payload)
         elif parsed.path == "/api/dispatch/log":
             self.handle_dispatch_log(body)
