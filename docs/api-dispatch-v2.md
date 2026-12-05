@@ -16,6 +16,8 @@ Agent names, IDs, and aliases resolve to the same catalog entry. `GET /api/overv
 | `GET /api/sessions/{id}/conversation` | | `200 { "turns": [{ "turn": number, "prompt": string, "reply": string }] }` |
 | `GET /api/sessions/{id}/coordination` | | `200` coordination and worker states for a coordinating session |
 | `POST /api/sessions/{id}/coordination/retry` | `{task_number?: number}` | `200` updated coordination |
+| `POST /api/sessions/{id}/coordination/approve` | `{instructions?: Record<string, string>}` | `200` updated coordination |
+| `POST /api/sessions/{id}/coordination/replan` | `{}` | `200` updated coordination |
 | `POST /api/sessions/{id}/handoff` | `{ "agent": string, "summary": string, "paths": string[] }` | `201 Session` |
 | `POST /api/sessions/{id}/continue` | `{ "prompt": string, "plan_mode"?: boolean }` | `200 Session` |
 | `POST /api/sessions/{id}/input` | `{ "data": string, "submit"?: boolean }` | `200 { "ok": true, "bytes_written": number }` |
@@ -39,7 +41,6 @@ type SessionCreate = {
   conversation?: boolean
   assignments?: { agent: string; task: string }[]
   request_id?: string
-  plan_confirmed?: boolean
 }
 
 type SessionState = "running" | "waiting_input" | "idle" | "done" | "failed" | "interrupted" | "closed"
@@ -97,6 +98,18 @@ type Session = {
 - `last_summary` is cleaned before storage: ANSI escapes, box-drawing frame characters, repeated blank lines, duplicate repaint lines, and repeated bottom TUI hint rows are removed.
 - Artifact paths are relative to `workspace_dir`, with forward slashes. Attach links the selected, currently discovered files to a card by absolute path. For a card-bound session the target defaults to that card and must match it. For a standalone session supply a card. All paths must still resolve to regular files inside the session workspace. `attached` is the requested set and `added` is the subset newly linked. Repetition leaves one card link per path.
 - Session creation returns the created session even when the process fails to start after allocation. Read `state` and `error` to distinguish a started process from a recorded launch failure. Session metadata and terminal bytes are stored in `DATA_DIR/runtime/sessions/{id}/meta.json` and `pty.log`. Artifact snapshots are turn-specific and receipt keys are decimal turn numbers. Timestamps are ISO 8601 strings.
+
+## Card coordination
+
+A multi-assistant `POST /api/sessions` with `assignments` starts a Coordinating Assistant first. Its conversation replies are an internal JSON protocol:
+
+- `{"start":[{"number":N,"instruction":"…"}]}` starts the numbered assignments. Every started assignment must carry a nonblank `instruction` of at most 8000 characters; a reply that starts an assignment without one blocks the whole coordination instead of falling back to the assignment text.
+- `{"follow_up":{"number":N,"message":"…"}}` asks a finished assignment to continue.
+- `{"summary":"…"}` completes the coordination once every assignment is done.
+
+The worker prompt is the Coordinator Instruction followed by the original Dispatch prompt, the assignment's delivery baseline, and the frozen scope. Each `assignments[].task` is that delivery baseline, not the final worker prompt.
+
+A `plan_mode` Dispatch starts only the Coordinating Assistant. It replies `{"plan":[{"number":N,"instruction":"…"}],"summary":"…"}` covering every assignment, and the coordination enters `awaiting_plan` without launching workers. `POST /api/sessions/{id}/coordination/approve` starts it, accepting optional user-edited `instructions` keyed by assignment number (string keys); `POST /api/sessions/{id}/coordination/replan` asks for a new plan. Coordination states are `starting`, `coordinating`, `executing`, `awaiting_plan`, `awaiting_review`, `blocked`, and `interrupted`. The protocol stays internal: the UI renders translated plain-language text and never shows the raw JSON.
 
 ## Waves
 
