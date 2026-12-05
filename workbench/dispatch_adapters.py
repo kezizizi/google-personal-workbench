@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import config
 import drive_layout
+import orca_dispatch
 
 from agent_catalog import agent_option_args, canonical_agent_name, resolve_agent_options
 from config import (
@@ -60,6 +61,7 @@ DISPATCH_RUNS_DIR = DISPATCH_LOGS_DIR / "runs"
 DISPATCH_ENVELOPES_DIR = DATA_DIR / "runtime" / "dispatches"
 _RUNS_LOCK = threading.Lock()
 _CACHE_LOCK = threading.Lock()
+_ORCA_SEND_LOCK = threading.Lock()
 _IDEMPOTENCY_CACHE: Dict[Tuple[str, str, str], Tuple[float, Dict[str, Any]]] = {}
 _IDEMPOTENCY_TTL = 300.0
 _IDEMPOTENCY_CACHE_LIMIT = 256
@@ -701,20 +703,83 @@ def send_local_cli_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, D
     }
 
 
-def build_deeplink_envelope(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-    """Persist a workspace/runtime task envelope and return optional editor DeepLink."""
+def _envelope_fields(body):
     prompt = body.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
-        return 400, {"error": "prompt must be a non-empty string"}
+        raise ValueError("prompt must be a non-empty string")
     agents = body.get("agents", [])
     if not isinstance(agents, list) or any(not isinstance(agent, str) for agent in agents):
-        return 400, {"error": "agents must be a list of strings"}
+        raise ValueError("agents must be a list of strings")
     dispatch_lists = {}
     for key in ("selected_node_ids", "selected_node_texts", "selected_skills", "attachments"):
         values = body.get(key, [])
         if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
-            return 400, {"error": f"{key} must be a list of strings"}
+            raise ValueError(f"{key} must be a list of strings")
         dispatch_lists[key] = values
+    return prompt, agents, dispatch_lists
+
+
+def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[str, Any]]:
+    if TEST_MODE:
+        return 403, {"error": "隔离测试实例禁用 Orca 派单。"}
+    try:
+        prompt, agents, dispatch_lists = _envelope_fields(body)
+        target = resolve_local_target(body)
+        if target not in orca_dispatch.AGENT_IDS:
+            raise ValueError(f"请选择 Orca 支持的首发助手：{target or '未指定'}")
+        focus = body.get("orca_focus", False)
+        if not isinstance(focus, bool):
+            raise ValueError("orca_focus 必须为布尔值。")
+        selector = body.get("orca_worktree")
+        if not isinstance(selector, str) or not selector:
+            raise ValueError("请先选择已有的 Orca 工作区。")
+        model, effort = orca_dispatch.validate_options(
+            target, body.get("model"), body.get("effort"), sessions.accounts if sessions else None,
+        )
+        if orca_dispatch.AGENT_IDS[target] not in orca_dispatch.installed_agents():
+            raise ValueError(f"{target} 未出现在 Orca 的已安装助手列表中。")
+        workspace = next((row for row in orca_dispatch.worktrees() if row["selector"] == selector), None)
+        if workspace is None:
+            raise ValueError("所选 Orca 工作区不可用，请重新选择。")
+    except (ValueError, RuntimeError) as exc:
+        return 400, {"error": str(exc)}
+
+    pid = str(body.get("project_id") or "").strip()
+    dispatch_id = f"DSP-{int(time.time() * 1000) % 10000000}-{uuid.uuid4().hex[:4]}"
+    envelope = _write_envelope(dispatch_id, prompt, workspace["path"], project_id=pid)
+    result = {"dispatch_id": dispatch_id, "adapter": "orca", "agent": target,
+              "workspace_dir": workspace["path"], "envelope_path": str(envelope)}
+    try:
+        result["orca_launch"] = orca_dispatch.launch(target, selector, model, effort, focus, prompt, envelope)
+    except orca_dispatch.OrcaError as exc:
+        if exc.rejected:
+            return 400, {"error": str(exc)}
+        result["error"] = f"{exc} 启动结果待确认，请先在 Orca 中检查。"
+    try:
+        record_dispatch_history({
+            "id": dispatch_id, "channel": "orca", "project_id": pid,
+            "project_name": body.get("project_name"), "category": body.get("category"),
+            "agents": [canonical_agent_name(agent) for agent in agents] or [target],
+            "lead_agent": target, "workspace_dir": workspace["path"], "final_prompt": prompt,
+            "generated_prompt": body.get("generated_prompt"), "source": "orca_send",
+            "orca": {"worktree": selector, "agent_id": orca_dispatch.AGENT_IDS[target],
+                     "model": model, "effort": effort, "focus": focus,
+                     "launch": result.get("orca_launch"), "error": result.get("error", "")},
+            **dispatch_lists,
+        })
+    except OSError:
+        LOGGER.exception("Cannot record Orca dispatch %s", dispatch_id)
+        result["error"] = "派单历史写入失败，请根据 Orca 会话及本地信封核对本次发送。"
+    result["ok"] = "error" not in result
+    return (200 if result["ok"] else 502), result
+
+
+def build_deeplink_envelope(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Persist a workspace/runtime task envelope and return optional editor DeepLink."""
+    try:
+        prompt, agents, dispatch_lists = _envelope_fields(body)
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
     pid = str(body.get("project_id") or "").strip()
     ws_dir = str(body.get("workspace_dir") or "").strip()
     dispatch_id = f"DSP-{int(time.time() * 1000) % 10000000}-{uuid.uuid4().hex[:4]}"
@@ -750,6 +815,14 @@ def dispatch_unified(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[str
     client_key = str(body.get("client_key") or "").strip()
     project_id = str(body.get("project_id") or "").strip()
     cache_key = (project_id, channel, client_key)
+    if channel == "orca":
+        with _ORCA_SEND_LOCK:
+            if client_key and (cached := _cached_dispatch(cache_key)):
+                return (200 if cached["ok"] else 502), cached
+            status, payload = send_orca_dispatch(body, sessions)
+            if client_key and status in (200, 502):
+                _cache_dispatch(cache_key, payload)
+            return status, payload
     if client_key and (cached := _cached_dispatch(cache_key)):
         return 200, cached
 
@@ -792,6 +865,11 @@ def read_dispatch_status(project_id: str, dispatch_id: str) -> Tuple[int, Dict[s
             "warning": run.get("error") or "",
             "parsed_receipt": run.get("parsed_receipt") or parse_dispatch_receipt(run.get("output") or ""),
         }
+    if channel == "orca":
+        orca = rec.get("orca") or {}
+        launch = orca.get("launch")
+        return 200, {"ok": True, "kind": channel, "state": "launched" if launch else "unknown",
+                     "orca_launch": launch, "output": "", "warning": orca.get("error", "")}
     return 200, {"ok": True, "kind": channel, "state": "manual", "output": "", "warning": ""}
 
 
