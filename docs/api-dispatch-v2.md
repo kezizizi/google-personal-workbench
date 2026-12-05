@@ -11,6 +11,10 @@ Agent names, IDs, and aliases resolve to the same catalog entry. `GET /api/overv
 | `POST /api/sessions` | `SessionCreate` | `201 Session` |
 | `GET /api/sessions` | optional `?include_closed=1&states=running,idle` | `200 { "sessions": Session[] }` |
 | `GET /api/sessions/{id}` | | `200 Session` |
+| `GET /api/sessions/{id}/conversation` | | `200 { "turns": [{ "turn": number, "prompt": string, "reply": string }] }` |
+| `GET /api/sessions/{id}/coordination` | | `200` coordination and worker states for a coordinating session |
+| `POST /api/sessions/{id}/coordination/retry` | `{}` | `200` updated coordination |
+| `POST /api/sessions/{id}/handoff` | `{ "agent": string, "summary": string, "paths": string[] }` | `201 Session` |
 | `POST /api/sessions/{id}/continue` | `{ "prompt": string, "plan_mode"?: boolean }` | `200 Session` |
 | `POST /api/sessions/{id}/input` | `{ "data": string, "submit"?: boolean }` | `200 { "ok": true, "bytes_written": number }` |
 | `POST /api/sessions/{id}/resize` | `{ "cols": integer, "rows": integer }` | `200 { "ok": true }` |
@@ -30,6 +34,10 @@ type SessionCreate = {
   plan_mode?: boolean
   model?: string
   effort?: string
+  conversation?: boolean
+  assignments?: { agent: string; task: string }[]
+  request_id?: string
+  plan_confirmed?: boolean
 }
 
 type SessionState = "running" | "waiting_input" | "idle" | "done" | "failed" | "interrupted" | "closed"

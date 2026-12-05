@@ -1,8 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { ArrowLeft, BookOpen, CheckCircle2, CloudDownload, Layers, Leaf, Plus, RefreshCw, Search, Settings, Sparkles } from "lucide-react";
+import { ArrowLeft, BookOpen, CheckCircle2, CloudDownload, Layers, Leaf, MessagesSquare, Plus, RefreshCw, Search, Settings, Sparkles } from "lucide-react";
 import { apiPost } from "@/lib/api";
 import { CategoryIcon } from "@/lib/icons";
-import { cardStates, type Project, type Session, type Source } from "@/lib/model";
+import { cardStates, closedCardStates as closedStates, type Project, type Session, type Source } from "@/lib/model";
 import { useWorkbench } from "@/hooks/useWorkbench";
 import { Board, Inbox } from "@/components/Board";
 import { DragOverlay, useBoardDrag } from "@/components/BoardDrag";
@@ -12,6 +12,7 @@ import { SettingsPanel, SyncPanel } from "@/components/SettingsPanels";
 import { CategoryForm, ScheduleForm, UnifiedCreatePanel } from "@/components/BoardForms";
 import { CardWorkspace } from "@/components/CardWorkspace";
 import { SessionBoard } from "@/components/Sessions";
+import { DispatchDesk } from "@/components/DispatchDesk";
 import { Badge, Button, Input, Select } from "@/components/ui/controls";
 import { Dialog, Sheet, Tooltip } from "@/components/ui/overlays";
 import { useToast } from "@/components/ui/toast";
@@ -21,15 +22,17 @@ type Overlay = "brief" | "assistant" | "import" | "sync" | "settings" | "create"
 const SessionTerminal = lazy(() => import("@/components/SessionTerminal"));
 const dock = [{ id: "brief", label: "每日简报", icon: BookOpen }, { id: "assistant", label: "AI 助手", icon: Sparkles },
   { id: "import", label: "智能导入", icon: CloudDownload }, { id: "sync", label: "手动同步", icon: RefreshCw },
+  { id: "desk", label: "派单工作台", icon: MessagesSquare },
   { id: "settings", label: "设置", icon: Settings }] as const;
 const driveStates: Record<string, string> = { idle: "已就绪", syncing: "同步中", synced: "已同步", error: "同步异常",
   pending: "待同步", queued: "待同步", unavailable: "暂不可用", disabled: "本地保存", disabled_by_user: "本地保存" };
-const closedStates = ["done", "archived", "deprecated"];
 const statusDots = { neutral: "bg-muted-foreground", sage: "bg-primary", amber: "bg-amber", clay: "bg-destructive" };
 function readLocation() {
   const [, id, subview] = /^#\/card\/([^/?]+)(?:\?(dispatch))?$/.exec(location.hash) || [];
-  try { return { id: id ? decodeURIComponent(id) : "", dispatch: subview === "dispatch" }; }
-  catch { return { id: "", dispatch: false }; }
+  const desk = /^#\/workspace(?:\/([^/?]+)(?:\/([^/?]+))?)?$/.exec(location.hash);
+  try { return { id: decodeURIComponent(desk?.[1] || id || ""), dispatch: subview === "dispatch", desk: !!desk,
+    sessionId: decodeURIComponent(desk?.[2] || "") }; }
+  catch { return { id: "", dispatch: false, desk: false, sessionId: "" }; }
 }
 function useLocalOrder(key: string) {
   const [order, setOrder] = useState<string[]>(() => {
@@ -83,6 +86,10 @@ export function App() {
     location.hash = `/card/${encodeURIComponent(id)}${dispatch ? "?dispatch" : ""}`;
   }
   function home() { setTerminal(undefined); location.hash = "/"; }
+  function openDesk(id = "", sessionId = "") {
+    close();
+    location.hash = `/workspace${id ? `/${encodeURIComponent(id)}` : ""}${sessionId ? `/${encodeURIComponent(sessionId)}` : ""}`;
+  }
   function openTerminal(session: Session) {
     if (session.project_id && overview?.projects.some(item => item.id === session.project_id)) {
       location.hash = `/card/${encodeURIComponent(session.project_id)}`;
@@ -179,7 +186,7 @@ export function App() {
         <Badge tone={googleTone}><span aria-hidden="true" className={`size-1.5 rounded-pill ${statusDots[googleTone]}`} />{googleStatus}</Badge>
         <Badge tone={driveTone}><span aria-hidden="true" className={`size-1.5 rounded-pill ${statusDots[driveTone]}`} />Drive {drive}</Badge>
       </div>
-      {route.id ? <Button variant="ghost" className="ml-auto" onClick={home}><ArrowLeft className="size-4" />返回聚焦流</Button> : <>
+      {route.id || route.desk ? <Button variant="ghost" className="ml-auto" onClick={home}><ArrowLeft className="size-4" />返回聚焦流</Button> : <>
         <nav className="order-last flex w-full flex-wrap items-center gap-1.5 pt-1" aria-label="卡片分类">
           <Button aria-pressed={category === "@all"} variant={category === "@all" ? "primary" : "ghost"} size="sm"
             className={category !== "@all" ? "border border-[var(--border-hairline)] bg-card/70" : ""} onClick={() => setCategory("@all")}>
@@ -211,7 +218,12 @@ export function App() {
       {data.error && <div className="mb-4 flex flex-wrap items-center gap-2"><Notice error>{data.error}</Notice><Button variant="secondary" onClick={() => void refresh()}>重新连接</Button></div>}
       {googleEnabled && googleFinding && <div className="mb-4"><Notice>{[googleFinding.label, googleFinding.hint].filter(Boolean).join(" · ")}</Notice></div>}
       {!overview && !data.error && <Notice>正在读取工作台…</Notice>}
-      {overview && (route.id ? card ? <CardWorkspace key={card.id} card={card} overview={overview} sessions={sessions} waves={waves}
+      {overview && (route.desk ? <DispatchDesk projects={overview.projects} deletedCardIds={overview.deleted_project_ids || []} sessions={sessions}
+        agents={overview.agent_catalog.filter(agent => agent.settings_key && setup?.settings.tools?.includes(agent.settings_key))}
+        cardId={route.id} sessionId={route.sessionId} open={openDesk} openCard={openCard}
+        terminal={session => { setTerminal(session); setOverlay("terminal"); }} reload={refreshDispatch} />
+        : route.id ? card ? <CardWorkspace key={card.id} card={card} overview={overview} sessions={sessions} waves={waves} openDesk={openDesk}
+        selectedAssistantKeys={setup?.settings.tools}
         terminal={terminal?.project_id === card.id ? terminal : undefined} openTerminal={setTerminal} dispatchFirst={route.dispatch}
         refresh={refresh} refreshDispatch={refreshDispatch} close={home} pinned={pins.includes(card.id)}
         pinDisabled={pins.length >= 3 || closedStates.includes(card.status)}
@@ -231,10 +243,13 @@ export function App() {
         <DragOverlay active={boardDrag.active} timeZone={overview.time_zone} />
       </div>)}
     </main>
-    {!route.id && <nav aria-label="工作台工具" className="fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 rounded-pill bg-dock px-2 py-2 shadow-dock backdrop-blur-md sm:gap-1 sm:px-3">
+    {(!route.id || route.desk) && <nav aria-label="工作台工具" className="fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 rounded-pill bg-dock px-2 py-2 shadow-dock backdrop-blur-md sm:gap-1 sm:px-3">
       {dock.map(({ id, label, icon: Icon }) => <Tooltip key={id} label={id === "sync" && !googleEnabled ? "Google 未启用 · 仅本地保存" : label}>
-        <Button variant="ghost" aria-label={label} aria-haspopup="dialog" className="h-auto min-w-0 flex-col gap-0.5 px-2.5 py-1.5 text-xs sm:flex-row sm:gap-2 sm:px-3 sm:py-2 sm:text-sm"
-          onClick={() => id === "settings" ? openSettings() : setOverlay(id)}><Icon className="size-4 shrink-0" /><span className="whitespace-nowrap">{label}</span></Button>
+        <Button variant={id === "desk" && route.desk ? "secondary" : "ghost"} aria-label={label}
+          aria-haspopup={id === "desk" ? undefined : "dialog"} aria-current={id === "desk" && route.desk ? "page" : undefined}
+          className="h-auto min-w-0 flex-col gap-0.5 px-1.5 py-1.5 text-[11px] sm:flex-row sm:gap-2 sm:px-3 sm:py-2 sm:text-sm"
+          onClick={() => id === "desk" ? openDesk(route.desk ? route.id : "", route.desk ? route.sessionId : "") : id === "settings" ? openSettings() : setOverlay(id)}>
+          <Icon className="size-4 shrink-0" /><span className="whitespace-nowrap">{label}</span></Button>
       </Tooltip>)}
     </nav>}
     {overlay === "brief" && <Sheet title="每日简报" onClose={close}><BriefPanel overview={overview} refresh={refresh} /></Sheet>}

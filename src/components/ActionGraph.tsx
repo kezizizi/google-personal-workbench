@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEv
 import { Bot, Check, GitBranch, Pencil, Plus, Trash2, UserRound } from "lucide-react";
 import { stepStates, type Agent, type Graph, type Step } from "@/lib/model";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Input, ScrollArea, Select } from "./ui/controls";
+import { Badge, Button, Input, ScrollArea, Select, Textarea } from "./ui/controls";
 import { Notice } from "./shared";
 
 const baseWidth = 200, maxNodeWidth = 320, pitchX = 240, pitchY = 124;
@@ -37,8 +37,9 @@ function edgePath(a: { x: number; y: number }, sa: { w: number; h: number }, b: 
 interface ActionGraphProps {
   graph: Graph; agents: Agent[]; selected: string[]; select: (ids: string[]) => void;
   save: (change: (graph: Graph) => Graph) => void; saving: boolean;
+  dispatch: () => void;
 }
-export function ActionGraph({ graph, agents, selected, select, save, saving }: ActionGraphProps) {
+export function ActionGraph({ graph, agents, selected, select, save, saving, dispatch }: ActionGraphProps) {
   const [active, setActive] = useState("");
   const [selectedEdge, setSelectedEdge] = useState("");
   const [linkFrom, setLinkFrom] = useState("");
@@ -150,10 +151,12 @@ export function ActionGraph({ graph, agents, selected, select, save, saving }: A
 
   const autoLayout = () => {
     const availW = canvasWrapRef.current?.clientWidth || 760;
-    const stepX = 248;
-    const stepY = 114;
+    const sizes = new Map(Array.from(canvasRef.current?.querySelectorAll<HTMLElement>("[data-step-node]") || [])
+      .map(element => [element.dataset.stepNode, { w: element.offsetWidth, h: element.offsetHeight }]));
     save(current => {
       const nodesById = new Map(current.nodes.map(n => [n.id, n]));
+      const size = (id: string) => sizes.get(id) || nodeSize(nodesById.get(id)!);
+      const gap = 32;
       const undirected = new Map<string, string[]>();
       const outEdges = new Map<string, string[]>();
       const inDeg = new Map<string, number>();
@@ -166,6 +169,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving }: A
         if (!nodesById.has(e.from) || !nodesById.has(e.to)) continue;
         undirected.get(e.from)!.push(e.to);
         undirected.get(e.to)!.push(e.from);
+        if (e.style === "line" || e.style === "bi_arrow") continue;
         outEdges.get(e.from)!.push(e.to);
         inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
       }
@@ -217,23 +221,34 @@ export function ActionGraph({ graph, agents, selected, select, save, saving }: A
           bucket.push(id);
           byLayer.set(l, bucket);
         }
-        let maxRows = 1;
-        for (const [col, ids] of byLayer.entries()) {
-          maxRows = Math.max(maxRows, ids.length);
-          ids.forEach((id, row) => {
-            placed.set(id, { x: 24 + col * stepX, y: curY + row * stepY });
-          });
+        let maxY = curY;
+        let x = 24;
+        for (const [, ids] of [...byLayer].sort(([a], [b]) => a - b)) {
+          let y = curY;
+          for (const id of ids) {
+            placed.set(id, { x, y });
+            y += size(id).h + gap;
+          }
+          maxY = Math.max(maxY, y);
+          x += Math.max(...ids.map(id => size(id).w)) + gap;
         }
-        curY += maxRows * stepY + 28;
+        curY = maxY + gap;
       }
 
       if (isolated.length) {
-        const cols = Math.max(2, Math.min(4, Math.floor((availW - 24) / stepX)));
-        isolated.forEach((id, idx) => {
-          const col = idx % cols;
-          const row = Math.floor(idx / cols);
-          placed.set(id, { x: 24 + col * stepX, y: curY + row * stepY });
-        });
+        let x = 24;
+        let rowHeight = 0;
+        for (const id of isolated) {
+          const { w, h } = size(id);
+          if (x > 24 && x + w + 24 > availW) {
+            x = 24;
+            curY += rowHeight + gap;
+            rowHeight = 0;
+          }
+          placed.set(id, { x, y: curY });
+          x += w + gap;
+          rowHeight = Math.max(rowHeight, h);
+        }
       }
 
       return {
@@ -256,7 +271,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving }: A
           <Button size="sm" variant="ghost" onClick={() => add("human")}><Plus className="size-3" />人负责步</Button>
           <Button size="sm" variant="ghost" onClick={() => select(graph.nodes.filter(node => node.owner === "agent").map(node => node.id))}>选定助手步骤</Button>
           <Button size="sm" variant="ghost" disabled={graph.nodes.length < 2} onClick={autoLayout}>自动排版</Button>
-          {selected.length > 0 && <Button size="sm" onClick={() => document.getElementById("dispatch-panel")?.scrollIntoView({ block: "nearest" })}>仅派发选定步骤</Button>}
+          {selected.length > 0 && <Button size="sm" onClick={dispatch}>仅派发选定步骤</Button>}
         </div>
       </header>
       {linkFrom && <Notice>选择另一个步骤建立依赖关系，或直接从步骤边缘圆点拖到目标步骤。</Notice>}
@@ -388,16 +403,16 @@ export function ActionGraph({ graph, agents, selected, select, save, saving }: A
         </div>
       </div>;
     })()}
-    {step && <div className="flex flex-nowrap items-center gap-2 overflow-x-auto rounded-node bg-secondary p-3">
+    {step && <div className="flex flex-wrap items-center gap-2 rounded-node bg-secondary p-3">
       <span className="flex shrink-0 items-center gap-1 text-xs font-semibold text-accent-foreground"><Pencil className="size-4" />编辑步骤</span>
-      <Input className="min-w-44" key={step.id + step.text} aria-label="步骤标题" defaultValue={step.text}
-        onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
+      <Textarea className="w-full basis-full [field-sizing:content]" rows={3} style={{ minHeight: "6rem" }}
+        key={step.id + step.text} aria-label="步骤内容" defaultValue={step.text}
+        onKeyDown={event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) event.currentTarget.blur(); }}
         onBlur={event => {
           const text = event.currentTarget.value.trim();
           if (!text) event.currentTarget.value = step.text;
           else if (text !== step.text) update({ text });
         }} />
-      <span className={cn("shrink-0 text-[11px] tabular-nums", step.text.length > 60 ? "text-clay" : "text-muted-foreground")}>{step.text.length} / 60 字</span>
       <Select className="shrink-0" aria-label="步骤负责人" value={step.owner} onChange={event => update({ owner: event.target.value as Step["owner"], agents: [] })}>
         <option value="human">人负责</option><option value="agent">助手负责</option>
       </Select>
@@ -405,7 +420,9 @@ export function ActionGraph({ graph, agents, selected, select, save, saving }: A
         {Object.entries(stepStates).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </Select>
       {step.owner === "agent" && <Select className="shrink-0" value={step.agents?.[0] || ""} aria-label="负责助手" onChange={event => update({ agents: event.target.value ? [event.target.value] : [] })}>
-        <option value="">选择助手</option>{agents.map(agent => <option key={agent.id} value={agent.name}>{agent.name}</option>)}
+        <option value="">选择助手</option>
+        {step.agents?.[0] && !agents.some(agent => agent.name === step.agents?.[0]) && <option disabled value={step.agents[0]}>{step.agents[0]} · 原指派</option>}
+        {agents.map(agent => <option key={agent.id} value={agent.name}>{agent.name}</option>)}
       </Select>}
       <Input className="min-w-28" key={step.id + step.blocker} defaultValue={step.blocker} aria-label="阻塞原因" placeholder="无卡点"
         onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}

@@ -31,19 +31,20 @@ export interface Project {
   action_graph?: Graph;
 }
 export interface Agent {
-  id: string; name: string; pty_command?: string[]; resume_args?: string[];
+  id: string; name: string; settings_key?: string; pty_command?: string[]; resume_args?: string[]; structured_chat?: boolean;
   models?: string[]; default_model?: string; efforts?: string[]; default_effort?: string; pty_model_supported?: boolean;
 }
 export interface Availability { status?: string; state?: string; available?: boolean; error?: string; reason?: string; ok?: boolean }
 export interface Adapters { local_cli?: { agents?: Record<string, Availability> }; direct_chat?: Availability; deeplink_envelope?: Availability }
 export interface Overview {
+  deleted_project_ids?: string[];
   projects: Project[]; categories: Category[]; calendar_events: Source[]; tasks: { items: Source[] };
   google_capabilities: { enabled: boolean; available: boolean; calendar: boolean; tasks: boolean; drive: boolean };
   google_health?: { actionable?: { code: string; label: string; hint?: string }[]; expiring_soon?: { label: string; hint?: string } | null };
   drive_sync: { state: string; enabled?: boolean; last_message?: string };
   human_brief?: { filename: string; content: string } | null;
   brief_generation?: { mode: string; error?: string } | null; messages_mode?: string;
-  agent_catalog: Agent[]; dispatch_adapters?: Adapters; time_zone?: string; warnings?: string[];
+  agent_catalog: Agent[]; dispatch_adapters?: Adapters; model_configured?: boolean; time_zone?: string; warnings?: string[];
 }
 export interface Setup {
   settings: {
@@ -55,6 +56,8 @@ export interface Setup {
     builtin_model?: string; custom_api?: string;
   };
   catalog?: Record<string, boolean>;
+  roles?: Record<string, string>;
+  routing?: Record<string, unknown>;
   wechat_filters?: {
     dynamic_only?: boolean;
     drive_archive_enabled?: boolean;
@@ -69,8 +72,9 @@ export interface Setup {
 }
 export interface Session {
   session_id: string; agent: string; project_id?: string | null; state: string; mode: string;
+  project_name?: string; coordinated_by?: string; attempt?: number; replaced_by?: string; coordination_state?: string;
   error?: string; last_summary?: string; native_session_id?: string | null;
-  turn_index: number; artifacts?: { path: string }[]; orphaned?: boolean;
+  turn_index: number; artifacts?: { path: string }[]; orphaned?: boolean; structured_chat?: boolean; coordination_id?: string; node_ids?: string[];
 }
 export interface Wave {
   wave_id: string; project_id?: string | null; steward_agent: string; current_stage: number; state: string; error?: string;
@@ -82,6 +86,7 @@ export const cardStates: Record<string, string> = {
   pending: "待启动", in_progress: "进行中", needs_decision: "待拍板", needs_verification: "待核验",
   blocked: "阻塞", done: "已完成", archived: "已归档", deprecated: "已停用",
 };
+export const closedCardStates = ["done", "archived", "deprecated"];
 export const stepStates = { todo: "待办", in_progress: "进行中", done: "已完成" };
 export const sessionStates: Record<string, string> = {
   running: "运行中", waiting_input: "待反馈", idle: "空闲", done: "已完成", failed: "失败", interrupted: "已中断", closed: "已关闭",
