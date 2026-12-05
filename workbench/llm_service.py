@@ -23,13 +23,11 @@ from action_graph import normalize_action_graph, select_scoped_subgraph
 
 from config import (
     AGENT_CAPABILITY_BRIEF,
-    AGENT_ROUTING_MD,
     workbench_now,
     LIST_COLORS,
     LOCAL_AGENTS,
     LOGGER,
     PROJECTS_JSON,
-    USER_PROFILE_MD,
     WEB_AGENTS,
     channel_blocked_skills,
     channel_preferred_skill_names,
@@ -446,7 +444,7 @@ def prefilter_skills(
     scored.sort(key=lambda x: x[0], reverse=True)
     positive = [s for sc, s in scored if sc > 0]
     for_llm = [s for _, s in scored[:limit]]
-    fallback = positive[:5] if positive else [s for _, s in scored[:5]]
+    fallback = positive[:5]
     return for_llm, fallback
 
 
@@ -482,9 +480,39 @@ def build_scoped_dispatch_context(
     return scoped, meta, None
 
 
+def dispatch_mcp_installed(agent: str) -> bool:
+    import mcp_bindings
+
+    return any(row.get("agent") == agent and row.get("installed") is True
+               for row in mcp_bindings.binding_status(agent=agent))
+
+
+def dispatch_skill_lines(skills: List[Dict[str, str]]) -> str:
+    return "\n".join(
+        f"- {skill['name']}" + (f"：{skill['description'][:160]}" if skill.get("description") else "")
+        for skill in skills
+    ) or "- 暂无自动匹配，可通过 / 选择本地 Skill"
+
+
+def dispatch_writeback(channel: str, pid: str, lead_agent: str, scope_meta: Optional[Dict[str, Any]],
+                       mcp_installed: bool) -> str:
+    if channel == "local_cli":
+        if not mcp_installed:
+            return ""
+        text = (f"- 完成后通过工作台 MCP 回写卡片 {pid} 的进展、下一步与卡点，提交待核验。"
+                "完成或归档由用户确认。")
+        if scope_meta:
+            text += "\n- 仅更新本次选定步骤的状态与卡点：" + "、".join(scope_meta["node_ids"])
+        return text
+    return (f"【固定格式回执模板】\n[回执｜卡片ID：{pid}｜Agent：{lead_agent}]\n"
+            "- 本次进展：<一句话结论>\n- 下一步：<更新后的动作，无则填暂无>\n"
+            "- 卡点：<具体阻塞，无则填暂无>\n- 产出正文：<关键交付说明>")
+
+
 def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], lead_agent: str, objective: str,
     matched_atts: List[Dict[str, str]], matched_skills: List[Dict[str, str]], channel: str,
-    scope_meta: Optional[Dict[str, Any]] = None, plan_mode: bool = False) -> str:
+    scope_meta: Optional[Dict[str, Any]] = None, plan_mode: bool = False, *,
+    mcp_installed: Optional[bool] = None) -> str:
     channel = (channel or "").strip()
     pid = project.get("id", "")
     has_local = any(a in LOCAL_AGENTS for a in agents)
@@ -499,28 +527,20 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
     owner_names = {"agent": "Agent\u8d1f\u8d23", "human": "\u4eba\u8d1f\u8d23"}
     blocked = {name.lower() for name in channel_blocked_skills(channel)}
     skills = [x for x in matched_skills if x.get("name", "").lower() not in blocked]
-    skill_lines = "\n".join("- %s\uff1a%s" % (x.get("name", ""), x.get("description", "")[:160]) for x in skills) or "- \u6309\u4e8b\u52a1\u9886\u57df\u9009\u62e9\u5df2\u5b89\u88c5 Skill"
+    skill_lines = dispatch_skill_lines(skills)
     att_lines = "\n".join("- %s\uff08%s \u00b7 %s\uff09%s" % (x.get("filename", ""), x.get("chat", ""), x.get("time", ""), "\n  \u672c\u673a\u539f\u4ef6\u8def\u5f84\uff1a"+x.get("local_path", "") if x.get("local_path") else "") for x in matched_atts) or "- \u672c\u6b21\u672a\u52fe\u9009\u53c2\u8003\u9644\u4ef6"
-    role_lines = "\n".join("- **%s**\uff1a%s" % (a, AGENT_CAPABILITY_BRIEF.get(a, "")) for a in agents)
+    local = channel == "local_cli"
+    if local and mcp_installed is None:
+        mcp_installed = dispatch_mcp_installed(lead_agent if len(agents) > 1 else agents[0])
+    writeback = dispatch_writeback(channel, pid, lead_agent, scope_meta, bool(mcp_installed))
+    role_lines = "\n".join(f"- **{a}**：{AGENT_CAPABILITY_BRIEF.get(a, '')}" for a in agents)
+    collaboration = ""
     if len(agents) > 1:
-        rule = "- \u4e3b\u5bfc Agent **%s** \u8d1f\u8d23\u62c6\u5206\u4e0e\u6700\u7ec8\u9a8c\u6536\uff1b\u6210\u5458\u63d0\u4ea4\u5404\u81ea\u5b50\u4ea7\u51fa\uff0c\u4e0d\u8d8a\u6743\u4fee\u6539\u603b\u72b6\u6001\u3002" % lead_agent
-        collaboration = "\n\u3010\u591a Agent \u534f\u4f5c\u4e0e\u5206\u5de5\u89c4\u5219\u3011\n- \u4e3b\u5bfc Agent\uff1a%s\n%s\n%s" % (lead_agent, role_lines, rule)
-    else:
-        collaboration = "\n\u3010\u6267\u884c\u6210\u5458\u5b9a\u4f4d\u3011\n" + role_lines
-    if has_local:
-        writeback = (
-            "\n【写回与回执规范（本机 Agent）】\n"
-            "- 完成后优先通过工作台 MCP 工具或 `workbench-ops` Skill 回写进展、下一步与卡点，状态置为待核验；"
-            "若当前环境未接入上述工具，请直接输出下方结构化回执块供工作台回收。\n"
-            "- Agent 不得将卡片直接设为已完成或已归档，结束状态须由用户验收。\n"
-            "[回执｜卡片ID：%s｜Agent：%s]\n- 本次进展：<一句话结论>\n- 下一步：<更新后的动作，无则填暂无>\n- 卡点：<具体阻塞，无则填暂无>\n- 产出正文：<关键交付说明>"
-            % (pid, lead_agent)
-        )
-        if scope_meta:
-            node_ids_txt = "、".join(scope_meta.get("node_ids") or [])
-            writeback += f"\n- 范围写回约束：仅更新本次选定步骤（{node_ids_txt}）的状态与卡点，严禁覆盖或关闭未派发步骤。"
-    else:
-        writeback = "\n\u3010\u56fa\u5b9a\u683c\u5f0f\u56de\u6267\u6a21\u677f\u3011\n[\u56de\u6267\uff5c\u5361\u7247ID\uff1a%s\uff5cAgent\uff1a%s]\n- \u672c\u6b21\u8fdb\u5c55\uff1a<\u4e00\u53e5\u8bdd\u7ed3\u8bba>\n- \u4e0b\u4e00\u6b65\uff1a<\u66f4\u65b0\u540e\u7684\u52a8\u4f5c\uff0c\u65e0\u5219\u586b\u6682\u65e0>\n- \u5361\u70b9\uff1a<\u5177\u4f53\u963b\u585e\uff0c\u65e0\u5219\u586b\u6682\u65e0>\n- \u4ea7\u51fa\u6b63\u6587\uff1a<\u5b8c\u6574\u4ea4\u4ed8\u5185\u5bb9>" % (pid, lead_agent)
+        collaboration = f"- {lead_agent} 负责协调 {'、'.join(agents)} 并汇总验收，成员提交各自交付物。"
+        if not local:
+            collaboration += "\n" + role_lines
+    elif not local:
+        collaboration = role_lines
     source = project.get("linked_source") or {}
     calendar = ""
     if source:
@@ -536,10 +556,10 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
         assign_lines = []
         for node in nodes:
             owner_txt = owner_names.get(node.get("owner"), "Agent\u8d1f\u8d23")
-            agents = node.get("agents") or []
-            if node.get("owner") == "agent" and agents:
-                owner_txt += "[%s]" % "\u3001".join(agents)
-                assign_lines.append("- %s \u2192 %s" % (node.get("text", ""), "\u3001".join(agents)))
+            node_agents = node.get("agents") or []
+            if node.get("owner") == "agent" and node_agents:
+                owner_txt += "[%s]" % "\u3001".join(node_agents)
+                assign_lines.append("- %s \u2192 %s" % (node.get("text", ""), "\u3001".join(node_agents)))
             line = "- [%s|%s] %s" % (owner_txt, status_names.get(node.get("status"), "\u5f85\u529e"), node.get("text", ""))
             if node.get("blocker"): line += "\uff08\u5835\u70b9\uff1a%s\uff09" % node["blocker"]
             steps.append(line)
@@ -557,7 +577,11 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
         blockers = "\uff1b".join(dict.fromkeys(n.get("blocker", "") for n in nodes if n.get("blocker"))) or "\u65e0"
         state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (card_status_label, calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u5df2\u5b8c\u6210\u8fdb\u5c55\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u672c\u6b21\u9009\u5b9a\u6b65\u9aa4\uff1a%s" % "\uff1b".join(n.get("text", "") for n in nodes), "- \u9009\u5b9a\u6b65\u9aa4\u5173\u7cfb\uff1a%s" % relations, "- \u672c\u6b21\u6b65\u9aa4\u5835\u70b9\uff1a%s" % blockers]) + workspace
     else:
-        core = objective.strip() or project.get("goal") or "\u63a8\u8fdb\u8be5\u4e8b\u52a1\u7684\u4e0b\u4e00\u6b65\u52a8\u4f5c\u5e76\u5f62\u6210\u53ef\u4ea4\u4ed8\u7ed3\u679c\u3002"
+        goal = (project.get("goal") or "").strip()
+        supplement = objective.strip()
+        core = goal or supplement or "推进该事务的下一步并形成可交付结果。"
+        if goal and supplement and goal != supplement:
+            core += f"\n- 补充交付要求：{supplement}"
         graph = normalize_action_graph(project.get("action_graph"), project.get("next_actions"), project.get("blockers"))
         assign_lines = ["- %s \u2192 %s" % (n.get("text", ""), "\u3001".join(n.get("agents") or [])) for n in graph.get("nodes", []) if n.get("owner") == "agent" and (n.get("agents") or [])]
         if assign_lines:
@@ -567,34 +591,34 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
                 "- \u4e0a\u8ff0\u6bcf\u4e00\u6b65\u53ea\u80fd\u7531\u8be5\u6b65\u5217\u51fa\u7684 Agent \u6267\u884c\uff1b\u672a\u88ab\u5217\u51fa\u7684 Agent \u4e0d\u5f97\u4ee3\u505a\u3002",
             ])
         state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (card_status_label, calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u76ee\u6807\uff1a%s" % (project.get("goal") or "\u65e0"), "- \u5df2\u5b8c\u6210\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u5f85\u63a8\u8fdb\u4e0b\u4e00\u6b65\uff1a%s" % ("\uff1b".join(project.get("next_actions") or []) or "\u65e0"), "- \u5df2\u77e5\u5361\u70b9\uff1a%s" % ("\uff1b".join(project.get("blockers") or []) or "\u65e0")]) + workspace
-    owner_label = owner_name()
-    prefix = ""
     plan_banner = (
         "\n\n> ⚠️ **【执行约束：Plan 先行模式】**：先做 Plan，人工审批通过后再正式执行；在方案获批前严禁擅自修改文件、提交代码或调用任何产生实际副作用的操作。"
         if plan_mode else ""
     )
-    plan_rule_item = (
-        "\n- **【Plan 先行约束】**：接单后必须先梳理并输出实施方案（Plan），明确改动范围与交付标准，等待用户审批；获批前严禁直接动工。"
-        if plan_mode else ""
-    )
-    return f"""{prefix}\u3010\u4efb\u52a1\u6d3e\u5355\uff5c{pid} {project.get('name', '')}\u3011{plan_banner}
+    header = f"【任务派单｜{pid} {project.get('name', '')}】{plan_banner}"
+    permission = "- 对外发送、付款、正式提交须先经用户确认。"
+    if local:
+        facts = [("背景", project.get("background")), ("已完成", "；".join(project.get("completed") or []))]
+        if not scope_meta:
+            facts.extend([("下一步", "；".join(project.get("next_actions") or [])),
+                          ("卡点", "；".join(project.get("blockers") or []))])
+        state = "\n".join([f"- 当前状态：{card_status_label}{calendar}",
+                           *(f"- {label}：{value}" for label, value in facts if value)]) + workspace
+        if matched_atts:
+            state += "\n- 参考附件：\n" + att_lines
+        if collaboration:
+            core += "\n" + collaboration
+        boundaries = "\n".join(filter(None, [permission, writeback]))
+        return (f"{header}\n\n一、核心目标\n{core}\n\n二、必要背景与资料\n{state}"
+                f"\n\n三、关联 Skills\n{skill_lines}\n\n四、权限边界\n{boundaries}")
 
-\u4e00\u3001\u6838\u5fc3\u76ee\u6807
-{core}
+    if has_web and matched_atts:
+        att_lines += "\n- 网页端附件由用户手动上传。"
+    return (f"{header}\n\n一、核心目标\n{core}\n\n二、事务当前状态与背景\n{state}"
+            f"\n\n三、工作要求与执行权限\n{permission}\n- 交付时附可核对的依据、验收步骤和未完成事项。\n{collaboration}"
+            f"\n\n四、关联 Skills\n{skill_lines}\n\n五、参考原件与附件路径\n{att_lines}"
+            f"\n\n{writeback}")
 
-\u4e8c\u3001\u4e8b\u52a1\u5f53\u524d\u72b6\u6001\u4e0e\u80cc\u666f
-{state}
-
-\u4e09\u3001{owner_label}\u5de5\u4f5c\u8981\u6c42\u4e0e\u6267\u884c\u6743\u9650
-- \u4f7f\u7528\u4e2d\u6587\u8868\u8fbe\uff0c\u7ed3\u8bba\u5148\u884c\uff0c\u8bf4\u660e\u53ef\u6838\u9a8c\u7ed3\u679c\u4e0e\u672a\u5b8c\u6210\u9879\u3002
-- \u5bf9\u5916\u53d1\u9001\u3001\u4ed8\u6b3e\u3001\u6b63\u5f0f\u63d0\u4ea4\u987b\u5148\u7ecf\u7528\u6237\u786e\u8ba4\uff1b\u5176\u4ed6\u68c0\u7d22\u3001\u5206\u6790\u3001\u8349\u62df\u548c\u6574\u7406\u6309\u6307\u4ee4\u6267\u884c\u3002{plan_rule_item}
-
-\u56db\u3001\u5efa\u8bae\u5173\u8054 Skills
-{skill_lines}
-
-\u4e94\u3001\u53c2\u8003\u539f\u4ef6\u4e0e\u9644\u4ef6\u8def\u5f84\uff08\u53ea\u8bfb\u53c2\u8003\uff09
-{att_lines}
-{collaboration}{writeback}""".strip()
 
 # --- 候选卡分析：分片 / 重试 / 合并 ---------------------------------------
 # 一轮采集记录可能有好几万字，一次性塞进一个请求会把主力模型拖到超时。

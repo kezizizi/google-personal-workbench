@@ -15,6 +15,9 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import config
+import drive_layout
+
 from agent_catalog import agent_option_args, canonical_agent_name, resolve_agent_options
 from config import (
     ALLOWED_AGENTS,
@@ -33,7 +36,7 @@ from action_graph import (
     read_card_graph,
     store_card_graph,
 )
-from dispatch_history import read_dispatch_history, record_dispatch_history
+from dispatch_history import is_local_only_dispatch, read_dispatch_history, record_dispatch_history
 from google_sync import sync_projects_to_drive_async
 from pty_backend import terminate_windows_tree
 from receipt_publication import (
@@ -359,10 +362,16 @@ def _read_run_state(dispatch_id: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _write_envelope(dispatch_id: str, prompt: str, workspace_dir: str = "") -> Path:
+def _write_envelope(dispatch_id: str, prompt: str, workspace_dir: str = "", *, project_id: str = "") -> Path:
     DISPATCH_ENVELOPES_DIR.mkdir(parents=True, exist_ok=True)
     path = DISPATCH_ENVELOPES_DIR / f"{dispatch_id}.md"
     path.write_text(prompt, encoding="utf-8")
+    if config.GOOGLE_ENABLED and config.DRIVE_ENABLED and not config.TEST_MODE:
+        try:
+            if not is_local_only_dispatch(project_id) and drive_layout.google_oauth.available("drive"):
+                drive_layout.upload(path, "dispatch_logs")
+        except Exception as exc:
+            LOGGER.warning("Dispatch envelope %s could not be uploaded: %s", dispatch_id, exc)
     return path
 
 
@@ -546,7 +555,7 @@ def send_local_cli_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     ws_dir = str(ws_path.resolve())
 
     dispatch_id = f"DSP-{int(time.time() * 1000) % 10000000}-{uuid.uuid4().hex[:4]}"
-    envelope = _write_envelope(dispatch_id, prompt, ws_dir)
+    envelope = _write_envelope(dispatch_id, prompt, ws_dir, project_id=pid)
     cmd, stdin_text = build_local_cli_command(target, bin_path, ws_dir, prompt, envelope, model=model, effort=effort)
 
     rec = record_dispatch_history(
@@ -604,7 +613,6 @@ def build_deeplink_envelope(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     prompt = body.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         return 400, {"error": "prompt must be a non-empty string"}
-    prompt = prompt.strip()
     agents = body.get("agents", [])
     if not isinstance(agents, list) or any(not isinstance(agent, str) for agent in agents):
         return 400, {"error": "agents must be a list of strings"}
@@ -617,7 +625,7 @@ def build_deeplink_envelope(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     pid = str(body.get("project_id") or "").strip()
     ws_dir = str(body.get("workspace_dir") or "").strip()
     dispatch_id = f"DSP-{int(time.time() * 1000) % 10000000}-{uuid.uuid4().hex[:4]}"
-    envelope = _write_envelope(dispatch_id, prompt, ws_dir)
+    envelope = _write_envelope(dispatch_id, prompt, ws_dir, project_id=pid)
     deeplink = ""
     lead = canonical_agent_name(str(body.get("lead_agent") or "").strip())
     if ws_dir and Path(ws_dir).is_dir():

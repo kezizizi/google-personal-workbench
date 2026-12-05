@@ -53,13 +53,15 @@ def unsupported_agents(targets: Optional[Dict[str, Dict[str, Any]]] = None) -> L
     ]
 
 
-def binding_status(targets: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+def binding_status(targets: Optional[Dict[str, Dict[str, Any]]] = None, *, agent: Optional[str] = None) -> List[Dict[str, Any]]:
     """按 Agent Catalog 顺序报告每个助手能否装配、配置文件在哪、当前是否已装配。"""
     targets = targets if targets is not None else _config_targets()
     home = Path.home()
     rows: List[Dict[str, Any]] = []
     for item in sorted(AGENT_CATALOG, key=lambda entry: entry["order"]):
         name = item["name"]
+        if agent is not None and name != agent:
+            continue
         target = targets.get(name)
         if not target:
             continue

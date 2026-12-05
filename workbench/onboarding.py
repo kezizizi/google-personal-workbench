@@ -24,6 +24,7 @@ from agent_catalog import (
     SELECTABLE_ASSISTANTS,
     SETTINGS_KEY_ALIASES as ASSISTANT_ALIASES,
     assistant_to_agent_map,
+    canonical_agent_name,
 )
 from config import (BASE_DIR, CALENDARS, TASK_LISTS, DATA_DIR, GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR,
                     DRIVE_ENABLED, GOOGLE_ENABLED, WORKBENCH_CONFIG, GOOGLE_KERNEL_CONFIG, update_google_flags,
@@ -1016,6 +1017,30 @@ def save_step(step, body):
         DEMO_WORKSPACE.mkdir(parents=True, exist_ok=True)
         return {}
     raise ValueError("Unknown onboarding step.")
+
+
+def dispatch_routing_preferences(agents, task_type="", scoped=False):
+    if not ROUTING.exists():
+        return []
+    matrix = load_json(ROUTING)
+    roles = {**ROLES, **(matrix.get("_roles") or {})}
+    if task_type:
+        kinds = [task_type] if scoped or task_type == "review" else [task_type, "review"]
+    else:
+        kinds = roles
+    preferences = []
+    for kind in kinds:
+        if kind in (matrix.get("_disabled_tasks") or []):
+            continue
+        row = matrix.get(kind)
+        if not isinstance(row, dict):
+            continue
+        configured = {canonical_agent_name(name) for name in (row.get("agents") or [row.get("agent")]) if name}
+        selected = [name for name in agents if name in configured]
+        if selected:
+            preferences.append({"role": roles.get(kind, kind), "agents": selected,
+                                "instruction": row.get("instruction") or ""})
+    return preferences
 
 
 def routing_all():

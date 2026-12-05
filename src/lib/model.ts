@@ -46,7 +46,9 @@ export interface Overview {
   human_brief?: { filename: string; content: string } | null;
   brief_generation?: { mode: string; error?: string } | null; messages_mode?: string;
   agent_catalog: Agent[]; dispatch_adapters?: Adapters; model_configured?: boolean; time_zone?: string; warnings?: string[];
+  skills?: LocalSkill[];
 }
+export type LocalSkill = { name: string; description: string };
 export interface Setup {
   settings: {
     complete?: boolean; wechat?: boolean; wechat_automation?: boolean; frequency?: string;

@@ -68,7 +68,7 @@ A request verified as originating from the local loopback interface with an expe
 _Avoid_: Unauthenticated local, open localhost
 
 **Dispatch**:
-Sending an Action Card's scoped context and prompt to a configured AI assistant or external runtime and recording its outcome.
+Sending an Action Card's scoped context and prompt to a configured AI assistant or external runtime and recording its outcome. Externalized dispatch envelopes are written locally and mirrored best-effort to Google Drive (`05_dispatch_logs`) when both Google and Drive switches are enabled, excluding `TEST_MODE` and local-only cards.
 _Avoid_: Handoff job, prompt run
 
 **Agent Catalog**:
