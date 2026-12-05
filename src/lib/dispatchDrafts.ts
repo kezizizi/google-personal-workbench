@@ -5,7 +5,9 @@ type DispatchRequest = { fingerprint: string; key: string; recorded?: boolean };
 export type DispatchDraft = {
   recipients: string[];
   options: Record<string, AgentOptions>;
-  channel: "local_cli" | "direct_chat";
+  channel: "local_cli" | "direct_chat" | "orca";
+  orcaWorktree?: string;
+  orcaFocus?: boolean;
   objective: string;
   prompt: string;
   generatedPrompt?: string;

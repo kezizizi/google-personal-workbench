@@ -21,9 +21,11 @@ export type AssistantStatus = {
   slot_source?: string;
 };
 
-export function useAssistantStatus(agents: string[]) {
-  const query = new URLSearchParams([...new Set(agents)].filter(name => providers.includes(name)).sort()
-    .map(name => ["agent", name])).toString();
+export function useAssistantStatus(agents: string[], channel?: "orca") {
+  const params = new URLSearchParams([...new Set(agents)].filter(name => providers.includes(name)).sort()
+    .map(name => ["agent", name]));
+  if (channel && params.has("agent")) params.set("channel", channel);
+  const query = params.toString();
   const [statuses, setStatuses] = useState<Record<string, AssistantStatus>>({});
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);

@@ -42,6 +42,8 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
         "user_edited": user_edited,
         "source": str(entry.get("source") or "workbench").strip(),
     }
+    if rec["channel"] == "orca":
+        rec["orca"] = entry.get("orca") or {}
 
     with STATE_LOCK:
         local_only = is_local_only_dispatch(rec["project_id"])
