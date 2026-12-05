@@ -28,6 +28,7 @@ from agent_catalog import (
 )
 from artifact_discovery import diff_workspace_artifacts, take_workspace_snapshot, validate_workspace
 from assistant_accounts import AssistantAccounts, MANAGED_FLAGS
+from endpoint_profiles import EndpointProfiles
 from config import DATA_DIR, LOGGER, PORT, TEST_MODE, workbench_now
 from dispatch_adapters import (
     _resolve_cli_binary,
@@ -376,6 +377,7 @@ class SessionManager:
         self._sessions = {}
         self._subscribers = []
         self.accounts = AssistantAccounts(self.root.parent.parent, _assistant_command)
+        self.endpoints = EndpointProfiles(self.root.parent.parent)
         self._recover()
 
     def needs_provider_read(self, agent, *, custom=False):
@@ -450,6 +452,31 @@ class SessionManager:
                 self.accounts.cache.pop(("Antigravity", ""), None)
             self.accounts.set_active(agent, account)
         return {"switched": True, **preview, "active": account}
+
+    # Switching the platform DeepSeek is billed to uses the same contract as
+    # switching an account: same freeze, same stop set, same confirmation shape.
+    @_account_admission
+    def switch_endpoint(self, profile, confirmed=None):
+        self._check_launch_allowed()
+        if profile not in self.endpoints.profiles():
+            raise KeyError(profile)
+        affected = [[row["session_id"], row["turn_index"]]
+                    for row in self.list_sessions()
+                    if row["agent"] == "DeepSeek" and (row["state"] in _ACTIVE or row.get("orphaned"))]
+        affected.extend([key, 0] for key in self.accounts.direct_runs("DeepSeek"))
+        before = self.endpoints.active()
+        preview = {"agent": "DeepSeek", "active": before, "account": profile,
+                   "affected": affected, "slot_digest": ""}
+        if confirmed != preview:
+            return {"switched": False, **preview}
+        if before != profile:
+            for session_id, turn in affected:
+                if turn == 0:
+                    self.accounts.stop_direct_run(session_id)
+                else:
+                    self.stop_session_for_retry(session_id)
+            self.endpoints.set_active(profile)
+        return {"switched": True, **preview, "active": profile}
 
     def _recover(self):
         for folder in self.root.glob("*/meta.json"):
@@ -838,6 +865,9 @@ class SessionManager:
             argv, stdin = self._command(session, resume)
             account = meta.get("assistant_account", "")
             env = self.accounts.environment(meta["agent"], account, session.env)
+            if meta["agent"] == "DeepSeek":
+                # The chosen platform supplies the key its route reads.
+                env = self.endpoints.environment(env)
             if meta["agent"] == "Codex" and account:
                 command_length = len(_native_argv(meta["argv"][:1]))
                 argv[command_length:command_length] = MANAGED_FLAGS

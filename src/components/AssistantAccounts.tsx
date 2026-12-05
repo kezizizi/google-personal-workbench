@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api";
 import { Button, Input } from "./ui/controls";
+import { DeepSeekEndpoints } from "./EndpointProfiles";
 import { Notice, useAction } from "./shared";
 
 const endpoint = "/api/assistant-accounts";
@@ -177,7 +178,7 @@ export function AssistantAccountSettings({ refresh }: { refresh: () => Promise<v
         </form>}
         {confirmDialog(agent, agy)}
       </>}
-      {agent === "DeepSeek" && <p className="text-sm text-muted-foreground">使用本机 Harness 配置。当前适配器未提供登录和账号切换。</p>}
+      {agent === "DeepSeek" && <DeepSeekEndpoints />}
       <AssistantQuota status={statuses[agent]} pending={loading} />
     </div>)}
   </section>;

@@ -67,6 +67,10 @@ _Avoid_: Model list, capability cache
 The one place an execution assistant's own CLI keeps its login, when that CLI offers no way to hold several. Antigravity's is a Windows Credential Manager entry named `gemini:antigravity`, or the token file the CLI reads instead. The Workbench keeps saved copies of that slot and swaps which copy is installed; it is not a profile directory and not a Workbench-managed home.
 _Avoid_: Antigravity profile, account file
 
+**Endpoint Profile**:
+A platform an execution assistant's requests are billed to, described by a label, a platform, a base URL, an optional default model and an API key sealed on this machine. It is not an Assistant Account: it carries no identity and is not a login. It exists for assistants whose adapter exposes no account interface, so that the user can move between the official API, Bohrium and similar platforms and read each one's real balance.
+_Avoid_: DeepSeek account, provider setting
+
 **Conversation Continuation**:
 A follow-up to a Dispatch Session. It can resume the assistant's native conversation or, with user confirmation, open a new session using the selected visible conversation text and the pending message.
 
