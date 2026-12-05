@@ -5978,7 +5978,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if len(agents) > 1:
                 meta_prompt += ("\n另外返回 assignments 数组，每位已选助手一项（agent 和 task），"
                                 "写清任务与交付物，沿用已选步骤的负责人。")
-            ok, output, provider = call_llm_with_meta(meta_prompt, timeout=110)
+            ok, output, provider = call_llm_with_meta(meta_prompt, timeout=None, single_attempt=True)
             if ok:
                 cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", output.strip(), flags=re.MULTILINE).strip()
                 try:
@@ -6036,7 +6036,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         scope_meta=scope_meta, plan_mode=plan_mode, mcp_installed=installed,
                     )
             else:
-                notice = "主力模型暂不可用，已使用可编辑的本地模板。"
+                from wechat_diagnostics import redact_error
+
+                reason = redact_error(output)
+                notice = f"已使用可编辑的本地模板。模型返回：{reason}" if reason else "主力模型暂不可用，已使用可编辑的本地模板。"
 
         if channel == "orca":
             from llm_service import orca_coordination_prompt

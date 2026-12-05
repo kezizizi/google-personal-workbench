@@ -107,7 +107,7 @@ A pluggable execution backend that delivers a Dispatch to an assistant or extern
 A Dispatch sent to a selected first assistant in an existing Orca Workspace. The first assistant coordinates any delegated work within the Dispatch scope.
 
 **Orca Workspace**:
-An existing workspace registered in Orca. An Action Card's workspace directory can suggest a match, and the user can choose a different Orca Workspace for a Dispatch.
+A workspace registered in Orca. A Dispatch can use a selected workspace or register its execution directory with Orca.
 
 **Orca Launch Receipt**:
 Orca's acknowledgement that it opened an assistant chat or terminal for a Dispatch. It identifies the launched session and can explain Orca's surface choice.

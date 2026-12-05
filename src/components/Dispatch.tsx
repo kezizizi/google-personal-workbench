@@ -53,8 +53,10 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
       .catch(error => { if (current) setOrcaError(error.message); });
     return () => { current = false; };
   }, [orca]);
-  const orcaWorkspace = orcaOptions?.worktrees.find(row => row.selector === draft.orcaWorktree)
-    ?? orcaOptions?.worktrees.find(row => orcaPath(row.path) === orcaPath(card.workspace_dir || ""));
+  const cardDirectory = card.workspace_dir?.trim() || "";
+  const cardWorkspace = orcaOptions?.worktrees.find(row => orcaPath(row.path) === orcaPath(cardDirectory));
+  const orcaWorkspace = orcaOptions?.worktrees.find(row => row.selector === draft.orcaWorktree) ?? cardWorkspace;
+  const orcaDirectory = orcaWorkspace?.path || cardDirectory;
   const available = (name: string, structured = false) => {
     const agent = adapters?.local_cli?.agents?.[name];
     return (structured ? agent?.structured_chat_state : agent?.state) || "unknown";
@@ -69,11 +71,11 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     channel === "direct_chat" ? [] : modelTargets.map(target => target.name), orca ? "orca" : undefined);
   const scope = selected.map(id => graph.nodes.find(node => node.id === id)?.text).filter(Boolean);
   const scopeKey = JSON.stringify([recipients, channel, plan, online, objective, selected, leadAgent, manualSkills, options, isolate,
-    orca ? orcaWorkspace?.selector : card.workspace_dir, card.attachments, card.name, card.goal, card.background, card.status, card.completed, card.blockers,
+    orca ? orcaDirectory : card.workspace_dir, card.attachments, card.name, card.goal, card.background, card.status, card.completed, card.blockers,
     graph.nodes.filter(node => !selected.length || selected.includes(node.id)),
     graph.edges.filter(edge => !selected.length || (selected.includes(edge.from) && selected.includes(edge.to)))]);
   const args = () => ({ project_id: card.id, project_name: card.name, category: card.category,
-    workspace_dir: (orca ? orcaWorkspace?.path : card.workspace_dir) || "", agents: recipients, lead_agent: leadAgent,
+    workspace_dir: (orca ? orcaDirectory : card.workspace_dir) || "", agents: recipients, lead_agent: leadAgent,
     channel, objective: objective.trim(), selected_node_ids: selected, plan_mode: plan });
   const choose = (name: string, choice: { model?: string; effort?: string }) =>
     update({ options: { ...options, [name]: { ...options[name], ...choice } } });
@@ -120,8 +122,8 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
       setNotice("选中的步骤已变化，请回到行动图重新选择。");
       return false;
     }
-    if (orca && (!orcaWorkspace || !orcaOptions?.agents.includes(leadAgent))) {
-      setNotice("请选择已有的 Orca 工作区及 Orca 已安装的首发助手。");
+    if (orca && (!orcaDirectory || !orcaOptions?.agents.includes(leadAgent))) {
+      setNotice("请设置执行目录或选择 Orca 工作区，并选择 Orca 已安装的首发助手。");
       return false;
     }
     return true;
@@ -202,8 +204,8 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
       }
       const payload = { ...args(), prompt: finalPrompt, selected_node_texts: scope,
         selected_skills: [...new Set([...manualSkills, ...draft.matchedSkills])], generated_prompt: draft.generatedPrompt || "" };
-      if (orca && orcaWorkspace) {
-        const launch = { ...payload, ...launchOptions(modelTargets[0]), orca_worktree: orcaWorkspace.selector,
+      if (orca) {
+        const launch = { ...payload, ...launchOptions(modelTargets[0]), orca_worktree: orcaWorkspace?.selector || "",
           orca_focus: draft.orcaFocus ?? false };
         const request = dispatchRequest(launch);
         const result = await apiPost<{ agent: string; orca_launch: OrcaLaunch }>("/api/dispatch/send",
@@ -271,7 +273,9 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     {orca && <div className="flex flex-wrap items-center gap-2">
       <Select aria-label="Orca 工作区" value={orcaWorkspace?.selector || ""} disabled={busy || !orcaOptions}
         onChange={event => update({ orcaWorktree: event.target.value })}>
-        <option value="" disabled>{orcaOptions ? "选择 Orca 工作区" : "读取 Orca 工作区"}</option>
+        {(!cardWorkspace || !orcaOptions) && <option value="" disabled={!orcaOptions || !cardDirectory}>
+          {!orcaOptions ? "读取 Orca 工作区" : cardDirectory ? `发送时注册 · ${cardDirectory}` : "选择 Orca 工作区"}
+        </option>}
         {orcaOptions?.worktrees.map(row => <option key={row.selector} value={row.selector}>
           {row.name} · {row.branch || row.path}
         </option>)}
@@ -343,7 +347,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         {controller ? "生成中…" : prompt ? "重新生成" : "生成指令"}
       </Button>
       {controller && <Button variant="secondary" onClick={() => cancelDispatchGeneration(card.id)}>取消生成</Button>}
-      <Button disabled={busy || (orca && (!orcaWorkspace || !orcaOptions?.agents.includes(leadAgent)))} onClick={() => void send(channel === "local_cli")}>
+      <Button disabled={busy || (orca && (!orcaDirectory || !orcaOptions?.agents.includes(leadAgent)))} onClick={() => void send(channel === "local_cli")}>
         {channel !== "direct_chat" && <Send className="size-4" />}
         {channel === "local_cli" ? (action.operation === "session" ? "发送中…" : "发给助手")
           : orca ? (action.operation === "send" ? "发送中…" : "发送到 Orca")

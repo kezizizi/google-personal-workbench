@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -113,13 +114,18 @@ _GEMINI_COOLDOWN: Dict[str, Any] = {"key_hash": "", "until": 0.0, "reason": ""}
 
 def _read_model_body(opener, request, timeout):
     def read(budget):
-        with opener(request, timeout=budget) as response:
+        with opener(request, timeout=15 if budget is None else budget) as response:
             return response.read()
 
+    if timeout is None:
+        return read(None)
     return call_transport(read, timeout)
 
 
-def _read_model_error(error, limit):
+def _read_model_error(error, limit, *, status_only=False):
+    if status_only:
+        error.close()
+        return ""
     def read(_budget):
         with error:
             return error.read(limit).decode("utf-8", errors="replace")
@@ -145,7 +151,7 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
     if pinned or single_attempt:
         models = [pinned or preferred]
     payload = json.dumps(gemini_payload(prompt_text, messages, tools)).encode("utf-8")
-    per_req_timeout = max(25, min(timeout, 65))
+    per_req_timeout = None if timeout is None else max(25, min(timeout, 65))
     last_err = "未知错误"
     for model in models:
         url = f"{endpoint}/models/{urllib.parse.quote(model.removeprefix('models/'), safe='')}:generateContent"
@@ -169,7 +175,7 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
                     return False, last_err, ""
                 break
             except urllib.error.HTTPError as exc:
-                body = _read_model_error(exc, 4096)
+                body = _read_model_error(exc, 4096, status_only=timeout is None)
                 error = provider_error(exc.code, body)
                 if tools and not error.error_kind and tools_rejected(exc.code, body):
                     return False, tool_rejection(), ""
@@ -289,9 +295,10 @@ def _call_chat_endpoint(endpoint, headers, payload, timeout, label, parse_reply)
 
     try:
         request = urllib.request.Request(endpoint, json.dumps(payload).encode(), headers=headers)
-        reply = parse_reply(json.loads(_read_model_body(provider_opener(endpoint).open, request, timeout)))
+        opener = provider_opener(endpoint, wait_for_model=timeout is None)
+        reply = parse_reply(json.loads(_read_model_body(opener.open, request, timeout)))
     except urllib.error.HTTPError as exc:
-        body = _read_model_error(exc, 4096)
+        body = _read_model_error(exc, 4096, status_only=timeout is None)
         field = NO_REASONING_FIELD
         if payload.get(field) and rejects_request_field(body, field):
             # 有些兼容接口不认这个可选开关。为它丢掉整轮分析不值得：
@@ -319,7 +326,7 @@ def _call_chat_endpoint(endpoint, headers, payload, timeout, label, parse_reply)
         return False, "无法连接主力模型服务，请检查接口地址和网络。", ""
     except ssl.SSLError:
         return False, "与主力模型建立安全连接失败，请检查网络或接口地址。", ""
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return False, "无法连接主力模型服务，请检查接口地址和网络。", ""
     except (UnicodeDecodeError, json.JSONDecodeError, AttributeError, TypeError, KeyError, IndexError):
         return False, "模型服务返回了无法解析的响应，请检查接口地址是否指向兼容的聊天接口。", ""
@@ -341,7 +348,7 @@ def get_last_llm_status() -> Dict[str, Any]:
 
 def call_llm_with_meta(
     prompt_text: str = "",
-    timeout: int = 90,
+    timeout: Optional[int] = 90,
     prefer_model: Optional[str] = None,
     *,
     messages=None,
@@ -388,7 +395,8 @@ def _route_llm(prompt_text, timeout, prefer_model, target, *, single_attempt=Fal
         target.update(provider=chosen, model=model)
         if chosen == "Gemini" and single_attempt:
             options["single_attempt"] = True
-        return generate_for_provider(chosen, model, prompt_text, min(timeout, 65), **options)
+        return generate_for_provider(chosen, model, prompt_text,
+                                     None if timeout is None else min(timeout, 65), **options)
     # Ambient environment credentials are never treated as configuration: the
     # assistant only calls the model the user configured on the settings page.
     return False, "请在设置中配置主力模型", ""
