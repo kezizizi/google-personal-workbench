@@ -601,10 +601,16 @@ def run(artifact):
             request(selected, "/api/projects/upsert", {"action": "update", "id": "ONBOARDING-SAMPLE",
                     "status": "done", "completed": ["Fixture output"]})
             adopted = request(selected, "/api/wechat/adopt-proposals", {"proposals": [
-                {"summary": "Offline event", "kind": "event", "start_at": "2030-01-02T09:00:00+08:00",
-                 "source_key": "fixture:1"},
+                {"summary": "Offline event", "kind": "event", "mode": "create",
+                 "start_at": "2030-01-02T09:00:00+08:00", "end_at": "2030-01-02T10:00:00+08:00",
+                 "source_key": "fixture:1", "candidate_revision": 0},
             ]})
-            assert adopted["adopted"][0]["local"] and adopted["created_projects"][0]["deadline_at"] == "2030-01-02"
+            assert adopted["ok"] and len(adopted["adopted"]) == 1, adopted
+            source, = adopted["adopted"]
+            assert source["local"] and not adopted["created_projects"], adopted
+            overview = request(selected, "/api/overview?local_only=1")
+            assert any(event["id"] == source["id"] and event["raw_start"][:10] == "2030-01-02"
+                       for event in overview["calendar_events"]), overview["calendar_events"]
             request(selected, "/api/setup/complete", {})
         finally:
             stop(process, selected, root)
