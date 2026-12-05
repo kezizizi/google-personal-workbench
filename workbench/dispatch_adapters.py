@@ -730,18 +730,18 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
         focus = body.get("orca_focus", False)
         if not isinstance(focus, bool):
             raise ValueError("orca_focus 必须为布尔值。")
-        selector = body.get("orca_worktree")
-        if not isinstance(selector, str) or not selector:
-            raise ValueError("请先选择已有的 Orca 工作区。")
+        selector = body.get("orca_worktree", "")
+        workspace_dir = body.get("workspace_dir", "")
+        if not isinstance(selector, str) or not isinstance(workspace_dir, str):
+            raise ValueError("Orca 工作区和执行目录必须是字符串。")
         model, effort = orca_dispatch.validate_options(
             target, body.get("model"), body.get("effort"), sessions.accounts if sessions else None,
         )
         if orca_dispatch.AGENT_IDS[target] not in orca_dispatch.installed_agents():
             raise ValueError(f"{target} 未出现在 Orca 的已安装助手列表中。")
-        workspace = next((row for row in orca_dispatch.worktrees() if row["selector"] == selector), None)
-        if workspace is None:
-            raise ValueError("所选 Orca 工作区不可用，请重新选择。")
-    except (ValueError, RuntimeError) as exc:
+        workspace = orca_dispatch.resolve_workspace(selector, workspace_dir.strip())
+        selector = workspace["selector"]
+    except (ValueError, RuntimeError, OSError) as exc:
         return 400, {"error": str(exc)}
 
     pid = str(body.get("project_id") or "").strip()
