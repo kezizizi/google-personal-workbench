@@ -374,7 +374,7 @@ def probe_local_cli_agents() -> Dict[str, Any]:
         if name not in LOCAL_AGENTS:
             agents[name] = {"state": "unsupported", "command": "", "path": "", "reason": f"{name} 属于网页端助手，请使用复制任务包。"}
             continue
-        cmd_name, bin_path = _resolve_cli_binary(name, structured=True)
+        cmd_name, bin_path = _resolve_cli_binary(name)
         if bin_path:
             agents[name] = {"state": "available", "command": cmd_name, "path": bin_path, "reason": f"已在 PATH 检测到 {cmd_name}。"}
             available.append(name)
@@ -384,6 +384,12 @@ def probe_local_cli_agents() -> Dict[str, Any]:
                 "command": cmd_name,
                 "path": "",
             }
+        from agent_catalog import agent_catalog_entry
+        if agent_catalog_entry(name).get("structured_chat"):
+            structured_name, structured_path = _resolve_cli_binary(name, structured=True)
+            agents[name]["structured_chat_state"] = "available" if structured_path else "not_installed"
+            agents[name]["structured_chat_command"] = structured_name
+            agents[name]["structured_chat_path"] = structured_path
     return {"ok": True, "adapter": "local_cli", "available": available, "agents": agents}
 
 

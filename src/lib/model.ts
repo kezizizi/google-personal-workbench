@@ -35,7 +35,7 @@ export interface Agent {
   models?: string[]; default_model?: string; efforts?: string[]; default_effort?: string; pty_model_supported?: boolean;
 }
 export interface Availability { status?: string; state?: string; available?: boolean; error?: string; reason?: string; ok?: boolean }
-export interface Adapters { local_cli?: { agents?: Record<string, Availability> }; direct_chat?: Availability; deeplink_envelope?: Availability }
+export interface Adapters { local_cli?: { agents?: Record<string, Availability & { structured_chat_state?: string; structured_chat_command?: string; structured_chat_path?: string }> }; direct_chat?: Availability; deeplink_envelope?: Availability }
 export interface Overview {
   deleted_project_ids?: string[];
   candidate_count?: number;

@@ -39,10 +39,13 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
   const action = useAction<"generate" | "session" | "send">();
 
   useEffect(() => { apiGet<Adapters>("/api/dispatch/adapters").then(setAdapters).catch(error => setAdapterError(error.message)); }, []);
-  const available = (name: string) => adapters?.local_cli?.agents?.[name]?.state || "unknown";
+  const available = (name: string, structured = false) => {
+    const agent = adapters?.local_cli?.agents?.[name];
+    return (structured ? agent?.structured_chat_state : agent?.state) || "unknown";
+  };
   const selectableAgents = agents;
   const targets = recipients.flatMap(name => selectableAgents.find(item => item.name === name) ?? []);
-  const localReady = recipients.every(name => available(name) === "available");
+  const localReady = targets.every(target => available(target.name, !!target.structured_chat) === "available");
   const coordinating = channel === "local_cli" && targets.length > 1;
   const plan = planPreference && !coordinating;
   const online = onlinePreference ?? Boolean(coordinating && modelConfigured);
@@ -92,7 +95,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         return;
       }
       if (session && !canSession) {
-        const unavailable = targets.find(target => available(target.name) !== "available");
+        const unavailable = targets.find(target => available(target.name, !!target.structured_chat) !== "available");
         setNotice(unavailable ? `${unavailable.name} 当前${availability[available(unavailable.name)] || "不可用"}，请选择可用的助手。`
           : coordinating ? "请选择支持卡内编排的助手。" : "此助手暂不支持卡内会话，可用「复制任务包」。");
         return;
@@ -159,7 +162,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         </summary>
         <div className="absolute z-10 mt-1 grid min-w-48 gap-2 rounded-node border border-input bg-card p-3 shadow-md">
           {selectableAgents.map(item => <Checkbox key={item.id} checked={recipients.includes(item.name)}
-            disabled={action.busy} label={`${item.name} · ${availability[available(item.name)] || "无法确认"}`}
+            disabled={action.busy} label={`${item.name} · ${availability[available(item.name, !!item.structured_chat)] || "无法确认"}`}
             onChange={checked => setRecipients(current => checked ? [...current, item.name] : current.filter(name => name !== item.name))} />)}
         </div>
       </details>
