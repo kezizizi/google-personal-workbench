@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Layers3, Send, Sparkles } from "lucide-react";
 import { apiGet, apiPost, resource } from "@/lib/api";
 import type { Adapters, Agent, Graph, Project, Session, Wave } from "@/lib/model";
@@ -8,9 +8,11 @@ import { useToast } from "./ui/toast";
 import { Notice, useAction } from "./shared";
 
 const availability: Record<string, string> = { available: "可用", not_installed: "未安装", unsupported: "未接入", unavailable: "不可用", unknown: "无法确认" };
+type GeneratedDispatch = { prompt: string; matched_skills: string[]; mode?: string; model_used?: string; assignments?: Record<string, string> };
 
-export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTerminal, reload, initialAdapters }: {
+export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTerminal, reload, initialAdapters, modelConfigured }: {
   card: Project; graph: Graph; selected: string[]; agents: Agent[]; initialAdapters?: Adapters;
+  modelConfigured?: boolean;
   beforeDispatch: () => Promise<void>; openTerminal: (session: Session) => void; reload: () => Promise<void>;
 }) {
   const [recipients, setRecipients] = useState<string[]>([]);
@@ -20,102 +22,121 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
   const [channel, setChannel] = useState("local_cli");
   const [objective, setObjective] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [promptEdited, setPromptEdited] = useState(false);
   const [promptScope, setPromptScope] = useState("");
   const [promptMeta, setPromptMeta] = useState("");
   const [skills, setSkills] = useState<string[]>([]);
-  const [plan, setPlan] = useState(false);
-  const [online, setOnline] = useState(false);
+  const [planPreference, setPlan] = useState(false);
+  const [onlinePreference, setOnlinePreference] = useState<boolean>();
   const [notice, setNotice] = useState("");
-  const [dispatchRequest, setDispatchRequest] = useState<{ fingerprint: string; key: string; sent: string[] }>();
+  const [assignments, setAssignments] = useState<Record<string, string>>({});
+  const [assignmentScope, setAssignmentScope] = useState("");
+  const [lead, setLead] = useState("");
+  const [isolate, setIsolate] = useState(true);
+  const [dispatchRequest, setDispatchRequest] = useState<{ fingerprint: string; key: string }>();
+  const recipientPicker = useRef<HTMLDetailsElement>(null);
   const toast = useToast();
   const action = useAction<"generate" | "session" | "send">();
 
   useEffect(() => { apiGet<Adapters>("/api/dispatch/adapters").then(setAdapters).catch(error => setAdapterError(error.message)); }, []);
   const available = (name: string) => adapters?.local_cli?.agents?.[name]?.state || "unknown";
-  const selectableAgents = agents.filter(item => available(item.name) !== "unsupported");
+  const selectableAgents = agents;
   const targets = recipients.flatMap(name => selectableAgents.find(item => item.name === name) ?? []);
   const localReady = recipients.every(name => available(name) === "available");
-  const canSession = channel === "local_cli" && localReady && targets.every(target => target.pty_command?.length);
+  const coordinating = channel === "local_cli" && targets.length > 1;
+  const plan = planPreference && !coordinating;
+  const online = onlinePreference ?? Boolean(coordinating && modelConfigured);
+  const leadAgent = targets.some(agent => agent.name === lead) ? lead : recipients[0];
+  const canSession = channel === "local_cli" && localReady && targets.every(target => target.structured_chat ||
+    (!coordinating && target.pty_command?.length));
   const scope = selected.map(id => graph.nodes.find(node => node.id === id)?.text).filter(Boolean);
   const scopeKey = JSON.stringify([recipients, channel, plan, online, objective, selected,
     graph.nodes.filter(node => !selected.length || selected.includes(node.id))
       .map(node => [node.id, node.text, node.owner, node.status, node.blocker, node.agents || []]),
     graph.edges.filter(edge => !selected.length || (selected.includes(edge.from) && selected.includes(edge.to)))]);
   const currentPrompt = promptScope === scopeKey ? prompt : "";
+  const currentAssignments = assignmentScope === scopeKey ? assignments : {};
   const valid = !!recipients.length && targets.length === recipients.length && scope.length === selected.length;
-  const args = () => ({ project_id: card.id, workspace_dir: card.workspace_dir || undefined, agents: recipients, lead_agent: recipients[0],
+  const args = () => ({ project_id: card.id, workspace_dir: card.workspace_dir || undefined, agents: recipients, lead_agent: leadAgent,
     channel, objective: objective.trim(), selected_node_ids: selected, plan_mode: plan });
   const choose = (name: string, choice: { model?: string; effort?: string }) =>
     setOptions(current => ({ ...current, [name]: { ...current[name], ...choice } }));
+  const requestDraft = () => apiPost<GeneratedDispatch>("/api/llm/generate-prompt", { ...args(), online });
 
   function generate() {
     return action.run(async () => {
       await beforeDispatch();
-      const result = await apiPost<{ prompt: string; matched_skills: string[]; mode?: string; model_used?: string }>("/api/llm/generate-prompt",
-        { ...args(), online });
+      const result = await requestDraft();
       setPrompt(result.prompt);
+      setPromptEdited(false);
       setPromptScope(scopeKey);
       setSkills(result.matched_skills);
+      setAssignmentScope(scopeKey);
+      setAssignments(result.assignments || {});
       setPromptMeta(result.model_used || (result.mode === "fallback" || !online ? "本地标准模板" : result.mode || ""));
     }, "generate");
   }
   function send(session: boolean) {
     return action.run(async () => {
       setNotice("");
+      if (session && (!recipients.length || targets.length !== recipients.length)) {
+        if (recipientPicker.current) {
+          recipientPicker.current.open = true;
+          recipientPicker.current.querySelector<HTMLElement>('[role="checkbox"]')?.focus();
+        }
+        setNotice(agents.length ? "请先选择执行助手。" : "请先在设置的「AI 与分工」中启用助手。");
+        return;
+      }
+      if (session && scope.length !== selected.length) {
+        setNotice("选中的步骤已变化，请回到行动图重新选择。");
+        return;
+      }
+      if (session && !canSession) {
+        const unavailable = targets.find(target => available(target.name) !== "available");
+        setNotice(unavailable ? `${unavailable.name} 当前${availability[available(unavailable.name)] || "不可用"}，请选择可用的助手。`
+          : coordinating ? "请选择支持卡内编排的助手。" : "此助手暂不支持卡内会话，可用「复制任务包」。");
+        return;
+      }
       await beforeDispatch();
       const payload = { ...args(), prompt: currentPrompt.trim() || objective.trim(),
         selected_node_texts: scope, selected_skills: currentPrompt ? skills : [], generated_prompt: currentPrompt };
-      if (channel === "local_cli") {
-        const fingerprint = JSON.stringify([session, payload, options]);
-        const batch = dispatchRequest?.fingerprint === fingerprint ? dispatchRequest :
-          { fingerprint, key: crypto.randomUUID(), sent: [] };
-        const pending = targets.filter(target => !batch.sent.includes(target.name));
-        const settled = await Promise.allSettled(pending.map(async target => {
-          const { name } = target;
-          const model = options[name]?.model ?? target.default_model ?? "";
-          const effort = options[name]?.effort ?? target.default_effort ?? "";
-          const launch = { ...(model && (!session || target.pty_model_supported !== false) ? { model } : {}),
-            ...(effort ? { effort } : {}) };
-          if (session) {
-            const result = await apiPost<Session>("/api/sessions", {
-              project_id: card.id, agent: name, node_ids: selected, prompt: payload.prompt,
-              mode: "pty", plan_mode: plan, ...launch,
-            });
-            if (result.state === "failed") throw new Error(result.error || "会话启动失败");
-            return result;
-          }
-          const result = await apiPost<{ ok?: boolean; error?: string }>("/api/dispatch/send", {
-            ...payload, agents: [name], lead_agent: name, client_key: `${batch.key}-${target.id}`, ...launch,
-          });
-          if (!result.ok) throw new Error(result.error || "派单未完成");
-          return undefined;
-        }));
-        const sent = [...batch.sent];
-        const errors: string[] = [];
-        let firstSession: Session | undefined;
-        settled.forEach((result, index) => {
-          const name = pending[index].name;
-          if (result.status === "fulfilled") {
-            sent.push(name);
-            firstSession ??= result.value;
-          } else {
-            errors.push(`${name}：${result.reason instanceof Error ? result.reason.message : String(result.reason)}`);
-          }
+      if (session && coordinating) {
+        const generated = targets.some(target => !currentAssignments[target.name]?.trim()) ? await requestDraft() : undefined;
+        const tasks = targets.map(target => ({ agent: target.name,
+          task: currentAssignments[target.name]?.trim() || generated?.assignments?.[target.name] || "按当前选定范围完成你的分工，并汇报产出。" }));
+        const request = { project_id: card.id, agent: leadAgent, node_ids: selected,
+          prompt: promptEdited && currentPrompt ? currentPrompt.trim() : objective.trim(),
+          mode: "headless", conversation: true, isolate_worktree: isolate, assignments: tasks };
+        const fingerprint = JSON.stringify(request);
+        const key = dispatchRequest?.fingerprint === fingerprint ? dispatchRequest.key : crypto.randomUUID().replaceAll("-", "");
+        setDispatchRequest({ fingerprint, key });
+        const result = await apiPost<Session>("/api/sessions", { ...request, request_id: key });
+        openTerminal(result);
+        setDispatchRequest(undefined);
+        await reload();
+        return;
+      }
+      if (session) {
+        const target = targets[0];
+        const conversation = Boolean(target.structured_chat);
+        const model = options[target.name]?.model ?? target.default_model ?? "";
+        const effort = options[target.name]?.effort ?? target.default_effort ?? "";
+        const dispatchPrompt = payload.prompt || (await apiPost<{ prompt: string }>("/api/llm/generate-prompt",
+          { ...args(), online: false })).prompt;
+        if (!dispatchPrompt?.trim()) throw new Error("未生成派单指令，请补充交付要求后再试。");
+        const result = await apiPost<Session>("/api/sessions", {
+          project_id: card.id, agent: target.name, node_ids: selected, prompt: dispatchPrompt,
+          mode: conversation ? "headless" : "pty", conversation, plan_mode: plan,
+          ...(model && (conversation || target.pty_model_supported !== false) ? { model } : {}), ...(effort ? { effort } : {}),
         });
-        setDispatchRequest(errors.length ? { ...batch, sent } : undefined);
-        if (firstSession) openTerminal(firstSession);
-        if (sent.length) setNotice(`已${session ? "发起会话" : "提交派单"} ${sent.length}/${targets.length} · ${sent.join("、")}`);
-        if (sent.length > batch.sent.length) toast(session ? "已发起助手会话" : "已提交派单");
-        if (errors.length) {
-          await reload().catch(() => undefined);
-          throw new Error(`已提交 ${sent.length}/${targets.length}。${errors.join("；")}`);
-        }
+        openTerminal(result);
+        if (result.state !== "failed") toast("已发给助手");
         await reload();
         return;
       }
       const fingerprint = JSON.stringify(payload);
       const key = dispatchRequest?.fingerprint === fingerprint ? dispatchRequest.key : crypto.randomUUID();
-      setDispatchRequest({ fingerprint, key, sent: [] });
+      setDispatchRequest({ fingerprint, key });
       const result = await apiPost<{ ok?: boolean; error?: string; warning?: string; dispatch_id?: string; output?: string }>("/api/dispatch/send",
         { ...payload, client_key: key });
       if (result.ok === false) throw new Error(result.error || "派单未完成");
@@ -132,7 +153,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
   return <section id="dispatch-panel" className="grid scroll-m-3 gap-3 rounded-panel bg-secondary p-4" aria-label="派单工作区">
     <div className="flex flex-wrap items-center gap-2">
       <Badge tone="sage">{selected.length ? `已选 ${selected.length} 步${scope.length === 1 ? ` · ${scope[0]}` : ""}` : "整卡派单"}</Badge>
-      <details className="relative">
+      <details className="relative" ref={recipientPicker}>
         <summary className="cursor-pointer rounded-input bg-card px-3 py-2 text-sm">
           {recipients.length ? `已选 ${recipients.length} 位助手` : "选择执行助手"}
         </summary>
@@ -143,22 +164,22 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         </div>
       </details>
       <Select aria-label="派单通道" value={channel} onChange={event => { setChannel(event.target.value); setPrompt(""); setSkills([]); }}>
-        <option value="local_cli">本机 CLI</option><option value="direct_chat">直接对话任务包</option><option value="deeplink">深链任务包</option>
+        <option value="local_cli">卡内会话</option><option value="direct_chat">复制任务包</option><option value="deeplink">深链任务包</option>
       </Select>
-      <Tooltip label="开启后助手先输出执行计划，待你确认后再改代码或文件">
+      {!coordinating && <Tooltip label="开启后助手先输出执行计划，待你确认后再改代码或文件">
         <span className="text-xs text-slate"><Switch checked={plan} onCheckedChange={checked => { setPlan(checked); setPrompt(""); }} label="先出方案" /></span>
-      </Tooltip>
+      </Tooltip>}
       <Tooltip label="开启后调用已配置的大模型润色派单指令，关闭则使用本地模板">
-        <span className="text-xs text-slate"><Switch checked={online} onCheckedChange={setOnline} label="使用配置模型生成" /></span>
+        <span className="text-xs text-slate"><Switch checked={online} onCheckedChange={setOnlinePreference} label="使用内置助手生成" /></span>
       </Tooltip>
     </div>
-    {targets.length > 0 && <ul className="grid gap-1.5 text-sm">
+    {targets.length > 0 && !coordinating && <ul className="grid gap-1.5 text-sm">
       {targets.map(target => <li key={target.id} className="flex flex-wrap items-center gap-2">
         <span className="min-w-20 font-medium">{target.name}</span>
-        {channel === "local_cli" && !!target.models?.length &&
+        {channel === "local_cli" && target.id !== "deepseek" && !!target.models?.length &&
           <Select aria-label={`${target.name} 模型`} value={options[target.name]?.model ?? target.default_model ?? ""}
             disabled={action.busy} onChange={event => choose(target.name, { model: event.target.value })}>
-            <option value="">使用 CLI 默认模型</option>
+            <option value="">使用助手默认模型</option>
             {target.models.map(model => <option key={model} value={model}>{model}</option>)}
           </Select>}
         {channel === "local_cli" && !!target.efforts?.length &&
@@ -167,19 +188,35 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
             <option value="">默认强度</option>
             {target.efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
           </Select>}
-        {channel === "local_cli" && !!target.models?.length && target.pty_model_supported === false &&
-          <span className="text-xs text-slate">模型选择仅用于一次性派单</span>}
       </li>)}
     </ul>}
+    {coordinating && <div className="grid gap-3 border-t border-input pt-3">
+      <label className="grid gap-1 text-sm">编排助手
+        <Select aria-label="编排助手" value={leadAgent} onChange={event => setLead(event.target.value)}>
+          {targets.map(target => <option key={target.id}>{target.name}</option>)}
+        </Select>
+      </label>
+      <p className="text-xs text-muted-foreground">编排助手负责启动任务和汇总结果，也可通过自己的执行会话完成分工。</p>
+      {targets.map(target => <label className="grid gap-1 text-sm" key={target.id}>{target.name} 的任务
+        <Input maxLength={8000} placeholder="留空时自动分工" value={currentAssignments[target.name] || ""} onChange={event => {
+          setAssignments({ ...currentAssignments, [target.name]: event.target.value });
+          setAssignmentScope(scopeKey);
+        }} />
+      </label>)}
+      <Switch checked={isolate} onCheckedChange={setIsolate} label="各执行任务使用独立 Git 工作树" />
+      {!targets.every(target => target.structured_chat) && <Notice>卡内编排目前支持 Codex 和 DeepSeek。</Notice>}
+    </div>}
     {adapterError && <Notice error>{adapterError}</Notice>}
     <div className="flex flex-wrap gap-2">
       <Input className="flex-1 basis-48 bg-card" placeholder="补充本步交付要求" aria-label="补充交付要求" value={objective} onChange={event => setObjective(event.target.value)} />
       <Button variant="ghost" disabled={action.busy || !valid} onClick={() => void generate()}><Sparkles className="size-4" />{action.operation === "generate" ? "生成中…" : "生成指令"}</Button>
-      <Button disabled={action.busy || !valid || !canSession} onClick={() => void send(true)}><Send className="size-4" />{action.operation === "session" ? "发起中…" : "发起会话"}</Button>
-      <Button variant="secondary" disabled={action.busy || !valid || (channel === "local_cli" && !localReady) || !(currentPrompt.trim() || (!selected.length && objective.trim()))}
-        onClick={() => void send(false)}>{action.operation === "send" ? (channel === "local_cli" ? "派单中…" : "准备中…") : (channel === "local_cli" ? "一次性派单" : "准备任务包")}</Button>
+      {channel === "local_cli" ? <Button disabled={action.busy}
+        onClick={() => void send(true)}><Send className="size-4" />{action.operation === "session" ? "发送中…" : "发给助手"}</Button>
+        : <Button variant="secondary" disabled={action.busy || !valid || !(currentPrompt.trim() || (!selected.length && objective.trim()))}
+          onClick={() => void send(false)}>{action.operation === "send" ? "准备中…" : "准备任务包"}</Button>}
     </div>
-    {currentPrompt && <><Textarea aria-label="派单提示词" rows={6} value={currentPrompt} onChange={event => setPrompt(event.target.value)} />
+    {currentPrompt && <><Textarea aria-label="派单提示词" rows={8} className="min-h-48 max-h-[65vh] [field-sizing:content]" value={currentPrompt}
+      onChange={event => { setPrompt(event.target.value); setPromptEdited(true); }} />
       <div className="flex items-center gap-2 text-xs text-slate">{promptMeta}<Button size="sm" variant="ghost" onClick={() => void action.run(async () => { await navigator.clipboard.writeText(currentPrompt); setNotice("已复制任务包"); })}>复制任务包</Button></div></>}
     {prompt && !currentPrompt && <Notice>派单条件已变化，可重新生成指令。</Notice>}
     {(action.error || notice) && <Notice error={!!action.error}>{action.error || notice}</Notice>}

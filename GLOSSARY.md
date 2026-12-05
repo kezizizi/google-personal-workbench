@@ -12,6 +12,10 @@ _Avoid_: Ticket, project card, issue
 A directed step-flow canvas attached to an Action Card that projects progress and blockers back onto the card. Stored steps that cannot be read are ignored, and a graph left with no usable steps falls back to the card's progress and blocker list unless the user explicitly cleared it.
 _Avoid_: Workflow chart, DAG diagram
 
+**Action Step** (步骤):
+A unit of work on an Action Graph with a single body of text, an owner, and a status.
+_Avoid_: Step title
+
 **Schedule Source**:
 A local or remote calendar or task item shown in the 14-day timeline that can be promoted onto the board.
 _Avoid_: Event item, reminder
@@ -59,12 +63,36 @@ _Avoid_: Handoff job, prompt run
 The single authoritative registry of execution assistants, their canonical identifiers, aliases, and runtime capabilities.
 _Avoid_: Assistant map, agent list
 
+**Selected Execution Assistants** (已选执行助手):
+The assistants selected by the user in Settings for new step assignments, Dispatch Sessions, and Wave execution or review. Past assignments and conversations retain their original assistant.
+
+**Task Routing Preference** (任务分工偏好):
+A user-authored rule in Settings for a category of work, with one or more preferred execution assistants. The Built-in Assistant uses these preferences to propose assignments among the assistants selected for a multi-assistant Dispatch.
+
 **Dispatch Adapter**:
 A pluggable execution backend that delivers a Dispatch to an assistant or external runtime and reports its status.
 _Avoid_: Channel hack, launcher script
 
-**Dispatch Session**:
-A durable conversation with one execution assistant in a workspace, spanning an initial Dispatch and any follow-up turns.
+**Card Workspace** (卡内工作区):
+The collaboration space belonging to one Action Card, containing its assistant conversations, Wave records, and artifacts.
+
+**Archived Workspace** (已归档工作区):
+A Card Workspace whose Action Card is closed or deleted, with its existing assistant conversations retained for reference.
+
+**Execution Directory** (执行目录):
+The local directory where an execution assistant works. Action Cards can share an Execution Directory while each retains its own Card Workspace.
+
+**Dispatch Session** (派单会话):
+A durable conversation with one execution assistant, spanning an initial Dispatch and any follow-up turns. A session dispatched from an Action Card belongs to that card's Card Workspace.
+
+**Execution Attempt** (执行尝试):
+A Dispatch Session that runs one assignment. Retrying a failed assignment may create a new attempt while retaining the earlier conversation.
+
+**Handoff** (交接):
+A transfer of selected results or artifacts to another execution assistant within the same Card Workspace. A scoped Handoff carries forward the Dispatch scope.
+
+**Coordinating Assistant** (编排助手):
+The selected execution assistant that receives a multi-assistant Dispatch first and coordinates assignments and results within its authorized scope. The Coordinating Assistant can also perform an assignment.
 
 **Wave**:
 An ordered set of stages that advances after the Steward reviews each stage's outcomes. A failed worker or Steward stops the Wave at `awaiting_retry`; retrying reruns only the current stage.

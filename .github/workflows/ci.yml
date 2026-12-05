@@ -46,6 +46,7 @@ jobs:
             "updater_sources_test.py",
             "pty_session_test.py",
             "wave_orchestrator_test.py",
+            "dispatch_coordination_test.py",
             "wechat_auto_apply_test.py",
             "wechat_chunked_analysis_test.py",
             "wechat_archive_detail_test.py",

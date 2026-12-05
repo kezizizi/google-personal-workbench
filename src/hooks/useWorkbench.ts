@@ -28,7 +28,7 @@ export function useWorkbench() {
   const refreshDispatch = useCallback(async () => {
     const id = ++liveRevision.current;
     const [sessionData, waveData] = await Promise.allSettled([
-      apiGet<{ sessions: Session[] }>("/api/sessions"), apiGet<{ waves: Wave[] }>("/api/waves"),
+      apiGet<{ sessions: Session[] }>("/api/sessions?include_closed=1"), apiGet<{ waves: Wave[] }>("/api/waves"),
     ]);
     if (id !== liveRevision.current) return;
     if (sessionData.status === "fulfilled") setSessions(sessionData.value.sessions);
