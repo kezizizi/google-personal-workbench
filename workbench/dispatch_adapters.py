@@ -626,13 +626,14 @@ def send_local_cli_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, D
         "started_at": workbench_now().isoformat(timespec="seconds"), "finished_at": "",
         "exit_code": None, "output": "", "error": "",
     })
-    if sessions and target == "Codex":
+    if sessions and sessions.needs_provider_read(target):
+        # Any assistant whose account can be switched has to be in the stop set.
         runs = sessions.accounts.runs
         for key in list(runs):
             if runs[key].finished.is_set():
                 del runs[key]
         run = SimpleNamespace(lock=threading.Lock(), process=None, interrupted=False,
-                              finished=threading.Event(), terminate=_terminate_cli_tree)
+                              finished=threading.Event(), terminate=_terminate_cli_tree, agent=target)
         runs[dispatch_id] = run
     threading.Thread(
         target=_run_local_cli_worker,

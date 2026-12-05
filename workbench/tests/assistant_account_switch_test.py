@@ -35,6 +35,11 @@ from session_manager import SessionManager  # noqa: E402
 FAILURES = []
 
 
+def echoed(response):
+    """The confirmation a client echoes back: the preview without its verdict."""
+    return {key: value for key, value in response.items() if key != "switched"}
+
+
 def check(name, ok, detail=""):
     print(("PASS  " if ok else "FAIL  ") + name + (f"  |  {detail}" if detail else ""))
     if not ok:
@@ -84,7 +89,7 @@ def main():
         check("running Codex session is active", row["state"] in {"running", "idle"}, row["state"])
 
         # 1. Without confirmation the switch only reports the affected set.
-        preview = manager.switch_account("acctB")
+        preview = manager.switch_account("Codex", "acctB")
         check("without confirmation the switch is not applied", preview.get("switched") is False, preview)
         check("preview reports the affected session and turn",
               [session_id, row["turn_index"]] in preview["affected"], preview["affected"])
@@ -94,18 +99,21 @@ def main():
               manager.get_session(session_id)["state"] in {"running", "idle"})
 
         # 2. A confirmation whose affected set no longer matches is rejected.
-        stale = {"active": "", "account": "acctB", "affected": [[session_id, 0]]}
-        result = manager.switch_account("acctB", stale)
+        stale = {**preview, "affected": [[session_id, 0]]}
+        result = manager.switch_account("Codex", "acctB", stale)
         check("stale confirmation is rejected", result.get("switched") is False, result["affected"])
         check("stale confirmation does not switch", accounts.active("Codex") == "")
 
-        confirmation = {"active": preview["active"], "account": preview["account"],
-                        "affected": preview["affected"]}
+        # Echo the preview back without the server's own `switched` marker, so
+        # this keeps matching whatever the confirmation is bound to.
+        confirmation = echoed(preview)
+
+        confirmed_preview = echoed(preview)
 
         # 3. An unverifiable target fails before anything is stopped.
         login["signed_in"] = False
         try:
-            manager.switch_account("acctB", confirmation)
+            manager.switch_account("Codex", "acctB", confirmation)
             check("logged-out target is refused", False, "no error raised")
         except ValueError as exc:
             check("logged-out target is refused", "浏览器登录" in str(exc), exc)
@@ -117,7 +125,7 @@ def main():
         # 4. A confirmed switch interrupts the session and preserves its output.
         before_log = (manager.root / session_id / "pty.log").read_text(encoding="utf-8", errors="replace")
         check("session wrote output before the switch", "PARTIAL-OUTPUT-MARKER" in before_log)
-        result = manager.switch_account("acctB", confirmation)
+        result = manager.switch_account("Codex", "acctB", confirmation)
         check("confirmed switch is applied", result.get("switched") is True, result)
         check("target account becomes active", accounts.active("Codex") == "acctB", accounts.active("Codex"))
         check("identity is recorded", accounts.document.get("identity") == "acctB@example.com",
@@ -129,8 +137,8 @@ def main():
 
         # 5. Re-confirming the active account changes nothing.
         check("re-confirming the active account reports no change",
-              manager.switch_account("acctB", {"active": "acctB", "account": "acctB",
-                                               "affected": []})["switched"] is True)
+              manager.switch_account("Codex", "acctB", {**confirmed_preview, "active": "acctB",
+                                                          "account": "acctB", "affected": []})["switched"] is True)
 
         # 6. New sessions bind to the new account; the old session cannot continue.
         fresh = manager.start_session("Codex", str(workspace), "turn two", argv=sleeper, mode="headless")
@@ -144,7 +152,7 @@ def main():
             check("continuing a session bound to the old account is refused", "账号" in str(exc), exc)
 
         # 7. Direct local-cli runs are affected and report an interrupted state.
-        run = SimpleNamespace(lock=threading.Lock(), process=None, interrupted=False,
+        run = SimpleNamespace(lock=threading.Lock(), process=None, interrupted=False, agent="Codex",
                               finished=threading.Event(), terminate=lambda proc: proc.kill())
         accounts.runs["DSP-TEST-1"] = run
         worker = threading.Thread(target=_run_local_cli_worker,
@@ -154,13 +162,12 @@ def main():
         time.sleep(1.5)
         check("direct run is registered as active", "DSP-TEST-1" in accounts.direct_runs(),
               accounts.direct_runs())
-        interrupted = manager.switch_account("acctA")
+        interrupted = manager.switch_account("Codex", "acctA")
         check("direct run counts as affected", ["DSP-TEST-1", 0] in interrupted["affected"],
               interrupted["affected"])
         check("switch back requires confirmation", interrupted["switched"] is False)
-        checked = manager.switch_account("acctA", {"active": interrupted["active"],
-                                                   "account": "acctA",
-                                                   "affected": interrupted["affected"]})
+        checked = manager.switch_account("Codex", "acctA", {**echoed(interrupted),
+                                                             "account": "acctA"})
         check("confirmed switch back is applied", checked.get("switched") is True, checked)
         worker.join(10)
         check("interrupted direct run stops", not worker.is_alive())
@@ -278,6 +285,81 @@ def main():
               broken["models_known"] is False and "读取模型列表失败" in broken.get("error", "")
               and "读取额度失败" in broken.get("error", ""),
               broken.get("error"))
+
+        # 11. Antigravity holds several logins for the one native slot agy reads,
+        #     and switches through the same confirmation contract. The slot is
+        #     stubbed so this check never touches the real credential store.
+        module = aa.antigravity_credentials
+        original = module.supported, module.read, module.write
+        login_a = json.dumps({"id_token_email": "a@example.com", "token": {"access_token": "a"}})
+        login_b = json.dumps({"id_token_email": "b@example.com", "token": {"access_token": "b"}})
+        slot = {"contents": login_b, "digest": module.digest(login_b)}
+
+        def fake_read(env=None):
+            return {"contents": slot["contents"], "digest": slot["digest"],
+                    "source": "windows-credential", "identity": module.identity(slot["contents"])}
+
+        def fake_write(contents, expected_digest, env=None):
+            if slot["digest"] != expected_digest:
+                raise module.AntigravityCredentialError("凭据在切换过程中被改动")
+            slot.update(contents=contents, digest=module.digest(contents))
+            return slot["digest"]
+
+        module.supported, module.read, module.write = (lambda: True), fake_read, fake_write
+        try:
+            slot.update(contents=login_a, digest=module.digest(login_a))
+            first = accounts.antigravity_save("工作登录")
+            slot.update(contents=login_b, digest=module.digest(login_b))
+            second = accounts.antigravity_save("个人登录")
+            view = accounts.antigravity_snapshot()
+            check("antigravity lists both saved logins", len(view["accounts"]) == 2, view["accounts"])
+            check("antigravity names the login agy is using now",
+                  view["identity"] == "b@example.com", view["identity"])
+            check("antigravity keeps the first save active until switched",
+                  view["active"] == first, view["active"])
+
+            agy_session = manager.start_session("Antigravity", str(workspace), "turn",
+                                                argv=sleeper, mode="headless")
+            time.sleep(1.5)
+            preview = manager.switch_account("Antigravity", second)
+            check("antigravity switch asks for confirmation", preview["switched"] is False, preview)
+            check("antigravity preview names the assistant and the native slot",
+                  preview["agent"] == "Antigravity" and preview["slot_digest"] == slot["digest"], preview)
+            check("antigravity preview lists that assistant's running session",
+                  [agy_session["session_id"], 1] in preview["affected"], preview["affected"])
+
+            slot.update(contents=login_a, digest=module.digest(login_a))
+            moved = manager.switch_account("Antigravity", second,
+                                           {key: value for key, value in preview.items() if key != "switched"})
+            check("a moved native slot invalidates the confirmation",
+                  moved["switched"] is False and moved["slot_digest"] == slot["digest"], moved)
+            check("refused antigravity switch keeps the session running",
+                  manager.get_session(agy_session["session_id"])["state"] in {"running", "idle"},
+                  manager.get_session(agy_session["session_id"])["state"])
+            try:
+                accounts.antigravity_activate(second, preview["slot_digest"])
+                check("antigravity refuses a slot that moved before the write", False, "no error raised")
+            except module.AntigravityCredentialError as exc:
+                check("antigravity refuses a slot that moved before the write", "改动" in str(exc), exc)
+
+            fresh = manager.switch_account("Antigravity", second)
+            result = manager.switch_account("Antigravity", second,
+                                            {key: value for key, value in fresh.items() if key != "switched"})
+            check("antigravity switch applies", result.get("switched") is True, result)
+            check("antigravity wrote the saved login into the native slot",
+                  slot["contents"] == login_b, module.identity(slot["contents"]))
+            check("antigravity interrupted the running session",
+                  manager.get_session(agy_session["session_id"])["state"] == "interrupted",
+                  manager.get_session(agy_session["session_id"])["state"])
+            check("antigravity records the new active account",
+                  accounts.active("Antigravity") == second, accounts.active("Antigravity"))
+
+            accounts.remove_saved("Antigravity", first)
+            remaining = accounts.antigravity_snapshot()["accounts"]
+            check("antigravity removal forgets the snapshot only",
+                  len(remaining) == 1 and slot["contents"] == login_b, remaining)
+        finally:
+            module.supported, module.read, module.write = original
     finally:
         manager.shutdown()
 
