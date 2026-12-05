@@ -1,0 +1,165 @@
+"""Orca dispatch contract tests with synthetic CLI responses and isolated history."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "workbench"))
+os.environ.setdefault("WORKBENCH_MODE", "test")
+
+from workspace_temp import temp_directory
+import dispatch_adapters as dispatch
+import dispatch_history as history
+import orca_dispatch as orca
+
+
+WORKSPACE = {"id": "repo::C:/workspace", "path": "C:/workspace", "displayName": "Active", "branch": "refs/heads/topic"}
+LAUNCH = {"outcome": {"kind": "structured", "handle": "chat-123"}, "receipt": {"detail": "Native chat preference"}}
+BODY = {"channel": "orca", "project_id": "TEST", "lead_agent": "Codex",
+        "orca_worktree": f"id:{WORKSPACE['id']}", "prompt": "完整\n任务", "client_key": "one"}
+
+
+class OrcaDispatchTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        directory = Path(stack.enter_context(temp_directory()))
+        self.envelopes = directory / "envelopes"
+        stack.enter_context(patch.object(orca.shutil, "which", return_value="orca.exe"))
+        stack.enter_context(patch.multiple(dispatch, TEST_MODE=False, DISPATCH_ENVELOPES_DIR=self.envelopes,
+                                         _IDEMPOTENCY_CACHE={}))
+        stack.enter_context(patch.multiple(history, DISPATCH_LOGS_DIR=directory / "history",
+                                         PROJECTS_JSON=directory / "projects.json",
+                                         sync_dispatch_logs_to_drive_async=Mock()))
+        self.cli = stack.enter_context(patch.object(orca.subprocess, "run", side_effect=self.cli_response))
+
+    def cli_response(self, command, **_kwargs):
+        verb = command[1:3]
+        if verb == ["agent", "installed"]:
+            result = {"agents": [{"id": "codex"}, {"id": "antigravity"}, {"id": "dsh"}]}
+        elif verb == ["worktree", "list"]:
+            result = {"worktrees": [WORKSPACE, {**WORKSPACE, "id": "archived", "isArchived": True}]}
+        elif verb == ["agent", "launch"]:
+            self.assertEqual(len(list(self.envelopes.glob("*.md"))), 1)
+            result = {"launch": LAUNCH}
+        else:
+            self.fail(f"Unexpected CLI call: {command}")
+        return subprocess.CompletedProcess(command, 0, json.dumps({"ok": True, "result": result}), "")
+
+    def launch_command(self):
+        return self.cli.call_args.args[0]
+
+    def test_options_omit_archived_and_map_installed_agents(self):
+        options = orca.choices()
+        self.assertEqual(options["agents"], ["Antigravity", "Codex", "DeepSeek"])
+        self.assertEqual(options["worktrees"], [{"selector": BODY["orca_worktree"], "name": "Active",
+                                                 "path": WORKSPACE["path"], "branch": "topic"}])
+
+    def test_codex_model_effort_focus_and_concurrent_idempotency(self):
+        accounts = Mock()
+        body = {**BODY, "model": "gpt-test", "effort": "high", "orca_focus": True}
+        with ThreadPoolExecutor(2) as workers:
+            first, second = workers.map(lambda _: dispatch.dispatch_unified(body, Mock(accounts=accounts)), range(2))
+        self.assertEqual(first[0], 200)
+        self.assertEqual(first[1]["orca_launch"], LAUNCH)
+        self.assertEqual(second[1], {**first[1], "idempotent": True})
+        accounts.validate.assert_called_once_with("Codex", "", "gpt-test", "high")
+        self.assertEqual(self.cli.call_count, 3)
+        cmd = self.launch_command()
+        self.assertEqual(cmd[cmd.index("--model"):cmd.index("--focus")], ["--model", "gpt-test", "--effort", "high"])
+        self.assertNotIn("--surface", cmd)
+        self.assertEqual(cmd[cmd.index("--prompt") + 1], BODY["prompt"])
+        rows = history.read_dispatch_history("TEST")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["orca"]["launch"], LAUNCH)
+        self.assertEqual(Path(first[1]["envelope_path"]).read_text(encoding="utf-8"), BODY["prompt"])
+        self.assertEqual(dispatch.read_dispatch_status("TEST", rows[0]["id"])[1]["state"], "launched")
+
+    def test_antigravity_slug_only(self):
+        accounts = Mock()
+        body = {**BODY, "lead_agent": "Antigravity", "model": "gemini-4-neon-low"}
+        status, _ = dispatch.dispatch_unified(body, Mock(accounts=accounts))
+        self.assertEqual(status, 200)
+        cmd = self.launch_command()
+        self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-4-neon-low")
+        self.assertNotIn("--effort", cmd)
+        self.assertNotIn("--focus", cmd)
+
+    def test_deepseek_default_model_uses_dsh_without_model_or_effort(self):
+        self.assertEqual(dispatch.dispatch_unified({**BODY, "lead_agent": "DeepSeek"})[0], 200)
+        cmd = self.launch_command()
+        self.assertEqual(cmd[cmd.index("--agent") + 1], "dsh")
+        self.assertNotIn("--model", cmd)
+        self.assertNotIn("--effort", cmd)
+
+    def test_rejections_do_not_launch_or_create_envelopes(self):
+        for fields in ({"lead_agent": "Claude"}, {"lead_agent": "ChatGPT"}, {"orca_worktree": "new-child"},
+                       {"orca_worktree": "id:archived"}, {"effort": "high"},
+                       {"model": "no-such-model"}, {"model": "deepseek-v4-pro", "effort": "n/a",
+                                                    "lead_agent": "DeepSeek"},
+                       {"lead_agent": "Antigravity", "model": "gemini-4-neon-low", "effort": "low"}):
+            with self.subTest(fields=fields):
+                status, result = dispatch.dispatch_unified({**BODY, **fields})
+                self.assertEqual(status, 400)
+                self.assertTrue(result["error"])
+        self.assertFalse(any(call.args[0][1:3] == ["agent", "launch"] for call in self.cli.call_args_list))
+        self.assertFalse(self.envelopes.exists())
+
+    def test_unknown_launch_is_recorded_and_not_rerun_on_retry(self):
+        def missing_reply(command, **kwargs):
+            if command[1:3] == ["agent", "launch"]:
+                raise subprocess.TimeoutExpired(command, 60)
+            return self.cli_response(command, **kwargs)
+
+        self.cli.side_effect = missing_reply
+        self.assertEqual(dispatch.dispatch_unified(BODY)[0], 502)
+        status, result = dispatch.dispatch_unified(BODY)
+        self.assertEqual(status, 502)
+        self.assertTrue(result["idempotent"])
+        self.assertEqual(self.cli.call_count, 3)
+        self.assertIn("待确认", history.read_dispatch_history("TEST")[0]["orca"]["error"])
+
+    def test_long_prompt_delivered_by_envelope(self):
+        prompt = "长任务" * 50000
+        status, result = dispatch.dispatch_unified({**BODY, "prompt": prompt})
+        self.assertEqual(status, 200)
+        cmd = self.launch_command()
+        self.assertIn(result["envelope_path"], cmd[cmd.index("--prompt") + 1])
+        self.assertEqual(Path(result["envelope_path"]).read_text(encoding="utf-8"), prompt)
+
+    def test_test_mode_blocks_launch(self):
+        with patch.object(dispatch, "TEST_MODE", True):
+            self.assertEqual(dispatch.dispatch_unified(BODY)[0], 403)
+        self.cli.assert_not_called()
+
+    def test_generated_prompt_keeps_orca_instructions_after_online_rewrite(self):
+        import server
+
+        project = self.envelopes.parent / "project.json"
+        project.write_text(json.dumps({"projects": [{"id": "TEST", "name": "Card", "goal": "Goal"}]}),
+                           encoding="utf-8")
+        rewritten = "一、核心目标\nGoal\n\n二、事务当前状态与背景\n背景\n\n五、参考原件与附件路径\n无"
+        with patch.multiple(server, PROJECTS_JSON=project, load_local_skills=lambda: [], load_all_attachments=lambda: []), \
+                patch.object(server, "call_llm_with_meta", return_value=(True, json.dumps({"prompt": rewritten}), "mock")):
+            for online in (False, True):
+                handler = Mock()
+                server.WorkbenchHandler.handle_generate_prompt(
+                    handler, {"channel": "orca", "agents": ["Codex"], "online": online,
+                              "project_id": "TEST", "plan_mode": True},
+                )
+                status, response = handler.send_json.call_args.args
+                self.assertEqual(status, 200)
+                self.assertEqual(response["model_used"], "mock" if online else "")
+                self.assertIn("$orchestration", response["prompt"])
+                self.assertIn("获用户批准后再启动执行助手", response["prompt"])
+
+
+if __name__ == "__main__":
+    unittest.main()
