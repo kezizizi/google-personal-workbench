@@ -51,14 +51,14 @@ class CatalogOptionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             agent_catalog.resolve_agent_options("Antigravity", "unknown-model", None)
 
-    def test_headless_builder_only_adds_explicit_flags(self):
+    def test_headless_builder_adds_full_access_and_explicit_flags(self):
         import dispatch_adapters
 
         plain, _ = dispatch_adapters.build_local_cli_command(
             "Codex", "codex.exe", str(ROOT), "do it", ROOT / "envelope.md",
         )
         self.assertEqual(plain, ["codex.exe", "exec", "--skip-git-repo-check", "-C",
-                                 str(ROOT), "-"])
+                                 str(ROOT), "--dangerously-bypass-approvals-and-sandbox", "-"])
         with_flags, _ = dispatch_adapters.build_local_cli_command(
             "Codex", "codex.exe", str(ROOT), "do it", ROOT / "envelope.md",
             model="gpt-6.2-astra", effort="medium",

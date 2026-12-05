@@ -128,6 +128,7 @@ class DispatchCoordinationTest(unittest.TestCase):
         self.coordination.approve_plan(self.request_id)
         job = self.settled()
         self.assertEqual("awaiting_review", job["state"])
+        self.assertTrue(self.sessions.continue_session.call_args.kwargs["plan_mode"])
         self.assertEqual(["Codex", "Codex", "DeepSeek"],
                          [call.args[0] for call in self.sessions.start_session.call_args_list])
         prompts = [call.args[2] for call in self.sessions.start_session.call_args_list[1:]]
@@ -154,13 +155,12 @@ class DispatchCoordinationTest(unittest.TestCase):
         self.assertEqual("blocked", self.settled()["state"])
         self.assertEqual(1, self.sessions.start_session.call_count)
 
-    def test_plan_first_coordination_leaves_the_coordinator_its_tools(self):
+    def test_plan_first_coordination_keeps_the_coordinator_read_only(self):
         self.sessions.get_conversation.return_value = [
             {"reply": '{"plan":[{"number":1,"instruction":"a"},{"number":2,"instruction":"b"}],"summary":"s"}'}]
         self.start(plan_mode=True)
         self.assertEqual("awaiting_plan", self.settled()["state"])
-        coordinator = self.sessions.start_session.call_args_list[0]
-        self.assertFalse(coordinator.kwargs.get("plan_mode"))
+        self.assertTrue(self.sessions.start_session.call_args_list[0].kwargs["plan_mode"])
 
     def test_retry_preserves_completed_worker_and_restarts_failed_worker(self):
         self.sessions.get_session.side_effect = lambda key: {
