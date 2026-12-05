@@ -337,6 +337,61 @@ class SessionTests(unittest.TestCase):
             self.manager.continue_session(session_id, "resume prompt")
         self.assertEqual(self.await_state(session_id, "done")["last_summary"], "got: resume prompt")
 
+    def test_antigravity_card_chat_resumes_its_native_conversation(self):
+        launch = subprocess.Popen
+        sent = []
+
+        def run_command(argv, **options):
+            self.assertEqual(argv[0], PYTHON)
+            self.assertIn("--mode", argv)
+            self.assertEqual(argv[argv.index("--mode") + 1], "plan")
+            self.assertIn("--sandbox", argv)
+            self.assertEqual(argv[argv.index("--input-format") + 1], "stream-json")
+            self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
+            if sent:
+                self.assertEqual(argv[argv.index("--conversation") + 1], "agy-native")
+            sent.append(argv)
+            script = r"""import json, sys
+message = json.loads(sys.stdin.buffer.readline())
+assert message['event'] == 'user'
+text = message['message']['content'][0]['text'].split('\n\n')[-1]
+print(json.dumps({'event': 'init', 'conversation_id': 'agy-native'}))
+print(json.dumps({'event': 'step_update', 'step_update': {
+    'step_type': 'thinking', 'text_delta': 'private reasoning'}}))
+print(json.dumps({'event': 'step_update', 'step_update': {
+    'step_type': 'agent_response', 'text_delta': 'checking the '}}))
+print(json.dumps({'event': 'step_update', 'step_update': {
+    'step_type': 'agent_response', 'text_delta': 'selected assistant'}}))
+if text == 'timeout':
+    result = {'status': 'SUCCESS', 'response': '', 'finished_reason': 'print_timeout'}
+else:
+    print(json.dumps({'event': 'step_update', 'step_update': {
+        'step_type': 'agent_response', 'text_delta': text}}))
+    result = {'status': 'SUCCESS', 'response': text}
+print(json.dumps({'event': 'result', 'result': result}))
+"""
+            return launch([PYTHON, "-c", script], **options)
+
+        with patch("session_manager.subprocess.Popen", side_effect=run_command):
+            session = self.manager.start_session(
+                "Antigravity", self.workspace, mode="headless", argv=[PYTHON],
+                conversation=True, prompt="remember this", execution_read_only=True,
+            )
+            session_id = session["session_id"]
+            self.assertEqual(self.await_state(session_id, "done")["native_session_id"], "agy-native")
+            self.manager.continue_session(session_id, "follow-up")
+            self.await_state(session_id, "done")
+            self.assertEqual(
+                [turn["reply"] for turn in self.manager.get_conversation(session_id)],
+                ["remember this", "follow-up"],
+            )
+            self.assertEqual(
+                self.manager.get_conversation(session_id)[-1]["updates"],
+                ["checking the selected assistant"],
+            )
+            self.manager.continue_session(session_id, "timeout")
+            self.assertIn("超时", self.await_state(session_id, "failed")["error"])
+
     def start_http_server(self):
         from server import WorkbenchHandler, WorkbenchServer
         from wave_orchestrator import WaveOrchestrator

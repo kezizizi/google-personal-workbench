@@ -73,6 +73,14 @@ def structured_chat_command(agent, executable, native_id, flags, *, read_only, s
         if read_only:
             command.extend(["-c", 'sandbox_mode="read-only"'])
         return [*command, *([native_id] if native_id else []), "-"]
+    if agent == "Antigravity":
+        command = [executable, "--input-format", "stream-json", "--output-format", "stream-json",
+                   *flags]
+        if read_only:
+            command.extend(["--mode", "plan", "--sandbox"])
+        if native_id:
+            command.extend(["--conversation", native_id])
+        return [*command, "--print", ""]
     if agent != "DeepSeek":
         raise ValueError("Unsupported structured chat agent")
     command = [executable, "--profile", "headless"]
@@ -286,15 +294,20 @@ def parse_dispatch_receipt(text: str) -> Dict[str, Any]:
     }
 
 
-def _resolve_cli_binary(agent_name: str) -> Tuple[str, str]:
+def _resolve_cli_binary(agent_name: str, *, structured: bool = False) -> Tuple[str, str]:
     """Return (command_name, resolved_path) for a local CLI agent."""
-    from agent_catalog import AGENT_COMMANDS
+    from agent_catalog import AGENT_COMMANDS, AGENT_STRUCTURED_CHAT_COMMANDS
 
     canon = canonical_agent_name(agent_name)
     candidates: List[str] = []
     for key, cmds in AGENT_COMMANDS.items():
         if canonical_agent_name(key) == canon:
             candidates.extend(cmds)
+    if structured:
+        for key, cmds in AGENT_STRUCTURED_CHAT_COMMANDS.items():
+            if canonical_agent_name(key) == canon:
+                candidates = list(cmds)
+                break
     if canon == "DeepSeek":
         candidates = ["dsh"]
     for cmd in candidates:
@@ -380,6 +393,12 @@ def probe_local_cli_agents() -> Dict[str, Any]:
                 "command": cmd_name,
                 "path": "",
             }
+        from agent_catalog import agent_catalog_entry
+        if agent_catalog_entry(name).get("structured_chat"):
+            structured_name, structured_path = _resolve_cli_binary(name, structured=True)
+            agents[name]["structured_chat_state"] = "available" if structured_path else "not_installed"
+            agents[name]["structured_chat_command"] = structured_name
+            agents[name]["structured_chat_path"] = structured_path
     return {"ok": True, "adapter": "local_cli", "available": available, "agents": agents}
 
 
