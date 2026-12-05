@@ -3860,11 +3860,32 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if TEST_MODE:
                     raise PermissionError("隔离测试实例禁用本机账号变更")
                 action = _dispatch_text(body, "action")
+                # Every account mutation names its assistant: switching decides
+                # which subscription is billed, so the provider is never guessed.
+                # `login` is Codex-only; `save` snapshots agy's current login.
+                agent = canonical_agent_name(_dispatch_text(body, "agent", "Codex")) if "agent" in body else "Codex"
+                if agent not in PROVIDERS:
+                    raise ValueError(f"未知助手：{agent}")
                 if action == "login":
+                    if agent != "Codex":
+                        raise ValueError(f"{agent} 没有工作台驱动的登录流程")
                     with accounts.lock:
                         result = {"account": accounts.login(_dispatch_text(body, "label"), _dispatch_text(body, "account"))}
+                    result = accounts.snapshot("Codex")
+                elif action == "save":
+                    if agent != "Antigravity":
+                        raise ValueError(f"{agent} 的账号由登录流程管理，无需保存当前登录")
+                    accounts.antigravity_save(_dispatch_text(body, "label"))
+                    result = accounts.snapshot("Antigravity")
                 elif action == "switch":
-                    result = sessions.switch_account(_dispatch_text(body, "account"), body.get("confirmation"))
+                    result = sessions.switch_account(agent, _dispatch_text(body, "account"), body.get("confirmation"))
+                elif action == "remove":
+                    if agent == "Antigravity":
+                        accounts.antigravity_remove(_dispatch_text(body, "account"))
+                    else:
+                        with accounts.lock:
+                            accounts.remove_saved("Codex", _dispatch_text(body, "account"))
+                    result = accounts.snapshot(agent)
                 elif action == "refresh":
                     name = _dispatch_text(body, "agent")
                     if name not in PROVIDERS:

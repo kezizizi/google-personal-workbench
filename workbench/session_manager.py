@@ -410,28 +410,45 @@ class SessionManager:
     # admitted in between would escape the stop set. Unlike a launch, this probe
     # is the switch itself, so it belongs inside the lock.
     @_account_admission
-    def switch_account(self, account, confirmed=None):
+    def switch_account(self, agent, account, confirmed=None):
         self._check_launch_allowed()
-        if account not in self.accounts.document["accounts"]:
+        agent = canonical_agent_name(agent)
+        if agent not in _ACCOUNT_AGENTS:
+            raise ValueError(f"{agent} 不支持切换账号")
+        if account not in self.accounts.saved_accounts(agent):
             raise KeyError(account)
         affected = [[row["session_id"], row["turn_index"]]
                     for row in self.list_sessions()
-                    if row["agent"] == "Codex" and (row["state"] in _ACTIVE or row.get("orphaned"))]
-        affected.extend([key, 0] for key in self.accounts.direct_runs())
-        before = self.accounts.active("Codex")
-        preview = {"active": before, "account": account, "affected": affected}
+                    if row["agent"] == agent and (row["state"] in _ACTIVE or row.get("orphaned"))]
+        affected.extend([key, 0] for key in self.accounts.direct_runs(agent))
+        before = self.accounts.active(agent)
+        slot = self.accounts.antigravity_slot() if agent == "Antigravity" else None
+        # The confirmation is bound to the native slot too: a login that changed
+        # since the user looked must be re-read, not overwritten.
+        preview = {"agent": agent, "active": before, "account": account, "affected": affected,
+                   "slot_digest": slot["digest"] if slot else ""}
         if confirmed != preview:
             return {"switched": False, **preview}
         if before != account:
-            status = self.accounts.status("Codex", account, refresh=True)
-            if not status.get("identity"):
-                raise ValueError("请先完成目标账号的 Codex 浏览器登录")
+            if agent == "Codex":
+                status = self.accounts.status("Codex", account, refresh=True)
+                if not status.get("identity"):
+                    raise ValueError("请先完成目标账号的 Codex 浏览器登录")
+                identity = status["identity"]
+            else:
+                identity = ""
             for session_id, turn in affected:
                 if turn == 0:
                     self.accounts.stop_direct_run(session_id)
                 else:
                     self.stop_session_for_retry(session_id)
-            self.accounts.activate(account, status["identity"])
+            if agent == "Codex":
+                self.accounts.activate(account, identity)
+            else:
+                self.accounts.antigravity_activate(account, preview["slot_digest"])
+                # The reading belonged to the login that just left the slot.
+                self.accounts.cache.pop(("Antigravity", ""), None)
+            self.accounts.set_active(agent, account)
         return {"switched": True, **preview, "active": account}
 
     def _recover(self):

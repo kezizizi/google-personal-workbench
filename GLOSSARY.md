@@ -63,6 +63,10 @@ _Avoid_: Default account
 What an assistant's own CLI reports for the Active Assistant Account: the models it may launch, the quota windows that remain, their reset times, and when the reading was taken. A local cache file or the Agent Catalog is never a substitute; when a provider reports nothing, the surface says the value is unknown rather than guessing.
 _Avoid_: Model list, capability cache
 
+**Native Credential Slot**:
+The one place an execution assistant's own CLI keeps its login, when that CLI offers no way to hold several. Antigravity's is a Windows Credential Manager entry named `gemini:antigravity`, or the token file the CLI reads instead. The Workbench keeps saved copies of that slot and swaps which copy is installed; it is not a profile directory and not a Workbench-managed home.
+_Avoid_: Antigravity profile, account file
+
 **Conversation Continuation**:
 A follow-up to a Dispatch Session. It can resume the assistant's native conversation or, with user confirmation, open a new session using the selected visible conversation text and the pending message.
 
