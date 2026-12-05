@@ -65,27 +65,33 @@ _RECEIPT_LEDGER_PATH = DATA_DIR / "runtime" / "receipt_reconciliation.json"
 _RECEIPT_LOCK = PUBLICATION_LOCK
 
 
-def structured_chat_command(agent, executable, native_id, flags, *, read_only, session_dir):
+_FULL_ACCESS_FLAGS = {
+    "Antigravity": ["--dangerously-skip-permissions"],
+    "Codex": ["--dangerously-bypass-approvals-and-sandbox"],
+    "DeepSeek": [],
+}
+
+
+def structured_chat_command(agent, executable, native_id, flags, *, plan_mode, session_dir):
     """Build the native conversation command without shell interpolation.
 
     Workbench-launched headless sessions run with every tool available, matching
-    an interactive harness: AGY skips permission prompts, Codex bypasses the
-    approval sandbox, and DeepSeek keeps its own danger-full-access headless
-    profile. Only the workbench plan-first mode keeps an agent-side read-only
-    gate, so the assistant cannot act before the plan is approved.
+    an interactive harness, because headless mode cannot prompt for permission.
+    ``plan_mode`` is the workbench's plan-first gate: only a single-assistant
+    plan-first Dispatch sets it, and it keeps that assistant's own read-only
+    sandbox until the plan is approved. A multi-assistant plan-first Dispatch is
+    gated by the workbench protocol instead, so its coordinator keeps full tools
+    while it reads the workspace and writes the plan.
     """
     if agent == "Codex":
         command = [executable, "exec", *(["resume"] if native_id else []),
                    "--skip-git-repo-check", "--json", *flags]
-        if read_only:
-            command.extend(["-c", 'sandbox_mode="read-only"'])
-        else:
-            command.append("--dangerously-bypass-approvals-and-sandbox")
+        command.extend(["-c", 'sandbox_mode="read-only"'] if plan_mode else _FULL_ACCESS_FLAGS[agent])
         return [*command, *([native_id] if native_id else []), "-"]
     if agent == "Antigravity":
         command = [executable, "--input-format", "stream-json", "--output-format", "stream-json",
-                   *flags, "--dangerously-skip-permissions"]
-        if read_only:
+                   *flags, *_FULL_ACCESS_FLAGS[agent]]
+        if plan_mode:
             command.extend(["--mode", "plan", "--sandbox"])
         if native_id:
             command.extend(["--conversation", native_id])
@@ -93,7 +99,7 @@ def structured_chat_command(agent, executable, native_id, flags, *, read_only, s
     if agent != "DeepSeek":
         raise ValueError("Unsupported structured chat agent")
     command = [executable, "--profile", "headless"]
-    if read_only:
+    if plan_mode:
         patch = session_dir / "read-only.yml"
         patch.write_text("- id: sandbox-policy\n  config:\n    mode: read-only\n"
                          "    workspaceRoot: !!js process.cwd()\n", encoding="utf-8")

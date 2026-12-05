@@ -661,10 +661,10 @@ class SessionManager:
         if "conversation" in meta:
             if resume and not native_id:
                 raise ValueError("Agent did not report a native session ID")
-            read_only = bool(meta["plan_mode"])
+            plan_mode = bool(meta["plan_mode"])
             flags = agent_option_args(meta["agent"], meta.get("model"), meta.get("effort"), mode="headless")
             command = structured_chat_command(meta["agent"], argv[0], native_id if resume else None, flags,
-                                              read_only=read_only, session_dir=session.directory)
+                                              plan_mode=plan_mode, session_dir=session.directory)
             if meta["agent"] == "Antigravity":
                 stdin = json.dumps({"event": "user", "message": {
                     "role": "user", "content": [{"type": "text", "text": stdin}],
