@@ -113,7 +113,8 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         if (coordinating) {
           const tasks = targets.map(target => ({ agent: target.name,
             task: assignments[target.name]?.trim() || "按当前选定范围完成你的分工，并汇报产出。" }));
-          const coordinated = { ...request, mode: "headless", conversation: true, isolate_worktree: isolate, assignments: tasks };
+          const coordinated = { ...request, mode: "headless", conversation: true, isolate_worktree: isolate,
+            plan_mode: planPreference, assignments: tasks };
           result = await apiPost<Session>("/api/sessions", { ...coordinated, request_id: dispatchRequest(coordinated).key });
         } else {
           const target = targets[0];
@@ -180,9 +181,9 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
       <Select aria-label="派单通道" value={channel} disabled={action.busy} onChange={event => update({ channel: event.target.value === "direct_chat" ? "direct_chat" : "local_cli" })}>
         <option value="local_cli">卡内会话</option><option value="direct_chat">复制任务包</option>
       </Select>
-      {!coordinating && <Tooltip label="开启后助手先输出执行计划，待你确认后再改代码或文件">
-        <span className="text-xs text-slate"><Switch checked={plan} disabled={action.busy} onCheckedChange={checked => update({ planPreference: checked })} label="先出方案" /></span>
-      </Tooltip>}
+      <Tooltip label={coordinating ? "开启后编排助手先给出每项的执行计划，你确认后再启动执行助手" : "开启后助手先输出执行计划，待你确认后再改代码或文件"}>
+        <span className="text-xs text-slate"><Switch checked={planPreference} disabled={action.busy} onCheckedChange={checked => update({ planPreference: checked })} label="先出方案" /></span>
+      </Tooltip>
       <Tooltip label="开启后调用已配置的大模型润色派单指令，关闭则使用本地模板">
         <span className="text-xs text-slate"><Switch checked={online} disabled={action.busy} onCheckedChange={checked => update({ onlinePreference: checked })} label="使用内置助手生成" /></span>
       </Tooltip>
@@ -210,7 +211,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
           {targets.map(target => <option key={target.id}>{target.name}</option>)}
         </Select>
       </label>
-      <p className="text-xs text-muted-foreground">编排助手负责启动任务和汇总结果，也可通过自己的执行会话完成分工。</p>
+      <p className="text-xs text-muted-foreground">编排助手为每项任务写执行指令、按序启动并汇总结果，也可以有自己的执行会话；开启「先出方案」时它会先给出计划，你确认后再启动。</p>
       {targets.map(target => <label className="grid gap-1 text-sm" key={target.id}>{target.name} 的任务
         <Input maxLength={8000} disabled={busy} placeholder="留空时按当前范围执行" value={assignments[target.name] || ""}
           onChange={event => update({ assignments: { ...assignments, [target.name]: event.target.value } })} />

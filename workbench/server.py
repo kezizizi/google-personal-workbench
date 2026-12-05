@@ -3861,8 +3861,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 rows = body["assignments"]
                 if not conversation or not project_id or not isinstance(rows, list) or not 2 <= len(rows) <= 6:
                     raise ValueError("多助手编排需要行动卡和至少两位执行助手")
-                if _dispatch_flag(body, "plan_mode") and not _dispatch_flag(body, "plan_confirmed"):
-                    raise ValueError("请先确认任务分工")
                 assignments = []
                 for item in rows:
                     if not isinstance(item, dict):
@@ -3881,6 +3879,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     workspace, project_id, node_ids, agent, assignments, prompt,
                     _dispatch_text(body, "request_id"), isolate, scope_context=scope_context,
                     project_name=project_name, shared_read_only=isolate_requested and not isolate,
+                    plan_mode=_dispatch_flag(body, "plan_mode"),
                 )
             return 201, sessions.start_session(
                 agent, workspace, prompt,
@@ -3897,6 +3896,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if task_number is not None and (type(task_number) is not int or task_number < 1):
                 raise ValueError("无效的任务编号。")
             return 200, self.server.dispatch_coordination.retry(session["coordination_id"], configured, task_number)
+        if action == "coordination/approve":
+            session = sessions.get_session(session_id)
+            instructions = body.get("instructions")
+            if instructions is not None and not isinstance(instructions, dict):
+                raise ValueError("计划指令格式有误")
+            return 200, self.server.dispatch_coordination.approve_plan(session["coordination_id"], instructions)
+        if action == "coordination/replan":
+            session = sessions.get_session(session_id)
+            return 200, self.server.dispatch_coordination.replan(session["coordination_id"])
         if action == "handoff":
             source = sessions.get_session(session_id)
             project_id = source.get("project_id")
