@@ -22,6 +22,8 @@ Previously, execution assistants were defined across seven separate places (`con
 
 All existing `ALLOWED_AGENTS`, `LOCAL_AGENTS`, `PUBLIC_ASSISTANTS`, and `ORCA_SUPPORTED_AGENTS` constants derive from `AgentCatalog` for backward compatibility. Non-Windows installations also gain a local credential fallback so built-in model settings work across Windows, macOS, and Linux.
 
+Agent-specific invocation commands belong in the catalog, including commands reserved for structured chat; generic CLI dispatch keeps its established command preference. The Antigravity card-chat adapter uses `agy` with JSON streaming and native conversation IDs.
+
 ### MCP writeback
 
 The MCP client launches with the Workbench instance's profile, data directory, and port.

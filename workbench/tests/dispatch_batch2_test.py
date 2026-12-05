@@ -60,6 +60,14 @@ class Batch2Tests(unittest.TestCase):
         for name in unsupported:
             self.assertEqual(result["agents"][name]["state"], "unsupported")
 
+    def test_antigravity_structured_chat_uses_catalog_command_without_changing_generic_cli(self):
+        binaries = {"antigravity": "C:/bin/antigravity.exe", "agy": "C:/bin/agy.exe"}
+        with patch.object(adapters.shutil, "which", side_effect=lambda name: binaries.get(name)):
+            self.assertEqual(adapters._resolve_cli_binary("Antigravity"),
+                             ("antigravity", binaries["antigravity"]))
+            self.assertEqual(adapters._resolve_cli_binary("Antigravity", structured=True),
+                             ("agy", binaries["agy"]))
+
     def test_receipt_reconciliation_is_scoped_and_persistently_idempotent(self):
         other = {"id": "N2", "text": "Unselected task", "owner": "agent",
                  "status": "todo", "blocker": "existing", "x": 284, "y": 28, "w": 216}

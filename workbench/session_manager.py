@@ -90,6 +90,7 @@ def _antigravity_chat_output(raw):
     native_id = ""
     final = ""
     error = ""
+    updates = []
     for line in raw.decode("utf-8", errors="replace").splitlines():
         try:
             event = json.loads(line)
@@ -101,6 +102,9 @@ def _antigravity_chat_output(raw):
             candidate = event.get("conversation_id")
             if isinstance(candidate, str) and re.fullmatch(r"[\w][\w.-]{0,127}", candidate, re.ASCII):
                 native_id = candidate
+        elif event.get("event") == "step_update" and isinstance(step := event.get("step_update"), dict):
+            if step.get("step_type") == "agent_response" and isinstance(step.get("text_delta"), str):
+                updates.append(step["text_delta"])
         elif event.get("event") == "result" and isinstance(result := event.get("result"), dict):
             if result.get("finished_reason") == "print_timeout":
                 error = "Antigravity 回复超时，请查看终端后重试。"
@@ -108,7 +112,7 @@ def _antigravity_chat_output(raw):
                 error = str(result.get("error") or "Antigravity 会话未完成。")[-1000:]
             elif isinstance(result.get("response"), str):
                 final = result["response"]
-    return final, native_id, error, []
+    return final, native_id, error, updates
 
 
 def _chat_output(raw, agent=""):

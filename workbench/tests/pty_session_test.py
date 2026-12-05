@@ -358,6 +358,8 @@ text = message['message']['content'][0]['text'].split('\n\n')[-1]
 print(json.dumps({'event': 'init', 'conversation_id': 'agy-native'}))
 print(json.dumps({'event': 'step_update', 'step_update': {
     'step_type': 'thinking', 'text_delta': 'private reasoning'}}))
+print(json.dumps({'event': 'step_update', 'step_update': {
+    'step_type': 'agent_response', 'text_delta': 'checking the selected assistant'}}))
 if text == 'timeout':
     result = {'status': 'SUCCESS', 'response': '', 'finished_reason': 'print_timeout'}
 else:
@@ -378,6 +380,10 @@ print(json.dumps({'event': 'result', 'result': result}))
             self.assertEqual(
                 [turn["reply"] for turn in self.manager.get_conversation(session_id)],
                 ["remember this", "follow-up"],
+            )
+            self.assertEqual(
+                self.manager.get_conversation(session_id)[-1]["updates"],
+                ["checking the selected assistant"],
             )
             self.manager.continue_session(session_id, "timeout")
             self.assertIn("超时", self.await_state(session_id, "failed")["error"])
