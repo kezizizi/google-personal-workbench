@@ -16,10 +16,11 @@ TEMPLATES = ("config/agent_routing.example.json", "config/dispatch_prompt.md",
              "config/workbench.example.json", "config/google.example.json",
              "config/google_config.example.json", "config/wechat.example.json", "config/tools.example.json")
 MODULES = ("action_graph", "agent_catalog", "attachment_binder", "google_oauth", "collect_deadline", "config", "config_kernel", "dispatch_adapters",
-           "dispatch_history", "artifact_discovery", "google_health", "google_sync", "llm_protocol", "llm_service",
-           "onboarding", "process_tree", "pty_backend", "receipt_publication", "session_manager", "dispatch_coordination", "wave_orchestrator", "ws_protocol", "server", "storage",
+           "dispatch_history", "dispatch_coordination", "artifact_discovery", "drive_layout", "google_health", "google_sync",
+           "llm_protocol", "llm_service", "mcp_bindings", "onboarding", "process_tree", "pty_backend", "receipt_publication",
+           "session_manager", "wave_orchestrator", "ws_protocol", "server", "storage",
            "system_picker", "wechat_auto_apply", "wechat_collect_runtime", "wechat_diagnostics",
-           "wechat_drive", "wechat_jobs", "workbench_mcp")
+           "wechat_drive", "wechat_jobs", "wechat_rules", "workbench_mcp")
 STATIC = ("action_canvas.js", "app.js", "icons.js", "index.html", "onboarding.css", "onboarding.js", "styles.css", "time_zone.js")
 PUBLIC_APP = ("workbench/timezones.zip",
               *("workbench/static/" + name for name in STATIC))

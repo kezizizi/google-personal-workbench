@@ -534,6 +534,8 @@ class SessionManager:
             if not executable:
                 _, executable = _resolve_cli_binary(agent)
             if not executable:
+                if conversation:
+                    raise ValueError(f"找不到 {agent} 的本地程序，请检查安装。")
                 raise FileNotFoundError(f"No executable for {agent}")
             argv = [executable]
             use_adapter = mode == "headless"

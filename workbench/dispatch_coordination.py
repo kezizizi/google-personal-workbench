@@ -199,6 +199,26 @@ class DispatchCoordination:
                     raise RuntimeError("工作台已停止，已保留原派单状态。")
                 time.sleep(.25)
 
+    def _launch_worker(self, job, task):
+        # Publish the worker ID before a concurrent manual continuation can check ownership.
+        with self.lock:
+            task["state"] = "starting"
+            self._save(job)
+            prompt = "\n\n".join(filter(None, [task["task"], job.get("scope_context")]))
+            try:
+                session = self.sessions.start_session(
+                    task["agent"], job["workspace"], prompt, mode="headless", conversation=True,
+                    isolate_worktree=job["isolate"], project_id=job["project_id"], node_ids=job["node_ids"],
+                    project_name=job.get("project_name"), prompt_author=job["coordinator"],
+                    scope_context=job.get("scope_context"), execution_read_only=job.get("shared_read_only", False),
+                )
+            except ValueError as error:
+                task.update(state="failed", error=str(error))
+                self._save(job)
+                raise
+            task.update(session_id=session["session_id"], state="running")
+            self._save(job)
+
     def _run(self, job, task_number=None):
         try:
             coordinator = job["session_id"]
@@ -248,22 +268,7 @@ class DispatchCoordination:
                 self._save(job)
                 selected = [pending.pop(number) for number in dict.fromkeys(numbers)]
                 for task in selected:
-                    task["state"] = "starting"
-                    self._save(job)
-                    try:
-                        session = self.sessions.start_session(
-                            task["agent"], job["workspace"], "\n\n".join(filter(None, [task["task"], job.get("scope_context")])), mode="headless", conversation=True,
-                            isolate_worktree=job["isolate"], project_id=job["project_id"], node_ids=job["node_ids"],
-                            project_name=job.get("project_name"), prompt_author=job["coordinator"],
-                            scope_context=job.get("scope_context"),
-                            execution_read_only=job.get("shared_read_only", False),
-                        )
-                    except ValueError as error:
-                        task.update(state="failed", error=str(error))
-                        self._save(job)
-                        raise
-                    task.update(session_id=session["session_id"], state="running")
-                    self._save(job)
+                    self._launch_worker(job, task)
                 self._collect_batch(job, selected)
                 if any(task["state"] != "done" for task in selected):
                     raise RuntimeError("有执行助手未完成，请在工作区查看任务结果。")
