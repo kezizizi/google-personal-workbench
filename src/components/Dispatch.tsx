@@ -108,9 +108,11 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
           ? await requestDraft() : undefined;
         const tasks = targets.map(target => ({ agent: target.name,
           task: currentAssignments[target.name]?.trim() || generated?.assignments?.[target.name] || "按当前选定范围完成你的分工，并汇报产出。" }));
-        const envelope = currentPrompt.trim() || generated?.prompt || objective.trim();
+        const dispatchPrompt = currentPrompt.trim() || generated?.prompt
+          || (await apiPost<{ prompt: string }>("/api/llm/generate-prompt", { ...args(), online: false })).prompt
+          || objective.trim();
         const request = { project_id: card.id, agent: leadAgent, node_ids: selected,
-          prompt: envelope, mode: "headless", conversation: true, isolate_worktree: isolate,
+          prompt: dispatchPrompt, mode: "headless", conversation: true, isolate_worktree: isolate,
           plan_mode: planPreference, assignments: tasks };
         const fingerprint = JSON.stringify(request);
         const key = dispatchRequest?.fingerprint === fingerprint ? dispatchRequest.key : crypto.randomUUID().replaceAll("-", "");

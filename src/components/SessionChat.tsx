@@ -80,7 +80,7 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
   const [coordination, setCoordination] = useState<Coordination>();
   const [planEdits, setPlanEdits] = useState<Record<number, string>>({});
   const [handoff, setHandoff] = useState<{ agent: string; summary: string; paths: string[] }>();
-  const action = useAction();
+  const action = useAction<"approve" | "replan">();
   const base = resource("sessions", session.session_id);
   const busy = session.state === "running";
   const coordinationActive = !!session.coordination_id && (!coordination || ["starting", "coordinating", "executing", "awaiting_plan"].includes(coordination.state));
@@ -99,12 +99,12 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
     setCoordination(await apiPost<Coordination>(`${base}/coordination/approve`, { instructions }));
     setPlanEdits({});
     await reload();
-  });
+  }, "approve");
   const replan = () => void action.run(async () => {
     setPlanEdits({});
     setCoordination(await apiPost<Coordination>(`${base}/coordination/replan`, {}));
     await reload();
-  });
+  }, "replan");
 
   useEffect(() => {
     if (!session.structured_chat) return;
@@ -158,8 +158,8 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
             onChange={event => setPlanEdits({ ...planEdits, [task.number]: event.target.value })} />
         </label>)}</div>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" disabled={action.busy} onClick={approvePlan}>批准并启动</Button>
-          <Button size="sm" variant="ghost" disabled={action.busy} onClick={replan}>重新生成</Button>
+          <Button size="sm" disabled={action.busy} onClick={approvePlan}>{action.operation === "approve" ? "启动中…" : "批准并启动"}</Button>
+          <Button size="sm" variant="ghost" disabled={action.busy} onClick={replan}>{action.operation === "replan" ? "生成中…" : "重新生成"}</Button>
         </div>
       </div>}
       {canRetry && <Button size="sm" variant="secondary" className="justify-self-start"
