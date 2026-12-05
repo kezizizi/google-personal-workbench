@@ -113,6 +113,9 @@ _Avoid_: Forwarded assignment, task copy
 **Coordinator Plan** (编排计划):
 The covering set of Coordinator Instructions for every assignment, written before any execution assistant starts when the user chooses the plan-first option. Assignments start only after the user approves or edits the plan.
 
+**Plan-first Dispatch** (先出方案):
+A Dispatch that asks the assistant for a plan before any execution assistant works on files. A single-assistant Plan-first Dispatch keeps that assistant's own read-only gate until approval; a multi-assistant one is gated by the workbench protocol, which starts no execution assistant before approval.
+
 **Original Dispatch Prompt** (原派单提示词全文):
 The full prompt the workbench generates for a Dispatch before coordination begins. Each worker turn carries it as background, after that assignment's Coordinator Instruction.
 

@@ -2,7 +2,7 @@
 
 状态：已接受。
 
-工作台启动的卡内会话（卡内聊天、编排助手、执行助手）一律以完整工具能力运行，与同一个助手在交互式 Harness 下的能力对齐。Antigravity 追加 `--dangerously-skip-permissions`，Codex 追加 `--dangerously-bypass-approvals-and-sandbox`，DeepSeek 使用其 headless profile 自带的 `danger-full-access` 与 `approval: never`。只有工作台的「先出方案」保留助手侧的只读闸门，直到方案获批。
+工作台启动的卡内会话（卡内聊天、编排助手、执行助手）一律以完整工具能力运行，与同一个助手在交互式 Harness 下的能力对齐。Antigravity 追加 `--dangerously-skip-permissions`，Codex 追加 `--dangerously-bypass-approvals-and-sandbox`，DeepSeek 使用其 headless profile 自带的 `danger-full-access` 与 `approval: never`。「先出方案」只在单助手派单时保留助手侧的只读闸门，直到方案获批；多助手的先出方案由工作台协议把关——获批前不启动任何执行会话——编排助手因此始终保有完整工具，便于先读工作区再写计划。
 
 此前工作台对编排会话和共享目录下的执行会话强制只读沙箱。这些闸门来自助手自身的权限模型，而不是工作台的授权：无头模式无法弹出授权询问，任何需要授权的工具（例如用户自己配置的 MCP）都会被自动拒绝，会话以空回复结束；文件写入同样被拒，执行助手因此无法产出交付物。
 

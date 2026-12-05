@@ -15,24 +15,25 @@ class StructuredChatPermissionsTest(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
 
-    def command(self, agent, read_only=False):
-        return structured_chat_command(agent, agent.lower(), None, [], read_only=read_only,
+    def command(self, agent, plan_mode=False):
+        return structured_chat_command(agent, agent.lower(), None, [], plan_mode=plan_mode,
                                        session_dir=self.root)
 
     def test_headless_sessions_reach_every_tool(self):
         self.assertIn("--dangerously-skip-permissions", self.command("Antigravity"))
         codex = self.command("Codex")
         self.assertIn("--dangerously-bypass-approvals-and-sandbox", codex)
-        self.assertNotIn('sandbox_mode="read-only"', " ".join(codex))
+        self.assertNotIn("-c", codex)
         self.assertNotIn("--patch", self.command("DeepSeek"))
 
-    def test_plan_first_keeps_an_agent_side_read_only_gate(self):
-        agy = self.command("Antigravity", read_only=True)
+    def test_single_assistant_plan_first_keeps_its_read_only_gate(self):
+        agy = self.command("Antigravity", plan_mode=True)
         self.assertIn("--dangerously-skip-permissions", agy)
         self.assertEqual("plan", agy[agy.index("--mode") + 1])
         self.assertIn("--sandbox", agy)
-        self.assertIn('sandbox_mode="read-only"', " ".join(self.command("Codex", read_only=True)))
-        self.assertIn("--patch", self.command("DeepSeek", read_only=True))
+        codex = self.command("Codex", plan_mode=True)
+        self.assertEqual('sandbox_mode="read-only"', codex[codex.index("-c") + 1])
+        self.assertIn("--patch", self.command("DeepSeek", plan_mode=True))
         self.assertTrue((self.root / "read-only.yml").is_file())
 
 

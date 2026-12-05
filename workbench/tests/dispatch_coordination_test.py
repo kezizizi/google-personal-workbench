@@ -154,6 +154,14 @@ class DispatchCoordinationTest(unittest.TestCase):
         self.assertEqual("blocked", self.settled()["state"])
         self.assertEqual(1, self.sessions.start_session.call_count)
 
+    def test_plan_first_coordination_leaves_the_coordinator_its_tools(self):
+        self.sessions.get_conversation.return_value = [
+            {"reply": '{"plan":[{"number":1,"instruction":"a"},{"number":2,"instruction":"b"}],"summary":"s"}'}]
+        self.start(plan_mode=True)
+        self.assertEqual("awaiting_plan", self.settled()["state"])
+        coordinator = self.sessions.start_session.call_args_list[0]
+        self.assertFalse(coordinator.kwargs.get("plan_mode"))
+
     def test_retry_preserves_completed_worker_and_restarts_failed_worker(self):
         self.sessions.get_session.side_effect = lambda key: {
             "session_id": key, "state": "done", "native_session_id": "agent-thread",
