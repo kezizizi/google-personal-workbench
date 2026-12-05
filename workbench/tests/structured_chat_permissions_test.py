@@ -24,7 +24,10 @@ class StructuredChatPermissionsTest(unittest.TestCase):
         codex = self.command("Codex")
         self.assertIn("--dangerously-bypass-approvals-and-sandbox", codex)
         self.assertNotIn("-c", codex)
-        self.assertNotIn("--patch", self.command("DeepSeek"))
+        deepseek = self.command("DeepSeek")
+        self.assertIn("--patch", deepseek)
+        self.assertIn("danger-full-access",
+                      (self.root / "full-access.yml").read_text(encoding="utf-8"))
 
     def test_single_assistant_plan_first_keeps_its_read_only_gate(self):
         agy = self.command("Antigravity", plan_mode=True)
@@ -33,8 +36,9 @@ class StructuredChatPermissionsTest(unittest.TestCase):
         self.assertIn("--sandbox", agy)
         codex = self.command("Codex", plan_mode=True)
         self.assertEqual('sandbox_mode="read-only"', codex[codex.index("-c") + 1])
-        self.assertIn("--patch", self.command("DeepSeek", plan_mode=True))
-        self.assertTrue((self.root / "read-only.yml").is_file())
+        deepseek = self.command("DeepSeek", plan_mode=True)
+        patch = Path(deepseek[deepseek.index("--patch") + 1])
+        self.assertIn("mode: read-only", patch.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
