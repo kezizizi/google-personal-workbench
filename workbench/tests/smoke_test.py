@@ -299,6 +299,7 @@ def main() -> int:
     # 6. Workspace card + dispatch history (generated vs final prompt) + full cleanup
     temp_pid = "SMOKE-TEST-9991"
     dispatch_id = None
+    copy_id, envelope_path = None, None
     try:
         st, up = post_json("/api/projects/upsert", {
             "action": "create",
@@ -383,6 +384,22 @@ def main() -> int:
         st, hist = get_json(f"/api/dispatch/history?project_id={temp_pid}")
         assert st == 200 and any(it.get("id") == dispatch_id and it.get("user_edited") is True for it in hist.get("items", []))
 
+        st, package = post_json("/api/dispatch/send", {
+            "project_id": temp_pid, "channel": "direct_chat", "agents": ["Codex"],
+            "prompt": "EDITED_COPY_PACKAGE", "generated_prompt": "ORIGINAL_COPY_PACKAGE",
+        })
+        assert st == 200 and package.get("ok"), package
+        copy_id, envelope_path = package["dispatch_id"], Path(package["envelope_path"])
+        assert envelope_path.is_relative_to(state_dir.parent)
+        assert envelope_path.read_text(encoding="utf-8") == "EDITED_COPY_PACKAGE"
+        st, hist = get_json(f"/api/dispatch/history?project_id={temp_pid}")
+        assert st == 200 and any(it["id"] == copy_id and it["user_edited"] for it in hist["items"]), hist
+        try:
+            post_json("/api/dispatch/send", {"channel": "local_cli", "agents": ["Codex"], "prompt": "DO NOT RUN"})
+            raise AssertionError("Test preview must keep direct CLI dispatch disabled")
+        except urllib.error.HTTPError as err:
+            assert err.code == 403, err.code
+
         st, del_res = post_json("/api/projects/upsert", {"action": "delete", "id": temp_pid})
         assert st == 200 and del_res.get("ok") and del_res.get("deleted_id") == temp_pid, del_res
         print("6. WORKSPACE_AND_DISPATCH_LOG_OK")
@@ -399,10 +416,13 @@ def main() -> int:
             kept = [ln for ln in jsonl.read_text(encoding="utf-8").splitlines() if temp_pid not in ln and (not dispatch_id or dispatch_id not in ln)]
             jsonl.write_text(("\n".join(kept) + "\n") if kept else "", encoding="utf-8")
         month_md = d_dir / f"{dt.datetime.now().strftime('%Y-%m')}_dispatch_log.md"
-        if month_md.exists() and dispatch_id:
+        if month_md.exists() and (dispatch_id or copy_id):
             txt = month_md.read_text(encoding="utf-8")
-            cleaned = re.sub(rf"## [^\n]*{re.escape(dispatch_id)}[\s\S]*?(?=\n## |\Z)", "", txt)
-            month_md.write_text(cleaned.strip() + "\n\n", encoding="utf-8")
+            for record_id in filter(None, [dispatch_id, copy_id]):
+                txt = re.sub(rf"## [^\n]*{re.escape(record_id)}[\s\S]*?(?=\n## |\Z)", "", txt)
+            month_md.write_text(txt.strip() + "\n\n", encoding="utf-8")
+        if envelope_path and envelope_path.is_relative_to(BASE_DIR / ".workbench-test" / str(PORT)):
+            envelope_path.unlink(missing_ok=True)
 
     # 7. 绑定台账 HTTP 接口（GET 列表 + POST 人工绑定），含清理
     live_pid = "SMOKE-BIND-9992"

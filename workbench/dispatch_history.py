@@ -10,6 +10,11 @@ from google_sync import sync_dispatch_logs_to_drive_async
 from storage import load_json
 
 
+def is_local_only_dispatch(project_id: str) -> bool:
+    projects = load_json(PROJECTS_JSON).get("projects", []) if project_id and PROJECTS_JSON.is_file() else []
+    return any(card.get("id") == project_id and card.get("local_card_only") for card in projects)
+
+
 def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> Dict[str, Any]:
     DISPATCH_LOGS_DIR.mkdir(parents=True, exist_ok=True)
     now = workbench_now()
@@ -39,8 +44,7 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
     }
 
     with STATE_LOCK:
-        projects = load_json(PROJECTS_JSON).get("projects", []) if rec["project_id"] and PROJECTS_JSON.is_file() else []
-        local_only = any(p.get("id") == rec["project_id"] and p.get("local_card_only") for p in projects)
+        local_only = is_local_only_dispatch(rec["project_id"])
         destination = DISPATCH_LOGS_DIR / "local-only" if local_only else DISPATCH_LOGS_DIR
         destination.mkdir(parents=True, exist_ok=True)
         jsonl_path = destination / "dispatch_history.jsonl"
