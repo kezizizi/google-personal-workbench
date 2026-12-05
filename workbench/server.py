@@ -3788,7 +3788,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         items = sessions.list_sessions(
                             include_closed=include_closed, states=states or None,
                         )
-                        self.server.dispatch_coordination.label_worker_sessions(items)
+                        if any(item.get("coordination_id") for item in items):
+                            self.server.dispatch_coordination.label_worker_sessions(items)
                         payload = {resource: items}
                     else:
                         payload = {resource: waves.list_waves()}
