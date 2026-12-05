@@ -29,10 +29,19 @@ import config  # noqa: E402
 assert not config.TEST_MODE, "run this check with WORKBENCH_MODE=production"
 
 import assistant_accounts as aa  # noqa: E402
-from dispatch_adapters import DISPATCH_RUNS_DIR, _run_local_cli_worker, dispatch_unified  # noqa: E402
+from dispatch_adapters import (  # noqa: E402
+    DISPATCH_RUNS_DIR, _apply_managed_account, _run_local_cli_worker, dispatch_unified,
+)
 from session_manager import SessionManager  # noqa: E402
 
 FAILURES = []
+
+
+class _FakeProcess:
+    """Stands in for a live CLI process: alive, so a stop calls terminate."""
+
+    def poll(self):
+        return None
 
 
 def echoed(response):
@@ -369,9 +378,11 @@ def main():
         check("endpoint profiles are saved with their platform",
               [(item["platform"], item["executable"]) for item in view["profiles"]]
               == [("deepseek", True), ("bohrium", True)], view["profiles"])
-        check("the first saved endpoint becomes active", view["active"] == first, view["active"])
+        check("saving an endpoint does not choose it",
+              view["active"] == "", view["active"])
         check("a platform with no adapter provider is marked not executable",
               [item["executable"] for item in view["profiles"]] == [True, True], view["profiles"])
+        manager.endpoints.set_active(first)
         injected = manager.endpoints.environment({})
         check("the active endpoint supplies the key its route reads",
               injected.get("DEEPSEEK_API_KEY") == "sk-test"
@@ -402,6 +413,98 @@ def main():
         manager.endpoints.remove(second)
         check("removing an endpoint forgets it",
               [item["id"] for item in manager.endpoints.snapshot()["profiles"]] == [first])
+
+        # 13. Regressions from the dual-axis review.
+        #     a) Codex managed-home flags are Codex-only.
+        plain = [sys.executable, "exec", "prompt"]
+        check("managed Codex flags are not injected into Antigravity",
+              _apply_managed_account(plain, "Antigravity", "acct") == plain,
+              _apply_managed_account(plain, "Antigravity", "acct"))
+        check("managed Codex flags are not injected into DeepSeek",
+              _apply_managed_account(plain, "DeepSeek", "acct") == plain)
+        codex_flags = _apply_managed_account(plain, "Codex", "acct")
+        check("managed Codex flags are still injected for Codex",
+              "cli_auth_credentials_store" in " ".join(codex_flags)
+              and codex_flags[0] == sys.executable, codex_flags)
+        check("no managed flags are injected without an account",
+              _apply_managed_account(plain, "Codex", "") == plain)
+
+        #     b) DeepSeek direct runs belong in the endpoint stop set.
+        check("DeepSeek is switchable even though it reads no account",
+              manager.switchable("DeepSeek") and not manager.needs_provider_read("DeepSeek"))
+        finished = threading.Event()
+        run = SimpleNamespace(lock=threading.Lock(), process=_FakeProcess(), interrupted=False,
+                              finished=finished, agent="DeepSeek",
+                              terminate=lambda proc: finished.set())
+        manager.accounts.runs["DSP-TEST-DS"] = run
+        ds_preview = manager.switch_endpoint(first)
+        check("a DeepSeek direct run is in the endpoint stop list",
+              ["DSP-TEST-DS", 0] in ds_preview["affected"] and ds_preview["switched"] is False,
+              ds_preview["affected"])
+        manager.switch_endpoint(first, echoed(ds_preview))
+        check("a DeepSeek direct run is stopped by the endpoint switch",
+              run.interrupted is True and finished.is_set()
+              and "DSP-TEST-DS" not in manager.accounts.direct_runs("DeepSeek"),
+              (run.interrupted, finished.is_set()))
+
+        #     c) An unsaved platform cannot become the active endpoint.
+        silicon = manager.endpoints.save("硅基流动", "siliconflow")
+        check("an endpoint the adapter cannot execute is marked so",
+              manager.endpoints.executable(silicon) is False)
+        for label, work in (("switch_endpoint", lambda: manager.switch_endpoint(silicon)),
+                            ("set_active", lambda: manager.endpoints.set_active(silicon))):
+            try:
+                work()
+                check(f"{label} refuses a non-executable platform", False, "no error raised")
+            except ValueError:
+                check(f"{label} refuses a non-executable platform", True)
+        check("the refused endpoint did not become active",
+              manager.endpoints.active() == first, manager.endpoints.active())
+
+        #     d) The base URL check must compare the parsed host.
+        try:
+            manager.endpoints.save("绕过", "deepseek", base_url="http://localhost.evil.com/v1")
+            check("a prefix that only looks loopback is refused", False, "no error raised")
+        except ValueError:
+            check("a prefix that only looks loopback is refused", True)
+        check("loopback and https are still accepted",
+              manager.endpoints.save("本机", "deepseek", base_url="http://127.0.0.1:11434/v1") != ""
+              and manager.endpoints.save("远程", "deepseek", base_url="https://api.deepseek.com/v1") != "")
+
+        #     e) An empty native slot can still be cut into: "" is the digest there.
+        slots = aa.antigravity_credentials
+        original_store = slots._WindowsStore
+        written = {}
+
+        class RecordingStore:
+            name = "windows-credential"
+
+            def __init__(self, env=None):
+                pass
+
+            def read(self):
+                return None
+
+            def write(self, contents):
+                written["contents"] = contents
+                return slots.digest(contents)
+
+        slots._WindowsStore = RecordingStore
+        try:
+            empty_env = {"USERPROFILE": str(scratch / "empty-home")}
+            check("an empty native slot reads as not signed in", slots.read(empty_env) is None)
+            new_digest = slots.write(login_a, "", empty_env)
+            check("an empty native slot accepts a saved login", written.get("contents") == login_a,
+                  new_digest)
+            try:
+                slots.write(login_a, "0" * 64, empty_env)
+                check("an empty native slot still refuses a stale digest", False, "no error raised")
+            except slots.AntigravityCredentialError:
+                check("an empty native slot still refuses a stale digest", True)
+        finally:
+            slots._WindowsStore = original_store
+        check("CredWriteW is declared so ctypes cannot pass a bad pointer",
+              slots._WindowsStore().advapi.CredWriteW.argtypes is not None)
     finally:
         manager.shutdown()
 

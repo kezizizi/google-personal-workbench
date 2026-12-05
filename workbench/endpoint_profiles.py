@@ -24,6 +24,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timezone
@@ -217,6 +218,12 @@ class EndpointProfiles:
                 raise KeyError(profile)
             return dict(entry)
 
+    def executable(self, profile):
+        """Whether the installed adapter has a route for this profile's platform."""
+        entry = self.get(profile)
+        platform = PLATFORMS.get(entry.get("platform", ""))
+        return bool(platform and platform.get("executable"))
+
     def environment(self, inherited=None):
         """The variables the DeepSeek adapter reads, for the active platform.
 
@@ -297,7 +304,11 @@ class EndpointProfiles:
         if not label or len(label) > 80:
             raise ValueError("请输入 1 至 80 字的档案名称")
         base_url = str(base_url or "").strip() or PLATFORMS[platform]["base_url"]
-        if not base_url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
+        # Compare the parsed host, not a prefix: "http://localhost.evil.com"
+        # starts with the allowed prefix but is a different machine.
+        parsed = urllib.parse.urlparse(base_url)
+        loopback = parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+        if not (parsed.scheme == "https" or (parsed.scheme == "http" and loopback)) or not parsed.hostname:
             raise ValueError("接口地址必须使用 HTTPS 或本机回环地址")
         profile = uuid.uuid4().hex
         with self.lock:
@@ -307,7 +318,8 @@ class EndpointProfiles:
                           "model": str(model or "").strip(),
                           "saved_at": _now()},
             }}
-            updated["active"] = self.document.get("active", "") or profile
+            # Saving does not choose. Making the first profile active would also
+            # make a platform that cannot execute the silent default.
             atomic_write_json(self.path, updated)
             self.document = updated
         if key:
@@ -332,6 +344,9 @@ class EndpointProfiles:
         with self.lock:
             if profile not in self.document.get("profiles", {}):
                 raise KeyError(profile)
+        if not self.executable(profile):
+            raise ValueError("该平台未接入本机执行，不能设为生效平台")
+        with self.lock:
             updated = {**self.document, "active": profile}
             atomic_write_json(self.path, updated)
             self.document = updated

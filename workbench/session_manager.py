@@ -256,6 +256,9 @@ _ADMISSION_ATTEMPTS = 5
 # Assistants whose launch options are checked against the active account rather
 # than the Agent Catalog. Their reading is what must happen before admission.
 _ACCOUNT_AGENTS = {"Codex", "Antigravity"}
+# Assistants whose account or endpoint a switch can change. DeepSeek is here for
+# its endpoint profile, which the adapter reads no account for.
+_SWITCHABLE_AGENTS = {"Codex", "Antigravity", "DeepSeek"}
 
 
 @contextmanager
@@ -388,6 +391,15 @@ class SessionManager:
         """
         return not custom and agent in _ACCOUNT_AGENTS and not TEST_MODE
 
+    def switchable(self, agent, *, custom=False):
+        """Whether changing this assistant's account or endpoint must stop it.
+
+        Wider than `needs_provider_read`: DeepSeek has no account to read, but its
+        endpoint can still change under a running dispatch, so its direct runs
+        belong in the stop set too.
+        """
+        return not custom and agent in _SWITCHABLE_AGENTS and not TEST_MODE
+
     def launch_admission(self, agent, *, needs_provider=True):
         """Admission for one launch; provider state is read before the lock."""
         return _launch_admission(self, agent, needs_provider)
@@ -426,9 +438,11 @@ class SessionManager:
         before = self.accounts.active(agent)
         slot = self.accounts.antigravity_slot() if agent == "Antigravity" else None
         # The confirmation is bound to the native slot too: a login that changed
-        # since the user looked must be re-read, not overwritten.
+        # since the user looked must be re-read, not overwritten. The source is
+        # carried so the confirmation can name the store it is about to write.
         preview = {"agent": agent, "active": before, "account": account, "affected": affected,
-                   "slot_digest": slot["digest"] if slot else ""}
+                   "slot_digest": slot["digest"] if slot else "",
+                   "slot_source": slot["source"] if slot else ""}
         if confirmed != preview:
             return {"switched": False, **preview}
         if before != account:
@@ -460,13 +474,17 @@ class SessionManager:
         self._check_launch_allowed()
         if profile not in self.endpoints.profiles():
             raise KeyError(profile)
+        # A platform the adapter cannot route to would leave every later dispatch
+        # with no working provider, so it cannot become the active one at all.
+        if not self.endpoints.executable(profile):
+            raise ValueError("该平台未接入本机执行，不能设为生效平台")
         affected = [[row["session_id"], row["turn_index"]]
                     for row in self.list_sessions()
                     if row["agent"] == "DeepSeek" and (row["state"] in _ACTIVE or row.get("orphaned"))]
         affected.extend([key, 0] for key in self.accounts.direct_runs("DeepSeek"))
         before = self.endpoints.active()
         preview = {"agent": "DeepSeek", "active": before, "account": profile,
-                   "affected": affected, "slot_digest": ""}
+                   "affected": affected, "slot_digest": "", "slot_source": ""}
         if confirmed != preview:
             return {"switched": False, **preview}
         if before != profile:

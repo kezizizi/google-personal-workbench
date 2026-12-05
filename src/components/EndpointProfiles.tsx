@@ -60,9 +60,12 @@ export function DeepSeekEndpoints() {
 
   return <div className="grid gap-2">
     {(action.error) && <Notice error>{action.error}</Notice>}
-    <p className="text-sm">
-      当前平台 · {snapshot?.profiles.find(item => item.id === snapshot.active)?.label || "跟随 Harness 本机配置"}
-    </p>
+      <p className="text-sm">
+        当前平台 · {snapshot?.profiles.find(item => item.id === snapshot.active)?.label || "跟随 Harness 本机配置"}
+      </p>
+      {snapshot?.profiles.some(item => !item.executable) && <p className="text-xs text-muted-foreground">
+        标为「不可启用」的平台本机执行尚未接入：档案会保存、能查余额，但不参与派单，也不能设为生效。
+      </p>}
     {snapshot?.profiles.map(profile => <div className="grid gap-0.5" key={profile.id}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="mr-auto text-sm">
@@ -70,8 +73,10 @@ export function DeepSeekEndpoints() {
           {profile.executable ? "" : "（该平台未接入本机执行）"}
         </span>
         {profile.active ? <span className="text-xs text-muted-foreground">已生效</span> : <>
-          <Button size="sm" variant="secondary" disabled={action.busy || !!pending}
-            onClick={() => activate(profile.id)}>启用</Button>
+          {profile.executable
+            ? <Button size="sm" variant="secondary" disabled={action.busy || !!pending}
+              onClick={() => activate(profile.id)}>启用</Button>
+            : <span className="text-xs text-muted-foreground">不可启用 · 未接入本机执行</span>}
           <Button size="sm" variant="ghost" disabled={action.busy || !!pending}
             onClick={() => run(() => apiPost(endpoint, { action: "remove", profile: profile.id }))}>删除</Button>
         </>}
