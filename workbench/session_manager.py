@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 import queue
 import re
@@ -18,16 +19,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent_catalog import (
+    CHAT_AGENTS,
     agent_option_args,
     canonical_agent_name,
     pty_metadata,
     resolve_agent_options,
 )
 from artifact_discovery import diff_workspace_artifacts, take_workspace_snapshot, validate_workspace
-from config import DATA_DIR, LOGGER, TEST_MODE, workbench_now
+from config import DATA_DIR, LOGGER, PORT, TEST_MODE, workbench_now
 from dispatch_adapters import (
     _resolve_cli_binary,
     build_local_cli_command,
+    structured_chat_command,
     parse_dispatch_receipt,
     reconcile_dispatch_receipt,
 )
@@ -81,6 +84,65 @@ def _now():
 def _clean_output(data):
     text = _ANSI.sub("", data.decode("utf-8", errors="replace")).replace("\r\n", "\n")
     return "".join(char for char in text.replace("\r", "\n") if char >= " " or char in "\n\t")
+
+
+def _chat_output(raw):
+    completed = []
+    deltas = []
+    final = ""
+    native_id = ""
+    error = ""
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind == "item.completed":
+            item = event.get("item")
+            if isinstance(item, dict) and item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+                completed.append(item["text"])
+        elif kind in {"final", "text"} and isinstance(event.get("text"), str):
+            if kind == "final":
+                final = event["text"]
+            else:
+                deltas.append(event["text"])
+        elif kind in {"thread.started", "session"}:
+            candidate = event.get("thread_id") if kind == "thread.started" else event.get("sessionId")
+            if isinstance(candidate, str) and re.fullmatch(r"[\w][\w.-]{0,127}", candidate, re.ASCII):
+                native_id = candidate
+        elif kind == "turn.failed" or (kind == "status" and event.get("phase") == "turn_end"):
+            reason = event.get("reason")
+            details = (reason.get("error") if isinstance(reason, dict) and reason.get("kind") == "error"
+                       else event.get("error"))
+            if isinstance(details, dict) and isinstance(details.get("message"), str):
+                error = details["message"][-1000:]
+    if completed:
+        return completed[-1], native_id, error, completed[:-1]
+    return final or "".join(deltas), native_id, error, []
+
+
+def _load_dsh_credential_refs(env):
+    missing = {name for name in ("BOHRIUM_API_KEY", "DEEPSEEK_API_KEY") if not env.get(name)}
+    if not missing:
+        return
+    root = Path(env.get("DSH_HOME") or Path.home() / ".dsh")
+    try:
+        lines = (root / ".credentials.yaml").read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return
+    in_refs = False
+    for line in lines:
+        if line.strip() == "refs:" and not line.startswith((" ", "\t")):
+            in_refs = True
+        elif in_refs and line.strip() and not line.startswith((" ", "\t", "#")):
+            break
+        elif in_refs:
+            entry = re.fullmatch(r"\s{2,}([A-Z0-9_]+)\s*:\s*(\S+)\s*", line)
+            if entry and entry[1] in missing:
+                env[entry[1]] = entry[2]
 
 
 def _clean_summary(output):
@@ -292,7 +354,19 @@ class SessionManager:
     def get_session(self, session_id):
         session = self._find(session_id)
         with session.lock:
-            return copy.deepcopy(session.meta)
+            return self._session_snapshot(session)
+
+    @staticmethod
+    def _session_snapshot(session):
+        meta = {key: value for key, value in session.meta.items() if key not in {"conversation", "scope_context"}}
+        if "conversation" in session.meta:
+            meta["structured_chat"] = True
+        return copy.deepcopy(meta)
+
+    def get_scope_context(self, session_id):
+        session = self._find(session_id)
+        with session.lock:
+            return session.meta.get("scope_context")
 
     def get_settled_outcome(self, session_id):
         """Return a terminal worker/Steward outcome, or None while it runs.
@@ -389,6 +463,19 @@ class SessionManager:
     def read_log_tail(self, session_id, max_bytes=65536):
         return self.replay_log(session_id, max_bytes)[1]
 
+    def get_conversation(self, session_id):
+        session = self._find(session_id)
+        with session.lock:
+            turns = copy.deepcopy(session.meta.get("conversation", []))
+            if turns and session.meta["state"] in _ACTIVE:
+                _, current = self._read_tail(session, 128 * 1024, session.meta.get("turn_log_offset", 0))
+                turns[-1]["reply"], _, _, turns[-1]["updates"] = _chat_output(current)
+            return turns
+
+    @property
+    def stopping(self):
+        return self._closed.is_set()
+
     def _check_launch_allowed(self):
         if self._closed.is_set():
             raise RuntimeError("Dispatch is shutting down")
@@ -402,16 +489,20 @@ class SessionManager:
             raise ValueError("Worktree parent must be inside the authorized workspace")
         parent.mkdir(parents=True, exist_ok=True)
         target = parent / f"wb-{session_id}"
-        subprocess.run(
-            ["git", "-C", str(workspace), "worktree", "add", "--detach", str(target), "HEAD"],
-            check=True, capture_output=True, timeout=60,
-        )
+        try:
+            subprocess.run(
+                ["git", "-C", str(workspace), "worktree", "add", "--detach", str(target), "HEAD"],
+                check=True, capture_output=True, timeout=60,
+            )
+        except subprocess.SubprocessError as exc:
+            raise ValueError("无法建立独立 Git 工作树，请检查仓库和提交状态。") from exc
         return target.resolve(strict=True)
 
     def start_session(self, agent, workspace_dir, prompt="", *, argv=None, mode="pty",
                       isolate_worktree=False, resume_argv=None, plan_mode=False,
                       plan_args=(), env=None, project_id=None, node_ids=(),
-                      model=None, effort=None):
+                      model=None, effort=None, conversation=False, coordination_id=None,
+                      project_name=None, prompt_author=None, scope_context=None, execution_read_only=False):
         """Start turn 1 and return a snapshot of its session metadata.
 
         Explicit argv templates may use entire-argument markers {prompt},
@@ -431,6 +522,8 @@ class SessionManager:
             raise ValueError("Prompt must be text")
         workspace = validate_workspace(workspace_dir)
         agent = canonical_agent_name(agent)
+        if conversation and (mode != "headless" or agent not in CHAT_AGENTS):
+            raise ValueError("此助手不支持卡内会话")
         model, effort = resolve_agent_options(agent, model, effort)
         session_id = uuid.uuid4().hex
         session_dir = self.root / session_id
@@ -441,6 +534,8 @@ class SessionManager:
             if not executable:
                 _, executable = _resolve_cli_binary(agent)
             if not executable:
+                if conversation:
+                    raise ValueError(f"找不到 {agent} 的本地程序，请检查安装。")
                 raise FileNotFoundError(f"No executable for {agent}")
             argv = [executable]
             use_adapter = mode == "headless"
@@ -475,6 +570,13 @@ class SessionManager:
             "closed": False, "use_adapter": use_adapter, "last_summary": "",
             "turn_log_offset": 0,
         }, env=None if env is None else dict(env))
+        if conversation:
+            session.meta["conversation"] = []
+            session.meta.update(scope_context=scope_context, execution_read_only=execution_read_only)
+        if coordination_id:
+            session.meta["coordination_id"] = coordination_id
+        if project_name:
+            session.meta["project_name"] = project_name
         with session.lock:
             with self._lock:
                 self._check_launch_allowed()
@@ -482,24 +584,32 @@ class SessionManager:
             try:
                 session_dir.mkdir(parents=True, exist_ok=False)
                 session.log.touch()
-                self._begin_turn(session, prompt, plan_mode)
+                self._begin_turn(session, prompt, plan_mode, prompt_author)
             except BaseException:
                 with self._lock:
                     self._sessions.pop(session_id)
                 raise
             self._launch(session, resume=False)
-            return copy.deepcopy(session.meta)
+            return self._session_snapshot(session)
 
-    def _begin_turn(self, session, prompt, plan_mode):
+    def _begin_turn(self, session, prompt, plan_mode, prompt_author=None):
         meta = session.meta
         workspace = self._workspace_path(session)
         session.baseline = take_workspace_snapshot(workspace)
         session.prompt = f"{_PLAN_REQUEST} {prompt}" if plan_mode else prompt
+        if "conversation" in meta:
+            session.prompt = (f"工作台实例限定为 127.0.0.1:{PORT}。若需要工作台工具，只使用当前实例，"
+                              "不要查询其他端口或读取其他工作台的数据目录。\n\n" + session.prompt)
         session.last_output = time.monotonic()
         meta.update(state="running", plan_mode=bool(plan_mode), last_summary="",
                     started_at=_now(), finished_at=None, exit_code=None, error="",
                     artifacts=[], turn_log_offset=session.log.stat().st_size)
         meta["turn_index"] += 1
+        if "conversation" in meta:
+            turn = {"turn": meta["turn_index"], "prompt": prompt, "reply": ""}
+            if prompt_author:
+                turn["prompt_author"] = prompt_author
+            meta["conversation"].append(turn)
         self._save(session)
 
     @staticmethod
@@ -514,6 +624,14 @@ class SessionManager:
         argv = meta["argv"]
         native_id = meta["native_session_id"]
         stdin = session.prompt
+        if "conversation" in meta:
+            if resume and not native_id:
+                raise ValueError("Agent did not report a native session ID")
+            read_only = meta["plan_mode"] or bool(meta.get("coordination_id")) or meta.get("execution_read_only", False)
+            flags = agent_option_args(meta["agent"], meta.get("model"), meta.get("effort"), mode="headless")
+            command = structured_chat_command(meta["agent"], argv[0], native_id if resume else None, flags,
+                                              read_only=read_only, session_dir=session.directory)
+            return _native_argv(command), stdin
         if resume:
             if not native_id:
                 raise ValueError("Agent did not report a native session ID")
@@ -553,6 +671,8 @@ class SessionManager:
             argv, stdin = self._command(session, resume)
             env = dict(os.environ if session.env is None else session.env)
             env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+            if "conversation" in meta and meta["agent"] == "DeepSeek":
+                _load_dsh_credential_refs(env)
             if meta["mode"] == "pty":
                 process = PtyProcess.spawn(argv, meta["workspace_dir"], env)
                 run = _Run(process, pty=True)
@@ -659,6 +779,10 @@ class SessionManager:
             try:
                 try:
                     self._observe(session)
+                    if "conversation" in session.meta:
+                        error = error or session.meta.get("chat_error", "")
+                        if code == 0 and not run.interrupted and not session.meta["conversation"][-1]["reply"].strip():
+                            error = error or "助手退出前未返回可读取的回复，请查看终端。"
                 except Exception:
                     LOGGER.exception("Cannot read final output for dispatch session %s", session.meta["session_id"])
                 state = "interrupted" if run.interrupted else "done" if code == 0 and not error else "failed"
@@ -740,12 +864,19 @@ class SessionManager:
         except FileNotFoundError:
             raw = b""
         output = _clean_output(raw)
+        if "conversation" in meta:
+            output, native_id, chat_error, updates = _chat_output(raw)
+            if native_id:
+                meta["native_session_id"] = native_id
+            meta["conversation"][-1]["reply"] = output
+            meta["conversation"][-1]["updates"] = updates
+            meta["chat_error"] = chat_error
         if session.prompt.strip():
             prompt = session.prompt.replace("\r\n", "\n").rstrip("\n")
             echoed = re.compile(rf"(?m)^{re.escape(prompt)}\n")
             output = echoed.sub("", output, count=1)
         meta["last_summary"] = _clean_summary(output)[-2000:]
-        native = list(_NATIVE_ID.finditer(output))
+        native = [] if "conversation" in meta else list(_NATIVE_ID.finditer(output))
         if native:
             meta["native_session_id"] = native[-1][1]
         receipt = {}
@@ -821,7 +952,7 @@ class SessionManager:
         self._save(session)
         self._emit(session, "state", state=session.meta["state"], exit_code=session.meta.get("exit_code"))
 
-    def continue_session(self, session_id, prompt, plan_mode=False):
+    def continue_session(self, session_id, prompt, plan_mode=False, *, prompt_author=None):
         """Start another turn on a ready PTY or relaunch the native conversation."""
         self._check_launch_allowed()
         if not isinstance(prompt, str) or not prompt.strip():
@@ -848,7 +979,7 @@ class SessionManager:
                 self._observe(session)
             else:
                 self._command(session, resume=True)
-            self._begin_turn(session, prompt, plan_mode)
+            self._begin_turn(session, prompt, plan_mode, prompt_author)
             if live:
                 self._emit(session, "state", state="running")
                 threading.Thread(
@@ -856,7 +987,7 @@ class SessionManager:
                 ).start()
             else:
                 self._launch(session, resume=True)
-            return copy.deepcopy(session.meta)
+            return self._session_snapshot(session)
 
     @staticmethod
     def _needs_submit(data):

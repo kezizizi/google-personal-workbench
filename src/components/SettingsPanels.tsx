@@ -3,7 +3,7 @@ import { CheckCircle2, ChevronDown, CircleAlert, Copy, ExternalLink, Plus, Trash
 import { apiGet, apiPost } from "@/lib/api";
 import type { Overview, Setup } from "@/lib/model";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Checkbox, Input, Select, Separator, Switch } from "./ui/controls";
+import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea } from "./ui/controls";
 import { TimePicker } from "./ui/datetime";
 import { Tabs } from "./ui/overlays";
 import { useToast } from "./ui/toast";
@@ -14,6 +14,18 @@ const tabs = [{ value: "messages", label: "消息来源" }, { value: "ai", label
   { value: "google", label: "Google 与同步" }, { value: "tools", label: "本机工具与技能" },
   { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }];
 type Report = Record<string, unknown>;
+type RoutingRule = { name: string; agents: string[]; model: string; instruction: string };
+
+function routingRules(setup?: Setup): Record<string, RoutingRule> {
+  const custom = setup?.routing?._roles as Record<string, string> | undefined;
+  const hidden = setup?.routing?._disabled_tasks as string[] | undefined;
+  return Object.fromEntries(Object.entries({ ...setup?.roles, ...custom }).filter(([id]) => !hidden?.includes(id))
+    .map(([id, name]) => {
+      const row = setup?.routing?.[id] as (Partial<RoutingRule> & { agent?: string }) | undefined;
+      return [id, { name, agents: row?.agents || (row?.agent && row.agent !== "手动选择" ? [row.agent] : []),
+        model: row?.model || "", instruction: row?.instruction || "" }];
+    }));
+}
 type InstalledTool = { label?: string; command?: string; path?: string };
 const timeZones = [
   { value: "auto", label: "自动跟随浏览器时区" },
@@ -266,6 +278,8 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
   const [key, setKey] = useState("");
   const [customApi, setCustomApi] = useState(setup?.settings.custom_api || "");
   const [agents, setAgents] = useState(setup?.settings.tools || []);
+  const [rules, setRules] = useState(() => routingRules(setup));
+  const [rulesDirty, setRulesDirty] = useState(false);
   const oauthFileRef = useRef<HTMLInputElement>(null);
   const toast = useToast();
   const action = useAction();
@@ -274,7 +288,13 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
     if (!setup) return;
     if (!model && setup.settings.builtin_model) setModel(setup.settings.builtin_model);
     if (!customApi && setup.settings.custom_api) setCustomApi(setup.settings.custom_api);
+    if (!rulesDirty) setRules(routingRules(setup));
   }, [setup]);
+
+  const editRule = (id: string, rule: RoutingRule) => {
+    setRulesDirty(true);
+    setRules(current => ({ ...current, [id]: rule }));
+  };
 
   useEffect(() => {
     if (tab !== "legacy") return;
@@ -364,7 +384,21 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
           </div>
           <div className="flex flex-wrap gap-3">{Object.entries(setup?.catalog || {}).map(([name]) => <Checkbox key={name}
             label={name} checked={agents.includes(name)} onChange={checked => setAgents(current => checked ? [...current, name] : current.filter(agent => agent !== name))} />)}</div>
-          <Button className="justify-self-start" disabled={action.busy} onClick={() => void post("setup/ai", { selected: agents, preserve_routes: true })}>保存可用助手</Button>
+          <details className="grid gap-2" open>
+            <summary className="cursor-pointer font-semibold">任务分工偏好</summary>
+            {Object.entries(rules).map(([id, rule]) => <div key={id} className="mt-3 grid gap-2 border-t border-input pt-3">
+              {id.startsWith("custom_") ? <Input aria-label="任务类别" value={rule.name} onChange={event => editRule(id, { ...rule, name: event.target.value })} />
+                : <span className="text-sm font-medium">{rule.name}</span>}
+              <div className="flex flex-wrap gap-3">{agents.map(name => <Checkbox key={name} label={name} checked={rule.agents.includes(name)}
+                onChange={checked => editRule(id, { ...rule, agents: checked ? [...rule.agents, name] : rule.agents.filter(agent => agent !== name) })} />)}</div>
+              <Textarea aria-label={`${rule.name || "自定义任务"}的分工说明`} rows={2} placeholder="填写这一类工作如何分工" value={rule.instruction}
+                onChange={event => editRule(id, { ...rule, instruction: event.target.value })} />
+            </div>)}
+            <Button className="mt-3" size="sm" variant="secondary" onClick={() => editRule(`custom_${crypto.randomUUID()}`, { name: "", agents: [], model: "", instruction: "" })}><Plus className="size-4" />添加任务类别</Button>
+          </details>
+          <Button className="justify-self-start" disabled={action.busy || Object.values(rules).some(rule => !rule.name.trim())}
+            onClick={() => void post("setup/ai", { selected: agents,
+              roles: Object.fromEntries(Object.entries(rules).map(([id, rule]) => [id, rule.name])), routing: rules, preserve_routes: true })}>保存助手与分工</Button>
         </section>
         <section className="grid gap-3 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">

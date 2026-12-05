@@ -28,6 +28,7 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "selectable_in_settings": True,
         "cli_commands": ["codex"],
         "pty_command": ["codex", "{prompt}"],
+        "structured_chat": True,
         "resume_args": ["resume", "{native_session_id}", "{prompt}"],
         # ChatGPT-account launchable models. API-only slugs (for example
         # `gpt-6.2-sol`) are intentionally absent: Codex rejects them for a
@@ -105,6 +106,7 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "default_public": True,
         "selectable_in_settings": True,
         "cli_commands": ["dsh-tui", "dsh"],
+        "structured_chat": True,
         "models": ["deepseek-v4-pro", "deepseek-v4-flash"],
         "default_model": "",
         "efforts": [],
@@ -204,6 +206,7 @@ ALLOWED_AGENTS: List[str] = [
 LOCAL_AGENTS: Set[str] = {
     item["name"] for item in AGENT_CATALOG if item["kind"] in {"local_cli", "ide"}
 }
+CHAT_AGENTS: Set[str] = {item["name"] for item in AGENT_CATALOG if item.get("structured_chat")}
 WEB_AGENTS: Set[str] = {
     item["name"] for item in AGENT_CATALOG if item["kind"] == "web"
 }
@@ -371,6 +374,7 @@ def catalog_for_client() -> List[Dict[str, Any]]:
             "pty_command": pty_metadata(item["name"])[0],
             "resume_args": pty_metadata(item["name"])[1],
             "selectable": bool(item.get("selectable_in_settings")),
+            "structured_chat": bool(item.get("structured_chat")),
             "models": selectable_models(item),
             "pty_model_supported": bool(item.get("pty_model_args", item.get("model_args"))),
             "default_model": str(item.get("default_model") or ""),

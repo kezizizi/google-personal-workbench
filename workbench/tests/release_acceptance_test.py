@@ -354,7 +354,7 @@ def verify_optional_integrations(root):
             self.wfile.write(payload)
 
     import server
-    fixture_log = root / "data/inbox/wechat/fixture_wechat_raw.md"
+    fixture_log = server.WECHAT_DIR / "fixture_wechat_raw.md"
     fixture_log.write_text("Synthetic inbox: schedule a fixture task on Jan 2.", encoding="utf-8")
     onboarding.update_settings(wechat=True, wechat_automation=True, wechat_schedule_mode="fixed_times",
                                wechat_fixed_times=["09:00", "18:00"], brief_mode="wechat")
@@ -392,7 +392,7 @@ def verify_optional_integrations(root):
     candidates = json.loads(server.wechat_proposals_path(fixture_log).read_text(encoding="utf-8"))
     assert candidates["proposals"][0]["summary"] == "Fixture task"
     assert any("Fixture daily briefing" in path.read_text(encoding="utf-8")
-               for path in (root / "data/briefs").glob("*_human.md"))
+               for path in server.BRIEFS_DIR.glob("*_human.md"))
     onboarding.update_settings(wechat=False, wechat_automation=False)
     print("PORTABLE_SCHEDULER_AND_OPENAI_PROTOCOL_OK", flush=True)
 
@@ -601,10 +601,16 @@ def run(artifact):
             request(selected, "/api/projects/upsert", {"action": "update", "id": "ONBOARDING-SAMPLE",
                     "status": "done", "completed": ["Fixture output"]})
             adopted = request(selected, "/api/wechat/adopt-proposals", {"proposals": [
-                {"summary": "Offline event", "kind": "event", "start_at": "2030-01-02T09:00:00+08:00",
-                 "source_key": "fixture:1"},
+                {"summary": "Offline event", "kind": "event", "mode": "create",
+                 "start_at": "2030-01-02T09:00:00+08:00", "end_at": "2030-01-02T10:00:00+08:00",
+                 "source_key": "fixture:1", "candidate_revision": 0},
             ]})
-            assert adopted["adopted"][0]["local"] and adopted["created_projects"][0]["deadline_at"] == "2030-01-02"
+            assert adopted["ok"] and len(adopted["adopted"]) == 1, adopted
+            source, = adopted["adopted"]
+            assert source["local"] and not adopted["created_projects"], adopted
+            overview = request(selected, "/api/overview?local_only=1")
+            assert any(event["id"] == source["id"] and event["raw_start"][:10] == "2030-01-02"
+                       for event in overview["calendar_events"]), overview["calendar_events"]
             request(selected, "/api/setup/complete", {})
         finally:
             stop(process, selected, root)
