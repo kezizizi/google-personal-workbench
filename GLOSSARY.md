@@ -55,6 +55,17 @@ _Avoid_: Flavor, build type
 **Assistant User Profile**:
 The local user identity and configuration used by an execution assistant, including that assistant's settings and native conversations. It is separate from the Workbench Profile and its Data Dir.
 
+**Active Assistant Account**:
+The single saved account currently in use for an execution assistant across the Workbench. Changing it applies to every session for that assistant.
+_Avoid_: Default account
+
+**Assistant Account Status**:
+What an assistant's own CLI reports for the Active Assistant Account: the models it may launch, the quota windows that remain, their reset times, and when the reading was taken. A local cache file or the Agent Catalog is never a substitute; when a provider reports nothing, the surface says the value is unknown rather than guessing.
+_Avoid_: Model list, capability cache
+
+**Conversation Continuation**:
+A follow-up to a Dispatch Session. It can resume the assistant's native conversation or, with user confirmation, open a new session using the selected visible conversation text and the pending message.
+
 **Update Channel**:
 A feed of updates for one installation format, either source or compiled.
 _Avoid_: Profile

@@ -7,6 +7,7 @@ import { Tooltip } from "./ui/overlays";
 import { useToast } from "./ui/toast";
 import { Notice, useAction } from "./shared";
 import { DispatchSkillField } from "./DispatchSkillField";
+import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
 import { cancelDispatchGeneration, clearDispatchDraft, generateDispatchDraft, getDispatchDraft, updateDispatchDraft, useDispatchDraft, type DispatchDraft } from "@/lib/dispatchDrafts";
 
 const availability: Record<string, string> = { available: "可用", not_installed: "未安装", unsupported: "未接入", unavailable: "不可用", unknown: "无法确认" };
@@ -37,6 +38,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     return (structured ? agent?.structured_chat_state : agent?.state) || "unknown";
   };
   const targets = recipients.flatMap(name => agents.find(item => item.name === name) ?? []);
+  const { statuses, loading: statusLoading } = useAssistantStatus(channel === "local_cli" ? targets.map(target => target.name) : []);
   const coordinating = channel === "local_cli" && targets.length > 1;
   const plan = planPreference && !coordinating;
   const online = onlinePreference ?? Boolean(modelConfigured);
@@ -51,6 +53,24 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     channel, objective: objective.trim(), selected_node_ids: selected, plan_mode: plan });
   const choose = (name: string, choice: { model?: string; effort?: string }) =>
     update({ options: { ...options, [name]: { ...options[name], ...choice } } });
+  const modelOptions = (target: Agent) => {
+    const verified = hasAssistantStatus(target.name);
+    const model = options[target.name]?.model ?? (verified ? "" : target.default_model ?? "");
+    const effort = options[target.name]?.effort ?? (verified ? "" : target.default_effort ?? "");
+    const models = verified ? Object.keys(statuses[target.name]?.models || {}) : target.models || [];
+    const efforts = verified ? statuses[target.name]?.models?.[model] || [] : target.model_efforts?.[model] ?? target.efforts ?? [];
+    return { model, effort, efforts, models };
+  };
+  const canChooseModel = (target: Agent) => target.structured_chat
+    ? target.structured_model_supported === true
+    : target.pty_model_supported !== false;
+  const launchOptions = (target: Agent) => {
+    const { model, effort } = modelOptions(target);
+    return {
+      ...(model && canChooseModel(target) ? { model } : {}),
+      ...(effort ? { effort } : {}),
+    };
+  };
   const selectSkill = (field: "objective" | "prompt", text: string, name: string) =>
     update({ [field]: text, manualSkills: [...new Set([...manualSkills, name])] });
 
@@ -92,6 +112,15 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     setNotice("");
     if (!validate()) return;
     if (session) {
+      const invalidOptions = targets.find(target => {
+        const { model, effort, efforts, models } = modelOptions(target);
+        return (model && (!canChooseModel(target) || !models.includes(model))) ||
+          (effort && !efforts.includes(effort));
+      });
+      if (invalidOptions) {
+        setNotice(`${invalidOptions.name} 的模型或推理强度已不可用，请重新选择。`);
+        return;
+      }
       if (!card.workspace_dir?.trim()) {
         setNotice("请先为卡片设置工作区目录。");
         return;
@@ -112,17 +141,16 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         let result: Session;
         if (coordinating) {
           const tasks = targets.map(target => ({ agent: target.name,
+            ...launchOptions(target),
             task: assignments[target.name]?.trim() || "按当前选定范围完成你的分工，并汇报产出。" }));
           const coordinated = { ...request, mode: "headless", conversation: true, isolate_worktree: isolate, assignments: tasks };
           result = await apiPost<Session>("/api/sessions", { ...coordinated, request_id: dispatchRequest(coordinated).key });
         } else {
           const target = targets[0];
           const conversation = Boolean(target.structured_chat);
-          const model = options[target.name]?.model ?? target.default_model ?? "";
-          const effort = options[target.name]?.effort ?? target.default_effort ?? "";
           result = await apiPost<Session>("/api/sessions", {
             ...request, mode: conversation ? "headless" : "pty", conversation, plan_mode: plan,
-            ...(model && (conversation || target.pty_model_supported !== false) ? { model } : {}), ...(effort ? { effort } : {}),
+            ...launchOptions(target),
           });
         }
         if (result.state !== "failed") {
@@ -187,22 +215,32 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         <span className="text-xs text-slate"><Switch checked={online} disabled={action.busy} onCheckedChange={checked => update({ onlinePreference: checked })} label="使用内置助手生成" /></span>
       </Tooltip>
     </div>
-    {targets.length > 0 && !coordinating && <ul className="grid gap-1.5 text-sm">
-      {targets.map(target => <li key={target.id} className="flex flex-wrap items-center gap-2">
+    {channel === "local_cli" && targets.length > 0 && <ul className="grid gap-1.5 text-sm">
+      {targets.map(target => {
+        const { model, effort, efforts, models } = modelOptions(target);
+        return <li key={target.id} className="grid gap-1">
+        <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-20 font-medium">{target.name}</span>
-        {channel === "local_cli" && target.id !== "deepseek" && !!target.models?.length &&
-          <Select aria-label={`${target.name} 模型`} value={options[target.name]?.model ?? target.default_model ?? ""}
+        {((canChooseModel(target) && !!models.length) || !!model) &&
+          <Select aria-label={`${target.name} 模型`} value={model}
             disabled={busy} onChange={event => choose(target.name, { model: event.target.value })}>
             <option value="">使用助手默认模型</option>
-            {target.models.map(model => <option key={model} value={model}>{model}</option>)}
+            {model && (!canChooseModel(target) || !models.includes(model)) &&
+              <option value={model} disabled>{model}（不可用）</option>}
+            {canChooseModel(target) && models.map(item => <option key={item} value={item}>{item}</option>)}
           </Select>}
-        {channel === "local_cli" && !!target.efforts?.length &&
-          <Select aria-label={`${target.name} 思考强度`} value={options[target.name]?.effort ?? target.default_effort ?? ""}
+        {(!!efforts.length || !!effort) &&
+          <Select aria-label={`${target.name} 推理强度`} value={effort}
             disabled={busy} onChange={event => choose(target.name, { effort: event.target.value })}>
             <option value="">默认强度</option>
-            {target.efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
+            {effort && !efforts.includes(effort) && <option value={effort} disabled>{effort}（不可用）</option>}
+            {efforts.map(item => <option key={item} value={item}>{item}</option>)}
           </Select>}
-      </li>)}
+        {hasAssistantStatus(target.name) && !statuses[target.name]?.models_known && !model &&
+          <span className="text-xs text-muted-foreground">模型选项待核实 · 使用助手当前配置</span>}
+        </div>
+        {hasAssistantStatus(target.name) && <AssistantQuota status={statuses[target.name]} pending={statusLoading} />}
+      </li>;})}
     </ul>}
     {coordinating && <div className="grid gap-3 border-t border-input pt-3">
       <label className="grid gap-1 text-sm">编排助手
