@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 from agent_catalog import resolve_agent_options
 
@@ -82,6 +83,41 @@ def worktrees():
 
 def installed_agents():
     return {row.get("id") for row in _list(["agent", "installed"], "agents")}
+
+
+def resolve_workspace(selector, workspace_dir):
+    rows = worktrees()
+    if selector:
+        workspace = next((row for row in rows if row["selector"] == selector), None)
+        if workspace is None:
+            raise ValueError("所选 Orca 工作区不可用，请重新选择。")
+        return workspace
+
+    directory = Path(workspace_dir)
+    if not directory.is_absolute() or not directory.is_dir():
+        raise ValueError("请选择 Orca 工作区，或在卡片上设置已有的本机执行目录。")
+    directory = directory.resolve(strict=True)
+
+    def match(candidates):
+        return next((row for row in candidates
+                     if Path(row["path"]).resolve() == directory), None)
+
+    workspace = match(rows)
+    if workspace is not None:
+        return workspace
+    kind = "git" if (directory / ".git").exists() else "folder"
+    try:
+        _run(_command(["repo", "add", "--path", str(directory), "--kind", kind]))
+    except OrcaError as exc:
+        # A dropped reply may follow a successful registration. Check before doing anything else.
+        workspace = match(worktrees())
+        if workspace is None:
+            raise OrcaError(f"Orca 注册执行目录失败：{exc}") from exc
+        return workspace
+    workspace = match(worktrees())
+    if workspace is None:
+        raise OrcaError("Orca 未列出对应执行目录，请检查项目是否已归档。")
+    return workspace
 
 
 def choices():

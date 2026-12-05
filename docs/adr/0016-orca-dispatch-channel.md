@@ -1,6 +1,6 @@
 # 0016. Send a Dispatch to an existing Orca Workspace
 
-The Workbench delivers Orca Dispatches through the unified dispatch API. The user picks an existing, non-archived workspace reported by the local Orca runtime. The card directory supplies a suggested match. The selected workspace supplies the execution directory in the generated prompt. The dispatch flow has no workspace creation step.
+The Workbench delivers Orca Dispatches through the unified dispatch API. The selected workspace supplies the execution directory in the generated prompt. The card directory supplies the default. If Orca has no active workspace for that directory, the Workbench registers the existing absolute path on send, then resolves the matching workspace from Orca. Git roots are registered as Git projects and plain directories as folder projects. Registration preserves the execution path and creates no Git checkout.
 
 The Workbench checks the installed assistant and validates explicit model and effort choices before sending. For Codex and Antigravity it uses the native provider capability listing. Antigravity's model slug carries its reasoning choice. The Workbench sends the launch to the local Orca runtime, inherits its Chat/CLI preference, and requests focus only when selected.
 

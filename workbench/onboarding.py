@@ -4,6 +4,7 @@ import base64
 import ctypes
 import datetime as dt
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -344,10 +345,38 @@ def model_key_optional(provider, endpoint=""):
     return urlsplit(endpoint).hostname in {"localhost", "127.0.0.1", "::1"}
 
 
-def provider_opener(url):
+class _WaitForModel:
+    def connect(self):
+        super().connect()
+        # The TCP/TLS connection is bounded by the caller. Once connected,
+        # reasoning may take an arbitrary time before response headers arrive.
+        self.sock.settimeout(None)
+
+
+class _ModelHTTPConnection(_WaitForModel, http.client.HTTPConnection):
+    pass
+
+
+class _ModelHTTPSConnection(_WaitForModel, http.client.HTTPSConnection):
+    pass
+
+
+class _ModelHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, request):
+        return self.do_open(_ModelHTTPConnection, request)
+
+
+class _ModelHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, request):
+        return self.do_open(_ModelHTTPSConnection, request, context=self._context)
+
+
+def provider_opener(url, *, wait_for_model=False):
     handlers = [NoRedirect()]
     if model_key_optional(None, url):
         handlers.append(urllib.request.ProxyHandler({}))
+    if wait_for_model:
+        handlers.extend((_ModelHTTPHandler(), _ModelHTTPSHandler()))
     return urllib.request.build_opener(*handlers)
 
 
@@ -1107,7 +1136,8 @@ def generate_for_provider(provider, model, prompt, timeout=55, **options):
     if provider == "Gemini":
         endpoint = custom or "https://generativelanguage.googleapis.com/v1beta"
         return _call_gemini_rest_with_model(prompt, value, timeout, model_name=model,
-                                           endpoint=endpoint, opener=provider_opener(endpoint).open, **options)
+                                           endpoint=endpoint, opener=provider_opener(
+                                               endpoint, wait_for_model=timeout is None).open, **options)
     if provider == "Claude":
         endpoint = custom + "/messages" if custom else CHAT_ENDPOINTS[provider]
         return call_claude(prompt, endpoint, model, value, timeout, **options)

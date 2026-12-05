@@ -99,6 +99,44 @@ class OrcaDispatchTests(unittest.TestCase):
         self.assertNotIn("--model", cmd)
         self.assertNotIn("--effort", cmd)
 
+    def test_registers_unlisted_execution_directory_once_and_launches_there(self):
+        directory = self.envelopes.parent / "execution"
+        directory.mkdir()
+        commands = []
+        registered = {"id": f"repo::{directory}", "path": str(directory), "displayName": "Execution"}
+
+        def response(command, **kwargs):
+            commands.append(command[1:3])
+            if command[1:3] == ["repo", "add"]:
+                self.assertEqual(command[3:7], ["--path", str(directory.resolve()), "--kind", "folder"])
+                return subprocess.CompletedProcess(command, 0, '{"ok": true, "result": {}}', "")
+            if command[1:3] == ["worktree", "list"] and ["repo", "add"] in commands:
+                return subprocess.CompletedProcess(
+                    command, 0, json.dumps({"ok": True, "result": {"worktrees": [registered]}}), "",
+                )
+            return self.cli_response(command, **kwargs)
+
+        self.cli.side_effect = response
+        body = {**BODY, "orca_worktree": "", "workspace_dir": str(directory)}
+        first = dispatch.dispatch_unified(body)
+        self.assertEqual(first[0], 200)
+        self.assertTrue(dispatch.dispatch_unified(body)[1]["idempotent"])
+        self.assertEqual(commands, [["agent", "installed"], ["worktree", "list"],
+                                    ["repo", "add"], ["worktree", "list"], ["agent", "launch"]])
+        cmd = self.launch_command()
+        self.assertEqual(cmd[cmd.index("--worktree") + 1], f"id:{registered['id']}")
+        self.assertEqual(history.read_dispatch_history("TEST")[0]["workspace_dir"], str(directory))
+
+    def test_registration_timeout_rechecks_directory_without_resubmitting(self):
+        directory = self.envelopes.parent.resolve()
+        (directory / ".git").write_text("gitdir: mock", encoding="utf-8")
+        workspace = {"selector": "id:recovered", "path": str(directory)}
+        with patch.object(orca, "worktrees", side_effect=[[], [workspace]]), \
+                patch.object(orca, "_run", side_effect=orca.OrcaError("lost reply")) as add:
+            self.assertEqual(orca.resolve_workspace("", str(directory)), workspace)
+        add.assert_called_once()
+        self.assertIn("git", add.call_args.args[0])
+
     def test_rejections_do_not_launch_or_create_envelopes(self):
         for fields in ({"lead_agent": "Claude"}, {"lead_agent": "ChatGPT"}, {"orca_worktree": "new-child"},
                        {"orca_worktree": "id:archived"}, {"effort": "high"},
