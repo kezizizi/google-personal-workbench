@@ -72,8 +72,14 @@ export function AssistantQuota({ status, pending }: { status?: AssistantStatus; 
   </div>;
 }
 
-type SwitchPreview = { agent: string; active: string; account: string; affected: [string, number][]; slot_digest: string };
+type SwitchPreview = {
+  agent: string; active: string; account: string; affected: [string, number][];
+  slot_digest: string; slot_source?: string;
+};
 type SwitchResult = SwitchPreview & { switched: boolean };
+
+const slotName = (source?: string) =>
+  source === "file" ? "令牌文件" : source === "windows-credential" ? "Windows 凭据" : "";
 
 export function AssistantAccountSettings({ refresh }: { refresh: () => Promise<void> }) {
   const { statuses, loading, reload } = useAssistantStatus(providers);
@@ -134,6 +140,12 @@ export function AssistantAccountSettings({ refresh }: { refresh: () => Promise<v
         {pending.affected.length
           ? `启用 ${status?.accounts.find(account => account.id === pending.account)?.label || "该账号"} 将中断以下 ${pending.affected.length} 个运行，保留已有输出：`
           : `启用 ${status?.accounts.find(account => account.id === pending.account)?.label || "该账号"} 当前没有正在运行的会话，切换会立即生效。`}
+      </p>
+      <p className="text-xs text-slate">
+        目标助手 {agent}
+        {pending.account && status?.accounts.find(account => account.id === pending.account)?.email
+          ? ` · ${status?.accounts.find(account => account.id === pending.account)?.email}` : ""}
+        {slotName(pending.slot_source) ? ` · 写入 ${slotName(pending.slot_source)}` : ""}
       </p>
       {pending.affected.length > 0 && <ul className="grid gap-0.5 text-xs text-slate">
         {pending.affected.map(([id, turn]) => <li key={id}>

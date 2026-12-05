@@ -97,6 +97,8 @@ class _WindowsStore:
         self.advapi.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
                                           ctypes.POINTER(ctypes.POINTER(_CREDENTIALW))]
         self.advapi.CredReadW.restype = wintypes.BOOL
+        self.advapi.CredWriteW.argtypes = [ctypes.POINTER(_CREDENTIALW), wintypes.DWORD]
+        self.advapi.CredWriteW.restype = wintypes.BOOL
         self.advapi.CredFree.argtypes = [ctypes.c_void_p]
 
     def read(self):
@@ -225,7 +227,9 @@ def write(contents, expected_digest, env=None):
         raise AntigravityCredentialError(
             "检测到 Windows 凭据和令牌文件同时存在，无法确认 agy 使用哪一个，请先清理其一")
     current = found[0].read() if found else None
-    current_digest = digest(current) if current is not None else None
+    # An empty slot hashes to "" everywhere it is compared, so a caller that read
+    # "not signed in" can still cut in a saved login.
+    current_digest = digest(current) if current is not None else ""
     if current_digest != expected_digest:
         raise AntigravityCredentialError("Antigravity 凭据在切换过程中被改动，请重新读取后再试")
     store = found[0] if found else (_WindowsStore() if supported() else _FileStore(env))
