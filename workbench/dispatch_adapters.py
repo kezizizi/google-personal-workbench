@@ -564,6 +564,22 @@ def resolve_local_agents(body: Dict[str, Any]) -> list:
             for a in agents if isinstance(a, str) and str(a).strip()]
 
 
+def _apply_managed_account(cmd, agent, account):
+    """Point a Codex command at a Workbench-managed home, and nothing else.
+
+    ``MANAGED_FLAGS`` switches Codex to a file credential store and the openai
+    provider. Those flags are Codex-specific: handing them to another assistant
+    would rewrite how that assistant authenticates, so every other agent's
+    command comes back untouched.
+    """
+    if agent != "Codex" or not account:
+        return cmd
+    from assistant_accounts import MANAGED_FLAGS
+    from session_manager import _native_argv
+
+    return _native_argv([cmd[0], *MANAGED_FLAGS, *cmd[1:]])
+
+
 def send_local_cli_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[str, Any]]:
     """Launch a local CLI assistant directly."""
     prompt = body.get("prompt")
@@ -613,15 +629,15 @@ def send_local_cli_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, D
     cmd, stdin_text = build_local_cli_command(target, bin_path, ws_dir, prompt, envelope, model=model, effort=effort)
     run = environment = None
     if sessions:
-        from assistant_accounts import MANAGED_FLAGS
-        from session_manager import _native_argv
-
         account = sessions.accounts.active(target)
-        environment = sessions.accounts.environment(target, account)
         try:
-            cmd = _native_argv([cmd[0], *MANAGED_FLAGS, *cmd[1:]] if account else cmd)
+            cmd = _apply_managed_account(cmd, target, account)
         except (ValueError, OSError) as exc:
             return 400, {"error": str(exc)}
+        if target == "Codex" and account:
+            environment = sessions.accounts.environment(target, account)
+        elif target == "DeepSeek":
+            environment = sessions.endpoints.environment(environment)
 
     rec = record_dispatch_history(
         {
@@ -650,13 +666,15 @@ def send_local_cli_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, D
         "started_at": workbench_now().isoformat(timespec="seconds"), "finished_at": "",
         "exit_code": None, "output": "", "error": "",
     })
-    if sessions and target == "Codex":
+    if sessions and sessions.switchable(target):
+        # Every assistant whose account or endpoint a switch can change has to be
+        # in the stop set, DeepSeek included.
         runs = sessions.accounts.runs
         for key in list(runs):
             if runs[key].finished.is_set():
                 del runs[key]
         run = SimpleNamespace(lock=threading.Lock(), process=None, interrupted=False,
-                              finished=threading.Event(), terminate=_terminate_cli_tree)
+                              finished=threading.Event(), terminate=_terminate_cli_tree, agent=target)
         runs[dispatch_id] = run
     threading.Thread(
         target=_run_local_cli_worker,

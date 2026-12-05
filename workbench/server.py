@@ -3846,6 +3846,35 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             status, payload = _dispatch_error(exc)
         self.send_json(status, payload)
 
+    def handle_endpoint_profiles(self, body=None):
+        """Saved platform choices for DeepSeek: which subscription is billed."""
+        try:
+            sessions, _ = _dispatch_runtime(self.server)
+            endpoints = sessions.endpoints
+            if body is None:
+                result = endpoints.snapshot()
+            else:
+                if TEST_MODE:
+                    raise PermissionError("隔离测试实例禁用本机端点变更")
+                action = _dispatch_text(body, "action")
+                if action == "save":
+                    endpoints.save(_dispatch_text(body, "label"), _dispatch_text(body, "platform"),
+                                   _dispatch_text(body, "base_url"), _dispatch_text(body, "model"),
+                                   _dispatch_text(body, "key"))
+                    result = endpoints.snapshot()
+                elif action == "remove":
+                    endpoints.remove(_dispatch_text(body, "profile"))
+                    result = endpoints.snapshot()
+                elif action == "switch":
+                    result = sessions.switch_endpoint(_dispatch_text(body, "profile"), body.get("confirmation"))
+                elif action == "refresh":
+                    result = endpoints.snapshot(refresh=True)
+                else:
+                    raise KeyError(action)
+            self.send_json(200, result)
+        except (KeyError, ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            self.send_json(*_dispatch_error(exc))
+
     def handle_assistant_accounts(self, body=None):
         from assistant_accounts import PROVIDERS
 
@@ -3860,11 +3889,32 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if TEST_MODE:
                     raise PermissionError("隔离测试实例禁用本机账号变更")
                 action = _dispatch_text(body, "action")
+                # Every account mutation names its assistant: switching decides
+                # which subscription is billed, so the provider is never guessed.
+                # `login` is Codex-only; `save` snapshots agy's current login.
+                agent = canonical_agent_name(_dispatch_text(body, "agent", "Codex")) if "agent" in body else "Codex"
+                if agent not in PROVIDERS:
+                    raise ValueError(f"未知助手：{agent}")
                 if action == "login":
+                    if agent != "Codex":
+                        raise ValueError(f"{agent} 没有工作台驱动的登录流程")
                     with accounts.lock:
                         result = {"account": accounts.login(_dispatch_text(body, "label"), _dispatch_text(body, "account"))}
+                    result = accounts.snapshot("Codex")
+                elif action == "save":
+                    if agent != "Antigravity":
+                        raise ValueError(f"{agent} 的账号由登录流程管理，无需保存当前登录")
+                    accounts.antigravity_save(_dispatch_text(body, "label"))
+                    result = accounts.snapshot("Antigravity")
                 elif action == "switch":
-                    result = sessions.switch_account(_dispatch_text(body, "account"), body.get("confirmation"))
+                    result = sessions.switch_account(agent, _dispatch_text(body, "account"), body.get("confirmation"))
+                elif action == "remove":
+                    if agent == "Antigravity":
+                        accounts.antigravity_remove(_dispatch_text(body, "account"))
+                    else:
+                        with accounts.lock:
+                            accounts.remove_saved("Codex", _dispatch_text(body, "account"))
+                    result = accounts.snapshot(agent)
                 elif action == "refresh":
                     name = _dispatch_text(body, "agent")
                     if name not in PROVIDERS:
@@ -4318,6 +4368,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/assistant-accounts":
             self.handle_assistant_accounts()
             return
+        if parsed.path == "/api/endpoint-profiles":
+            self.handle_endpoint_profiles()
+            return
         if parsed.path in {"/api/setup", "/api/settings"}:
             self.send_json(200, onboarding_status())
             return
@@ -4544,6 +4597,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/assistant-accounts":
             self.handle_assistant_accounts(body)
+            return
+        if parsed.path == "/api/endpoint-profiles":
+            self.handle_endpoint_profiles(body)
             return
         if google_sync_config_error() and parsed.path == "/api/source/update":
             self.send_json(503, {"error": google_sync_config_error()})

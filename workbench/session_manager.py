@@ -28,6 +28,7 @@ from agent_catalog import (
 )
 from artifact_discovery import diff_workspace_artifacts, take_workspace_snapshot, validate_workspace
 from assistant_accounts import AssistantAccounts, MANAGED_FLAGS
+from endpoint_profiles import EndpointProfiles
 from config import DATA_DIR, LOGGER, PORT, TEST_MODE, workbench_now
 from dispatch_adapters import (
     _resolve_cli_binary,
@@ -255,6 +256,9 @@ _ADMISSION_ATTEMPTS = 5
 # Assistants whose launch options are checked against the active account rather
 # than the Agent Catalog. Their reading is what must happen before admission.
 _ACCOUNT_AGENTS = {"Codex", "Antigravity"}
+# Assistants whose account or endpoint a switch can change. DeepSeek is here for
+# its endpoint profile, which the adapter reads no account for.
+_SWITCHABLE_AGENTS = {"Codex", "Antigravity", "DeepSeek"}
 
 
 @contextmanager
@@ -376,6 +380,7 @@ class SessionManager:
         self._sessions = {}
         self._subscribers = []
         self.accounts = AssistantAccounts(self.root.parent.parent, _assistant_command)
+        self.endpoints = EndpointProfiles(self.root.parent.parent)
         self._recover()
 
     def needs_provider_read(self, agent, *, custom=False):
@@ -385,6 +390,15 @@ class SessionManager:
         so a launch that will not read the provider never pays for a reading.
         """
         return not custom and agent in _ACCOUNT_AGENTS and not TEST_MODE
+
+    def switchable(self, agent, *, custom=False):
+        """Whether changing this assistant's account or endpoint must stop it.
+
+        Wider than `needs_provider_read`: DeepSeek has no account to read, but its
+        endpoint can still change under a running dispatch, so its direct runs
+        belong in the stop set too.
+        """
+        return not custom and agent in _SWITCHABLE_AGENTS and not TEST_MODE
 
     def launch_admission(self, agent, *, needs_provider=True):
         """Admission for one launch; provider state is read before the lock."""
@@ -410,29 +424,77 @@ class SessionManager:
     # admitted in between would escape the stop set. Unlike a launch, this probe
     # is the switch itself, so it belongs inside the lock.
     @_account_admission
-    def switch_account(self, account, confirmed=None):
+    def switch_account(self, agent, account, confirmed=None):
         self._check_launch_allowed()
-        if account not in self.accounts.document["accounts"]:
+        agent = canonical_agent_name(agent)
+        if agent not in _ACCOUNT_AGENTS:
+            raise ValueError(f"{agent} 不支持切换账号")
+        if account not in self.accounts.saved_accounts(agent):
             raise KeyError(account)
         affected = [[row["session_id"], row["turn_index"]]
                     for row in self.list_sessions()
-                    if row["agent"] == "Codex" and (row["state"] in _ACTIVE or row.get("orphaned"))]
-        affected.extend([key, 0] for key in self.accounts.direct_runs())
-        before = self.accounts.active("Codex")
-        preview = {"active": before, "account": account, "affected": affected}
+                    if row["agent"] == agent and (row["state"] in _ACTIVE or row.get("orphaned"))]
+        affected.extend([key, 0] for key in self.accounts.direct_runs(agent))
+        before = self.accounts.active(agent)
+        slot = self.accounts.antigravity_slot() if agent == "Antigravity" else None
+        # The confirmation is bound to the native slot too: a login that changed
+        # since the user looked must be re-read, not overwritten. The source is
+        # carried so the confirmation can name the store it is about to write.
+        preview = {"agent": agent, "active": before, "account": account, "affected": affected,
+                   "slot_digest": slot["digest"] if slot else "",
+                   "slot_source": slot["source"] if slot else ""}
         if confirmed != preview:
             return {"switched": False, **preview}
         if before != account:
-            status = self.accounts.status("Codex", account, refresh=True)
-            if not status.get("identity"):
-                raise ValueError("请先完成目标账号的 Codex 浏览器登录")
+            if agent == "Codex":
+                status = self.accounts.status("Codex", account, refresh=True)
+                if not status.get("identity"):
+                    raise ValueError("请先完成目标账号的 Codex 浏览器登录")
+                identity = status["identity"]
+            else:
+                identity = ""
             for session_id, turn in affected:
                 if turn == 0:
                     self.accounts.stop_direct_run(session_id)
                 else:
                     self.stop_session_for_retry(session_id)
-            self.accounts.activate(account, status["identity"])
+            if agent == "Codex":
+                self.accounts.activate(account, identity)
+            else:
+                self.accounts.antigravity_activate(account, preview["slot_digest"])
+                # The reading belonged to the login that just left the slot.
+                self.accounts.cache.pop(("Antigravity", ""), None)
+            self.accounts.set_active(agent, account)
         return {"switched": True, **preview, "active": account}
+
+    # Switching the platform DeepSeek is billed to uses the same contract as
+    # switching an account: same freeze, same stop set, same confirmation shape.
+    @_account_admission
+    def switch_endpoint(self, profile, confirmed=None):
+        self._check_launch_allowed()
+        if profile not in self.endpoints.profiles():
+            raise KeyError(profile)
+        # A platform the adapter cannot route to would leave every later dispatch
+        # with no working provider, so it cannot become the active one at all.
+        if not self.endpoints.executable(profile):
+            raise ValueError("该平台未接入本机执行，不能设为生效平台")
+        affected = [[row["session_id"], row["turn_index"]]
+                    for row in self.list_sessions()
+                    if row["agent"] == "DeepSeek" and (row["state"] in _ACTIVE or row.get("orphaned"))]
+        affected.extend([key, 0] for key in self.accounts.direct_runs("DeepSeek"))
+        before = self.endpoints.active()
+        preview = {"agent": "DeepSeek", "active": before, "account": profile,
+                   "affected": affected, "slot_digest": "", "slot_source": ""}
+        if confirmed != preview:
+            return {"switched": False, **preview}
+        if before != profile:
+            for session_id, turn in affected:
+                if turn == 0:
+                    self.accounts.stop_direct_run(session_id)
+                else:
+                    self.stop_session_for_retry(session_id)
+            self.endpoints.set_active(profile)
+        return {"switched": True, **preview, "active": profile}
 
     def _recover(self):
         for folder in self.root.glob("*/meta.json"):
@@ -821,6 +883,9 @@ class SessionManager:
             argv, stdin = self._command(session, resume)
             account = meta.get("assistant_account", "")
             env = self.accounts.environment(meta["agent"], account, session.env)
+            if meta["agent"] == "DeepSeek":
+                # The chosen platform supplies the key its route reads.
+                env = self.endpoints.environment(env)
             if meta["agent"] == "Codex" and account:
                 command_length = len(_native_argv(meta["argv"][:1]))
                 argv[command_length:command_length] = MANAGED_FLAGS

@@ -4,6 +4,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -13,6 +14,8 @@ from pathlib import Path
 
 from config import LOGGER, TEST_MODE
 from storage import atomic_write_json, load_json
+
+import antigravity_credentials
 
 
 MANAGED_FLAGS = ["-c", 'cli_auth_credentials_store="file"', "-c", 'model_provider="openai"']
@@ -190,12 +193,16 @@ class AssistantAccounts:
         # `lock`, which also serializes account switches and turn admission.
         self.probes = threading.Lock()
         self.document = load_json(self.path) if self.path.exists() else {"active": "", "accounts": {}}
+        # Codex keeps its section at the top level for compatibility with files
+        # written before Antigravity accounts existed.
+        self.document.setdefault("antigravity", {"active": "", "accounts": {}})
         self.cache = {}
         self.login_process = None
         self.runs = {}
 
-    def direct_runs(self):
-        return [key for key, run in self.runs.items() if not run.finished.is_set()]
+    def direct_runs(self, agent=None):
+        return [key for key, run in self.runs.items()
+                if not run.finished.is_set() and (agent is None or getattr(run, "agent", "") == agent)]
 
     def stop_direct_run(self, key):
         run = self.runs[key]
@@ -206,8 +213,30 @@ class AssistantAccounts:
         if not run.finished.wait(5):
             raise TimeoutError("派单进程尚未退出，请重试切换")
 
+    def saved_accounts(self, agent):
+        """The saved accounts of one assistant, as ``{id: entry}``."""
+        if agent == "Codex":
+            return self.document.get("accounts", {})
+        if agent == "Antigravity":
+            return self.document.get("antigravity", {}).get("accounts", {})
+        return {}
+
     def active(self, agent):
-        return self.document["active"] if agent == "Codex" else ""
+        if agent == "Codex":
+            return self.document["active"]
+        if agent == "Antigravity":
+            return self.document.get("antigravity", {}).get("active", "")
+        return ""
+
+    def set_active(self, agent, account):
+        with self.lock:
+            if agent == "Codex":
+                updated = {**self.document, "active": account}
+            else:
+                section = self.document.get("antigravity", {"active": "", "accounts": {}})
+                updated = {**self.document, "antigravity": {**section, "active": account}}
+            atomic_write_json(self.path, updated)
+            self.document = updated
 
     def environment(self, agent, account, inherited=None):
         env = dict(os.environ if inherited is None else inherited)
@@ -275,11 +304,121 @@ class AssistantAccounts:
             return status
 
     def snapshot(self, agent, *, refresh=False):
+        if agent == "Antigravity":
+            return self.antigravity_snapshot(refresh=refresh)
         with self.lock:
             active = self.active(agent)
             labels = list(self.document["accounts"].items()) if agent == "Codex" else []
         return {"active": active, "accounts": [{"id": key, "label": label} for key, label in labels],
                 **self.status(agent, active, refresh=refresh)}
+
+    # --- Antigravity: several saved logins for the one native slot agy reads -----
+
+    def _snapshot_secret(self, account):
+        from onboarding import credential
+        return credential(f"antigravity:{account}")
+
+    def _save_snapshot_secret(self, account, value):
+        from onboarding import save_credential
+        # Same DPAPI-sealed store as every other local credential; an empty
+        # value removes the entry.
+        save_credential(f"antigravity:{account}", value)
+
+    def antigravity_slot(self):
+        """What agy is signed in as right now, or None when it is not."""
+        return antigravity_credentials.read()
+
+    def antigravity_snapshot(self, *, refresh=False):
+        with self.lock:
+            section = self.document.get("antigravity", {"active": "", "accounts": {}})
+            active = section.get("active", "")
+            saved = [(key, dict(value)) for key, value in section.get("accounts", {}).items()]
+        slot = error = None
+        try:
+            slot = antigravity_credentials.read()
+        except antigravity_credentials.AntigravityCredentialError as exc:
+            error = str(exc)
+        return {
+            "active": active,
+            "accounts": [{"id": key, "label": value.get("label", ""), "email": value.get("email", "")}
+                         for key, value in saved],
+            "supported": antigravity_credentials.supported(),
+            "identity": slot["identity"] if slot else None,
+            "slot_digest": slot["digest"] if slot else "",
+            "slot_source": slot["source"] if slot else "",
+            **({"error": error} if error else {}),
+            **self.status("Antigravity", "", refresh=refresh),
+        }
+
+    def antigravity_save(self, label):
+        """Snapshot the login agy is using now, so it can be returned to later."""
+        if not antigravity_credentials.supported():
+            raise ValueError(antigravity_credentials.unsupported_reason())
+        slot = antigravity_credentials.read()
+        if slot is None:
+            raise ValueError("尚未检测到 agy 登录，请先用 agy 登录一次再保存")
+        label = str(label or "").strip()
+        if not label or len(label) > 80:
+            raise ValueError("请输入 1 至 80 字的账号名称")
+        account = uuid.uuid4().hex
+        self._save_snapshot_secret(account, slot["contents"])
+        entry = {"label": label, "email": slot["identity"] or "", "digest": slot["digest"],
+                 "saved_at": datetime.now(timezone.utc).isoformat()}
+        with self.lock:
+            section = self.document.get("antigravity", {"active": "", "accounts": {}})
+            updated = {**self.document, "antigravity": {
+                "active": section.get("active", "") or account,
+                "accounts": {**section.get("accounts", {}), account: entry},
+            }}
+            atomic_write_json(self.path, updated)
+            self.document = updated
+        return account
+
+    def antigravity_activate(self, account, expected_digest):
+        """Install a saved login into agy's slot, refusing a slot that moved."""
+        if not antigravity_credentials.supported():
+            raise ValueError(antigravity_credentials.unsupported_reason())
+        with self.lock:
+            if account not in self.saved_accounts("Antigravity"):
+                raise KeyError(account)
+        contents = self._snapshot_secret(account)
+        if not contents:
+            raise ValueError("本地没有这个账号的凭据快照，请重新用 agy 登录后保存")
+        return antigravity_credentials.write(contents, expected_digest)
+
+    def antigravity_remove(self, account):
+        """Forget a saved snapshot. agy's current login is never touched."""
+        with self.lock:
+            section = self.document.get("antigravity", {"active": "", "accounts": {}})
+            if account not in section.get("accounts", {}):
+                raise KeyError(account)
+            remaining = {key: value for key, value in section["accounts"].items() if key != account}
+            updated = {**self.document, "antigravity": {
+                "active": "" if section.get("active") == account else section.get("active", ""),
+                "accounts": remaining,
+            }}
+            atomic_write_json(self.path, updated)
+            self.document = updated
+        self._save_snapshot_secret(account, "")
+        return {"removed": account}
+
+    def remove_saved(self, agent, account):
+        """Forget a saved account. The provider's own sign-in is never touched."""
+        if agent == "Antigravity":
+            return self.antigravity_remove(account)
+        with self.lock:
+            if account not in self.document.get("accounts", {}):
+                raise KeyError(account)
+            if account == self.active("Codex"):
+                raise ValueError("不能删除正在生效的 Codex 账号，请先切换到其他账号")
+            updated = {**self.document,
+                       "accounts": {key: value for key, value in self.document["accounts"].items()
+                                    if key != account}}
+            atomic_write_json(self.path, updated)
+            self.document = updated
+        self.cache.pop(("Codex", account), None)
+        shutil.rmtree(self.homes / account, ignore_errors=True)
+        return {"removed": account}
 
     def login(self, label, account=""):
         if self.login_process and self.login_process.poll() is None:
