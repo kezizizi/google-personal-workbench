@@ -96,7 +96,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
       }
       if (session && !canSession) {
         const unavailable = targets.find(target => available(target.name, !!target.structured_chat) !== "available");
-        setNotice(unavailable ? `${unavailable.name} 当前${availability[available(unavailable.name)] || "不可用"}，请选择可用的助手。`
+        setNotice(unavailable ? `${unavailable.name} 当前${availability[available(unavailable.name, !!unavailable.structured_chat)] || "不可用"}，请选择可用的助手。`
           : coordinating ? "请选择支持卡内编排的助手。" : "此助手暂不支持卡内会话，可用「复制任务包」。");
         return;
       }
