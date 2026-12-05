@@ -6,7 +6,7 @@ import { apiGet, apiPost, resource } from "@/lib/api";
 import { sessionStates, type Agent, type Session } from "@/lib/model";
 import { Badge, Button, Checkbox, Select, Textarea } from "./ui/controls";
 import { Notice, useAction } from "./shared";
-import { AssistantQuota, useAssistantStatus } from "./AssistantAccounts";
+import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
 
 type Turn = { turn: number; prompt: string; reply: string; prompt_author?: string; updates?: string[] };
 type Coordination = { state: string; summary?: string; error?: string;
@@ -72,9 +72,17 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
   const [offerNew, setOfferNew] = useState(false);
   const choice = selection || { agent: session.agent, model: session.model || "", effort: session.effort || "" };
   const { statuses, loading: statusLoading } = useAssistantStatus([session.agent, choice.agent]);
-  const models = Object.keys(statuses[choice.agent]?.models || {});
-  const efforts = statuses[choice.agent]?.models[choice.model] || [];
-  const invalidChoice = (!!choice.model && !models.includes(choice.model)) || (!!choice.effort && !efforts.includes(choice.effort));
+  // Only an assistant whose provider capability list has actually arrived can be
+  // judged. Claude, Cursor and friends have no such list, and a list still in
+  // flight is not evidence that the current choice is unavailable.
+  const choiceChecked = hasAssistantStatus(choice.agent) && statuses[choice.agent]?.models_known === true;
+  const providerModels = Object.keys(statuses[choice.agent]?.models || {});
+  const providerEfforts = statuses[choice.agent]?.models[choice.model] || [];
+  const models = choiceChecked ? providerModels : (choice.model ? [choice.model] : []);
+  const efforts = choiceChecked ? providerEfforts : (choice.effort ? [choice.effort] : []);
+  const invalidChoice = choiceChecked && (
+    (!!choice.model && !providerModels.includes(choice.model))
+    || (!!choice.effort && !providerEfforts.includes(choice.effort)));
   const action = useAction();
   const base = resource("sessions", session.session_id);
   const busy = ["running", "idle", "waiting_input"].includes(session.state);
@@ -239,16 +247,18 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
           <option value={session.agent}>{session.agent}</option>
           {recipients.map(agent => <option key={agent.id} value={agent.name}>{agent.name}</option>)}
         </Select>
-        {(models.length > 0 || choice.model) && <Select aria-label="续聊模型" disabled={action.busy || !!transfer}
+        {models.length > 0 && <Select aria-label="续聊模型" disabled={action.busy || !!transfer}
           value={choice.model} onChange={event => setSelection({ ...choice, model: event.target.value })}>
           <option value="">使用助手当前配置</option>
-          {choice.model && !models.includes(choice.model) && <option value={choice.model} disabled>{choice.model}（不可用）</option>}
+          {choiceChecked && choice.model && !providerModels.includes(choice.model) &&
+            <option value={choice.model} disabled>{choice.model}（不可用）</option>}
           {models.map(model => <option key={model} value={model}>{model}</option>)}
         </Select>}
-        {(efforts.length > 0 || choice.effort) && <Select aria-label="续聊推理强度" disabled={action.busy || !!transfer}
+        {efforts.length > 0 && <Select aria-label="续聊推理强度" disabled={action.busy || !!transfer}
           value={choice.effort} onChange={event => setSelection({ ...choice, effort: event.target.value })}>
           <option value="">默认强度</option>
-          {choice.effort && !efforts.includes(choice.effort) && <option disabled value={choice.effort}>{choice.effort}（不可用）</option>}
+          {choiceChecked && choice.effort && !providerEfforts.includes(choice.effort) &&
+            <option disabled value={choice.effort}>{choice.effort}（不可用）</option>}
           {efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
         </Select>}
       </div>

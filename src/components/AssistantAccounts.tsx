@@ -14,6 +14,7 @@ export type AssistantStatus = {
   quota: { label: string; remaining: number; reset_at?: string }[];
   observed_at?: string;
   identity?: string;
+  error?: string;
 };
 
 export function useAssistantStatus(agents: string[]) {
@@ -59,7 +60,10 @@ export function AssistantQuota({ status, pending }: { status?: AssistantStatus; 
       {status.quota.map((quota, index) => <li key={index}>
         {quota.label} · 剩余 {Math.round(quota.remaining)}% · 重置 {date(quota.reset_at)}
       </li>)}
-    </ul> : <p>额度未知 · 重置未知</p>}
+    </ul> : <>
+      <p>额度未知 · 重置未知</p>
+      {status?.error && <p className="text-muted-foreground">{status.error}</p>}
+    </>}
     <p className="text-muted-foreground">更新 {date(status?.observed_at)}</p>
   </div>;
 }
@@ -120,7 +124,16 @@ export function AssistantAccountSettings({ refresh }: { refresh: () => Promise<v
           <Button type="submit" size="sm" variant="secondary" disabled={action.busy || !!pending || !label.trim()}>添加账号并登录</Button>
         </form>
         {pending && <div role="group" aria-label="确认切换 Codex 账号" className="grid gap-2 rounded-node border border-input p-3">
-          <p className="text-sm">启用 {codex?.accounts.find(account => account.id === pending.account)?.label} 将中断 {pending.affected.length} 个运行，保留已有输出。</p>
+          <p className="text-sm">
+            {pending.affected.length
+              ? `启用 ${codex?.accounts.find(account => account.id === pending.account)?.label || "该账号"} 将中断以下 ${pending.affected.length} 个运行，保留已有输出：`
+              : `启用 ${codex?.accounts.find(account => account.id === pending.account)?.label || "该账号"} 当前没有正在运行的会话，切换会立即生效。`}
+          </p>
+          {pending.affected.length > 0 && <ul className="grid gap-0.5 text-xs text-slate">
+            {pending.affected.map(([id, turn]) => <li key={id}>
+              {turn === 0 ? "直发派单 · " : `第 ${turn} 回合 · `}<span className="tabular-nums">{id}</span>
+            </li>)}
+          </ul>}
           <div className="flex gap-2">
             <Button size="sm" disabled={action.busy} onClick={() => activate(pending.account, pending)}>确认切换</Button>
             <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => setPending(undefined)}>取消</Button>

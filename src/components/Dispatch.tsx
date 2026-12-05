@@ -53,17 +53,26 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     channel, objective: objective.trim(), selected_node_ids: selected, plan_mode: plan });
   const choose = (name: string, choice: { model?: string; effort?: string }) =>
     update({ options: { ...options, [name]: { ...options[name], ...choice } } });
-  const modelOptions = (target: Agent) => {
-    const verified = hasAssistantStatus(target.name);
-    const model = options[target.name]?.model ?? (verified ? "" : target.default_model ?? "");
-    const effort = options[target.name]?.effort ?? (verified ? "" : target.default_effort ?? "");
-    const models = verified ? Object.keys(statuses[target.name]?.models || {}) : target.models || [];
-    const efforts = verified ? statuses[target.name]?.models?.[model] || [] : target.model_efforts?.[model] ?? target.efforts ?? [];
-    return { model, effort, efforts, models };
-  };
   const canChooseModel = (target: Agent) => target.structured_chat
     ? target.structured_model_supported === true
     : target.pty_model_supported !== false;
+  const modelOptions = (target: Agent) => {
+    // An assistant that reports its own capability list is the authority for it.
+    // Until that list arrives (or when the provider reports nothing) the choice
+    // cannot be judged, so it is neither marked unavailable nor blocked.
+    const provider = hasAssistantStatus(target.name);
+    const checked = provider && statuses[target.name]?.models_known === true;
+    const judged = provider ? checked : true;
+    const model = options[target.name]?.model ?? (provider ? "" : target.default_model ?? "");
+    const effort = options[target.name]?.effort ?? (provider ? "" : target.default_effort ?? "");
+    const models = provider ? Object.keys(statuses[target.name]?.models || {}) : target.models || [];
+    const efforts = provider
+      ? statuses[target.name]?.models?.[model] || []
+      : target.model_efforts?.[model] ?? target.efforts ?? [];
+    const badModel = !!model && (!canChooseModel(target) || (judged && !models.includes(model)));
+    const badEffort = !!effort && judged && !efforts.includes(effort);
+    return { model, effort, efforts, models, badModel, badEffort };
+  };
   const launchOptions = (target: Agent) => {
     const { model, effort } = modelOptions(target);
     return {
@@ -113,9 +122,8 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     if (!validate()) return;
     if (session) {
       const invalidOptions = targets.find(target => {
-        const { model, effort, efforts, models } = modelOptions(target);
-        return (model && (!canChooseModel(target) || !models.includes(model))) ||
-          (effort && !efforts.includes(effort));
+        const { badModel, badEffort } = modelOptions(target);
+        return badModel || badEffort;
       });
       if (invalidOptions) {
         setNotice(`${invalidOptions.name} 的模型或推理强度已不可用，请重新选择。`);
@@ -217,7 +225,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     </div>
     {channel === "local_cli" && targets.length > 0 && <ul className="grid gap-1.5 text-sm">
       {targets.map(target => {
-        const { model, effort, efforts, models } = modelOptions(target);
+        const { model, effort, efforts, models, badModel, badEffort } = modelOptions(target);
         return <li key={target.id} className="grid gap-1">
         <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-20 font-medium">{target.name}</span>
@@ -225,15 +233,14 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
           <Select aria-label={`${target.name} 模型`} value={model}
             disabled={busy} onChange={event => choose(target.name, { model: event.target.value })}>
             <option value="">使用助手默认模型</option>
-            {model && (!canChooseModel(target) || !models.includes(model)) &&
-              <option value={model} disabled>{model}（不可用）</option>}
+            {badModel && <option value={model} disabled>{model}（不可用）</option>}
             {canChooseModel(target) && models.map(item => <option key={item} value={item}>{item}</option>)}
           </Select>}
         {(!!efforts.length || !!effort) &&
           <Select aria-label={`${target.name} 推理强度`} value={effort}
             disabled={busy} onChange={event => choose(target.name, { effort: event.target.value })}>
             <option value="">默认强度</option>
-            {effort && !efforts.includes(effort) && <option value={effort} disabled>{effort}（不可用）</option>}
+            {badEffort && <option value={effort} disabled>{effort}（不可用）</option>}
             {efforts.map(item => <option key={item} value={item}>{item}</option>)}
           </Select>}
         {hasAssistantStatus(target.name) && !statuses[target.name]?.models_known && !model &&
