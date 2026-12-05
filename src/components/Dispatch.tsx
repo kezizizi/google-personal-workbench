@@ -217,7 +217,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
           onChange={event => update({ assignments: { ...assignments, [target.name]: event.target.value } })} />
       </label>)}
       <Switch checked={isolate} onCheckedChange={checked => update({ isolate: checked })} disabled={action.busy} label="各执行任务使用独立 Git 工作树" />
-      <p className="text-xs text-muted-foreground">{isolate ? "普通目录默认共享，只读执行。" : "执行助手可在同一目录工作。"}</p>
+      <p className="text-xs text-muted-foreground">{isolate ? "每个执行任务在自己的 Git 工作树里，产物需合并后才能看到。" : "普通目录共用同一目录，多个任务可能同时写入。"}</p>
       {targets.some(target => !target.structured_chat) && <Notice>
         {targets.filter(target => !target.structured_chat).map(target => target.name).join("、")} 暂不支持卡内编排。
       </Notice>}

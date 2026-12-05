@@ -103,11 +103,9 @@ class DispatchCoordination:
             return load_json(state_file)
 
     def start(self, workspace, project_id, nodes, coordinator, assignments, prompt, request_id, isolate, *,
-              scope_context="", project_name=None, shared_read_only=False, plan_mode=False):
+              scope_context="", project_name=None, plan_mode=False):
         args = [str(workspace), project_id, nodes, coordinator, assignments, prompt, isolate,
                 scope_context, bool(plan_mode)]
-        if shared_read_only:
-            args.append(True)
         fingerprint = hashlib.sha256(json.dumps(args, ensure_ascii=False).encode("utf-8")).hexdigest()
         with self.lock:
             try:
@@ -126,7 +124,7 @@ class DispatchCoordination:
             job = dict(id=request_id, project_id=project_id, node_ids=nodes, state="starting",
                        tasks=tasks, coordinator=coordinator, session_id=None, workspace=str(workspace),
                        isolate=isolate, fingerprint=fingerprint, scope_context=scope_context,
-                       project_name=project_name, shared_read_only=shared_read_only, dispatch_prompt=prompt,
+                       project_name=project_name, dispatch_prompt=prompt,
                        plan_mode=bool(plan_mode), plan=None, plan_summary="")
             self._save(job)
             outline = [{"number": task["number"], "agent": task["agent"], "task": task["task"]} for task in tasks]
@@ -394,7 +392,7 @@ class DispatchCoordination:
                     task["agent"], job["workspace"], prompt, mode="headless", conversation=True,
                     isolate_worktree=job["isolate"], project_id=job["project_id"], node_ids=job["node_ids"],
                     project_name=job.get("project_name"), prompt_author=job["coordinator"],
-                    scope_context=job.get("scope_context"), execution_read_only=job.get("shared_read_only", False),
+                    scope_context=job.get("scope_context"),
                 )
             except ValueError as error:
                 task.update(state="failed", error=str(error))
