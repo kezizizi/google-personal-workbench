@@ -46,23 +46,25 @@ class DispatchCoordinationTest(unittest.TestCase):
         self.sessions.get_settled_outcome.return_value = {"state": "done", "last_summary": "worker result"}
         self.coordination = DispatchCoordination(self.sessions, self.root)
 
-    def start(self):
+    def start(self, *, plan_mode=False, scope_context="", prompt="goal"):
         return self.coordination.start(self.root, "card", ["chosen"], "Codex",
                                        [("Codex", "code"), ("DeepSeek", "research")],
-                                       "goal", self.request_id, True)
+                                       prompt, self.request_id, True,
+                                       scope_context=scope_context, plan_mode=plan_mode)
 
     def settled(self):
         end = time.monotonic() + 3
         while time.monotonic() < end:
             job = self.coordination.get(self.request_id)
-            if job["state"] in {"awaiting_review", "blocked", "interrupted"}:
+            if job["state"] in {"awaiting_review", "awaiting_plan", "blocked", "interrupted"}:
                 return job
             time.sleep(.02)
         self.fail("Coordination did not settle")
 
     def test_starts_coordinator_first_and_returns_worker_results(self):
         self.sessions.get_conversation.side_effect = [
-            [{"reply": '{"start":[2,1]}'}],
+            [{"reply": '{"start":[{"number":2,"instruction":"research the topic"},'
+                      '{"number":1,"instruction":"write the code"}]}'}],
             [{"reply": '{"summary":"ready for review"}'}],
         ]
         original = self.start()
@@ -78,9 +80,77 @@ class DispatchCoordinationTest(unittest.TestCase):
         self.assertEqual(original["session_id"], self.start()["session_id"])
         self.assertEqual(3, self.sessions.start_session.call_count)
 
-    def test_never_executes_an_unapproved_assignment(self):
-        self.sessions.get_conversation.return_value = [{"reply": '{"start":[1,3]}'}]
+    def test_worker_prompt_combines_instruction_dispatch_prompt_baseline_and_scope(self):
+        self.sessions.get_conversation.side_effect = [
+            [{"reply": '{"start":[{"number":1,"instruction":"write the code"}]}'}],
+            [{"reply": '{"summary":"ready"}'}],
+        ]
+        self.start(scope_context="SCOPE", prompt="ENVELOPE")
+        self.settled()
+        prompt = self.sessions.start_session.call_args_list[1].args[2]
+        self.assertIn("write the code", prompt)
+        self.assertIn("本次交付基准（原分工）：\ncode", prompt)
+        self.assertIn("ENVELOPE", prompt)
+        self.assertIn("SCOPE", prompt)
+
+    def test_missing_instruction_blocks_before_launching(self):
+        self.sessions.get_conversation.return_value = [{"reply": '{"start":[{"number":1}]}'}]
         self.start()
+        self.assertEqual("blocked", self.settled()["state"])
+        self.assertEqual(1, self.sessions.start_session.call_count)
+
+    def test_prose_with_braces_is_not_treated_as_protocol(self):
+        self.sessions.get_conversation.return_value = [
+            {"reply": '好的，示例是 {"start":[{"number":1,"instruction":"x"}]}'}]
+        self.start()
+        self.assertEqual("blocked", self.settled()["state"])
+        self.assertEqual(1, self.sessions.start_session.call_count)
+
+    def test_never_executes_an_unapproved_assignment(self):
+        self.sessions.get_conversation.return_value = [
+            {"reply": '{"start":[{"number":1,"instruction":"a"},{"number":3,"instruction":"c"}]}'}]
+        self.start()
+        self.assertEqual("blocked", self.settled()["state"])
+        self.assertEqual(1, self.sessions.start_session.call_count)
+
+    def test_plan_mode_waits_for_approval_and_then_launches(self):
+        self.sessions.get_conversation.side_effect = [
+            [{"reply": '{"plan":[{"number":1,"instruction":"do code"},'
+                      '{"number":2,"instruction":"do research"}],"summary":"the plan"}'}],
+            [{"reply": '{"summary":"done now"}'}],
+        ]
+        self.start(plan_mode=True)
+        job = self.settled()
+        self.assertEqual("awaiting_plan", job["state"])
+        self.assertEqual("the plan", job["plan_summary"])
+        self.assertEqual(1, self.sessions.start_session.call_count)
+        self.assertEqual("do research", job["plan"][1]["instruction"])
+        self.coordination.approve_plan(self.request_id)
+        job = self.settled()
+        self.assertEqual("awaiting_review", job["state"])
+        self.assertEqual(["Codex", "Codex", "DeepSeek"],
+                         [call.args[0] for call in self.sessions.start_session.call_args_list])
+        prompts = [call.args[2] for call in self.sessions.start_session.call_args_list[1:]]
+        self.assertIn("do code", prompts[0])
+        self.assertIn("do research", prompts[1])
+
+    def test_plan_edit_overrides_generated_instruction(self):
+        self.sessions.get_conversation.side_effect = [
+            [{"reply": '{"plan":[{"number":1,"instruction":"do code"},'
+                      '{"number":2,"instruction":"do research"}],"summary":"the plan"}'}],
+            [{"reply": '{"summary":"done"}'}],
+        ]
+        self.start(plan_mode=True)
+        self.settled()
+        self.coordination.approve_plan(self.request_id, {"2": "edited research"})
+        self.settled()
+        prompts = [call.args[2] for call in self.sessions.start_session.call_args_list[1:]]
+        self.assertIn("do code", prompts[0])
+        self.assertIn("edited research", prompts[1])
+
+    def test_plan_missing_instruction_blocks(self):
+        self.sessions.get_conversation.return_value = [{"reply": '{"plan":[{"number":1}],"summary":"s"}'}]
+        self.start(plan_mode=True)
         self.assertEqual("blocked", self.settled()["state"])
         self.assertEqual(1, self.sessions.start_session.call_count)
 
@@ -92,8 +162,8 @@ class DispatchCoordinationTest(unittest.TestCase):
             "state": "failed" if key == "session-2" else "done", "last_summary": key,
         }
         self.sessions.get_conversation.side_effect = [
-            [{"reply": '{"start":[1,2]}'}],
-            [{"reply": '{"start":[1]}'}],
+            [{"reply": '{"start":[{"number":1,"instruction":"a"},{"number":2,"instruction":"b"}]}'}],
+            [{"reply": '{"start":[{"number":1,"instruction":"a2"}]}'}],
             [{"reply": '{"summary":"recovered"}'}],
         ]
         self.start()
@@ -121,7 +191,7 @@ class DispatchCoordinationTest(unittest.TestCase):
             None if key == "session-2" and not release.is_set() else {"state": "done"}
         )
         self.sessions.get_conversation.side_effect = [
-            [{"reply": '{"start":[1,2]}'}],
+            [{"reply": '{"start":[{"number":1,"instruction":"a"},{"number":2,"instruction":"b"}]}'}],
             [{"reply": '{"summary":"ready"}'}],
         ]
         self.start()
@@ -144,8 +214,8 @@ class DispatchCoordinationTest(unittest.TestCase):
             "state": "failed" if key in {"session-2", "session-3"} else "done",
         }
         self.sessions.get_conversation.side_effect = [
-            [{"reply": '{"start":[1,2]}'}],
-            [{"reply": '{"start":[1]}'}],
+            [{"reply": '{"start":[{"number":1,"instruction":"a"},{"number":2,"instruction":"b"}]}'}],
+            [{"reply": '{"start":[{"number":1,"instruction":"a2"}]}'}],
         ]
         self.start()
         self.assertEqual("blocked", self.settled()["state"])
@@ -157,7 +227,7 @@ class DispatchCoordinationTest(unittest.TestCase):
 
     def test_unknown_worker_launch_is_never_retried(self):
         self.sessions.start_session.side_effect = [{"session_id": "coordinator"}, OSError("metadata write failed")]
-        self.sessions.get_conversation.return_value = [{"reply": '{"start":[1]}'}]
+        self.sessions.get_conversation.return_value = [{"reply": '{"start":[{"number":1,"instruction":"a"}]}'}]
         self.start()
         self.assertEqual("starting", self.settled()["tasks"][0]["state"])
         with self.assertRaisesRegex(RuntimeError, "启动结果未知"):
