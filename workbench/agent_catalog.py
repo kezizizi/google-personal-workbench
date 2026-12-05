@@ -89,9 +89,9 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "kind": "ide",
         "default_public": True,
         "selectable_in_settings": True,
-        "cli_commands": ["agy", "antigravity"],
+        "cli_commands": ["antigravity", "agy"],
+        "structured_chat_commands": ["agy"],
         "structured_chat": True,
-        "model_args": ["--model", "{model}"],
         "models": [],
         "default_model": "",
         "efforts": [],
@@ -233,6 +233,11 @@ AGENT_COMMANDS: Dict[str, tuple] = {
     (item["settings_key"] or item["name"]): tuple(item["cli_commands"])
     for item in AGENT_CATALOG
     if item.get("cli_commands")
+}
+AGENT_STRUCTURED_CHAT_COMMANDS: Dict[str, tuple] = {
+    (item["settings_key"] or item["name"]): tuple(item["structured_chat_commands"])
+    for item in AGENT_CATALOG
+    if item.get("structured_chat_commands")
 }
 
 _CANONICAL_LOOKUP: Dict[str, str] = {}

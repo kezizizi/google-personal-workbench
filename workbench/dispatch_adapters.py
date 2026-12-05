@@ -72,7 +72,7 @@ def structured_chat_command(agent, executable, native_id, flags, *, read_only, s
         return [*command, *([native_id] if native_id else []), "-"]
     if agent == "Antigravity":
         command = [executable, "--input-format", "stream-json", "--output-format", "stream-json",
-                   "--print-timeout", "5m", *flags]
+                   *flags]
         if read_only:
             command.extend(["--mode", "plan", "--sandbox"])
         if native_id:
@@ -293,17 +293,20 @@ def parse_dispatch_receipt(text: str) -> Dict[str, Any]:
 
 def _resolve_cli_binary(agent_name: str, *, structured: bool = False) -> Tuple[str, str]:
     """Return (command_name, resolved_path) for a local CLI agent."""
-    from agent_catalog import AGENT_COMMANDS
+    from agent_catalog import AGENT_COMMANDS, AGENT_STRUCTURED_CHAT_COMMANDS
 
     canon = canonical_agent_name(agent_name)
     candidates: List[str] = []
     for key, cmds in AGENT_COMMANDS.items():
         if canonical_agent_name(key) == canon:
             candidates.extend(cmds)
+    if structured:
+        for key, cmds in AGENT_STRUCTURED_CHAT_COMMANDS.items():
+            if canonical_agent_name(key) == canon:
+                candidates = list(cmds)
+                break
     if canon == "DeepSeek":
         candidates = ["dsh"]
-    elif canon == "Antigravity" and structured:
-        candidates = ["agy"]
     for cmd in candidates:
         path = shutil.which(cmd) or (shutil.which(cmd + ".exe") if os.name == "nt" else None)
         if path:
