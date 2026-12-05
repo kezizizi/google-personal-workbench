@@ -13,7 +13,7 @@ Agent names, IDs, and aliases resolve to the same catalog entry. `GET /api/overv
 | `GET /api/sessions/{id}` | | `200 Session` |
 | `GET /api/sessions/{id}/conversation` | | `200 { "turns": [{ "turn": number, "prompt": string, "reply": string }] }` |
 | `GET /api/sessions/{id}/coordination` | | `200` coordination and worker states for a coordinating session |
-| `POST /api/sessions/{id}/coordination/retry` | `{}` | `200` updated coordination |
+| `POST /api/sessions/{id}/coordination/retry` | `{task_number?: number}` | `200` updated coordination |
 | `POST /api/sessions/{id}/handoff` | `{ "agent": string, "summary": string, "paths": string[] }` | `201 Session` |
 | `POST /api/sessions/{id}/continue` | `{ "prompt": string, "plan_mode"?: boolean }` | `200 Session` |
 | `POST /api/sessions/{id}/input` | `{ "data": string, "submit"?: boolean }` | `200 { "ok": true, "bytes_written": number }` |

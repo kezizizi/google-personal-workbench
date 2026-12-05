@@ -62,6 +62,26 @@ _RECEIPT_LEDGER_PATH = DATA_DIR / "runtime" / "receipt_reconciliation.json"
 _RECEIPT_LOCK = PUBLICATION_LOCK
 
 
+def structured_chat_command(agent, executable, native_id, flags, *, read_only, session_dir):
+    """Build the native conversation command without shell interpolation."""
+    if agent == "Codex":
+        command = [executable, "exec", *(["resume"] if native_id else []),
+                   "--skip-git-repo-check", "--json", *flags]
+        if read_only:
+            command.extend(["-c", 'sandbox_mode="read-only"'])
+        return [*command, *([native_id] if native_id else []), "-"]
+    if agent != "DeepSeek":
+        raise ValueError("Unsupported structured chat agent")
+    command = [executable, "--profile", "headless"]
+    if read_only:
+        patch = session_dir / "read-only.yml"
+        patch.write_text("- id: sandbox-policy\n  config:\n    mode: read-only\n"
+                         "    workspaceRoot: !!js process.cwd()\n", encoding="utf-8")
+        command.extend(["--patch", str(patch)])
+    command.extend(["--json", *(["--session-id", native_id] if native_id else []), "--", "-"])
+    return command
+
+
 def _receipt_digest(receipt: Dict[str, Any]) -> str:
     raw = json.dumps(receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()

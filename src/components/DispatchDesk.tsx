@@ -60,7 +60,7 @@ export function DispatchDesk({ projects, deletedCardIds, sessions, agents, cardI
       <span>{session.agent} <span className="text-xs text-muted-foreground">
         {historical ? `第 ${session.attempt} 次尝试` : session.coordination_id ? "编排" : "执行"}
       </span></span>
-      <Badge>{(session.coordination_state && coordinationStates[session.coordination_state]) || sessionStates[session.state] || session.state}</Badge>
+      <Badge>{(session.coordination_state && coordinationStates[session.coordination_state]) || sessionStates[session.state] || "状态未知"}</Badge>
     </Button>;
   }
 
@@ -96,6 +96,7 @@ export function DispatchDesk({ projects, deletedCardIds, sessions, agents, cardI
                     {!!attempts.length && <details key={current?.session_id}
                       open={attempts.some(attempt => attempt.session_id === current?.session_id) || undefined} className="ml-2">
                       <summary className="cursor-pointer px-1 py-1 text-xs text-muted-foreground">重试记录（{attempts.length}）</summary>
+                      <p className="px-1 py-1 text-xs text-muted-foreground">当前为第 {session.attempt} 次尝试，以下是此前的会话。</p>
                       {attempts.map(attempt => sessionButton(attempt, item.id, true))}
                     </details>}
                   </div>;

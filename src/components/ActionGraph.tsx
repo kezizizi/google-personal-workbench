@@ -16,6 +16,49 @@ const nodeSize = (step: Step) => {
   return { w, h };
 };
 
+function directedLayers(nodes: string[], outgoing: Map<string, string[]>, incoming: Map<string, string[]>) {
+  // Collapse cycles before assigning columns. Edges between those groups form a DAG.
+  const finished: string[] = [];
+  const seen = new Set<string>();
+  for (const root of nodes) {
+    const stack: [string, boolean][] = [[root, false]];
+    while (stack.length) {
+      const [id, expanded] = stack.pop()!;
+      if (expanded) { finished.push(id); continue; }
+      if (seen.has(id)) continue;
+      seen.add(id);
+      stack.push([id, true]);
+      for (const next of outgoing.get(id) || []) stack.push([next, false]);
+    }
+  }
+  const groups: string[][] = [];
+  const groupOf = new Map<string, number>();
+  for (const root of finished.reverse()) {
+    if (groupOf.has(root)) continue;
+    const group = groups.length;
+    const members = [root];
+    groupOf.set(root, group);
+    for (const id of members) {
+      for (const previous of incoming.get(id) || []) {
+        if (groupOf.has(previous)) continue;
+        groupOf.set(previous, group);
+        members.push(previous);
+      }
+    }
+    groups.push(members);
+  }
+  const layers = groups.map(() => 0);
+  for (const [group, members] of groups.entries()) {
+    for (const id of members) {
+      for (const next of outgoing.get(id) || []) {
+        const target = groupOf.get(next)!;
+        if (target !== group) layers[target] = Math.max(layers[target], layers[group] + 1);
+      }
+    }
+  }
+  return new Map(nodes.map(id => [id, layers[groupOf.get(id)!]]));
+}
+
 function edgePath(a: { x: number; y: number }, sa: { w: number; h: number }, b: { x: number; y: number }, sb: { w: number; h: number }) {
   const cx1 = a.x + sa.w / 2, cy1 = a.y + sa.h / 2;
   const cx2 = b.x + sb.w / 2, cy2 = b.y + sb.h / 2;
@@ -159,11 +202,11 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
       const gap = 32;
       const undirected = new Map<string, string[]>();
       const outEdges = new Map<string, string[]>();
-      const inDeg = new Map<string, number>();
+      const incoming = new Map<string, string[]>();
       for (const n of current.nodes) {
         undirected.set(n.id, []);
         outEdges.set(n.id, []);
-        inDeg.set(n.id, 0);
+        incoming.set(n.id, []);
       }
       for (const e of current.edges) {
         if (!nodesById.has(e.from) || !nodesById.has(e.to)) continue;
@@ -171,7 +214,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
         undirected.get(e.to)!.push(e.from);
         if (e.style === "line" || e.style === "bi_arrow") continue;
         outEdges.get(e.from)!.push(e.to);
-        inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
+        incoming.get(e.to)!.push(e.from);
       }
       const visited = new Set<string>();
       const components: string[][] = [];
@@ -195,25 +238,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
       let curY = 24;
 
       for (const comp of connected) {
-        const compSet = new Set(comp);
-        const layer = new Map<string, number>(comp.map(id => [id, 0]));
-        const queue = comp.filter(id => (inDeg.get(id) || 0) === 0);
-        if (!queue.length) queue.push(comp[0]);
-        const seenQ = new Set<string>(queue);
-        while (queue.length) {
-          const u = queue.shift()!;
-          const lu = layer.get(u) || 0;
-          for (const v of outEdges.get(u) || []) {
-            if (!compSet.has(v)) continue;
-            if ((layer.get(v) || 0) < lu + 1 && lu + 1 < comp.length) {
-              layer.set(v, lu + 1);
-              queue.push(v);
-            } else if (!seenQ.has(v)) {
-              seenQ.add(v);
-              queue.push(v);
-            }
-          }
-        }
+        const layer = directedLayers(comp, outEdges, incoming);
         const byLayer = new Map<number, string[]>();
         for (const id of comp) {
           const l = layer.get(id) || 0;

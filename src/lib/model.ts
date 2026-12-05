@@ -74,6 +74,7 @@ export interface Setup {
 export interface Session {
   session_id: string; agent: string; project_id?: string | null; state: string; mode: string;
   project_name?: string; coordinated_by?: string; attempt?: number; replaced_by?: string; coordination_state?: string;
+  managed_by_coordination?: boolean;
   error?: string; last_summary?: string; native_session_id?: string | null;
   turn_index: number; artifacts?: { path: string }[]; orphaned?: boolean; structured_chat?: boolean; coordination_id?: string; node_ids?: string[];
 }
