@@ -71,15 +71,93 @@ class Batch1Tests(unittest.TestCase):
                 server, PROJECTS_JSON=pjson,
                 load_local_skills=lambda: [], load_all_attachments=lambda: [],
             ), patch.object(server, "call_llm_with_meta", return_value=(
-                True, json.dumps({"selected_skills": [], "prompt": "一、核心目标\n做\n\n二、事务当前状态与背景\n" + ("x" * 220)}), "MockModel"
+                True, json.dumps({"selected_skills": [], "prompt": (
+                    f"一、核心目标\n完成步骤1\n\n二、必要背景与资料\n工作区：{ROOT}"
+                )}), "MockModel"
             )) as llm_call:
                 server.WorkbenchHandler.handle_generate_prompt(handler, {
-                    "project_id": "P-CLEAN", "agents": ["Codex"], "online": True,
+                    "project_id": "P-CLEAN", "agents": ["Codex"], "online": True, "channel": "local_cli",
                 })
                 llm_call.assert_called_once()
                 code, resp = handler.send_json.call_args.args
                 self.assertEqual(code, 200)
                 self.assertEqual(resp["model_used"], "MockModel")
+                self.assertEqual(resp["matched_skills"], [])
+                self.assertIn("暂无自动匹配", resp["prompt"])
+
+    def test_prompt_filters_preferences_and_only_probes_effective_target(self):
+        import mcp_bindings
+        import onboarding
+        import server
+
+        handler = Mock(spec=server.WorkbenchHandler)
+        project = {"id": "P-TEST", "name": "测试", "goal": "验收产出"}
+        model_prompt = "一、核心目标\n验收产出\n\n二、必要背景与资料\n进行中"
+        with temp_directory() as tmp:
+            path = Path(tmp)
+            profile = path / "USER_PROFILE.md"
+            profile.write_text("PROFILE_SENTINEL", encoding="utf-8")
+            routing = path / "routing.json"
+            routing.write_text(json.dumps({"_roles": {"mixed": "混合规则", "ignored": "无关规则",
+                                                     "single": "单助手规则", "disabled": "禁用规则"},
+                                           "_disabled_tasks": ["disabled"],
+                                           "mixed": {"agents": ["Claude", "Codex"], "instruction": "MIXED_SENTINEL"},
+                                           "single": {"agent": "Claude", "instruction": "CLAUDE_SENTINEL"},
+                                           "ignored": {"agent": "Cursor", "instruction": "CURSOR_SENTINEL"},
+                                           "disabled": {"agent": "Codex", "instruction": "DISABLED_SENTINEL"}}),
+                               encoding="utf-8")
+            with patch.multiple(server, USER_PROFILE_MD=profile, load_json=lambda _: {"projects": [project]},
+                                load_local_skills=lambda: [{"name": "unrelated", "description": "oceanography"}],
+                                load_all_attachments=lambda: []), patch.object(onboarding, "ROUTING", routing), \
+                 patch.object(mcp_bindings, "binding_status", return_value=[
+                     {"agent": "Claude", "installed": True}
+                 ]) as probe, patch.object(server, "call_llm_with_meta", return_value=(
+                     True, json.dumps({"prompt": model_prompt, "selected_skills": []}), "MockModel"
+                 )) as model:
+                base = {"project_id": project["id"], "channel": "local_cli", "online": True}
+                server.WorkbenchHandler.handle_generate_prompt(handler, {**base, "agents": ["Codex"], "lead_agent": "Claude"})
+                probe.assert_called_once_with(agent="Codex")
+                prompt = model.call_args.args[0]
+                for secret in ("PROFILE_SENTINEL", "CURSOR_SENTINEL", "CLAUDE_SENTINEL", "DISABLED_SENTINEL"):
+                    self.assertNotIn(secret, prompt)
+                self.assertIn("MIXED_SENTINEL", prompt)
+                self.assertIn('"agents": ["Codex"]', prompt)
+                draft = handler.send_json.call_args.args[1]["prompt"]
+                for obsolete in ("MCP", "回执", "使用中文表达", "MIXED_SENTINEL"):
+                    self.assertNotIn(obsolete, draft)
+
+                probe.reset_mock()
+                server.WorkbenchHandler.handle_generate_prompt(handler, {
+                    **base, "agents": ["Codex", "Claude"], "lead_agent": "Claude", "selected_skills": ["manual-only"],
+                })
+                probe.assert_called_once_with(agent="Claude")
+                self.assertIn("CLAUDE_SENTINEL", model.call_args.args[0])
+                response = handler.send_json.call_args.args[1]
+                self.assertEqual(response["matched_skills"], ["manual-only"])
+                self.assertIn("- manual-only", response["prompt"])
+                self.assertIn("工作台 MCP 回写", response["prompt"])
+                self.assertNotIn("回执｜", response["prompt"])
+
+                server.WorkbenchHandler.handle_generate_prompt(handler, {
+                    **base, "agents": ["Codex"], "online": False, "objective": "列出未完成项",
+                })
+                response = handler.send_json.call_args.args[1]
+                self.assertEqual(response["matched_skills"], [])
+                self.assertIn("暂无自动匹配", response["prompt"])
+                self.assertIn("验收产出", response["prompt"])
+                self.assertIn("补充交付要求：列出未完成项", response["prompt"])
+                self.assertEqual(response["notice"], "")
+
+                model.return_value = (False, "offline", "")
+                with patch.object(server, "channel_blocked_skills", return_value={"blocked"}):
+                    server.WorkbenchHandler.handle_generate_prompt(handler, {
+                        **base, "channel": "direct_chat", "agents": ["Codex"],
+                        "selected_skills": ["manual-only", "BLOCKED"],
+                    })
+                response = handler.send_json.call_args.args[1]
+                self.assertEqual(response["matched_skills"], ["manual-only"])
+                self.assertIn("回执｜卡片ID：P-TEST", response["prompt"])
+                self.assertTrue(response["notice"])
 
     def test_node_updates_and_handoff_save_non_clobbering(self):
         import action_graph

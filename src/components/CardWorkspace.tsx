@@ -4,6 +4,7 @@ import { apiGet, apiPost } from "@/lib/api";
 import { cardStates, dateOf, dateRangeLabel, lines, type Graph, type Overview, type Project, type Session, type Wave } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
 import { Dispatch, WavePanel } from "./Dispatch";
+import { updateDispatchDraft, useDispatchDraft } from "@/lib/dispatchDrafts";
 import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea } from "./ui/controls";
 import { Dialog, Tabs } from "./ui/overlays";
 import { useToast } from "./ui/toast";
@@ -52,7 +53,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
   const action = useAction<"save" | "complete" | "reopen" | "delete" | "workspace">();
   const [draft, setDraft] = useState(() => draftFrom(card));
   const [edited, setEdited] = useState<Partial<Draft>>({});
-  const [selected, setSelected] = useState<string[]>([]);
+  const { selected } = useDispatchDraft(card.id);
   const [view, setView] = useState(dispatchFirst ? "workspace" : "graph");
   const selectedAssistants = overview.agent_catalog.filter(agent => agent.settings_key && selectedAssistantKeys?.includes(agent.settings_key));
   const [graph, setGraph] = useState<Graph>(card.action_graph || emptyGraph);
@@ -188,7 +189,8 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
     </Field>)}</div>
     <Tabs value={view} onChange={setView} items={[{ value: "graph", label: "行动图" }, { value: "workspace", label: "工作区" }]}>
       {view === "graph" ? <div className="grid gap-3">
-        <ActionGraph graph={graph} agents={selectedAssistants} selected={selected} select={setSelected} save={saveGraph} saving={saving} dispatch={() => setView("workspace")} />
+        <ActionGraph graph={graph} agents={selectedAssistants} selected={selected}
+          select={selected => updateDispatchDraft(card.id, { selected })} save={saveGraph} saving={saving} dispatch={() => setView("workspace")} />
         {graphError && <Notice error>{graphError}</Notice>}
       </div> : <div className="grid gap-3">
     <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-3.5">
@@ -229,7 +231,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
       {workspaceNotice && <p className="text-xs text-accent-foreground">{workspaceNotice}</p>}
     </div>
     <Dispatch card={{ ...card, workspace_dir: values.workspace_dir }} graph={graph} selected={selected} agents={selectedAssistants}
-      initialAdapters={overview.dispatch_adapters} modelConfigured={overview.model_configured}
+      initialAdapters={overview.dispatch_adapters} modelConfigured={overview.model_configured} localSkills={overview.skills}
       beforeDispatch={beforeDispatch} openTerminal={session => openDesk(card.id, session.session_id)} reload={reloadDispatch} />
     <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => openDesk(card.id)}>打开派单工作台</Button>
     {currentSession && <><div className="flex justify-end"><Button variant="ghost" size="sm" onClick={() => openTerminal(undefined)}>收起终端</Button></div>

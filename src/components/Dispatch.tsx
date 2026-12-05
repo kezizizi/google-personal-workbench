@@ -1,154 +1,165 @@
 import { useEffect, useRef, useState } from "react";
 import { Layers3, Send, Sparkles } from "lucide-react";
 import { apiGet, apiPost, resource } from "@/lib/api";
-import type { Adapters, Agent, Graph, Project, Session, Wave } from "@/lib/model";
+import type { Adapters, Agent, Graph, LocalSkill, Project, Session, Wave } from "@/lib/model";
 import { Badge, Button, Checkbox, Input, Select, Switch, Textarea } from "./ui/controls";
 import { Tooltip } from "./ui/overlays";
 import { useToast } from "./ui/toast";
 import { Notice, useAction } from "./shared";
+import { DispatchSkillField } from "./DispatchSkillField";
+import { cancelDispatchGeneration, clearDispatchDraft, generateDispatchDraft, getDispatchDraft, updateDispatchDraft, useDispatchDraft, type DispatchDraft } from "@/lib/dispatchDrafts";
 
 const availability: Record<string, string> = { available: "可用", not_installed: "未安装", unsupported: "未接入", unavailable: "不可用", unknown: "无法确认" };
-type GeneratedDispatch = { prompt: string; matched_skills: string[]; mode?: string; model_used?: string; assignments?: Record<string, string> };
+type GeneratedDispatch = { prompt: string; matched_skills: string[]; model_used?: string; notice?: string; assignments?: Record<string, string> };
 
-export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTerminal, reload, initialAdapters, modelConfigured }: {
+export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTerminal, reload, initialAdapters, modelConfigured, localSkills = [] }: {
   card: Project; graph: Graph; selected: string[]; agents: Agent[]; initialAdapters?: Adapters;
-  modelConfigured?: boolean;
+  modelConfigured?: boolean; localSkills?: LocalSkill[];
   beforeDispatch: () => Promise<void>; openTerminal: (session: Session) => void; reload: () => Promise<void>;
 }) {
-  const [recipients, setRecipients] = useState<string[]>([]);
-  const [options, setOptions] = useState<Record<string, { model?: string; effort?: string }>>({});
+  const draft = useDispatchDraft(card.id);
+  const { recipients, options, channel, objective, prompt, promptScope, promptMeta, manualSkills,
+    planPreference, onlinePreference, assignments, lead, isolate, controller } = draft;
+  const update = (fields: Partial<DispatchDraft>) => updateDispatchDraft(card.id, fields);
   const [adapters, setAdapters] = useState(initialAdapters);
   const [adapterError, setAdapterError] = useState("");
-  const [channel, setChannel] = useState("local_cli");
-  const [objective, setObjective] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [promptEdited, setPromptEdited] = useState(false);
-  const [promptScope, setPromptScope] = useState("");
-  const [promptMeta, setPromptMeta] = useState("");
-  const [skills, setSkills] = useState<string[]>([]);
-  const [planPreference, setPlan] = useState(false);
-  const [onlinePreference, setOnlinePreference] = useState<boolean>();
   const [notice, setNotice] = useState("");
-  const [assignments, setAssignments] = useState<Record<string, string>>({});
-  const [assignmentScope, setAssignmentScope] = useState("");
-  const [lead, setLead] = useState("");
-  const [isolate, setIsolate] = useState(true);
-  const [dispatchRequest, setDispatchRequest] = useState<{ fingerprint: string; key: string }>();
   const recipientPicker = useRef<HTMLDetailsElement>(null);
   const toast = useToast();
-  const action = useAction<"generate" | "session" | "send">();
+  const action = useAction<"session" | "send">();
+  const busy = action.busy || !!controller;
 
-  useEffect(() => { apiGet<Adapters>("/api/dispatch/adapters").then(setAdapters).catch(error => setAdapterError(error.message)); }, []);
+  useEffect(() => {
+    apiGet<Adapters>("/api/dispatch/adapters").then(setAdapters).catch(error => setAdapterError(error.message));
+  }, []);
   const available = (name: string) => adapters?.local_cli?.agents?.[name]?.state || "unknown";
-  const selectableAgents = agents;
-  const targets = recipients.flatMap(name => selectableAgents.find(item => item.name === name) ?? []);
-  const localReady = recipients.every(name => available(name) === "available");
+  const targets = recipients.flatMap(name => agents.find(item => item.name === name) ?? []);
   const coordinating = channel === "local_cli" && targets.length > 1;
   const plan = planPreference && !coordinating;
-  const online = onlinePreference ?? Boolean(coordinating && modelConfigured);
+  const online = onlinePreference ?? Boolean(modelConfigured);
   const leadAgent = targets.some(agent => agent.name === lead) ? lead : recipients[0];
-  const canSession = channel === "local_cli" && localReady && targets.every(target => target.structured_chat ||
-    (!coordinating && target.pty_command?.length));
   const scope = selected.map(id => graph.nodes.find(node => node.id === id)?.text).filter(Boolean);
-  const scopeKey = JSON.stringify([recipients, channel, plan, online, objective, selected,
-    graph.nodes.filter(node => !selected.length || selected.includes(node.id))
-      .map(node => [node.id, node.text, node.owner, node.status, node.blocker, node.agents || []]),
+  const scopeKey = JSON.stringify([recipients, channel, plan, online, objective, selected, leadAgent, manualSkills, options, isolate,
+    card.workspace_dir, card.attachments, card.name, card.goal, card.background, card.status, card.completed, card.blockers,
+    graph.nodes.filter(node => !selected.length || selected.includes(node.id)),
     graph.edges.filter(edge => !selected.length || (selected.includes(edge.from) && selected.includes(edge.to)))]);
-  const currentPrompt = promptScope === scopeKey ? prompt : "";
-  const currentAssignments = assignmentScope === scopeKey ? assignments : {};
-  const valid = !!recipients.length && targets.length === recipients.length && scope.length === selected.length;
-  const args = () => ({ project_id: card.id, workspace_dir: card.workspace_dir || undefined, agents: recipients, lead_agent: leadAgent,
+  const args = () => ({ project_id: card.id, project_name: card.name, category: card.category,
+    workspace_dir: card.workspace_dir || "", agents: recipients, lead_agent: leadAgent,
     channel, objective: objective.trim(), selected_node_ids: selected, plan_mode: plan });
   const choose = (name: string, choice: { model?: string; effort?: string }) =>
-    setOptions(current => ({ ...current, [name]: { ...current[name], ...choice } }));
-  const requestDraft = () => apiPost<GeneratedDispatch>("/api/llm/generate-prompt", { ...args(), online });
+    update({ options: { ...options, [name]: { ...options[name], ...choice } } });
+  const selectSkill = (field: "objective" | "prompt", text: string, name: string) =>
+    update({ [field]: text, manualSkills: [...new Set([...manualSkills, name])] });
+
+  function validate() {
+    if (!recipients.length || targets.length !== recipients.length) {
+      if (recipientPicker.current) {
+        recipientPicker.current.open = true;
+        recipientPicker.current.querySelector<HTMLElement>('[role="checkbox"]')?.focus();
+      }
+      setNotice(agents.length ? "请先选择已启用的执行助手。" : "请先在设置的「AI 与分工」中启用助手。");
+      return false;
+    }
+    if (scope.length !== selected.length) {
+      setNotice("选中的步骤已变化，请回到行动图重新选择。");
+      return false;
+    }
+    return true;
+  }
 
   function generate() {
-    return action.run(async () => {
+    if (!validate()) return;
+    setNotice("");
+    return generateDispatchDraft(card.id, async signal => {
       await beforeDispatch();
-      const result = await requestDraft();
-      setPrompt(result.prompt);
-      setPromptEdited(false);
-      setPromptScope(scopeKey);
-      setSkills(result.matched_skills);
-      setAssignmentScope(scopeKey);
-      setAssignments(result.assignments || {});
-      setPromptMeta(result.model_used || (result.mode === "fallback" || !online ? "本地标准模板" : result.mode || ""));
-    }, "generate");
+      signal.throwIfAborted();
+      const result = await apiPost<GeneratedDispatch>("/api/llm/generate-prompt",
+        { ...args(), online, selected_skills: manualSkills }, signal);
+      return {
+        prompt: result.prompt, generatedPrompt: result.prompt, promptScope: scopeKey,
+        matchedSkills: result.matched_skills, assignments: result.assignments || {},
+        promptMeta: result.model_used || "本地模板", notice: result.notice || "",
+      };
+    });
   }
+
   function send(session: boolean) {
-    return action.run(async () => {
-      setNotice("");
-      if (session && (!recipients.length || targets.length !== recipients.length)) {
-        if (recipientPicker.current) {
-          recipientPicker.current.open = true;
-          recipientPicker.current.querySelector<HTMLElement>('[role="checkbox"]')?.focus();
-        }
-        setNotice(agents.length ? "请先选择执行助手。" : "请先在设置的「AI 与分工」中启用助手。");
+    if (!prompt.trim()) return generate();
+    if (draft.error) updateDispatchDraft(card.id, { error: undefined });
+    setNotice("");
+    if (!validate()) return;
+    if (session) {
+      if (!card.workspace_dir?.trim()) {
+        setNotice("请先为卡片设置工作区目录。");
         return;
       }
-      if (session && scope.length !== selected.length) {
-        setNotice("选中的步骤已变化，请回到行动图重新选择。");
-        return;
-      }
-      if (session && !canSession) {
-        const unavailable = targets.find(target => available(target.name) !== "available");
+      const unavailable = targets.find(target => available(target.name) !== "available");
+      if (unavailable || targets.some(target => !target.structured_chat && (coordinating || !target.pty_command?.length))) {
         setNotice(unavailable ? `${unavailable.name} 当前${availability[available(unavailable.name)] || "不可用"}，请选择可用的助手。`
           : coordinating ? "请选择支持卡内编排的助手。" : "此助手暂不支持卡内会话，可用「复制任务包」。");
         return;
       }
+    }
+    return action.run(async () => {
       await beforeDispatch();
-      const payload = { ...args(), prompt: currentPrompt.trim() || objective.trim(),
-        selected_node_texts: scope, selected_skills: currentPrompt ? skills : [], generated_prompt: currentPrompt };
-      if (session && coordinating) {
-        const generated = targets.some(target => !currentAssignments[target.name]?.trim()) ? await requestDraft() : undefined;
-        const tasks = targets.map(target => ({ agent: target.name,
-          task: currentAssignments[target.name]?.trim() || generated?.assignments?.[target.name] || "按当前选定范围完成你的分工，并汇报产出。" }));
-        const request = { project_id: card.id, agent: leadAgent, node_ids: selected,
-          prompt: promptEdited && currentPrompt ? currentPrompt.trim() : objective.trim(),
-          mode: "headless", conversation: true, isolate_worktree: isolate, assignments: tasks };
-        const fingerprint = JSON.stringify(request);
-        const key = dispatchRequest?.fingerprint === fingerprint ? dispatchRequest.key : crypto.randomUUID().replaceAll("-", "");
-        setDispatchRequest({ fingerprint, key });
-        const result = await apiPost<Session>("/api/sessions", { ...request, request_id: key });
-        openTerminal(result);
-        setDispatchRequest(undefined);
-        await reload();
-        return;
-      }
+      const finalPrompt = prompt;
       if (session) {
-        const target = targets[0];
-        const conversation = Boolean(target.structured_chat);
-        const model = options[target.name]?.model ?? target.default_model ?? "";
-        const effort = options[target.name]?.effort ?? target.default_effort ?? "";
-        const dispatchPrompt = payload.prompt || (await apiPost<{ prompt: string }>("/api/llm/generate-prompt",
-          { ...args(), online: false })).prompt;
-        if (!dispatchPrompt?.trim()) throw new Error("未生成派单指令，请补充交付要求后再试。");
-        const result = await apiPost<Session>("/api/sessions", {
-          project_id: card.id, agent: target.name, node_ids: selected, prompt: dispatchPrompt,
-          mode: conversation ? "headless" : "pty", conversation, plan_mode: plan,
-          ...(model && (conversation || target.pty_model_supported !== false) ? { model } : {}), ...(effort ? { effort } : {}),
-        });
+        const request = { project_id: card.id, workspace_dir: card.workspace_dir, agent: leadAgent,
+          node_ids: selected, prompt: finalPrompt };
+        let result: Session;
+        if (coordinating) {
+          const tasks = targets.map(target => ({ agent: target.name,
+            task: assignments[target.name]?.trim() || "按当前选定范围完成你的分工，并汇报产出。" }));
+          const coordinated = { ...request, mode: "headless", conversation: true, isolate_worktree: isolate, assignments: tasks };
+          result = await apiPost<Session>("/api/sessions", { ...coordinated, request_id: dispatchRequest(coordinated).key });
+        } else {
+          const target = targets[0];
+          const conversation = Boolean(target.structured_chat);
+          const model = options[target.name]?.model ?? target.default_model ?? "";
+          const effort = options[target.name]?.effort ?? target.default_effort ?? "";
+          result = await apiPost<Session>("/api/sessions", {
+            ...request, mode: conversation ? "headless" : "pty", conversation, plan_mode: plan,
+            ...(model && (conversation || target.pty_model_supported !== false) ? { model } : {}), ...(effort ? { effort } : {}),
+          });
+        }
+        if (result.state !== "failed") {
+          clearDispatchDraft(card.id);
+          toast("已发给助手");
+        }
         openTerminal(result);
-        if (result.state !== "failed") toast("已发给助手");
         await reload();
         return;
       }
-      const fingerprint = JSON.stringify(payload);
-      const key = dispatchRequest?.fingerprint === fingerprint ? dispatchRequest.key : crypto.randomUUID();
-      setDispatchRequest({ fingerprint, key });
-      const result = await apiPost<{ ok?: boolean; error?: string; warning?: string; dispatch_id?: string; output?: string }>("/api/dispatch/send",
-        { ...payload, client_key: key });
-      if (result.ok === false) throw new Error(result.error || "派单未完成");
-      const output = result.output || payload.prompt;
-      if (output) {
-        setPrompt(output);
-        setPromptScope(scopeKey);
+      const payload = { ...args(), prompt: finalPrompt, selected_node_texts: scope,
+        selected_skills: [...new Set([...manualSkills, ...draft.matchedSkills])], generated_prompt: draft.generatedPrompt || "" };
+      const request = dispatchRequest(payload);
+      if (!request.recorded) {
+        const result = await apiPost<{ ok: boolean; error?: string }>("/api/dispatch/send",
+          { ...payload, client_key: request.key });
+        if (!result.ok) throw new Error(result.error || "派单未完成");
+        update({ dispatchRequest: { ...request, recorded: true } });
       }
-      setNotice(result.warning || result.dispatch_id || "任务包已生成，可复制发送");
-      setDispatchRequest(undefined);
+      try {
+        await navigator.clipboard.writeText(finalPrompt);
+      } catch {
+        setNotice("任务包已保存到派单历史。剪贴板写入失败，可再点一次重试。");
+        await reload();
+        return;
+      }
+      clearDispatchDraft(card.id);
+      setNotice("任务包已保存到派单历史并复制到剪贴板。");
+      toast("任务包已保存并复制");
       await reload();
     }, session ? "session" : "send");
+  }
+
+  function dispatchRequest(payload: object): NonNullable<DispatchDraft["dispatchRequest"]> {
+    const fingerprint = JSON.stringify(payload);
+    const previous = getDispatchDraft(card.id).dispatchRequest;
+    if (previous?.fingerprint === fingerprint) return previous;
+    const request = { fingerprint, key: crypto.randomUUID().replaceAll("-", "") };
+    update({ dispatchRequest: request });
+    return request;
   }
   return <section id="dispatch-panel" className="grid scroll-m-3 gap-3 rounded-panel bg-secondary p-4" aria-label="派单工作区">
     <div className="flex flex-wrap items-center gap-2">
@@ -158,19 +169,19 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
           {recipients.length ? `已选 ${recipients.length} 位助手` : "选择执行助手"}
         </summary>
         <div className="absolute z-10 mt-1 grid min-w-48 gap-2 rounded-node border border-input bg-card p-3 shadow-md">
-          {selectableAgents.map(item => <Checkbox key={item.id} checked={recipients.includes(item.name)}
-            disabled={action.busy} label={`${item.name} · ${availability[available(item.name)] || "无法确认"}`}
-            onChange={checked => setRecipients(current => checked ? [...current, item.name] : current.filter(name => name !== item.name))} />)}
+          {agents.map(item => <Checkbox key={item.id} checked={recipients.includes(item.name)}
+            disabled={busy} label={`${item.name} · ${availability[available(item.name)] || "无法确认"}`}
+            onChange={checked => update({ recipients: checked ? [...recipients, item.name] : recipients.filter(name => name !== item.name) })} />)}
         </div>
       </details>
-      <Select aria-label="派单通道" value={channel} onChange={event => { setChannel(event.target.value); setPrompt(""); setSkills([]); }}>
-        <option value="local_cli">卡内会话</option><option value="direct_chat">复制任务包</option><option value="deeplink">深链任务包</option>
+      <Select aria-label="派单通道" value={channel} disabled={action.busy} onChange={event => update({ channel: event.target.value === "direct_chat" ? "direct_chat" : "local_cli" })}>
+        <option value="local_cli">卡内会话</option><option value="direct_chat">复制任务包</option>
       </Select>
       {!coordinating && <Tooltip label="开启后助手先输出执行计划，待你确认后再改代码或文件">
-        <span className="text-xs text-slate"><Switch checked={plan} onCheckedChange={checked => { setPlan(checked); setPrompt(""); }} label="先出方案" /></span>
+        <span className="text-xs text-slate"><Switch checked={plan} disabled={action.busy} onCheckedChange={checked => update({ planPreference: checked })} label="先出方案" /></span>
       </Tooltip>}
       <Tooltip label="开启后调用已配置的大模型润色派单指令，关闭则使用本地模板">
-        <span className="text-xs text-slate"><Switch checked={online} onCheckedChange={setOnlinePreference} label="使用内置助手生成" /></span>
+        <span className="text-xs text-slate"><Switch checked={online} disabled={action.busy} onCheckedChange={checked => update({ onlinePreference: checked })} label="使用内置助手生成" /></span>
       </Tooltip>
     </div>
     {targets.length > 0 && !coordinating && <ul className="grid gap-1.5 text-sm">
@@ -178,13 +189,13 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         <span className="min-w-20 font-medium">{target.name}</span>
         {channel === "local_cli" && target.id !== "deepseek" && !!target.models?.length &&
           <Select aria-label={`${target.name} 模型`} value={options[target.name]?.model ?? target.default_model ?? ""}
-            disabled={action.busy} onChange={event => choose(target.name, { model: event.target.value })}>
+            disabled={busy} onChange={event => choose(target.name, { model: event.target.value })}>
             <option value="">使用助手默认模型</option>
             {target.models.map(model => <option key={model} value={model}>{model}</option>)}
           </Select>}
         {channel === "local_cli" && !!target.efforts?.length &&
           <Select aria-label={`${target.name} 思考强度`} value={options[target.name]?.effort ?? target.default_effort ?? ""}
-            disabled={action.busy} onChange={event => choose(target.name, { effort: event.target.value })}>
+            disabled={busy} onChange={event => choose(target.name, { effort: event.target.value })}>
             <option value="">默认强度</option>
             {target.efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
           </Select>}
@@ -192,35 +203,49 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     </ul>}
     {coordinating && <div className="grid gap-3 border-t border-input pt-3">
       <label className="grid gap-1 text-sm">编排助手
-        <Select aria-label="编排助手" value={leadAgent} onChange={event => setLead(event.target.value)}>
+        <Select aria-label="编排助手" value={leadAgent} disabled={action.busy} onChange={event => update({ lead: event.target.value })}>
           {targets.map(target => <option key={target.id}>{target.name}</option>)}
         </Select>
       </label>
       <p className="text-xs text-muted-foreground">编排助手负责启动任务和汇总结果，也可通过自己的执行会话完成分工。</p>
       {targets.map(target => <label className="grid gap-1 text-sm" key={target.id}>{target.name} 的任务
-        <Input maxLength={8000} placeholder="留空时自动分工" value={currentAssignments[target.name] || ""} onChange={event => {
-          setAssignments({ ...currentAssignments, [target.name]: event.target.value });
-          setAssignmentScope(scopeKey);
-        }} />
+        <Input maxLength={8000} disabled={busy} placeholder="留空时按当前范围执行" value={assignments[target.name] || ""}
+          onChange={event => update({ assignments: { ...assignments, [target.name]: event.target.value } })} />
       </label>)}
-      <Switch checked={isolate} onCheckedChange={setIsolate} label="各执行任务使用独立 Git 工作树" />
+      <Switch checked={isolate} onCheckedChange={checked => update({ isolate: checked })} disabled={action.busy} label="各执行任务使用独立 Git 工作树" />
       <p className="text-xs text-muted-foreground">{isolate ? "普通目录默认共享，只读执行。" : "执行助手可在同一目录工作。"}</p>
       {!targets.every(target => target.structured_chat) && <Notice>卡内编排目前支持 Codex 和 DeepSeek。</Notice>}
     </div>}
     {adapterError && <Notice error>{adapterError}</Notice>}
     <div className="flex flex-wrap gap-2">
-      <Input className="flex-1 basis-48 bg-card" placeholder="补充本步交付要求" aria-label="补充交付要求" value={objective} onChange={event => setObjective(event.target.value)} />
-      <Button variant="ghost" disabled={action.busy || !valid} onClick={() => void generate()}><Sparkles className="size-4" />{action.operation === "generate" ? "生成中…" : "生成指令"}</Button>
-      {channel === "local_cli" ? <Button disabled={action.busy}
-        onClick={() => void send(true)}><Send className="size-4" />{action.operation === "session" ? "发送中…" : "发给助手"}</Button>
-        : <Button variant="secondary" disabled={action.busy || !valid || !(currentPrompt.trim() || (!selected.length && objective.trim()))}
-          onClick={() => void send(false)}>{action.operation === "send" ? "准备中…" : "准备任务包"}</Button>}
+      <DispatchSkillField label="补充交付要求" placeholder="补充本步交付要求" skills={localSkills}
+        value={objective} disabled={action.busy} onChange={objective => update({ objective })}
+        onSkill={(value, name) => selectSkill("objective", value, name)} />
+      <Button variant="ghost" disabled={busy} onClick={() => void generate()}><Sparkles className="size-4" />
+        {controller ? "生成中…" : prompt ? "重新生成" : "生成指令"}
+      </Button>
+      {controller && <Button variant="secondary" onClick={() => cancelDispatchGeneration(card.id)}>取消生成</Button>}
+      <Button disabled={busy} onClick={() => void send(channel === "local_cli")}>
+        {channel === "local_cli" && <Send className="size-4" />}
+        {channel === "local_cli" ? (action.operation === "session" ? "发送中…" : "发给助手")
+          : action.operation === "send" ? "准备中…" : "准备并复制任务包"}
+      </Button>
     </div>
-    {currentPrompt && <><Textarea aria-label="派单提示词" rows={8} className="min-h-48 max-h-[65vh] [field-sizing:content]" value={currentPrompt}
-      onChange={event => { setPrompt(event.target.value); setPromptEdited(true); }} />
-      <div className="flex items-center gap-2 text-xs text-slate">{promptMeta}<Button size="sm" variant="ghost" onClick={() => void action.run(async () => { await navigator.clipboard.writeText(currentPrompt); setNotice("已复制任务包"); })}>复制任务包</Button></div></>}
-    {prompt && !currentPrompt && <Notice>派单条件已变化，可重新生成指令。</Notice>}
-    {(action.error || notice) && <Notice error={!!action.error}>{action.error || notice}</Notice>}
+    {(prompt || promptScope) && <>
+      <DispatchSkillField label="派单提示词" multiline skills={localSkills} value={prompt} disabled={busy}
+        onChange={prompt => update({ prompt })} onSkill={(value, name) => selectSkill("prompt", value, name)} />
+      <p className="text-xs text-slate">{promptMeta ? `${promptMeta} · ` : ""}
+        {channel === "local_cli" ? "确认或修改指令后，点击「发给助手」。" : "确认或修改指令后，点击「准备并复制任务包」。"}
+      </p>
+    </>}
+    {!!manualSkills.length && <div className="flex flex-wrap gap-1" aria-label="已手选 Skills">
+      {manualSkills.map(name => <Button key={name} size="sm" variant="secondary" aria-label={`取消关联 ${name}`} disabled={busy}
+        onClick={() => update({ manualSkills: manualSkills.filter(skill => skill !== name),
+          matchedSkills: draft.matchedSkills.filter(skill => skill !== name) })}>{name} ×</Button>)}
+    </div>}
+    {prompt && promptScope !== scopeKey && <Notice>派单条件已变更，可重新生成。</Notice>}
+    {draft.notice && <Notice>{draft.notice}</Notice>}
+    {(action.error || draft.error || notice) && <Notice error={!!(action.error || draft.error)}>{action.error || draft.error || notice}</Notice>}
   </section>;
 }
 
