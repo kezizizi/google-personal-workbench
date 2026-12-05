@@ -5829,17 +5829,29 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     obj = None
                 rendered = obj.get("prompt") if isinstance(obj, dict) else None
+                rendered = rendered if isinstance(rendered, str) else ""
                 auto = obj.get("selected_skills") if isinstance(obj, dict) else None
                 if isinstance(auto, list):
                     selected_skills = list(dict.fromkeys([*manual_names, *[
                         name for name in auto[:4] if isinstance(name, str) and name in candidate_names
                     ]]))
-                if (isinstance(rendered, str) and "一、" in rendered and "二、" in rendered
+                normalized = rendered.replace("\\", "/")
+                required_paths = [project.get("workspace_dir"), *(att["local_path"] for att in att_refs)]
+                # Match section headings and boilerplate at line boundaries so task prose can
+                # mention the same terms without invalidating otherwise usable model output.
+                duplicate_sections = re.search(
+                    r"^[ \t]*(?=#{1,6}[ \t]+|(?:\*\*)?[一二三四五六七八九十]+、)"
+                    r"(?:#{1,6}[ \t]+)?(?:\*\*)?(?:[一二三四五六七八九十]+、[ \t]*)?"
+                    r"(?:建议)?关联 Skills(?:\*\*)?[：:]?[ \t]*$"
+                    r"|^[ \t]*(?:[-*>][ \t]+)?(?:\[回执｜卡片ID：|面向本机 Agent 聊天框"
+                    r"|不得出现群聊\s*@\s*唤醒流程|(?:完成后(?:优先)?通过)?工作台 MCP.*回写)",
+                    rendered, re.I | re.M,
+                )
+                if ("一、" in rendered and "二、" in rendered
                         and (local or "五、参考原件与附件路径" in rendered)
-                        and not re.search(r"关联 Skills|\[回执｜|工作台 MCP.*回写|群聊.*唤醒|面向本机 Agent 聊天框", rendered, re.I)
-                        and (not scope_meta or all(node["text"] in rendered for node in nodes))
-                        and all(att["local_path"] in rendered for att in att_refs if att["local_path"])
-                        and (not project.get("workspace_dir") or project["workspace_dir"] in rendered)):
+                        and not duplicate_sections
+                        and (not scope_meta or all(node["text"].replace("\\", "/") in normalized for node in nodes))
+                        and all(path.replace("\\", "/") in normalized for path in required_paths if path)):
                     prompt = rendered.strip()
                     if plan_mode and "人工审批通过后再正式执行" not in prompt:
                         banner = fallback.split("\n\n")[1]

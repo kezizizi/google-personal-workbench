@@ -159,6 +159,38 @@ class Batch1Tests(unittest.TestCase):
                 self.assertIn("回执｜卡片ID：P-TEST", response["prompt"])
                 self.assertTrue(response["notice"])
 
+    def test_prompt_accepts_windows_slashes_and_skill_terms_in_task_prose(self):
+        import server
+
+        handler = Mock(spec=server.WorkbenchHandler)
+        step = r"核对 C:\workspace\notes 的关联 Skills 与群聊唤醒说明"
+        project = {
+            "id": "P-PATH", "name": "检查路径", "goal": "核对关联 Skills 的说明",
+            "workspace_dir": r"C:\workspace", "attachments": ["notes.md"],
+            "action_graph": {"nodes": [{"id": "N1", "text": step}], "edges": []},
+        }
+        attachment = {"filename": "notes.md", "local_path": r"D:\资料\notes.md"}
+        normalized_step = step.replace("\\", "/")
+        prompt = (
+            f"一、核心目标\n- {normalized_step}\n"
+            "二、必要背景与资料\n- 工作区 C:/workspace\n- 原件 D:/资料/notes.md"
+        )
+        with patch.multiple(server, load_json=lambda _: {"projects": [project]}, load_local_skills=lambda: [],
+                            load_all_attachments=lambda: [attachment], dispatch_mcp_installed=lambda _: False), \
+             patch.object(server, "call_llm_with_meta") as model:
+            args = {"project_id": "P-PATH", "agents": ["Codex"], "online": True, "channel": "local_cli",
+                    "selected_node_ids": ["N1"]}
+            variants = ((prompt, True), (prompt.replace("D:/资料/notes.md", "D:/elsewhere/notes.md"), False),
+                        (prompt + "\n\n### 三、关联 Skills\n- unrelated", False))
+            for rendered, accepted in variants:
+                with self.subTest(accepted=accepted, rendered=rendered):
+                    model.return_value = True, json.dumps({"prompt": rendered, "selected_skills": []}), "MockModel"
+                    server.WorkbenchHandler.handle_generate_prompt(handler, args)
+                    status, response = handler.send_json.call_args.args
+                    self.assertEqual(status, 200)
+                    self.assertEqual(response["model_used"], "MockModel" if accepted else "")
+                    self.assertEqual(bool(response["notice"]), not accepted)
+
     def test_node_updates_and_handoff_save_non_clobbering(self):
         import action_graph
         import server

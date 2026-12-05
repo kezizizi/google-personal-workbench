@@ -53,8 +53,10 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
   const action = useAction<"save" | "complete" | "reopen" | "delete" | "workspace">();
   const [draft, setDraft] = useState(() => draftFrom(card));
   const [edited, setEdited] = useState<Partial<Draft>>({});
-  const { selected, controller, promptScope } = useDispatchDraft(card.id);
-  const [view, setView] = useState(dispatchFirst || controller || promptScope ? "workspace" : "graph");
+  const dispatchDraft = useDispatchDraft(card.id);
+  const { selected, controller, promptScope, objective, prompt, manualSkills } = dispatchDraft;
+  const hasDispatchDraft = controller || promptScope || objective.trim() || prompt.trim() || manualSkills.length > 0;
+  const [view, setView] = useState(dispatchFirst || hasDispatchDraft ? "workspace" : "graph");
   const selectedAssistants = overview.agent_catalog.filter(agent => agent.settings_key && selectedAssistantKeys?.includes(agent.settings_key));
   const [graph, setGraph] = useState<Graph>(card.action_graph || emptyGraph);
   const [saving, setSaving] = useState(false);

@@ -353,7 +353,7 @@ def _write_envelope(dispatch_id: str, prompt: str, workspace_dir: str = "", *, p
     DISPATCH_ENVELOPES_DIR.mkdir(parents=True, exist_ok=True)
     path = DISPATCH_ENVELOPES_DIR / f"{dispatch_id}.md"
     path.write_text(prompt, encoding="utf-8")
-    if config.GOOGLE_ENABLED:
+    if config.GOOGLE_ENABLED and config.DRIVE_ENABLED and not config.TEST_MODE:
         try:
             if not is_local_only_dispatch(project_id) and drive_layout.google_oauth.available("drive"):
                 drive_layout.upload(path, "dispatch_logs")
