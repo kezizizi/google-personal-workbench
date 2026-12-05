@@ -45,7 +45,6 @@ if str(WORKBENCH_DIR) not in sys.path:
     sys.path.insert(0, str(WORKBENCH_DIR))
 
 from config import (  # noqa: E402
-    AGENT_ROUTING_MD,
     ALLOWED_AGENTS,
     BASE_DIR,
     INSTALL_DIR,
@@ -132,6 +131,9 @@ from llm_service import (  # noqa: E402
     analyze_text_to_proposals,
     build_scoped_dispatch_context,
     build_fallback_dispatch_prompt,
+    dispatch_mcp_installed,
+    dispatch_skill_lines,
+    dispatch_writeback,
     call_gemini_cli,
     call_llm_with_meta,
     effective_model_label,
@@ -203,7 +205,7 @@ import ws_protocol
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog  # noqa: E402
 from onboarding import (google_containers, detect_agents, generate_for_route, install_skill,
                         install_wechat_collector, probe_wechat_runtime,
-                        routing_all, routing_for, save_step,
+                        save_step,
                         settings as onboarding_settings, start_wechat_schedule,
                         status as onboarding_status)
 import onboarding  # noqa: E402
@@ -4476,6 +4478,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         test_allowed.update({"/api/wechat/candidates", "/api/wechat/adopt-proposals", "/api/llm/parse-text-proposals"})
         # 本地预览允许直接生成提示词（不写 Drive、不发外部消息）。
         test_allowed.add("/api/llm/generate-prompt")
+        if parsed.path == "/api/dispatch/send" and body.get("channel") == "direct_chat":
+            # Copy packages write only to the isolated preview directory.
+            test_allowed.add(parsed.path)
         if TEST_MODE and parsed.path not in test_allowed:
             self.send_json(403, {"error": "该操作在隔离测试实例中不可用。"})
             return
@@ -5705,7 +5710,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if not agents:
             self.send_json(400, {"error": "请至少选择一个 Agent"})
             return
-        lead_agent = body.get("lead_agent") or agents[0]
+        lead_agent = (body.get("lead_agent") or agents[0]) if len(agents) > 1 else agents[0]
         if len(agents) > 1 and lead_agent not in agents:
             self.send_json(400, {"error": "多 Agent 协作必须指定其中一位作为主导 Agent"})
             return
@@ -5732,231 +5737,164 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         assert project is not None
 
+        raw_manual_skills = body.get("selected_skills", [])
+        if not isinstance(raw_manual_skills, list) or any(not isinstance(name, str) for name in raw_manual_skills):
+            self.send_json(400, {"error": "selected_skills must be a list of strings"})
+            return
+        manual_names = list(dict.fromkeys(name.strip() for name in raw_manual_skills
+                                         if name.strip() and name.strip().lower() not in blocked_skill_names))
         all_skills = load_local_skills()
-        skill_name_set = {s["name"] for s in all_skills}
-        candidate_skills, fallback_skills = prefilter_skills(project, objective, all_skills, limit=14, channel=channel, scope_meta=scope_meta)
+        skill_by_name = {skill["name"]: skill for skill in all_skills}
+        candidate_skills, fallback_skills = prefilter_skills(
+            project, objective, all_skills, limit=14, channel=channel, scope_meta=scope_meta,
+        )
+        candidate_names = {skill["name"] for skill in candidate_skills}
 
-        all_atts = load_all_attachments()
-        if isinstance(body.get("attachments"), list):
-            selected_refs = {str(x).strip() for x in body["attachments"] if str(x).strip()}
-        else:
-            selected_refs = set(project.get("attachments") or [])
-        matched_atts = resolve_selected_attachments(all_atts, selected_refs)
+        def skill_objects(names):
+            return [skill_by_name.get(name, {"name": name}) for name in names]
 
-        profile_snip = USER_PROFILE_MD.read_text(encoding="utf-8", errors="replace")[:2200] if USER_PROFILE_MD.exists() else ""
-        routing_snip = AGENT_ROUTING_MD.read_text(encoding="utf-8", errors="replace")[:3200] if AGENT_ROUTING_MD.exists() else ""
-        task_type = str(body.get("task_type") or "").strip()
-        matrix = routing_all() if not task_type else routing_for(task_type, bool(scope_meta))
+        fallback_names = list(dict.fromkeys([*manual_names, *(skill["name"] for skill in fallback_skills)]))
+        if isinstance(body.get("workspace_dir"), str):
+            project["workspace_dir"] = body["workspace_dir"].strip()
+        selected_refs = (body["attachments"] if isinstance(body.get("attachments"), list)
+                         else project.get("attachments") or [])
+        matched_atts = resolve_selected_attachments(
+            load_all_attachments(), {str(ref).strip() for ref in selected_refs if str(ref).strip()},
+        )
+        att_refs = [{key: attachment.get(key, "") for key in ("filename", "chat", "time", "local_path")}
+                    for attachment in matched_atts]
+
+        local = channel == "local_cli"
+        installed = local and dispatch_mcp_installed(lead_agent)
+        fallback = build_fallback_dispatch_prompt(
+            project, agents, lead_agent, objective, att_refs, skill_objects(fallback_names), channel,
+            scope_meta=scope_meta, plan_mode=plan_mode, mcp_installed=installed,
+        )
+        nodes = (scope_meta or {}).get("nodes") or (project.get("action_graph") or {}).get("nodes") or []
         local_assignments = {}
         if len(agents) > 1:
-            rules = load_json(onboarding.ROUTING) if onboarding.ROUTING.exists() else {}
-            nodes = (scope_meta or {}).get("nodes") or (project.get("action_graph") or {}).get("nodes") or []
             for agent in agents:
-                owned = [node.get("text", "") for node in nodes
-                         if any(canonical_agent_name(name) == agent for name in node.get("agents") or [])]
-                preferences = [row.get("instruction") for key, row in rules.items()
-                               if not key.startswith("_") and key not in (rules.get("_disabled_tasks") or [])
-                               and isinstance(row, dict) and row.get("instruction")
-                               and any(canonical_agent_name(name) == agent for name in row.get("agents") or [])]
-                task = ("负责以下步骤：" + "；".join(owned) if owned else
-                        "协助完成当前派单范围，核对缺漏并回传可验收的结果。")
-                goal = objective or (project.get("goal") if not scope_meta else "")
-                local_assignments[agent] = "\n".join(filter(None, [task, goal, *preferences]))[:8000]
-        if matrix:
-            routing_snip = matrix
-        skill_catalog = [{"name": s["name"], "desc": s["description"][:180]} for s in candidate_skills]
-        att_refs = [
-            {
-                "filename": a["filename"],
-                "chat": a["chat"],
-                "time": a["time"],
-                "local_path": a.get("local_path", ""),
-            }
-            for a in matched_atts
-        ]
-        fallback = build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel, scope_meta=scope_meta, plan_mode=plan_mode)
-        if matrix:
-            fallback += "\n\n【分工偏好】\n" + matrix
-        prompt_template = INSTALL_DIR / "config/dispatch_prompt.md"
-        if prompt_template.is_file():
-            fallback += "\n\n【交付与验收】\n" + prompt_template.read_text(encoding="utf-8")[:3000]
-
-        has_local = any(a in LOCAL_AGENTS for a in agents)
-        has_web = any(a in WEB_AGENTS for a in agents)
-        ws_dir = (project.get("workspace_dir") or "").strip()
-        ws_instr = (
-            f"6. **工作区与产出落盘规则**：本任务指定工作区目录为 `{ws_dir}`，必须在提示词中要求本机 Agent 直接在此目录内工作，所有新生成的产出直接保存到该目录，严禁将产出写入工作台收件箱目录。\n"
-            if ws_dir and has_local
-            else ""
-        )
-        writeback_instr = (
-            f"本任务包含本机 Agent，必须在提示词末尾要求其完成后优先通过工作台 MCP 工具或 `workbench-ops` Skill 回写进展、下一步与卡点并将卡片设为待核验（严禁直接设为已完成或已归档）；若未接入工具，则直接输出结构化回执 `[回执｜卡片ID：{pid}｜Agent：{lead_agent}]`（含 `- 本次进展：`、`- 下一步：`、`- 卡点：`、`- 产出正文：`）。不要在提示词里拼写任何 HTTP URL 或接口路径。"
-            if has_local
-            else f"本任务仅含网页端 Agent，必须在提示词末尾附上固定回执模板 `[回执｜卡片ID：{pid}｜Agent：{lead_agent}]`（含 `- 本次进展：`、`- 下一步：`、`- 卡点：`、`- 产出正文：`），方便用户粘贴回填。"
-        )
-        if scope_meta and has_local:
-            scoped_ids_txt = "、".join(scope_meta.get("node_ids") or [])
-            writeback_instr += f"\n- **范围写回约束**：仅更新本次选定步骤（{scoped_ids_txt}）的完成情况，切勿覆盖或清空卡片上其他未派发步骤。"
-        local_att_instr = (
-            "若「已勾选参考附件」列表非空，**必须在提示词正文中明确列出每一份已勾选附件的文件名、来源会话与 `local_path` 本机绝对路径**（提示本机 Agent 直接读取原件，**不需要输出附件摘要**）；"
-            if has_local
-            else "若「已勾选参考附件」列表非空，**必须在提示词正文中列出每一份已勾选附件的文件名、来源会话与 `local_path`（供用户手动上传网页端用，不需要输出附件摘要）**；"
-        )
-        channel_rule = "面向本机 Agent 聊天框直接发送（不需要加 @ 前缀，可直接引用工作区与本机路径）"
-        channel_constraint = "- 不得出现群聊 @ 唤醒流程。"
-        collab_rule = (
-            f"多 Agent 硬规则：指定 **{lead_agent}** 为主导 Agent，负责汇总验收与最终写回；"
-            "非主导成员不越权改总状态，引用他 Agent 报告须标 `[他 Agent 报告]`。"
-            if len(agents) > 1
-            else "单 Agent 清晰交付。"
-        )
-
-        project_for_llm = dict(project)
-        if isinstance(project_for_llm.get("linked_source"), dict):
-            ls_clean = dict(project_for_llm["linked_source"])
-            ls_clean.pop("last_remote_notes", None)
-            project_for_llm["linked_source"] = ls_clean
-        if not scope_meta:
-            graph = project_for_llm.pop("action_graph", None)
-            if isinstance(graph, dict):
-                project_for_llm["action_summary"] = format_graph_summary(graph)
-
-        scope_rule = (
-            "0. **\u4e25\u683c\u9650\u5b9a\u8303\u56f4\uff08\u6700\u9ad8\u4f18\u5148\u7ea7\u7ea2\u7ebf\uff09**\uff1a\u672c\u6b21\u4ec5\u6d3e\u53d1\u753b\u5e03\u4e2d\u52fe\u9009\u7684\u300cselected_steps\u300d\u3002\u4f60\u5fc5\u987b\u4e25\u683c\u53ea\u56f4\u7ed5 selected_steps\u3001selected_relations \u4e0e\u5bf9\u5e94\u5835\u70b9\u751f\u6210\u4efb\u52a1\u76ee\u6807\u3001\u6267\u884c\u6b65\u9aa4\u4e0e\u4ea4\u4ed8\u7269\uff0c\u4e25\u7981\u865a\u6784\u3001\u6269\u5c55\u6216\u5939\u5e26\u5361\u7247\u4e0b\u4efb\u4f55\u672a\u9009\u4e2d\u7684\u5176\u4ed6\u6b65\u9aa4\uff1b\u5e76\u5728\u8f93\u51fa\u63d0\u793a\u8bcd\u4e2d\u4fdd\u7559\u660e\u786e\u7684\u300c\u4ec5\u5b8c\u6210\u9009\u5b9a\u6b65\u9aa4\uff0c\u4e25\u7981\u8d8a\u754c\u5904\u7406\u5176\u4ed6\u672a\u6d3e\u53d1\u6b65\u9aa4\u300d\u8fb9\u754c\u58f0\u660e\u3002\n"
-            if scope_meta else ""
-        )
-        scope_objective = objective or ("\u4e25\u683c\u53ea\u56f4\u7ed5 selected_steps \u63a8\u8fdb\u5e76\u4ea4\u4ed8\u7ed3\u679c" if scope_meta else "\u6309\u5f53\u524d\u76ee\u6807\u4e0e\u4e0b\u4e00\u6b65\u52a8\u4f5c\u63a8\u8fdb")
-
-        plan_rule = (
-            "0b. **Plan 先行模式（核心约束）**：当前已开启 Plan 模式。在提示词标题行之后、正文最开头，必须输出严格声明：\n"
-            "> ⚠️ **【执行约束：Plan 先行模式】**：先做 Plan，人工审批通过后再正式执行；在方案获批前严禁擅自修改文件、提交代码或调用任何产生实际副作用的操作。\n"
-            "并在各章节中要求 Agent 首先输出完整分析与实施方案供用户审批确认。\n"
-            if plan_mode else ""
-        )
-
-        meta_prompt = f"""你是{owner_name()}的个人工作台任务编排助手。请根据下方真实数据，**只输出一个合法 JSON 对象**，结构严格为：
-{{"selected_skills": ["skill1", "skill2"], "prompt": "最终可直接发送的中文任务提示词"}}
-
-编排要求（极其重要，务必逐条遵守）：
-{scope_rule}{plan_rule}1. **严格按下方【标准模板骨架】完整输出**：`prompt` 必须保留 `【任务派单｜...】` 标题行以及 `一、`、`二、`、`三、`、`四、`、`五、`（含权限边界与写回/回执规范）完整五段结构，结合用户补充指令与事务内容逐条细化；**严禁压缩成几句话的一段摘要，严禁删减任何章节！**
-2. **精准挑选 Skills**：从「候选 Skills 目录」中按语义严格挑选 0～4 个真正相关的 Skill 名称放入 `selected_skills`（宁缺毋滥，严禁硬凑无关领域的 Skill！），并在 `四、建议关联 Skills` 中写出对应 Skill 名称与适用用途。本通道候选目录已按通道过滤，**禁止挑选目录外的 Skill，禁止建议与本通道无关的 Skill**。
-3. **多 Agent 协作分工**：严格参照下面 `AGENT_ROUTING` 能力矩阵为选定 Agent（{agents}）分配各自子任务：
-   - {channel_rule}
-   - {collab_rule}
-   - {channel_constraint}
-   - {"网页端限制提醒：ChatGPT 网页端与 Muse 无法读取本机文件与聊天附件，图片/PPT/文档原件须由用户在网页端手动上传。" if has_web else ""}
-4. **用户权限边界**：明确写明「仅 **对外发送 / 付款 / 正式提交** 三件事须先由用户本人确认；其余检索、分析、草稿、表格、代码与状态整理，接到指令后直接开做，无需请示确认。」
-5. **附件与写回**：{local_att_instr}{writeback_instr}
-6. **严禁编造**：不要编造未出现的路径、人名或数字。
-{ws_instr}
-【标准模板骨架（`prompt` 必须以此结构展开，不可省略章节）】：
----
-{fallback}
----
-
-事务 JSON：
-{json.dumps(project_for_llm, ensure_ascii=False, indent=2)}
-
-用户补充指令：{scope_objective}
-目标通道：{channel}
-选定 Agent：{agents}（主导：{lead_agent}）
-
-已勾选参考附件（含本机路径）：
-{json.dumps(att_refs, ensure_ascii=False)}
-
-候选 Skills 目录（已初筛 Top {len(skill_catalog)}）：
-{json.dumps(skill_catalog, ensure_ascii=False)}
-
-多 Agent 路由规范（AGENT_ROUTING）：
-{routing_snip}
-
-用户画像核心摘录：
-{profile_snip}"""
-        if len(agents) > 1:
-            meta_prompt += ("\n在同一个 JSON 对象里另外输出 assignments 数组，每项包含 agent 和 task。"
-                            "每位已选助手各一项，采用上面的任务分工偏好，写清交付物。"
-                            "agent 必须完全使用本次已选名称，不得新增助手。")
-
-        if body.get("local") is True or body.get("online") is not True:
-            ok, llm_out, model_used = False, "已选择本地提示词", ""
-        else:
-            ok, llm_out, model_used = call_llm_with_meta(meta_prompt, timeout=110)
-        if ok:
-            parsed_prompt = llm_out
-            selected_skills = [s["name"] for s in fallback_skills]
-            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", llm_out.strip(), flags=re.MULTILINE).strip()
-            obj = None
-            try:
-                obj = json.loads(cleaned)
-            except Exception:
-                m = re.search(r"\{[\s\S]*\}", cleaned)
-                if m:
-                    try:
-                        obj = json.loads(m.group(0))
-                    except Exception:
-                        obj = None
-            if isinstance(obj, dict) and isinstance(obj.get("prompt"), str) and obj["prompt"].strip():
-                parsed_prompt = obj["prompt"].strip()
-                if isinstance(obj.get("selected_skills"), list):
-                    selected_skills = [
-                        str(x).strip()
-                        for x in obj["selected_skills"]
-                        if str(x).strip() in skill_name_set and str(x).strip().lower() not in blocked_skill_names
-                    ][:5]
-
-            # 结构保底：若模型偷懒压缩成几句话，用其选中的 Skills 重建标准五段式模板
-            if not ("一、" in parsed_prompt and "二、" in parsed_prompt and len(parsed_prompt) >= 200):
-                skill_by_name = {s["name"]: s for s in all_skills}
-                chosen_objs = [skill_by_name[n] for n in selected_skills if n in skill_by_name] or fallback_skills
-                parsed_prompt = build_fallback_dispatch_prompt(
-                    project, agents, lead_agent, objective, att_refs, chosen_objs, channel, scope_meta=scope_meta, plan_mode=plan_mode
+                owned = [node["text"] for node in nodes if node.get("text")
+                         and any(canonical_agent_name(name) == agent for name in node.get("agents") or [])]
+                local_assignments[agent] = ("负责以下选定步骤：" + "；".join(owned)) if owned else (
+                    f"从分工角度核对本次任务的结果与缺漏，并交给 {lead_agent} 汇总。"
+                    if agent != lead_agent else "协调执行、验收各项交付并汇总结果。"
                 )
-            selected_skills = [n for n in selected_skills if n.lower() not in blocked_skill_names]
-            if not parsed_prompt.strip():
-                parsed_prompt = build_fallback_dispatch_prompt(project, agents, lead_agent, objective, att_refs, fallback_skills, channel, scope_meta=scope_meta, plan_mode=plan_mode)
-                selected_skills = [s["name"] for s in fallback_skills]
-            if plan_mode and ("先做 Plan" not in parsed_prompt and "人工审批通过后再正式执行" not in parsed_prompt):
-                plan_banner = "> ⚠️ **【执行约束：Plan 先行模式】**：先做 Plan，人工审批通过后再正式执行；在方案获批前严禁擅自修改文件、提交代码或调用任何产生实际副作用的操作。"
-                lines = parsed_prompt.splitlines()
-                if lines and lines[0].startswith("【任务派单"):
-                    lines.insert(1, "\n" + plan_banner + "\n")
-                    parsed_prompt = "\n".join(lines)
+
+        online = body.get("local") is not True and body.get("online") is True
+        prompt, selected_skills, assignments = fallback, fallback_names, local_assignments
+        model_used, notice = "", ""
+        if online:
+            preferences = onboarding.dispatch_routing_preferences(agents, str(body.get("task_type") or ""), bool(scope_meta))
+            catalog = [{"name": skill["name"], "description": skill["description"][:180]}
+                       for skill in candidate_skills]
+            structure = (
+                "正文仅写「一、核心目标」和「二、必要背景与资料」，包含必要的工作区与附件路径。"
+                if local else
+                "保留「一、核心目标」「二、事务当前状态与背景」「三、工作要求与执行权限」「五、参考原件与附件路径」。"
+                "写成自包含任务包，列出附件与路径。对外发送、付款、正式提交须经用户确认。"
+            )
+            if local:
+                context = fallback.split("\n\n三、关联 Skills", 1)[0]
+            else:
+                before_skills, _, rest = fallback.partition("\n\n四、关联 Skills")
+                _, _, attachments = rest.partition("\n\n五、参考原件与附件路径")
+                context = before_skills + "\n\n五、参考原件与附件路径" + attachments.split("【固定格式回执模板】", 1)[0]
+            meta_prompt = f"""你是个人工作台任务编排助手。仅输出 JSON 对象，包含 prompt（可直接发给助手的任务正文）与 selected_skills（Skill 名称数组）。
+{structure}
+沿用下方任务草案的标题、真实路径与范围边界。只围绕本次目标组织任务，保留附件名称、来源及已有路径；不得编造。
+结合具体任务有机融合已选助手的分工偏好，严禁直接复制或原样搬运偏好原文，也不要单独堆砌「分工偏好」板块。
+从候选中选择 0～4 个确实相关的 Skill，允许为空。手选 Skill 由工作台优先加入。
+关联 Skills、回执模板及卡内权限边界由工作台补齐。正文不重复这些内容，也不要编写 MCP 工具说明或群聊唤醒流程。
+选定助手：{json.dumps(agents, ensure_ascii=False)}。主导助手：{lead_agent}。
+任务草案：
+{context}
+
+本次相关分工依据：
+{json.dumps(preferences, ensure_ascii=False)}
+
+手选 Skills：
+{json.dumps(manual_names, ensure_ascii=False)}
+
+候选 Skills：
+{json.dumps(catalog, ensure_ascii=False)}"""
+            if len(agents) > 1:
+                meta_prompt += ("\n另外返回 assignments 数组，每位已选助手一项（agent 和 task），"
+                                "写清任务与交付物，沿用已选步骤的负责人。")
+            ok, output, provider = call_llm_with_meta(meta_prompt, timeout=110)
+            if ok:
+                cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", output.strip(), flags=re.MULTILINE).strip()
+                try:
+                    obj = json.loads(cleaned)
+                except ValueError:
+                    obj = None
+                rendered = obj.get("prompt") if isinstance(obj, dict) else None
+                rendered = rendered if isinstance(rendered, str) else ""
+                auto = obj.get("selected_skills") if isinstance(obj, dict) else None
+                if isinstance(auto, list):
+                    selected_skills = list(dict.fromkeys([*manual_names, *[
+                        name for name in auto[:4] if isinstance(name, str) and name in candidate_names
+                    ]]))
+                normalized = rendered.replace("\\", "/")
+                required_paths = [project.get("workspace_dir"), *(att["local_path"] for att in att_refs)]
+                # Match section headings and boilerplate at line boundaries so task prose can
+                # mention the same terms without invalidating otherwise usable model output.
+                duplicate_sections = re.search(
+                    r"^[ \t]*(?=#{1,6}[ \t]+|(?:\*\*)?[一二三四五六七八九十]+、)"
+                    r"(?:#{1,6}[ \t]+)?(?:\*\*)?(?:[一二三四五六七八九十]+、[ \t]*)?"
+                    r"(?:建议)?关联 Skills(?:\*\*)?[：:]?[ \t]*$"
+                    r"|^[ \t]*(?:[-*>][ \t]+)?(?:\[回执｜卡片ID：|面向本机 Agent 聊天框"
+                    r"|不得出现群聊\s*@\s*唤醒流程|(?:完成后(?:优先)?通过)?工作台 MCP.*回写)",
+                    rendered, re.I | re.M,
+                )
+                if ("一、" in rendered and "二、" in rendered
+                        and (local or "五、参考原件与附件路径" in rendered)
+                        and not duplicate_sections
+                        and (not scope_meta or all(node["text"].replace("\\", "/") in normalized for node in nodes))
+                        and all(path.replace("\\", "/") in normalized for path in required_paths if path)):
+                    prompt = rendered.strip()
+                    if plan_mode and "人工审批通过后再正式执行" not in prompt:
+                        banner = fallback.split("\n\n")[1]
+                        prompt = banner + "\n\n" + prompt
+                    skill_block = "关联 Skills\n" + dispatch_skill_lines(skill_objects(selected_skills))
+                    writeback = dispatch_writeback(channel, pid, lead_agent, scope_meta, installed)
+                    if local:
+                        permission = "四、权限边界\n- 对外发送、付款、正式提交须先经用户确认。"
+                        prompt = "\n\n".join(filter(None, [prompt, "三、" + skill_block, permission, writeback]))
+                    else:
+                        prompt = prompt.replace("五、参考原件与附件路径",
+                                                "四、" + skill_block + "\n\n五、参考原件与附件路径", 1)
+                        prompt += "\n\n" + writeback
+                    model_used = provider or "LLM"
+                    if isinstance(obj.get("assignments"), list):
+                        assignments = dict(local_assignments)
+                        for row in obj["assignments"]:
+                            if (isinstance(row, dict) and row.get("agent") in agents
+                                    and isinstance(row.get("task"), str) and row["task"].strip()):
+                                assignments[row["agent"]] = row["task"].strip()[:8000]
                 else:
-                    parsed_prompt = plan_banner + "\n\n" + parsed_prompt
-            assignments = {}
-            if isinstance(obj, dict) and isinstance(obj.get("assignments"), list):
-                for row in obj["assignments"]:
-                    if (isinstance(row, dict) and row.get("agent") in agents
-                            and isinstance(row.get("task"), str) and row["task"].strip()):
-                        assignments.setdefault(row["agent"], row["task"].strip()[:8000])
-            self.send_json(200, {
-                "ok": True,
-                "mode": "gemini_cli",
-                "model_used": model_used or "LLM",
-                "matched_skills": selected_skills,
-                "matched_attachments": att_refs,
-                "prompt": parsed_prompt,
-                "assignments": {**local_assignments, **assignments},
-                "plan_mode": plan_mode,
-                "scoped": bool(scope_meta),
-                "scoped_node_ids": scope_meta.get("node_ids", []) if scope_meta else [],
-                "scoped_node_texts": [n.get("text", "") for n in scope_meta.get("nodes", [])] if scope_meta else [],
-            })
-        else:
-            self.send_json(200, {
-                "ok": True,
-                "mode": "fallback",
-                "model_used": "本地标准模板",
-                "matched_skills": [s["name"] for s in fallback_skills],
-                "matched_attachments": att_refs,
-                "prompt": fallback,
-                "assignments": local_assignments,
-                "plan_mode": plan_mode,
-                "scoped": bool(scope_meta),
-                "scoped_node_ids": scope_meta.get("node_ids", []) if scope_meta else [],
-                "scoped_node_texts": [n.get("text", "") for n in scope_meta.get("nodes", [])] if scope_meta else [],
-                "notice": f"主力模型暂不可用，已生成可编辑的本地提示词。",
-            })
+                    notice = "模型结果缺少必要的任务结构或资料，已使用可编辑的本地模板。"
+                    prompt = build_fallback_dispatch_prompt(
+                        project, agents, lead_agent, objective, att_refs, skill_objects(selected_skills), channel,
+                        scope_meta=scope_meta, plan_mode=plan_mode, mcp_installed=installed,
+                    )
+            else:
+                notice = "主力模型暂不可用，已使用可编辑的本地模板。"
+
+        self.send_json(200, {
+            "ok": True,
+            "mode": "gemini_cli" if model_used else "fallback",
+            "model_used": model_used,
+            "matched_skills": selected_skills,
+            "matched_attachments": att_refs,
+            "prompt": prompt,
+            "assignments": assignments,
+            "plan_mode": plan_mode,
+            "scoped": bool(scope_meta),
+            "scoped_node_ids": scope_meta["node_ids"] if scope_meta else [],
+            "scoped_node_texts": [node["text"] for node in nodes] if scope_meta else [],
+            "notice": notice,
+        })
 
     def handle_llm_chat(self, body: Dict[str, Any]) -> None:
         question_raw = body.get("message")
