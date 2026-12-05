@@ -104,7 +104,17 @@ A Dispatch Session that runs one assignment. Retrying a failed assignment may cr
 A transfer of selected results or artifacts to another execution assistant within the same Card Workspace. A scoped Handoff carries forward the Dispatch scope.
 
 **Coordinating Assistant** (编排助手):
-The selected execution assistant that receives a multi-assistant Dispatch first and coordinates assignments and results within its authorized scope. The Coordinating Assistant can also perform an assignment.
+The selected execution assistant that receives a multi-assistant Dispatch first and coordinates assignments and results within its authorized scope. It writes an execution instruction for each assignment it starts, and can also perform an assignment.
+
+**Coordinator Instruction** (编排指令):
+The instruction a Coordinating Assistant writes for one assignment, describing how that execution assistant should do the work and what it should deliver. An assignment does not start without one.
+_Avoid_: Forwarded assignment, task copy
+
+**Coordinator Plan** (编排计划):
+The covering set of Coordinator Instructions for every assignment, written before any execution assistant starts when the user chooses the plan-first option. Assignments start only after the user approves or edits the plan.
+
+**Original Dispatch Prompt** (原派单提示词全文):
+The full prompt the workbench generates for a Dispatch before coordination begins. Each worker turn carries it as background, after that assignment's Coordinator Instruction.
 
 **Wave**:
 An ordered set of stages that advances after the Steward reviews each stage's outcomes. A failed worker or Steward stops the Wave at `awaiting_retry`; retrying reruns only the current stage.
