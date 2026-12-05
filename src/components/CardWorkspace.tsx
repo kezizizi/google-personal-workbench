@@ -5,7 +5,7 @@ import { cardStates, dateOf, dateRangeLabel, lines, type Graph, type Overview, t
 import { ActionGraph } from "./ActionGraph";
 import { Dispatch, WavePanel } from "./Dispatch";
 import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea } from "./ui/controls";
-import { Dialog } from "./ui/overlays";
+import { Dialog, Tabs } from "./ui/overlays";
 import { useToast } from "./ui/toast";
 import { Field, Notice, Status, useAction } from "./shared";
 
@@ -39,10 +39,12 @@ const emptyGraph: Graph = { version: 1, nodes: [], edges: [] };
 
 interface CardWorkspaceProps {
   card: Project; overview: Overview; sessions: Session[]; waves: Wave[]; terminal?: Session;
+  selectedAssistantKeys?: string[];
+  openDesk: (id: string, sessionId?: string) => void;
   openTerminal: (session: Session | undefined) => void; dispatchFirst?: boolean; pinned: boolean; pinDisabled: boolean;
   onPin: (checked: boolean) => void; refresh: () => Promise<void>; refreshDispatch: () => Promise<void>; close: () => void;
 }
-export function CardWorkspace({ card, overview, sessions, waves, terminal, openTerminal, dispatchFirst, pinned, pinDisabled,
+export function CardWorkspace({ card, overview, sessions, waves, terminal, selectedAssistantKeys, openDesk, openTerminal, dispatchFirst, pinned, pinDisabled,
   onPin, refresh, refreshDispatch, close }: CardWorkspaceProps) {
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [workspaceError, setWorkspaceError] = useState("");
@@ -51,6 +53,8 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
   const [draft, setDraft] = useState(() => draftFrom(card));
   const [edited, setEdited] = useState<Partial<Draft>>({});
   const [selected, setSelected] = useState<string[]>([]);
+  const [view, setView] = useState(dispatchFirst ? "workspace" : "graph");
+  const selectedAssistants = overview.agent_catalog.filter(agent => agent.settings_key && selectedAssistantKeys?.includes(agent.settings_key));
   const [graph, setGraph] = useState<Graph>(card.action_graph || emptyGraph);
   const [saving, setSaving] = useState(false);
   const [graphError, setGraphError] = useState("");
@@ -85,8 +89,9 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
     setGraph(graphRef.current);
   }, [card.action_graph, saving]);
   useEffect(() => {
-    if (dispatchFirst) document.getElementById("dispatch-panel")?.scrollIntoView({ block: "center" });
+    if (dispatchFirst) setView("workspace");
   }, [dispatchFirst]);
+  useEffect(() => { if (currentSession) setView("workspace"); }, [currentSession?.session_id]);
 
   function saveGraph(change: (graph: Graph) => Graph) {
     const next = change(graphRef.current);
@@ -181,12 +186,15 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
     <div className="grid gap-3.5 sm:grid-cols-2">{summary.map(([key, label, Icon]) => <Field key={key} label={label} icon={<Icon className="size-3.5 text-primary/80" />}>
       <Textarea className="min-h-[152px] text-[15px]" rows={5} value={values[key]} onChange={event => set(key, event.target.value)} />
     </Field>)}</div>
-    <ActionGraph graph={graph} agents={overview.agent_catalog} selected={selected} select={setSelected} save={saveGraph} saving={saving} />
-    {graphError && <Notice error>{graphError}</Notice>}
+    <Tabs value={view} onChange={setView} items={[{ value: "graph", label: "行动图" }, { value: "workspace", label: "工作区" }]}>
+      {view === "graph" ? <div className="grid gap-3">
+        <ActionGraph graph={graph} agents={selectedAssistants} selected={selected} select={setSelected} save={saveGraph} saving={saving} dispatch={() => setView("workspace")} />
+        {graphError && <Notice error>{graphError}</Notice>}
+      </div> : <div className="grid gap-3">
     <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-3.5">
       <div className="flex flex-wrap items-end gap-2">
         <div className="min-w-[220px] flex-1">
-          <Field label="工作区路径" icon={<FolderOpen className="size-3.5 text-primary/80" />}>
+          <Field label="执行目录" icon={<FolderOpen className="size-3.5 text-primary/80" />}>
             <Input value={values.workspace_dir} placeholder="选择或输入本机绝对目录路径（派单给本机助手时必填）"
               onChange={event => { set("workspace_dir", event.target.value); setWorkspaceNotice(""); setWorkspaceError(""); }} />
           </Field>
@@ -220,14 +228,16 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, openT
       {workspaceError && <Notice error>{workspaceError}</Notice>}
       {workspaceNotice && <p className="text-xs text-accent-foreground">{workspaceNotice}</p>}
     </div>
-    <Dispatch card={{ ...card, workspace_dir: values.workspace_dir }} graph={graph} selected={selected} agents={overview.agent_catalog}
-      initialAdapters={overview.dispatch_adapters} beforeDispatch={beforeDispatch} openTerminal={openTerminal} reload={reloadDispatch} />
+    <Dispatch card={{ ...card, workspace_dir: values.workspace_dir }} graph={graph} selected={selected} agents={selectedAssistants}
+      initialAdapters={overview.dispatch_adapters} modelConfigured={overview.model_configured}
+      beforeDispatch={beforeDispatch} openTerminal={session => openDesk(card.id, session.session_id)} reload={reloadDispatch} />
+    <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => openDesk(card.id)}>打开派单工作台</Button>
     {currentSession && <><div className="flex justify-end"><Button variant="ghost" size="sm" onClick={() => openTerminal(undefined)}>收起终端</Button></div>
       <Suspense fallback={<Notice>正在载入终端…</Notice>}><SessionTerminal key={currentSession.session_id} session={currentSession} projectId={card.id} reload={reloadDispatch} /></Suspense></>}
-    {!currentSession && sessions.some(item => item.project_id === card.id) && <div className="flex flex-wrap gap-2">{sessions.filter(item => item.project_id === card.id).slice(0, 5).map(item =>
-      <Button size="sm" variant="secondary" key={item.session_id} onClick={() => openTerminal(item)}>{item.agent} · 第 {item.turn_index} 轮</Button>)}</div>}
-    <WavePanel card={card} agents={overview.agent_catalog} waves={waves.filter(wave => wave.project_id === card.id)} sessions={sessions}
+    <WavePanel card={card} agents={selectedAssistants} waves={waves.filter(wave => wave.project_id === card.id)} sessions={sessions}
       setTerminal={openTerminal} reload={reloadDispatch} beforeDispatch={beforeDispatch} selected={selected} />
+      </div>}
+    </Tabs>
     <Separator />
     <div className="flex flex-wrap items-center gap-2">
       <Button variant="secondary" size="sm" aria-expanded={progressOpen} onClick={() => setProgressOpen(!progressOpen)}>

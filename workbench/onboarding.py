@@ -913,6 +913,8 @@ def save_step(step, body):
             model = str(row.get("model", "")).strip()[:100]
             routing[kind] = {"agent": agents[0] if agents else "手动选择",
                              "agents": agents, "model": model}
+            if isinstance(row.get("instruction"), str):
+                routing[kind]["instruction"] = row["instruction"].strip()[:1000]
         routing["_roles"] = {kind: name for kind, name in roles.items() if kind not in ROLES}
         routing["_disabled_tasks"] = [kind for kind in (body.get("disabled_tasks") or [])
                                       if isinstance(kind, str) and kind in ROLES]
@@ -933,6 +935,11 @@ def save_step(step, body):
                         routing[kind] = previous[kind]
                 if previous.get("_roles"):
                     routing["_roles"] = {**previous["_roles"], **routing["_roles"]}
+                    for kind in previous["_roles"].keys() - matrix.keys():
+                        if kind in previous:
+                            routing[kind] = previous[kind]
+                if "disabled_tasks" not in body:
+                    routing["_disabled_tasks"] = previous.get("_disabled_tasks", [])
             atomic_write_json(ROUTING, routing)
             update_settings(step=3, tools=selected, builtin_provider=builtin, builtin_model=model, **changes)
         return {}
@@ -1029,8 +1036,10 @@ def routing_all():
         if not agents and row.get("agent") and row.get("agent") != "手动选择":
             agents = [row["agent"]]
         model = row.get("model")
+        instruction = row.get("instruction")
         if agents:
-            lines.append(f"- {label}：{'、'.join(agents)}" + (f"；模型 {model}" if model else ""))
+            lines.append(f"- {label}：{'、'.join(agents)}" + (f"；模型 {model}" if model else "")
+                         + (f"；{instruction}" if instruction else ""))
         elif model:
             lines.append(f"- {label}：模型 {model}")
     return "\n".join(lines)
