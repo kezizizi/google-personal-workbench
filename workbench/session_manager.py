@@ -16,6 +16,7 @@ import uuid
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 
 from agent_catalog import (
@@ -26,6 +27,7 @@ from agent_catalog import (
     resolve_agent_options,
 )
 from artifact_discovery import diff_workspace_artifacts, take_workspace_snapshot, validate_workspace
+from assistant_accounts import AssistantAccounts, MANAGED_FLAGS
 from config import DATA_DIR, LOGGER, PORT, TEST_MODE, workbench_now
 from dispatch_adapters import (
     _resolve_cli_binary,
@@ -233,6 +235,55 @@ def _native_argv(argv):
     return [runtime, str(target), *argv[1:]]
 
 
+def _assistant_command(agent):
+    _, executable = _resolve_cli_binary(agent, structured=True)
+    if not executable:
+        raise FileNotFoundError(f"{agent} CLI 未安装")
+    return _native_argv([executable])
+
+
+def _account_admission(method):
+    @wraps(method)
+    def admitted(self, *args, **kwargs):
+        with self.accounts.lock:
+            return method(self, *args, **kwargs)
+    return admitted
+
+
+_ADMISSION_ATTEMPTS = 5
+
+# Assistants whose launch options are checked against the active account rather
+# than the Agent Catalog. Their reading is what must happen before admission.
+_ACCOUNT_AGENTS = {"Codex", "Antigravity"}
+
+
+@contextmanager
+def _launch_admission(manager, agent, needs_provider=True):
+    """Hold admission for one launch without probing a provider inside it.
+
+    The lock serializes a launch against an account switch. Deciding *what* the
+    active account may run needs a provider reading, and that reading can block
+    for seconds, so it happens before the lock. The account is re-read once the
+    lock is held: a switch that landed in between sends us back to re-read the
+    new account rather than validating inside the lock.
+    """
+    accounts = manager.accounts
+    for _ in range(_ADMISSION_ATTEMPTS):
+        with accounts.lock:
+            account = accounts.active(agent)
+        if needs_provider:
+            accounts.warm(agent, account)
+        accounts.lock.acquire()
+        if accounts.active(agent) == account:
+            try:
+                yield account
+            finally:
+                accounts.lock.release()
+            return
+        accounts.lock.release()
+    raise RuntimeError("账号正在切换，请稍后重试")
+
+
 @dataclass
 class DispatchSession:
     """Persisted session metadata and its process state in this manager."""
@@ -324,7 +375,64 @@ class SessionManager:
         self._closed = threading.Event()
         self._sessions = {}
         self._subscribers = []
+        self.accounts = AssistantAccounts(self.root.parent.parent, _assistant_command)
         self._recover()
+
+    def needs_provider_read(self, agent, *, custom=False):
+        """Whether launching this assistant consults the active account.
+
+        This is deliberately the same predicate `validate_options` switches on,
+        so a launch that will not read the provider never pays for a reading.
+        """
+        return not custom and agent in _ACCOUNT_AGENTS and not TEST_MODE
+
+    def launch_admission(self, agent, *, needs_provider=True):
+        """Admission for one launch; provider state is read before the lock."""
+        return _launch_admission(self, agent, needs_provider)
+
+    def validate_options_cached(self, agent, model, effort, *, structured=False):
+        """Validate against a reading already taken for the active account."""
+        return self.validate_options(agent, model, effort, structured=structured, cached=True)
+
+    def validate_options(self, agent, model, effort, *, structured=False, custom=False, cached=False):
+        if self.needs_provider_read(agent, custom=custom):
+            model, effort = str(model or "").strip(), str(effort or "").strip()
+            account = self.accounts.active(agent)
+            if cached:
+                self.accounts.validate_cached(agent, account, model, effort)
+            else:
+                self.accounts.validate(agent, account, model, effort)
+            return model, effort
+        return resolve_agent_options(agent, model, effort, structured=structured)
+
+    # The switch reads the target account while holding admission on purpose:
+    # the affected runs must be frozen before the target is verified, or a run
+    # admitted in between would escape the stop set. Unlike a launch, this probe
+    # is the switch itself, so it belongs inside the lock.
+    @_account_admission
+    def switch_account(self, account, confirmed=None):
+        self._check_launch_allowed()
+        if account not in self.accounts.document["accounts"]:
+            raise KeyError(account)
+        affected = [[row["session_id"], row["turn_index"]]
+                    for row in self.list_sessions()
+                    if row["agent"] == "Codex" and (row["state"] in _ACTIVE or row.get("orphaned"))]
+        affected.extend([key, 0] for key in self.accounts.direct_runs())
+        before = self.accounts.active("Codex")
+        preview = {"active": before, "account": account, "affected": affected}
+        if confirmed != preview:
+            return {"switched": False, **preview}
+        if before != account:
+            status = self.accounts.status("Codex", account, refresh=True)
+            if not status.get("identity"):
+                raise ValueError("请先完成目标账号的 Codex 浏览器登录")
+            for session_id, turn in affected:
+                if turn == 0:
+                    self.accounts.stop_direct_run(session_id)
+                else:
+                    self.stop_session_for_retry(session_id)
+            self.accounts.activate(account, status["identity"])
+        return {"switched": True, **preview, "active": account}
 
     def _recover(self):
         for folder in self.root.glob("*/meta.json"):
@@ -558,73 +666,77 @@ class SessionManager:
         agent = canonical_agent_name(agent)
         if conversation and (mode != "headless" or agent not in CHAT_AGENTS):
             raise ValueError("此助手不支持卡内会话")
-        model, effort = resolve_agent_options(agent, model, effort)
-        session_id = uuid.uuid4().hex
-        session_dir = self.root / session_id
-        launch_args = []
-        if argv is None:
-            command, resume_args = pty_metadata(agent)
-            executable = shutil.which(command[0]) if command and mode == "pty" else None
-            if not executable:
-                _, executable = _resolve_cli_binary(agent, structured=conversation)
-            if not executable:
-                if conversation:
-                    raise ValueError(f"找不到 {agent} 的本地程序，请检查安装。")
-                raise FileNotFoundError(f"No executable for {agent}")
-            argv = [executable]
-            use_adapter = mode == "headless"
-            if mode == "pty":
-                launch_args = agent_option_args(agent, model, effort, mode="pty")
-                inserted_flags = False
-                for arg in command[1:]:
-                    if arg == "{prompt}" and not inserted_flags:
+        needs_provider = self.needs_provider_read(agent, custom=argv is not None)
+        with _launch_admission(self, agent, needs_provider) as account:
+            model, effort = self.validate_options(agent, model, effort, structured=conversation,
+                                                  custom=argv is not None, cached=True)
+            session_id = uuid.uuid4().hex
+            session_dir = self.root / session_id
+            launch_args = []
+            if argv is None:
+                command, resume_args = pty_metadata(agent)
+                executable = shutil.which(command[0]) if command and mode == "pty" else None
+                if not executable:
+                    _, executable = _resolve_cli_binary(agent, structured=conversation)
+                if not executable:
+                    if conversation:
+                        raise ValueError(f"找不到 {agent} 的本地程序，请检查安装。")
+                    raise FileNotFoundError(f"No executable for {agent}")
+                argv = [executable]
+                use_adapter = mode == "headless"
+                if mode == "pty":
+                    launch_args = agent_option_args(agent, model, effort, mode="pty")
+                    inserted_flags = False
+                    for arg in command[1:]:
+                        if arg == "{prompt}" and not inserted_flags:
+                            argv.extend(launch_args)
+                            inserted_flags = True
+                        if arg == "{prompt}" and not (prompt or plan_mode):
+                            continue
+                        argv.append(arg)
+                    if not inserted_flags:
                         argv.extend(launch_args)
-                        inserted_flags = True
-                    if arg == "{prompt}" and not (prompt or plan_mode):
-                        continue
-                    argv.append(arg)
-                if not inserted_flags:
-                    argv.extend(launch_args)
-                if resume_args and resume_argv is None:
-                    resume_argv = [executable, *launch_args, *resume_args]
-        else:
-            if not argv:
-                raise ValueError("argv must contain an executable")
-            use_adapter = False
-        active_workspace = self._isolate(workspace, session_id) if isolate_worktree else workspace
-        session = DispatchSession(session_dir, {
-            "session_id": session_id, "agent": agent, "mode": mode,
-            "workspace_dir": str(active_workspace), "source_workspace_dir": str(workspace),
-            "project_id": project_id, "node_ids": list(node_ids),
-            "isolate_worktree": isolate_worktree, "state": "running",
-            "turn_index": 0, "created_at": _now(), "native_session_id": None,
-            "receipts": {}, "artifacts": [], "argv": list(argv),
-            "resume_argv": list(resume_argv or ()), "plan_args": list(plan_args),
-            "launch_args": list(launch_args), "model": model, "effort": effort,
-            "closed": False, "use_adapter": use_adapter, "last_summary": "",
-            "turn_log_offset": 0,
-        }, env=None if env is None else dict(env))
-        if conversation:
-            session.meta["conversation"] = []
-            session.meta.update(scope_context=scope_context, execution_read_only=execution_read_only)
-        if coordination_id:
-            session.meta["coordination_id"] = coordination_id
-        if project_name:
-            session.meta["project_name"] = project_name
-        with session.lock:
-            with self._lock:
-                self._check_launch_allowed()
-                self._sessions[session_id] = session
-            try:
-                session_dir.mkdir(parents=True, exist_ok=False)
-                session.log.touch()
-                self._begin_turn(session, prompt, plan_mode, prompt_author)
-            except BaseException:
+                    if resume_args and resume_argv is None:
+                        resume_argv = [executable, *launch_args, *resume_args]
+            else:
+                if not argv:
+                    raise ValueError("argv must contain an executable")
+                use_adapter = False
+            active_workspace = self._isolate(workspace, session_id) if isolate_worktree else workspace
+            session = DispatchSession(session_dir, {
+                "session_id": session_id, "agent": agent, "mode": mode,
+                "workspace_dir": str(active_workspace), "source_workspace_dir": str(workspace),
+                "project_id": project_id, "node_ids": list(node_ids),
+                "isolate_worktree": isolate_worktree, "state": "running",
+                "turn_index": 0, "created_at": _now(), "native_session_id": None,
+                "receipts": {}, "artifacts": [], "argv": list(argv),
+                "resume_argv": list(resume_argv or ()), "plan_args": list(plan_args),
+                "launch_args": list(launch_args), "model": model, "effort": effort,
+                "assistant_account": account,
+                "closed": False, "use_adapter": use_adapter, "last_summary": "",
+                "turn_log_offset": 0,
+            }, env=None if env is None else dict(env))
+            if conversation:
+                session.meta["conversation"] = []
+                session.meta.update(scope_context=scope_context, execution_read_only=execution_read_only)
+            if coordination_id:
+                session.meta["coordination_id"] = coordination_id
+            if project_name:
+                session.meta["project_name"] = project_name
+            with session.lock:
                 with self._lock:
-                    self._sessions.pop(session_id)
-                raise
-            self._launch(session, resume=False)
-            return self._session_snapshot(session)
+                    self._check_launch_allowed()
+                    self._sessions[session_id] = session
+                try:
+                    session_dir.mkdir(parents=True, exist_ok=False)
+                    session.log.touch()
+                    self._begin_turn(session, prompt, plan_mode, prompt_author)
+                except BaseException:
+                    with self._lock:
+                        self._sessions.pop(session_id)
+                    raise
+                self._launch(session, resume=False)
+                return self._session_snapshot(session)
 
     def _begin_turn(self, session, prompt, plan_mode, prompt_author=None):
         meta = session.meta
@@ -707,13 +819,14 @@ class SessionManager:
         meta = session.meta
         try:
             argv, stdin = self._command(session, resume)
-            env = dict(os.environ if session.env is None else session.env)
+            account = meta.get("assistant_account", "")
+            env = self.accounts.environment(meta["agent"], account, session.env)
+            if meta["agent"] == "Codex" and account:
+                command_length = len(_native_argv(meta["argv"][:1]))
+                argv[command_length:command_length] = MANAGED_FLAGS
             env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
             if "conversation" in meta and meta["agent"] == "DeepSeek":
                 _load_dsh_credential_refs(env)
-            if "conversation" in meta and meta["agent"] == "Antigravity" and os.name == "nt":
-                if profile := env.get("WORKBENCH_AGY_USERPROFILE"):
-                    env["USERPROFILE"] = profile
             if meta["mode"] == "pty":
                 process = PtyProcess.spawn(argv, meta["workspace_dir"], env)
                 run = _Run(process, pty=True)
@@ -993,16 +1106,27 @@ class SessionManager:
         self._save(session)
         self._emit(session, "state", state=session.meta["state"], exit_code=session.meta.get("exit_code"))
 
-    def continue_session(self, session_id, prompt, plan_mode=False, *, prompt_author=None):
+    def continue_session(self, session_id, prompt, plan_mode=False, *, prompt_author=None, options=None):
         """Start another turn on a ready PTY or relaunch the native conversation."""
         self._check_launch_allowed()
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("A continuation requires a prompt")
+        meta = self._find(session_id).meta
+        agent = meta["agent"]
+        needs_provider = self.needs_provider_read(agent, custom=not meta.get("use_adapter"))
+        with _launch_admission(self, agent, needs_provider) as account:
+            return self._continue_admitted(session_id, prompt, plan_mode, account,
+                                           prompt_author=prompt_author, options=options)
+
+    def _continue_admitted(self, session_id, prompt, plan_mode, account, *, prompt_author, options):
         session = self._find(session_id)
         with session.lock:
             self._check_launch_allowed()
             if session.meta.get("closed") or session.meta.get("state") == "closed":
                 raise RuntimeError("Dispatch session is closed")
+            agent = session.meta["agent"]
+            if session.meta.get("assistant_account", "") != account:
+                raise ValueError("已切换全局账号，请确认历史内容后另开续聊")
             if session.meta.get("orphaned"):
                 raise RuntimeError(
                     "Dispatch session has an orphaned process; retry cancel or clean up the "
@@ -1020,7 +1144,20 @@ class SessionManager:
                 self._observe(session)
             else:
                 self._command(session, resume=True)
-            self._begin_turn(session, prompt, plan_mode, prompt_author)
+            if options is not None and ("conversation" not in session.meta or live):
+                raise ValueError("当前会话无法更改模型")
+            previous = session.meta.get("model"), session.meta.get("effort")
+            model, effort = self.validate_options(
+                agent, *(options if options is not None else previous),
+                structured="conversation" in session.meta, custom=not session.meta.get("use_adapter"),
+                cached=True,
+            )
+            session.meta.update(model=model, effort=effort)
+            try:
+                self._begin_turn(session, prompt, plan_mode, prompt_author)
+            except BaseException:
+                session.meta.update(model=previous[0], effort=previous[1])
+                raise
             if live:
                 self._emit(session, "state", state="running")
                 threading.Thread(

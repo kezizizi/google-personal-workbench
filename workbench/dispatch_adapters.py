@@ -12,7 +12,9 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
 import config
@@ -420,6 +422,8 @@ def _run_local_cli_worker(
     project_id: str = "",
     node_ids=(),
     actor: str = "Agent",
+    environment=None,
+    run=None,
 ) -> None:
     started = workbench_now().isoformat(timespec="seconds")
     _write_run_state(dispatch_id, {
@@ -427,23 +431,22 @@ def _run_local_cli_worker(
         "started_at": started, "finished_at": "", "exit_code": None, "output": "", "error": "",
     })
     try:
-        env = os.environ.copy()
+        env = os.environ.copy() if environment is None else environment.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
         options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
                    else {"start_new_session": True})
-        proc = subprocess.Popen(
-            cmd,
-            cwd=workspace_dir,
-            stdin=subprocess.PIPE if stdin_text is not None else None,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            **options,
-        )
+        with (run.lock if run else nullcontext()):
+            if run and run.interrupted:
+                return
+            proc = subprocess.Popen(
+                cmd, cwd=workspace_dir, env=env,
+                stdin=subprocess.PIPE if stdin_text is not None else None,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace", **options,
+            )
+            if run:
+                run.process = proc
         try:
             out, err = proc.communicate(input=stdin_text, timeout=timeout)
             rc = proc.returncode
@@ -467,11 +470,11 @@ def _run_local_cli_worker(
                     out, err = "", "timed-out process tree did not exit"
             rc = 124
         combined = (out or "").strip() or (err or "").strip()
-        state = "done" if rc == 0 else "failed"
+        state = "interrupted" if run and run.interrupted else "done" if rc == 0 else "failed"
         receipt = parse_dispatch_receipt(combined)
         reconciliation = {"status": "skipped", "reason": "no structured receipt",
                           "ignored": [], "updated_nodes": []}
-        if receipt and project_id:
+        if receipt and project_id and state != "interrupted":
             try:
                 reconciliation = reconcile_dispatch_receipt(
                     project_id, receipt, selected_node_ids=node_ids,
@@ -508,9 +511,36 @@ def _run_local_cli_worker(
             "output": "",
             "error": str(exc)[:500],
         })
+    finally:
+        if run:
+            try:
+                if run.interrupted and run.process is None:
+                    _write_run_state(dispatch_id, {
+                        "dispatch_id": dispatch_id, "adapter": "local_cli", "state": "interrupted",
+                        "started_at": started, "finished_at": workbench_now().isoformat(timespec="seconds"),
+                        "output": "", "error": "",
+                    })
+            finally:
+                run.finished.set()
 
 
-def send_local_cli_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+def resolve_local_target(body: Dict[str, Any]) -> str:
+    """Name the assistant a local-CLI dispatch would run, without side effects."""
+    requested = resolve_local_agents(body)
+    lead = canonical_agent_name(str(body.get("lead_agent") or "").strip())
+    return lead or (requested[0] if requested else "")
+
+
+def resolve_local_agents(body: Dict[str, Any]) -> list:
+    """Canonical names of every assistant a local-CLI dispatch names."""
+    agents = body.get("agents", [])
+    if not isinstance(agents, list):
+        agents = []
+    return [canonical_agent_name(str(a).strip())
+            for a in agents if isinstance(a, str) and str(a).strip()]
+
+
+def send_local_cli_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[str, Any]]:
     """Launch a local CLI assistant directly."""
     prompt = body.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
@@ -522,15 +552,15 @@ def send_local_cli_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     if TEST_MODE:
         return 403, {"error": "隔离测试实例禁用本机 CLI 派单"}
 
-    lead = canonical_agent_name(str(body.get("lead_agent") or "").strip())
-    requested = [canonical_agent_name(str(a).strip()) for a in agents if str(a).strip()]
-    target = lead or (requested[0] if requested else "")
+    target = resolve_local_target(body)
     if not target or target not in LOCAL_AGENTS:
         return 400, {"error": f"目标助手「{target or '未指定'}」不支持本机 CLI 直发，请改选本机助手或复制任务包。"}
+    requested = resolve_local_agents(body)
 
     try:
-        model, effort = resolve_agent_options(target, body.get("model"), body.get("effort"))
-    except ValueError as exc:
+        validate = sessions.validate_options_cached if sessions else resolve_agent_options
+        model, effort = validate(target, body.get("model"), body.get("effort"))
+    except (ValueError, RuntimeError) as exc:
         return 400, {"error": str(exc)}
 
     cmd_name, bin_path = _resolve_cli_binary(target)
@@ -557,6 +587,17 @@ def send_local_cli_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     dispatch_id = f"DSP-{int(time.time() * 1000) % 10000000}-{uuid.uuid4().hex[:4]}"
     envelope = _write_envelope(dispatch_id, prompt, ws_dir, project_id=pid)
     cmd, stdin_text = build_local_cli_command(target, bin_path, ws_dir, prompt, envelope, model=model, effort=effort)
+    run = environment = None
+    if sessions:
+        from assistant_accounts import MANAGED_FLAGS
+        from session_manager import _native_argv
+
+        account = sessions.accounts.active(target)
+        environment = sessions.accounts.environment(target, account)
+        try:
+            cmd = _native_argv([cmd[0], *MANAGED_FLAGS, *cmd[1:]] if account else cmd)
+        except (ValueError, OSError) as exc:
+            return 400, {"error": str(exc)}
 
     rec = record_dispatch_history(
         {
@@ -585,6 +626,14 @@ def send_local_cli_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         "started_at": workbench_now().isoformat(timespec="seconds"), "finished_at": "",
         "exit_code": None, "output": "", "error": "",
     })
+    if sessions and target == "Codex":
+        runs = sessions.accounts.runs
+        for key in list(runs):
+            if runs[key].finished.is_set():
+                del runs[key]
+        run = SimpleNamespace(lock=threading.Lock(), process=None, interrupted=False,
+                              finished=threading.Event(), terminate=_terminate_cli_tree)
+        runs[dispatch_id] = run
     threading.Thread(
         target=_run_local_cli_worker,
         args=(dispatch_id, cmd, stdin_text, ws_dir),
@@ -592,6 +641,8 @@ def send_local_cli_dispatch(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
             "project_id": rec.get("project_id") or "",
             "node_ids": rec.get("selected_node_ids") or (),
             "actor": target,
+            "environment": environment,
+            "run": run,
         },
         daemon=True,
     ).start()
@@ -651,7 +702,7 @@ def build_deeplink_envelope(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     }
 
 
-def dispatch_unified(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+def dispatch_unified(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[str, Any]]:
     """Route a dispatch request through the selected DispatchAdapter with client_key idempotency."""
     channel = str(body.get("channel") or "local_cli").strip()
     client_key = str(body.get("client_key") or "").strip()
@@ -661,7 +712,12 @@ def dispatch_unified(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         return 200, cached
 
     if channel == "local_cli":
-        status, payload = send_local_cli_dispatch(body)
+        target = resolve_local_target(body) if sessions else ""
+        if sessions and target in LOCAL_AGENTS:
+            with sessions.launch_admission(target, needs_provider=sessions.needs_provider_read(target)):
+                status, payload = send_local_cli_dispatch(body, sessions)
+        else:
+            status, payload = send_local_cli_dispatch(body, sessions)
     elif channel in {"direct_chat", "deeplink"}:
         status, payload = build_deeplink_envelope(body)
     else:
