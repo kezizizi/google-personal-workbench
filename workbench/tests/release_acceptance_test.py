@@ -354,7 +354,7 @@ def verify_optional_integrations(root):
             self.wfile.write(payload)
 
     import server
-    fixture_log = root / "data/inbox/wechat/fixture_wechat_raw.md"
+    fixture_log = server.WECHAT_DIR / "fixture_wechat_raw.md"
     fixture_log.write_text("Synthetic inbox: schedule a fixture task on Jan 2.", encoding="utf-8")
     onboarding.update_settings(wechat=True, wechat_automation=True, wechat_schedule_mode="fixed_times",
                                wechat_fixed_times=["09:00", "18:00"], brief_mode="wechat")
@@ -392,7 +392,7 @@ def verify_optional_integrations(root):
     candidates = json.loads(server.wechat_proposals_path(fixture_log).read_text(encoding="utf-8"))
     assert candidates["proposals"][0]["summary"] == "Fixture task"
     assert any("Fixture daily briefing" in path.read_text(encoding="utf-8")
-               for path in (root / "data/briefs").glob("*_human.md"))
+               for path in server.BRIEFS_DIR.glob("*_human.md"))
     onboarding.update_settings(wechat=False, wechat_automation=False)
     print("PORTABLE_SCHEDULER_AND_OPENAI_PROTOCOL_OK", flush=True)
 
