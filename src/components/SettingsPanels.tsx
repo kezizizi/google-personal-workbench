@@ -9,6 +9,7 @@ import { Tabs } from "./ui/overlays";
 import { useToast } from "./ui/toast";
 import { Field, Notice, useAction } from "./shared";
 import { WechatSessionRules } from "./WechatSessionRules";
+import { AssistantAccountSettings } from "./AssistantAccounts";
 
 const tabs = [{ value: "messages", label: "消息来源" }, { value: "ai", label: "AI 与分工" },
   { value: "google", label: "Google 与同步" }, { value: "tools", label: "本机工具与技能" },
@@ -377,6 +378,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
         <Button variant="secondary" disabled={action.busy} onClick={() => void post("setup/install-wechat-collector", {}, true)}>安装采集工具</Button></div>
       </>}
       {tab === "ai" && <div className="grid gap-4">
+        <AssistantAccountSettings refresh={refresh} />
         <section className="grid gap-3 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-4">
           <div className="grid gap-0.5">
             <h3 className="text-sm font-semibold text-foreground">外部派单与协作助手</h3>

@@ -319,6 +319,18 @@ SMOKE_TEST_ALL_PASSED
 
 > 未定论的一点，如实记下，别当成结论：任务书里说"默认解释器 3.9 会中途失败、换 3.12 才通过"。**本机实测复现不出来**——3.9 在四个条件齐备时同样全绿（服务与测试脚本都用 3.9 也全绿），两个解释器解析 `TEST_MODE` / `WECHAT_DIR` 的结果逐字相同。实测复现出来的"中途失败"只有一个原因：**终端 2 少设了 `WORKBENCH_MODE=test`**，会在第 7 项挂（换哪个解释器都一样）。所以这条按"跟着仓库里其它命令统一用 `python3.12`"执行，但**不要把失败归因于解释器版本**，先查那四个条件。
 
+### 跑助手账号切换自测
+
+`workbench/tests/assistant_account_switch_test.py` 不需要起服务，也不调用真实 Codex/Antigravity：它用生产语义在临时数据目录里建会话，把 provider 探测替换成固定返回，因此不会碰正式数据、不会消耗额度。**必须带 `WORKBENCH_MODE=production`**（`TEST_MODE` 会禁掉本机进程），并给一个一次性的数据目录：
+
+```powershell
+$env:WORKBENCH_MODE     = "production"
+$env:WORKBENCH_DATA_DIR = "$env:TEMP\wb-switch-check"
+python3.12 workbench/tests/assistant_account_switch_test.py
+```
+
+逐项打印，末行是 `FAILURES: none`，退出码 0 即通过。它守的是切换契约本身：没有确认时不切换、受影响清单（会话 ID + 回合号）变化后旧确认失效、目标账号核实不了时先报错且不停任何运行、确认后中断在跑的会话并保留已有输出、新会话绑定新账号、旧账号的会话拒绝续接、直发运行记为 `interrupted` 且保留输出、以及 provider 探测不占用回合准入锁。
+
 ### 合并后重启正式实例
 
 从主目录执行，确认接口返回 `mode: production`，再检查改动涉及的功能：

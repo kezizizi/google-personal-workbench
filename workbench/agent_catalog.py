@@ -92,6 +92,11 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "cli_commands": ["antigravity", "agy"],
         "structured_chat_commands": ["agy"],
         "structured_chat": True,
+        # `agy --model <slug>` selects a model for the session; `agy models`
+        # lists the slugs the signed-in account may use. The slug already
+        # encodes the reasoning variant, so no separate effort flag is offered.
+        "structured_model_supported": True,
+        "headless_model_args": ["--model", "{model}"],
         "models": [],
         "default_model": "",
         "efforts": [],
@@ -110,6 +115,7 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "cli_commands": ["dsh-tui", "dsh"],
         "structured_chat": True,
         "models": ["deepseek-v4-pro", "deepseek-v4-flash"],
+        "structured_model_supported": False,
         "default_model": "",
         "efforts": [],
         "default_effort": "",
@@ -299,28 +305,40 @@ def agent_option_choices(agent) -> Dict[str, Any]:
 
 
 def selectable_models(item):
+    return selectable_model_options(item)[0]
+
+
+def selectable_model_options(item):
     defaults = item.get("models") or []
     if item.get("id") != "codex":
-        return list(defaults)
+        return list(defaults), {}
     # Codex refreshes this list in its own CLI. Only consume public model slugs.
     path = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
     try:
         if path.stat().st_size > 2_000_000:
-            return list(defaults)
+            return list(defaults), {}
         models = json.loads(path.read_text(encoding="utf-8")).get("models", [])
-        slugs = [
-            model["slug"] for model in models
-            if isinstance(model, dict) and model.get("visibility") == "list"
-            and isinstance(model.get("slug"), str)
-            and re.fullmatch(r"gpt-[a-z0-9.-]{1,95}", model["slug"])
-            and model["slug"] != "gpt-6.2-sol"
-        ]
+        choices = {}
+        for model in models:
+            if not isinstance(model, dict) or model.get("visibility") != "list":
+                continue
+            slug = model.get("slug")
+            if not isinstance(slug, str) or not re.fullmatch(r"gpt-[a-z0-9.-]{1,95}", slug) or slug == "gpt-6.2-sol":
+                continue
+            levels = model.get("supported_reasoning_levels")
+            choices[slug] = (
+                list(dict.fromkeys(row["effort"] for row in levels if isinstance(row, dict)
+                                   and row.get("effort") in item["efforts"]))
+                if isinstance(levels, list) else None
+            )
     except (OSError, ValueError, AttributeError, TypeError):
-        return list(defaults)
-    return list(dict.fromkeys([*slugs, *defaults]))
+        return list(defaults), {}
+    return list(dict.fromkeys([*choices, *defaults])), {
+        slug: levels for slug, levels in choices.items() if levels is not None
+    }
 
 
-def resolve_agent_options(agent, model=None, effort=None):
+def resolve_agent_options(agent, model=None, effort=None, *, structured=False):
     """Validate an explicit model/effort choice without imposing a default.
 
     Empty values mean "inherit the local CLI configuration" and never expand to
@@ -338,8 +356,10 @@ def resolve_agent_options(agent, model=None, effort=None):
         # Synthetic test agents and future adapters may use explicit argv. The
         # HTTP route still requires a catalog agent before reaching this point.
         return model_text, effort_text
-    models = selectable_models(item)
-    efforts = list(item.get("efforts") or [])
+    if structured and model_text and not item.get("structured_model_supported", bool(item.get("model_args"))):
+        raise ValueError(f"{item['name']} does not support explicit model selection in card chat")
+    models, model_efforts = selectable_model_options(item)
+    efforts = model_efforts.get(model_text, item.get("efforts") or [])
     if model_text and model_text not in models:
         raise ValueError(f"model is not supported for {item['name']}: {model_text}")
     if effort_text:
@@ -382,7 +402,9 @@ def catalog_for_client() -> List[Dict[str, Any]]:
             "resume_args": pty_metadata(item["name"])[1],
             "selectable": bool(item.get("selectable_in_settings")),
             "structured_chat": bool(item.get("structured_chat")),
-            "models": selectable_models(item),
+            "structured_model_supported": bool(item.get("structured_model_supported", item.get("model_args"))),
+            "models": models,
+            "model_efforts": model_efforts,
             "pty_model_supported": bool(item.get("pty_model_args", item.get("model_args"))),
             "default_model": str(item.get("default_model") or ""),
             "efforts": list(item.get("efforts") or []),
@@ -390,4 +412,5 @@ def catalog_for_client() -> List[Dict[str, Any]]:
             "capability_brief": item["capability_brief"],
         }
         for item in AGENT_CATALOG
+        for models, model_efforts in [selectable_model_options(item)]
     ]

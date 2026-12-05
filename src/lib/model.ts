@@ -33,6 +33,8 @@ export interface Project {
 export interface Agent {
   id: string; name: string; settings_key?: string; pty_command?: string[]; resume_args?: string[]; structured_chat?: boolean;
   models?: string[]; default_model?: string; efforts?: string[]; default_effort?: string; pty_model_supported?: boolean;
+  model_efforts?: Record<string, string[]>;
+  structured_model_supported?: boolean;
 }
 export interface Availability { status?: string; state?: string; available?: boolean; error?: string; reason?: string; ok?: boolean }
 export interface Adapters { local_cli?: { agents?: Record<string, Availability & { structured_chat_state?: string; structured_chat_command?: string; structured_chat_path?: string }> }; direct_chat?: Availability; deeplink_envelope?: Availability }
@@ -77,6 +79,7 @@ export interface Session {
   session_id: string; agent: string; project_id?: string | null; state: string; mode: string;
   project_name?: string; coordinated_by?: string; attempt?: number; replaced_by?: string; coordination_state?: string;
   managed_by_coordination?: boolean;
+  assistant_account?: string; model?: string; effort?: string;
   error?: string; last_summary?: string; native_session_id?: string | null;
   turn_index: number; artifacts?: { path: string }[]; orphaned?: boolean; structured_chat?: boolean; coordination_id?: string; node_ids?: string[];
 }

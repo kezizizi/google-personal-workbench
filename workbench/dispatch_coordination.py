@@ -50,10 +50,13 @@ class DispatchCoordination:
             return load_json(state_file)
 
     def start(self, workspace, project_id, nodes, coordinator, assignments, prompt, request_id, isolate, *,
-              scope_context="", project_name=None, shared_read_only=False):
+              scope_context="", project_name=None, shared_read_only=False, options=None):
+        options = options or {}
         args = [str(workspace), project_id, nodes, coordinator, assignments, prompt, isolate, scope_context]
         if shared_read_only:
             args.append(True)
+        if options:
+            args.append(options)
         fingerprint = hashlib.sha256(json.dumps(args, ensure_ascii=False).encode("utf-8")).hexdigest()
         with self.lock:
             try:
@@ -71,7 +74,7 @@ class DispatchCoordination:
             job = dict(id=request_id, project_id=project_id, node_ids=nodes, state="starting",
                        tasks=tasks, coordinator=coordinator, session_id=None, workspace=str(workspace), isolate=isolate,
                        fingerprint=fingerprint, scope_context=scope_context, project_name=project_name,
-                       shared_read_only=shared_read_only)
+                       shared_read_only=shared_read_only, options=options)
             self._save(job)
             outline = [{"number": task["number"], "agent": task["agent"], "task": task["task"]} for task in tasks]
             try:
@@ -79,7 +82,7 @@ class DispatchCoordination:
                     coordinator, workspace, f"{_PLAN_PROMPT}\n\n{prompt}\n\n"
                     f"{json.dumps(outline, ensure_ascii=False)}", mode="headless", conversation=True,
                     project_id=project_id, node_ids=nodes, coordination_id=request_id, project_name=project_name,
-                    scope_context=scope_context,
+                    scope_context=scope_context, **options.get(coordinator, {}),
                 )
             except (OSError, RuntimeError, ValueError) as error:
                 job.update(state="blocked", error=str(error))
@@ -211,6 +214,7 @@ class DispatchCoordination:
                     isolate_worktree=job["isolate"], project_id=job["project_id"], node_ids=job["node_ids"],
                     project_name=job.get("project_name"), prompt_author=job["coordinator"],
                     scope_context=job.get("scope_context"), execution_read_only=job.get("shared_read_only", False),
+                    **job.get("options", {}).get(task["agent"], {}),
                 )
             except ValueError as error:
                 task.update(state="failed", error=str(error))
