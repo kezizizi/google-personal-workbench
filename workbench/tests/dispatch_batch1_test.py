@@ -5,6 +5,10 @@ import json
 import os
 import sys
 import unittest
+import threading
+import time
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 if __package__:
     from .workspace_temp import temp_directory
@@ -79,11 +83,70 @@ class Batch1Tests(unittest.TestCase):
                     "project_id": "P-CLEAN", "agents": ["Codex"], "online": True, "channel": "local_cli",
                 })
                 llm_call.assert_called_once()
+                self.assertIsNone(llm_call.call_args.kwargs["timeout"])
+                self.assertTrue(llm_call.call_args.kwargs["single_attempt"])
                 code, resp = handler.send_json.call_args.args
                 self.assertEqual(code, 200)
                 self.assertEqual(resp["model_used"], "MockModel")
                 self.assertEqual(resp["matched_skills"], [])
                 self.assertIn("暂无自动匹配", resp["prompt"])
+
+    def test_model_wait_has_no_response_deadline_after_connecting(self):
+        import onboarding
+
+        class SlowModel(BaseHTTPRequestHandler):
+            def do_GET(self):
+                time.sleep(0.15)
+                self.send_response(200)
+                self.end_headers()
+                time.sleep(0.15)
+                self.wfile.write(b"model response")
+
+            def log_message(self, *_args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), SlowModel) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                endpoint = f"http://127.0.0.1:{server.server_port}/"
+                with onboarding.provider_opener(endpoint, wait_for_model=True).open(
+                    endpoint, timeout=0.05,
+                ) as response:
+                    self.assertEqual(response.read(), b"model response")
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_declared_model_failure_returns_template_without_retry(self):
+        import llm_service
+        import onboarding
+        import server
+
+        opener = Mock()
+        request_error = urllib.error.HTTPError("http://127.0.0.1", 429, "quota", {}, Mock())
+        opener.open.side_effect = request_error
+        with temp_directory() as tmp:
+            path = Path(tmp) / "projects.json"
+            path.write_text(json.dumps({"projects": [{"id": "P-FAIL", "name": "Fixture", "goal": "Use template"}]}),
+                            encoding="utf-8")
+            with patch.multiple(server, PROJECTS_JSON=path, load_local_skills=lambda: [], load_all_attachments=lambda: []), \
+                    patch.object(llm_service, "TEST_MODE", False), patch.multiple(
+                        onboarding, TEST_MODE=False, credential_names=lambda: ["Gemini"],
+                        credential=lambda _: "fixture", provider_opener=Mock(return_value=opener),
+                        settings=lambda: {"builtin_provider": "Gemini", "builtin_model": "test-model"},
+                    ):
+                handler = Mock()
+                server.WorkbenchHandler.handle_generate_prompt(handler, {
+                    "project_id": "P-FAIL", "agents": ["Codex"], "online": True, "channel": "direct_chat",
+                })
+        opener.open.assert_called_once()
+        request_error.fp.read.assert_not_called()
+        code, result = handler.send_json.call_args.args
+        self.assertEqual(code, 200)
+        self.assertEqual(result["mode"], "fallback")
+        self.assertIn("HTTP 429", result["notice"])
+        self.assertIn("Use template", result["prompt"])
 
     def test_prompt_filters_preferences_and_only_probes_effective_target(self):
         import mcp_bindings
