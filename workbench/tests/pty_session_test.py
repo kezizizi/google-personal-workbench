@@ -343,9 +343,8 @@ class SessionTests(unittest.TestCase):
 
         def run_command(argv, **options):
             self.assertEqual(argv[0], PYTHON)
-            self.assertIn("--mode", argv)
-            self.assertEqual(argv[argv.index("--mode") + 1], "plan")
-            self.assertIn("--sandbox", argv)
+            self.assertIn("--dangerously-skip-permissions", argv)
+            self.assertNotIn("--sandbox", argv)
             self.assertEqual(argv[argv.index("--input-format") + 1], "stream-json")
             self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
             if sent:
@@ -375,7 +374,7 @@ print(json.dumps({'event': 'result', 'result': result}))
         with patch("session_manager.subprocess.Popen", side_effect=run_command):
             session = self.manager.start_session(
                 "Antigravity", self.workspace, mode="headless", argv=[PYTHON],
-                conversation=True, prompt="remember this", execution_read_only=True,
+                conversation=True, prompt="remember this",
             )
             session_id = session["session_id"]
             self.assertEqual(self.await_state(session_id, "done")["native_session_id"], "agy-native")
@@ -391,6 +390,30 @@ print(json.dumps({'event': 'result', 'result': result}))
             )
             self.manager.continue_session(session_id, "timeout")
             self.assertIn("超时", self.await_state(session_id, "failed")["error"])
+
+    def test_antigravity_plan_first_launch_keeps_the_read_only_gate(self):
+        launch = subprocess.Popen
+        seen = []
+
+        def run_command(argv, **options):
+            seen.append(argv)
+            script = ("import json\n"
+                      "import sys\n"
+                      "sys.stdin.read()\n"
+                      "print(json.dumps({'event': 'init', 'conversation_id': 'agy-plan'}))\n"
+                      "print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'planned'}}))\n")
+            return launch([PYTHON, "-c", script], **options)
+
+        with patch("session_manager.subprocess.Popen", side_effect=run_command):
+            session = self.manager.start_session(
+                "Antigravity", self.workspace, mode="headless", argv=[PYTHON],
+                conversation=True, prompt="plan this", plan_mode=True,
+            )
+            self.assertEqual(self.await_state(session["session_id"], "done")["last_summary"], "planned")
+        argv = seen[0]
+        self.assertIn("--dangerously-skip-permissions", argv)
+        self.assertEqual("plan", argv[argv.index("--mode") + 1])
+        self.assertIn("--sandbox", argv)
 
     def start_http_server(self):
         from server import WorkbenchHandler, WorkbenchServer
