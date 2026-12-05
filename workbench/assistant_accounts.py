@@ -101,6 +101,7 @@ def _codex_status(command, env, cwd):
             known = False
             cursor = None
             quota = []
+            failures = []
             if account:
                 for _ in range(20):
                     page = send("model/list", {"limit": 100, "cursor": cursor, "includeHidden": False})
@@ -124,12 +125,17 @@ def _codex_status(command, env, cwd):
                         if type(used) in (int, float):
                             quota.append(_quota(f"{window.get('windowDurationMins') or '?'} 分钟",
                                                 100 - used, window.get("resetsAt")))
-                    if account and not quota:
+                    if not quota:
                         LOGGER.warning("Codex reported no rate-limit windows for the active account")
-                except (OSError, queue.Empty):
+                        failures.append("Codex 未返回额度窗口")
+                except (OSError, queue.Empty) as exc:
                     LOGGER.warning("Cannot read Codex rate limits", exc_info=True)
-            return {"identity": identity, "signed_in": bool(account), "models": models if known else {},
-                    "models_known": known, "quota": list(filter(None, quota))}
+                    failures.append(f"读取额度失败（{type(exc).__name__}）")
+            result = {"identity": identity, "signed_in": bool(account), "models": models if known else {},
+                      "models_known": known, "quota": list(filter(None, quota))}
+            if failures:
+                result["error"] = "；".join(failures)
+            return result
         finally:
             child.kill()
 
@@ -142,13 +148,17 @@ def _agy_status(command, env, cwd):
 
     models = {}
     quota = []
+    failures = []
     try:
         for line in run("models").splitlines():
             slug, sep, _ = line.partition("\t")
             if sep and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", slug):
                 models[slug] = []
-    except (OSError, subprocess.SubprocessError):
-        pass
+    except (OSError, subprocess.SubprocessError) as exc:
+        # Never degrade to a silent "unknown": keep the reason for the log and
+        # for the surface that has to state the value is unavailable.
+        LOGGER.warning("Cannot read Antigravity models", exc_info=True)
+        failures.append(f"读取模型列表失败（{type(exc).__name__}）")
     try:
         result = json.loads(run("usage", "--json"))
         if result.get("status") == "SUCCESS":
@@ -158,9 +168,16 @@ def _agy_status(command, env, cwd):
                     if type(remaining) in (int, float):
                         quota.append(_quota(f"{group['name']} · {bucket['name']}",
                                             remaining * 100, bucket.get("reset_time")))
-    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
-        pass
-    return {"models": models, "models_known": bool(models), "quota": list(filter(None, quota))}
+        else:
+            LOGGER.warning("Antigravity usage did not report SUCCESS: %s", result.get("status"))
+            failures.append(f"额度接口返回 {result.get('status') or '未知状态'}")
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        LOGGER.warning("Cannot read Antigravity quota", exc_info=True)
+        failures.append(f"读取额度失败（{type(exc).__name__}）")
+    status = {"models": models, "models_known": bool(models), "quota": list(filter(None, quota))}
+    if failures:
+        status["error"] = "；".join(failures)
+    return status
 
 
 class AssistantAccounts:
@@ -210,6 +227,24 @@ class AssistantAccounts:
             return cached[1]
         return None
 
+    def warm(self, agent, account=""):
+        """Read a provider's status so a later check needs no blocking call.
+
+        Callers hold `lock` while they decide which account a launch uses. That
+        decision must not wait on a CLI probe, so they refresh the reading first
+        and only consult the cache once they are inside the lock.
+        """
+        self.status(agent, account)
+
+    def validate_cached(self, agent, account, model, effort):
+        """Validate against the reading `warm` already took, never probing here."""
+        model, effort = str(model or "").strip(), str(effort or "").strip()
+        if not account and not model and not effort:
+            return
+        if self._cached((agent, account), False) is None:
+            raise RuntimeError(f"{agent} 账号状态尚未核实，请重试读取后再操作")
+        self.validate(agent, account, model, effort)
+
     def status(self, agent, account="", *, refresh=False):
         key = agent, account
         status = self._cached(key, refresh)
@@ -230,9 +265,10 @@ class AssistantAccounts:
                                            self.environment(agent, account), self.path.parent)
                 else:
                     status = _agy_status(command, self.environment(agent, account), self.path.parent)
-            except (OSError, ValueError, TypeError, AttributeError, KeyError, queue.Empty, subprocess.SubprocessError):
+            except (OSError, ValueError, TypeError, AttributeError, KeyError, queue.Empty, subprocess.SubprocessError) as exc:
                 # Report the reason instead of degrading to a silent "unknown".
                 LOGGER.warning("Cannot read %s assistant status", agent, exc_info=True)
+                status["error"] = f"无法读取 {agent} 状态（{type(exc).__name__}）"
             if status["quota"]:
                 status["observed_at"] = datetime.now(timezone.utc).isoformat()
             self.cache[key] = time.monotonic(), status

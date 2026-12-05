@@ -524,6 +524,17 @@ def _run_local_cli_worker(
                 run.finished.set()
 
 
+def resolve_local_target(body: Dict[str, Any]) -> str:
+    """Name the assistant a local-CLI dispatch would run, without side effects."""
+    agents = body.get("agents", [])
+    if not isinstance(agents, list):
+        agents = []
+    lead = canonical_agent_name(str(body.get("lead_agent") or "").strip())
+    requested = [canonical_agent_name(str(a).strip())
+                 for a in agents if isinstance(a, str) and str(a).strip()]
+    return lead or (requested[0] if requested else "")
+
+
 def send_local_cli_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[str, Any]]:
     """Launch a local CLI assistant directly."""
     prompt = body.get("prompt")
@@ -536,16 +547,14 @@ def send_local_cli_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, D
     if TEST_MODE:
         return 403, {"error": "隔离测试实例禁用本机 CLI 派单"}
 
-    lead = canonical_agent_name(str(body.get("lead_agent") or "").strip())
-    requested = [canonical_agent_name(str(a).strip()) for a in agents if str(a).strip()]
-    target = lead or (requested[0] if requested else "")
+    target = resolve_local_target(body)
     if not target or target not in LOCAL_AGENTS:
         return 400, {"error": f"目标助手「{target or '未指定'}」不支持本机 CLI 直发，请改选本机助手或复制任务包。"}
 
     try:
-        validate = sessions.validate_options if sessions else resolve_agent_options
+        validate = sessions.validate_options_cached if sessions else resolve_agent_options
         model, effort = validate(target, body.get("model"), body.get("effort"))
-    except ValueError as exc:
+    except (ValueError, RuntimeError) as exc:
         return 400, {"error": str(exc)}
 
     cmd_name, bin_path = _resolve_cli_binary(target)
@@ -697,11 +706,12 @@ def dispatch_unified(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[str
         return 200, cached
 
     if channel == "local_cli":
-        if sessions:
-            with sessions.accounts.lock:
+        target = resolve_local_target(body) if sessions else ""
+        if sessions and target in LOCAL_AGENTS:
+            with sessions.launch_admission(target, needs_provider=sessions.needs_provider_read(target)):
                 status, payload = send_local_cli_dispatch(body, sessions)
         else:
-            status, payload = send_local_cli_dispatch(body)
+            status, payload = send_local_cli_dispatch(body, sessions)
     elif channel in {"direct_chat", "deeplink"}:
         status, payload = build_deeplink_envelope(body)
     else:

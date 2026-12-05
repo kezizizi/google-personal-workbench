@@ -13,6 +13,7 @@ Exits non-zero and prints FAIL lines when any check regresses.
 """
 
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -28,7 +29,7 @@ import config  # noqa: E402
 assert not config.TEST_MODE, "run this check with WORKBENCH_MODE=production"
 
 import assistant_accounts as aa  # noqa: E402
-from dispatch_adapters import DISPATCH_RUNS_DIR, _run_local_cli_worker  # noqa: E402
+from dispatch_adapters import DISPATCH_RUNS_DIR, _run_local_cli_worker, dispatch_unified  # noqa: E402
 from session_manager import SessionManager  # noqa: E402
 
 FAILURES = []
@@ -51,11 +52,27 @@ def main():
     for name in ("acctA", "acctB"):
         (accounts.homes / name).mkdir(parents=True, exist_ok=True)
 
-    def fake_status(agent, account="", *, refresh=False):
-        return {"identity": f"{account}@example.com" if account else "", "signed_in": bool(account),
+    # Keep the real AssistantAccounts.status, including its cache and its probe
+    # lock, and stub only the CLI conversation. Replacing `status` outright would
+    # hide the very cache behaviour these checks depend on.
+    accounts.resolve_command = lambda agent: ["stub-cli"]
+    login = {"signed_in": True}
+
+    def account_of(env):
+        home = env.get("CODEX_HOME")
+        if not home:
+            return ""
+        path = Path(home)
+        return path.name if path.parent == accounts.homes else ""
+
+    def codex_status(command, env, cwd):
+        name = account_of(env)
+        if not login["signed_in"]:
+            return {"identity": "", "signed_in": False, "models": {}, "models_known": False, "quota": []}
+        return {"identity": f"{name}@example.com" if name else "", "signed_in": bool(name),
                 "models": {}, "models_known": True, "quota": []}
 
-    accounts.status = fake_status
+    aa._codex_status = codex_status
     sleeper = [sys.executable, "-c",
                "import sys,time;sys.stdout.write('PARTIAL-OUTPUT-MARKER\\n');sys.stdout.flush();time.sleep(90)"]
 
@@ -86,8 +103,7 @@ def main():
                         "affected": preview["affected"]}
 
         # 3. An unverifiable target fails before anything is stopped.
-        accounts.status = lambda agent, account="", *, refresh=False: {
-            "identity": "", "signed_in": False, "models": {}, "models_known": False, "quota": []}
+        login["signed_in"] = False
         try:
             manager.switch_account("acctB", confirmation)
             check("logged-out target is refused", False, "no error raised")
@@ -96,7 +112,7 @@ def main():
         check("refused switch leaves the session running",
               manager.get_session(session_id)["state"] in {"running", "idle"},
               manager.get_session(session_id)["state"])
-        accounts.status = fake_status
+        login["signed_in"] = True
 
         # 4. A confirmed switch interrupts the session and preserves its output.
         before_log = (manager.root / session_id / "pty.log").read_text(encoding="utf-8", errors="replace")
@@ -173,6 +189,95 @@ def main():
         prober.join(20)
         aa._codex_status = original
         check("slow provider probe does not hold the admission lock", waited < 0.5, f"waited {waited:.3f}s")
+
+        # 9. A launch reads the provider before it takes admission. Otherwise a
+        #    cold cache would freeze every other launch and every switch for the
+        #    duration of the probe.
+        def admission_free_during_probe(label, action):
+            entered = threading.Event()
+            release = threading.Event()
+            original = aa._codex_status
+
+            def blocking_probe(*a, **k):
+                entered.set()
+                release.wait(20)
+                return {"identity": "", "signed_in": True, "models": {}, "models_known": True, "quota": []}
+
+            aa._codex_status = blocking_probe
+            accounts.cache.clear()
+            outcome = []
+
+            def run():
+                try:
+                    action()
+                except Exception as exc:  # the probe returns no usable model, so the launch stops
+                    outcome.append(exc)
+
+            worker = threading.Thread(target=run, daemon=True)
+            worker.start()
+            started_probe = entered.wait(20)
+            free = False
+            if started_probe:
+                for _ in range(3):
+                    if accounts.lock.acquire(timeout=0.3):
+                        accounts.lock.release()
+                        free = True
+                        break
+            release.set()
+            worker.join(30)
+            aa._codex_status = original
+            check(label, started_probe and free,
+                  f"probe_started={started_probe} admission_free={free} "
+                  f"outcome={type(outcome[0]).__name__ if outcome else 'completed'}")
+
+        admission_free_during_probe(
+            "start_session reads the provider before admission",
+            lambda: manager.start_session("Codex", str(workspace), "probe", mode="headless",
+                                          conversation=True, model="probe-only-model"))
+
+        quick = manager.start_session("Codex", str(workspace), "one",
+                                      argv=[sys.executable, "-c", "print('ok')"], mode="headless")
+        # Catalog-launched sessions run through the adapter, which is what makes a
+        # continuation consult the active account. Mirror that shape here.
+        manager._find(quick["session_id"]).meta["use_adapter"] = True
+        for _ in range(60):
+            if manager.get_session(quick["session_id"])["state"] not in {"running", "idle", "waiting_input"}:
+                break
+            time.sleep(0.2)
+        check("quick session finished for the continuation check",
+              manager.get_session(quick["session_id"])["state"] not in {"running", "idle", "waiting_input"},
+              manager.get_session(quick["session_id"])["state"])
+        admission_free_during_probe(
+            "continue_session reads the provider before admission",
+            lambda: manager.continue_session(quick["session_id"], "again"))
+
+        admission_free_during_probe(
+            "local CLI dispatch reads the provider before admission",
+            lambda: dispatch_unified({"channel": "local_cli", "prompt": "probe", "agents": ["Codex"],
+                                      "model": "probe-only-model", "workspace_dir": str(workspace)}, manager))
+
+        # 10. A provider that cannot be read says so and is logged. An empty
+        #     "unknown" with no trace is exactly the silent degradation the ADR
+        #     forbids.
+        records = []
+
+        class Grab(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        handler = Grab()
+        aa.LOGGER.addHandler(handler)
+        try:
+            broken = aa._agy_status(["definitely-not-an-installed-cli"], dict(os.environ), str(scratch))
+        finally:
+            aa.LOGGER.removeHandler(handler)
+        check("antigravity failure is logged",
+              any(record.levelno >= logging.WARNING for record in records),
+              [record.getMessage() for record in records])
+        check("antigravity failure reason is returned",
+              broken["models_known"] is False and "读取模型列表失败" in broken.get("error", "")
+              and "读取额度失败" in broken.get("error", ""),
+              broken.get("error"))
     finally:
         manager.shutdown()
 
