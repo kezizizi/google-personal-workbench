@@ -70,6 +70,14 @@ def structured_chat_command(agent, executable, native_id, flags, *, read_only, s
         if read_only:
             command.extend(["-c", 'sandbox_mode="read-only"'])
         return [*command, *([native_id] if native_id else []), "-"]
+    if agent == "Antigravity":
+        command = [executable, "--input-format", "stream-json", "--output-format", "stream-json",
+                   "--print-timeout", "5m", *flags]
+        if read_only:
+            command.extend(["--mode", "plan", "--sandbox"])
+        if native_id:
+            command.extend(["--conversation", native_id])
+        return [*command, "--print", ""]
     if agent != "DeepSeek":
         raise ValueError("Unsupported structured chat agent")
     command = [executable, "--profile", "headless"]
@@ -283,7 +291,7 @@ def parse_dispatch_receipt(text: str) -> Dict[str, Any]:
     }
 
 
-def _resolve_cli_binary(agent_name: str) -> Tuple[str, str]:
+def _resolve_cli_binary(agent_name: str, *, structured: bool = False) -> Tuple[str, str]:
     """Return (command_name, resolved_path) for a local CLI agent."""
     from agent_catalog import AGENT_COMMANDS
 
@@ -294,6 +302,8 @@ def _resolve_cli_binary(agent_name: str) -> Tuple[str, str]:
             candidates.extend(cmds)
     if canon == "DeepSeek":
         candidates = ["dsh"]
+    elif canon == "Antigravity" and structured:
+        candidates = ["agy"]
     for cmd in candidates:
         path = shutil.which(cmd) or (shutil.which(cmd + ".exe") if os.name == "nt" else None)
         if path:
@@ -361,7 +371,7 @@ def probe_local_cli_agents() -> Dict[str, Any]:
         if name not in LOCAL_AGENTS:
             agents[name] = {"state": "unsupported", "command": "", "path": "", "reason": f"{name} 属于网页端助手，请使用复制任务包。"}
             continue
-        cmd_name, bin_path = _resolve_cli_binary(name)
+        cmd_name, bin_path = _resolve_cli_binary(name, structured=True)
         if bin_path:
             agents[name] = {"state": "available", "command": cmd_name, "path": bin_path, "reason": f"已在 PATH 检测到 {cmd_name}。"}
             available.append(name)

@@ -205,7 +205,9 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
       </label>)}
       <Switch checked={isolate} onCheckedChange={setIsolate} label="各执行任务使用独立 Git 工作树" />
       <p className="text-xs text-muted-foreground">{isolate ? "普通目录默认共享，只读执行。" : "执行助手可在同一目录工作。"}</p>
-      {!targets.every(target => target.structured_chat) && <Notice>卡内编排目前支持 Codex 和 DeepSeek。</Notice>}
+      {targets.some(target => !target.structured_chat) && <Notice>
+        {targets.filter(target => !target.structured_chat).map(target => target.name).join("、")} 暂不支持卡内编排。
+      </Notice>}
     </div>}
     {adapterError && <Notice error>{adapterError}</Notice>}
     <div className="flex flex-wrap gap-2">
