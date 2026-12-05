@@ -52,6 +52,9 @@ A request to create or update a Schedule Source in Google Calendar or Tasks. Ack
 The single `public` runtime shared by source checkouts and packaged installations. User capabilities are selected by configuration in the Data Dir.
 _Avoid_: Flavor, build type
 
+**Assistant User Profile**:
+The local user identity and configuration used by an execution assistant, including that assistant's settings and native conversations. It is separate from the Workbench Profile and its Data Dir.
+
 **Update Channel**:
 A feed of updates for one installation format, either source or compiled.
 _Avoid_: Profile

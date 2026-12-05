@@ -86,7 +86,41 @@ def _clean_output(data):
     return "".join(char for char in text.replace("\r", "\n") if char >= " " or char in "\n\t")
 
 
-def _chat_output(raw):
+def _antigravity_chat_output(raw):
+    native_id = ""
+    final = ""
+    error = ""
+    progress = ""
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("event") == "init":
+            candidate = event.get("conversation_id")
+            if isinstance(candidate, str) and re.fullmatch(r"[\w][\w.-]{0,127}", candidate, re.ASCII):
+                native_id = candidate
+        elif event.get("event") == "step_update" and isinstance(step := event.get("step_update"), dict):
+            if step.get("step_type") == "agent_response" and isinstance(step.get("text_delta"), str):
+                progress += step["text_delta"]
+        elif event.get("event") == "result" and isinstance(result := event.get("result"), dict):
+            if result.get("finished_reason") == "print_timeout":
+                error = "Antigravity 回复超时，请查看终端后重试。"
+            elif result.get("status") != "SUCCESS":
+                error = str(result.get("error") or "Antigravity 会话未完成。")[-1000:]
+            elif isinstance(result.get("response"), str):
+                final = result["response"]
+    if final and progress.endswith(final):
+        progress = progress[:-len(final)]
+    progress = progress.strip()
+    return final, native_id, error, [progress] if progress else []
+
+
+def _chat_output(raw, agent=""):
+    if agent == "Antigravity":
+        return _antigravity_chat_output(raw)
     completed = []
     deltas = []
     final = ""
@@ -469,7 +503,7 @@ class SessionManager:
             turns = copy.deepcopy(session.meta.get("conversation", []))
             if turns and session.meta["state"] in _ACTIVE:
                 _, current = self._read_tail(session, 128 * 1024, session.meta.get("turn_log_offset", 0))
-                turns[-1]["reply"], _, _, turns[-1]["updates"] = _chat_output(current)
+                turns[-1]["reply"], _, _, turns[-1]["updates"] = _chat_output(current, session.meta["agent"])
             return turns
 
     @property
@@ -532,7 +566,7 @@ class SessionManager:
             command, resume_args = pty_metadata(agent)
             executable = shutil.which(command[0]) if command and mode == "pty" else None
             if not executable:
-                _, executable = _resolve_cli_binary(agent)
+                _, executable = _resolve_cli_binary(agent, structured=conversation)
             if not executable:
                 if conversation:
                     raise ValueError(f"找不到 {agent} 的本地程序，请检查安装。")
@@ -631,6 +665,10 @@ class SessionManager:
             flags = agent_option_args(meta["agent"], meta.get("model"), meta.get("effort"), mode="headless")
             command = structured_chat_command(meta["agent"], argv[0], native_id if resume else None, flags,
                                               read_only=read_only, session_dir=session.directory)
+            if meta["agent"] == "Antigravity":
+                stdin = json.dumps({"event": "user", "message": {
+                    "role": "user", "content": [{"type": "text", "text": stdin}],
+                }}, ensure_ascii=False) + "\n"
             return _native_argv(command), stdin
         if resume:
             if not native_id:
@@ -673,6 +711,9 @@ class SessionManager:
             env.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
             if "conversation" in meta and meta["agent"] == "DeepSeek":
                 _load_dsh_credential_refs(env)
+            if "conversation" in meta and meta["agent"] == "Antigravity" and os.name == "nt":
+                if profile := env.get("WORKBENCH_AGY_USERPROFILE"):
+                    env["USERPROFILE"] = profile
             if meta["mode"] == "pty":
                 process = PtyProcess.spawn(argv, meta["workspace_dir"], env)
                 run = _Run(process, pty=True)
@@ -865,7 +906,7 @@ class SessionManager:
             raw = b""
         output = _clean_output(raw)
         if "conversation" in meta:
-            output, native_id, chat_error, updates = _chat_output(raw)
+            output, native_id, chat_error, updates = _chat_output(raw, meta["agent"])
             if native_id:
                 meta["native_session_id"] = native_id
             meta["conversation"][-1]["reply"] = output

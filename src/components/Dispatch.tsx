@@ -32,7 +32,10 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
   useEffect(() => {
     apiGet<Adapters>("/api/dispatch/adapters").then(setAdapters).catch(error => setAdapterError(error.message));
   }, []);
-  const available = (name: string) => adapters?.local_cli?.agents?.[name]?.state || "unknown";
+  const available = (name: string, structured = false) => {
+    const agent = adapters?.local_cli?.agents?.[name];
+    return (structured ? agent?.structured_chat_state : agent?.state) || "unknown";
+  };
   const targets = recipients.flatMap(name => agents.find(item => item.name === name) ?? []);
   const coordinating = channel === "local_cli" && targets.length > 1;
   const plan = planPreference && !coordinating;
@@ -93,9 +96,9 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         setNotice("请先为卡片设置工作区目录。");
         return;
       }
-      const unavailable = targets.find(target => available(target.name) !== "available");
+      const unavailable = targets.find(target => available(target.name, !!target.structured_chat) !== "available");
       if (unavailable || targets.some(target => !target.structured_chat && (coordinating || !target.pty_command?.length))) {
-        setNotice(unavailable ? `${unavailable.name} 当前${availability[available(unavailable.name)] || "不可用"}，请选择可用的助手。`
+        setNotice(unavailable ? `${unavailable.name} 当前${availability[available(unavailable.name, !!unavailable.structured_chat)] || "不可用"}，请选择可用的助手。`
           : coordinating ? "请选择支持卡内编排的助手。" : "此助手暂不支持卡内会话，可用「复制任务包」。");
         return;
       }
@@ -170,7 +173,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         </summary>
         <div className="absolute z-10 mt-1 grid min-w-48 gap-2 rounded-node border border-input bg-card p-3 shadow-md">
           {agents.map(item => <Checkbox key={item.id} checked={recipients.includes(item.name)}
-            disabled={busy} label={`${item.name} · ${availability[available(item.name)] || "无法确认"}`}
+            disabled={busy} label={`${item.name} · ${availability[available(item.name, !!item.structured_chat)] || "无法确认"}`}
             onChange={checked => update({ recipients: checked ? [...recipients, item.name] : recipients.filter(name => name !== item.name) })} />)}
         </div>
       </details>
@@ -214,7 +217,9 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
       </label>)}
       <Switch checked={isolate} onCheckedChange={checked => update({ isolate: checked })} disabled={action.busy} label="各执行任务使用独立 Git 工作树" />
       <p className="text-xs text-muted-foreground">{isolate ? "普通目录默认共享，只读执行。" : "执行助手可在同一目录工作。"}</p>
-      {!targets.every(target => target.structured_chat) && <Notice>卡内编排目前支持 Codex 和 DeepSeek。</Notice>}
+      {targets.some(target => !target.structured_chat) && <Notice>
+        {targets.filter(target => !target.structured_chat).map(target => target.name).join("、")} 暂不支持卡内编排。
+      </Notice>}
     </div>}
     {adapterError && <Notice error>{adapterError}</Notice>}
     <div className="flex flex-wrap gap-2">
