@@ -16,24 +16,43 @@ export const coordinationStates: Record<string, string> = { starting: "启动中
 const displayedPrompt = (text: string) =>
   text.split(/\nWork only on the selected Action Graph steps|\n选定步骤及其内部关系|\n这是用户追问。请直接用 Markdown 回答/)[0].trim();
 
+function protocolReply(text: string) {
+  const blocks = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map(match => match[1]);
+  const object = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
+  for (const candidate of [...blocks, text, object]) {
+    try {
+      const data: unknown = JSON.parse(candidate);
+      if (data && typeof data === "object" && ("summary" in data || "start" in data || "follow_up" in data)) {
+        return data as { summary?: unknown; start?: unknown; follow_up?: { number?: number } };
+      }
+    } catch { /* Plain Markdown and incomplete protocol replies are both possible. */ }
+  }
+}
+
+function summaryText(summary: unknown): string {
+  if (typeof summary === "string") return summary;
+  if (Array.isArray(summary)) return summary.map(summaryText).filter(Boolean).map(item => `- ${item}`).join("\n");
+  if (summary && typeof summary === "object") {
+    return Object.values(summary).map(summaryText).filter(Boolean).join("\n\n");
+  }
+  return "";
+}
+
 function visibleTurn(turn: Turn, session: Session, coordination?: Coordination) {
   const internal = !!session.coordination_id && /^(你是本次编排助手|当前任务与结果：|最新任务结果：|本批已完成：)/.test(turn.prompt.trim());
   const clean = displayedPrompt(turn.prompt);
   const prompt = internal ? "" : clean.startsWith("【任务派单") ? "已发送行动卡任务" : clean;
   if (!session.coordination_id) return { prompt, reply: turn.reply };
   const text = turn.reply.trim();
-  const protocol = /\{\s*"(?:summary|start|follow_up)"\s*:/;
-  const fenced = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].find(match => protocol.test(match[1]));
-  const match = protocol.exec(text);
-  const structured = fenced?.[1] || (match ? text.slice(match.index, text.lastIndexOf("}") + 1) : text);
-  try {
-    const action = JSON.parse(structured);
-    const name = (number: number) => coordination?.tasks.find(task => task.number === number)?.agent || `任务 ${number}`;
-    if (Array.isArray(action?.start) && action.start.every(Number.isInteger)) return { prompt, reply: `安排执行 · ${action.start.map(name).join("、")}` };
-    if (Number.isInteger(action?.follow_up?.number)) return { prompt, reply: `安排补做 · ${name(action.follow_up.number)}` };
-    if (typeof action?.summary === "string") return { prompt, reply: internal && coordination?.summary === action.summary ? "" : action.summary };
-  } catch { /* Pending or malformed internal output is available in the terminal. */ }
-  return { prompt, reply: internal ? "" : match ? "助手返回的结构化回复无法读取，可在终端查看原文。" : turn.reply };
+  const action = protocolReply(text);
+  const name = (number: number) => coordination?.tasks.find(task => task.number === number)?.agent || `任务 ${number}`;
+  if (Array.isArray(action?.start) && action.start.every(Number.isInteger)) return { prompt, reply: `安排执行 · ${action.start.map(name).join("、")}` };
+  const taskNumber = action?.follow_up?.number;
+  if (typeof taskNumber === "number" && Number.isInteger(taskNumber)) return { prompt, reply: `安排补做 · ${name(taskNumber)}` };
+  const summary = summaryText(action?.summary);
+  if (summary) return { prompt, reply: internal && coordination?.summary === summary ? "" : summary };
+  const opaqueProtocol = action || (text.trimStart().startsWith("{") && /"(?:summary|start|follow_up)"\s*:/.test(text));
+  return { prompt, reply: internal ? "" : opaqueProtocol ? "助手返回的结构化回复无法读取，可在终端查看原文。" : turn.reply };
 }
 
 const markdownClass = "min-w-0 [overflow-wrap:anywhere] text-sm leading-relaxed [&_p+p]:mt-3 [&_li]:ml-4 [&_ol]:list-decimal [&_ul]:list-disc [&_pre]:overflow-auto [&_table]:block [&_table]:overflow-auto";
