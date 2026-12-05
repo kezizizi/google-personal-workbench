@@ -28,7 +28,7 @@ import server
 class Batch2Tests(unittest.TestCase):
     def test_write_envelope_upload_is_best_effort(self):
         drive = adapters.drive_layout
-        with patch.object(adapters.config, "GOOGLE_ENABLED", True), \
+        with patch.multiple(adapters.config, GOOGLE_ENABLED=True, DRIVE_ENABLED=True, TEST_MODE=False), \
              patch.object(drive.google_oauth, "available", return_value=True) as available, \
              patch.object(drive, "upload") as upload:
             upload.side_effect = lambda path, folder: self.assertEqual(path.read_text(encoding="utf-8"), "正文")
@@ -47,6 +47,18 @@ class Batch2Tests(unittest.TestCase):
             with patch.object(adapters, "is_local_only_dispatch", return_value=True):
                 self.assertTrue(adapters._write_envelope("DSP-LOCAL", "正文", project_id="LOCAL-1").exists())
             upload.assert_not_called()
+
+    def test_write_envelope_stays_local_when_drive_is_disabled_or_in_test_mode(self):
+        drive = adapters.drive_layout
+        for enabled, test_mode in ((False, False), (True, True)):
+            with self.subTest(drive_enabled=enabled, test_mode=test_mode), \
+                 patch.multiple(adapters.config, GOOGLE_ENABLED=True, DRIVE_ENABLED=enabled, TEST_MODE=test_mode), \
+                 patch.object(drive.google_oauth, "available", return_value=True) as available, \
+                 patch.object(drive, "upload") as upload:
+                path = adapters._write_envelope("DSP-ISOLATED", "保留在本地")
+                self.assertEqual(path.read_text(encoding="utf-8"), "保留在本地")
+                available.assert_not_called()
+                upload.assert_not_called()
 
     def setUp(self):
         stack = ExitStack()
