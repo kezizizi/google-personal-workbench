@@ -3878,7 +3878,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return 201, self.server.dispatch_coordination.start(
                     workspace, project_id, node_ids, agent, assignments, prompt,
                     _dispatch_text(body, "request_id"), isolate, scope_context=scope_context,
-                    project_name=project_name, shared_read_only=isolate_requested and not isolate,
+                    project_name=project_name,
                     plan_mode=_dispatch_flag(body, "plan_mode"),
                 )
             return 201, sessions.start_session(
@@ -3927,7 +3927,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 agent, source["source_workspace_dir"], "\n\n".join(filter(None, [text, scope_context])),
                 project_id=project_id, node_ids=nodes, mode="headless", conversation=True,
                 project_name=project.get("name"), scope_context=scope_context,
-                execution_read_only=source.get("execution_read_only", False),
             )
         if action == "continue":
             session = sessions.get_session(session_id)

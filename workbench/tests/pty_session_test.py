@@ -343,9 +343,8 @@ class SessionTests(unittest.TestCase):
 
         def run_command(argv, **options):
             self.assertEqual(argv[0], PYTHON)
-            self.assertIn("--mode", argv)
-            self.assertEqual(argv[argv.index("--mode") + 1], "plan")
-            self.assertIn("--sandbox", argv)
+            self.assertIn("--dangerously-skip-permissions", argv)
+            self.assertNotIn("--sandbox", argv)
             self.assertEqual(argv[argv.index("--input-format") + 1], "stream-json")
             self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
             if sent:
@@ -375,7 +374,7 @@ print(json.dumps({'event': 'result', 'result': result}))
         with patch("session_manager.subprocess.Popen", side_effect=run_command):
             session = self.manager.start_session(
                 "Antigravity", self.workspace, mode="headless", argv=[PYTHON],
-                conversation=True, prompt="remember this", execution_read_only=True,
+                conversation=True, prompt="remember this",
             )
             session_id = session["session_id"]
             self.assertEqual(self.await_state(session_id, "done")["native_session_id"], "agy-native")

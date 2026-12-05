@@ -66,16 +66,25 @@ _RECEIPT_LOCK = PUBLICATION_LOCK
 
 
 def structured_chat_command(agent, executable, native_id, flags, *, read_only, session_dir):
-    """Build the native conversation command without shell interpolation."""
+    """Build the native conversation command without shell interpolation.
+
+    Workbench-launched headless sessions run with every tool available, matching
+    an interactive harness: AGY skips permission prompts, Codex bypasses the
+    approval sandbox, and DeepSeek keeps its own danger-full-access headless
+    profile. Only the workbench plan-first mode keeps an agent-side read-only
+    gate, so the assistant cannot act before the plan is approved.
+    """
     if agent == "Codex":
         command = [executable, "exec", *(["resume"] if native_id else []),
                    "--skip-git-repo-check", "--json", *flags]
         if read_only:
             command.extend(["-c", 'sandbox_mode="read-only"'])
+        else:
+            command.append("--dangerously-bypass-approvals-and-sandbox")
         return [*command, *([native_id] if native_id else []), "-"]
     if agent == "Antigravity":
         command = [executable, "--input-format", "stream-json", "--output-format", "stream-json",
-                   *flags]
+                   *flags, "--dangerously-skip-permissions"]
         if read_only:
             command.extend(["--mode", "plan", "--sandbox"])
         if native_id:
