@@ -509,6 +509,20 @@ def dispatch_writeback(channel: str, pid: str, lead_agent: str, scope_meta: Opti
             "- 卡点：<具体阻塞，无则填暂无>\n- 产出正文：<关键交付说明>")
 
 
+def orca_coordination_prompt(lead_agent, assignments, plan_mode):
+    lines = [
+        "【Orca 首发助手的派发职责】",
+        f"- 你是首发助手 {lead_agent}。先加载 $orchestration，按本机 Orca 的指南派发并接收结果。",
+        "- 只派发本次范围内已明确授权的任务。每份任务写清目标、可修改范围、依赖、交付物和验收证据。保留步骤已有的负责人。",
+        "- 先核对已有工作区及进行中的会话，依赖满足后再推进后续任务。遇到未授权的助手、工作区或操作时向用户确认。",
+        "- 按 Skill 的回执流程接收结果，逐项核验并汇总产出、证据和卡点。",
+    ]
+    if plan_mode:
+        lines.insert(2, "- 先提交派发计划。获用户批准后再启动执行助手。")
+    lines.extend(f"- {agent} 的分工：{task}" for agent, task in assignments.items())
+    return "\n".join(lines)
+
+
 def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], lead_agent: str, objective: str,
     matched_atts: List[Dict[str, str]], matched_skills: List[Dict[str, str]], channel: str,
     scope_meta: Optional[Dict[str, Any]] = None, plan_mode: bool = False, *,

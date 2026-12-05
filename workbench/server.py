@@ -247,7 +247,7 @@ def wechat_collection_start():
 def normalize_dispatch_channel(value: Any) -> str:
     """只保留仍受支持的派单通道；历史值（如已下线的网页端任务包）安全回退到本机聊天框。"""
     channel = str(value or "").strip()
-    if channel in {"local_cli", "direct_chat"}:
+    if channel in {"local_cli", "direct_chat", "orca"}:
         return channel
     return "direct_chat"
 
@@ -3884,7 +3884,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if body is None:
                 query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 names = set(query.get("agent", [])) & PROVIDERS
-                result = {name: accounts.snapshot(name) for name in sorted(names)}
+                if query.get("channel") == ["orca"]:
+                    result = {name: {"active": "", "accounts": [], **accounts.status(name)}
+                              for name in sorted(names)}
+                else:
+                    result = {name: accounts.snapshot(name) for name in sorted(names)}
             else:
                 if TEST_MODE:
                     raise PermissionError("隔离测试实例禁用本机账号变更")
@@ -4514,6 +4518,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/dispatch/adapters":
             self.send_json(200, get_adapters_snapshot())
             return
+        if parsed.path == "/api/dispatch/orca/options":
+            from orca_dispatch import OrcaError, choices
+
+            try:
+                self.send_json(200, choices())
+            except OrcaError as exc:
+                self.send_json(503, {"error": str(exc)})
+            return
         if parsed.path == "/api/mcp/config":
             self.send_json(200, {"ok": True, **mcp_client_config()})
             return
@@ -4693,7 +4705,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/source/delete":
             self.handle_source_delete(body)
         elif parsed.path == "/api/dispatch/send":
-            sessions = _dispatch_runtime(self.server)[0] if body.get("channel", "local_cli") == "local_cli" and not TEST_MODE else None
+            sessions = _dispatch_runtime(self.server)[0] if body.get("channel", "local_cli") in ("local_cli", "orca") and not TEST_MODE else None
             status, payload = dispatch_unified(body, sessions)
             self.send_json(status, payload)
         elif parsed.path == "/api/dispatch/log":
@@ -6025,6 +6037,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     )
             else:
                 notice = "主力模型暂不可用，已使用可编辑的本地模板。"
+
+        if channel == "orca":
+            from llm_service import orca_coordination_prompt
+
+            prompt += "\n\n" + orca_coordination_prompt(lead_agent, assignments, plan_mode)
+            selected_skills = list(dict.fromkeys([*selected_skills, "orchestration"]))
 
         self.send_json(200, {
             "ok": True,

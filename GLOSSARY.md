@@ -102,6 +102,15 @@ A user-authored rule in Settings for a category of work, with one or more prefer
 
 **Dispatch Adapter**:
 A pluggable execution backend that delivers a Dispatch to an assistant or external runtime and reports its status.
+
+**Orca Dispatch**:
+A Dispatch sent to a selected first assistant in an existing Orca Workspace. The first assistant coordinates any delegated work within the Dispatch scope.
+
+**Orca Workspace**:
+An existing workspace registered in Orca. An Action Card's workspace directory can suggest a match, and the user can choose a different Orca Workspace for a Dispatch.
+
+**Orca Launch Receipt**:
+Orca's acknowledgement that it opened an assistant chat or terminal for a Dispatch. It identifies the launched session and can explain Orca's surface choice.
 _Avoid_: Channel hack, launcher script
 
 **Card Workspace** (卡内工作区):
