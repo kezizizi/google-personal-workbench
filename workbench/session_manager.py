@@ -644,7 +644,7 @@ class SessionManager:
                       isolate_worktree=False, resume_argv=None, plan_mode=False,
                       plan_args=(), env=None, project_id=None, node_ids=(),
                       model=None, effort=None, conversation=False, coordination_id=None,
-                      project_name=None, prompt_author=None, scope_context=None, execution_read_only=False):
+                      project_name=None, prompt_author=None, scope_context=None):
         """Start turn 1 and return a snapshot of its session metadata.
 
         Explicit argv templates may use entire-argument markers {prompt},
@@ -718,7 +718,7 @@ class SessionManager:
             }, env=None if env is None else dict(env))
             if conversation:
                 session.meta["conversation"] = []
-                session.meta.update(scope_context=scope_context, execution_read_only=execution_read_only)
+                session.meta.update(scope_context=scope_context)
             if coordination_id:
                 session.meta["coordination_id"] = coordination_id
             if project_name:
@@ -773,10 +773,10 @@ class SessionManager:
         if "conversation" in meta:
             if resume and not native_id:
                 raise ValueError("Agent did not report a native session ID")
-            read_only = meta["plan_mode"] or bool(meta.get("coordination_id")) or meta.get("execution_read_only", False)
+            plan_mode = bool(meta["plan_mode"])
             flags = agent_option_args(meta["agent"], meta.get("model"), meta.get("effort"), mode="headless")
             command = structured_chat_command(meta["agent"], argv[0], native_id if resume else None, flags,
-                                              read_only=read_only, session_dir=session.directory)
+                                              plan_mode=plan_mode, session_dir=session.directory)
             if meta["agent"] == "Antigravity":
                 stdin = json.dumps({"event": "user", "message": {
                     "role": "user", "content": [{"type": "text", "text": stdin}],

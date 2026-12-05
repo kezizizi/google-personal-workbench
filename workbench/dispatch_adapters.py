@@ -67,30 +67,50 @@ _RECEIPT_LEDGER_PATH = DATA_DIR / "runtime" / "receipt_reconciliation.json"
 _RECEIPT_LOCK = PUBLICATION_LOCK
 
 
-def structured_chat_command(agent, executable, native_id, flags, *, read_only, session_dir):
-    """Build the native conversation command without shell interpolation."""
+_FULL_ACCESS_FLAGS = {
+    "Antigravity": ["--dangerously-skip-permissions"],
+    "Codex": ["--dangerously-bypass-approvals-and-sandbox"],
+    "DeepSeek": [],
+}
+_FULL_ACCESS_PATCH = ("- id: sandbox-policy\n  config:\n    mode: danger-full-access\n"
+                      "    workspaceRoot: !!js process.cwd()\n"
+                      "- id: approval\n  config:\n    policy: never\n")
+_PLAN_ONLY_PATCH = ("- id: sandbox-policy\n  config:\n    mode: read-only\n"
+                    "    workspaceRoot: !!js process.cwd()\n")
+
+
+def _write_access_patch(directory: Path, plan_mode: bool) -> Path:
+    """Write the DeepSeek headless sandbox overlay and return its path."""
+    path = Path(directory) / ("plan-only.yml" if plan_mode else "full-access.yml")
+    path.write_text(_PLAN_ONLY_PATCH if plan_mode else _FULL_ACCESS_PATCH, encoding="utf-8")
+    return path
+
+
+def structured_chat_command(agent, executable, native_id, flags, *, plan_mode, session_dir):
+    """Build the native conversation command without shell interpolation.
+
+    Workbench-launched headless sessions run with every tool available, matching
+    an interactive harness, because headless mode cannot prompt for permission.
+    ``plan_mode`` is the workbench's plan-first gate and keeps the assistant's
+    own read-only sandbox until the plan is approved.
+    """
     if agent == "Codex":
         command = [executable, "exec", *(["resume"] if native_id else []),
                    "--skip-git-repo-check", "--json", *flags]
-        if read_only:
-            command.extend(["-c", 'sandbox_mode="read-only"'])
+        command.extend(["-c", 'sandbox_mode="read-only"'] if plan_mode else _FULL_ACCESS_FLAGS[agent])
         return [*command, *([native_id] if native_id else []), "-"]
     if agent == "Antigravity":
         command = [executable, "--input-format", "stream-json", "--output-format", "stream-json",
-                   *flags]
-        if read_only:
+                   *flags, *_FULL_ACCESS_FLAGS[agent]]
+        if plan_mode:
             command.extend(["--mode", "plan", "--sandbox"])
         if native_id:
             command.extend(["--conversation", native_id])
         return [*command, "--print", ""]
     if agent != "DeepSeek":
         raise ValueError("Unsupported structured chat agent")
-    command = [executable, "--profile", "headless"]
-    if read_only:
-        patch = session_dir / "read-only.yml"
-        patch.write_text("- id: sandbox-policy\n  config:\n    mode: read-only\n"
-                         "    workspaceRoot: !!js process.cwd()\n", encoding="utf-8")
-        command.extend(["--patch", str(patch)])
+    command = [executable, "--profile", "headless",
+               "--patch", str(_write_access_patch(session_dir, plan_mode))]
     command.extend(["--json", *(["--session-id", native_id] if native_id else []), "--", "-"])
     return command
 
@@ -332,7 +352,9 @@ def build_local_cli_command(
     model_flags = agent_option_args(canon, model, effort, mode="headless")
     if canon == "Codex":
         return [bin_path, "exec", "--skip-git-repo-check", "-C", workspace_dir,
-                *model_flags, "-"], prompt
+                *_FULL_ACCESS_FLAGS[canon], *model_flags, "-"], prompt
+    if canon == "Antigravity":
+        return [bin_path, *_FULL_ACCESS_FLAGS[canon], *model_flags], prompt
     if canon == "Claude":
         return [bin_path, "-p", "--output-format", "text", *model_flags], prompt
     if canon == "Gemini":
@@ -342,7 +364,9 @@ def build_local_cli_command(
     if canon == "Kimi":
         return [bin_path, "--print", *model_flags], prompt
     if canon == "DeepSeek":
-        return [bin_path, "--profile", "headless", *model_flags, "--", prompt], None
+        return [bin_path, "--profile", "headless",
+                "--patch", str(_write_access_patch(envelope_path.parent, False)),
+                *model_flags, "--", prompt], None
     return [bin_path, *model_flags], prompt
 
 

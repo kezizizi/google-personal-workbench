@@ -103,12 +103,10 @@ class DispatchCoordination:
             return load_json(state_file)
 
     def start(self, workspace, project_id, nodes, coordinator, assignments, prompt, request_id, isolate, *,
-              scope_context="", project_name=None, shared_read_only=False, plan_mode=False, options=None):
+              scope_context="", project_name=None, plan_mode=False, options=None):
         options = options or {}
         args = [str(workspace), project_id, nodes, coordinator, assignments, prompt, isolate,
                 scope_context, bool(plan_mode)]
-        if shared_read_only:
-            args.append(True)
         if options:
             args.append(options)
         fingerprint = hashlib.sha256(json.dumps(args, ensure_ascii=False).encode("utf-8")).hexdigest()
@@ -129,7 +127,7 @@ class DispatchCoordination:
             job = dict(id=request_id, project_id=project_id, node_ids=nodes, state="starting",
                        tasks=tasks, coordinator=coordinator, session_id=None, workspace=str(workspace),
                        isolate=isolate, fingerprint=fingerprint, scope_context=scope_context,
-                       project_name=project_name, shared_read_only=shared_read_only, dispatch_prompt=prompt,
+                       project_name=project_name, dispatch_prompt=prompt,
                        plan_mode=bool(plan_mode), plan=None, plan_summary="", options=options)
             self._save(job)
             outline = [{"number": task["number"], "agent": task["agent"], "task": task["task"]} for task in tasks]
@@ -139,7 +137,7 @@ class DispatchCoordination:
                     coordinator, workspace, f"{protocol}\n\n{prompt}\n\n"
                     f"{json.dumps(outline, ensure_ascii=False)}", mode="headless", conversation=True,
                     project_id=project_id, node_ids=nodes, coordination_id=request_id, project_name=project_name,
-                    scope_context=scope_context, **options.get(coordinator, {}),
+                    scope_context=scope_context, plan_mode=bool(plan_mode), **options.get(coordinator, {}),
                 )
             except (OSError, RuntimeError, ValueError) as error:
                 job.update(state="blocked", error=str(error))
@@ -191,7 +189,7 @@ class DispatchCoordination:
             job.update(plan=None, plan_summary="")
             self._save(job)
             try:
-                self.sessions.continue_session(job["session_id"], self._plan_retry_prompt(job))
+                self._continue_coordinator(job, self._plan_retry_prompt(job))
             except (OSError, RuntimeError, ValueError) as error:
                 job.update(state="blocked", error=str(error))
                 self._save(job)
@@ -215,7 +213,7 @@ class DispatchCoordination:
                 job.update(state="awaiting_plan", error="")
                 self._save(job)
                 try:
-                    self.sessions.continue_session(job["session_id"], self._plan_retry_prompt(job))
+                    self._continue_coordinator(job, self._plan_retry_prompt(job))
                 except (OSError, RuntimeError, ValueError) as error:
                     job.update(state="blocked", error=str(error))
                     self._save(job)
@@ -244,7 +242,7 @@ class DispatchCoordination:
             job.update(state="coordinating", error="")
             self._save(job)
             try:
-                self.sessions.continue_session(coordinator["session_id"], self._status_prompt(job, task_number))
+                self._continue_coordinator(job, self._status_prompt(job, task_number))
             except (OSError, RuntimeError, ValueError) as error:
                 job.update(state="blocked", error=str(error))
                 self._save(job)
@@ -306,6 +304,10 @@ class DispatchCoordination:
         next_action = (f'可启动的任务编号只有 {pending}。按原协议返回 start，从这些编号中选择，并为每项写出指令。'
                        if pending else '没有待启动任务。按原协议返回 summary，或对确需修改的结果返回 follow_up。')
         return f"最新任务结果：\n{json.dumps(results, ensure_ascii=False)}\n{next_action}"
+
+    def _continue_coordinator(self, job, prompt):
+        """Continue the coordinator, keeping the plan-first gate on later turns too."""
+        self.sessions.continue_session(job["session_id"], prompt, plan_mode=bool(job.get("plan_mode")))
 
     def _outcome(self, session_id):
         while not self.sessions.stopping:
@@ -397,7 +399,7 @@ class DispatchCoordination:
                     task["agent"], job["workspace"], prompt, mode="headless", conversation=True,
                     isolate_worktree=job["isolate"], project_id=job["project_id"], node_ids=job["node_ids"],
                     project_name=job.get("project_name"), prompt_author=job["coordinator"],
-                    scope_context=job.get("scope_context"), execution_read_only=job.get("shared_read_only", False),
+                    scope_context=job.get("scope_context"),
                     **job.get("options", {}).get(task["agent"], {}),
                 )
             except ValueError as error:
@@ -420,7 +422,7 @@ class DispatchCoordination:
                     raise RuntimeError("有执行助手未完成，请在工作区查看任务结果。")
                 job["state"] = "coordinating"
                 self._save(job)
-                self.sessions.continue_session(coordinator, self._status_prompt(job, task_number))
+                self._continue_coordinator(job, self._status_prompt(job, task_number))
             pending = {task["number"]: task for task in self._pending(job, task_number)}
             while True:
                 choice = self._coordinator_reply(job)
@@ -448,7 +450,7 @@ class DispatchCoordination:
                         raise RuntimeError("执行助手未完成补做，请在工作区查看结果。")
                     job["state"] = "coordinating"
                     self._save(job)
-                    self.sessions.continue_session(coordinator, self._status_prompt(job, task_number))
+                    self._continue_coordinator(job, self._status_prompt(job, task_number))
                     continue
                 selections = self._selections(choice, pending)
                 job["state"] = "executing"
@@ -467,7 +469,7 @@ class DispatchCoordination:
                     raise RuntimeError("所选任务已完成。其他任务可在工作区继续处理。")
                 job["state"] = "coordinating"
                 self._save(job)
-                self.sessions.continue_session(coordinator, self._status_prompt(job, task_number))
+                self._continue_coordinator(job, self._status_prompt(job, task_number))
         except (KeyError, OSError, RuntimeError, ValueError) as error:
             job.update(state="interrupted" if self.sessions.stopping else "blocked", error=str(error))
             self._save(job)
