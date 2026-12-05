@@ -149,6 +149,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
     def _reset_state(self):
         write_json(config.PROJECTS_JSON, {"projects": []})
         server.LOCAL_SCHEDULES_JSON.unlink(missing_ok=True)
+        server.import_candidate_path().unlink(missing_ok=True)
         wechat_auto_apply.ledger_path().unlink(missing_ok=True)
         if config.WECHAT_DIR.exists():
             for pattern in ("*_auto_apply.json", f"{RUN_STAMP}_wechat_raw*"):
@@ -165,7 +166,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
     def test_manual_collect_runs_the_full_chain(self):
         handler = Mock(spec=server.WorkbenchHandler)
         collected = {"ok": True, "total_messages": 68, "md_path": str(self.log)}
-        analyzed = {"ok": True, "status": "success", "proposals": [create_proposal()],
+        analyzed = {"ok": True, "status": "success", "proposals": [create_proposal(category="workbench", evidence="合成消息")],
                     "chunks": {"total": 1, "succeeded": 1, "failed": 0}, "chunk_failures": []}
         with (patch.object(server, "run_cmd", return_value=(0, json.dumps(collected), "")),
               patch.object(server, "analyze_wechat_log", return_value=analyzed) as analyzed_call,
@@ -185,7 +186,8 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertEqual(applied["updated_count"], 0)
         self.assertEqual(applied["created"], ["提交学年材料"])
         self.assertEqual(applied["failures"], [])
-        self.assertEqual([card["name"] for card in self._cards()], ["提交学年材料"])
+        self.assertEqual(self._cards(), [])
+        self.assertEqual([item["name"] for item in server.load_local_schedules()], ["提交学年材料"])
         receipt = server.load_json(wechat_auto_apply.receipt_path(self.log))
         self.assertEqual(receipt["new_count"], 1)
         self.assertEqual(receipt["status"], "success")
@@ -217,7 +219,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
     def test_collect_response_reports_partial_landing(self):
         handler = Mock(spec=server.WorkbenchHandler)
         collected = {"ok": True, "total_messages": 68, "md_path": str(self.log)}
-        analyzed = {"ok": True, "status": "partial", "proposals": [create_proposal()],
+        analyzed = {"ok": True, "status": "partial", "proposals": [create_proposal(category="workbench", evidence="合成消息")],
                     "chunks": {"total": 2, "succeeded": 1, "failed": 1},
                     "chunk_failures": [{"chunk": 2, "reason": "连接主力模型超时，请检查网络后重试。",
                                         "kind": "timeout"}]}
