@@ -329,7 +329,22 @@ $env:WORKBENCH_DATA_DIR = "$env:TEMP\wb-switch-check"
 python3.12 workbench/tests/assistant_account_switch_test.py
 ```
 
-逐项打印，末行是 `FAILURES: none`，退出码 0 即通过。它守的是切换契约本身：没有确认时不切换、受影响清单（会话 ID + 回合号）变化后旧确认失效、目标账号核实不了时先报错且不停任何运行、确认后中断在跑的会话并保留已有输出、新会话绑定新账号、旧账号的会话拒绝续接、直发运行记为 `interrupted` 且保留输出、以及 provider 探测不占用回合准入锁。
+逐项打印，末行是 `FAILURES: none`，退出码 0 即通过。它守的是切换契约本身：没有确认时不切换、受影响清单（会话 ID + 回合号）变化后旧确认失效、目标账号核实不了时先报错且不停任何运行、确认后中断在跑的会话并保留已有输出、新会话绑定新账号、旧账号的会话拒绝续接、直发运行记为 `interrupted` 且保留输出、以及 provider 探测不占用回合准入锁。Antigravity 的原生凭据槽和 DeepSeek 的端点档案在测试里都打桩，不写真实凭据。
+
+### dsh 引擎升级：别升到启动器不校验的版本
+
+DeepSeek 的执行走本机 `@deepseek-ai/dsh`，而 `dsh-tui` 0.20.2 的 `cli` 适配器只校验 `0.2.0-rc.2`、`0.2.1-rc.2`…`0.2.1-rc.5`（见 `cli/adapters/dsh/index.mjs` 的 `validated` 集合）。把引擎升到 `0.2.2-rc.5` 会让 `dst cli` 和 `dst run` 直接 `ADAPTER_UNAVAILABLE`（退出码 3），而 `dsh-tui update` 恰恰会拉到这个版本。当前固定在 **0.2.1-rc.5**。
+
+另外，**不要在有 DS/Orca 会话活着时重装这个包**：运行中的 dsh 进程锁着 `koffi.node`，npm 会以 `EBUSY` 失败并把 `node_modules` 留在半装状态（表现为 `dsh: startup failed: N required plugins did not activate`）。换版本先退出所有 DS 会话，再执行 `npm install -g @deepseek-ai/dsh@0.2.1-rc.5`。
+
+升级后复测 DeepSeek 能力，适配器仍然给不出凭据状态和模型清单：
+
+```powershell
+dsh-tui cli auth status --json    # ok:false, CAPABILITY_UNAVAILABLE (exit 3)
+dsh-tui cli models list --json    # deepseek-official / deepseek-account / bohrium，models 全为空
+```
+
+所以 DeepSeek 侧走的是端点档案（`workbench/endpoint_profiles.py`），不是账号。
 
 ### 合并后重启正式实例
 

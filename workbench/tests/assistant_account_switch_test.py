@@ -29,10 +29,24 @@ import config  # noqa: E402
 assert not config.TEST_MODE, "run this check with WORKBENCH_MODE=production"
 
 import assistant_accounts as aa  # noqa: E402
-from dispatch_adapters import DISPATCH_RUNS_DIR, _run_local_cli_worker, dispatch_unified  # noqa: E402
+from dispatch_adapters import (  # noqa: E402
+    DISPATCH_RUNS_DIR, _apply_managed_account, _run_local_cli_worker, dispatch_unified,
+)
 from session_manager import SessionManager  # noqa: E402
 
 FAILURES = []
+
+
+class _FakeProcess:
+    """Stands in for a live CLI process: alive, so a stop calls terminate."""
+
+    def poll(self):
+        return None
+
+
+def echoed(response):
+    """The confirmation a client echoes back: the preview without its verdict."""
+    return {key: value for key, value in response.items() if key != "switched"}
 
 
 def check(name, ok, detail=""):
@@ -84,7 +98,7 @@ def main():
         check("running Codex session is active", row["state"] in {"running", "idle"}, row["state"])
 
         # 1. Without confirmation the switch only reports the affected set.
-        preview = manager.switch_account("acctB")
+        preview = manager.switch_account("Codex", "acctB")
         check("without confirmation the switch is not applied", preview.get("switched") is False, preview)
         check("preview reports the affected session and turn",
               [session_id, row["turn_index"]] in preview["affected"], preview["affected"])
@@ -94,18 +108,21 @@ def main():
               manager.get_session(session_id)["state"] in {"running", "idle"})
 
         # 2. A confirmation whose affected set no longer matches is rejected.
-        stale = {"active": "", "account": "acctB", "affected": [[session_id, 0]]}
-        result = manager.switch_account("acctB", stale)
+        stale = {**preview, "affected": [[session_id, 0]]}
+        result = manager.switch_account("Codex", "acctB", stale)
         check("stale confirmation is rejected", result.get("switched") is False, result["affected"])
         check("stale confirmation does not switch", accounts.active("Codex") == "")
 
-        confirmation = {"active": preview["active"], "account": preview["account"],
-                        "affected": preview["affected"]}
+        # Echo the preview back without the server's own `switched` marker, so
+        # this keeps matching whatever the confirmation is bound to.
+        confirmation = echoed(preview)
+
+        confirmed_preview = echoed(preview)
 
         # 3. An unverifiable target fails before anything is stopped.
         login["signed_in"] = False
         try:
-            manager.switch_account("acctB", confirmation)
+            manager.switch_account("Codex", "acctB", confirmation)
             check("logged-out target is refused", False, "no error raised")
         except ValueError as exc:
             check("logged-out target is refused", "浏览器登录" in str(exc), exc)
@@ -117,7 +134,7 @@ def main():
         # 4. A confirmed switch interrupts the session and preserves its output.
         before_log = (manager.root / session_id / "pty.log").read_text(encoding="utf-8", errors="replace")
         check("session wrote output before the switch", "PARTIAL-OUTPUT-MARKER" in before_log)
-        result = manager.switch_account("acctB", confirmation)
+        result = manager.switch_account("Codex", "acctB", confirmation)
         check("confirmed switch is applied", result.get("switched") is True, result)
         check("target account becomes active", accounts.active("Codex") == "acctB", accounts.active("Codex"))
         check("identity is recorded", accounts.document.get("identity") == "acctB@example.com",
@@ -129,8 +146,8 @@ def main():
 
         # 5. Re-confirming the active account changes nothing.
         check("re-confirming the active account reports no change",
-              manager.switch_account("acctB", {"active": "acctB", "account": "acctB",
-                                               "affected": []})["switched"] is True)
+              manager.switch_account("Codex", "acctB", {**confirmed_preview, "active": "acctB",
+                                                          "account": "acctB", "affected": []})["switched"] is True)
 
         # 6. New sessions bind to the new account; the old session cannot continue.
         fresh = manager.start_session("Codex", str(workspace), "turn two", argv=sleeper, mode="headless")
@@ -144,7 +161,7 @@ def main():
             check("continuing a session bound to the old account is refused", "账号" in str(exc), exc)
 
         # 7. Direct local-cli runs are affected and report an interrupted state.
-        run = SimpleNamespace(lock=threading.Lock(), process=None, interrupted=False,
+        run = SimpleNamespace(lock=threading.Lock(), process=None, interrupted=False, agent="Codex",
                               finished=threading.Event(), terminate=lambda proc: proc.kill())
         accounts.runs["DSP-TEST-1"] = run
         worker = threading.Thread(target=_run_local_cli_worker,
@@ -154,13 +171,12 @@ def main():
         time.sleep(1.5)
         check("direct run is registered as active", "DSP-TEST-1" in accounts.direct_runs(),
               accounts.direct_runs())
-        interrupted = manager.switch_account("acctA")
+        interrupted = manager.switch_account("Codex", "acctA")
         check("direct run counts as affected", ["DSP-TEST-1", 0] in interrupted["affected"],
               interrupted["affected"])
         check("switch back requires confirmation", interrupted["switched"] is False)
-        checked = manager.switch_account("acctA", {"active": interrupted["active"],
-                                                   "account": "acctA",
-                                                   "affected": interrupted["affected"]})
+        checked = manager.switch_account("Codex", "acctA", {**echoed(interrupted),
+                                                             "account": "acctA"})
         check("confirmed switch back is applied", checked.get("switched") is True, checked)
         worker.join(10)
         check("interrupted direct run stops", not worker.is_alive())
@@ -278,6 +294,217 @@ def main():
               broken["models_known"] is False and "读取模型列表失败" in broken.get("error", "")
               and "读取额度失败" in broken.get("error", ""),
               broken.get("error"))
+
+        # 11. Antigravity holds several logins for the one native slot agy reads,
+        #     and switches through the same confirmation contract. The slot is
+        #     stubbed so this check never touches the real credential store.
+        module = aa.antigravity_credentials
+        original = module.supported, module.read, module.write
+        login_a = json.dumps({"id_token_email": "a@example.com", "token": {"access_token": "a"}})
+        login_b = json.dumps({"id_token_email": "b@example.com", "token": {"access_token": "b"}})
+        slot = {"contents": login_b, "digest": module.digest(login_b)}
+
+        def fake_read(env=None):
+            return {"contents": slot["contents"], "digest": slot["digest"],
+                    "source": "windows-credential", "identity": module.identity(slot["contents"])}
+
+        def fake_write(contents, expected_digest, env=None):
+            if slot["digest"] != expected_digest:
+                raise module.AntigravityCredentialError("凭据在切换过程中被改动")
+            slot.update(contents=contents, digest=module.digest(contents))
+            return slot["digest"]
+
+        module.supported, module.read, module.write = (lambda: True), fake_read, fake_write
+        try:
+            slot.update(contents=login_a, digest=module.digest(login_a))
+            first = accounts.antigravity_save("工作登录")
+            slot.update(contents=login_b, digest=module.digest(login_b))
+            second = accounts.antigravity_save("个人登录")
+            view = accounts.antigravity_snapshot()
+            check("antigravity lists both saved logins", len(view["accounts"]) == 2, view["accounts"])
+            check("antigravity names the login agy is using now",
+                  view["identity"] == "b@example.com", view["identity"])
+            check("antigravity keeps the first save active until switched",
+                  view["active"] == first, view["active"])
+
+            agy_session = manager.start_session("Antigravity", str(workspace), "turn",
+                                                argv=sleeper, mode="headless")
+            time.sleep(1.5)
+            preview = manager.switch_account("Antigravity", second)
+            check("antigravity switch asks for confirmation", preview["switched"] is False, preview)
+            check("antigravity preview names the assistant and the native slot",
+                  preview["agent"] == "Antigravity" and preview["slot_digest"] == slot["digest"], preview)
+            check("antigravity preview lists that assistant's running session",
+                  [agy_session["session_id"], 1] in preview["affected"], preview["affected"])
+
+            slot.update(contents=login_a, digest=module.digest(login_a))
+            moved = manager.switch_account("Antigravity", second,
+                                           {key: value for key, value in preview.items() if key != "switched"})
+            check("a moved native slot invalidates the confirmation",
+                  moved["switched"] is False and moved["slot_digest"] == slot["digest"], moved)
+            check("refused antigravity switch keeps the session running",
+                  manager.get_session(agy_session["session_id"])["state"] in {"running", "idle"},
+                  manager.get_session(agy_session["session_id"])["state"])
+            try:
+                accounts.antigravity_activate(second, preview["slot_digest"])
+                check("antigravity refuses a slot that moved before the write", False, "no error raised")
+            except module.AntigravityCredentialError as exc:
+                check("antigravity refuses a slot that moved before the write", "改动" in str(exc), exc)
+
+            fresh = manager.switch_account("Antigravity", second)
+            result = manager.switch_account("Antigravity", second,
+                                            {key: value for key, value in fresh.items() if key != "switched"})
+            check("antigravity switch applies", result.get("switched") is True, result)
+            check("antigravity wrote the saved login into the native slot",
+                  slot["contents"] == login_b, module.identity(slot["contents"]))
+            check("antigravity interrupted the running session",
+                  manager.get_session(agy_session["session_id"])["state"] == "interrupted",
+                  manager.get_session(agy_session["session_id"])["state"])
+            check("antigravity records the new active account",
+                  accounts.active("Antigravity") == second, accounts.active("Antigravity"))
+
+            accounts.remove_saved("Antigravity", first)
+            remaining = accounts.antigravity_snapshot()["accounts"]
+            check("antigravity removal forgets the snapshot only",
+                  len(remaining) == 1 and slot["contents"] == login_b, remaining)
+        finally:
+            module.supported, module.read, module.write = original
+
+        # 12. DeepSeek has no account interface, so the platform it is billed to
+        #     is a saved endpoint profile that switches under the same contract.
+        first = manager.endpoints.save("官方", "deepseek", model="deepseek-flash", key="sk-test")
+        second = manager.endpoints.save("玻尔", "bohrium")
+        view = manager.endpoints.snapshot()
+        check("endpoint profiles are saved with their platform",
+              [(item["platform"], item["executable"]) for item in view["profiles"]]
+              == [("deepseek", True), ("bohrium", True)], view["profiles"])
+        check("saving an endpoint does not choose it",
+              view["active"] == "", view["active"])
+        check("a platform with no adapter provider is marked not executable",
+              [item["executable"] for item in view["profiles"]] == [True, True], view["profiles"])
+        manager.endpoints.set_active(first)
+        injected = manager.endpoints.environment({})
+        check("the active endpoint supplies the key its route reads",
+              injected.get("DEEPSEEK_API_KEY") == "sk-test"
+              and manager.endpoints.environment({}).get("BOHRIUM_API_KEY") is None, sorted(injected))
+
+        ds_session = manager.start_session("DeepSeek", str(workspace), "turn",
+                                           argv=sleeper, mode="headless")
+        time.sleep(1.5)
+        preview = manager.switch_endpoint(second)
+        check("endpoint switch asks for confirmation", preview["switched"] is False, preview)
+        check("endpoint preview lists DeepSeek runs only",
+              [ds_session["session_id"], 1] in preview["affected"]
+              and all(item[0] == ds_session["session_id"] for item in preview["affected"]),
+              preview["affected"])
+        retried = manager.switch_endpoint(second, {**echoed(preview), "affected": []})
+        check("endpoint switch hands back a fresh preview for a stale confirmation",
+              retried["switched"] is False and retried["affected"] == preview["affected"], retried)
+        result = manager.switch_endpoint(second, echoed(preview))
+        check("endpoint switch applies", result.get("switched") is True, result)
+        check("endpoint switch moves the active platform",
+              manager.endpoints.active() == second, manager.endpoints.active())
+        check("endpoint switch interrupted the DeepSeek session",
+              manager.get_session(ds_session["session_id"])["state"] == "interrupted",
+              manager.get_session(ds_session["session_id"])["state"])
+        swapped = manager.endpoints.environment({})
+        check("the new endpoint stops supplying the old key",
+              swapped.get("DEEPSEEK_API_KEY") is None, sorted(swapped))
+        manager.endpoints.remove(second)
+        check("removing an endpoint forgets it",
+              [item["id"] for item in manager.endpoints.snapshot()["profiles"]] == [first])
+
+        # 13. Regressions from the dual-axis review.
+        #     a) Codex managed-home flags are Codex-only.
+        plain = [sys.executable, "exec", "prompt"]
+        check("managed Codex flags are not injected into Antigravity",
+              _apply_managed_account(plain, "Antigravity", "acct") == plain,
+              _apply_managed_account(plain, "Antigravity", "acct"))
+        check("managed Codex flags are not injected into DeepSeek",
+              _apply_managed_account(plain, "DeepSeek", "acct") == plain)
+        codex_flags = _apply_managed_account(plain, "Codex", "acct")
+        check("managed Codex flags are still injected for Codex",
+              "cli_auth_credentials_store" in " ".join(codex_flags)
+              and codex_flags[0] == sys.executable, codex_flags)
+        check("no managed flags are injected without an account",
+              _apply_managed_account(plain, "Codex", "") == plain)
+
+        #     b) DeepSeek direct runs belong in the endpoint stop set.
+        check("DeepSeek is switchable even though it reads no account",
+              manager.switchable("DeepSeek") and not manager.needs_provider_read("DeepSeek"))
+        finished = threading.Event()
+        run = SimpleNamespace(lock=threading.Lock(), process=_FakeProcess(), interrupted=False,
+                              finished=finished, agent="DeepSeek",
+                              terminate=lambda proc: finished.set())
+        manager.accounts.runs["DSP-TEST-DS"] = run
+        ds_preview = manager.switch_endpoint(first)
+        check("a DeepSeek direct run is in the endpoint stop list",
+              ["DSP-TEST-DS", 0] in ds_preview["affected"] and ds_preview["switched"] is False,
+              ds_preview["affected"])
+        manager.switch_endpoint(first, echoed(ds_preview))
+        check("a DeepSeek direct run is stopped by the endpoint switch",
+              run.interrupted is True and finished.is_set()
+              and "DSP-TEST-DS" not in manager.accounts.direct_runs("DeepSeek"),
+              (run.interrupted, finished.is_set()))
+
+        #     c) An unsaved platform cannot become the active endpoint.
+        silicon = manager.endpoints.save("硅基流动", "siliconflow")
+        check("an endpoint the adapter cannot execute is marked so",
+              manager.endpoints.executable(silicon) is False)
+        for label, work in (("switch_endpoint", lambda: manager.switch_endpoint(silicon)),
+                            ("set_active", lambda: manager.endpoints.set_active(silicon))):
+            try:
+                work()
+                check(f"{label} refuses a non-executable platform", False, "no error raised")
+            except ValueError:
+                check(f"{label} refuses a non-executable platform", True)
+        check("the refused endpoint did not become active",
+              manager.endpoints.active() == first, manager.endpoints.active())
+
+        #     d) The base URL check must compare the parsed host.
+        try:
+            manager.endpoints.save("绕过", "deepseek", base_url="http://localhost.evil.com/v1")
+            check("a prefix that only looks loopback is refused", False, "no error raised")
+        except ValueError:
+            check("a prefix that only looks loopback is refused", True)
+        check("loopback and https are still accepted",
+              manager.endpoints.save("本机", "deepseek", base_url="http://127.0.0.1:11434/v1") != ""
+              and manager.endpoints.save("远程", "deepseek", base_url="https://api.deepseek.com/v1") != "")
+
+        #     e) An empty native slot can still be cut into: "" is the digest there.
+        slots = aa.antigravity_credentials
+        original_store = slots._WindowsStore
+        written = {}
+
+        class RecordingStore:
+            name = "windows-credential"
+
+            def __init__(self, env=None):
+                pass
+
+            def read(self):
+                return None
+
+            def write(self, contents):
+                written["contents"] = contents
+                return slots.digest(contents)
+
+        slots._WindowsStore = RecordingStore
+        try:
+            empty_env = {"USERPROFILE": str(scratch / "empty-home")}
+            check("an empty native slot reads as not signed in", slots.read(empty_env) is None)
+            new_digest = slots.write(login_a, "", empty_env)
+            check("an empty native slot accepts a saved login", written.get("contents") == login_a,
+                  new_digest)
+            try:
+                slots.write(login_a, "0" * 64, empty_env)
+                check("an empty native slot still refuses a stale digest", False, "no error raised")
+            except slots.AntigravityCredentialError:
+                check("an empty native slot still refuses a stale digest", True)
+        finally:
+            slots._WindowsStore = original_store
+        check("CredWriteW is declared so ctypes cannot pass a bad pointer",
+              slots._WindowsStore().advapi.CredWriteW.argtypes is not None)
     finally:
         manager.shutdown()
 
