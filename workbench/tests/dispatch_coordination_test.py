@@ -136,6 +136,34 @@ class DispatchCoordinationTest(unittest.TestCase):
             release.set()
             self.settled()
 
+    def test_retry_one_failed_task_does_not_start_its_failed_peer(self):
+        self.sessions.get_session.side_effect = lambda key: {
+            "session_id": key, "state": "done", "native_session_id": "agent-thread",
+        }
+        self.sessions.get_settled_outcome.side_effect = lambda key: {
+            "state": "failed" if key in {"session-2", "session-3"} else "done",
+        }
+        self.sessions.get_conversation.side_effect = [
+            [{"reply": '{"start":[1,2]}'}],
+            [{"reply": '{"start":[1]}'}],
+        ]
+        self.start()
+        self.assertEqual("blocked", self.settled()["state"])
+        self.coordination.retry(self.request_id, {"Codex", "DeepSeek"}, 1)
+        job = self.settled()
+        self.assertEqual("blocked", job["state"])
+        self.assertEqual(["done", "failed"], [task["state"] for task in job["tasks"]])
+        self.assertEqual(["session-4", "session-3"], [task["session_id"] for task in job["tasks"]])
+
+    def test_unknown_worker_launch_is_never_retried(self):
+        self.sessions.start_session.side_effect = [{"session_id": "coordinator"}, OSError("metadata write failed")]
+        self.sessions.get_conversation.return_value = [{"reply": '{"start":[1]}'}]
+        self.start()
+        self.assertEqual("starting", self.settled()["tasks"][0]["state"])
+        with self.assertRaisesRegex(RuntimeError, "启动结果未知"):
+            self.coordination.retry(self.request_id, {"Codex", "DeepSeek"})
+        self.assertEqual(2, self.sessions.start_session.call_count)
+
 
 if __name__ == "__main__":
     unittest.main()

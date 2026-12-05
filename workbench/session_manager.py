@@ -30,6 +30,7 @@ from config import DATA_DIR, LOGGER, PORT, TEST_MODE, workbench_now
 from dispatch_adapters import (
     _resolve_cli_binary,
     build_local_cli_command,
+    structured_chat_command,
     parse_dispatch_receipt,
     reconcile_dispatch_receipt,
 )
@@ -357,10 +358,15 @@ class SessionManager:
 
     @staticmethod
     def _session_snapshot(session):
-        meta = {key: value for key, value in session.meta.items() if key != "conversation"}
+        meta = {key: value for key, value in session.meta.items() if key not in {"conversation", "scope_context"}}
         if "conversation" in session.meta:
             meta["structured_chat"] = True
         return copy.deepcopy(meta)
+
+    def get_scope_context(self, session_id):
+        session = self._find(session_id)
+        with session.lock:
+            return session.meta.get("scope_context")
 
     def get_settled_outcome(self, session_id):
         """Return a terminal worker/Steward outcome, or None while it runs.
@@ -483,17 +489,20 @@ class SessionManager:
             raise ValueError("Worktree parent must be inside the authorized workspace")
         parent.mkdir(parents=True, exist_ok=True)
         target = parent / f"wb-{session_id}"
-        subprocess.run(
-            ["git", "-C", str(workspace), "worktree", "add", "--detach", str(target), "HEAD"],
-            check=True, capture_output=True, timeout=60,
-        )
+        try:
+            subprocess.run(
+                ["git", "-C", str(workspace), "worktree", "add", "--detach", str(target), "HEAD"],
+                check=True, capture_output=True, timeout=60,
+            )
+        except subprocess.SubprocessError as exc:
+            raise ValueError("无法建立独立 Git 工作树，请检查仓库和提交状态。") from exc
         return target.resolve(strict=True)
 
     def start_session(self, agent, workspace_dir, prompt="", *, argv=None, mode="pty",
                       isolate_worktree=False, resume_argv=None, plan_mode=False,
                       plan_args=(), env=None, project_id=None, node_ids=(),
                       model=None, effort=None, conversation=False, coordination_id=None,
-                      project_name=None, prompt_author=None):
+                      project_name=None, prompt_author=None, scope_context=None, execution_read_only=False):
         """Start turn 1 and return a snapshot of its session metadata.
 
         Explicit argv templates may use entire-argument markers {prompt},
@@ -561,6 +570,7 @@ class SessionManager:
         }, env=None if env is None else dict(env))
         if conversation:
             session.meta["conversation"] = []
+            session.meta.update(scope_context=scope_context, execution_read_only=execution_read_only)
         if coordination_id:
             session.meta["coordination_id"] = coordination_id
         if project_name:
@@ -615,24 +625,10 @@ class SessionManager:
         if "conversation" in meta:
             if resume and not native_id:
                 raise ValueError("Agent did not report a native session ID")
-            read_only = meta["plan_mode"] or bool(meta.get("coordination_id"))
+            read_only = meta["plan_mode"] or bool(meta.get("coordination_id")) or meta.get("execution_read_only", False)
             flags = agent_option_args(meta["agent"], meta.get("model"), meta.get("effort"), mode="headless")
-            if meta["agent"] == "Codex":
-                command = [argv[0], "exec", *(["resume"] if resume else []),
-                           "--skip-git-repo-check", "--json", *flags,
-                           *(["-c", 'sandbox_mode="read-only"'] if read_only else []),
-                           *([native_id] if resume else []), "-"]
-                return _native_argv(command), stdin
-            command = [argv[0], "--profile", "headless"]
-            if read_only:
-                patch = session.directory / "read-only.yml"
-                patch.write_text("- id: sandbox-policy\n  config:\n    mode: read-only\n"
-                                 "    workspaceRoot: !!js process.cwd()\n", encoding="utf-8")
-                command.extend(["--patch", str(patch)])
-            command.append("--json")
-            if resume:
-                command.extend(["--session-id", native_id])
-            command.extend(["--", "-"])
+            command = structured_chat_command(meta["agent"], argv[0], native_id if resume else None, flags,
+                                              read_only=read_only, session_dir=session.directory)
             return _native_argv(command), stdin
         if resume:
             if not native_id:

@@ -50,8 +50,10 @@ class DispatchCoordination:
             return load_json(state_file)
 
     def start(self, workspace, project_id, nodes, coordinator, assignments, prompt, request_id, isolate, *,
-              scope_context="", project_name=None):
+              scope_context="", project_name=None, shared_read_only=False):
         args = [str(workspace), project_id, nodes, coordinator, assignments, prompt, isolate, scope_context]
+        if shared_read_only:
+            args.append(True)
         fingerprint = hashlib.sha256(json.dumps(args, ensure_ascii=False).encode("utf-8")).hexdigest()
         with self.lock:
             try:
@@ -68,7 +70,8 @@ class DispatchCoordination:
                      for index, (agent, task) in enumerate(assignments, start=1)]
             job = dict(id=request_id, project_id=project_id, node_ids=nodes, state="starting",
                        tasks=tasks, coordinator=coordinator, session_id=None, workspace=str(workspace), isolate=isolate,
-                       fingerprint=fingerprint, scope_context=scope_context, project_name=project_name)
+                       fingerprint=fingerprint, scope_context=scope_context, project_name=project_name,
+                       shared_read_only=shared_read_only)
             self._save(job)
             outline = [{"number": task["number"], "agent": task["agent"], "task": task["task"]} for task in tasks]
             try:
@@ -76,6 +79,7 @@ class DispatchCoordination:
                     coordinator, workspace, f"{_PLAN_PROMPT}\n\n{prompt}\n\n"
                     f"{json.dumps(outline, ensure_ascii=False)}", mode="headless", conversation=True,
                     project_id=project_id, node_ids=nodes, coordination_id=request_id, project_name=project_name,
+                    scope_context=scope_context,
                 )
             except (OSError, RuntimeError, ValueError) as error:
                 job.update(state="blocked", error=str(error))
@@ -86,7 +90,7 @@ class DispatchCoordination:
         threading.Thread(target=self._run, args=(job,), daemon=True).start()
         return session
 
-    def retry(self, job_id, allowed):
+    def retry(self, job_id, allowed, task_number=None):
         with self.lock:
             job = self.get(job_id)
             if job["state"] not in {"blocked", "interrupted"}:
@@ -98,27 +102,43 @@ class DispatchCoordination:
             coordinator = self.sessions.get_session(job["session_id"])
             if not coordinator.get("native_session_id"):
                 raise RuntimeError("现有编排会话无法续接。")
+            if task_number is not None:
+                selected = next((task for task in job["tasks"] if task["number"] == task_number), None)
+                if not selected or selected["state"] != "failed":
+                    raise ValueError("只能单独重试已确认失败的任务。")
             for task in job["tasks"]:
                 if not task["session_id"]:
+                    if task["state"] == "failed" and (task_number is None or task["number"] == task_number):
+                        task["state"] = "pending"
                     continue
                 result = self.sessions.get_settled_outcome(task["session_id"])
                 if result is None or self.sessions.get_session(task["session_id"]).get("orphaned"):
                     raise RuntimeError("已有任务仍在运行或需要核查。")
                 if result["state"] == "done":
                     task.update(state="done", result=result)
-                else:
+                elif result["state"] == "failed" and (task_number is None or task["number"] == task_number):
                     task.setdefault("previous_attempts", []).append(task["session_id"])
                     task.update(state="pending", session_id=None, result=result)
+                elif result["state"] != "failed" and (task_number is None or task["number"] == task_number):
+                    raise RuntimeError("有任务中断且执行结果尚未核实，不会自动重试。")
             job.update(state="coordinating", error="")
             self._save(job)
             try:
-                self.sessions.continue_session(coordinator["session_id"], self._status_prompt(job))
+                self.sessions.continue_session(coordinator["session_id"], self._status_prompt(job, task_number))
             except (OSError, RuntimeError, ValueError) as error:
                 job.update(state="blocked", error=str(error))
                 self._save(job)
                 raise
-        threading.Thread(target=self._run, args=(job,), daemon=True).start()
+        threading.Thread(target=self._run, args=(job, task_number), daemon=True).start()
         return job
+
+    def session_is_managed(self, session_id):
+        for file in self.root.glob("*.json"):
+            job = self.get(file.stem)
+            if job["state"] in _ACTIVE and (session_id == job["session_id"] or
+                    any(session_id == task["session_id"] for task in job["tasks"])):
+                return True
+        return False
 
     def label_worker_sessions(self, sessions):
         """Match retries to the same assignment, including jobs saved before the workspace redesign."""
@@ -138,19 +158,21 @@ class DispatchCoordination:
                     attempts.append(task["session_id"])
                 visible = [by_id[item] for item in attempts if item in by_id]
                 for number, session in enumerate(visible, 1):
-                    session.update(coordinated_by=coordinator["agent"], attempt=number)
+                    session.update(coordinated_by=coordinator["agent"], attempt=number,
+                                   managed_by_coordination=job["state"] in _ACTIVE)
                     if session is not visible[-1]:
                         session["replaced_by"] = visible[-1]["session_id"]
 
     @staticmethod
-    def _status_prompt(job):
+    def _status_prompt(job, task_number=None):
         results = []
         for task in job["tasks"]:
             outcome = task.get("result") or {}
             results.append({"number": task["number"], "agent": task["agent"], "state": task["state"],
                             "summary": outcome.get("last_summary"), "error": outcome.get("error"),
                             "artifacts": [item.get("absolute_path") for item in outcome.get("artifacts") or []]})
-        pending = [task["number"] for task in job["tasks"] if task["state"] == "pending"]
+        pending = [task["number"] for task in job["tasks"] if task["state"] == "pending"
+                   and (task_number is None or task["number"] == task_number)]
         next_action = (f'可启动的任务编号只有 {pending}。按原协议返回 start，从这些编号中选择。'
                        if pending else '没有待启动任务。按原协议返回 summary，或对确需修改的结果返回 follow_up。')
         return f"最新任务结果：\n{json.dumps(results, ensure_ascii=False)}\n{next_action}"
@@ -177,10 +199,11 @@ class DispatchCoordination:
                     raise RuntimeError("工作台已停止，已保留原派单状态。")
                 time.sleep(.25)
 
-    def _run(self, job):
+    def _run(self, job, task_number=None):
         try:
             coordinator = job["session_id"]
-            pending = {task["number"]: task for task in job["tasks"] if task["state"] == "pending"}
+            pending = {task["number"]: task for task in job["tasks"] if task["state"] == "pending"
+                       and (task_number is None or task["number"] == task_number)}
             while True:
                 outcome = self._outcome(coordinator)
                 if outcome["state"] != "done":
@@ -191,7 +214,7 @@ class DispatchCoordination:
                 choice = json.loads(reply)
                 if not isinstance(choice, dict):
                     raise ValueError("编排助手未返回可执行的任务选择")
-                if not pending and isinstance(choice.get("summary"), str) and choice["summary"].strip():
+                if all(task["state"] == "done" for task in job["tasks"]) and isinstance(choice.get("summary"), str) and choice["summary"].strip():
                     job.update(state="awaiting_review", summary=choice["summary"])
                     self._save(job)
                     return
@@ -199,12 +222,14 @@ class DispatchCoordination:
                 if isinstance(follow_up, dict):
                     number, message = follow_up.get("number"), follow_up.get("message")
                     task = next((task for task in job["tasks"] if task["number"] == number and task["state"] == "done"), None)
-                    if type(number) is not int or not task or not isinstance(message, str) or not message.strip() or len(message) > 8000:
+                    if (type(number) is not int or not task or task_number not in (None, number)
+                            or not isinstance(message, str) or not message.strip() or len(message) > 8000):
                         raise ValueError("编排助手请求了无效的补做任务")
                     job["state"] = "executing"
                     task.update(state="running", follow_up=message)
                     self._save(job)
-                    self.sessions.continue_session(task["session_id"], "在原派单范围内补做：\n" + message,
+                    follow_up_prompt = "\n\n".join(filter(None, ["在原派单范围内补做：\n" + message, job.get("scope_context")]))
+                    self.sessions.continue_session(task["session_id"], follow_up_prompt,
                                                    prompt_author=job["coordinator"])
                     outcome = self._outcome(task["session_id"])
                     task.update(state=outcome["state"], result=outcome)
@@ -213,7 +238,7 @@ class DispatchCoordination:
                         raise RuntimeError("执行助手未完成补做，请在工作区查看结果。")
                     job["state"] = "coordinating"
                     self._save(job)
-                    self.sessions.continue_session(coordinator, self._status_prompt(job))
+                    self.sessions.continue_session(coordinator, self._status_prompt(job, task_number))
                     continue
                 numbers = choice.get("start")
                 if (not isinstance(numbers, list) or not numbers or
@@ -230,8 +255,10 @@ class DispatchCoordination:
                             task["agent"], job["workspace"], "\n\n".join(filter(None, [task["task"], job.get("scope_context")])), mode="headless", conversation=True,
                             isolate_worktree=job["isolate"], project_id=job["project_id"], node_ids=job["node_ids"],
                             project_name=job.get("project_name"), prompt_author=job["coordinator"],
+                            scope_context=job.get("scope_context"),
+                            execution_read_only=job.get("shared_read_only", False),
                         )
-                    except (OSError, ValueError) as error:
+                    except ValueError as error:
                         task.update(state="failed", error=str(error))
                         self._save(job)
                         raise
@@ -240,9 +267,11 @@ class DispatchCoordination:
                 self._collect_batch(job, selected)
                 if any(task["state"] != "done" for task in selected):
                     raise RuntimeError("有执行助手未完成，请在工作区查看任务结果。")
+                if task_number is not None and any(task["state"] != "done" for task in job["tasks"]):
+                    raise RuntimeError("所选任务已完成。其他任务可在工作区继续处理。")
                 job["state"] = "coordinating"
                 self._save(job)
-                self.sessions.continue_session(coordinator, self._status_prompt(job))
+                self.sessions.continue_session(coordinator, self._status_prompt(job, task_number))
         except (KeyError, OSError, RuntimeError, ValueError) as error:
             job.update(state="interrupted" if self.sessions.stopping else "blocked", error=str(error))
             self._save(job)

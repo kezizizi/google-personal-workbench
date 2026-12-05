@@ -3632,6 +3632,9 @@ def _dispatch_workspace(body):
     return workspace, project_id or None, project
 
 
+_DISPATCH_SCOPE_MARKER = "Work only on the selected Action Graph steps and their internal relations.\n"
+
+
 def _dispatch_scoped_prompt(project, node_ids, prompt):
     if not node_ids:
         return prompt
@@ -3640,8 +3643,40 @@ def _dispatch_scoped_prompt(project, node_ids, prompt):
     _, scope, error = build_scoped_dispatch_context(project, node_ids)
     if error or set(scope["node_ids"]) != set(node_ids):
         raise ValueError(error or "One or more Action Graph nodes were not found")
-    return (prompt + "\nWork only on the selected Action Graph steps and their internal relations.\n"
+    return (prompt + "\n" + _DISPATCH_SCOPE_MARKER
             + json.dumps({"steps": scope["nodes"], "relations": scope["edges"]}, ensure_ascii=False))
+
+
+def _dispatch_frozen_scope(sessions, session, project=None):
+    context = sessions.get_scope_context(session["session_id"])
+    if context is not None:
+        return context
+    nodes = session.get("node_ids") or []
+    if not nodes:
+        return ""
+    for turn in sessions.get_conversation(session["session_id"]):
+        if _DISPATCH_SCOPE_MARKER in turn["prompt"]:
+            suffix = turn["prompt"].rsplit(_DISPATCH_SCOPE_MARKER, 1)[1].lstrip()
+            try:
+                graph, _ = json.JSONDecoder().raw_decode(suffix)
+            except ValueError:
+                continue
+            if (isinstance(graph, dict) and isinstance(graph.get("steps"), list) and isinstance(graph.get("relations"), list)
+                    and all(isinstance(step, dict) and isinstance(step.get("id"), str) for step in graph["steps"])
+                    and {step["id"] for step in graph["steps"]} == set(nodes)):
+                return _DISPATCH_SCOPE_MARKER + json.dumps(graph, ensure_ascii=False)
+    return _dispatch_scoped_prompt(project or _dispatch_project(session["project_id"]), nodes, "").strip()
+
+
+def _dispatch_in_git_workspace(workspace):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(workspace), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == b"true"
 
 
 def _dispatch_terminal_action(sessions, session_id, action, body, *, disconnected=None):
@@ -3812,7 +3847,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             workspace, project_id, project = _dispatch_workspace(body)
             project_name = project.get("name") if project else None
             node_ids = _dispatch_strings(body, "node_ids")
-            prompt = _dispatch_scoped_prompt(project, node_ids, _dispatch_text(body, "prompt"))
+            text = _dispatch_text(body, "prompt")
+            scope_context = _dispatch_scoped_prompt(project, node_ids, "").strip()
+            prompt = text + "\n" + scope_context if scope_context else text
             conversation = _dispatch_flag(body, "conversation")
             agent = _dispatch_agent(body, "agent", structured=conversation)
             configured = {canonical_agent_name(key) for key in onboarding.settings().get("tools", [])}
@@ -3836,11 +3873,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 workers = {worker for worker, _ in assignments}
                 if len(workers) != len(assignments) or agent not in workers:
                     raise ValueError("每位助手须有一项任务，编排助手须来自本次选项")
+                isolate_requested = _dispatch_flag(body, "isolate_worktree")
+                isolate = isolate_requested and _dispatch_in_git_workspace(workspace)
                 return 201, self.server.dispatch_coordination.start(
                     workspace, project_id, node_ids, agent, assignments, prompt,
-                    _dispatch_text(body, "request_id"), _dispatch_flag(body, "isolate_worktree"),
-                    scope_context=_dispatch_scoped_prompt(project, node_ids, "").strip(),
-                    project_name=project_name,
+                    _dispatch_text(body, "request_id"), isolate, scope_context=scope_context,
+                    project_name=project_name, shared_read_only=isolate_requested and not isolate,
                 )
             return 201, sessions.start_session(
                 agent, workspace, prompt,
@@ -3848,12 +3886,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 plan_mode=_dispatch_flag(body, "plan_mode"), project_id=project_id, node_ids=node_ids,
                 model=_dispatch_text(body, "model", "").strip() or None,
                 effort=_dispatch_text(body, "effort", "").strip() or None,
-                conversation=conversation, project_name=project_name,
+                conversation=conversation, project_name=project_name, scope_context=scope_context,
             )
         if action == "coordination/retry":
             session = sessions.get_session(session_id)
             configured = {canonical_agent_name(key) for key in onboarding.settings().get("tools", [])}
-            return 200, self.server.dispatch_coordination.retry(session["coordination_id"], configured)
+            task_number = body.get("task_number")
+            if task_number is not None and (type(task_number) is not int or task_number < 1):
+                raise ValueError("无效的任务编号。")
+            return 200, self.server.dispatch_coordination.retry(session["coordination_id"], configured, task_number)
         if action == "handoff":
             source = sessions.get_session(session_id)
             project_id = source.get("project_id")
@@ -3871,19 +3912,32 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             text = summary + ("\n\n交接产物：\n" + "\n".join(files) if files else "")
             nodes = source.get("node_ids") or []
             project = _dispatch_project(project_id)
+            scope_context = _dispatch_frozen_scope(sessions, source, project)
             return 201, sessions.start_session(
-                agent, source["source_workspace_dir"], _dispatch_scoped_prompt(project, nodes, text),
+                agent, source["source_workspace_dir"], "\n\n".join(filter(None, [text, scope_context])),
                 project_id=project_id, node_ids=nodes, mode="headless", conversation=True,
-                project_name=project.get("name"),
+                project_name=project.get("name"), scope_context=scope_context,
+                execution_read_only=source.get("execution_read_only", False),
             )
         if action == "continue":
             session = sessions.get_session(session_id)
             prompt = _dispatch_text(body, "prompt")
             if not prompt.strip():
                 raise ValueError("A continuation requires a prompt")
+            plan_mode = _dispatch_flag(body, "plan_mode")
+            if session.get("structured_chat"):
+                coordination = self.server.dispatch_coordination
+                with coordination.lock:
+                    if coordination.session_is_managed(session_id):
+                        raise RuntimeError("编排正在运行，请在当前任务结束后发送消息。")
+                    scope_context = _dispatch_frozen_scope(sessions, session)
+                    parts = [prompt, scope_context]
+                    if session.get("coordination_id"):
+                        parts.append("这是用户追问。请直接用 Markdown 回答，不要使用编排 JSON 或启动执行任务。")
+                    return 200, sessions.continue_session(session_id, "\n\n".join(filter(None, parts)), plan_mode)
             if node_ids := session.get("node_ids"):
                 prompt = _dispatch_scoped_prompt(_dispatch_project(session["project_id"]), node_ids, prompt)
-            return 200, sessions.continue_session(session_id, prompt, _dispatch_flag(body, "plan_mode"))
+            return 200, sessions.continue_session(session_id, prompt, plan_mode)
         if action in {"input", "resize"}:
             return 200, _dispatch_terminal_action(sessions, session_id, action, body)
         if action == "cancel":
