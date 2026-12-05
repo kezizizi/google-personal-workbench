@@ -31,3 +31,7 @@ writes after a refused connection. HTTP errors and timeouts propagate to the cal
 including when the outcome of a submitted write is uncertain. A dispatch-scoped context
 exposes the selected steps, and a step update that supplies the dispatch ID must stay
 within that dispatch's card and selection.
+
+### Dispatch envelope Drive mirror
+
+When `build_deeplink_envelope` or `send_local_cli_dispatch` writes a dispatch envelope (`<dispatch_id>.md`) to `DISPATCH_ENVELOPES_DIR`, it also attempts a best-effort upload into Google Drive's `05_dispatch_logs` folder (`drive_layout.upload(path, "dispatch_logs")`) only when `GOOGLE_ENABLED`, `DRIVE_ENABLED`, and `google_oauth.available("drive")` are all true, and neither `TEST_MODE` nor a local-only card (`local_card_only`) applies. Drive upload failures are logged as warnings and never block or fail the local dispatch.
