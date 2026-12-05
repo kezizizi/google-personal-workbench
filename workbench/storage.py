@@ -523,6 +523,8 @@ def merge_projects_docs(
         if not isinstance(rp, dict) or not rp.get("id"):
             continue
         pid = rp["id"]
+        if rp.get("local_card_only") or (local_by_id.get(pid) or {}).get("local_card_only"):
+            continue
         if pid in tombstones:
             # Deleted/unlinked locally (or on another device): never resurrect.
             continue
@@ -553,11 +555,11 @@ def merge_projects_docs(
                 merged["local_file_path"] = lp["local_file_path"]
         merged_projects.append(merged)
 
-    if local_ts > (remote_ts - 60.0):
-        for lp in local_doc.get("projects") or []:
-            if (isinstance(lp, dict) and lp.get("id") and lp["id"] not in seen_ids
-                    and lp["id"] not in tombstones):
-                merged_projects.insert(0, lp)
+    for lp in local_doc.get("projects") or []:
+        if (isinstance(lp, dict) and lp.get("id") and lp["id"] not in seen_ids
+                and (lp.get("local_card_only") or
+                     (local_ts > (remote_ts - 60.0) and lp["id"] not in tombstones))):
+            merged_projects.insert(0, lp)
 
     out = dict(remote_doc)
     out["categories"] = remote_cats

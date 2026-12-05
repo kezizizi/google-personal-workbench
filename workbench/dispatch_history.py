@@ -5,8 +5,9 @@ import json
 import time
 from typing import Any, Dict, List, Optional
 
-from config import DISPATCH_LOGS_DIR, STATE_LOCK, workbench_now
+from config import DISPATCH_LOGS_DIR, PROJECTS_JSON, STATE_LOCK, workbench_now
 from google_sync import sync_dispatch_logs_to_drive_async
+from storage import load_json
 
 
 def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> Dict[str, Any]:
@@ -37,9 +38,13 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
         "source": str(entry.get("source") or "workbench").strip(),
     }
 
-    jsonl_path = DISPATCH_LOGS_DIR / "dispatch_history.jsonl"
-    month_md = DISPATCH_LOGS_DIR / f"{now.strftime('%Y-%m')}_dispatch_log.md"
     with STATE_LOCK:
+        projects = load_json(PROJECTS_JSON).get("projects", []) if rec["project_id"] and PROJECTS_JSON.is_file() else []
+        local_only = any(p.get("id") == rec["project_id"] and p.get("local_card_only") for p in projects)
+        destination = DISPATCH_LOGS_DIR / "local-only" if local_only else DISPATCH_LOGS_DIR
+        destination.mkdir(parents=True, exist_ok=True)
+        jsonl_path = destination / "dispatch_history.jsonl"
+        month_md = destination / f"{now.strftime('%Y-%m')}_dispatch_log.md"
         with jsonl_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         if not month_md.exists():
@@ -55,26 +60,23 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
         with month_md.open("a", encoding="utf-8") as mf:
             mf.write(md_entry)
 
-    if sync_drive:
+    if sync_drive and not local_only:
         sync_dispatch_logs_to_drive_async([jsonl_path, month_md])
     return rec
 
 
 def read_dispatch_history(project_id: Optional[str] = None, limit: Optional[int] = 50) -> List[Dict[str, Any]]:
-    jsonl_path = DISPATCH_LOGS_DIR / "dispatch_history.jsonl"
-    if not jsonl_path.exists():
-        return []
     rows: List[Dict[str, Any]] = []
-    for line in jsonl_path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-        line = line.strip()
-        if not line:
+    for directory in (DISPATCH_LOGS_DIR, DISPATCH_LOGS_DIR / "local-only"):
+        jsonl_path = directory / "dispatch_history.jsonl"
+        if not jsonl_path.is_file():
             continue
-        try:
-            obj = json.loads(line)
-            if not isinstance(obj, dict) or (project_id and obj.get("project_id") != project_id):
+        for line in jsonl_path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
                 continue
-            rows.append(obj)
-        except json.JSONDecodeError:
-            continue
-    rows.reverse()
+            if isinstance(obj, dict) and (not project_id or obj.get("project_id") == project_id):
+                rows.append(obj)
+    rows = sorted(reversed(rows), key=lambda row: str(row.get("timestamp") or ""), reverse=True)
     return rows[:limit]

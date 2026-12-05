@@ -1,4 +1,4 @@
-import { type CSSProperties, type PointerEvent as ReactPointerEvent, useState } from "react";
+import { type CSSProperties, type PointerEvent as ReactPointerEvent, useEffect, useState } from "react";
 import { ArrowRight, CalendarClock, CalendarDays, Check, CheckCircle2, ChevronDown, CircleAlert, GitBranch, GripVertical, MapPin, Paperclip, Pin, Plus, Sparkles } from "lucide-react";
 import { apiPost } from "@/lib/api";
 import { CategoryIcon, categoryTintToken } from "@/lib/icons";
@@ -273,8 +273,8 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
   </section>;
 }
 
-export function Inbox({ overview, open, createSchedule, editSource, refresh, activeDrag, beginDrag, wasJustDragged }:
-  Pick<BoardProps, "overview" | "open" | "createSchedule" | "editSource" | "activeDrag" | "beginDrag"> & { refresh: () => Promise<void>; wasJustDragged: () => boolean }) {
+export function Inbox({ overview, open, createSchedule, editSource, refresh, activeDrag, beginDrag, wasJustDragged, locatedSource }:
+  Pick<BoardProps, "overview" | "open" | "createSchedule" | "editSource" | "activeDrag" | "beginDrag"> & { refresh: () => Promise<void>; wasJustDragged: () => boolean; locatedSource?: string }) {
   const [archivedOpen, setArchivedOpen] = useState(false);
   const action = useAction();
   const toast = useToast();
@@ -282,6 +282,17 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
     ...overview.tasks.items.map(source => ({ ...source, kind: "task" as const }))];
   const unbound = sources.filter(source => !source.bound_project_id && source.status !== "done" && source.status !== "completed");
   const archivedEvents = unbound.filter(source => source.kind === "event" && isPastSource(source, overview.time_zone));
+  const locatedArchived = archivedEvents.some(source => source.id === locatedSource);
+  useEffect(() => {
+    if (!locatedSource) return;
+    if (locatedArchived) setArchivedOpen(true);
+    const frame = requestAnimationFrame(() => {
+      const item = document.querySelector<HTMLElement>(`[data-source-id="${CSS.escape(locatedSource)}"]`);
+      item?.scrollIntoView({ block: "nearest" });
+      item?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [locatedSource, locatedArchived, archivedOpen]);
   const sourceSortKey = (s: Source) => (s.raw_start || s.sort_ts || s.due_date || s.date || "9999-99-99").trim();
   const pending = unbound
     .filter(source => !(source.kind === "event" && isPastSource(source, overview.time_zone)))
@@ -293,7 +304,7 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
       container_id: source.local ? "local" : source.cal_id || source.list_id,
       source_name: source.cal_name || source.list_title, summary: source.summary,
       due_at: source.raw_start || source.sort_ts || source.due_date || source.date,
-      end_at: source.raw_end || source.end_at, location: source.location, notes: source.description || source.notes,
+      end_at: source.raw_end || source.end_at, location: source.location, notes: source.description || source.notes, category: source.category,
     });
     toast("已上板为行动卡");
     await refresh();
@@ -339,7 +350,7 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
         const rawEnd = source.raw_end || source.end_at;
         const { month, day, time } = calendarParts(rawDate, isTask ? undefined : rawEnd, overview.time_zone);
         const isDragging = activeDrag?.payload.type === "source" && activeDrag.payload.source.id === source.id && activeDrag.payload.source.kind === source.kind;
-        return <article key={`${source.kind}:${source.id}`}
+        return <article key={`${source.kind}:${source.id}`} data-source-id={source.id} tabIndex={-1}
           onPointerDown={event => beginDrag({ type: "source", source }, event)}
           className={cn(
             "group flex cursor-grab items-center gap-3 rounded-node border p-3 transition-all duration-200 hover:-translate-y-0.5 hover:bg-card hover:shadow-paper active:cursor-grabbing",
@@ -360,7 +371,9 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
                 <Badge tone={overdue ? "clay" : isTask ? "amber" : "sage"} className="px-1.5 py-0 text-[10px]">
                   {overdue ? "已逾期" : isTask ? "待办" : "活动"}
                 </Badge>
-                <span className="text-muted-foreground">{source.local ? "本地" : source.cal_name || source.list_title || "Google"}</span>
+                <span className="text-muted-foreground">{source.imported || source.category
+                  ? overview.categories.find(category => category.id === source.category)?.name || "工作台"
+                  : source.local ? "本地" : source.cal_name || source.list_title || "Google"}</span>
                 {time && <span className="tabular-nums text-muted-foreground">{time}</span>}
                 {source.location && <span className="inline-flex items-center gap-0.5 truncate text-muted-foreground"><MapPin className="size-3 shrink-0" />{source.location}</span>}
               </span>
@@ -379,7 +392,7 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
         已归档活动 · {archivedEvents.length} 项<ChevronDown className={cn("size-4 transition-transform", archivedOpen && "rotate-180")} />
       </Button>
       {archivedOpen && <div className="grid gap-1.5">
-        {archivedEvents.map(source => <button key={`${source.kind}:${source.id}`} type="button" onClick={() => editSource(source)}
+        {archivedEvents.map(source => <button key={`${source.kind}:${source.id}`} data-source-id={source.id} type="button" onClick={() => editSource(source)}
           className="flex items-center justify-between gap-2 rounded-input bg-secondary/60 px-3 py-2 text-left text-xs text-slate transition-colors hover:bg-secondary">
           <span className="truncate font-medium">{source.summary}</span>
           <span className="shrink-0 tabular-nums text-muted-foreground">{dateRangeLabel(source.raw_start || source.sort_ts || source.date, source.raw_end || source.end_at, overview.time_zone)}</span>
