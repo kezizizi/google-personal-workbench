@@ -80,7 +80,7 @@ class DispatchCoordinationTest(unittest.TestCase):
         self.assertEqual(original["session_id"], self.start()["session_id"])
         self.assertEqual(3, self.sessions.start_session.call_count)
 
-    def test_worker_prompt_combines_instruction_baseline_envelope_and_scope(self):
+    def test_worker_prompt_combines_instruction_dispatch_prompt_baseline_and_scope(self):
         self.sessions.get_conversation.side_effect = [
             [{"reply": '{"start":[{"number":1,"instruction":"write the code"}]}'}],
             [{"reply": '{"summary":"ready"}'}],
@@ -95,6 +95,13 @@ class DispatchCoordinationTest(unittest.TestCase):
 
     def test_missing_instruction_blocks_before_launching(self):
         self.sessions.get_conversation.return_value = [{"reply": '{"start":[{"number":1}]}'}]
+        self.start()
+        self.assertEqual("blocked", self.settled()["state"])
+        self.assertEqual(1, self.sessions.start_session.call_count)
+
+    def test_prose_with_braces_is_not_treated_as_protocol(self):
+        self.sessions.get_conversation.return_value = [
+            {"reply": '好的，示例是 {"start":[{"number":1,"instruction":"x"}]}'}]
         self.start()
         self.assertEqual("blocked", self.settled()["state"])
         self.assertEqual(1, self.sessions.start_session.call_count)
