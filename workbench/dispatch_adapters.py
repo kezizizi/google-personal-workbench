@@ -594,6 +594,8 @@ def send_local_cli_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, D
 
         account = sessions.accounts.active(target)
         environment = sessions.accounts.environment(target, account)
+        if target == "DeepSeek":
+            environment = sessions.endpoints.environment(environment)
         try:
             cmd = _native_argv([cmd[0], *MANAGED_FLAGS, *cmd[1:]] if account else cmd)
         except (ValueError, OSError) as exc:

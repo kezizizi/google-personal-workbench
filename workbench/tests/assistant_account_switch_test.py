@@ -360,6 +360,48 @@ def main():
                   len(remaining) == 1 and slot["contents"] == login_b, remaining)
         finally:
             module.supported, module.read, module.write = original
+
+        # 12. DeepSeek has no account interface, so the platform it is billed to
+        #     is a saved endpoint profile that switches under the same contract.
+        first = manager.endpoints.save("官方", "deepseek", model="deepseek-flash", key="sk-test")
+        second = manager.endpoints.save("玻尔", "bohrium")
+        view = manager.endpoints.snapshot()
+        check("endpoint profiles are saved with their platform",
+              [(item["platform"], item["executable"]) for item in view["profiles"]]
+              == [("deepseek", True), ("bohrium", True)], view["profiles"])
+        check("the first saved endpoint becomes active", view["active"] == first, view["active"])
+        check("a platform with no adapter provider is marked not executable",
+              [item["executable"] for item in view["profiles"]] == [True, True], view["profiles"])
+        injected = manager.endpoints.environment({})
+        check("the active endpoint supplies the key its route reads",
+              injected.get("DEEPSEEK_API_KEY") == "sk-test"
+              and manager.endpoints.environment({}).get("BOHRIUM_API_KEY") is None, sorted(injected))
+
+        ds_session = manager.start_session("DeepSeek", str(workspace), "turn",
+                                           argv=sleeper, mode="headless")
+        time.sleep(1.5)
+        preview = manager.switch_endpoint(second)
+        check("endpoint switch asks for confirmation", preview["switched"] is False, preview)
+        check("endpoint preview lists DeepSeek runs only",
+              [ds_session["session_id"], 1] in preview["affected"]
+              and all(item[0] == ds_session["session_id"] for item in preview["affected"]),
+              preview["affected"])
+        retried = manager.switch_endpoint(second, {**echoed(preview), "affected": []})
+        check("endpoint switch hands back a fresh preview for a stale confirmation",
+              retried["switched"] is False and retried["affected"] == preview["affected"], retried)
+        result = manager.switch_endpoint(second, echoed(preview))
+        check("endpoint switch applies", result.get("switched") is True, result)
+        check("endpoint switch moves the active platform",
+              manager.endpoints.active() == second, manager.endpoints.active())
+        check("endpoint switch interrupted the DeepSeek session",
+              manager.get_session(ds_session["session_id"])["state"] == "interrupted",
+              manager.get_session(ds_session["session_id"])["state"])
+        swapped = manager.endpoints.environment({})
+        check("the new endpoint stops supplying the old key",
+              swapped.get("DEEPSEEK_API_KEY") is None, sorted(swapped))
+        manager.endpoints.remove(second)
+        check("removing an endpoint forgets it",
+              [item["id"] for item in manager.endpoints.snapshot()["profiles"]] == [first])
     finally:
         manager.shutdown()
 
