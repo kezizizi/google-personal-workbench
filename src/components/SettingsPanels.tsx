@@ -199,7 +199,7 @@ type SyncPreview = { direction: string; idempotency_key: string; remote_count: n
   conflict_detail?: { id: string; name?: string; resolution: string }[]; conflict_policy?: string; cards?: Record<string, number>; targets?: { name?: string; count?: number }[] };
 type Receipt = { direction: string; completed_at?: string; status?: string; state?: string; counts?: Record<string, number>;
   items?: { name?: string; state?: string; error?: string }[]; warnings?: string[] };
-const directions: Record<string, string> = { push: "推送本地日程", pull: "从 Google 拉取", cards: "推送卡片状态" };
+const directions: Record<string, string> = { push: "推送本地日程", pull: "从 Google 拉取", cards: "推送卡片状态", cards_pull: "从 Drive 拉取卡片状态" };
 const outcome: Record<string, string> = { created: "已创建", updated: "已更新", skipped: "已跳过", failed: "失败", conflict: "冲突", completed: "已完成", partial: "部分完成" };
 
 export function SyncPanel({ overview, driveEnabled, refresh }: { overview?: Overview; driveEnabled?: boolean; refresh: () => Promise<void> }) {
@@ -214,9 +214,9 @@ export function SyncPanel({ overview, driveEnabled, refresh }: { overview?: Over
     {action.error && <Notice error>{action.error}</Notice>}
     <div className="flex flex-wrap gap-2">
       <Select aria-label="同步方向" value={direction} disabled={!enabled || action.busy} onChange={event => { setDirection(event.target.value); setPreview(undefined); }}>
-        {Object.entries(directions).map(([value, label]) => <option value={value} key={value} disabled={value === "cards" && !drive}>{label}</option>)}
+        {Object.entries(directions).map(([value, label]) => <option value={value} key={value} disabled={value.startsWith("cards") && !drive}>{label}</option>)}
       </Select>
-      <Button disabled={!enabled || action.busy || (direction === "cards" && !drive)} onClick={() => void action.run(async () => {
+      <Button disabled={!enabled || action.busy || (direction.startsWith("cards") && !drive)} onClick={() => void action.run(async () => {
         setPreview(undefined);
         setPreview(await apiPost<SyncPreview>("/api/sync/manual/preview", { direction }));
       })}>预览变更</Button>
@@ -226,13 +226,13 @@ export function SyncPanel({ overview, driveEnabled, refresh }: { overview?: Over
     </div>
     {preview && <section className="grid gap-2 rounded-node bg-secondary p-4 text-sm">
       <h3 className="font-semibold">{directions[preview.direction]}</h3>
-      {preview.direction === "cards" ? <p>行动卡 {preview.cards?.projects ?? 0} 张</p> : <p>{preview.direction === "push" ?
+      {preview.direction.startsWith("cards") ? <p>本机行动卡 {preview.cards?.projects ?? 0} 张</p> : <p>{preview.direction === "push" ?
         `新建 ${preview.create_count ?? 0} 项 · 更新 ${preview.update_count ?? 0} 项` : `远端 ${preview.remote_count} 项`} · 本地 {preview.local.length} 项</p>}
       {!!preview.targets?.length && <p>{preview.targets.map(target => [target.name, target.count].filter(part => part !== undefined).join(" · ")).join("、")}</p>}
       <p>冲突 {preview.conflict_detail?.length || 0} 项</p>
       {preview.conflict_detail?.map(row => <p key={row.id} className="text-clay">{row.name || row.id} · {outcome[row.resolution] || row.resolution}</p>)}
       {preview.conflict_policy && <p className="text-slate">{preview.conflict_policy}</p>}
-      <Button className="justify-self-start" disabled={!enabled || action.busy || (preview.direction === "cards" && !drive)} onClick={() => void action.run(async () => {
+      <Button className="justify-self-start" disabled={!enabled || action.busy || (preview.direction.startsWith("cards") && !drive)} onClick={() => void action.run(async () => {
         const result = await apiPost<{ receipt: Receipt }>("/api/sync/manual/confirm", {
           direction: preview.direction, confirmed: true, idempotency_key: preview.idempotency_key,
         });
@@ -321,7 +321,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
         <Switch checked={wechat} onCheckedChange={setWechat} label="启用微信采集" />
         <div className="grid gap-1">
           <Switch checked={automation} onCheckedChange={setAutomation} disabled={!wechat} label="开启自动整理" />
-          <p className="pl-12 text-xs leading-relaxed text-muted-foreground">每次微信采集完成后，自动用 AI 提炼待办并生成或更新行动卡</p>
+          <p className="pl-12 text-xs leading-relaxed text-muted-foreground">微信采集后会自动分析。开启后，符合条件的日程、待办和进展会直接保存。关闭时，结果进入候选卡待审。</p>
         </div>
         {typeof setup?.wechat_filters?.drive_archive_enabled === "boolean" && <section className="grid gap-2 rounded-node bg-secondary p-3">
           <Field label="微信聊天原文归档"><Select value={archiveToDrive ? "drive" : "local"} onChange={event => setArchiveToDrive(event.target.value === "drive")}>
@@ -438,9 +438,31 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
           onCheckedChange={enabled => void post("settings/google-preferences", { google_enabled: enabled })} />
         <Switch checked={setup?.settings.drive_enabled ?? !!overview?.drive_sync.enabled} disabled={action.busy || !setup} label="Drive 独立开关"
           onCheckedChange={enabled => void post("settings/google-preferences", { drive_enabled: enabled })} />
+        <Switch checked={setup?.settings.drive_card_sync === true} disabled={action.busy || !setup?.settings.drive_enabled}
+          label="自动双向同步卡片状态"
+          onCheckedChange={enabled => void post("settings/google-preferences", { drive_card_sync: enabled })} />
         <Field label="日程模式"><Select value={setup?.settings.schedule_mode || "local"} disabled={action.busy || !setup}
           onChange={event => void post("setup/schedule", { mode: event.target.value })}><option value="local">本地日程</option>
           <option value="google" disabled={!setup?.google_linked || !setup?.settings.google_enabled}>Google 日程</option></Select></Field>
+        {setup?.google_linked && setup.google_containers && overview && <details className="grid gap-3">
+          <summary className="cursor-pointer text-sm font-semibold">Google 来源分类映射</summary>
+          <div className="mt-2 grid gap-2">
+            {[
+              ...setup.google_containers.calendars.map(row => ({ id: `event:${row.id}`, label: `日历 · ${row.name}` })),
+              ...setup.google_containers.tasklists.map(row => ({ id: `task:${row.id}`, label: `清单 · ${row.title}` })),
+            ].map(row => <Field label={row.label} key={row.id}>
+              <Select disabled={action.busy} value={setup.google_source_category_map?.[row.id] || ""} onChange={event => {
+                const mapping = { ...setup.google_source_category_map };
+                if (event.target.value) mapping[row.id] = event.target.value;
+                else delete mapping[row.id];
+                void post("settings/google-preferences", { google_source_category_map: mapping });
+              }}>
+                <option value="">自动匹配</option>
+                {overview.categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}
+              </Select>
+            </Field>)}
+          </div>
+        </details>}
         <Field label="OAuth 客户端配置">
           <div className="flex flex-wrap items-center gap-2 rounded-input border border-[var(--border-hairline)] bg-secondary/70 px-3 py-2">
             <input ref={oauthFileRef} type="file" accept=".json,application/json" className="hidden" aria-label="OAuth 客户端 JSON 文件"

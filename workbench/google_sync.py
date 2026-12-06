@@ -11,12 +11,15 @@ import re
 import tempfile
 import threading
 import time
+from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import google_health
+import google_oauth
+from google_card_sync import NOTE_FIELDS, apply_card_source_write, google_item_path, patch_note_fields, shared_event_notes
 
 from config import (
     CACHE_LOCK,
@@ -62,6 +65,8 @@ from storage import (
     load_json,
     load_all_attachments,
     merge_projects_docs,
+    prune_deleted_projects,
+    reconcile_drive_card_fields,
     read_state_bytes,
     render_projects_markdown,
 )
@@ -163,6 +168,10 @@ def load_remote_cache_from_disk() -> None:
                     "items": items,
                 }
             tokens = g.get("sync_tokens")
+            GOOGLE_CACHE["deleted_tasks"] = [
+                tuple(row) for row in (g.get("deleted_tasks") or [])
+                if isinstance(row, (list, tuple)) and len(row) == 2 and all(isinstance(v, str) for v in row)
+            ]
             if isinstance(tokens, dict):
                 GOOGLE_CACHE["sync_tokens"] = {
                     "calendar": {str(k): str(v) for k, v in (tokens.get("calendar") or {}).items()
@@ -184,6 +193,7 @@ def save_remote_cache_to_disk() -> None:
                 "calendar_events": [dict(e) for e in (GOOGLE_CACHE.get("calendar_events") or [])],
                 "calendar_fetch_status": dict(GOOGLE_CACHE.get("calendar_fetch_status") or {}),
                 "deleted_calendar_ids": list(GOOGLE_CACHE.get("deleted_calendar_ids") or []),
+                    "deleted_tasks": list(GOOGLE_CACHE.get("deleted_tasks") or []),
                 "tasks_data": {
                     "counts": dict((GOOGLE_CACHE.get("tasks_data") or {}).get("counts") or {}),
                     "items": [dict(t) for t in ((GOOGLE_CACHE.get("tasks_data") or {}).get("items") or [])],
@@ -311,6 +321,8 @@ def patch_google_cache_item_update(
     end_at: Optional[str] = None,
     location: Optional[str] = None,
     status: Optional[str] = None,
+    *,
+    container_id: Optional[str] = None,
 ) -> None:
     if TEST_MODE or not item_id:
         return
@@ -319,7 +331,7 @@ def patch_google_cache_item_update(
             events = GOOGLE_CACHE.get("calendar_events") or []
             changed = False
             for e in events:
-                if e.get("id") == item_id:
+                if e.get("id") == item_id and (container_id is None or e.get("cal_id") == container_id):
                     if title:
                         e["summary"] = title
                     if notes is not None:
@@ -343,7 +355,7 @@ def patch_google_cache_item_update(
             items = td.get("items") or []
             changed = False
             for t in items:
-                if t.get("id") == item_id:
+                if t.get("id") == item_id and (container_id is None or t.get("list_id") == container_id):
                     if title:
                         t["summary"] = title
                     if notes is not None:
@@ -386,7 +398,7 @@ def patch_google_cache_item_add(kind: str, item: Dict[str, Any], *, update: bool
             if due_d is not None:
                 row["due_date"] = due_d
         existing = next((entry for entry in items if entry.get("id") == row["id"]
-                         and (not update or entry.get(container_field) == row.get(container_field))), None)
+                         and entry.get(container_field) == row.get(container_field)), None)
         if existing is None:
             items.append(row)
         elif update:
@@ -486,6 +498,8 @@ def schedule_row_from_record(record: Dict[str, Any]) -> Dict[str, Any]:
     else:
         row.update(list_id=record.get("container_id", ""), list_title=record.get("container_name", ""),
                    due_date=record.get("due_at", ""), notes=record.get("notes", ""))
+        if record.get("status"):
+            row["status"] = record["status"]
     return row
 
 
@@ -568,12 +582,197 @@ def _upload_shareable_state(gdrive_bin: str, path: Path) -> Tuple[int, str, str]
     with STATE_LOCK:
         doc = load_json(PROJECTS_JSON)
         projects = doc.get("projects") or []
-        doc["projects"] = [card for card in projects if not card.get("local_card_only")]
+        doc["projects"] = [_shareable_card(card) for card in projects if not card.get("local_card_only")]
         content = render_projects_markdown(doc) if path == PROJECTS_MD else json.dumps(doc, ensure_ascii=False, indent=2)
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         export = Path(directory) / path.name
         export.write_text(content, encoding="utf-8")
         return _upload_project_file(gdrive_bin, export)
+
+
+def _shareable_card(card):
+    local_fields = {"workspace_dir", "local_file_path", "local_schedule", "attachments", "drive_conflicts", "drive_resolutions",
+                    "import_progress", "last_wechat_auto", "wechat_auto"}
+    exported = {key: value for key, value in card.items() if key not in local_fields}
+    cloud_files = [row for row in (card.get("drive_attachments") or []) if isinstance(row, dict) and row.get("file_id")]
+    if cloud_files:
+        by_ref = {row["local_ref"]: row for row in cloud_files if row.get("local_ref")}
+        local_files = [by_ref[ref] for path in card.get("attachments") or [] if (ref := _attachment_ref(path)) in by_ref]
+        known = {row["file_id"] for row in by_ref.values()}
+        bindings = [row for row in card.get("attachment_bindings", []) if row.get("file_id") not in known]
+        exported["attachment_bindings"] = [*bindings, *[
+            {"file_id": row["file_id"], "name": row["name"]} for row in local_files
+        ]]
+        exported["drive_attachments"] = [{key: value for key, value in row.items() if key != "local_ref"} for row in cloud_files]
+    source = exported.get("linked_source")
+    if isinstance(source, dict):
+        exported["linked_source"] = {key: value for key, value in source.items()
+                                    if key not in {"last_remote_notes", "pending_fields", "write_error",
+                                                   "write_conflicts", "reopen_remote_pending", "last_synced_at",
+                                                   "remote_completed", "source_deleted", "calendar_event_deleted",
+                                                   "calendar_event_deleted_at"}}
+    return exported
+
+
+def _attachment_ref(path):
+    return hashlib.sha256(str(path).encode("utf-8")).hexdigest()
+
+
+def apply_drive_attachment_bindings(card, bindings):
+    refs = {row["file_id"]: row["local_ref"] for row in card.get("drive_attachments", [])
+            if row.get("file_id") and row.get("local_ref")}
+    paths = {_attachment_ref(path): path for path in card.get("attachments", [])}
+    ordered = [paths[ref] for row in bindings if (ref := refs.get(row.get("file_id"))) in paths]
+    owned_refs = set(refs.values())
+    card["attachments"] = [*ordered, *(path for ref, path in paths.items() if ref not in owned_refs)]
+    card["attachment_bindings"] = bindings
+
+
+def reconcile_drive_cards(*, upload):
+    """Merge before writing, and require a conditional write of the known Drive revision."""
+    gdrive_bin = get_gdrive_bin()
+    if TEST_MODE or not gdrive_bin or not uses_google_oauth():
+        return {"state": "failed", "error": "卡片同步需要 Google Drive OAuth"}
+    with DRIVE_SYNC_LOCK:
+        file_id = _drive_project_id(gdrive_bin, PROJECTS_JSON.name)
+        if not file_id:
+            return {"state": "skipped", "error": "请先在手动同步中推送一次卡片状态"}
+        path = "/files/" + quote(file_id, safe="")
+        baseline_name = "drive-cards-" + hashlib.sha256(file_id.encode()).hexdigest()[:16] + ".json"
+        baseline_path = PROJECTS_JSON.parent / baseline_name
+        body, etag = google_oauth.call("drive", "GET", path, {"alt": "media"}, with_etag=True)
+        remote = json.loads(body)
+        if not isinstance(remote, dict) or not isinstance(remote.get("projects"), list):
+            raise ValueError("Drive 卡片文件格式无效")
+        old = load_json(baseline_path) if baseline_path.exists() else {}
+        with STATE_LOCK:
+            doc = load_json(PROJECTS_JSON)
+            merged, count = _merge_drive_card_snapshot(doc, remote, old)
+            if merged != doc:
+                atomic_write_json(PROJECTS_JSON, merged)
+                atomic_write_text(PROJECTS_MD, render_projects_markdown(merged))
+            if count:
+                return {"state": "conflict", "error": f"{count} 个卡片字段需要确认"}
+            shared = {key: merged.get(key, default) for key, default in
+                      (("version", "2.0"), ("categories", []), ("deleted_projects", {}))}
+            shared["projects"] = [_shareable_card(card) for card in merged["projects"] if not card.get("local_card_only")]
+        if upload and shared != _drive_shareable_snapshot(remote):
+            if not etag:
+                return {"state": "failed", "error": "Drive 未返回文件版本，为保留远端修改已暂停推送"}
+            with tempfile.TemporaryDirectory(dir=PROJECTS_JSON.parent) as directory:
+                media = Path(directory) / PROJECTS_JSON.name
+                media.write_text(json.dumps(shared, ensure_ascii=False, indent=2), encoding="utf-8")
+                reply = google_oauth.call("drive", "PATCH", path, {"uploadType": "multipart"}, {},
+                                          media=media, if_match=etag)
+                if reply.get("id") != file_id:
+                    return {"state": "failed", "error": "Drive 未确认卡片状态写入"}
+            remote = shared
+        atomic_write_json(baseline_path, _drive_shareable_snapshot(remote))
+        return {"state": "synced"}
+
+
+def _drive_shareable_snapshot(doc):
+    return {"version": doc.get("version", "2.0"), "categories": doc.get("categories") or [],
+            "deleted_projects": doc.get("deleted_projects") or {},
+            "projects": [_shareable_card(card) for card in doc.get("projects", [])
+                         if isinstance(card, dict) and card.get("id") and not card.get("local_card_only")]}
+
+
+def _merge_drive_card_snapshot(local, remote, baseline):
+    local_cards = {card["id"]: card for card in local.get("projects", [])}
+    remote_cards = {card["id"]: card for card in _drive_shareable_snapshot(remote)["projects"]}
+    bases = {card["id"]: card for card in baseline.get("projects", [])}
+    remote_deleted = prune_deleted_projects(remote.get("deleted_projects"))
+    local_deleted = prune_deleted_projects(local.get("deleted_projects"))
+    deleted = dict(remote_deleted)
+    for card_id, stamp in local_deleted.items():
+        if _iso_timestamp(stamp) > _iso_timestamp(deleted.get(card_id)):
+            deleted[card_id] = stamp
+    projects = []
+    count = 0
+    for card_id in dict.fromkeys([*local_cards, *remote_cards]):
+        card = local_cards.get(card_id)
+        other = remote_cards.get(card_id)
+        if card and card.get("local_card_only"):
+            projects.append(card)
+        elif card_id in deleted:
+            copy_on_peer = card if card_id in remote_deleted else other
+            edited = copy_on_peer and (
+                _shareable_card(copy_on_peer) != bases.get(card_id)
+                or (card_id in remote_deleted and any(copy_on_peer.get(key) for key in
+                    ("workspace_dir", "local_file_path", "attachments")))
+            )
+            side = "google" if card_id in remote_deleted else "workbench"
+            chosen = (local.get("drive_deletion_choices") or {}).get(card_id)
+            if chosen == {"stamp": deleted[card_id], "keep": True} and copy_on_peer:
+                deleted.pop(card_id)
+                fields = dict(copy_on_peer)
+                fields.pop("drive_conflicts", None)
+                projects.append(fields)
+            elif edited and chosen != {"stamp": deleted[card_id], "keep": False} and not (
+                card_id in remote_deleted and card_id in local_deleted
+            ):
+                fields = dict(copy_on_peer)
+                fields["drive_conflicts"] = {"deletion": {
+                    "stamp": deleted[card_id], "deleted_by": side,
+                    "google": "已删除" if side == "google" else "保留修改",
+                    "workbench": "已删除" if side == "workbench" else "保留修改",
+                }}
+                if side == "google":
+                    deleted.pop(card_id)
+                projects.append(fields)
+                count += 1
+        elif card_id not in deleted:
+            if card and other:
+                visible = _shareable_card(card)
+                fields, conflicts = reconcile_drive_card_fields(visible, other, bases.get(card_id, {}))
+                resolutions = card.get("drive_resolutions") or {}
+                conflicts = {key: value for key, value in conflicts.items() if resolutions.get(key) != value}
+                fields.update({key: value for key, value in card.items() if key not in visible and key != "drive_conflicts"})
+                link = fields.get("linked_source")
+                local_link = card.get("linked_source")
+                if (isinstance(link, dict) and isinstance(local_link, dict)
+                        and all(link.get(key) == local_link.get(key) for key in ("kind", "container_id", "item_id", "local"))):
+                    private_link = {key: value for key, value in local_link.items() if key not in visible["linked_source"]}
+                    fields["linked_source"] = {**link, **private_link}
+                refs = {row["file_id"]: row["local_ref"] for row in card.get("drive_attachments", [])
+                        if row.get("file_id") and row.get("local_ref")}
+                for row in fields.get("drive_attachments", []):
+                    if row.get("file_id") in refs:
+                        row["local_ref"] = refs[row["file_id"]]
+                if fields.get("attachment_bindings") != visible.get("attachment_bindings") and refs:
+                    apply_drive_attachment_bindings(fields, fields.get("attachment_bindings", []))
+                if conflicts:
+                    fields["drive_conflicts"] = conflicts
+                count += len(conflicts)
+                projects.append(fields)
+            else:
+                projects.append(card or other)
+    categories = {row["id"]: row for row in remote.get("categories", []) if isinstance(row, dict) and row.get("id")}
+    categories.update({row["id"]: row for row in local.get("categories", []) if isinstance(row, dict) and row.get("id")})
+    return dict(local, projects=projects, categories=list(categories.values()), deleted_projects=deleted), count
+
+
+def drive_card_sync_enabled():
+    from onboarding import settings
+
+    return DRIVE_ENABLED and settings().get("drive_card_sync") is True
+
+
+def run_drive_card_sync(*, upload=True):
+    try:
+        if upload and drive_card_sync_enabled():
+            with STATE_LOCK:
+                cards = load_json(PROJECTS_JSON).get("projects", [])
+            for card in cards:
+                sync_card_attachments_to_drive_async(card)
+        result = reconcile_drive_cards(upload=upload)
+    except (OSError, RuntimeError, ValueError, KeyError):
+        LOGGER.exception("Drive card state reconciliation failed")
+        result = {"state": "failed", "error": "Drive 未确认同步，请稍后重试"}
+    DRIVE_SYNC_STATUS.update(state={"synced": "synced", "skipped": "idle"}.get(result["state"], "error"),
+                             last_message=result.get("error") or "卡片状态已与 Drive 核对")
+    return result
 
 
 def _update_drive_file_with_retry(gdrive_bin: str, file_id: str, local_path: Path, retries: int = 2) -> Tuple[int, str, str]:
@@ -665,7 +864,7 @@ def _upload_card_attachments(gdrive_bin: str, project: Dict[str, Any], limit: fl
         return []
     card_id = str(project["id"])
     known = {
-        str(item.get("sha256") or "")
+        str(item.get("sha256") or ""): item
         for item in (project.get("drive_attachments") or [])
         if isinstance(item, dict)
     }
@@ -688,6 +887,12 @@ def _upload_card_attachments(gdrive_bin: str, project: Dict[str, Any], limit: fl
     uploaded: List[Dict[str, str]] = []
     for path, digest in eligible:
         if digest in known:
+            existing = known[digest]
+            ref = _attachment_ref(str(path))
+            if not existing.get("local_ref"):
+                existing = {**existing, "local_ref": ref}
+                uploaded.append(existing)
+                known[digest] = existing
             continue
         remote_name = path.name if path.name not in colliding else (
             f"{path.name[: -len(path.suffix)] if path.suffix else path.name}"
@@ -704,8 +909,9 @@ def _upload_card_attachments(gdrive_bin: str, project: Dict[str, Any], limit: fl
             "name": str(result.get("name") or remote_name),
             "webViewLink": str(result.get("webViewLink") or ""),
             "sha256": digest,
+            "local_ref": _attachment_ref(str(path)),
         })
-        known.add(digest)
+        known[digest] = uploaded[-1]
     return uploaded
 
 
@@ -769,7 +975,7 @@ def sync_card_attachments_to_drive_async(project: Dict[str, Any]) -> bool:
 
 def sync_projects_to_drive_async(debounce_sec: float = 2.5) -> None:
     global _DRIVE_SYNC_PENDING, _DRIVE_SYNC_GEN
-    if not DRIVE_ENABLED or not get_gdrive_bin():
+    if not DRIVE_ENABLED or not get_gdrive_bin() or uses_google_oauth():
         return
     DRIVE_SYNC_STATUS.update({"state": "syncing", "last_message": "等待防抖同步至 Google Drive..."})
     with _DRIVE_DEBOUNCE_LOCK:
@@ -924,7 +1130,7 @@ def sync_handoff_file_to_drive_async(fpath: Path) -> None:
     threading.Thread(target=_worker, daemon=True).start()
 
 
-def push_card_state_to_drive() -> List[Dict[str, Any]]:
+def push_card_state_to_drive(*, skip_card_json=False) -> List[Dict[str, Any]]:
     """Explicit, confirmed upload of local state to Drive.
 
     This is the only path that uploads state while Drive is on; it covers
@@ -939,6 +1145,8 @@ def push_card_state_to_drive() -> List[Dict[str, Any]]:
                  "state": "failed", "error": "Drive 未启用或未连接"}]
     outcomes: List[Dict[str, Any]] = []
     for path in (PROJECTS_JSON, PROJECTS_MD, LOCAL_SCHEDULES_JSON):
+        if skip_card_json and path == PROJECTS_JSON:
+            continue
         if not path.is_file():
             outcomes.append({"id": path.name, "name": path.name, "state": "skipped",
                              "error": "本地文件不存在"})
@@ -991,6 +1199,20 @@ def push_card_state_to_drive() -> List[Dict[str, Any]]:
             outcomes.append({"id": f"handoff:{path.name}", "name": path.name,
                              "state": "uploaded" if rc == 0 else "failed", "error": ""})
     return outcomes
+
+
+def drive_card_state_revision() -> List[Dict[str, str]]:
+    gdrive_bin = get_gdrive_bin()
+    if not gdrive_bin:
+        raise ValueError("Drive 未连接")
+    revision = []
+    with DRIVE_SYNC_LOCK:
+        for path in (PROJECTS_JSON, LOCAL_SCHEDULES_JSON):
+            file_id = _drive_project_id(gdrive_bin, path.name)
+            if file_id:
+                info = _drive_json(gdrive_bin, "readonly", "info", file_id)
+                revision.append({"name": path.name, "id": file_id, "modified": info.get("modifiedTime") or ""})
+    return revision
 
 
 def sync_dispatch_logs_to_drive_async(files_to_sync: List[Path]) -> None:
@@ -1105,6 +1327,7 @@ def _pull_projects_file_from_drive_if_newer() -> Optional[str]:
             remote_doc = load_json(tmp_path)
             if not isinstance(remote_doc, dict) or not isinstance(remote_doc.get("projects"), list):
                 raise ValueError("Drive 的卡片数据格式无效")
+            remote_doc["projects"] = [_shareable_card(card) for card in remote_doc["projects"] if isinstance(card, dict)]
             with _DRIVE_DEBOUNCE_LOCK:
                 if _DRIVE_SYNC_PENDING:
                     return None
@@ -1300,16 +1523,17 @@ def sync_source_back_async(project: Dict[str, Any]) -> bool:
         return False
     if kind == "event" and not get_gcalendar_bin():
         return False
+    if "pending_fields" in ls:
+        if not ls["pending_fields"] or not uses_google_oauth():
+            return False
+        return _queue_card_source_write(project["id"])
 
     title = (project.get("name") or "").strip()
-    effective_path = (project.get("workspace_dir") or project.get("local_file_path") or "").strip()
     notes_text = format_structured_notes(
         project.get("background", ""),
         project.get("goal", ""),
         project.get("completed") or [],
         project.get("blockers") or [],
-        local_file_path=effective_path,
-        always_include_local_path=bool(effective_path or "local_file_path" in project or "workspace_dir" in project),
     )
     complete_remote = bool(ls.get("complete_remote_pending"))
 
@@ -1326,6 +1550,13 @@ def sync_source_back_async(project: Dict[str, Any]) -> bool:
                 if kind == "event":
                     gcal_bin = get_gcalendar_bin()
                     if gcal_bin:
+                        if not uses_google_oauth():
+                            events, _, warnings = fetch_google_data(force=True)
+                            remote = next((event for event in events if event.get("id") == item_id
+                                           and event.get("cal_id") == container_id), None)
+                            if warnings or not remote or remote.get("shared_notes"):
+                                sync_err = "Google 活动备注需要核对可见性，请使用 OAuth 确认后写入"
+                                return
                         cmd = [gcal_bin, "mutate", "update", item_id, "--cal", container_id, "--description", notes_text]
                         if title:
                             cmd.extend(["--summary", title])
@@ -1421,6 +1652,162 @@ def sync_source_back_async(project: Dict[str, Any]) -> bool:
     return True
 
 
+_QUEUED_CARD_WRITES: set[str] = set()
+
+
+def _queue_card_source_write(card_id: str) -> bool:
+    with CACHE_LOCK:
+        if card_id in _QUEUED_CARD_WRITES:
+            return True
+        _QUEUED_CARD_WRITES.add(card_id)
+
+    def worker():
+        try:
+            with SOURCE_SYNC_LOCK:
+                with STATE_LOCK:
+                    doc = load_json(PROJECTS_JSON)
+                    card = next((card for card in doc.get("projects", []) if card.get("id") == card_id), None)
+                    source = (card or {}).get("linked_source") or {}
+                    pending = source.get("pending_fields") or {}
+                    if not pending:
+                        return
+                try:
+                    remote, acknowledged, conflicts = apply_card_source_write(source)
+                except (OSError, ValueError, KeyError) as exc:
+                    remote, acknowledged, conflicts = None, [], {}
+                    failure = google_health.classify_error("tasks" if source["kind"] == "task" else "calendar", str(exc))["label"]
+                else:
+                    failure = ""
+                with STATE_LOCK:
+                    doc = load_json(PROJECTS_JSON)
+                    card = next((card for card in doc.get("projects", []) if card.get("id") == card_id), None)
+                    current = (card or {}).get("linked_source") or {}
+                    if not all(current.get(k) == source.get(k) for k in ("kind", "item_id", "container_id")):
+                        return
+                    outstanding = current.get("pending_fields") or {}
+                    for field in acknowledged:
+                        if outstanding.get(field) == pending[field]:
+                            outstanding.pop(field)
+                        elif field in outstanding:
+                            outstanding[field]["base"] = pending[field]["value"]
+                    current["pending_fields"] = outstanding
+                    current["write_conflicts"] = {field: conflict for field, conflict in conflicts.items()
+                                                  if outstanding.get(field) == pending.get(field)}
+                    current["write_error"] = failure
+                    if remote is not None:
+                        task = current["kind"] == "task"
+                        notes = remote.get("notes" if task else "description") or ""
+                        if any(field in NOTE_FIELDS for field in acknowledged):
+                            current["last_remote_notes"] = patch_note_fields(
+                                current.get("last_remote_notes") or "",
+                                {field: pending[field]["value"] for field in acknowledged
+                                 if field in NOTE_FIELDS})
+                        if task and "status" in acknowledged:
+                            current["remote_completed"] = remote.get("status") == "completed"
+                            current["reopen_remote_pending"] = False
+                    atomic_write_json(PROJECTS_JSON, doc)
+                if remote is not None:
+                    task = source["kind"] == "task"
+                    def event_date(field):
+                        date = remote.get(field) or {}
+                        return date.get("dateTime") or date.get("date")
+
+                    patch_google_cache_item_update(
+                        source["kind"], source["item_id"], container_id=source["container_id"],
+                        title=remote.get("title" if task else "summary"), notes=notes,
+                        due_at=(remote.get("due") or "")[:10] if task else None,
+                        start_at=event_date("start") if not task else None,
+                        end_at=event_date("end") if not task else None,
+                        location=remote.get("location", "") if not task else None,
+                        status=remote.get("status"),
+                    )
+                    save_remote_cache_to_disk()
+        except (OSError, ValueError, KeyError):
+            LOGGER.exception("Could not persist Google write outcome for Action Card %s", card_id)
+        finally:
+            with CACHE_LOCK:
+                _QUEUED_CARD_WRITES.discard(card_id)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return True
+
+
+def retry_pending_card_sources():
+    with STATE_LOCK:
+        cards = load_json(PROJECTS_JSON).get("projects", [])
+    for card in cards:
+        source = card.get("linked_source") or {}
+        pending = source.get("pending_fields") or {}
+        conflicts = source.get("write_conflicts") or {}
+        if pending.keys() - conflicts.keys():
+            sync_source_back_async(card)
+
+
+def fetch_missing_bound_sources(local_sources=()):
+    """Look up bound items outside display ranges before treating absence as deletion."""
+    if TEST_MODE or not uses_google_oauth():
+        return
+    with STATE_LOCK:
+        sources = [card["linked_source"] for card in load_json(PROJECTS_JSON).get("projects", [])
+                   if card.get("linked_source") and card.get("status") != "deprecated"]
+    sources.extend(local_sources)
+    events, task_data, _, _ = get_cached_google_data()
+    present = {("event", row.get("cal_id"), row.get("id")) for row in events}
+    present.update(("task", row.get("list_id"), row.get("id")) for row in task_data.get("items", []))
+    with CACHE_LOCK:
+        calendars = dict(GOOGLE_CACHE.get("calendar_fetch_status") or {})
+    lists = {row["id"] for row in google_oauth.list_tasklists(cached_only=True)} if google_tasks_available() else set()
+    checked = set()
+    for source in sources:
+        key = (source.get("kind"), source.get("container_id"), source.get("item_id"))
+        kind, container, item = key
+        if (not all(key) or source.get("local") or key in present or key in checked
+                or source.get("source_deleted")
+                or (not calendars.get(container) if kind == "event" else container not in lists)
+                or not google_source_available("task" if kind == "task" else "calendar")):
+            continue
+        service, path = google_item_path(source)
+        checked.add(key)
+        try:
+            remote = google_oauth.call(service, "GET", path)
+        except google_oauth.GoogleHTTPError as exc:
+            if exc.code not in (404, 410):
+                continue
+            remote = {"deleted": True}
+        except OSError:
+            continue
+        if remote.get("deleted") or remote.get("status") == "cancelled":
+            with CACHE_LOCK:
+                field = "deleted_tasks" if kind == "task" else "deleted_bound_events"
+                deleted = {tuple(row) for row in GOOGLE_CACHE.get(field, [])}
+                deleted.add((container, item))
+                GOOGLE_CACHE[field] = sorted(deleted)
+        elif remote.get("id") != item:
+            continue
+        elif kind == "task":
+            due = (remote.get("due") or "")[:10]
+            bucket, due = _bucket_for_due_date(due)
+            patch_google_cache_item_add("task", {
+                "kind": kind, "id": item, "list_id": container, "list_title": source.get("source_name", ""),
+                "summary": remote.get("title") or "(无标题)", "due_date": due, "bucket": bucket,
+                "notes": remote.get("notes") or "", "status": remote.get("status") or "needsAction",
+                "updated": remote.get("updated") or "", "completed_at": remote.get("completed") or "",
+            })
+        else:
+            start, end = remote.get("start") or {}, remote.get("end") or {}
+            raw_start = start.get("dateTime") or start.get("date") or ""
+            day, label, sort_ts = _compute_event_time_fields(raw_start)
+            patch_google_cache_item_add("event", {
+                "kind": kind, "id": item, "cal_id": container, "cal_name": source.get("source_name", ""),
+                "summary": remote.get("summary") or "(无标题)", "date": day, "time_label": label, "sort_ts": sort_ts,
+                "raw_start": raw_start, "raw_end": end.get("dateTime") or end.get("date") or "",
+                "location": remote.get("location") or "", "description": remote.get("description") or "",
+                "updated": remote.get("updated") or "", "htmlLink": remote.get("htmlLink") or "",
+            })
+    if checked:
+        save_remote_cache_to_disk()
+
+
 def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[str, Any], List[str]]:
     global _GOOGLE_FETCH_EVENT
     if not GOOGLE_ENABLED or not (get_gcalendar_bin() or google_tasks_available()):
@@ -1473,6 +1860,8 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
             calendar_tokens = dict((GOOGLE_CACHE.get("sync_tokens") or {}).get("calendar") or {})
             tasks_token = str((GOOGLE_CACHE.get("sync_tokens") or {}).get("tasks") or "")
         next_tasks_token = tasks_token
+        with CACHE_LOCK:
+            deleted_tasks = {tuple(item) for item in (GOOGLE_CACHE.get("deleted_tasks") or [])}
 
         def _parse_event(e: Dict[str, Any], cal: Dict[str, str]) -> Dict[str, Any]:
             s_obj = e.get("start") or {}
@@ -1494,6 +1883,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                 "raw_end": raw_end,
                 "location": e.get("location") or "",
                 "description": e.get("description") or "",
+                "shared_notes": shared_event_notes(e),
                 "htmlLink": e.get("htmlLink") or "",
                 "status": e.get("status") or "confirmed",
                 "updated": e.get("updated") or "",
@@ -1591,6 +1981,9 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                 if rc == 0 and out.strip():
                     try:
                         raw_t = json.loads(out)
+                        deleted = {(str(row.get("list_id") or ""), str(row.get("id") or ""))
+                                   for row in raw_t.get("buckets", {}).get("deleted", []) if row.get("id")}
+                        deleted_tasks.update(deleted)
                         flat_items: List[Dict[str, Any]] = []
                         for raw_bucket in ["overdue", "today", "next_48h", "within_14d", "within_7d", "no_due", "completed"]:
                             for t in raw_t.get("buckets", {}).get(raw_bucket, []):
@@ -1620,11 +2013,15 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                                 })
                         if oauth and previous_token:
                             merged_tasks = {
-                                str(t.get("id")): dict(t) for t in prev_tasks.get("items") or []
+                                (str(t.get("list_id") or ""), str(t.get("id"))): dict(t)
+                                for t in prev_tasks.get("items") or []
                                 if t.get("id") and not t.get("local")
+                                and (str(t.get("list_id") or ""), str(t["id"])) not in deleted
                             }
                             for task in flat_items:
-                                merged_tasks[str(task["id"])] = task
+                                key = (str(task.get("list_id") or ""), str(task["id"]))
+                                deleted_tasks.discard(key)
+                                merged_tasks[key] = task
                             flat_items = list(merged_tasks.values())
                         counts = _recompute_task_counts(flat_items)
                         if oauth:
@@ -1703,6 +2100,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                     "tasks": next_tasks_token,
                 }
             GOOGLE_CACHE["warnings"] = warnings
+            GOOGLE_CACHE["deleted_tasks"] = sorted(deleted_tasks)
 
         return events, tasks_data, warnings
     finally:

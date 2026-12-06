@@ -249,19 +249,22 @@ def configured_source_category(source_name, mapping, *, container_id="", kind=""
 
 
 def map_source_to_category(source_name: str, categories: List[Dict[str, Any]], *,
-                           container_id: str = "", kind: str = "") -> str:
+                           container_id: str = "", kind: str = "", fallback: bool = True,
+                           mapping: Optional[Dict[str, str]] = None) -> str:
     from onboarding import settings
 
     source_name = source_name or ""
-    mapped = configured_source_category(source_name, settings()["google_source_category_map"],
+    mapped = configured_source_category(source_name, settings()["google_source_category_map"] if mapping is None else mapping,
                                         container_id=container_id, kind=kind)
     valid_ids = {c.get("id") for c in categories}
     for category in (mapped, SOURCE_CATEGORY_MAP.get(source_name.strip())):
         if category in valid_ids:
             return category
     for c in categories:
-        if c.get("name") and c["name"] in (source_name or ""):
+        if c.get("name") and (c["name"] == source_name.strip() or (fallback and c["name"] in source_name)):
             return c["id"]
+    if not fallback:
+        return ""
     if "workbench" in valid_ids:
         return "workbench"
     return categories[0]["id"] if categories else "workbench"
@@ -280,21 +283,30 @@ def parse_structured_notes(text: str) -> Dict[str, Any]:
     sections: Dict[str, List[str]] = {"背景": [], "目标": [], "进展": [], "卡点": []}
     local_file_path = ""
     current_tag: Optional[str] = None
+    has_section = False
     for line in raw.splitlines():
         stripped = line.strip()
         pm = path_re.match(stripped)
         if pm:
+            has_section = True
             local_file_path = pm.group("rest").strip()
             current_tag = None
             continue
         m = tag_re.match(stripped)
         if m:
+            has_section = True
             current_tag = m.group("tag")
             rest = m.group("rest").strip()
             if rest:
                 sections[current_tag].append(rest)
+        elif re.match(r"^\[[^\]\r\n]+\]", stripped):
+            # Unknown sections stay in Google's original text.
+            has_section = True
+            current_tag = None
         elif current_tag and stripped:
             sections[current_tag].append(stripped)
+        elif not has_section and stripped:
+            sections["背景"].append(stripped)
 
     def _clean_items(lines: List[str]) -> List[str]:
         out: List[str] = []
@@ -549,10 +561,17 @@ def merge_projects_docs(
                     r_ls["last_synced_at"] = l_sync
                 if l_ls.get("remote_completed") or r_ls.get("remote_completed"):
                     r_ls["remote_completed"] = True
+                if l_ls.get("pending_fields") and all(l_ls.get(field) == r_ls.get(field)
+                                                       for field in ("kind", "container_id", "item_id")):
+                    for key in ("pending_fields", "write_conflicts", "write_error", "reopen_remote_pending"):
+                        if key in l_ls:
+                            r_ls[key] = l_ls[key]
             if lp.get("workspace_dir") and not merged.get("workspace_dir"):
                 merged["workspace_dir"] = lp["workspace_dir"]
             if lp.get("local_file_path") and not merged.get("local_file_path"):
                 merged["local_file_path"] = lp["local_file_path"]
+            if lp.get("attachments") and not merged.get("attachments"):
+                merged["attachments"] = lp["attachments"]
         merged_projects.append(merged)
 
     for lp in local_doc.get("projects") or []:
@@ -566,6 +585,30 @@ def merge_projects_docs(
     out["projects"] = merged_projects
     out["deleted_projects"] = tombstones
     return out
+
+
+def reconcile_drive_card_fields(local, remote, baseline):
+    """Return a shareable card plus unresolved edits, relative to the last Drive copy."""
+    missing = object()
+    merged = dict(local)
+    conflicts = {}
+    for field in (local.keys() | remote.keys() | baseline.keys()) - {"id"}:
+        here, there, old = (row.get(field, missing) for row in (local, remote, baseline))
+        if here == there or there == old:
+            continue
+        if here == old:
+            if there is missing:
+                merged.pop(field, None)
+            else:
+                merged[field] = there
+            continue
+        conflicts[field] = {
+            "workbench": None if here is missing else here,
+            "google": None if there is missing else there,
+            "workbench_missing": here is missing,
+            "google_missing": there is missing,
+        }
+    return merged, conflicts
 
 
 def safe_wechat_file(path: Path, directory: Path) -> bool:

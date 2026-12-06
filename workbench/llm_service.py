@@ -714,6 +714,8 @@ def split_log_chunks(source_text: str, *, manual: bool = False, prepared: bool =
 
     chunks: List[str] = []
     current: List[str] = []
+    session = ""
+    previous_message = ""
     chars = 0
     messages = 0
     parts = (
@@ -724,14 +726,28 @@ def split_log_chunks(source_text: str, *, manual: bool = False, prepared: bool =
         ("\n".join(block), int(looks_like_message_line(block[0]))) for block in blocks
     )
     for block_text, block_messages in parts:
+        if collected and block_text.startswith("### "):
+            if current and messages:
+                chunks.append("\n".join(current))
+                current, chars, messages = [], 0, 0
+            session, previous_message = block_text, ""
         block_chars = len(block_text) + 1
         if current and (chars + block_chars > ANALYSIS_CHUNK_MAX_CHARS
                         or messages + block_messages > ANALYSIS_CHUNK_MAX_MESSAGES):
             chunks.append("\n".join(current))
             current, chars, messages = [], 0, 0
+            if session and block_messages:
+                current = [session]
+                chars = len(session) + 1
+                if previous_message and chars + len(previous_message) + 1 + block_chars <= ANALYSIS_CHUNK_MAX_CHARS:
+                    current.append(previous_message)
+                    chars += len(previous_message) + 1
+                    messages = 1
         current.append(block_text)
         chars += block_chars
         messages += block_messages
+        if block_messages:
+            previous_message = block_text
     if current:
         chunks.append("\n".join(current))
     return [f"{header}\n\n{chunk.strip()}" if header else chunk.strip() for chunk in chunks if chunk.strip()]
@@ -743,19 +759,22 @@ def merge_chunk_proposals(proposals: List[Dict[str, Any]]) -> List[Dict[str, Any
     同名事项可能发生在不同日期。合并时保留时间和来源证据不同的候选。
     """
     merged: List[Dict[str, Any]] = []
-    seen: set = set()
+    seen = {}
     for proposal in proposals:
         if not isinstance(proposal, dict):
             continue
-        mode = "append" if (str(proposal.get("mode") or "").strip().lower() == "append"
-                            and str(proposal.get("target_project_id") or "").strip()) else "create"
+        mode = proposal.get("mode") or "create"
         target = str(proposal.get("target_project_id") or "").strip() if mode == "append" else ""
-        identity = (mode, target, proposal.get("kind"), normalize_name(proposal.get("summary")),
+        identity = (mode, target, proposal.get("target_source_id"), proposal.get("kind"), proposal.get("source_session"),
+                    normalize_name(proposal.get("summary")),
                     proposal.get("due_at"), proposal.get("start_at"), proposal.get("evidence"),
                     proposal.get("goal") if mode == "append" else "")
-        if identity in seen:
+        if previous := seen.get(identity):
+            previous["supporting_evidence"] = sorted(set(
+                previous.get("supporting_evidence", []) + proposal.get("supporting_evidence", [])
+            ))
             continue
-        seen.add(identity)
+        seen[identity] = proposal
         merged.append(proposal)
     return merged
 
@@ -770,7 +789,7 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
         f" 目标：{str(p.get('goal') or '')[:160]} 背景：{str(p.get('background') or '')[:160]}"
         for p in doc.get("projects", [])
         if p.get("status") not in {"done", "archived", "deprecated"}
-    ][:40]
+    ]
 
     cal_events, tasks_data, _ = fetch_google_data(force=False)
     existing_cal = [f"- {e.get('summary', '')} ({e.get('date', '')})" for e in cal_events[:30]]
@@ -806,7 +825,7 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
         else f"仅提取{actor}本人需要推进、参加、提交材料或跟进的事项。"
     )
     tail_rule = (
-        "请至少提取出 1 张最合理的候选卡片，不要轻易返回空列表。"
+        '若没有明确可执行的事项，请返回 {"proposals": []}。'
         if is_manual_paste
         else '如果没有任何值得新建或追加的事项，请返回 {"proposals": []}。'
     )
@@ -817,13 +836,17 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
 规则：
 1. {rule_1}
 2. 一件事一张卡，不要把多件独立事项合并到一张卡里。
-3. 若某条消息属于以下【已有工作台卡片】的催办/进展补充，请将 `mode` 设为 `"append"` 并填写对应 `target_project_id`；若已在日历/Tasks 存在且无新增信息则跳过不要重复生成；若是全新事项则 `mode` 设为 `"create"`。
+3. 只有有新事实的进展才用 append。目标可为行动卡或未上板日程/待办，填写对应 ID，至多填一个。标题尽量沿用目标事项名。已存在且无新增信息就跳过。改期、取消和覆盖信息需要人工确认，在 review_reason 写清原因。新事项用 create。
+   闲聊、仅转发、无本人责任的群通知、重复催办、礼貌确认均不立项。公开通知只有明确适用于本人且本人需要行动时才立项。按同一会话后续消息纠正较早的安排。
+   背景记下已明确的材料、前置条件或地点，目标写具体动作或交付物，不补写原文没有的步骤。
 4. 时间识别口径：
    - 需要出席或占用时段的是活动。明确约定的开始、结束和全天日期如实提取，缺失时保留空白。
-   - 引用提出或确认该事项的完整原始消息行，含原始时间戳。按该消息日期理解“今天”“明天”等相对日期。没有明确截止日期的待办保留空白，程序会依据可验证的聊天日期填入。
+   - 引用提出或确认该事项的完整原始消息行，含原始时间戳。按该消息日期理解“今天”“明天”等相对日期。没有明确截止日期的待办保留空白。
    - 若是**跨多日的集中办理/截止窗口**（如“11月24日至11月27日 9:00—17:00”或“某日至某日办理”），优先将 `kind` 设为 `"task"`，`due_at` 取窗口截止日期（如 `YYYY-11-27`），并在 `background` 和 `goal` 中写明每日办理时段与地点、前置条件。
 现有工作台卡片：
-{chr(10).join(existing_cards) or '- 暂无'}
+{chr(10).join(sorted(existing_cards, key=lambda card: card.split('] ', 1)[-1].split(' (', 1)[0] not in log_text)[:40]) or '- 暂无'}
+未上板日程与待办（使用 key 作为 target_source_id）：
+{json.dumps(sorted(context.get("progress_sources", []), key=lambda item: item["summary"] not in log_text)[:60], ensure_ascii=False)}
 现有日历日程：
 {chr(10).join(existing_cal) or '- 暂无'}
 现有 Google Tasks：
@@ -835,12 +858,15 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
     {{
       "mode": "create 或 append",
       "target_project_id": "仅当 mode=append 时填写已有卡片ID，否则空字符串",
+      "target_source_id": "仅当 mode=append 且目标未上板时填写对应事项的 key，否则空字符串",
+      "review_reason": "确有事项但类型、必填字段或目标不确定，或涉及改期、取消、覆盖时填写，否则空字符串",
       "kind": "task、event 或 unknown（类型确实无法判断）",
       "summary": "简短清晰的任务或活动标题",
       "category": "独立选择工作台分类 ID：{json.dumps(categories, ensure_ascii=False)}",
       "event_container_id": "按活动归类选择 Google 日历 ID，无法确定时留空：{json.dumps(google_targets.get('event', []), ensure_ascii=False)}",
       "task_container_id": "按待办归类选择 Google 清单 ID，无法确定时留空：{json.dumps(google_targets.get('task', []), ensure_ascii=False)}",
       "evidence": "支持该事项的一整行输入原文，包含该行时间戳；无法定位时留空",
+      "supporting_evidence": ["其他支持此事项的完整原文行，例如接单或确认时间"],
       "due_at": "仅 task 填 YYYY-MM-DD，无明确截止日期则空字符串",
       "start_at": "仅 event 填 YYYY-MM-DDTHH:MM:SS 或全天 YYYY-MM-DD，task 填空字符串",
       "end_at": "仅 event 填 YYYY-MM-DDTHH:MM:SS 或全天 YYYY-MM-DD，task 填空字符串",
@@ -868,7 +894,7 @@ def _proposal_times(item, kind):
             return ""
 
     if kind != "event":
-        return parse("due_at")[:10], "", ""
+        return parse("due_at"), "", ""
     start, end = parse("start_at"), parse("end_at")
     if not start:
         return "", "", ""
@@ -901,10 +927,13 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
     for item in raw_list:
         if not isinstance(item, dict):
             continue
-        summary = str(item.get("summary") or "").strip()
+        summary = item.get("summary")
+        summary = summary.strip() if isinstance(summary, str) else ""
         if not summary:
             continue
-        mode_val = "append" if str(item.get("mode") or "").strip().lower() == "append" else "create"
+        mode_val = str(item.get("mode") or "create").strip().lower()
+        if mode_val not in {"append", "create"}:
+            continue
         raw_kind = str(item.get("kind") or "").strip().lower()
         kind = raw_kind if raw_kind in {"event", "task"} else "unknown"
         cname = str(item.get("container_name") or "").strip()
@@ -914,6 +943,9 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
         if kind == "task" and cname not in valid_lists:
             cname = "我的任务" if "我的任务" in valid_lists else valid_lists[0]
         due_at, start_at, end_at = _proposal_times(item, kind)
+        review_reason = str(item.get("review_reason") or "").strip()
+        if kind == "task" and item.get("due_at") and not due_at:
+            review_reason = review_reason or "截止日期格式待确认"
         prog = item.get("progress")
         if not isinstance(prog, list):
             prog = [str(prog)] if prog else []
@@ -924,12 +956,16 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
             "temp_id": f"PROP-{offset + len(proposals) + 1}",
             "mode": mode_val,
             "target_project_id": str(item.get("target_project_id") or "").strip(),
+            "target_source_id": str(item.get("target_source_id") or "").strip(),
+            "review_reason": review_reason,
             "kind": kind,
             "category": str(item.get("category") or "").strip(),
             "container_id": str(item.get(f"{kind}_container_id") or "").strip(),
             "event_container_id": str(item.get("event_container_id") or "").strip(),
             "task_container_id": str(item.get("task_container_id") or "").strip(),
             "evidence": str(item.get("evidence") or "").strip(),
+            "supporting_evidence": [line for line in item.get("supporting_evidence", []) if isinstance(line, str)]
+            if isinstance(item.get("supporting_evidence"), list) else [],
             "summary": summary,
             "container_name": cname,
             "due_at": due_at,
@@ -974,7 +1010,7 @@ def _is_retryable(reason: str) -> bool:
     return not any(hint in text for hint in _NON_RETRYABLE_HINTS)
 
 
-def analyze_text_to_proposals(source_text: str, source_label: str, *, progress=None) -> Dict[str, Any]:
+def analyze_text_to_proposals(source_text: str, source_label: str, *, progress=None, progress_sources=()) -> Dict[str, Any]:
     """分析一份记录，产出候选卡片。
 
     记录先按消息边界分片（见 split_log_chunks），每片单独请求模型并各自重试，
@@ -996,12 +1032,12 @@ def analyze_text_to_proposals(source_text: str, source_label: str, *, progress=N
     outer_deadline = collect_deadline.deadline.get()
     collect_deadline.limit(analysis_budget_seconds(len(chunks)))
     try:
-        return _analyze_chunks(chunks, source_label, progress, coverage)
+        return _analyze_chunks(chunks, source_label, progress, coverage, progress_sources)
     finally:
         collect_deadline.deadline.set(outer_deadline)
 
 
-def _analyze_chunks(chunks, source_label, progress, coverage):
+def _analyze_chunks(chunks, source_label, progress, coverage, progress_sources=()):
     collect_runtime.set_progress("chunks", len(chunks))
     if progress is not None:
         progress(0, len(chunks), 0)
@@ -1014,6 +1050,7 @@ def _analyze_chunks(chunks, source_label, progress, coverage):
         }
 
     context = _proposal_context(source_label)
+    context["progress_sources"] = list(progress_sources)
     collected: List[Dict[str, Any]] = []
     failures: List[Dict[str, Any]] = []
     model_used = ""
@@ -1054,15 +1091,20 @@ def _analyze_chunks(chunks, source_label, progress, coverage):
         model_used = model_used or model
         for proposal in proposals:
             evidence = proposal.get("evidence", "")
-            if evidence and evidence in chunk.splitlines():
+            lines = chunk.splitlines()
+            if evidence and evidence in lines:
                 source_day = re.search(r"\b(\d{4}-\d{2}-\d{2})[ T]\d{2}:\d{2}", evidence)
                 if source_day:
                     proposal["source_day"] = source_day[1]
-                    if proposal["kind"] == "task" and not proposal["due_at"]:
-                        proposal.update(due_at=source_day[1], date_from_message=True)
+                session = next((line[4:] for line in reversed(lines[:lines.index(evidence)])
+                                if line.startswith("### ")), "")
+                proposal["source_session"] = re.sub(r"（\d+ 条）$", "", session)
+                proposal["supporting_evidence"] = sorted({
+                    line for line in proposal.get("supporting_evidence", []) if line != evidence and line in lines
+                })
             else:
                 proposal["evidence"] = ""
-            if proposal["kind"] == "task" and not proposal["due_at"]:
+            if source_label == "手动粘贴文本" and proposal["kind"] == "task" and not proposal["due_at"]:
                 proposal["needs_due_confirmation"] = True
         collected.extend(proposals)
 

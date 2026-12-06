@@ -40,7 +40,9 @@ from action_graph import (
     store_card_graph,
 )
 from dispatch_history import is_local_only_dispatch, read_dispatch_history, record_dispatch_history
-from google_sync import sync_projects_to_drive_async
+from google_card_sync import stage_card_source_write
+from google_oauth import linked as google_oauth_linked
+from google_sync import sync_projects_to_drive_async, sync_source_back_async, uses_google_oauth
 from pty_backend import terminate_windows_tree
 from receipt_publication import (
     PUBLICATION_LOCK,
@@ -165,6 +167,7 @@ def reconcile_dispatch_receipt(
     digest = _receipt_digest(receipt)
     ledger_key = receipt_identity(session_id, turn_index, digest)
     result = {"status": "skipped", "reason": "", "ignored": [], "updated_nodes": []}
+    sync_target = None
     with _RECEIPT_LOCK:
         with STATE_LOCK:
             # The card is loaded first because it carries the identities that
@@ -183,6 +186,7 @@ def reconcile_dispatch_receipt(
                 return {"status": "skipped", "reason": "Action Card not found",
                         "ignored": [], "updated_nodes": []}
             progress = str(receipt.get("progress") or "").strip()
+            before = json.loads(json.dumps(target))
             next_action = str(receipt.get("next_action") or "").strip()
             blocker = str(receipt.get("blocker") or "").strip()
             selected = {str(node_id) for node_id in selected_node_ids or ()}
@@ -218,6 +222,9 @@ def reconcile_dispatch_receipt(
                     target["status"] = "needs_verification"
                 if touched:
                     store_card_graph(target, graph)
+                if (target.get("linked_source") and (uses_google_oauth() or google_oauth_linked())
+                        and stage_card_source_write(target, before)):
+                    sync_target = json.loads(json.dumps(target))
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 # Claim the durable identity before the card write, then record
                 # it inside the same card payload: a crash between the two is
@@ -262,6 +269,8 @@ def reconcile_dispatch_receipt(
             except (OSError, ValueError, TypeError) as exc:
                 # Derived export only: never fail a card that is already committed.
                 LOGGER.warning("Derived Markdown export failed after receipt commit: %s", exc)
+    if sync_target:
+        sync_source_back_async(sync_target)
     try:
         sync_projects_to_drive_async()
     except Exception as exc:
@@ -318,7 +327,7 @@ def parse_dispatch_receipt(text: str) -> Dict[str, Any]:
     }
 
 
-def _resolve_cli_binary(agent_name: str, *, structured: bool = False) -> Tuple[str, str]:
+def _resolve_cli_binary(agent_name: str, *, structured: bool = False, path: Optional[str] = None) -> Tuple[str, str]:
     """Return (command_name, resolved_path) for a local CLI agent."""
     from agent_catalog import AGENT_COMMANDS, AGENT_STRUCTURED_CHAT_COMMANDS
 
@@ -335,9 +344,11 @@ def _resolve_cli_binary(agent_name: str, *, structured: bool = False) -> Tuple[s
     if canon == "DeepSeek":
         candidates = ["dsh"]
     for cmd in candidates:
-        path = shutil.which(cmd) or (shutil.which(cmd + ".exe") if os.name == "nt" else None)
-        if path:
-            return cmd, path
+        resolved = shutil.which(cmd) if path is None else shutil.which(cmd, path=path)
+        if not resolved and path is None and os.name == "nt":
+            resolved = shutil.which(cmd + ".exe")
+        if resolved:
+            return cmd, resolved
     return (candidates[0] if candidates else canon.lower()), ""
 
 
@@ -407,11 +418,16 @@ def probe_local_cli_agents() -> Dict[str, Any]:
     """Probe which execution agents have a usable local CLI on PATH."""
     agents: Dict[str, Any] = {}
     available: List[str] = []
+    path = None
+    if os.name == "nt":
+        directories = dict.fromkeys(os.path.normcase(os.path.normpath(entry))
+                                    for entry in os.get_exec_path() if entry)
+        path = os.pathsep.join(entry for entry in directories if os.path.isdir(entry))
     for name in ALLOWED_AGENTS:
         if name not in LOCAL_AGENTS:
             agents[name] = {"state": "unsupported", "command": "", "path": "", "reason": f"{name} 属于网页端助手，请使用复制任务包。"}
             continue
-        cmd_name, bin_path = _resolve_cli_binary(name)
+        cmd_name, bin_path = _resolve_cli_binary(name, path=path) if path is not None else _resolve_cli_binary(name)
         if bin_path:
             agents[name] = {"state": "available", "command": cmd_name, "path": bin_path, "reason": f"已在 PATH 检测到 {cmd_name}。"}
             available.append(name)
@@ -423,7 +439,8 @@ def probe_local_cli_agents() -> Dict[str, Any]:
             }
         from agent_catalog import agent_catalog_entry
         if agent_catalog_entry(name).get("structured_chat"):
-            structured_name, structured_path = _resolve_cli_binary(name, structured=True)
+            structured_name, structured_path = (_resolve_cli_binary(name, structured=True, path=path)
+                                                 if path is not None else _resolve_cli_binary(name, structured=True))
             agents[name]["structured_chat_state"] = "available" if structured_path else "not_installed"
             agents[name]["structured_chat_command"] = structured_name
             agents[name]["structured_chat_path"] = structured_path

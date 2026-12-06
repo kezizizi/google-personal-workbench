@@ -63,11 +63,12 @@ class GoogleHTTPError(OSError):
         super().__init__(f"{message}: {detail}" if detail else message)
 
 
-def _request_body(request, timeout):
+def _request_body(request, timeout, *, with_etag=False):
     def read(budget):
         try:
             with urllib.request.build_opener(NoRedirect()).open(request, timeout=budget) as response:
-                return response.read()
+                data = response.read()
+                return (data, response.headers.get("ETag", "")) if with_etag else data
         except urllib.error.HTTPError as exc:
             raise GoogleHTTPError(exc) from exc
 
@@ -338,12 +339,15 @@ def access_token(service):
         return token
 
 
-def call(service, method, path, params=None, payload=None, token=None, raw=False, media=None):
+def call(service, method, path, params=None, payload=None, token=None, raw=False, media=None, *,
+         if_match=None, with_etag=False):
     callback = CALLBACK_AUTH.get()
     if not (callback and token == callback[0] and service in callback[1]) and not available(service):
         raise ValueError("Google service is disabled.")
     host = ROOTS[service]
     headers = {"Authorization": f"Bearer {token or access_token(service)}"}
+    if if_match:
+        headers["If-Match"] = if_match
     if media is not None:
         host = "https://www.googleapis.com/upload/drive/v3"
         boundary = uuid.uuid4().hex
@@ -359,6 +363,8 @@ def call(service, method, path, params=None, payload=None, token=None, raw=False
         data = None
     address = host + path + ("?" + url.urlencode(params) if params else "")
     request = urllib.request.Request(address, headers=headers, data=data, method=method)
+    if with_etag:
+        return _request_body(request, 15, with_etag=True)
     result = _request_body(request, 15)
     return result if raw else json.loads(result) if result else {}
 
@@ -537,15 +543,19 @@ def tasks(args):
             task_params["showHidden"] = "true"
         if flags.get("--updated-min"):
             task_params["updatedMin"] = flags["--updated-min"]
+            task_params["showDeleted"] = "true"
         for item in tasklists:
             for task in list_items("tasks", "/lists/" + url.quote(item["id"], safe="") + "/tasks",
                                    task_params):
+                if task.get("deleted"):
+                    buckets.setdefault("deleted", []).append(dict(task, list_id=item["id"]))
+                    continue
                 status = task.get("status") or "needsAction"
                 if status == "completed" and not show_completed:
                     continue
                 due = task.get("due", "")[:10]
                 gap = (dt.date.fromisoformat(due) - today).days if due else None
-                if status != "completed" and gap is not None and gap > int(flags["--days"]):
+                if status != "completed" and gap is not None and gap > int(flags["--days"]) and not flags.get("--updated-min"):
                     continue
                 bucket = ("completed" if status == "completed" else
                           "no_due" if gap is None else "overdue" if gap < 0 else "today" if gap == 0

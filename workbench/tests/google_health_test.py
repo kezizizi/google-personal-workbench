@@ -34,6 +34,15 @@ import storage  # noqa: E402
 
 
 class OAuthTests(unittest.TestCase):
+    def test_google_patch_transmits_if_match(self):
+        with patch.object(google_oauth, "available", return_value=True), \
+                patch.object(google_oauth, "_request_body", return_value=b'{"id":"item"}') as transport:
+            google_oauth.call("tasks", "PATCH", "/lists/list/tasks/item",
+                              token="fixture", payload={"notes": "progress"}, if_match='"version"')
+        request, _ = transport.call_args.args
+        self.assertEqual(request.get_header("If-match"), '"version"')
+        self.assertEqual(json.loads(request.data), {"notes": "progress"})
+
     def test_calendar_delete_uses_selected_calendar(self):
         with patch.object(google_oauth, "call", return_value={}) as call:
             google_oauth.calendar(["mutate", "delete", "event/id", "--cal", "calendar/id"])

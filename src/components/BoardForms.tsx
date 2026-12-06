@@ -160,7 +160,7 @@ export function CategoryForm({ categories, done }: { categories: Category[]; don
 export function ScheduleForm({ source, categories, googleAllowed, timeZone, done }: {
   source?: Source; categories: Category[]; googleAllowed: boolean; timeZone?: string; done: () => Promise<void>;
 }) {
-  const action = useAction();
+  const action = useAction<"complete" | "conflict">();
   const toast = useToast();
   const [kind, setKind] = useState(source?.kind || "event");
   const [name, setName] = useState(source?.summary || "");
@@ -173,20 +173,46 @@ export function ScheduleForm({ source, categories, googleAllowed, timeZone, done
   const [end, setEnd] = useState(initialEnd);
   const [location, setLocation] = useState(source?.location || "");
   const [notes, setNotes] = useState(source?.description || source?.notes || "");
-  const [category, setCategory] = useState(source?.category || "");
+  const initialCategory = source ? (source.local || source.bound_project_id ? source.category : source.category_override) || "" : "";
+  const [category, setCategory] = useState(initialCategory);
   const [google, setGoogle] = useState(!!source && !source.local);
   const [key] = useState(() => "LS-" + crypto.randomUUID());
   const [confirm, setConfirm] = useState(false);
   const ids = { kind, item_id: source?.id, container_id: kind === "event" ? source?.cal_id : source?.list_id, local: source?.local === true };
   const submit = () => action.run(async () => {
     const startValue = !allDay && start === initialStart ? startRaw : (allDay ? start.slice(0, 10) : start);
-    const endValue = !allDay && end === initialEnd ? endRaw : (allDay ? end.slice(0, 10) : end);
+    let endValue = !allDay && end === initialEnd ? endRaw : (allDay ? end.slice(0, 10) : end);
+    if (kind === "event" && source && startValue !== startRaw && (!end || end <= start)) {
+      const anchor = Date.parse(allDay ? startValue : start.slice(0, 16) + "Z");
+      if (Number.isFinite(anchor)) endValue = new Date(anchor + (allDay ? 86_400_000 : 3_600_000)).toISOString().slice(0, allDay ? 10 : 16);
+    }
     const values = { kind, name: name.trim(), category, location, start_at: startValue, end_at: kind === "event" ? endValue : "",
       deadline_at: start.slice(0, 10), background: notes };
     if (!google) await apiPost("/api/local-schedules/upsert", { ...values, action: source ? "update" : "create", id: source?.id || key,
       bound_project_id: source?.bound_project_id || undefined, ...(source && { notes }) });
-    else if (source) await apiPost("/api/source/update", { ...ids, title: name.trim(), category, notes,
-      ...(kind === "task" ? { due_at: startValue } : { start_at: startValue, end_at: endValue, location }) });
+    else if (source) {
+      const titleBefore = source.summary || "";
+      const notesBefore = source.description || source.notes || "";
+      const locationBefore = source.location || "";
+      const dueBefore = source.due_date || "";
+      const edits = {
+        ...(name.trim() !== titleBefore && { title: name.trim() }),
+        ...(notes !== notesBefore && { notes }),
+        ...(category !== initialCategory && { category }),
+        ...(kind === "task" && startValue.slice(0, 10) !== dueBefore && { due_at: startValue.slice(0, 10) }),
+        ...(kind === "event" && {
+          ...(startValue !== startRaw && { start_at: startValue }),
+          ...(endValue !== endRaw && { end_at: endValue }),
+          ...(location !== locationBefore && { location }),
+        }),
+      };
+      const confirmNotes = kind === "event" && edits.notes !== undefined;
+      if (confirmNotes && !window.confirm("Google 活动的参与者可能看到备注。确认提交这次修改？")) return;
+      if (Object.keys(edits).length) await apiPost("/api/source/update", {
+        ...ids, ...edits, confirm_notes: confirmNotes, base: { title: titleBefore, notes: notesBefore, due_at: dueBefore,
+          start_at: startRaw, end_at: endRaw, location: locationBefore },
+      });
+    }
     else {
       const result = await apiPost<{ google?: boolean; warning?: string; error?: string }>("/api/schedules/create", { ...values, client_key: key });
       if (!result.google) throw new Error(result.warning || result.error || "日程已保存到本机，Google 写入状态请在日程列表核对。");
@@ -195,13 +221,20 @@ export function ScheduleForm({ source, categories, googleAllowed, timeZone, done
     await done();
   });
   return <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void submit(); }}>
+    {source && <div className="text-xs text-muted-foreground">
+      来源 · {source.local ? "本地日程" : [kind === "event" ? "Google 日历" : "Google Tasks",
+        source.cal_name || source.list_title].filter(Boolean).join(" · ")}
+    </div>}
     <Field label="事项名称"><Input autoFocus required value={name} placeholder="输入日程或待办名称" onChange={event => setName(event.target.value)} /></Field>
     <div className="grid gap-2 sm:grid-cols-2">
       <Field label="类型"><Select value={kind} disabled={!!source} onChange={event => { setKind(event.target.value as "event" | "task"); setStart(""); setEnd(""); }}>
         <option value="event">活动</option><option value="task">待办</option>
       </Select></Field>
       <Field label="分类"><Select value={category} onChange={event => setCategory(event.target.value)}>
-        <option value="">默认分类</option>{categories.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
+        <option value="">{source && !source.local && !source.bound_project_id
+          ? `自动分类${!source.category_override && source.category
+            ? `（${categories.find(item => item.id === source.category)?.name || "未分类"}）` : ""}`
+          : "未分类"}</option>{categories.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
       </Select></Field>
       {googleAllowed && !source && <Field label="保存位置"><Select value={google ? "google" : "local"} onChange={event => setGoogle(event.target.value === "google")}>
         <option value="local">本地日程</option><option value="google">Google 日程</option>
@@ -209,25 +242,45 @@ export function ScheduleForm({ source, categories, googleAllowed, timeZone, done
       {kind === "event" && <Field label="日期类型"><Select value={allDay ? "all" : "timed"} onChange={event => { setAllDay(event.target.value === "all"); setStart(""); setEnd(""); }}>
         <option value="timed">指定时间</option><option value="all">全天</option>
       </Select></Field>}
-      <DateTimeField label={kind === "task" ? "截止日期" : "开始时间"} value={start} dateOnly={kind === "event" && allDay} optionalTime={kind === "task"} timeZone={timeZone} onChange={setStart} />
+      <DateTimeField label={kind === "task" ? (google ? "计划日期" : "截止日期") : "开始时间"} value={start}
+        dateOnly={kind === "event" ? allDay : google} optionalTime={kind === "task" && !google} timeZone={timeZone} onChange={setStart} />
       {kind === "event" && <>
         <DateTimeField label="结束时间" value={end} dateOnly={allDay} timeZone={timeZone} onChange={setEnd} />
         <Field label="地点"><Input value={location} placeholder="可选" onChange={event => setLocation(event.target.value)} /></Field>
       </>}
     </div>
     <Field label="备注"><Textarea rows={3} value={notes} onChange={event => setNotes(event.target.value)} /></Field>
+    {!!source?.import_progress?.length && <section className="grid gap-1 text-sm">
+      <h3 className="font-medium">工作台进展</h3>
+      <ul className="list-disc break-words pl-5">{source.import_progress.map((line, index) => <li key={index}>{line}</li>)}</ul>
+    </section>}
     {action.error && <Notice error>{action.error}</Notice>}
+    {source?.remote_conflict?.fields && <section className="grid gap-2 rounded-node border p-3 text-sm">
+      <strong>本地日程和 Google 有未合并的修改</strong>
+      <pre className="max-h-40 overflow-auto whitespace-pre-wrap">{JSON.stringify(source.remote_conflict.fields, null, 2)}</pre>
+      <div className="flex flex-wrap gap-2">
+        {(["google", "workbench"] as const).map(choice => <Button type="button" size="sm" variant="secondary" key={choice}
+          disabled={action.busy} onClick={() => void action.run(async () => {
+            const confirmNotes = choice === "workbench" && kind === "event";
+            if (confirmNotes && !window.confirm("Google 活动的参与者可能看到备注。确认写入这次修改？")) return;
+            await apiPost("/api/source/conflict", { channel: "local_schedule", field: "binding", id: source.id,
+              conflict: source.remote_conflict, choice, confirm_notes: confirmNotes });
+            await done();
+          }, "conflict")}>{action.operation === "conflict" ? "正在处理…" : choice === "google" ? "保留 Google" : "保留工作台"}</Button>)}
+      </div>
+    </section>}
     {confirm && <Notice>{google ? "确认从 Google 删除此事项？" : "确认从本机删除此事项？"}</Notice>}
     <div className="flex flex-wrap justify-end gap-2">
       {source && <Button variant="ghost" disabled={action.busy} onClick={() => {
         if (!confirm) { setConfirm(true); return; }
-        void action.run(async () => { await apiPost("/api/source/delete", { ...ids, bound_project_id: source.bound_project_id || "" }); toast("日程已删除"); await done(); });
+        void action.run(async () => { await apiPost("/api/source/delete", { ...ids, bound_project_id: source.bound_project_id || "", keep_card: true }); toast("日程已删除"); await done(); });
       }}>{confirm ? "确认删除" : "删除"}</Button>}
-      {source?.kind === "task" && source.status !== "done" && <Button variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
-        await apiPost("/api/tasks/complete", { list_id: source.local ? "local" : source.list_id, task_id: source.id, local: source.local === true });
-        toast("待办已完成");
+      {source?.kind === "task" && <Button variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
+        const reopen = source.status === "done" || source.status === "completed";
+        await apiPost("/api/tasks/complete", { list_id: source.local ? "local" : source.list_id, task_id: source.id, reopen });
+        toast(reopen ? "待办已恢复" : "待办已完成");
         await done();
-      })}>标记完成</Button>}
+      }, "complete")}>{action.operation === "complete" ? "正在更新…" : source.status === "done" || source.status === "completed" ? "恢复待办" : "标记完成"}</Button>}
       <Button type="submit" disabled={action.busy || !name.trim() || (kind === "event" && !start)}>{action.busy ? "保存中…" : source ? "保存日程" : "创建日程"}</Button>
     </div>
   </form>;

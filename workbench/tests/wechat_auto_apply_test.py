@@ -84,6 +84,7 @@ class WechatAutoApplyTests(unittest.TestCase):
     def _reset_state(self):
         write_json(config.PROJECTS_JSON, {"projects": []})
         server.LOCAL_SCHEDULES_JSON.unlink(missing_ok=True)
+        server.import_candidate_path().unlink(missing_ok=True)
         wechat_auto_apply.ledger_path().unlink(missing_ok=True)
         if config.WECHAT_DIR.exists():
             for pattern in ("*_auto_apply.json", f"{RUN_STAMP}_wechat_raw.md", f"{RUN_STAMP}_wechat_raw.json",
@@ -285,7 +286,8 @@ class WechatAutoApplyTests(unittest.TestCase):
 
     def test_ledger_write_failure_keeps_success_receipt_and_brief(self):
         collection = {"ok": True, "total_messages": 1, "md_path": str(self.log)}
-        analyzed = {"ok": True, "proposals": [create_proposal()]}
+        analyzed = {"ok": True, "proposals": [create_proposal(category=server.get_categories({})[0]["id"],
+                                                               evidence="提交学年材料")]}
         write = wechat_auto_apply.atomic_write_json
 
         def fail_ledger_only(path, doc):
@@ -304,8 +306,9 @@ class WechatAutoApplyTests(unittest.TestCase):
         self.assertEqual(stored["status"], "success")
         self.assertEqual(stored["new_count"], 1)
         self.assertFalse(wechat_auto_apply.ledger_path().exists())
-        retry = self._execute(analyzed["proposals"])
-        self.assertEqual((retry["new_count"], retry["updated_count"], len(self._cards())), (0, 0, 1))
+        retry = server.apply_automatic_import(analyzed, self.log)
+        self.assertEqual((retry["new_count"], retry["updated_count"], len(self._cards())), (1, 0, 0))
+        self.assertEqual(len(server.load_local_schedules()), 1)
 
     def test_model_failure_creates_nothing_but_records_reason(self):
         analyzed = {"ok": False, "proposals": [], "error": "连接主力模型超时"}
@@ -353,14 +356,17 @@ class WechatAutoApplyTests(unittest.TestCase):
         self.assertEqual(receipt["failures"][0]["reason"], "模型暂不可用")
         self.assertEqual(self._cards(), [])
 
-    def test_follow_up_lands_cards_when_automation_on(self):
+    def test_follow_up_accepts_sources_when_automation_on(self):
         collection = {"ok": True, "total_messages": 2, "md_path": str(self.log)}
-        analyzed = {"ok": True, "proposals": [create_proposal()], "model_used": "fixture"}
+        analyzed = {"ok": True, "status": "success",
+                    "proposals": [create_proposal(category=server.get_categories({})[0]["id"],
+                                                  evidence="提交学年材料")], "model_used": "fixture"}
         with (patch.object(server, "onboarding_settings", return_value={"wechat_automation": True}),
               patch.object(server, "analyze_wechat_log", return_value=analyzed),
               patch.object(server, "maybe_generate_brief_from_collection")):
             server.run_wechat_follow_up(collection)
-        self.assertEqual(len(self._cards()), 1)
+        self.assertEqual(len(server.load_local_schedules()), 1)
+        self.assertEqual(self._cards(), [])
         proposals_file = server.wechat_proposals_path(self.log)
         self.assertTrue(proposals_file.is_file())
 

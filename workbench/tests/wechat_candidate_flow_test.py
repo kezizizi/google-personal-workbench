@@ -44,7 +44,7 @@ class CandidateFlowTest(unittest.TestCase):
             self.assertEqual(reverted["state"], "pending")
             self.assertEqual(server.load_local_schedules(), [])
 
-    def test_undated_wechat_task_uses_the_cited_message_day(self):
+    def test_undated_wechat_task_keeps_the_message_date_as_evidence(self):
         line = "- [2030-01-05 09:10:00] Colleague: submit the proposal"
         more = "- [2030-01-06 12:00:00] Colleague: follow up in the group"
         analyzed = {"kind": "task", "mode": "create", "summary": "Submit the proposal",
@@ -54,8 +54,96 @@ class CandidateFlowTest(unittest.TestCase):
                 patch.object(llm_service, "_analyze_chunk", return_value=(True, [analyzed], "", "model")):
             result = llm_service.analyze_text_to_proposals(f"{line}\n{more}", "微信增量采集记录")
         proposal, = result["proposals"]
-        self.assertEqual(proposal["due_at"], "2030-01-05")
-        self.assertTrue(proposal["date_from_message"])
+        self.assertEqual(proposal["due_at"], "")
+        self.assertEqual(proposal["source_day"], "2030-01-05")
+
+    def test_can_reclassify_to_progress_on_an_unboarded_task_and_withdraw_after_promotion(self):
+        with patch.object(server, "google_tasks_available", return_value=False):
+            task_id = self.change(self.proposal(), "accept")["result"]["id"]
+            target, = server.import_progress_targets()
+            candidate = self.proposal(summary="收到审核反馈", goal="审核已完成")
+            self.change(candidate, "edit", {"mode": "append", "target_source_id": target["key"]})
+            result = self.change(candidate, "append")["result"]
+            self.assertEqual(result["id"], task_id)
+            self.assertEqual(self.change(candidate, "append")["result"], result)
+            self.assertEqual(server.load_json(server.PROJECTS_JSON)["projects"], [])
+            status, promoted = server.WorkbenchHandler._upsert_project({
+                "action": "create_from_source", "kind": "task", "item_id": task_id,
+                "summary": "提交方案", "local": True,
+            })
+            self.assertEqual(status, 200)
+            self.assertEqual(promoted["project"]["completed"], [result["line"]])
+            self.assertEqual(self.change(candidate, "withdraw", {"confirmed": True})["state"], "pending")
+            self.assertEqual(server.load_json(server.PROJECTS_JSON)["projects"][0]["completed"], [])
+
+    def test_google_progress_writes_and_withdraws_only_its_entry_for_both_services(self):
+        for kind, service, container_field, field in (
+            ("event", "calendar", "cal_id", "description"), ("task", "tasks", "list_id", "notes"),
+        ):
+            with self.subTest(kind=kind):
+                remote = {"id": f"{kind}-1", "etag": '"fixture"', field: "Google 原备注"}
+                inventory = {"event": [], "task": []}
+                inventory[kind] = [{"id": remote["id"], container_field: "list", "summary": "答辩"}]
+                writes = []
+
+                def google_call(name, method, path, *, payload=None, if_match=None):
+                    self.assertEqual(name, service)
+                    self.assertTrue(path.endswith(f"/{remote['id']}"))
+                    if method == "PATCH":
+                        self.assertEqual(if_match, remote["etag"])
+                        self.assertEqual(set(payload), {field})
+                        writes.append(payload[field])
+                        remote.update(payload)
+                        if kind == "event" and len(writes) == 1:
+                            raise TimeoutError("write applied before response was lost")
+                    return dict(remote)
+
+                with patch.object(server, "import_source_inventory", return_value=inventory), \
+                        patch.object(server, "uses_google_oauth", return_value=True), \
+                        patch("google_oauth.call", side_effect=google_call):
+                    target, = server.import_progress_targets()
+                    candidate = self.proposal(mode="append", goal="答辩材料已通过审核", target_source_id=target["key"])
+                    if kind == "event":
+                        with self.assertRaises(server.GoogleProgressSyncError):
+                            self.change(candidate, "append", automatic=True)
+                        self.assertTrue(server.load_import_candidates()[candidate]["applying"])
+                    row = self.change(candidate, "append", automatic=True)
+                    self.assertEqual(row["result"]["sync_state"], "synced")
+                    self.assertEqual(writes, [f"Google 原备注\n\n[进展]\n- {row['result']['line']}"])
+                    remote[field] += "\n\n[卡点] Google 后续补充"
+                    self.assertEqual(self.change(candidate, "withdraw", {"confirmed": True})["state"], "pending")
+                    self.assertEqual(remote[field], "Google 原备注\n\n[卡点] Google 后续补充")
+
+    def test_overlapping_evidence_deduplicates_rephrased_proposals_but_keeps_other_actions(self):
+        first = {"kind": "task", "mode": "create", "category": self.category,
+                 "summary": "提交方案", "goal": "把方案交给课题组",
+                 "source_session": "课题组", "evidence": "请把方案交给课题组，并预约会议室",
+                 "evidence_refs": ["请把方案交给课题组，并预约会议室"]}
+        other = {**first, "summary": "预约会议室", "goal": "预约会议室"}
+        a, b = server.register_import_candidates([first, other], "微信", "archive-1")
+        repeat, = server.register_import_candidates([{**first, "summary": "上交方案材料"}], "微信", "archive-2")
+        self.assertEqual(repeat["id"], a["id"])
+        self.assertNotEqual(a["id"], b["id"])
+
+    def test_source_progress_follows_a_local_fallback_after_google_reconciliation(self):
+        with patch.object(server, "google_tasks_available", return_value=False):
+            local_id = self.change(self.proposal(), "accept")["result"]["id"]
+            target, = server.import_progress_targets()
+            candidate = self.proposal(mode="append", goal="已取得反馈", target_source_id=target["key"])
+            row = self.change(candidate, "append")
+            server.save_schedule_requests({"fixture-sync": {
+                "kind": "task", "local_id": local_id, "item_id": "google-task", "container_id": "list-x",
+                "sync_state": "synced",
+            }})
+            self.assertEqual(server.load_import_source_progress()[row["operation"]]["id"], local_id)
+            server.save_local_schedules([])
+            self.assertEqual(server.load_import_source_progress()[row["operation"]]["id"], "google-task")
+            with patch.object(server, "sync_import_progress_notes") as sync:
+                fixed = self.change(candidate, "reconcile_sync")
+                self.assertEqual(fixed["result"]["sync_state"], "synced")
+                self.assertEqual(fixed["result"]["id"], "google-task")
+                self.assertEqual(self.change(candidate, "withdraw", {"confirmed": True})["state"], "pending")
+                self.assertEqual(sync.call_count, 2)
 
     def test_google_destination_and_board_category_are_independent(self):
         candidate = self.proposal(container_id="tasklist-x")

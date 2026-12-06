@@ -2403,14 +2403,16 @@ function showImportProposals(proposals, message, session) {
 }
 
 function wechatAutoApplyText(auto) {
-  const parts = [`采集完成：主归档已整理，自动新增 ${auto.new_count} 张、更新 ${auto.updated_count} 张卡片。`];
+  const parts = [auto.analyzed ? "采集和分析已完成。" : "采集已完成。"];
+  if (auto.new_count) parts.push(`已接纳 ${auto.new_count} 项日程和待办。`);
+  if (auto.updated_count) parts.push(`已追加 ${auto.updated_count} 条进展。`);
   if (auto.skipped_count) parts.push(`另有 ${auto.skipped_count} 条候选留待人工确认。`);
   const failures = Array.isArray(auto.failures) ? auto.failures : [];
   if (failures.length) {
     const timeout = failures.filter((row) => row.kind === "timeout").length;
     const detail = failures[0].reason || "原因未记录";
     parts.push(timeout
-      ? `有 ${failures.length} 段记录因模型超时未能分析（${detail}），其余记录已落地。`
+      ? `有 ${failures.length} 段记录因模型超时未能分析（${detail}）。`
       : `有 ${failures.length} 段记录分析失败（${detail}）。`);
   }
   return parts.join("");
@@ -2901,16 +2903,15 @@ $("btn-collect").addEventListener("click", async () => {
       syncWechatCollectionRange();
       await loadWechatLogsIntoImportModal();
       const auto = res.wechat_auto_apply;
-      if (auto && auto.automation) {
-        // 服务端已按定时任务同一条链条自动落地，卡片此刻就在板上；
-        // 这里不再弹候选清单，免得同一件事被人工再纳管一遍。
+      if (auto) {
         setWechatCollectStatus(wechatAutoApplyText(auto), auto.status === "failed" ? "error" : "success");
-        showToast(
-          auto.new_count || auto.updated_count
-            ? `已自动新增 ${auto.new_count} 张、更新 ${auto.updated_count} 张卡片`
-            : "自动整理已完成：本轮无需新增卡片",
-          auto.status === "failed" ? "warn" : "success",
-        );
+        if (auto.pending_ids?.length) {
+          const { candidates } = await apiGet("/api/wechat/candidates");
+          const ids = new Set(auto.pending_ids);
+          const proposals = candidates.filter(row => row.state === "pending" && ids.has(row.id))
+            .map(row => ({ ...row, candidate_id: row.id, candidate_revision: row.revision }));
+          showImportProposals(proposals, `本轮有 ${proposals.length} 条候选待审。`, session);
+        }
       } else if (res.total_messages > 0 && res.md_path) {
         setWechatCollectStatus(`已采集 ${res.total_messages} 条消息，正在识别候选卡…`, "info");
         btn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>AI 分析中…`;
@@ -3470,6 +3471,7 @@ function openSourceDetailModal(item) {
   $("src-edit-notes").value = notes;
   $("src-edit-background").value = background;
   $("src-edit-goal").value = goal;
+  STATE.sourceNotesOnOpen = sourceNotesForSave();
   $("btn-src-save").textContent = !item.local && googleServiceConnected(item.kind)
     ? "保存修改到 Google" : "保存修改";
   $("btn-src-complete").classList.toggle("hidden", isEvent);
@@ -3575,6 +3577,23 @@ $("btn-src-save").addEventListener("click", async () => {
       if (item.local && (!payload.title || !(payload.start_at || payload.due_at))) {
         showToast("请填写事项名称和日期", "warn");
         return;
+      }
+      if (!item.local) {
+        const base = {
+          title: item.summary || "", notes: item.description ?? item.notes ?? "",
+          start_at: item.raw_start || item.sort_ts || item.date || "",
+          end_at: item.raw_end || item.end_at || "", due_at: item.due_date || "",
+          location: item.location || "",
+        };
+        if (payload.notes === STATE.sourceNotesOnOpen) delete payload.notes;
+        for (const [field, value] of Object.entries(base)) {
+          if (payload[field] === value) delete payload[field];
+        }
+        payload.base = base;
+        if (item.kind === "event" && payload.notes !== undefined) {
+          if (!window.confirm("Google 活动的参与者可能看到备注。确认提交这次修改？")) return;
+          payload.confirm_notes = true;
+        }
       }
       const res = item.local
         ? await apiPost("/api/local-schedules/upsert", {

@@ -192,20 +192,23 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertEqual(receipt["new_count"], 1)
         self.assertEqual(receipt["status"], "success")
 
-    def test_manual_collect_keeps_old_behaviour_when_automation_off(self):
+    def test_manual_collect_analyzes_and_registers_candidates_when_automation_off(self):
         handler = Mock(spec=server.WorkbenchHandler)
         collected = {"ok": True, "total_messages": 68, "md_path": str(self.log)}
         with (patch.object(server, "run_cmd", return_value=(0, json.dumps(collected), "")),
-              patch.object(server, "analyze_wechat_log") as analyzed_call,
+              patch.object(server, "analyze_wechat_log", return_value={
+                  "ok": True, "status": "success", "proposals": [create_proposal(evidence="合成消息")],
+              }) as analyzed_call,
               patch.object(server, "onboarding_settings", return_value={"wechat_automation": False}),
               patch.object(server, "maybe_generate_brief_from_collection") as brief):
             server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
 
-        analyzed_call.assert_not_called()
+        analyzed_call.assert_called_once()
         brief.assert_called_once()
         status, body = handler.send_json.call_args.args
         self.assertEqual(status, 200)
-        self.assertNotIn("wechat_auto_apply", body)
+        self.assertEqual(body["wechat_auto_apply"]["new_count"], 0)
+        self.assertEqual(body["wechat_auto_apply"]["skipped_count"], 1)
         self.assertEqual(self._cards(), [])
 
     def test_failed_collect_does_not_run_the_chain(self):
@@ -216,7 +219,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         follow_up.assert_not_called()
         self.assertEqual(handler.send_json.call_args.args[0], 500)
 
-    def test_collect_response_reports_partial_landing(self):
+    def test_collect_response_reports_partial_analysis_without_landing(self):
         handler = Mock(spec=server.WorkbenchHandler)
         collected = {"ok": True, "total_messages": 68, "md_path": str(self.log)}
         analyzed = {"ok": True, "status": "partial", "proposals": [create_proposal(category="workbench", evidence="合成消息")],
@@ -231,7 +234,8 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
 
         applied = handler.send_json.call_args.args[1]["wechat_auto_apply"]
         self.assertEqual(applied["status"], "partial")
-        self.assertEqual(applied["new_count"], 1)
+        self.assertEqual(applied["new_count"], 0)
+        self.assertEqual(applied["skipped_count"], 1)
         self.assertEqual(applied["chunks"], {"total": 2, "succeeded": 1, "failed": 1})
         self.assertEqual(applied["failures"][0]["kind"], "timeout")
 
@@ -246,7 +250,8 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
             self.assertLessEqual(len(chunk), llm_service.ANALYSIS_CHUNK_MAX_CHARS + 600)
             self.assertIn("微信原始聊天增量归档", chunk)  # 每片都带上窗口抬头
             markers.extend(message_markers(chunk))
-        self.assertEqual(sorted(markers, key=int), [str(i) for i in range(1, total + 1)])
+        self.assertEqual(sorted(set(markers), key=int), [str(i) for i in range(1, total + 1)])
+        self.assertGreater(len(markers), total)
 
     def test_short_text_stays_one_chunk(self):
         self.assertEqual(llm_service.split_log_chunks("只有一条消息"), ["只有一条消息"])
@@ -278,7 +283,8 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
 
     def test_duplicate_candidate_across_chunks_creates_one_card(self):
         text, _ = build_log()
-        same = {"proposals": [create_proposal(index=0)]}
+        evidence = next(line for line in text.splitlines() if message_markers(line) == ["20"])
+        same = {"proposals": [create_proposal(index=0, evidence=evidence)]}
 
         def fake_llm(prompt, timeout=75, **_options):
             return True, json.dumps(same, ensure_ascii=False), "fixture"
@@ -335,7 +341,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
             attempts.append(prompt)
             return False, "连接主力模型超时，请检查网络后重试。", ""
 
-        chunks = len(llm_service.split_log_chunks(text))
+        chunks = min(len(llm_service.split_log_chunks(text)), llm_service.ANALYSIS_TIMEOUT_STREAK)
         with (patch.object(llm_service, "call_llm_with_meta", side_effect=always_timeout),
               patch("time.sleep") as sleeper):
             result = llm_service.analyze_text_to_proposals(text, "微信增量采集记录")
@@ -557,12 +563,13 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
     def test_partial_analysis_is_persisted_so_the_panel_can_show_it(self):
         path = self._archive()
         calls = []
+        evidence = next(line for line in path.read_text(encoding="utf-8").splitlines() if message_markers(line))
 
         def fake_llm(prompt, timeout=75, **_options):
             calls.append(prompt)
             if len(calls) == 2:
                 raise collect_deadline.CollectionTimeout(collect_deadline.TIMEOUT_DETAIL)
-            return True, json.dumps({"proposals": [create_proposal()]}, ensure_ascii=False), "fixture"
+            return True, json.dumps({"proposals": [create_proposal(evidence=evidence)]}, ensure_ascii=False), "fixture"
 
         with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
             code, body = self._analyze_via_handler(path)

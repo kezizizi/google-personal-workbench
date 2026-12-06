@@ -272,7 +272,10 @@ export function App() {
     {overlay === "assistant" && <Sheet title="AI 助手" onClose={close}><AssistantPanel /></Sheet>}
     {overlay === "import" && <Sheet title="智能导入" onClose={close}><ImportPanel overview={overview} setup={setup} refresh={refresh} openSettings={() => openSettings()} openCandidates={openCandidates} /></Sheet>}
     {overlay === "candidates" && <Dialog title="候选卡" onClose={close} wide><ImportCandidates overview={overview} message={candidateMessage} refresh={refresh}
-      openCard={id => { close(); openCard(id); }} locateSource={id => {
+      openCard={id => { close(); openCard(id); }} locateSource={(id, kind) => {
+        const target = (kind === "task" ? overview?.tasks.items : kind === "event" ? overview?.calendar_events : [])
+          ?.find(item => item.id === id);
+        if (target) { schedule(target); return; }
         close();
         setLocatedSource("");
         requestAnimationFrame(() => setLocatedSource(id));
