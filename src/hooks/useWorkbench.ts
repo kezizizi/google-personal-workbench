@@ -39,8 +39,14 @@ export function useWorkbench() {
   useEffect(() => {
     void refresh();
     const onFocus = () => { void refresh(); };
+    const polling = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, 15_000);
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(polling);
+      window.removeEventListener("focus", onFocus);
+    };
   }, [refresh]);
   useEffect(() => {
     let socket: WebSocket;

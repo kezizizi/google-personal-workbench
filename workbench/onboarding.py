@@ -89,7 +89,7 @@ CHAT_ENDPOINTS = {
     "Ollama": "http://127.0.0.1:11434/v1/chat/completions",
 }
 LOCK = threading.RLock()
-GOOGLE_PREFERENCE_KEYS = ("drive_upload_attachments", "drive_attachment_max_mb",
+GOOGLE_PREFERENCE_KEYS = ("drive_upload_attachments", "drive_attachment_max_mb", "drive_card_sync",
                           "skip_delete_remote_confirm", "google_source_category_map",
                           "google_enabled", "drive_enabled")
 
@@ -118,7 +118,7 @@ def settings(*, include_env=True):
     with bounded_lock(LOCK):
         defaults = {"brief_mode": "daily", "brief_time": "09:00", "owner_name": "",
                     "message_source": "manual",
-                    "drive_upload_attachments": False, "drive_attachment_max_mb": 10,
+                    "drive_upload_attachments": False, "drive_attachment_max_mb": 10, "drive_card_sync": False,
                     "skip_delete_remote_confirm": False, "google_source_category_map": {}}
         if SETTINGS.exists():
             value = load_json(SETTINGS)
@@ -141,7 +141,7 @@ def settings(*, include_env=True):
             result["brief_mode"] = "daily"
         if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", str(result.get("brief_time") or "")):
             result["brief_time"] = "09:00"
-        for key in ("drive_upload_attachments", "skip_delete_remote_confirm"):
+        for key in ("drive_upload_attachments", "skip_delete_remote_confirm", "drive_card_sync"):
             result[key] = result[key] is True
         limit = result["drive_attachment_max_mb"]
         result["drive_attachment_max_mb"] = attachment_limit(limit) if valid_attachment_limit(limit) else 10
@@ -830,7 +830,7 @@ def status():
 def save_step(step, body):
     if step == "google-preferences":
         changes = {key: body[key] for key in GOOGLE_PREFERENCE_KEYS if key in body}
-        for key in ("drive_upload_attachments", "skip_delete_remote_confirm"):
+        for key in ("drive_upload_attachments", "skip_delete_remote_confirm", "drive_card_sync"):
             if key in changes and not isinstance(changes[key], bool):
                 raise ValueError("请选择有效的 Google 同步选项。")
         if "drive_attachment_max_mb" in changes:
@@ -1212,8 +1212,7 @@ def run_scheduled_wechat(now, follow_up):
         reported = True
         _report_scheduled_wechat(now, slot, result)
 
-    automation = value.get("wechat_automation") or value.get("brief_mode", "daily") == "wechat"
-    result = collect_wechat(trigger="scheduled", follow_up=follow_up if automation else None,
+    result = collect_wechat(trigger="scheduled", follow_up=follow_up,
                             on_result=report)
     if not reported or result.code == 124:
         report(result)

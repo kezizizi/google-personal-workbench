@@ -110,8 +110,13 @@ from config import (  # noqa: E402
 from google_sync import (  # noqa: E402
     _recompute_task_counts,
     _compute_event_time_fields,
+    drive_card_state_revision,
+    drive_card_sync_enabled,
+    apply_drive_attachment_bindings,
     fetch_google_data,
+    fetch_missing_bound_sources,
     get_cached_google_data,
+    GoogleScheduleWriteResult,
     load_remote_cache_from_disk,
     patch_google_cache_item_add,
     patch_google_cache_item_update,
@@ -119,6 +124,8 @@ from google_sync import (  # noqa: E402
     project_google_schedule_write,
     pull_projects_from_drive_if_newer,
     push_card_state_to_drive,
+    retry_pending_card_sources,
+    run_drive_card_sync,
     save_remote_cache_to_disk,
     schedule_row_from_record,
     sync_card_attachments_to_drive_async,
@@ -127,6 +134,7 @@ from google_sync import (  # noqa: E402
     sync_source_back_async,
     write_google_schedule,
 )
+from google_card_sync import NOTE_FIELDS, patch_note_fields, shared_event_notes, stage_card_source_write, write_source_fields
 from llm_service import (  # noqa: E402
     analyze_text_to_proposals,
     build_scoped_dispatch_context,
@@ -351,6 +359,36 @@ def trigger_remote_refresh_async(include_drive: bool = False) -> bool:
         daemon=True,
     ).start()
     return True
+
+
+_OVERVIEW_ADAPTERS = None
+
+
+def overview_adapters():
+    global _OVERVIEW_ADAPTERS
+    if _OVERVIEW_ADAPTERS is None or time.monotonic() - _OVERVIEW_ADAPTERS[0] >= 120:
+        _OVERVIEW_ADAPTERS = (time.monotonic(), get_adapters_snapshot())
+    return _OVERVIEW_ADAPTERS[1]
+
+
+def start_google_source_sync():
+    if TEST_MODE:
+        return
+
+    def run():
+        while True:
+            if uses_google_oauth() and (get_gcalendar_bin() or google_tasks_available()):
+                try:
+                    retry_pending_card_sources()
+                    build_overview(force_refresh=True, persist_reconciliation=True)
+                    sync_bound_local_schedules()
+                except (OSError, ValueError, KeyError):
+                    LOGGER.exception("Google Calendar/Tasks reconciliation failed")
+            if drive_card_sync_enabled() and uses_google_oauth() and get_gdrive_bin():
+                run_drive_card_sync()
+            time.sleep(120)
+
+    threading.Thread(target=run, name="google-source-sync", daemon=True).start()
 
 
 LOCAL_SCHEDULES_JSON = PROJECTS_JSON.parent / "local_schedules.json"
@@ -590,10 +628,13 @@ def remove_cached_google_source(kind: str, item_id: str, container_id: str) -> N
                 deleted_ids.append(item_id)
             GOOGLE_CACHE["calendar_events"] = [
                 row for row in GOOGLE_CACHE.get("calendar_events", [])
-                if str(row.get("id") or "") != item_id
+                if str(row.get("id") or "") != item_id or (row.get("cal_id") and row["cal_id"] != container_id)
             ]
         else:
             task_data = GOOGLE_CACHE.setdefault("tasks_data", {"counts": {}, "items": []})
+            deleted = {tuple(row) for row in GOOGLE_CACHE.get("deleted_tasks", [])}
+            deleted.add((container_id, item_id))
+            GOOGLE_CACHE["deleted_tasks"] = sorted(deleted)
             task_data["items"] = [row for row in task_data.get("items", [])
                                    if (str(row.get("id") or ""), str(row.get("list_id") or "")) != (item_id, container_id)]
             task_data["counts"] = _recompute_task_counts(task_data["items"])
@@ -667,7 +708,8 @@ def drive_status_row() -> Dict[str, Any]:
 
 
 MANUAL_SYNC_RECEIPT_LIMIT = 50
-MANUAL_SYNC_DIRECTIONS = {"push": "推送本机日程", "pull": "拉取 Google 日程", "cards": "推送卡片状态"}
+MANUAL_SYNC_DIRECTIONS = {"push": "推送本机日程", "pull": "拉取 Google 日程", "cards": "推送卡片状态",
+                          "cards_pull": "从 Drive 拉取卡片状态"}
 MANUAL_SYNC_ACTIVE_EXCLUDED = {"done", "archived", "deprecated"}
 MANUAL_SYNC_LOCK = threading.Lock()
 
@@ -864,13 +906,22 @@ def _card_push_snapshot() -> Dict[str, int]:
 
 def build_manual_sync_snapshot(direction: str, local=None, remote_data=None) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
     """Shared preview/confirm payload so both sides derive the same key."""
-    if direction == "cards":
+    if direction in {"cards", "cards_pull"}:
         if not DRIVE_ENABLED:
-            return None, {"error": "Drive 已关闭，推送卡片状态不可用。", "code": "drive_disabled"}
-        return {"direction": "cards", "local": [], "remote_count": 0,
-                "conflicts": [], "cards": _card_push_snapshot()}, None
+            return None, {"error": "Drive 已关闭，卡片状态同步不可用。", "code": "drive_disabled"}
+        snapshot = {"direction": direction, "local": [], "remote_count": 0,
+                    "conflicts": [], "cards": _card_push_snapshot()}
+        if direction == "cards_pull":
+            try:
+                snapshot["remote_revision"] = drive_card_state_revision()
+            except (OSError, RuntimeError, ValueError, KeyError):
+                return None, {"error": "无法读取 Drive 卡片状态。", "code": "google_failed"}
+            snapshot["remote_count"] = len(snapshot["remote_revision"])
+            snapshot["local_revision"] = (PROJECTS_JSON.stat().st_mtime_ns if PROJECTS_JSON.exists() else 0)
+        return snapshot, None
     local = _active_local_schedules() if local is None else local
     if direction == "push":
+        local = [row for row in local if not row.get("remote_primary") or row.get("pending_push")]
         conflicts = _push_conflicts(local)
         conflict_ids = {row["id"] for row in conflicts}
         briefs = [_local_schedule_brief(row, _schedule_target(row)) for row in local
@@ -909,6 +960,36 @@ def schedule_write_request(row: Dict[str, Any], container_id: str, container_nam
             "location": row.get("location") or "", "container_id": container_id, "container_name": container_name}
 
 
+def schedule_source_fields(row, request):
+    fields = {"title": request["name"], "notes": request["notes"]}
+    if request["kind"] == "task":
+        fields.update(due_at=request["due_at"][:10],
+                      status="completed" if row.get("status") in {"done", "archived"} else "needsAction")
+    else:
+        fields.update(start_at=request["due_at"], end_at=request["end_at"], location=request["location"])
+    return fields
+
+
+def sync_bound_local_schedules():
+    with SCHEDULE_CREATE_LOCK:
+        for row in load_local_schedules():
+            mapping = row.get("remote") or {}
+            if row.get("pending_delete") and mapping.get("item_id") and mapping.get("container_id"):
+                kind, item, container = row["kind"], mapping["item_id"], mapping["container_id"]
+                _, error = delete_google_source(kind, item, container)
+                if not error:
+                    with STATE_LOCK:
+                        items = load_local_schedules()
+                        save_local_schedules([item for item in items if item.get("id") != row["id"] or not item.get("pending_delete")])
+                    remove_cached_google_source(kind, item, container)
+                continue
+            if (not row.get("remote_primary") or not row.get("pending_push")
+                    or row.get("remote_conflict") or row.get("remote_deleted")):
+                continue
+            target = _schedule_target(row)
+            push_local_schedule_row(dict(row), "bound:" + row["id"], target)
+
+
 def push_local_schedule_row(row: Dict[str, Any], key: str,
                             target: Dict[str, str]) -> Dict[str, Any]:
     """Push a confirmed local row and keep its identity when recording the link."""
@@ -944,13 +1025,33 @@ def push_local_schedule_row(row: Dict[str, Any], key: str,
         local["google_write"] = write
         save_local_schedules(items)
 
-    result = write_google_schedule(request, remote_id=remote_id, timeout=30)
+    desired = schedule_source_fields(row, request)
+    baseline = mapping.get("fields")
+    conflicts = {}
+    if remote_id and uses_google_oauth() and not TEST_MODE and not isinstance(baseline, dict):
+        conflicts = {"binding": {"google": "等待核对远端版本", "workbench": desired}}
+        result = GoogleScheduleWriteResult("pending_remote", error="先拉取 Google 事项以建立同步基线")
+    elif remote_id and uses_google_oauth() and isinstance(baseline, dict):
+        edits = {field: value for field, value in desired.items() if value != baseline.get(field)}
+        try:
+            if edits:
+                _, _, conflicts = write_source_fields(kind, remote_id, target["id"], edits, baseline,
+                    confirm_notes="notes" in edits and row.get("confirmed_notes") == edits["notes"])
+        except (OSError, ValueError, KeyError):
+            result = GoogleScheduleWriteResult("remote_unknown", error="Google 未确认本地事项更新")
+        else:
+            result = (GoogleScheduleWriteResult("pending_remote", error="Google 同字段已有修改")
+                      if conflicts else GoogleScheduleWriteResult("synced", remote_id, target["id"], target["name"]))
+    else:
+        result = write_google_schedule(request, remote_id=remote_id, timeout=30)
     with STATE_LOCK:
         items = load_local_schedules()
         local = next((x for x in items if x.get("id") == local_id), None)
         if result.sync_state != "synced":
             if local is not None and result.sync_state != write["sync_state"]:
                 local["google_write"] = {**write, "sync_state": result.sync_state}
+                if conflicts:
+                    local["remote_conflict"] = {"fields": conflicts, "detected_at": workbench_now().isoformat()}
                 save_local_schedules(items)
             return {**outcome, "state": "failed", "sync_state": result.sync_state, "error": result.error}
         if local is None:
@@ -960,15 +1061,46 @@ def push_local_schedule_row(row: Dict[str, Any], key: str,
         local["remote"] = {"kind": kind, "item_id": result.item_id, "container_id": result.container_id,
                            "container_name": result.container_name, "synced_at": now,
                            "idempotency_key": key}
+        if not TEST_MODE and uses_google_oauth():
+            local["remote"]["fields"] = desired
+            local["remote_primary"] = True
         for marker in ("remote_conflict", "remote_missing", "remote_deleted", "pending_push", "google_write"):
             local.pop(marker, None)
+        if not edited:
+            local.pop("confirmed_notes", None)
         if edited:
             local["pending_push"] = True
         else:
             local["updated_at"] = now
-        save_local_schedules(items)
+        if not TEST_MODE and uses_google_oauth() and not edited:
+            doc = load_json(PROJECTS_JSON)
+            linked = [
+                card for card in doc.get("projects", [])
+                if (card.get("linked_source") or {}).get("local")
+                and card["linked_source"].get("kind") == kind
+                and card["linked_source"].get("item_id") == local_id
+            ]
+            for card in linked:
+                source = card["linked_source"]
+                before = json.loads(json.dumps(card))
+                source.update(local=False, item_id=result.item_id, container_id=result.container_id,
+                              source_name=result.container_name, last_remote_notes=request["notes"],
+                              due_at=request["due_at"], end_at=request["end_at"], location=request["location"])
+                parsed = parse_structured_notes(request["notes"])
+                before.update(background=parsed["background"], goal=parsed["goal"],
+                              completed=parsed["progress"], blockers=parsed["blockers"])
+                stage_card_source_write(card, before)
+            if linked:
+                doc["updated_at"] = now
+                write_schedule_and_projects(items, [dict(x) if x is not local else staged for x in items], doc)
+            else:
+                save_local_schedules(items)
+        else:
+            save_local_schedules(items)
     project_google_schedule_write({**request, "item_id": result.item_id, "container_id": result.container_id,
-                                   "container_name": result.container_name}, update=bool(remote_id))
+                                   "container_name": result.container_name,
+                                   "status": desired.get("status") if isinstance(baseline, dict) else None},
+                                  update=bool(remote_id))
     return {**outcome, "remote_id": result.item_id, "state": "updated" if remote_id else "created"}
 
 
@@ -994,6 +1126,7 @@ def _apply_remote_schedule(row: Dict[str, Any], other: Dict[str, Any]) -> None:
         due = str(other.get("due_date") or "")
         row["deadline_at"] = due
         row["start_at"] = due
+        row["status"] = "done" if other.get("status") == "completed" else "pending"
         if other.get("notes") is not None:
             row["notes"] = str(other.get("notes") or "")
     try:
@@ -1026,6 +1159,10 @@ def merge_pulled_schedules(remote_items: List[Dict[str, Any]], key: str) -> List
             if not remote_id:
                 continue
             local_id = str(row.get("id") or "")
+            if row.get("remote_primary") and row.get("pending_push"):
+                outcomes.append({"id": local_id, "name": row.get("name"), "remote_id": remote_id,
+                                 "state": "local_newer", "error": "本地修改等待 Google 逐字段核对"})
+                continue
             if remote_id in deleted:
                 row["remote_deleted"] = True
                 row["updated_at"] = now
@@ -1093,10 +1230,13 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
     today = today or workbench_now().date()
     local_events: List[Dict[str, Any]] = []
     local_tasks: List[Dict[str, Any]] = []
+    connected = {"event": bool(get_gcalendar_bin()), "task": google_tasks_available()} if uses_google_oauth() else {}
     for schedule in load_local_schedules():
-        if str(schedule.get("status") or "") in {"done", "archived", "deprecated"}:
+        if schedule.get("remote_deleted") or str(schedule.get("status") or "") in {"done", "archived", "deprecated"}:
             continue
         kind = str(schedule.get("kind") or "event")
+        if connected.get(kind) and schedule.get("remote_primary") and not schedule.get("pending_push"):
+            continue
         start_at = str(schedule.get("start_at") or "")
         end_at = str(schedule.get("end_at") or "")
         date = start_at[:10] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_at[:10]) else str(schedule.get("deadline_at") or "")[:10]
@@ -1132,6 +1272,7 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
                 "goal": str(schedule.get("goal") or ""),
                 "category": str(schedule.get("category") or ""), "status": str(schedule.get("status") or ""),
                 "bound_project_id": None,
+                "remote_conflict": schedule.get("remote_conflict"),
                 "google_retryable": bool(schedule.get("google_retryable")),
             })
         else:
@@ -1145,6 +1286,7 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
                 "description": schedule_notes(schedule), "end_at": end_at,
                 "goal": str(schedule.get("goal") or ""),
                 "local": True, "source": "local", "bound_project_id": None,
+                "remote_conflict": schedule.get("remote_conflict"),
                 "google_retryable": bool(schedule.get("google_retryable")),
                 "category": str(schedule.get("category") or ""), "status": str(schedule.get("status") or ""),
             })
@@ -1166,6 +1308,112 @@ def _google_updated_ts(value: Any) -> float:
     return parsed.timestamp()
 
 
+def project_confirmed_notes(card, previous, updated):
+    before = parse_structured_notes(previous)
+    after = parse_structured_notes(updated)
+    source = card["linked_source"]
+    pending = source.get("pending_fields") or {}
+    for field, key in (("background", "background"), ("goal", "goal"), ("progress", "completed"),
+                       ("blockers", "blockers")):
+        if field in pending or before[field] == after[field]:
+            continue
+        value = after[field]
+        if field == "progress":
+            local = [line for line in (card.get(key) or []) if line not in before[field] and line not in value]
+            value = value + local
+            operations = card.get("import_progress") or {}
+            for op, entry in list(operations.items()):
+                if entry.get("line") in value:
+                    entry["index"] = value.index(entry["line"])
+                else:
+                    operations.pop(op)
+        if field == "blockers":
+            update_card_blockers(card, value)
+        else:
+            card[key] = value
+    source["last_remote_notes"] = patch_note_fields(
+        updated, {field: before[field] for field in NOTE_FIELDS.keys() & pending.keys()})
+
+
+def source_category_path():
+    return PROJECTS_JSON.parent / "source_categories.json"
+
+
+def project_source_categories(events, tasks, projects, categories, mapping):
+    explicit = load_json(source_category_path()) if source_category_path().is_file() else {}
+    valid = {category["id"] for category in categories}
+    by_id = {card["id"]: card for card in projects}
+    for kind, sources, id_field, name_field in (
+        ("event", events, "cal_id", "cal_name"), ("task", tasks, "list_id", "list_title"),
+    ):
+        for source in sources:
+            if not source.get("id"):
+                continue
+            local = source.get("local", False)
+            container = source.get(id_field) or ""
+            override = explicit.get(import_source_key(kind, source["id"], container, local))
+            saved = source.get("category")
+            category = override if override in valid else saved if saved in valid else ""
+            if not category and not local:
+                category = map_source_to_category(source.get(name_field) or "", categories, container_id=container,
+                                                  kind=kind, fallback=False, mapping=mapping)
+            source["category_override"] = override if override in valid else None
+            bound = by_id.get(source.get("bound_project_id"))
+            source["category"] = bound["category"] if bound and bound.get("category") in valid else category
+
+
+def refresh_local_schedule_mirrors(typed_remote, deleted_tasks, deleted_events, projects):
+    schedules = load_local_schedules()
+    changed = False
+    card_changed = False
+    for row in schedules:
+        mapping = row.get("remote") or {}
+        if row.get("pending_delete") or (row.get("pending_push") and mapping.get("fields")):
+            continue
+        kind, container, item = row.get("kind"), mapping.get("container_id"), mapping.get("item_id")
+        remote = typed_remote.get((kind, container, item))
+        if remote and mapping.get("synced_at") and (not row.get("remote_primary") or not mapping.get("fields")):
+            synced = _manual_sync_timestamp(mapping["synced_at"])
+            newer_local = row.get("pending_push") or _manual_sync_timestamp(row.get("updated_at")) > synced
+            if newer_local:
+                mirror = dict(row)
+                _apply_remote_schedule(mirror, remote)
+                mapping["fields"] = schedule_source_fields(mirror, schedule_write_request(mirror, container, mapping.get("container_name", "")))
+                row["pending_push"] = True
+                row.pop("remote_conflict", None)
+                if _manual_sync_timestamp(remote.get("updated")) > synced:
+                    row["remote_conflict"] = {"fields": {"binding": {"google": mapping["fields"],
+                        "workbench": schedule_source_fields(row, schedule_write_request(row, container, mapping.get("container_name", "")))}}}
+            row["remote_primary"] = True
+            changed = True
+        if row.get("remote_primary") and remote:
+            for card in projects:
+                source = card.get("linked_source") or {}
+                if not (source.get("local") and source.get("kind") == kind and source.get("item_id") == row["id"]):
+                    continue
+                source.update(local=False, item_id=item, container_id=container,
+                              source_name=remote.get("cal_name") or remote.get("list_title") or "",
+                              last_remote_notes=remote.get("description") or remote.get("notes") or "",
+                              last_synced_at=_google_updated_ts(remote.get("updated")))
+                card_changed = True
+        if row.get("pending_push"):
+            continue
+        if not row.get("remote_primary"):
+            continue
+        if remote:
+            before = dict(row)
+            before_fields = mapping.get("fields")
+            _apply_remote_schedule(row, remote)
+            mapping["fields"] = schedule_source_fields(row, schedule_write_request(row, container, mapping.get("container_name", "")))
+            changed = row != before or mapping["fields"] != before_fields or changed
+        elif (container, item) in (deleted_tasks if kind == "task" else deleted_events) and not row.get("remote_deleted"):
+            row["remote_deleted"] = True
+            changed = True
+    if changed:
+        save_local_schedules(schedules)
+    return card_changed
+
+
 def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                    persist_reconciliation: bool = False) -> Dict[str, Any]:
     warnings: List[str] = [google_sync_config_error()] if google_sync_config_error() else []
@@ -1178,6 +1426,10 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
         # Refreshes Calendar/Tasks only. Drive is never pulled automatically; it
         # changes only through an explicitly confirmed manual sync.
         warnings.extend(w for w in run_remote_refresh(include_drive=False, force=True) if w not in warnings)
+        fetch_missing_bound_sources([
+            dict(row["remote"], kind=row["kind"]) for row in load_local_schedules()
+            if row.get("remote") and not row.get("remote_deleted")
+        ])
         events, tasks_data, _, google_ts = get_cached_google_data()
     else:
         events, tasks_data, g_warnings, google_ts = get_cached_google_data()
@@ -1200,6 +1452,12 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
         inject_local_schedules(events, tasks_data)
         ev_map = {e["id"]: e for e in events if e.get("id") and not e.get("local")}
         task_map = {t["id"]: t for t in tasks_data.get("items", []) if t.get("id") and not t.get("local")}
+        typed_remote = {
+            (kind, row.get(container), row.get("id")): row
+            for kind, container, items in (("event", "cal_id", events),
+                                           ("task", "list_id", tasks_data.get("items", [])))
+            for row in items if row.get("id") and not row.get("local")
+        }
         for record in load_schedule_requests().values():
             if "import_category" not in record:
                 continue
@@ -1215,12 +1473,14 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
         projects = proj_doc.get("projects", [])
         with CACHE_LOCK:
             calendar_fetch_status = dict(GOOGLE_CACHE.get("calendar_fetch_status") or {})
+            deleted_tasks = {tuple(row) for row in (GOOGLE_CACHE.get("deleted_tasks") or [])}
+            deleted_bound_events = {tuple(row) for row in (GOOGLE_CACHE.get("deleted_bound_events") or [])}
+        dirty = (persist_reconciliation and not TEST_MODE and uses_google_oauth()
+                 and refresh_local_schedule_mirrors(typed_remote, deleted_tasks, deleted_bound_events, projects))
         if not TEST_MODE and (
             not has_google or not get_gcalendar_bin() or google_ts <= 0.0 or time.time() - google_ts >= 180.0
         ):
             calendar_fetch_status = {}
-        dirty = False
-
         stamp = workbench_now().strftime("%m-%d %H:%M")
 
         def _note_once(project: Dict[str, Any], text: str) -> None:
@@ -1248,9 +1508,22 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                 continue
             kind = ls.get("kind")
             iid = ls.get("item_id")
-            src = ev_map.get(iid) if kind == "event" else task_map.get(iid)
+            container = ls.get("container_id")
+            src = typed_remote.get((kind, container, iid))
+            if not container:
+                src = ev_map.get(iid) if kind == "event" else task_map.get(iid)
+            deleted = deleted_tasks if kind == "task" else deleted_bound_events
+            if not src and (container, iid) in deleted and not ls.get("source_deleted"):
+                ls["source_deleted"] = True
+                dirty = True
             if not src:
                 continue
+            if ls.pop("source_deleted", None):
+                dirty = True
+            if kind == "event" and uses_google_oauth() and ls.pop("calendar_event_deleted", None):
+                ls.pop("calendar_event_deleted_at", None)
+                dirty = True
+            pending = ls.get("pending_fields") or {}
 
             remote_due = (src.get("raw_start") or src.get("sort_ts")) if kind == "event" else src.get("due_date")
             remote_notes = (src.get("description") or "") if kind == "event" else (src.get("notes") or "")
@@ -1262,6 +1535,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
 
             remote_summary = str(src.get("summary") or "").strip()
             if (remote_summary and remote_summary != "(无标题)"
+                    and not ({"title", "summary"} & pending.keys())
                     and (remote_newer or not last_synced)
                     and remote_summary != p.get("name")):
                 p["name"] = remote_summary
@@ -1269,12 +1543,13 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
 
             if kind == "task":
                 due_day = str(remote_due or "")[:10]
-                if due_day != str(p.get("deadline_at") or ""):
+                if ("due" not in pending and not uses_google_oauth()
+                        and due_day != str(p.get("deadline_at") or "")):
                     p["deadline_at"] = due_day
                     dirty = True
             else:
                 remote_end = str(src.get("raw_end") or "")
-                if remote_end and remote_end != str(ls.get("end_at") or ""):
+                if "end" not in pending and remote_end and remote_end != str(ls.get("end_at") or ""):
                     ls["end_at"] = remote_end
                     dirty = True
 
@@ -1283,12 +1558,18 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                 or remote_loc != ls.get("location", "")
                 or remote_src_name != ls.get("source_name", "")
             ):
-                ls["due_at"] = remote_due
-                ls["location"] = remote_loc
-                ls["source_name"] = remote_src_name
-                dirty = True
+                changes = {"source_name": remote_src_name}
+                if not ({"due", "start"} & pending.keys()):
+                    changes["due_at"] = remote_due
+                if "location" not in pending:
+                    changes["location"] = remote_loc
+                for field, value in changes.items():
+                    if ls.get(field) != value:
+                        ls[field] = value
+                        dirty = True
 
-            if kind == "task" and src.get("status") == "completed" and not ls.get("reopen_remote_pending"):
+            if (kind == "task" and "status" not in pending and src.get("status") == "completed"
+                    and not ls.get("reopen_remote_pending")):
                 if p.get("status") not in {"done", "archived", "deprecated"}:
                     p["status"] = "done"
                     _note_once(p, f"{stamp} Google Tasks 已完成，自动标记完成")
@@ -1296,12 +1577,24 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                 if not ls.get("remote_completed"):
                     ls["remote_completed"] = True
                     dirty = True
+            elif (kind == "task" and "status" not in pending and src.get("status") == "needsAction" and remote_newer
+                  and ls.get("remote_completed") and not ls.get("reopen_remote_pending")):
+                ls["remote_completed"] = False
+                if p.get("status") == "done":
+                    p["status"] = "in_progress"
+                dirty = True
 
             if (time.time() - last_synced) < 20.0:
                 continue
-
-            if remote_notes.strip() and remote_notes != ls.get("last_remote_notes", ""):
+            if remote_notes != ls.get("last_remote_notes", ""):
                 parsed = parse_structured_notes(remote_notes)
+                previous = ls.get("last_remote_notes", "")
+                if remote_newer and (uses_google_oauth() or re.search(r"(?m)^\s*\[(背景|目标|进展|卡点)\]", previous)):
+                    project_confirmed_notes(p, previous, remote_notes)
+                    dirty = True
+                    continue
+                if pending.keys() & NOTE_FIELDS.keys():
+                    continue
                 new_background, lost_background = _resolve_text(
                     p.get("background"), parsed["background"], remote_newer=remote_newer)
                 if lost_background:
@@ -1340,7 +1633,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                 ls["last_remote_notes"] = remote_notes
                 dirty = True
 
-        if _reconcile_calendar_binding_deletions(
+        if not uses_google_oauth() and _reconcile_calendar_binding_deletions(
             projects, events, calendar_fetch_status, now=workbench_now()
         ):
             dirty = True
@@ -1357,12 +1650,27 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
             continue
         ls = p.get("linked_source")
         if isinstance(ls, dict) and ls.get("kind") and ls.get("item_id"):
-            bound_map[(ls["kind"], ls["item_id"], bool(ls.get("local")))] = p["id"]
+            bound_map[(ls["kind"], ls.get("container_id") if not ls.get("local") else None,
+                       ls["item_id"], bool(ls.get("local")))] = p["id"]
 
     for e in events:
-        e["bound_project_id"] = bound_map.get(("event", e.get("id", ""), bool(e.get("local"))))
+        local = bool(e.get("local"))
+        e["bound_project_id"] = bound_map.get(("event", e.get("cal_id") if not local else None, e.get("id", ""), local))
     for t in tasks_data.get("items", []):
-        t["bound_project_id"] = bound_map.get(("task", t.get("id", ""), bool(t.get("local"))))
+        local = bool(t.get("local"))
+        t["bound_project_id"] = bound_map.get(("task", t.get("list_id") if not local else None, t.get("id", ""), local))
+    preferences = onboarding_settings()
+    project_source_categories(events, tasks_data.get("items", []), projects, categories,
+                              preferences["google_source_category_map"])
+    source_progress = {}
+    for entry in load_import_source_progress().values():
+        if not entry.get("sync_state") or entry.get("locally_applied") and entry.get("sync_state") != "synced":
+            source_progress.setdefault(entry["source_id"], []).append(entry["line"])
+    for kind, items in (("event", events), ("task", tasks_data.get("items", []))):
+        for item in items:
+            key = import_source_key(kind, item.get("id"), item.get("cal_id") or item.get("list_id"), item.get("local"))
+            if key in source_progress and not item.get("bound_project_id"):
+                item["import_progress"] = source_progress[key]
 
     tasks_fetch_ok = google_tasks_available() and (google_ts > 0.0) and (not any("Google Tasks" in w for w in warnings))
     out_projects: List[Dict[str, Any]] = []
@@ -1377,7 +1685,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
             and not ls.get("local")
             and ls.get("kind") == "task"
             and ls.get("item_id")
-            and ls["item_id"] not in task_map
+            and ("task", ls.get("container_id"), ls["item_id"]) not in typed_remote
         ):
             p_copy["remote_missing"] = True
         out_projects.append(p_copy)
@@ -1388,7 +1696,6 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                 warnings.append(msg)
 
     assistant_map = assistant_to_agent_map()
-    preferences = onboarding_settings()
     assistant_agents = list(dict.fromkeys(
         assistant_map[key] for key in (preferences.get("tools") or []) if key in assistant_map))
     human_brief = read_latest_matching(BRIEFS_DIR, "*_human.md")
@@ -1435,7 +1742,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
         "agent_catalog": catalog_for_client(),
         "model_configured": bool(effective_model_label()),
         # 运行时兼容矩阵：可用 / 不可用 / 无法确认 / 未接入，UI 与验收报告共用。
-        "dispatch_adapters": get_adapters_snapshot(),
+        "dispatch_adapters": overview_adapters(),
         "mcp_config": mcp_client_config(),
         "drive_sync": sync_channel_status(bool(get_gdrive_bin()),
                                           DRIVE_SYNC_STATUS, enabled=DRIVE_ENABLED),
@@ -2006,14 +2313,15 @@ def _receipt_brief_lines(receipt) -> List[str]:
     created = receipt.get("created") if isinstance(receipt.get("created"), list) else []
     updated = receipt.get("updated") if isinstance(receipt.get("updated"), list) else []
     failures = receipt.get("failures") if isinstance(receipt.get("failures"), list) else []
-    pending = receipt.get("skipped", []) if receipt.get("candidate_workflow") else []
+    pending = int(receipt.get("pending_count", len(receipt.get("skipped") or []))) if receipt.get("candidate_workflow") else 0
     if not created and not updated and not failures and not pending:
         return []
     lines = [f"- 本轮自动接纳 {len(created)} 项日程与待办" if receipt.get("candidate_workflow")
              else f"- 本轮自动新增 {len(created)} 张待办"]
     lines.extend(f"  - {str(row.get('name') or '').strip() or '未命名待办'}" for row in created)
     if updated:
-        lines.append(f"- 本轮自动更新 {len(updated)} 张卡片")
+        lines.append(f"- 本轮自动追加 {len(updated)} 条进展" if receipt.get("candidate_workflow")
+                     else f"- 本轮自动更新 {len(updated)} 张卡片")
         lines.extend(f"  - {str(row.get('name') or '').strip() or '未命名卡片'}" for row in updated)
     if failures:
         lines.append(f"- {len(failures)} 项未能自动落地")
@@ -2022,7 +2330,7 @@ def _receipt_brief_lines(receipt) -> List[str]:
             reason = str(row.get("reason") or "原因未记录").strip()
             lines.append(f"  - {name}：{reason}" if name else f"  - {reason}")
     if pending:
-        lines.append(f"- {len(pending)} 条候选待审")
+        lines.append(f"- {pending} 条候选待审")
     return lines
 
 
@@ -2333,15 +2641,73 @@ def analyze_wechat_log(raw_path, *, progress=None):
         raise ValueError("Unknown WeChat collection record.")
     options = {"progress": progress} if progress is not None else {}
     text, excluded, unresolved = _archive_text_for_model(raw_path)
-    analyzed = analyze_text_to_proposals(text, "微信增量采集记录", **options)
+    inventory = import_source_inventory()
+    targets = import_progress_targets(inventory)
+    analyzed = analyze_text_to_proposals(text, "微信增量采集记录", progress_sources=targets, **options)
     analyzed["md_path"] = str(raw_path)
     analyzed["run_id"] = wechat_auto_apply.run_id_for(raw_path)
     analyzed["generated_at"] = workbench_now().strftime("%Y-%m-%d %H:%M:%S")
     analyzed["excluded_sessions"] = excluded
     analyzed["unresolved_off_model_rules"] = unresolved
+    if analyzed.get("ok") and analyzed.get("truncated"):
+        analyzed["status"] = "partial"
+    if analyzed.get("ok"):
+        qualify_wechat_proposals(analyzed, inventory, targets)
     for index, proposal in enumerate(analyzed.get("proposals") or []):
         proposal["source_key"] = f"{relative.as_posix()}:{index}"
     return analyzed
+
+
+def qualify_wechat_proposals(result, inventory, targets):
+    projects = [card for card in load_json(PROJECTS_JSON).get("projects", [])
+                if card.get("status") not in {"done", "archived", "deprecated"}]
+    by_source = {target["key"]: target["summary"] for target in targets}
+    by_card = {card["id"]: card.get("name", "") for card in projects}
+    known_titles = [wechat_auto_apply.normalize_name(title) for title in (*by_source.values(), *by_card.values())]
+    qualified = []
+    for row in result.get("proposals") or []:
+        if not row.get("evidence") or not row.get("summary") or not row.get("goal"):
+            continue
+        evidence = [row["evidence"], *row.get("supporting_evidence", [])]
+        row["evidence_refs"] = sorted(set(evidence))
+        row["evidence"] = "\n".join(evidence)
+        if row.get("mode") == "append":
+            target_name = by_card.get(row.get("target_project_id")) or by_source.get(row.get("target_source_id"))
+            if not target_name:
+                row["review_reason"] = row.get("review_reason") or "请选择进展目标"
+            elif (known_titles.count(wechat_auto_apply.normalize_name(target_name)) != 1
+                  or wechat_auto_apply.normalize_name(target_name) not in wechat_auto_apply.normalize_name(row["evidence"])):
+                row["review_reason"] = row.get("review_reason") or "请核对进展与目标的关系"
+        elif row.get("kind") not in {"event", "task"}:
+            row["review_reason"] = row.get("review_reason") or "请确认是活动、待办还是进展"
+        elif row["kind"] == "event" and not (row.get("start_at") and row.get("end_at")):
+            row["review_reason"] = row.get("review_reason") or "请补充活动时间"
+        elif any(import_titles_match(card.get("name"), row["summary"]) for card in projects):
+            row["review_reason"] = row.get("review_reason") or "已有同名行动卡，请核对是否为进展"
+        else:
+            matches = import_source_matches(row, inventory)
+            if any(wechat_auto_apply.normalize_name(match["summary"]) == wechat_auto_apply.normalize_name(row["summary"])
+                   and wechat_auto_apply.normalize_name(match["goal"]) == wechat_auto_apply.normalize_name(row["goal"])
+                   and all(str(match[field]) == str(row.get(field) or "")
+                           for field in ("start_at", "end_at", "due_at", "location"))
+                   for match in matches):
+                continue
+            if matches:
+                row["review_reason"] = row.get("review_reason") or "请核对与已有日程或待办的关系"
+        key = (row.get("source_session"), row.get("mode"), row.get("kind"),
+               row.get("target_project_id"), row.get("target_source_id"),
+               wechat_auto_apply.normalize_name(row["summary"]), wechat_auto_apply.normalize_name(row["goal"]))
+        similar = next((other for other_key, other in qualified
+                        if other_key == key and set(other["evidence_refs"]).intersection(row["evidence_refs"])), None)
+        if similar:
+            if any(similar.get(field) != row.get(field) for field in ("due_at", "start_at", "end_at", "location")):
+                similar["review_reason"] = "同一事项有不同时间或地点，请核对来源"
+            similar["evidence_refs"] = sorted(set(similar["evidence_refs"] + row["evidence_refs"]))
+            similar["evidence"] = "\n".join(similar["evidence_refs"])
+        else:
+            qualified.append((key, row))
+    result["filtered_count"] = len(result.get("proposals") or []) - len(qualified)
+    result["proposals"] = [row for _, row in qualified]
 
 
 _WECHAT_WINDOW_LINE = re.compile(r"\*\*实际窗口\*\*：`([^`]+)`\s*~\s*`([^`]+)`(?:（跨度 ([\d.]+) 小时）)?")
@@ -2443,6 +2809,8 @@ def wechat_archive_record(raw_path):
         if isinstance(stored, dict):
             record["landed"] = {"new_count": int(stored.get("new_count") or 0),
                                 "updated_count": int(stored.get("updated_count") or 0)}
+            if "pending_count" in stored:
+                record["landed"]["pending_count"] = int(stored["pending_count"])
     return record
 
 
@@ -2505,6 +2873,7 @@ def _wechat_landed_summary(raw_path):
         "generated_at": str(stored.get("generated_at") or ""),
         "new_count": int(stored.get("new_count") or 0),
         "updated_count": int(stored.get("updated_count") or 0),
+        "pending_count": int(stored.get("pending_count", len(stored.get("skipped") or []))),
         "created": rows("created", ("name", "card_id", "kind", "category", "due_at")),
         "updated": rows("updated", ("name", "card_id", "progress_line")),
         "skipped": rows("skipped", ("summary", "reason")),
@@ -2828,6 +3197,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
                     result.pop("adopted", None)
                     errors.append(result["error"])
                     continue
+                before = json.loads(json.dumps(tcard))
                 tcard.setdefault("completed", []).append(f"{stamp} {app['progress_line']}")
                 appended_progress.append({"target_pid": app["target_pid"], "progress_line": app["progress_line"]})
                 if app.get("auto_meta"):
@@ -2852,17 +3222,21 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
                     tcard["local_file_path"] = app["local_file_path"]
                 if isinstance(tcard.get("linked_source"), dict):
                     ls = tcard["linked_source"]
-                    eff_lp = (tcard.get("workspace_dir") or tcard.get("local_file_path") or "").strip()
-                    ls["last_remote_notes"] = format_structured_notes(
-                        tcard.get("background", ""),
-                        tcard.get("goal", ""),
-                        tcard.get("completed") or [],
-                        tcard.get("blockers") or [],
-                        local_file_path=eff_lp,
-                        always_include_local_path=bool(eff_lp),
-                    )
-                    ls["last_synced_at"] = time.time()
-                    sync_targets.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
+                    if not ls.get("local") and (uses_google_oauth() or google_oauth_linked()):
+                        if stage_card_source_write(tcard, before):
+                            sync_targets.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
+                    else:
+                        eff_lp = (tcard.get("workspace_dir") or tcard.get("local_file_path") or "").strip()
+                        ls["last_remote_notes"] = format_structured_notes(
+                            tcard.get("background", ""),
+                            tcard.get("goal", ""),
+                            tcard.get("completed") or [],
+                            tcard.get("blockers") or [],
+                            local_file_path=eff_lp,
+                            always_include_local_path=bool(eff_lp),
+                        )
+                        ls["last_synced_at"] = time.time()
+                        sync_targets.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
                 updated_cards_objs.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
             doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
             if schedules_changed:
@@ -2905,7 +3279,7 @@ def _auto_apply_api_summary(outcome: Dict[str, Any]) -> Dict[str, Any]:
     """回执里的自动落地结果，压成界面用的小结（新增 / 更新 / 是否失败）。"""
     receipt = outcome.get("receipt") if isinstance(outcome.get("receipt"), dict) else {}
     return {
-        "automation": True,
+        "automation": bool(outcome.get("automation")),
         "analyzed": bool(outcome.get("analyzed")),
         "status": str(receipt.get("status") or outcome.get("status") or ""),
         "new_count": int(receipt.get("new_count") or 0),
@@ -2915,14 +3289,15 @@ def _auto_apply_api_summary(outcome: Dict[str, Any]) -> Dict[str, Any]:
         "failures": [{"reason": str(row.get("reason") or ""),
                       "kind": str(row.get("kind") or "other")}
                      for row in (receipt.get("failures") or []) if isinstance(row, dict)],
-        "skipped_count": len(receipt.get("skipped") or []),
+        "skipped_count": int(receipt.get("pending_count", len(receipt.get("skipped") or []))),
+        "pending_ids": receipt.get("pending_ids") or [],
         "chunks": receipt.get("chunks") or {},
     }
 
 
 IMPORT_CANDIDATE_LOCK = threading.RLock()
 IMPORT_CANDIDATE_FIELDS = ("summary", "kind", "mode", "category", "container_id",
-                           "target_project_id", "due_at", "start_at", "end_at", "date_type",
+                           "target_project_id", "target_source_id", "due_at", "start_at", "end_at", "date_type",
                            "location", "background", "goal")
 
 
@@ -2945,14 +3320,34 @@ def register_import_candidates(items, source, batch, applied_keys=()):
                         item.get("due_at"), item.get("start_at"), item.get("end_at"), item.get("location"),
                         item.get("goal") if item.get("mode") == "append" else ""]
             evidence = str(item.get("evidence") or "").strip()
+            if item.get("target_source_id"):
+                identity.append(item["target_source_id"])
+            references = item.get("evidence_refs") or []
+            session = item.get("source_session") or ""
             origin = [source, item.get("source_day"), evidence] if evidence else [source, batch]
+            if session:
+                origin.append(session)
             candidate_id = hashlib.sha256(json.dumps([origin, identity], ensure_ascii=False).encode()).hexdigest()[:32]
+            action_key = [*identity[:3], wechat_auto_apply.normalize_name(item.get("goal"))]
+            if references and action_key[-1]:
+                for existing in rows.values():
+                    if (existing.get("source") == source and existing.get("source_session") == session
+                            and existing.get("action_key") == action_key
+                            and existing.get("target_source_id", "") == (item.get("target_source_id") or "")
+                            and set(references).intersection(existing.get("evidence_refs") or [])
+                            and all((item.get(field) or "") == existing.get(field, "") for field in
+                                    ("start_at", "end_at", "due_at"))):
+                        candidate_id = existing["id"]
+                        break
             fields = {key: str(item.get(key) or "").strip() for key in IMPORT_CANDIDATE_FIELDS}
             row = rows.setdefault(candidate_id, {
                 **fields, "id": candidate_id, "source": source, "evidence": evidence,
                 "event_container_id": str(item.get("event_container_id") or ""),
                 "task_container_id": str(item.get("task_container_id") or ""),
                 "date_from_message": bool(item.get("date_from_message")),
+                "source_day": item.get("source_day", ""),
+                "source_session": session, "evidence_refs": references, "action_key": action_key,
+                "review_reason": item.get("review_reason", ""),
                 "needs_due_confirmation": bool(item.get("needs_due_confirmation")), "revision": 0,
                 "state": "historical" if item.get("source_key") in applied_keys else "pending",
                 "legacy_review": source == "微信" and "category" not in item,
@@ -2979,27 +3374,179 @@ def import_source_inventory():
     return {"event": events, "task": tasks.get("items", [])}
 
 
+def import_source_key(kind, item_id, container_id, local):
+    return json.dumps([kind, item_id, "local" if local else container_id], ensure_ascii=False, separators=(",", ":"))
+
+
+def import_progress_targets(inventory=None, projects=None):
+    inventory = import_source_inventory() if inventory is None else inventory
+    projects = load_json(PROJECTS_JSON).get("projects", []) if projects is None else projects
+    bound = {(ref.get("kind"), ref.get("item_id"), bool(ref.get("local")))
+             for card in projects if card.get("status") not in {"archived", "deprecated"}
+             if (ref := card.get("linked_source"))}
+    return [{
+        "key": import_source_key(kind, item["id"], item.get("cal_id") or item.get("list_id"), item.get("local")),
+        "id": item["id"], "kind": kind, "summary": item["summary"],
+        "date": item.get("raw_start") or item.get("due_date") or item.get("date") or "",
+    } for kind, items in inventory.items() for item in items
+        if item.get("id") and item.get("summary")
+        and item.get("status") not in {"done", "archived", "completed", "deprecated", "cancelled"}
+        and (kind, item["id"], bool(item.get("local"))) not in bound]
+
+
+def import_source_progress_path():
+    return PROJECTS_JSON.parent / "import_source_progress.json"
+
+
+class GoogleProgressSyncError(ValueError):
+    """Keep the original operation available for Google readback and retry."""
+
+
+def sync_import_progress_notes(entry, *, remove=False, confirm_notes=False):
+    kind, item_id, container = json.loads(entry["source_id"])
+    field = "description" if kind == "event" else "notes"
+    service = "calendar" if kind == "event" else "tasks"
+    block = f"[进展]\n- {entry['line']}"
+    native = uses_google_oauth()
+    try:
+        if native:
+            from google_oauth import call
+            parent, children = ("calendars", "events") if kind == "event" else ("lists", "tasks")
+            path = f"/{parent}/{urllib.parse.quote(container, safe='')}/{children}/{urllib.parse.quote(item_id, safe='')}"
+            source = call(service, "GET", path)
+        else:
+            events, tasks, warnings = fetch_google_data(force=True)
+            if warnings:
+                raise GoogleProgressSyncError("无法确认 Google 最新备注，请稍后重试")
+            container_field = "cal_id" if kind == "event" else "list_id"
+            source = next((item for item in (events if kind == "event" else tasks.get("items", []))
+                           if item.get("id") == item_id and item.get(container_field) == container), {})
+        if source.get("id") != item_id or source.get("deleted") or source.get("status") == "cancelled":
+            raise GoogleProgressSyncError("Google 事项已不可用，请核对原事项")
+        notes = source.get(field) or ""
+        marker = f"- {entry['line']}"
+        pattern = re.compile(r"(?m)^" + re.escape(marker) + r"(?=\r?$)")
+        matches = list(pattern.finditer(notes)) if entry["line"] in parse_structured_notes(notes)["progress"] else []
+        if remove and len(matches) > 1:
+            raise GoogleProgressSyncError("Google 备注含有多条相同进展，请先核对")
+        if remove and matches:
+            start, end = matches[0].span()
+            header = "[进展]\n"
+            following = notes[end:].lstrip("\r\n")
+            if notes[:start].endswith(header) and (not following or following.startswith("[")):
+                start -= len(header)
+                start -= 2 if notes[:start].endswith("\n\n") else 0
+            elif notes[end:].startswith("\n"):
+                end += 1
+            updated = notes[:start] + notes[end:]
+        elif not remove and not matches:
+            if source.get("status") in {"done", "completed"}:
+                raise GoogleProgressSyncError("Google 待办已完成，请核对进展目标")
+            updated = notes + ("\n\n" if notes else "") + block
+        else:
+            updated = notes
+        if updated != notes and kind == "event" and not confirm_notes and (
+                shared_event_notes(source) or source.get("shared_notes")):
+            raise GoogleProgressSyncError("此 Google 活动含参与者，确认后才能写入进展")
+        if updated != notes and native:
+            if not source.get("etag"):
+                raise GoogleProgressSyncError("Google 未返回备注版本，请稍后重试")
+            response = call(service, "PATCH", path, payload={field: updated}, if_match=source["etag"])
+            if response.get("id") != item_id or (response.get(field) or "") != updated:
+                raise GoogleProgressSyncError("Google 尚未确认进展变动，请查询原操作")
+        elif updated != notes:
+            if kind == "event":
+                calendar = get_gcalendar_bin()
+                if not calendar:
+                    raise GoogleProgressSyncError("Google 日历未连接")
+                command = [calendar, "mutate", "update", item_id, "--cal", container, "--description", updated]
+            else:
+                if not google_tasks_available():
+                    raise GoogleProgressSyncError("Google Tasks 未连接")
+                command = [PYTHON_EXE, str(GTASKS_CLI), "update", "--list", container, "--task-id", item_id, "--notes", updated]
+            code, _, _ = run_cmd(command, timeout=25)
+            if code != 0:
+                raise GoogleProgressSyncError("Google 尚未确认进展变动，请查询原操作")
+        patch_google_cache_item_update(kind, item_id, notes=updated, container_id=container)
+        save_remote_cache_to_disk()
+        return updated
+    except GoogleProgressSyncError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise GoogleProgressSyncError("无法确认 Google 进展同步，请查询或继续原操作") from exc
+
+
+def load_import_source_progress():
+    path = import_source_progress_path()
+    entries = load_json(path) if path.is_file() else {}
+    if not entries:
+        return entries
+    local_ids = {item.get("id") for item in load_local_schedules()}
+    redirects = {
+        import_source_key(record["kind"], record["local_id"], "", True):
+        {"id": record["item_id"], "source_id": import_source_key(
+            record["kind"], record["item_id"], record["container_id"], False),
+         "sync_state": "remote_unknown", "locally_applied": True}
+        for record in load_schedule_requests().values()
+        if record.get("sync_state") == "synced" and record.get("kind") in {"task", "event"}
+        and record.get("local_id") and record["local_id"] not in local_ids
+        and record.get("item_id") and record.get("container_id")
+    }
+    return {operation: {**entry, **redirects.get(entry["source_id"], {})}
+            for operation, entry in entries.items()}
+
+
+def apply_import_source_progress(row, operation, *, confirm_notes=False):
+    with STATE_LOCK:
+        path = import_source_progress_path()
+        entries = load_import_source_progress()
+        result = entries.get(operation)
+        if result is None:
+            target = next((item for item in import_progress_targets() if item["key"] == row["target_source_id"]), None)
+            if not target or not row["goal"]:
+                raise ValueError("请选择仍未上板的日程或待办并填写进展")
+            line = f"{workbench_now():%m-%d %H:%M:%S} {' '.join(row['goal'].split())}"
+            used_lines = {entry["line"] for entry in entries.values() if entry["source_id"] == target["key"]}
+            base, number = line, 2
+            while line in used_lines:
+                line = f"{base}（{number}）"
+                number += 1
+            result = {"kind": "append", "source_kind": target["kind"], "source_id": target["key"],
+                      "id": target["id"], "line": line}
+            if json.loads(result["source_id"])[2] != "local":
+                result["sync_state"] = "remote_unknown"
+            entries[operation] = result
+            atomic_write_json(path, entries)
+        if result.get("sync_state") == "remote_unknown":
+            sync_import_progress_notes(result, confirm_notes=confirm_notes)
+            result["sync_state"] = "synced"
+            atomic_write_json(path, entries)
+        return result
+
+
+def import_titles_match(left, right):
+    title, current = map(wechat_auto_apply.normalize_name, (left, right))
+    return bool(title and (current == title or
+                (min(len(title), len(current)) >= 5 and SequenceMatcher(None, title, current).ratio() >= 0.85)))
+
+
 def import_source_matches(row, inventory=None):
     if row.get("mode") != "create" or row.get("kind") not in {"task", "event"}:
         return []
     kind = row["kind"]
-    title = wechat_auto_apply.normalize_name(row["summary"])
     sources = import_source_inventory() if inventory is None else inventory
-
-    def similar(item):
-        current = wechat_auto_apply.normalize_name(item.get("summary"))
-        return bool(title and (current == title or
-                    (min(len(title), len(current)) >= 5 and SequenceMatcher(None, title, current).ratio() >= 0.85)))
 
     return [{"id": item["id"], "kind": kind, "local": bool(item.get("local")),
              "container_id": item.get("cal_id") or item.get("list_id") or "",
-             "summary": item["summary"], "start_at": item.get("raw_start") or "",
+             "summary": item["summary"],
+             "goal": item.get("goal") or parse_structured_notes(item.get("notes") or item.get("description") or "")["goal"],
+             "start_at": (item.get("raw_start") or "") if kind == "event" else "",
              "end_at": item.get("raw_end") or "",
              "due_at": (item.get("raw_start") or item.get("due_date") or "") if kind == "task" else "",
              "location": item.get("location") or ""}
             for item in sources[kind]
             if item.get("id") and item.get("status") not in {"done", "archived", "completed", "deprecated"}
-            and similar(item)]
+            and import_titles_match(row["summary"], item.get("summary"))]
 
 
 class ImportScheduleResponse:
@@ -3172,15 +3719,19 @@ def apply_import_card(row, operation, ongoing):
                       and card.get("status") not in {"done", "archived", "deprecated"}), None)
         if not saved or not row["goal"]:
             raise ValueError("请选择可追加的目标卡片并填写进展")
+        before = json.loads(json.dumps(saved))
         operations = saved.setdefault("import_progress", {})
         if operation not in operations:
             progress = saved.setdefault("completed", [])
             line = f"{workbench_now():%m-%d %H:%M} {row['goal']}"
             operations[operation] = {"index": len(progress), "line": line}
             progress.append(line)
+            if uses_google_oauth() or google_oauth_linked():
+                stage_card_source_write(saved, before)
             _write_project_state(doc)
         result = {"id": saved["id"], "kind": "append", **operations[operation]}
-    if isinstance(saved.get("linked_source"), dict):
+    if isinstance(saved.get("linked_source"), dict) and (
+            not uses_google_oauth() or saved["linked_source"].get("pending_fields")):
         sync_source_back_async(saved)
     return result
 
@@ -3193,7 +3744,19 @@ def change_import_candidate(candidate_id, action, edits, *, automatic=False, rev
             raise ValueError("找不到候选卡")
         if automatic and (action not in {"accept", "append"} or edits):
             raise ValueError("自动化只能接纳日程待办或追加进展")
-        if action == "retry_sync" and row["state"] == "applied" and row.get("result", {}).get("sync_state") in {
+        if action == "reconcile_sync" and row["state"] == "applied" and row.get("result", {}).get("source_kind"):
+            if revision is None or revision != row["revision"]:
+                raise ValueError("候选已更新，请刷新后重试")
+            with STATE_LOCK:
+                entries = load_import_source_progress()
+                entry = entries.get(row["operation"])
+                if not entry or entry.get("sync_state") != "remote_unknown":
+                    return row
+                sync_import_progress_notes(entry, confirm_notes=edits.get("confirm_notes") is True)
+                entry["sync_state"] = "synced"
+                atomic_write_json(import_source_progress_path(), entries)
+                row["result"] = entry
+        elif action == "retry_sync" and row["state"] == "applied" and row.get("result", {}).get("sync_state") in {
             "target_required", "pending_remote",
         }:
             if revision is None or revision != row["revision"]:
@@ -3252,6 +3815,10 @@ def change_import_candidate(candidate_id, action, edits, *, automatic=False, rev
                     row["container_id"] = row.get(f"{row['kind']}_container_id", "")
                     if row["kind"] == "task" and not row["due_at"]:
                         row["needs_due_confirmation"] = True
+                if any(key in edits for key in ("mode", "kind", "target_project_id", "target_source_id")):
+                    row["review_reason"] = ""
+                if row["mode"] != "append":
+                    row["target_project_id"] = row["target_source_id"] = ""
                 row["manual_only"] = bool(edits) or row.get("manual_only", False)
                 if "due_at" in edits:
                     row["date_from_message"] = False
@@ -3296,8 +3863,16 @@ def change_import_candidate(candidate_id, action, edits, *, automatic=False, rev
                         result = {"id": source["id"], "kind": source["kind"], "local": source["local"],
                                   "existing": resolution["choice"], "before": source, "after": fields}
                     else:
-                        result = (accept_import_schedule(row, operation, automatic) if action == "accept"
-                                  else apply_import_card(row, operation, action == "ongoing"))
+                        if action == "accept":
+                            result = accept_import_schedule(row, operation, automatic)
+                        elif action == "append" and row.get("target_source_id") and not row["target_project_id"]:
+                            result = apply_import_source_progress(row, operation, confirm_notes=not automatic and edits.get("confirm_notes") is True)
+                        elif action == "append" and row.get("target_source_id"):
+                            raise ValueError("请选择一个进展目标")
+                        else:
+                            result = apply_import_card(row, operation, action == "ongoing")
+                except GoogleProgressSyncError:
+                    raise
                 except ValueError:
                     row.pop("operation", None)
                     row.pop("applying", None)
@@ -3362,7 +3937,10 @@ def withdraw_import_candidate(row, confirmed):
     with STATE_LOCK:
         doc = load_json(PROJECTS_JSON)
         projects = doc.get("projects", [])
-        card = next((project for project in projects if project["id"] == item_id), None)
+        source_progress = result.get("source_kind")
+        card = next((project for project in projects if
+                     (row["operation"] in (project.get("import_progress") or {}) if source_progress
+                      else project["id"] == item_id)), None)
         if card and kind == "ongoing":
             if json.dumps(card, sort_keys=True) != result["snapshot"] and not confirmed:
                 raise ValueError("持续推进卡已有修改，请查看卡片后确认移除")
@@ -3374,14 +3952,34 @@ def withdraw_import_candidate(row, confirmed):
             index = entry["index"]
             if index >= len(progress) or progress[index] != entry["line"]:
                 raise ValueError("进展已有修改，请核对原进展后处理")
+            before = json.loads(json.dumps(card))
             progress.pop(index)
             operations.pop(row["operation"], None)
             for entry in operations.values():
                 if entry["index"] > index:
                     entry["index"] -= 1
-        _write_project_state(doc)
+        if source_progress:
+            entries = load_import_source_progress()
+            entry = entries.get(row["operation"])
+            if entry and json.loads(entry["source_id"])[2] != "local":
+                try:
+                    notes = sync_import_progress_notes(entry, remove=True, confirm_notes=confirmed)
+                except GoogleProgressSyncError:
+                    row["withdraw_pending"] = True
+                    raise
+                if card and card.get("linked_source"):
+                    card["linked_source"]["last_remote_notes"] = notes
+        if card:
+            if kind == "append" and not source_progress and (uses_google_oauth() or google_oauth_linked()):
+                stage_card_source_write(card, before)
+            _write_project_state(doc)
+        if source_progress:
+            if entries.pop(row["operation"], None) is not None:
+                atomic_write_json(import_source_progress_path(), entries)
     if kind == "append" and card and card.get("linked_source"):
-        sync_source_back_async(card)
+        if not result.get("source_kind") and (
+                not uses_google_oauth() or card["linked_source"].get("pending_fields")):
+            sync_source_back_async(card)
 
 
 def _auto_apply_items(items: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -3392,7 +3990,8 @@ def _auto_apply_items(items: List[Dict[str, Any]]) -> Dict[str, Any]:
 def register_wechat_analysis(result, source):
     receipt_path = wechat_auto_apply.receipt_path(source)
     receipt = load_json(receipt_path) if receipt_path.is_file() else {}
-    historical = {entry.get("source_key") for kind in ("created", "updated") for entry in receipt.get(kind, [])}
+    historical = {entry.get("source_key") for kind in ("created", "updated")
+                  for entry in receipt.get(kind, []) if not entry.get("candidate_id")}
     proposals = result.get("proposals") or []
     rows = register_import_candidates(proposals, "微信", source.name, historical)
     for proposal, row in zip(proposals, rows):
@@ -3401,7 +4000,7 @@ def register_wechat_analysis(result, source):
     return rows
 
 
-def apply_automatic_import(result, source):
+def apply_automatic_import(result, source, *, automatic=True):
     if not result.get("ok"):
         return wechat_auto_apply.record_failure(source, result.get("error") or "识别失败")
     rows = register_wechat_analysis(result, source)
@@ -3416,9 +4015,16 @@ def apply_automatic_import(result, source):
     receipt.update(wechat_auto_apply._analysis_receipt_fields(result))
     receipt["failures"].extend({**item, "source_key": "", "summary": ""} for item in receipt.get("chunk_failures", []))
     collect_runtime.set_progress("items", len(rows))
+    visited = set()
     for item, row in zip(result.get("proposals") or [], rows):
         collect_runtime.advance()
-        if row["state"] != "pending" or row.get("manual_only"):
+        if row["id"] in visited:
+            continue
+        visited.add(row["id"])
+        if not automatic or row["state"] != "pending" or row.get("manual_only"):
+            continue
+        if row.get("review_reason"):
+            receipt["skipped"].append({"summary": row["summary"], "reason": row["review_reason"]})
             continue
         if not row["evidence"]:
             receipt["skipped"].append({"summary": row["summary"], "reason": "来源证据待确认"})
@@ -3436,10 +4042,15 @@ def apply_automatic_import(result, source):
         entry = {"name": row["summary"], "kind": outcome["kind"], "source_key": item.get("source_key", ""),
                  "candidate_id": row["id"], "category": row["category"]}
         if outcome["kind"] == "append":
-            receipt["updated"].append({**entry, "card_id": outcome["id"], "progress_line": outcome["line"]})
+            target = {"card_id": outcome["id"]} if not outcome.get("source_kind") else {"item_id": outcome["id"]}
+            receipt["updated"].append({**entry, **target, "progress_line": outcome["line"]})
         else:
             receipt["created"].append({**entry, "item_id": outcome["id"], "local": outcome["local"]})
+    pending = load_import_candidates()
+    pending_ids = [candidate_id for candidate_id in dict.fromkeys(row["id"] for row in rows)
+                   if pending.get(candidate_id, {}).get("state") == "pending"]
     receipt.update(status="partial" if result.get("status") == "partial" else "success",
+                   pending_count=len(pending_ids), pending_ids=pending_ids,
                    new_count=len(receipt["created"]), updated_count=len(receipt["updated"]))
     atomic_write_json(path, receipt)
     return receipt
@@ -3453,35 +4064,38 @@ def run_wechat_follow_up(collection):
     """
     outcome: Dict[str, Any] = {"automation": False, "analyzed": False, "status": "", "receipt": None}
     collect_runtime.begin("analysis")
-    if onboarding_settings().get("wechat_automation"):
-        outcome["automation"] = True
+    if collection.get("total_messages") and collection.get("md_path"):
+        outcome["automation"] = bool(onboarding_settings().get("wechat_automation"))
         source: Optional[Path] = None
         try:
-            if collection.get("total_messages") and collection.get("md_path"):
-                source = Path(collection["md_path"])
-                proposals = analyze_wechat_log(source)
-                outcome["analyzed"] = bool(proposals.get("ok"))
-                outcome["status"] = str(proposals.get("status") or "")
-                if proposals.get("ok"):
-                    path = wechat_proposals_path(source)
-                    atomic_write_json(path, proposals)
-                    collect_runtime.record_artifacts(path)
-                    collect_runtime.complete("partial" if outcome["status"] == "partial" else "success")
-                else:
-                    collect_runtime.complete("failed", error_detail=proposals.get("error"))
-                    LOGGER.info("Scheduled proposal analysis could not obtain model output.")
-                collect_runtime.begin("apply")
-                outcome["receipt"] = apply_automatic_import(proposals, source)
-                if not proposals.get("ok"):
-                    collect_runtime.complete("skipped")
-                elif outcome["receipt"].get("status") == "failed":
-                    collect_runtime.complete("failed")
-                elif outcome["receipt"].get("status") == "partial":
-                    collect_runtime.complete("partial")
-                else:
-                    collect_runtime.complete("success")
+            source = Path(collection["md_path"])
+            proposals = analyze_wechat_log(source)
+            if proposals.get("ok") and collection.get("collection_partial"):
+                proposals["status"] = "partial"
+            outcome["analyzed"] = bool(proposals.get("ok"))
+            outcome["status"] = str(proposals.get("status") or ("success" if proposals.get("ok") else "failed"))
+            if proposals.get("ok"):
+                path = wechat_proposals_path(source)
+                atomic_write_json(path, proposals)
+                collect_runtime.record_artifacts(path)
+                collect_runtime.complete("partial" if outcome["status"] == "partial" else "success")
             else:
+                collect_runtime.complete("failed", error_detail=proposals.get("error"))
+                LOGGER.info("Scheduled proposal analysis could not obtain model output.")
+            collect_runtime.begin("apply")
+            can_apply = (outcome["automation"] and outcome["status"] == "success"
+                         and onboarding_settings().get("wechat_automation"))
+            outcome["receipt"] = (apply_automatic_import(proposals, source) if can_apply
+                                  else apply_automatic_import(proposals, source, automatic=False))
+            collect_runtime.record_artifacts(wechat_auto_apply.receipt_path(source))
+            if not proposals.get("ok"):
                 collect_runtime.complete("skipped")
+            elif outcome["receipt"].get("status") == "failed":
+                collect_runtime.complete("failed")
+            elif not can_apply:
+                collect_runtime.complete("skipped")
+            else:
+                collect_runtime.complete("success")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             collect_runtime.complete("failed", error_detail=exc)
             LOGGER.info("Scheduled proposal analysis could not process the collected log.")
@@ -3559,6 +4173,18 @@ def finish_schedule_fallback(record: Dict[str, Any]) -> None:
             write_schedule_and_projects(remaining, items, doc)
         else:
             save_local_schedules(remaining)
+        entries = load_import_source_progress()
+        key = import_source_key(record["kind"], record["item_id"], record["container_id"], False)
+        pending = [entry for entry in entries.values()
+                   if entry.get("locally_applied") and entry.get("sync_state") == "remote_unknown" and entry["source_id"] == key]
+        for entry in pending:
+            try:
+                sync_import_progress_notes(entry)
+            except GoogleProgressSyncError:
+                continue
+            entry["sync_state"] = "synced"
+        if pending:
+            atomic_write_json(import_source_progress_path(), entries)
 
 
 _DISPATCH_RESOURCE = re.compile(r"/api/(sessions|waves)(?:/([A-Za-z0-9_-]+)(?:/(.+))?)?\Z")
@@ -4302,7 +4928,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if not GOOGLE_ENABLED:
             self.send_json(409, {"error": "Google 未启用，无法执行手动同步。"})
             return
-        if direction == "cards" and not DRIVE_ENABLED:
+        if direction in {"cards", "cards_pull"} and not DRIVE_ENABLED:
             self.send_json(409, {"error": "Drive 已关闭，无法推送卡片状态。"})
             return
         with MANUAL_SYNC_LOCK, (SCHEDULE_CREATE_LOCK if direction == "push" else nullcontext()):
@@ -4313,7 +4939,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if key in receipts:
             self.send_json(200, {"ok": True, "idempotent": True, "receipt": receipts[key]})
             return
-        local = _active_local_schedules() if direction != "cards" else None
+        local = _active_local_schedules() if direction in {"push", "pull"} else None
         remote_data = _remote_schedule_items() if direction == "pull" else None
         payload, error = build_manual_sync_snapshot(direction, local, remote_data)
         if error:
@@ -4334,13 +4960,24 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if row["id"] in targets else
                 {"id": row["id"], "name": row.get("name"), "state": "conflict",
                  "error": conflicts[row["id"]]}
-                for row in local
+                for row in local if not row.get("remote_primary") or row.get("pending_push")
             ]
         elif direction == "pull":
             outcomes = merge_pulled_schedules(remote_data[0], key)
             warnings = run_remote_refresh(include_drive=False, force=True)
+        elif direction == "cards_pull":
+            if uses_google_oauth():
+                outcomes = [{"id": "workbench-drive", "name": "Google Drive", **run_drive_card_sync(upload=False)}]
+            else:
+                error = pull_projects_from_drive_if_newer()
+                outcomes = [{"id": "workbench-drive", "name": "Google Drive",
+                             "state": "failed" if error else "checked", "error": error or ""}]
         else:
-            outcomes = push_card_state_to_drive()
+            result = run_drive_card_sync() if uses_google_oauth() else None
+            outcomes = ([{"id": "workbench-drive", "name": "Google Drive", **result}]
+                        if result and result["state"] != "skipped" else push_card_state_to_drive())
+            if result and result["state"] == "synced":
+                outcomes.extend(push_card_state_to_drive(skip_card_json=True))
         receipt = build_manual_sync_receipt(direction, outcomes, list(dict.fromkeys(warnings)))
         save_manual_sync_receipt(key, receipt)
         self.send_json(200, {"ok": True, "receipt": receipt})
@@ -4461,10 +5098,13 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/wechat/candidates":
             inventory = import_source_inventory()
+            source_progress = load_import_source_progress()
             self.send_json(200, {"candidates": [
-                {**row, "matches": import_source_matches(row, inventory) if row["state"] == "pending" else []}
+                {**row, **({"result": source_progress[row["operation"]]}
+                           if row.get("operation") in source_progress and row["state"] == "applied" else {}),
+                 "matches": import_source_matches(row, inventory) if row["state"] == "pending" else []}
                 for row in load_import_candidates().values()
-            ], "remote_targets": {
+            ], "progress_sources": import_progress_targets(inventory), "remote_targets": {
                 "event": import_remote_options("event"),
                 "task": import_remote_options("task"),
             }})
@@ -4669,6 +5309,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         state_handlers = {
             "/api/overview/reconcile": self.handle_overview_reconcile,
+            "/api/source/conflict": self.handle_source_conflict,
             "/api/attachments/upload": self.handle_attachment_upload,
             "/api/attachments/link-local": self.handle_attachment_link_local,
             "/api/projects/upsert": self.handle_project_upsert,
@@ -4753,6 +5394,123 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         overview = build_overview(force_refresh=body.get("refresh") is True, local_only=True,
                                   persist_reconciliation=True)
         self.send_json(200, {"ok": True, **overview})
+
+    def handle_source_conflict(self, body: Dict[str, Any]) -> None:
+        choice, field = body.get("choice"), body.get("field")
+        if choice not in ("google", "workbench") or not isinstance(field, str):
+            self.send_json(400, {"error": "请选择保留哪一端的修改"})
+            return
+        if body.get("channel") == "local_schedule":
+            with STATE_LOCK:
+                rows = load_local_schedules()
+                row = next((row for row in rows if row.get("id") == body.get("id")), None)
+                conflict = (row or {}).get("remote_conflict")
+                if not conflict or conflict != body.get("conflict"):
+                    self.send_json(409, {"error": "日程冲突已经变化，请刷新后重试"})
+                    return
+                mapping = row.get("remote") or {}
+                baseline = dict(mapping.get("fields") or {})
+                desired = schedule_source_fields(row, schedule_write_request(
+                    row, mapping.get("container_id", ""), mapping.get("container_name", "")))
+                selected = dict(desired)
+                names = {"summary": "title", "description": "notes", "due": "due_at", "start": "start_at", "end": "end_at"}
+                for key, values in conflict.get("fields", {}).items():
+                    if key == "binding" and isinstance(values.get("google"), dict):
+                        baseline.update(values["google"])
+                        for name, value in values["google"].items():
+                            if desired.get(name) == values.get("workbench", {}).get(name):
+                                selected[name] = value
+                    elif key != "binding":
+                        name = names.get(key, key)
+                        baseline[name] = values["google"]
+                        if desired.get(name) == values["workbench"]:
+                            selected[name] = values["google"]
+                if not baseline or not mapping.get("item_id"):
+                    self.send_json(409, {"error": "尚未收到可核对的 Google 版本"})
+                    return
+                mapping["fields"] = baseline
+                if choice == "google":
+                    _apply_remote_schedule(row, {
+                        "summary": selected.get("title"), "start_at": selected.get("start_at"), "end_at": selected.get("end_at"),
+                        "due_date": selected.get("due_at"), "status": selected.get("status"),
+                        "location": selected.get("location"), "notes": selected.get("notes"), "description": selected.get("notes"),
+                    })
+                    if selected == baseline:
+                        row.pop("pending_push", None)
+                elif body.get("confirm_notes") is True:
+                    row["confirmed_notes"] = schedule_notes(row)
+                row.pop("remote_conflict", None)
+                row.pop("google_write", None)
+                save_local_schedules(rows)
+            self.send_json(200, {"ok": True})
+            return
+        with STATE_LOCK:
+            doc = load_json(PROJECTS_JSON)
+            card = next((card for card in doc.get("projects", []) if card.get("id") == body.get("id")), None)
+            if body.get("channel") == "drive":
+                conflicts = (card or {}).get("drive_conflicts") or {}
+                conflict = conflicts.get(field)
+                if not conflict or conflict != body.get("conflict"):
+                    self.send_json(409, {"error": "Drive 冲突已经变化，请刷新后重试"})
+                    return
+                if field == "deletion":
+                    keep = choice != conflict["deleted_by"]
+                    doc.setdefault("drive_deletion_choices", {})[card["id"]] = {"stamp": conflict["stamp"], "keep": keep}
+                    if keep:
+                        card.pop("drive_conflicts", None)
+                    else:
+                        doc["projects"].remove(card)
+                        doc.setdefault("deleted_projects", {})[card["id"]] = conflict["stamp"]
+                    _write_project_state(doc)
+                    self.send_json(200, {"ok": True})
+                    return
+                if choice == "google":
+                    if field == "attachment_bindings":
+                        apply_drive_attachment_bindings(card, conflict.get("google") or [])
+                    elif conflict.get("google_missing"):
+                        card.pop(field, None)
+                    else:
+                        card[field] = conflict["google"]
+                else:
+                    card.setdefault("drive_resolutions", {})[field] = conflict
+                conflicts.pop(field)
+                if not conflicts:
+                    card.pop("drive_conflicts", None)
+                _write_project_state(doc)
+                self.send_json(200, {"ok": True})
+                return
+            source = (card or {}).get("linked_source") or {}
+            conflict = (source.get("write_conflicts") or {}).get(field)
+            pending = (source.get("pending_fields") or {}).get(field)
+            if not conflict or not pending or conflict != body.get("conflict"):
+                self.send_json(409, {"error": "冲突已经变化，请刷新后重试"})
+                return
+            google_value = conflict["google"]
+            if choice == "workbench":
+                pending["base"] = google_value
+                if conflict.get("reason") == "shared_notes":
+                    pending["confirmed_value"] = pending["value"]
+            else:
+                if field == "blockers":
+                    update_card_blockers(card, google_value)
+                elif field in {"title", "summary", "background", "goal", "progress"}:
+                    key = {"title": "name", "summary": "name", "progress": "completed"}.get(field, field)
+                    card[key] = google_value
+                elif field == "status":
+                    card["status"] = "done" if google_value == "completed" else "in_progress"
+                    source["remote_completed"] = google_value == "completed"
+                    source["reopen_remote_pending"] = False
+                else:
+                    source[{"start": "due_at", "end": "end_at", "due": "due_at"}.get(field, field)] = google_value
+                source["pending_fields"].pop(field)
+                if field in NOTE_FIELDS:
+                    source["last_remote_notes"] = patch_note_fields(source.get("last_remote_notes") or "",
+                                                                  {field: google_value})
+            source["write_conflicts"].pop(field)
+            _write_project_state(doc)
+        if source["pending_fields"]:
+            sync_source_back_async(card)
+        self.send_json(200, {"ok": True})
 
     def handle_installation_request(self, path: str, body: Dict[str, Any]) -> None:
         try:
@@ -5306,7 +6064,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if action == "delete":
                 if not sid:
                     return (400, {"error": "缺少日程编号"})
-                items = [x for x in items if x.get("id") != sid]
+                removed = next((item for item in items if item.get("id") == sid), None)
+                if removed and removed.get("remote_primary") and not removed.get("remote_deleted"):
+                    removed["pending_delete"] = True
+                    removed["status"] = "archived"
+                else:
+                    items = [x for x in items if x.get("id") != sid]
                 save_local_schedules(items)
                 return (200, {"ok": True, "id": sid, "items": items})
 
@@ -5354,6 +6117,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             except ValueError:
                 return (400, {"error": "请检查日期与时间"})
             target["updated_at"] = now
+            if target.get("remote_primary"):
+                target["pending_push"] = True
             if bound:
                 for field in ("name", "category", "background", "goal"):
                     if field in target:
@@ -5484,6 +6249,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "owners": [owner_name(), "Antigravity"],
                     "provenance": "本地日程" if is_local else f"{'Google 日历' if kind == 'event' else 'Google Tasks'}·{source_name}",
                 }
+                source_key = import_source_key(kind, item_id, container_id, is_local)
+                for operation, entry in load_import_source_progress().items():
+                    if entry["source_id"] == source_key and (
+                            entry.get("sync_state") != "remote_unknown" or entry.get("locally_applied")):
+                        completed = new_item["completed"]
+                        if entry["line"] not in completed:
+                            completed.append(entry["line"])
+                        new_item.setdefault("import_progress", {})[operation] = {
+                            "index": completed.index(entry["line"]), "line": entry["line"],
+                        }
                 if kind == "task" and local is not None:
                     new_item["deadline_at"] = due_at
                     new_item["linked_source"]["deadline_at"] = due_at
@@ -5551,6 +6326,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         _write_project_state(doc)
                         return (200, {"ok": True, "id": pid, "deleted_id": pid})
                     return (404, {"error": f"Project not found: {pid}"})
+                before = json.loads(json.dumps(target))
                 previous_status = target.get("status")
                 if action in {"dismiss_proposed", "delete", "unlink_source"}:
                     if action == "delete":
@@ -5659,33 +6435,38 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                                 if new_loc != ls.get("location", ""):
                                     ls["location"] = new_loc
                                     sync_location_pending = True
-                        eff_lp = (target.get("workspace_dir") or target.get("local_file_path") or "").strip()
-                        ls["last_remote_notes"] = format_structured_notes(
-                            target.get("background", ""),
-                            target.get("goal", ""),
-                            target.get("completed") or [],
-                            target.get("blockers") or [],
-                            local_file_path=eff_lp,
-                            always_include_local_path=bool(eff_lp or "local_file_path" in target or "workspace_dir" in target),
-                        )
-                        ls["last_synced_at"] = time.time()
-                        complete_pending = (
-                            ls.get("kind") == "task"
-                            and target.get("status") in {"done", "archived"}
-                            and not ls.get("remote_completed")
-                        )
-                        if complete_pending:
-                            ls["remote_completed"] = True
-                            ls["reopen_remote_pending"] = False
-                        sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
-                        if complete_pending:
-                            sync_source_target["linked_source"]["complete_remote_pending"] = True
-                        if sync_due_pending:
-                            sync_source_target["linked_source"]["sync_due_pending"] = True
-                        if sync_time_pending:
-                            sync_source_target["linked_source"]["sync_time_pending"] = True
-                        if sync_location_pending:
-                            sync_source_target["linked_source"]["sync_location_pending"] = True
+                        if not ls.get("local") and (uses_google_oauth() or google_oauth_linked()):
+                            if stage_card_source_write(target, before, task_date=sync_due_pending,
+                                                       event_time=sync_time_pending, event_location=sync_location_pending):
+                                sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
+                        else:
+                            eff_lp = (target.get("workspace_dir") or target.get("local_file_path") or "").strip()
+                            ls["last_remote_notes"] = format_structured_notes(
+                                target.get("background", ""),
+                                target.get("goal", ""),
+                                target.get("completed") or [],
+                                target.get("blockers") or [],
+                                local_file_path=eff_lp,
+                                always_include_local_path=bool(eff_lp or "local_file_path" in target or "workspace_dir" in target),
+                            )
+                            ls["last_synced_at"] = time.time()
+                            complete_pending = (
+                                ls.get("kind") == "task"
+                                and target.get("status") in {"done", "archived"}
+                                and not ls.get("remote_completed")
+                            )
+                            if complete_pending:
+                                ls["remote_completed"] = True
+                                ls["reopen_remote_pending"] = False
+                            sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
+                            if complete_pending:
+                                sync_source_target["linked_source"]["complete_remote_pending"] = True
+                            if sync_due_pending:
+                                sync_source_target["linked_source"]["sync_due_pending"] = True
+                            if sync_time_pending:
+                                sync_source_target["linked_source"]["sync_time_pending"] = True
+                            if sync_location_pending:
+                                sync_source_target["linked_source"]["sync_location_pending"] = True
                         if ls.get("local"):
                             sync_source_target = None
                             local_items = load_local_schedules()
@@ -5737,7 +6518,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if deleted_remote:
             remove_cached_google_source(*deleted_remote)
         # Save attachments locally; Drive upload is an explicit sync action.
-        if not local_only and not TEST_MODE and isinstance(saved_project_copy, dict):
+        if not local_only and not TEST_MODE and not uses_google_oauth() and isinstance(saved_project_copy, dict):
             ls_saved = saved_project_copy.get("linked_source")
             if isinstance(ls_saved, dict) and ls_saved.get("item_id") and not ls_saved.get("local"):
                 if ls_saved.get("kind") == "task" and saved_project_copy.get("status") in {"done", "archived"}:
@@ -5787,6 +6568,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             already_done = target.get("status") == "done"
             if not already_done:
                 target.update(status="done", completed_at=now, updated_at=now)
+                if target.get("remote_primary"):
+                    target["pending_push"] = True
             doc = load_json(PROJECTS_JSON)
             for p in doc.get("projects", []):
                 if p.get("status") in {"archived", "deprecated"}:
@@ -5816,10 +6599,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
     def handle_task_complete(self, body: Dict[str, Any]) -> None:
         list_id = body.get("list_id")
         task_id = body.get("task_id")
+        reopen = body.get("reopen") is True
         if not list_id or not task_id:
             self.send_json(400, {"error": "list_id and task_id are required"})
             return
         if list_id == "local":
+            if reopen:
+                _, result = WorkbenchHandler._upsert_local_schedule({"action": "update", "id": task_id, "status": "pending"})
+                self.send_json(200 if result.get("ok") else 409, result)
+                return
             self.complete_local_schedule_task(str(task_id))
             return
         if TEST_MODE or google_sync_config_error():
@@ -5829,7 +6617,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if not google_tasks_available():
             self.send_json(409, {"error": "Google Tasks 未连接"})
             return
-        rc, out, err = run_cmd([PYTHON_EXE, str(GTASKS_CLI), "complete", "--list", list_id, "--task-id", task_id], timeout=25)
+        if reopen and not uses_google_oauth():
+            self.send_json(409, {"error": "恢复 Google 待办需要通过 OAuth 连接"})
+            return
+        action = "reopen" if reopen else "complete"
+        rc, out, err = run_cmd([PYTHON_EXE, str(GTASKS_CLI), action, "--list", list_id, "--task-id", task_id], timeout=25)
         if rc != 0:
             self.send_json(500, {"error": (err or out).strip()})
             return
@@ -5843,11 +6635,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 if p.get("status") in {"archived", "deprecated"}:
                     continue
                 ls = p.get("linked_source")
-                if isinstance(ls, dict) and not ls.get("local") and ls.get("kind") == "task" and ls.get("item_id") == task_id:
-                    p["status"] = "done"
-                    ls["remote_completed"] = True
+                if (isinstance(ls, dict) and not ls.get("local") and ls.get("kind") == "task"
+                        and ls.get("item_id") == task_id and ls.get("container_id") == list_id):
+                    p["status"] = "in_progress" if reopen else "done"
+                    ls["remote_completed"] = not reopen
+                    ls["reopen_remote_pending"] = False
+                    (ls.get("pending_fields") or {}).pop("status", None)
+                    (ls.get("write_conflicts") or {}).pop("status", None)
                     ls["last_synced_at"] = time.time()
-                    msg = f"{stamp} 已在左栏勾选完成 Google Task"
+                    msg = f"{stamp} 已恢复 Google 待办" if reopen else f"{stamp} 已在左栏勾选完成 Google Task"
                     if msg not in p.setdefault("completed", []):
                         p["completed"].append(msg)
                     updated_cards.append(p["id"])
@@ -5857,7 +6653,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 _write_project_state(doc)
 
 
-        patch_google_cache_task_complete(str(task_id))
+        patch_google_cache_item_update("task", str(task_id), status="needsAction" if reopen else "completed",
+                                       container_id=str(list_id))
         save_remote_cache_to_disk()
         self.send_json(200, {"ok": True, "updated_cards": updated_cards, "updated_projects": updated_projects})
 
@@ -6156,11 +6953,43 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         due_at = (body.get("due_at") or "").strip()
         has_task_due = kind == "task" and body.get("due_at") is not None
         category = str(body.get("category") or "").strip()
+        if category and category not in {row["id"] for row in get_categories(load_json(PROJECTS_JSON))}:
+            self.send_json(400, {"error": "请选择有效的工作台分类"})
+            return
         start_at = (body.get("start_at") or "").strip()
         end_at = (body.get("end_at") or "").strip()
         location = body.get("location")
 
-        if kind == "task":
+        conditional = kind in {"task", "event"} and uses_google_oauth() and isinstance(body.get("base"), dict)
+        if kind == "event" and notes is not None and not conditional and body.get("confirm_notes") is not True:
+            self.send_json(409, {"error": "请确认共享活动备注可见性。", "code": "shared_notes"})
+            return
+        category_only = kind in {"task", "event"} and "category" in body and not (
+            title or notes is not None or has_task_due or start_at or end_at or location is not None)
+        if category_only:
+            pass
+        elif conditional:
+            edits = {"title": title or None, "notes": notes,
+                     "due_at": due_at[:10] if has_task_due else None,
+                     "start_at": _normalize_iso_datetime(start_at) if start_at else None,
+                     "end_at": _normalize_iso_datetime(end_at) if end_at else None, "location": location}
+            edits = {key: value for key, value in edits.items() if value is not None}
+            try:
+                if edits:
+                    _, applied, conflicts = write_source_fields(kind, item_id, container_id, edits, body["base"],
+                                                                confirm_notes=body.get("confirm_notes") is True)
+                    if conflicts:
+                        # Independently applied values still have to come back through the remote snapshot.
+                        trigger_remote_refresh_async()
+                        shared = any(row.get("reason") == "shared_notes" for row in conflicts.values())
+                        self.send_json(409, {"error": "请确认共享活动备注可见性。" if shared else "Google 已修改同一字段，请重新拉取核对。",
+                                             "code": "shared_notes" if shared else "source_conflict", "conflicts": conflicts,
+                                             "applied": applied})
+                        return
+            except (OSError, ValueError, KeyError):
+                self.send_json(502, {"error": "Google 未确认修改，请刷新后核对。"})
+                return
+        elif kind == "task":
             if not google_tasks_available():
                 self.send_json(409, {"error": "Google Tasks 未连接"})
                 return
@@ -6209,6 +7038,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         updated_projects: List[Dict[str, Any]] = []
         with STATE_LOCK:
             doc = load_json(PROJECTS_JSON)
+            if "category" in body:
+                category_path = source_category_path()
+                overrides = load_json(category_path) if category_path.is_file() else {}
+                key = import_source_key(kind, item_id, container_id, False)
+                if category:
+                    overrides[key] = category
+                else:
+                    overrides.pop(key, None)
+                atomic_write_json(category_path, overrides)
             for p in doc.get("projects", []):
                 ls = p.get("linked_source")
                 if (isinstance(ls, dict) and not ls.get("local") and ls.get("kind") == kind
@@ -6217,7 +7055,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                         p["name"] = title
                     if category and p.get("status") not in {"archived", "deprecated"}:
                         p["category"] = category
-                    if notes is not None:
+                    if notes is not None and conditional:
+                        project_confirmed_notes(p, str(body["base"].get("notes") or ""), str(notes))
+                    elif notes is not None:
                         parsed = parse_structured_notes(str(notes))
                         if parsed["background"]:
                             p["background"] = parsed["background"]
@@ -6253,6 +7093,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             start_at=_normalize_iso_datetime(start_at) if start_at else None,
             end_at=_normalize_iso_datetime(end_at) if end_at else None,
             location=str(location) if location is not None else None,
+            container_id=container_id,
         )
         save_remote_cache_to_disk()
         self.send_json(200, {"ok": True, "updated_cards": updated_cards, "updated_projects": updated_projects})
@@ -6286,7 +7127,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                  and p["linked_source"].get("kind") == kind
                  and str(p["linked_source"].get("item_id") or "") == item_id
                  and str(p["linked_source"].get("container_id") or container_id) == container_id]
-        if bound and kind != "event":
+        if bound and kind != "event" and not (uses_google_oauth() and body.get("keep_card") is True):
             self.send_json(409, {"error": "请先在已绑定的卡片中解除日程关联，再删除来源记录。"})
             return
 
@@ -6295,12 +7136,22 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_json(status_code, {"error": error})
             return
 
-        if kind == "event" and bound:
+        if bound:
             try:
                 with STATE_LOCK:
                     current = load_json(PROJECTS_JSON)
                     projects = current.get("projects", [])
-                    if _mark_calendar_binding_deleted(projects, item_id, container_id):
+                    changed = False
+                    if kind == "event":
+                        changed = _mark_calendar_binding_deleted(projects, item_id, container_id)
+                    else:
+                        bound_ids = {p["id"] for p in bound}
+                        for project in projects:
+                            source = project.get("linked_source") or {}
+                            if project["id"] in bound_ids and (source.get("kind"), source.get("container_id"), source.get("item_id")) == (kind, container_id, item_id):
+                                source["source_deleted"] = True
+                                changed = True
+                    if changed:
                         current["updated_at"] = workbench_now().isoformat(timespec="seconds")
                         atomic_write_json(PROJECTS_JSON, current)
                         atomic_write_text(PROJECTS_MD, render_projects_markdown(current))
@@ -6372,6 +7223,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             doc = load_json(PROJECTS_JSON)
             target = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
             if target:
+                before = json.loads(json.dumps(target))
                 stamp = workbench_now().strftime("%m-%d %H:%M")
                 target.setdefault("completed", []).append(f"{stamp} {progress_line}")
                 if target.get("status") in {"in_progress", "pending", "blocked", "needs_decision"}:
@@ -6380,17 +7232,21 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     append_handoff_to_card(target, next_action, blocker)
                 if isinstance(target.get("linked_source"), dict):
                     ls = target["linked_source"]
-                    eff_lp = (target.get("workspace_dir") or target.get("local_file_path") or "").strip()
-                    ls["last_remote_notes"] = format_structured_notes(
-                        target.get("background", ""),
-                        target.get("goal", ""),
-                        target.get("completed") or [],
-                        target.get("blockers") or [],
-                        local_file_path=eff_lp,
-                        always_include_local_path=bool(eff_lp),
-                    )
-                    ls["last_synced_at"] = time.time()
-                    sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
+                    if not ls.get("local") and (uses_google_oauth() or google_oauth_linked()):
+                        if stage_card_source_write(target, before):
+                            sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
+                    else:
+                        eff_lp = (target.get("workspace_dir") or target.get("local_file_path") or "").strip()
+                        ls["last_remote_notes"] = format_structured_notes(
+                            target.get("background", ""),
+                            target.get("goal", ""),
+                            target.get("completed") or [],
+                            target.get("blockers") or [],
+                            local_file_path=eff_lp,
+                            always_include_local_path=bool(eff_lp),
+                        )
+                        ls["last_synced_at"] = time.time()
+                        sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
                 atomic_write_json(PROJECTS_JSON, doc)
                 atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
@@ -6478,7 +7334,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if result.code == 1 and isinstance(data, dict) and data.get("watermark_advanced") is False:
             data = {**data, "error": "本轮采集有错误，水位线未推进。可展开采集记录查看失败阶段。"}
         outcome = result.follow_up or {}
-        if result.code == 0 and isinstance(data, dict) and outcome.get("receipt"):
+        if isinstance(data, dict) and outcome.get("receipt"):
             data = {**data, "wechat_auto_apply": _auto_apply_api_summary(outcome)}
         return (200 if result.code == 0 else 500, data)
 
@@ -6713,9 +7569,11 @@ def main() -> None:
             f"({WORKBENCH_MODE}, port={PORT_SOURCE}, data={DATA_DIR}, proxy={proxy_used or 'direct'})"
         )
         LOGGER.info(msg)
+        overview_adapters()
         print(msg, flush=True)
         start_wechat_schedule(run_wechat_follow_up)
         start_brief_schedule()
+        start_google_source_sync()
         start_drive_layout()
         server.serve_forever()
 

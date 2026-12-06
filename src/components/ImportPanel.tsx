@@ -14,7 +14,7 @@ type Run = { run_id: string; state: string; stage: string; stages: Stage[]; elap
 type Runs = { active_runs: Run[]; recent_runs: Run[]; watermark?: { end: string | null; source: "file" | "legacy_archive" | "unset"; undo_run_id?: string } };
 type Log = { filename: string; md_path: string; mtime: string; drive_uploaded?: boolean;
   window?: ArchiveWindow | null; messages?: number; chats_count?: number; analyzed?: boolean;
-  landed?: { new_count: number; updated_count: number } | null };
+  landed?: { new_count: number; updated_count: number; pending_count?: number } | null };
 type ArchiveWindow = { start: string; end: string; hours?: number | null; backfilled?: boolean; nominal_start?: string };
 type ArchiveAnalysis = {
   ok: boolean; status: string; model_used: string; generated_at: string;
@@ -27,7 +27,7 @@ type ArchiveAnalysis = {
     due_at: string; start_at: string; goal: string }[];
 };
 type Landed = {
-  status: string; model_ok: boolean; generated_at: string; new_count: number; updated_count: number;
+  status: string; model_ok: boolean; generated_at: string; new_count: number; updated_count: number; pending_count: number;
   created: { name: string; card_id: string; kind: string; category: string; due_at: string }[];
   updated: { name: string; card_id: string; progress_line: string }[];
   skipped: { summary: string; reason: string }[];
@@ -36,7 +36,7 @@ type Landed = {
 type ArchiveDetail = {
   archive: { filename: string; md_path: string; window: ArchiveWindow | null; messages: number;
     chats: { chat: string; count: number }[]; chats_count: number; attachments: boolean;
-    analyzed: boolean; landed: { new_count: number; updated_count: number } | null };
+    analyzed: boolean; landed: { new_count: number; updated_count: number; pending_count?: number } | null };
   analysis: ArchiveAnalysis | null;
   landed: Landed | null;
 };
@@ -78,7 +78,7 @@ function landedRow(key: string, name: string, detail: string, card?: string) {
 }
 function ArchiveDetailView({ detail, overview }: { detail: ArchiveDetail; overview?: Overview }) {
   const { archive, analysis, landed } = detail;
-  const applied = landed ? landed.created.length + landed.updated.length + landed.skipped.length + landed.failures.length : 0;
+  const applied = landed ? landed.created.length + landed.updated.length + (landed.pending_count || 0) + landed.failures.length : 0;
   return <article className="grid gap-3 rounded-node bg-secondary p-4">
     <section className="grid gap-1">
       <h3 className="text-xs font-medium text-slate">这份归档是什么</h3>
@@ -101,15 +101,15 @@ function ArchiveDetailView({ detail, overview }: { detail: ArchiveDetail; overvi
           <span className="font-medium">{uiText(proposal.summary)}</span>
           <span className="block text-slate">{proposal.kind === "event" ? "活动" : proposal.kind === "task" ? "待办" : "类型待确认"} · {overview?.categories.find(category => category.id === proposal.category)?.name || "未指定分类"}
             {proposal.start_at ? ` · ${proposal.start_at}` : ""}{proposal.due_at ? ` · 截止 ${proposal.due_at}` : ""}
-            {proposal.mode === "append" ? " · 追加到已有卡片" : ""}</span>
+            {proposal.mode === "append" ? " · 追加进展" : ""}</span>
           {!!proposal.goal && <span className="block text-slate">{uiText(proposal.goal)}</span>}
         </li>)}</ul> : <p className="text-xs text-slate">这一轮没有提出候选卡片。</p>}
       </> : <p className="text-xs text-slate">这份归档还没有分析结果。</p>}
     </section>
     <section className="grid gap-1">
-      <h3 className="text-xs font-medium text-slate">落地了什么</h3>
+      <h3 className="text-xs font-medium text-slate">整理结果</h3>
       {landed ? applied ? <>
-        <p className="text-xs text-slate">接纳 {landed.new_count} 项 · 更新 {landed.updated_count} 张卡 · 待审 {landed.skipped.length} 项{landed.failures.length ? ` · 失败 ${landed.failures.length} 项` : ""}{landed.generated_at ? ` · ${landed.generated_at}` : ""}</p>
+        <p className="text-xs text-slate">接纳 {landed.new_count} 项 · 追加 {landed.updated_count} 条进展 · 待审 {landed.pending_count} 项{landed.failures.length ? ` · 失败 ${landed.failures.length} 项` : ""}{landed.generated_at ? ` · ${landed.generated_at}` : ""}</p>
         <ul className="grid gap-1">
           {landed.created.map((row, index) => landedRow(`created-${index}`, row.name || "未命名卡片", `新建${row.kind === "event" ? "日程" : "待办"}${row.due_at ? ` · 截止 ${row.due_at}` : ""}`, row.card_id))}
           {landed.updated.map((row, index) => landedRow(`updated-${index}`, row.name || row.card_id, `追加进展：${row.progress_line}`, row.card_id))}
@@ -255,9 +255,9 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
           const applied = result?.wechat_auto_apply;
           const chain = applied ? [
             applied.analyzed ? `分析 ${applied.chunks?.succeeded ?? 0}/${applied.chunks?.total ?? 0} 个分片` : "",
-            applied.status === "failed" ? "自动落地失败" : "",
+            applied.status === "failed" ? "分析或整理失败" : applied.status === "partial" ? "本轮结果待确认" : "",
             applied.new_count ? `自动接纳 ${applied.new_count} 项日程与待办` : "",
-            applied.updated_count ? `更新 ${applied.updated_count} 张卡` : "",
+            applied.updated_count ? `追加 ${applied.updated_count} 条进展` : "",
             applied.skipped_count ? `${applied.skipped_count} 条候选待审` : "",
             applied.failures?.length ? `${applied.failures.length} 项失败` : "",
           ].filter(Boolean).join(" · ") : "";
@@ -399,7 +399,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
             <span className="text-xs text-slate">{log.mtime} 写入归档</span>
           </div>
           <p className="text-xs text-slate">{windowText(log.window)}{log.messages ? ` · ${log.messages} 条消息` : ""}{log.chats_count ? ` · ${log.chats_count} 个会话` : ""}</p>
-          <p className="text-xs text-slate">{log.analyzed ? "已分析" : "未分析"}{log.landed ? ` · 已落地 新建 ${log.landed.new_count} / 更新 ${log.landed.updated_count}` : ""}</p>
+          <p className="text-xs text-slate">{log.analyzed ? "已分析" : "未分析"}{log.landed?.new_count ? ` · 接纳 ${log.landed.new_count} 项` : ""}{log.landed?.updated_count ? ` · 追加 ${log.landed.updated_count} 条进展` : ""}{log.landed?.pending_count ? ` · ${log.landed.pending_count} 项待审` : ""}</p>
           <p className="break-all text-xs text-slate" title={log.filename}>{log.filename}</p>
           <div className="flex flex-wrap items-center gap-1">
             <Button size="sm" variant="ghost" disabled={detailLoad.busy} onClick={() => openDetail(log.md_path)}>{detailLoad.operation === log.md_path ? "读取中…" : "查看分析结果"}</Button>

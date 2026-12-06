@@ -43,6 +43,7 @@ sys.path.insert(0, str(ROOT))
 
 import google_health  # noqa: E402
 import google_oauth  # noqa: E402
+from google_card_sync import apply_card_source_write, patch_note_fields, stage_card_source_write, write_source_fields  # noqa: E402
 import google_sync  # noqa: E402
 import onboarding  # noqa: E402
 import server  # noqa: E402
@@ -50,6 +51,107 @@ import storage  # noqa: E402
 from scripts import gtasks_cli  # noqa: E402
 
 UTC = dt.timezone.utc
+
+
+class CardWriteTests(unittest.TestCase):
+    def test_raw_shared_description_cannot_bypass_confirmation(self):
+        with patch.object(google_oauth, "call", return_value={
+            "id": "E", "etag": "v1", "attendees": [{"self": False}], "description": "old",
+        }) as api:
+            _, applied, conflicts = write_source_fields("event", "E", "C", {"notes": "new"}, {"notes": "old"})
+        self.assertEqual(applied, [])
+        self.assertEqual(conflicts["description"]["reason"], "shared_notes")
+        api.assert_called_once()
+
+    def test_patch_replaces_all_legacy_copies_of_a_note_section(self):
+        note = "Original\n  [进展]\n- stale\n[目标] keep\n[进展]\n- also stale"
+        self.assertEqual(patch_note_fields(note, {"progress": ["new"]}), "Original\n[进展]\n- new\n[目标] keep")
+
+    def test_editing_background_replaces_the_freeform_prefix(self):
+        note = "Old background\n\n[进展]\n- existing"
+        patched = patch_note_fields(note, {"background": "Replacement"})
+        self.assertEqual(storage.parse_structured_notes(patched)["background"], "Replacement")
+        self.assertIn("[进展]\n- existing", patched)
+
+    def test_category_edit_does_not_stage_any_remote_write(self):
+        before = {"name": "Planning", "linked_source": {"kind": "event", "container_id": "C", "item_id": "E"}}
+        card = {**before, "category": "work", "linked_source": dict(before["linked_source"])}
+        self.assertFalse(stage_card_source_write(card, before))
+
+    def test_conflicting_goal_preserves_google_text_and_independent_progress_syncs(self):
+        raw = "Google introduction\n\n[目标] remote goal\n[进展]\n- old"
+        source = {
+            "kind": "event", "container_id": "C", "item_id": "E", "pending_fields": {
+                "goal": {"base": "old goal", "value": "local goal"},
+                "progress": {"base": ["old"], "value": ["old", "new"]},
+            },
+        }
+        patched = "Google introduction\n\n[目标] remote goal\n[进展]\n- old\n- new"
+        with patch.object(google_oauth, "call", side_effect=[
+                {"id": "E", "etag": "v1", "description": raw},
+                {"id": "E", "etag": "v2", "description": patched}]) as api:
+            _, acknowledged, conflicts = apply_card_source_write(source)
+        self.assertEqual(acknowledged, ["progress"])
+        self.assertEqual(conflicts, {"goal": {"google": "remote goal", "workbench": "local goal"}})
+        self.assertEqual(api.call_args, call("calendar", "PATCH", "/calendars/C/events/E",
+                                           payload={"description": patched}, if_match="v1"))
+
+    def test_readback_acknowledges_a_previously_submitted_update(self):
+        source = {"kind": "task", "container_id": "L", "item_id": "T",
+                  "pending_fields": {"status": {"base": "completed", "value": "needsAction"}}}
+        with patch.object(google_oauth, "call", return_value={"id": "T", "status": "needsAction"}) as api:
+            _, acknowledged, conflicts = apply_card_source_write(source)
+        api.assert_called_once_with("tasks", "GET", "/lists/L/tasks/T")
+        self.assertEqual((acknowledged, conflicts), (["status"], {}))
+
+    def test_shared_event_requires_confirmation_before_writing_card_notes(self):
+        source = {"kind": "event", "container_id": "C", "item_id": "E",
+                  "pending_fields": {"goal": {"base": "", "value": "private card information"}}}
+        with patch.object(google_oauth, "call", return_value={"id": "E", "attendees": [{"self": False}]}) as api:
+            _, acknowledged, conflicts = apply_card_source_write(source)
+        api.assert_called_once_with("calendar", "GET", "/calendars/C/events/E")
+        self.assertEqual(acknowledged, [])
+        self.assertEqual(conflicts["goal"]["reason"], "shared_notes")
+
+
+class DriveFieldSyncTests(unittest.TestCase):
+    def test_remote_deletion_keeps_unpublished_local_edits_until_choice(self):
+        baseline = {"projects": [{"id": "P", "name": "Before"}]}
+        local = {"projects": [{"id": "P", "name": "Local edit"}]}
+        remote = {"projects": [], "deleted_projects": {"P": dt.datetime.now(UTC).isoformat()}}
+        merged, count = google_sync._merge_drive_card_snapshot(local, remote, baseline)
+        self.assertEqual(count, 1)
+        self.assertEqual(merged["projects"][0]["name"], "Local edit")
+        self.assertNotIn("P", merged["deleted_projects"])
+        again, count = google_sync._merge_drive_card_snapshot(merged, remote, baseline)
+        self.assertEqual(count, 1)
+        self.assertEqual(again["projects"][0]["drive_conflicts"]["deletion"]["deleted_by"], "google")
+
+    def test_independent_fields_merge_and_concurrent_goal_is_retained(self):
+        baseline = {"projects": [{"id": "P", "name": "Before", "goal": "Initial", "background": "Old"}]}
+        local = {"projects": [{"id": "P", "name": "Renamed", "goal": "Local", "background": "Old",
+                               "workspace_dir": "C:/Private/Work"}]}
+        remote = {"projects": [{"id": "P", "name": "Before", "goal": "Remote", "background": "New"}]}
+        merged, count = google_sync._merge_drive_card_snapshot(local, remote, baseline)
+        card = merged["projects"][0]
+        self.assertEqual(count, 1)
+        self.assertEqual((card["name"], card["goal"], card["background"]), ("Renamed", "Local", "New"))
+        self.assertEqual(card["drive_conflicts"]["goal"]["google"], "Remote")
+        self.assertEqual(card["workspace_dir"], "C:/Private/Work")
+        self.assertNotIn("workspace_dir", google_sync._drive_shareable_snapshot(merged)["projects"][0])
+
+    def test_missing_drive_version_never_submits_an_update(self):
+        with temp_directory() as root:
+            path = _write_json(root / "ACTIVE_PROJECTS.json", {"projects": [{"id": "P", "name": "Local"}]})
+            with (
+                patch.multiple(google_sync, TEST_MODE=False, PROJECTS_JSON=path, PROJECTS_MD=root / "cards.md",
+                               get_gdrive_bin=lambda: "drive", uses_google_oauth=lambda: True),
+                patch.object(google_sync, "_drive_project_id", return_value="file"),
+                patch.object(google_oauth, "call", return_value=(b'{"projects":[]}', "")) as api,
+            ):
+                result = google_sync.reconcile_drive_cards(upload=True)
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual([request.args[:2] for request in api.call_args_list], [("drive", "GET")])
 
 
 def _write_json(path: Path, data: dict) -> Path:
@@ -749,6 +851,40 @@ class OverviewSyncTests(unittest.TestCase):
         card.update(overrides)
         return card
 
+    def test_source_category_uses_workbench_ids_and_scopes_overrides_to_container(self):
+        categories = [{"id": "work", "name": "工作"}, {"id": "study", "name": "学习"}]
+        events = [
+            {"id": "same", "cal_id": "first", "cal_name": "Google-only", "category": "obsolete"},
+            {"id": "same", "cal_id": "second", "cal_name": "Google-only"},
+            {"id": "unmapped", "cal_id": "other", "cal_name": "Other Calendar"},
+        ]
+        tasks = [{"id": "local", "local": True, "category": "work"}]
+        with patch.object(server, "PROJECTS_JSON", self.projects):
+            _write_json(server.source_category_path(), {
+                server.import_source_key("event", "same", "first", False): "study",
+            })
+            server.project_source_categories(events, tasks, [], categories, {"event:second": "work"})
+        self.assertEqual([row["category"] for row in events + tasks], ["study", "work", "", "work"])
+        self.assertEqual(events[0]["cal_name"], "Google-only")
+        self.assertIsNone(events[1]["category_override"])
+
+    def test_pending_legacy_schedule_builds_a_baseline_without_losing_its_edit(self):
+        path = self.root / "local_schedules.json"
+        with patch.object(server, "LOCAL_SCHEDULES_JSON", path):
+            server.save_local_schedules([{
+                "id": "local-1", "kind": "task", "name": "Pending local edit",
+                "updated_at": "2031-04-05T00:00:00Z", "pending_push": True,
+                "remote": {"item_id": "T", "container_id": "L", "synced_at": "2031-04-04T00:00:00Z"},
+            }])
+            server.refresh_local_schedule_mirrors({("task", "L", "T"): {
+                "summary": "Old title", "updated": "2031-04-04T00:00:00Z",
+            }}, set(), set(), [])
+            row = server.load_local_schedules()[0]
+        self.assertTrue(row["remote_primary"])
+        self.assertTrue(row["pending_push"])
+        self.assertEqual(row["name"], "Pending local edit")
+        self.assertEqual(row["remote"]["fields"]["title"], "Old title")
+
     def _run(self, card, event, task=None, *, reconcile=True):
         _write_json(self.projects, {"version": "2.0", "categories": [
             {"id": "work", "name": "工作", "color": "#2563EB"}], "projects": [card]})
@@ -837,6 +973,21 @@ class OverviewSyncTests(unittest.TestCase):
         self.assertEqual(card["goal"], "本地目标")
         self.assertTrue(any("覆盖前的背景：远端背景" in item for item in card["completed"]))
         self.assertTrue(any("覆盖前的目标：远端目标" in item for item in card["completed"]))
+
+    def test_google_reopen_and_clear_notes_reach_the_linked_card(self):
+        card = self._card(status="done", completed=["old entry"], linked_source={
+            "kind": "task", "item_id": "t1", "container_id": "L1",
+            "remote_completed": True, "last_synced_at": 1.0,
+            "last_remote_notes": "[背景] 本地背景\n[目标] 本地目标\n[进展]\n- old entry",
+        })
+        view = self._run(card, None, {
+            "id": "t1", "list_id": "L1", "summary": card["name"], "status": "needsAction",
+            "notes": "", "updated": "2031-04-04T00:00:00Z",
+        })
+        updated = view["projects"][0]
+        self.assertEqual(updated["status"], "in_progress")
+        self.assertFalse(updated["linked_source"]["remote_completed"])
+        self.assertEqual((updated["background"], updated["goal"], updated["completed"]), ("", "", []))
 
     def test_task_due_date_and_completed_status_projection(self):
         card = self._card(linked_source={
@@ -1288,6 +1439,33 @@ class SourceBackReopenTests(unittest.TestCase):
         started, saved = self._run(fake_run)
         self.assertTrue(started)
         self.assertTrue(saved["linked_source"]["reopen_remote_pending"])
+
+    def test_oauth_pending_write_survives_failure_and_reads_back_on_retry(self):
+        card = self._card()
+        card["linked_source"]["pending_fields"] = {"status": {"base": "completed", "value": "needsAction"}}
+        _write_json(self.projects, {"projects": [card]})
+        with (
+            patch.multiple(google_sync, TEST_MODE=False, PROJECTS_JSON=self.projects,
+                           google_source_available=lambda _: True, uses_google_oauth=lambda: True,
+                           google_tasks_available=lambda: True, save_remote_cache_to_disk=lambda: None),
+            patch.object(google_sync.threading, "Thread", self.ImmediateThread),
+            patch.object(google_sync, "patch_google_cache_item_update"),
+            patch.object(google_oauth, "call", side_effect=[
+                {"id": "t1", "status": "completed", "etag": "v1"},
+                TimeoutError(),
+                {"id": "t1", "status": "needsAction", "etag": "v2"},
+            ]) as api,
+        ):
+            self.assertTrue(google_sync.sync_source_back_async(card))
+            disk = json.loads(self.projects.read_bytes())["projects"][0]["linked_source"]
+            self.assertIn("status", disk["pending_fields"])
+            self.assertTrue(disk["write_error"])
+            google_sync.retry_pending_card_sources()
+        disk = json.loads(self.projects.read_bytes())["projects"][0]["linked_source"]
+        self.assertEqual(disk["pending_fields"], {})
+        self.assertEqual(disk["write_error"], "")
+        self.assertFalse(disk["remote_completed"])
+        self.assertEqual([entry.args[1] for entry in api.call_args_list], ["GET", "PATCH", "GET"])
 
 
 if __name__ == "__main__":

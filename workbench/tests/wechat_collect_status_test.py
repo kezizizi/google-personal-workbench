@@ -152,28 +152,28 @@ class CollectionStatusTests(unittest.TestCase):
         self.assertFalse(self.inbox.exists())
         self.assertIsNone(runtime.status()["last_run"])
 
-    def test_collection_run_holds_archive_lock_through_scheduled_partial_follow_up(self):
+    def test_collection_run_holds_archive_lock_through_partial_follow_up(self):
         cfg = onboarding.wechat_config_path()
         payload = {"total_messages": 3, "errors_count": 1}
         collect = Mock(return_value=(1, json.dumps(payload), ""))
         observed = []
 
         def follow_up(data):
-            self.assertEqual(data, payload)
-            self.assertEqual(runtime.status()["active_runs"][0]["trigger"], "scheduled")
+            self.assertEqual(data, {**payload, "collection_partial": True})
+            trigger = runtime.status()["active_runs"][0]["trigger"]
             self.assertIsNone(runtime.acquire_archive_lock(self.inbox))
             contender = runtime.run_collection("cli", cfg, self.inbox, {}, collect)
             self.assertEqual(contender.code, 3)
-            observed.append(data)
+            observed.append(trigger)
 
         manual = runtime.run_collection("manual", cfg, self.inbox, {}, collect,
                                         follow_up=follow_up)
         self.assertTrue(manual.partial)
-        self.assertEqual(observed, [])
+        self.assertEqual(observed, ["manual"])
         result = runtime.run_collection("scheduled", cfg, self.inbox, {}, collect,
                                         follow_up=follow_up)
         self.assertEqual(result.code, 1)
-        self.assertEqual(observed, [payload])
+        self.assertEqual(observed, ["manual", "scheduled"])
         self.assertEqual(collect.call_count, 2)
         self.assertEqual([row["state"] for row in runtime.status()["recent_runs"]],
                          ["partial", "partial"])
@@ -395,8 +395,11 @@ class CollectionStatusTests(unittest.TestCase):
         def fetch(_cli, chat, *_args):
             return {"ok": True, "chat": chat, "count": 1, "messages": ["synthetic message"]}
 
-        def analyze(*_args):
-            return {"ok": True, "proposals": [{"summary": "Fixture task", "goal": "Send fixture"}]}
+        def analyze(*_args, **_kwargs):
+            return {"ok": True, "status": "success", "proposals": [{
+                "summary": "Fixture task", "goal": "Send fixture", "mode": "create",
+                "kind": "task", "evidence": "- synthetic message",
+            }]}
 
         apply = Mock(return_value={"results": [{"idx": 0, "inserted": True, "card": {"id": "fixture"}}]})
         bind = Mock(side_effect=lambda **kwargs: {"run_id": kwargs["run_id"], "attempted": 0})
@@ -441,8 +444,7 @@ class CollectionStatusTests(unittest.TestCase):
                 wechat_auto_apply.execute(analyzed, raw, apply)
             self.assertEqual(apply.call_count, 2)
             self.assertNotEqual(receipts[0]["run_id"], receipts[1]["run_id"])
-            self.assertNotEqual(receipts[0]["created"][0]["source_key"],
-                                receipts[1]["created"][0]["source_key"])
+            self.assertEqual([receipt["pending_count"] for receipt in receipts], [1, 1])
             for record in self.get_status()[1]["recent_runs"]:
                 self.assertEqual(len(record["artifact_paths"]), 5)
                 self.assertTrue(all(re.match(r"^\d{4}-\d{2}-\d{2}_\d{4}(?:-\d+)?_", path)
@@ -645,7 +647,7 @@ class CollectionStatusTests(unittest.TestCase):
               patch.object(wechat_auto_apply, "WECHAT_DIR", self.inbox),
               patch.object(wechat_auto_apply, "active_cards", return_value=[]),
               patch.object(collector, "fetch_chat_history", side_effect=fetch),
-              patch.object(llm_service, "_proposal_context", return_value=""),
+              patch.object(llm_service, "_proposal_context", return_value={}),
               patch.object(llm_service, "_proposal_prompt", side_effect=lambda _, __, chunk: chunk),
               patch.object(llm_service, "split_log_chunks", return_value=["first", "second"]),
               patch.object(llm_service, "_analyze_chunk", side_effect=analyze),
@@ -665,7 +667,7 @@ class CollectionStatusTests(unittest.TestCase):
             self.assertEqual(stages[name]["state"], "partial")
             self.assertEqual(stages[name]["progress"]["completed"], 2)
             self.assertEqual(stages[name]["progress"]["failed"], 1)
-        self.assertEqual(stages["apply"]["progress"]["total"], 0)
+        self.assertEqual(stages["apply"]["state"], "skipped")
         self.assertEqual(stages["brief"]["state"], "success")
         self.assertNotIn("SENSITIVE", json.dumps(status))
         self.assertNotIn(str(self.root), str(status))
@@ -783,11 +785,14 @@ class CollectionStatusTests(unittest.TestCase):
         began = threading.Event()
         proceed = threading.Event()
 
-        def analyze(_text, _label, *, progress):
+        def analyze(_text, _label, *, progress, progress_sources):
             progress(1, 2, 0)
             began.set()
             self.assertTrue(proceed.wait(3))
-            return {"ok": True, "status": "success", "proposals": [{"summary": "synthetic proposal"}]}
+            return {"ok": True, "status": "success", "proposals": [{
+                "summary": "synthetic proposal", "goal": "Submit the form", "evidence": "synthetic archive",
+                "mode": "create", "kind": "task",
+            }]}
 
         try:
             with patch.object(server, "analyze_text_to_proposals", side_effect=analyze):

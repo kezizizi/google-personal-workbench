@@ -373,7 +373,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
 
     def test_scheduled_partial_failure_advances_slot_and_follows_up(self):
         onboarding.update_settings(wechat=True, frequency="two_hours",
-                                   wechat_automation=True, wechat_schedule_slot="",
+                                   wechat_automation=False, wechat_schedule_slot="",
                                    brief_mode="daily")
         now = dt.datetime(2031, 5, 1, 10, 0, 0)
         follow_up = Mock()
@@ -381,7 +381,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         code = self.run_scheduled_fixture(now, follow_up, 1, partial)
 
         self.assertEqual(code, 1)
-        follow_up.assert_called_once_with(partial)
+        follow_up.assert_called_once_with({**partial, "collection_partial": True})
         preferences = onboarding.settings()
         self.assertEqual(preferences["wechat_schedule_slot"], "2031-05-01 10")
         record = preferences["wechat_last_schedule"]

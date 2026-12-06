@@ -14,8 +14,10 @@ export interface Source {
   id: string; summary: string; kind?: "event" | "task"; local?: boolean;
   date?: string; time?: string; raw_start?: string; raw_end?: string; due_date?: string; sort_ts?: string;
   end_at?: string; location?: string; description?: string; notes?: string; status?: string;
+  import_progress?: string[];
+  remote_conflict?: { fields?: Record<string, { google: unknown; workbench: unknown }> };
   cal_id?: string; cal_name?: string; list_id?: string; list_title?: string;
-  bound_project_id?: string | null; category?: string; imported?: boolean;
+  bound_project_id?: string | null; category?: string; category_override?: string | null; imported?: boolean;
 }
 export interface Step {
   id: string; text: string; owner: "human" | "agent"; status: "todo" | "in_progress" | "done";
@@ -27,7 +29,13 @@ export interface Project {
   id: string; name: string; category: string; status: string; owners?: string[];
   background?: string; goal?: string; completed?: string[]; blockers?: string[]; next_actions?: string[];
   attachments?: string[]; workspace_dir?: string; local_file_path?: string; deadline_at?: string;
-  linked_source?: { item_id: string; container_id: string; kind: string; local?: boolean; due_at?: string; end_at?: string; location?: string } | null;
+  attachment_bindings?: { file_id: string; name: string }[];
+  drive_conflicts?: Record<string, { google: unknown; workbench: unknown; google_missing: boolean; workbench_missing: boolean }>;
+  linked_source?: {
+    item_id: string; container_id: string; kind: string; local?: boolean; due_at?: string; end_at?: string; location?: string;
+    source_deleted?: boolean; calendar_event_deleted?: boolean; pending_fields?: Record<string, unknown>; write_error?: string;
+    write_conflicts?: Record<string, { google: string | string[]; workbench: string | string[]; reason?: string }>;
+  } | null;
   action_graph?: Graph;
 }
 export interface Agent {
@@ -52,9 +60,11 @@ export interface Overview {
 }
 export type LocalSkill = { name: string; description: string };
 export interface Setup {
+  google_containers?: { calendars: { id: string; name: string }[]; tasklists: { id: string; title: string }[] };
+  google_source_category_map?: Record<string, string>;
   settings: {
     complete?: boolean; wechat?: boolean; wechat_automation?: boolean; frequency?: string;
-    google_enabled?: boolean; drive_enabled?: boolean; schedule_mode?: string; time_zone?: string;
+    google_enabled?: boolean; drive_enabled?: boolean; drive_card_sync?: boolean; schedule_mode?: string; time_zone?: string;
     brief_mode?: string; brief_time?: string; assistants?: string[];
     tools?: string[]; custom_mode?: string; custom_hours?: number; custom_times?: number[];
     interval_hours?: number; fixed_times?: string[]; wechat_schedule_mode?: string;

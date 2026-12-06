@@ -174,11 +174,11 @@ class CollectionResult:
     def run_follow_up(self, trigger, callback):
         if callback is None:
             return
-        if trigger == "scheduled" and self.usable:
-            self.follow_up = callback(self.summary)
-        elif trigger == "manual" and self.code == 0:
+        if trigger in {"manual", "scheduled"} and self.usable:
             if self.parsed:
-                self.follow_up = callback(self.payload)
+                self.follow_up = callback({
+                    **self.summary, **({"collection_partial": True} if self.partial else {}),
+                })
             else:
                 complete("failed")
 

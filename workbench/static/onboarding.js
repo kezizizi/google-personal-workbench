@@ -1050,6 +1050,7 @@ async function openSettings(initialPanel = "messages") {
     url: settings.custom_api || "",
     model: settings.builtin_model || "",
     source: settings.message_source || (settings.wechat ? "wechat" : "manual"),
+    automation: settings.wechat_automation === true,
     frequency: settings.frequency || "morning_evening",
     customMode: settings.custom_mode || "hours",
     customHours: settings.custom_hours || 4,
@@ -1086,9 +1087,10 @@ async function openSettings(initialPanel = "messages") {
         <section class="paper-section drawer-section" id="settings-panel-messages">
           <h2>消息来源</h2>
           <div class="paper-two">
-            ${option("settings-source", "wechat", settingsDraft.source, "自动整理微信待办", "定时扫描微信消息，自动生成候选卡片与日报")}
+            ${option("settings-source", "wechat", settingsDraft.source, "采集微信消息", "采集后自动分析日程、待办和进展")}
             ${option("settings-source", "manual", settingsDraft.source, "先用手动建卡与粘贴", "不连微信，直接粘贴聊天记录让 AI 提取待办")}
           </div>
+          <label class="paper-field"><input id="settings-wechat-automation" type="checkbox" ${settingsDraft.automation ? "checked" : ""}>开启自动整理</label>
           <fieldset id="settings-frequency-options" ${settingsDraft.source === "wechat" ? "" : "hidden"}>
             <legend>采集频率</legend>
             <div class="paper-chips">${chips("settings-frequency", frequencies, settingsDraft.frequency)}</div>
@@ -1227,7 +1229,7 @@ ${googleForm}          <div class="settings-actions">
     try {
       const times = byId("settings-custom-times").value.split(",").map((item) => item.trim()).filter(Boolean);
       const saved = await request(preferencesEndpoint + "/messages", {
-        wechat: source === "wechat", frequency, automation: true,
+        wechat: source === "wechat", frequency, automation: source === "wechat" && byId("settings-wechat-automation").checked,
         custom_mode: settingsChecked("settings-custom-mode") || "hours",
         custom_hours: Number(byId("settings-custom-hours").value || 0),
         custom_times: times,

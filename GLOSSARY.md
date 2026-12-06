@@ -48,6 +48,9 @@ _Avoid_: Google plugin, gcal wrapper, gtasks wrapper
 **Google Schedule Source Write**:
 A request to create or update a Schedule Source in Google Calendar or Tasks. Acknowledgment identifies the written item. A rejected write can be retried through its original workflow, while an unknown outcome requires checking the original Google destination before another attempt.
 
+**Google Source Conflict**:
+A field on a linked Action Card whose Workbench and Google values both changed from the last known value. The user can keep either value before synchronization of that field resumes.
+
 **Profile**:
 The single `public` runtime shared by source checkouts and packaged installations. User capabilities are selected by configuration in the Data Dir.
 _Avoid_: Flavor, build type
@@ -206,6 +209,14 @@ _Avoid_: Collection job, sync run, scrape
 **WeChat Archive Analysis**
 
 A request to generate proposals from a saved normal archive. It uses the existing archive and leaves the collection watermark unchanged.
+
+**Automatic Organization** (自动整理)
+
+The setting that allows proposals from a complete WeChat Collection Run to be applied without individual review. A workbench collection with eligible messages triggers analysis in either setting.
+
+**Progress Target** (进展目标)
+
+An active Action Card or an unboarded Schedule Source to which the user or Automatic Organization can append a new progress entry. Progress recorded on an unboarded source is visible in the workbench and follows the source when the user promotes it.
 
 **Archive-only WeChat Session**
 

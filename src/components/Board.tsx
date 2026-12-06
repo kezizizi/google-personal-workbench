@@ -371,9 +371,9 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
                 <Badge tone={overdue ? "clay" : isTask ? "amber" : "sage"} className="px-1.5 py-0 text-[10px]">
                   {overdue ? "已逾期" : isTask ? "待办" : "活动"}
                 </Badge>
-                <span className="text-muted-foreground">{source.imported || source.category
-                  ? overview.categories.find(category => category.id === source.category)?.name || "工作台"
-                  : source.local ? "本地" : source.cal_name || source.list_title || "Google"}</span>
+                <span className="text-muted-foreground">
+                  {overview.categories.find(category => category.id === source.category)?.name || "未分类"}
+                </span>
                 {time && <span className="tabular-nums text-muted-foreground">{time}</span>}
                 {source.location && <span className="inline-flex items-center gap-0.5 truncate text-muted-foreground"><MapPin className="size-3 shrink-0" />{source.location}</span>}
               </span>
