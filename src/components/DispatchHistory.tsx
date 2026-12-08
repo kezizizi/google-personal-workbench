@@ -32,8 +32,10 @@ const dispatchStates: Record<string, string> = {
 };
 
 function LogText({ label, children }: { label: string; children: ReactNode }) {
-  return <pre tabIndex={0} aria-label={label}
-    className="max-h-[calc(12*1.625em+1.5rem)] min-w-0 overflow-auto whitespace-pre-wrap rounded-input bg-secondary p-3 text-xs leading-relaxed [overflow-wrap:anywhere]">{children}</pre>;
+  return <div className="min-w-0 rounded-input bg-secondary p-3">
+    <pre tabIndex={0} aria-label={label}
+      className="max-h-[19.5em] overflow-auto whitespace-pre-wrap text-xs leading-relaxed [overflow-wrap:anywhere]">{children}</pre>
+  </div>;
 }
 
 function DispatchLog({ projectId, item }: { projectId: string; item: DispatchRecord }) {
