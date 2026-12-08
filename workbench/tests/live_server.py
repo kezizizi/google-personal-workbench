@@ -14,11 +14,13 @@ from unittest.mock import patch
 from workspace_temp import temp_directory
 
 ROOT = Path(__file__).resolve().parents[2]
+with patch.object(sys, "path", [str(ROOT / "workbench"), *sys.path]):
+    from runtime_environment import test_data_root
 
 
 @contextmanager
 def isolated_test_port():
-    test_root = ROOT / ".workbench-test"
+    test_root = test_data_root(ROOT)
     if test_root.resolve() != test_root:
         raise RuntimeError(f"Unsafe test data root: {test_root}")
     for port in random.sample(range(20000, 49000), 30):

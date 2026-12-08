@@ -258,10 +258,8 @@ class Batch1Tests(unittest.TestCase):
                     self.assertEqual(response["model_used"], "MockModel" if accepted else "")
                     self.assertEqual(bool(response["notice"]), not accepted)
 
-    def test_node_updates_and_handoff_save_non_clobbering(self):
+    def test_node_updates_do_not_clobber_other_steps(self):
         import action_graph
-        import server
-        from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
         graph = {
             "version": 1,
@@ -276,37 +274,6 @@ class Batch1Tests(unittest.TestCase):
         self.assertEqual(by_id["N1"]["status"], "done")
         self.assertEqual(by_id["N2"]["status"], "todo")
         self.assertEqual(by_id["N2"]["blocker"], "existing blk")
-
-        handler = Mock(spec=server.WorkbenchHandler)
-        handler.handle_project_upsert_silent.side_effect = (
-            lambda *a, **kw: server.WorkbenchHandler.handle_project_upsert_silent(handler, *a, **kw)
-        )
-        with temp_directory() as tmp:
-            tpath = Path(tmp)
-            pjson = tpath / "ACTIVE_PROJECTS.json"
-            pmd = tpath / "ACTIVE_PROJECTS.md"
-            hdir = tpath / "handoff"
-            pjson.write_text(json.dumps({"projects": [{
-                "id": "P-HO", "name": "HO", "status": "in_progress",
-                "action_graph": graph, "next_actions": ["step 1", "step 2"], "blockers": ["existing blk"],
-            }]}), encoding="utf-8")
-            with patch_server_multiple(
-                PROJECTS_JSON=pjson, PROJECTS_MD=pmd, HANDOFF_DIR=hdir,
-                TEST_MODE=True, get_gdrive_bin=lambda: None, sync_projects_to_drive_async=lambda: None,
-            ):
-                server.WorkbenchHandler.handle_handoff_save(handler, {
-                    "project_id": "P-HO",
-                    "agent": "Codex",
-                    "content": "- 本次进展：完成 step 1\n- 下一步：继续 step 2\n- 卡点：暂无",
-                })
-                code, resp = handler.send_json.call_args.args
-                self.assertEqual(code, 200)
-                self.assertTrue(Path(resp["file"]).is_file())
-                saved = json.loads(pjson.read_text(encoding="utf-8"))["projects"][0]
-                self.assertEqual(saved["status"], "needs_verification")
-                saved_nodes = {n["id"]: n for n in saved["action_graph"]["nodes"]}
-                self.assertEqual(saved_nodes["N1"]["status"], "todo")
-                self.assertEqual(saved_nodes["N2"]["blocker"], "existing blk")
 
     def test_non_windows_credential_fallback(self):
         import onboarding

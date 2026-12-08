@@ -294,7 +294,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         proc = Mock(returncode=0, stdout="[]", stderr="")
         onboarding.update_settings(wechat=True)
         with patch.dict(onboarding.os.environ, dirty, clear=False), \
-                patch.object(collector, "run_process_tree", return_value=proc) as run:
+                patch("wechat_collect_query.run_process_tree", return_value=proc) as run:
             onboarding.collect_wechat(allow_in_test=True, no_advance=True)
 
         self.assertTrue(run.called)

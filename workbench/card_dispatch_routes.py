@@ -4,24 +4,15 @@ from __future__ import annotations
 
 import json
 import re
-import time
 import urllib.parse
-import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from config import (
     ALLOWED_AGENTS,
-    HANDOFF_DIR,
     PROJECTS_JSON,
-    PROJECTS_MD,
-    STATE_LOCK,
     TEST_MODE,
     channel_blocked_skills,
-    uses_google_oauth,
-    workbench_now,
 )
-from google_sync import sync_source_back_async
-from google_card_sync import stage_card_source_write
 from llm_service import (
     build_fallback_dispatch_prompt,
     build_scoped_dispatch_context,
@@ -34,18 +25,12 @@ from llm_service import (
 from dispatch_adapters import dispatch_unified, get_adapters_snapshot, read_dispatch_status
 from dispatch_history import read_dispatch_history, record_dispatch_history
 from storage import (
-    atomic_write_json,
-    atomic_write_text,
-    format_structured_notes,
     load_all_attachments,
     load_json,
     load_local_skills,
-    render_projects_markdown,
     resolve_selected_attachments,
 )
-from action_graph import append_handoff_to_card
 from agent_catalog import canonical_agent_name
-from google_oauth import linked as google_oauth_linked
 import onboarding
 from dispatch_routes import _dispatch_runtime
 
@@ -328,94 +313,3 @@ class CardDispatchRoutes:
             sync_drive=bool(body.get("sync_drive", True)),
         )
         self.send_json(200, {"ok": True, "item": rec})
-
-    def handle_handoff_save(self, body: Dict[str, Any]) -> None:
-        pid = body.get("project_id", "GENERAL")
-        if not isinstance(pid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pid):
-            self.send_json(400, {"error": "Invalid project_id."})
-            return
-        agent = (body.get("agent") or "External").strip()
-        content = (body.get("content") or "").strip()
-        append_progress = bool(body.get("append_progress", True))
-        if not content:
-            self.send_json(400, {"error": "content is required"})
-            return
-        HANDOFF_DIR.mkdir(parents=True, exist_ok=True)
-        stamp = workbench_now().strftime("%Y-%m-%d_%H%M%S")
-        safe_agent = re.sub(r"[^A-Za-z0-9_-]", "", agent) or "Agent"
-        handoff_root = HANDOFF_DIR.resolve()
-        if any(card.get("id") == pid and card.get("local_card_only")
-               for card in load_json(PROJECTS_JSON).get("projects", [])):
-            handoff_root /= "local-only"
-            handoff_root.mkdir(exist_ok=True)
-        fpath = (handoff_root / f"{stamp}_{uuid.uuid4().hex[:6]}_{pid}_{safe_agent}.md").resolve()
-        if not fpath.is_relative_to(handoff_root):
-            self.send_json(400, {"error": "Invalid handoff path."})
-            return
-        fpath.write_text(f"# \u5916\u90e8 Agent \u56de\u586b\u5f52\u6863\uff5c{pid}\uff08{agent}\uff09\n\n> \u65f6\u95f4\uff1a{workbench_now().strftime('%Y-%m-%d %H:%M:%S')}\n\n{content}\n", encoding="utf-8")
-
-        upload_note = "仅本地保存；云端同步需显式确认"
-
-        if append_progress and pid != "GENERAL":
-            prog_m = re.search(r"-\s*本次进展[:：]\s*(.+)", content)
-            next_m = re.search(r"-\s*下一步[:：]\s*(.+)", content)
-            blk_m = re.search(r"-\s*卡点[:：]\s*(.+)", content)
-            progress_text = (
-                prog_m.group(1).strip()
-                if prog_m
-                else next((ln.strip("# >-").strip() for ln in content.splitlines() if ln.strip()), content[:80])
-            )
-            next_val = next_m.group(1).strip() if next_m else None
-            blk_val = blk_m.group(1).strip() if blk_m else None
-            self.handle_project_upsert_silent(
-                pid,
-                f"[{agent} 回填] {progress_text[:120]}",
-                next_action=next_val,
-                blocker=blk_val,
-            )
-
-        self.send_json(200, {"ok": True, "file": str(fpath), "drive": upload_note})
-
-    def handle_project_upsert_silent(
-        self,
-        pid: str,
-        progress_line: str,
-        next_action: Optional[str] = None,
-        blocker: Optional[str] = None,
-    ) -> None:
-        sync_source_target: Optional[Dict[str, Any]] = None
-        with STATE_LOCK:
-            doc = load_json(PROJECTS_JSON)
-            target = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
-            if target:
-                before = json.loads(json.dumps(target))
-                stamp = workbench_now().strftime("%m-%d %H:%M")
-                target.setdefault("completed", []).append(f"{stamp} {progress_line}")
-                if target.get("status") in {"in_progress", "pending", "blocked", "needs_decision"}:
-                    target["status"] = "needs_verification"
-                if next_action is not None or blocker is not None:
-                    append_handoff_to_card(target, next_action, blocker)
-                if isinstance(target.get("linked_source"), dict):
-                    ls = target["linked_source"]
-                    if not ls.get("local") and (uses_google_oauth() or google_oauth_linked()):
-                        if stage_card_source_write(target, before):
-                            sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
-                    else:
-                        eff_lp = (target.get("workspace_dir") or target.get("local_file_path") or "").strip()
-                        ls["last_remote_notes"] = format_structured_notes(
-                            target.get("background", ""),
-                            target.get("goal", ""),
-                            target.get("completed") or [],
-                            target.get("blockers") or [],
-                            local_file_path=eff_lp,
-                            always_include_local_path=bool(eff_lp),
-                        )
-                        ls["last_synced_at"] = time.time()
-                        sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
-                doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-                atomic_write_json(PROJECTS_JSON, doc)
-                atomic_write_text(PROJECTS_MD, render_projects_markdown(doc))
-        if sync_source_target:
-            target_source = sync_source_target.get("linked_source") if isinstance(sync_source_target, dict) else None
-            if not (isinstance(target_source, dict) and target_source.get("local")):
-                sync_source_back_async(sync_source_target)

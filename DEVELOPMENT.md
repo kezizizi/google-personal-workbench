@@ -1,6 +1,6 @@
 # 个人工作台内部开发手册
 
-源码与发行包共用同一个 `public` 运行时；能力由 `<Data Dir>/config/` 里的配置文件开启（默认离线）。`WORKBENCH_PROFILE` / `WORKBENCH_PRIVATE` / `WORKBENCH_COMMERCIAL` 只作为一次性迁移输入，不再选择档位、端口或功能。旧 `google_config.json` 的容器映射由 `config_kernel.migrate_legacy` 导入 `google.json`，迁移本身不会打开 Google，也不会上传旧数据。
+源码与发行包共用同一个 `public` 运行时；能力由 `<Data Dir>/config/` 里的配置文件开启（默认离线）。运行时从 `workbench/config.py` 加载配置。旧 `google_config.json` 的容器映射由 `config_migration.migrate_legacy` 导入 `google.json`，迁移本身不会打开 Google，也不会上传旧数据。
 
 Windows 发行包启动与 Google 配置见 [发行版使用说明](RELEASE_README.md)。运行 build_release.ps1 生成 dist/personal-workbench.zip。
 
@@ -247,7 +247,7 @@ python3.12 workbench/server.py
 测试模式**不设 `WORKBENCH_PORT` 时自动占用第一个空闲端口**（从 18766 起向后扫描 200 个）。启动行会打印实际地址与数据目录：
 
 ```text
-Personal Workbench running at http://127.0.0.1:18766/ (test, port=auto, data=...\.workbench-test\18766, proxy=direct)
+Personal Workbench running at http://127.0.0.1:18766/ (test, port=auto, data=...\personal-workbench-tests\<install-id>\18766, proxy=direct)
 ```
 
 于是多个 worktree 可以同时直接启动服务，各拿各的端口，不会互抢，也不会碰到正式实例的 19065。只有需要固定端口时才显式指定（该端口被占用时启动会直接报错退出，不会静默退化）：

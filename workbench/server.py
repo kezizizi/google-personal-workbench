@@ -235,7 +235,6 @@ POST_ROUTES: Dict[str, PostRoute] = {
                                     test_allowed=lambda body: body.get("channel") == "direct_chat"),
     "/api/dispatch/log": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_log(h, body), test_allowed=True),
     "/api/brief/refresh": PostRoute(lambda h, parsed, body: AssistantRoutes.handle_brief_refresh(h, body), test_allowed=True),
-    "/api/handoff/save": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_handoff_save(h, body)),
     "/api/attachments/bindings/apply": PostRoute(lambda h, parsed, body: AttachmentRoutes.handle_attachment_binding_apply(h, body),
                                                  test_allowed=True),
     "/api/attachments/bindings/rollback": PostRoute(

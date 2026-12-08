@@ -691,7 +691,7 @@ print("- 本次进展：answered")
         meta_path = self.manager.root / session_id / "meta.json"
         before = meta_path.stat().st_mtime_ns
         from artifact_discovery import diff_workspace_artifacts as discover_artifacts
-        with patch("session_manager.diff_workspace_artifacts", wraps=discover_artifacts) as discover:
+        with patch("session_process.diff_workspace_artifacts", wraps=discover_artifacts) as discover:
             time.sleep(0.4)
             discover.assert_not_called()
         self.assertEqual(meta_path.stat().st_mtime_ns, before)
@@ -799,7 +799,7 @@ print("- 本次进展：answered")
 
         applied = {"status": "applied", "reason": "", "ignored": [], "updated_nodes": []}
         script = "print('[回执｜完成]'); print('- 本次进展：完成核查')"
-        with patch.object(session_manager, "reconcile_dispatch_receipt", return_value=applied):
+        with patch("session_process.reconcile_dispatch_receipt", return_value=applied):
             session = self.manager.start_session(
                 "Codex", self.workspace, mode="headless", argv=[PYTHON, "-u", "-c", script],
                 project_id="P-RETRY", node_ids=[],
@@ -817,7 +817,7 @@ print("- 本次进展：answered")
             retried.append((project_id, receipt.get("progress")))
             return dict(applied)
 
-        with patch.object(session_manager, "reconcile_dispatch_receipt", side_effect=reconcile):
+        with patch("session_process.reconcile_dispatch_receipt", side_effect=reconcile):
             self.manager._observe(record, artifacts=False)
         # The parsed receipt was already persisted, but the failed reconciliation
         # is retried rather than staying failed forever.
@@ -832,7 +832,7 @@ print("- 本次进展：answered")
         child.read.side_effect = [b"session_id: native-orphan\n", OSError("read failed")]
         child.terminate.side_effect = OSError("access denied")
         with patch("session_manager.PtyProcess.spawn", return_value=child), \
-                patch("session_manager.process_identity", return_value="identity-4401"):
+                patch("session_process.process_identity", return_value="identity-4401"):
             session = self.manager.start_session(
                 "Example", self.workspace, argv=[PYTHON],
                 resume_argv=[PYTHON, "-u", "-c", "print('resumed')"],
@@ -894,7 +894,7 @@ print("- 本次进展：answered")
         child.read.side_effect = read
         child.terminate.side_effect = OSError("access denied")
         with patch("session_manager.PtyProcess.spawn", return_value=child), \
-                patch("session_manager.process_identity", return_value="identity-4402"):
+                patch("session_process.process_identity", return_value="identity-4402"):
             session = self.manager.start_session("Example", self.workspace, argv=[PYTHON])
         session_id = session["session_id"]
         release.set()
@@ -920,7 +920,7 @@ print("- 本次进展：answered")
         manager = SessionManager(self.root, idle_after=60, allow_test_processes=True)
         self.addCleanup(manager.shutdown)
         with patch("session_manager.PtyProcess.spawn", return_value=child), \
-                patch("session_manager.process_identity", return_value="identity-4242"):
+                patch("session_process.process_identity", return_value="identity-4242"):
             session = manager.start_session("Example", self.workspace, argv=[PYTHON])
         session_id = session["session_id"]
         with self.assertRaisesRegex(OSError, "access denied"):
