@@ -56,9 +56,9 @@ Google 返回的访问凭据（令牌）只保存在你本机的配置文件中�
 
 ## 六、联系方式
 
-如对本政策有疑问，请通过以下邮箱联系：
+如对本政策有疑问，请通过 GitHub Issues 联系：
 
-示例1
+<https://github.com/kezizizi/google-personal-workbench/issues>
 
 ## English summary
 
@@ -68,4 +68,4 @@ Data lives in two places: on your local disk, and — only when you turn on Driv
 
 WeChat archives are stored locally by default. If you enable original-message uploads in Message Sources and configure a Drive folder, Markdown archives of ordinary conversations can be uploaded to that folder. These archives may include conversation names, senders, timestamps, and unredacted message text. Archive-only conversations stay on your computer.
 
-There is no developer backend service: the developer cannot access your local data or your Drive files. Data is never shared, sold, or used for advertising. You can revoke access at any time from your Google Account permissions page. Contact: 示例1.
+There is no developer backend service: the developer cannot access your local data or your Drive files. Data is never shared, sold, or used for advertising. You can revoke access at any time from your Google Account permissions page. Contact: open an issue at <https://github.com/kezizizi/google-personal-workbench/issues>.

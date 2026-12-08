@@ -52,6 +52,8 @@ jobs:
             "wechat_archive_detail_test.py",
             "wechat_collect_status_test.py",
             "wechat_pipeline_review_test.py",
+            "wechat_rules_test.py",
+            "privacy_scan_test.py",
             "daily_brief_test.py",
             "feedback_19065_test.py"
           )
