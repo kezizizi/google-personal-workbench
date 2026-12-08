@@ -534,7 +534,8 @@ def run(artifact):
             if name == "config/wechat.example.json":
                 assert parsed["enabled"] is False and parsed["protected_subtrees"] == []
     with tempfile.TemporaryDirectory(prefix="workbench-portable-acceptance-") as tmp:
-        root = Path(tmp)
+        # The installed server reports the resolved data path, including on Windows.
+        root = Path(tmp).resolve()
         with zipfile.ZipFile(artifact) as archive:
             assert "data/" in archive.namelist()
             assert not any(name.startswith("data/") and name != "data/" for name in archive.namelist())
