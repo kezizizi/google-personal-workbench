@@ -1,7 +1,7 @@
-﻿import { useState } from "react";
+import { useState } from "react";
 import { ChevronDown, Square, Terminal as TerminalIcon } from "lucide-react";
 
-import { apiPost, resource } from "@/lib/api";
+import { api } from "@/lib/api";
 import { sessionStates, type Agent, type Project, type Session } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import { Badge, Button, Input } from "./ui/controls";
@@ -61,9 +61,8 @@ function SessionTile({ session, project, agent, open, terminal, reload }: {
       <Badge tone={session.state === "running" ? "sage" : session.state === "failed" ? "clay" : "neutral"}>{sessionStates[session.state] || session.state}</Badge>
       <span className="text-xs tabular-nums text-slate">第 {session.turn_index} 轮</span>
       {canClose && <Button variant="ghost" size="sm" className="ml-auto h-7 px-2 text-xs" disabled={action.busy} onClick={() => void action.run(async () => {
-        const base = resource("sessions", session.session_id);
-        try { await apiPost(base + "/close"); }
-        catch { await apiPost(base + "/cancel"); }
+        try { await api.closeSession(session.session_id); }
+        catch { await api.cancelSession(session.session_id); }
         toast("会话已关闭", "info");
         await reload();
       })}><Square className="size-3" />结束</Button>}
@@ -75,7 +74,7 @@ function SessionTile({ session, project, agent, open, terminal, reload }: {
     {resumable && <form className="flex gap-2" onSubmit={event => {
       event.preventDefault();
       void action.run(async () => {
-        await apiPost(resource("sessions", session.session_id) + "/continue", { prompt: prompt.trim() });
+        await api.continueSession(session.session_id, { prompt: prompt.trim() });
         setPrompt("");
         await reload();
       });

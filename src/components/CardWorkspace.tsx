@@ -1,9 +1,12 @@
+import { useCardGraph } from "@/hooks/useCardGraph";
+import type { AttachmentCandidate } from "@/lib/apiTypes";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Activity, AlertTriangle, Check, FileText, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type, X } from "lucide-react";
-import { apiGet, apiPost } from "@/lib/api";
-import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Graph, type Overview, type Project, type Session, type Wave } from "@/lib/model";
+import { api } from "@/lib/api";
+import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Overview, type Project, type Session, type Wave } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
-import { Dispatch, WavePanel } from "./Dispatch";
+import { Dispatch } from "./Dispatch";
+import { WavePanel } from "./WavePanel";
 import { DispatchHistory } from "./DispatchHistory";
 import { updateDispatchDraft, useDispatchDraft } from "@/lib/dispatchDrafts";
 import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea } from "./ui/controls";
@@ -23,10 +26,7 @@ function uploadData(file: File) {
     reader.readAsDataURL(file);
   });
 }
-type Candidate = {
-  filename: string; local_path: string; chat: string; sender: string; time: string;
-  size_bytes: number | null; bound_cards: string[]; exists: boolean;
-};
+
 type Draft = {
   name: string; category: string; status: string; background: string; goal: string; completed: string;
   blockers: string; workspace_dir: string; deadline_at: string; due_at: string; start_at: string; end_at: string; location: string;
@@ -44,7 +44,6 @@ const summary = [
   ["completed", "进展", TrendingUp],
   ["blockers", "卡点", AlertTriangle],
 ] as const;
-const emptyGraph: Graph = { version: 1, nodes: [], edges: [] };
 
 interface CardWorkspaceProps {
   card: Project; overview: Overview; sessions: Session[]; waves: Wave[]; terminal?: Session;
@@ -66,13 +65,11 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
   const hasDispatchDraft = controller || promptScope || objective.trim() || prompt.trim() || manualSkills.length > 0;
   const [view, setView] = useState(dispatchFirst || hasDispatchDraft ? "workspace" : "graph");
   const selectedAssistants = overview.agent_catalog.filter(agent => agent.settings_key && selectedAssistantKeys?.includes(agent.settings_key));
-  const [graph, setGraph] = useState<Graph>(card.action_graph || emptyGraph);
-  const [saving, setSaving] = useState(false);
-  const [graphError, setGraphError] = useState("");
+  const { graph, saving, graphError, saveGraph, waitForSave, ensureSaved } = useCardGraph(card, refresh);
   const [progress, setProgress] = useState("");
   const [progressOpen, setProgressOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [candidates, setCandidates] = useState<Candidate[] | null>(null);
+  const [candidates, setCandidates] = useState<AttachmentCandidate[] | null>(null);
   const [pickerQuery, setPickerQuery] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
@@ -80,10 +77,6 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [saveNotice, setSaveNotice] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
-  const graphQueue = useRef(Promise.resolve());
-  const graphFailed = useRef(false);
-  const graphRef = useRef(graph);
-  const graphRevision = useRef(0);
   const values = { ...draft, ...edited };
   const source = card.linked_source;
   const google = overview.google_capabilities;
@@ -95,45 +88,17 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
 
   useEffect(() => { setDraft(draftFrom(card)); }, [card]);
   useEffect(() => {
-    if (saving) return;
-    graphRef.current = card.action_graph || emptyGraph;
-    setGraph(graphRef.current);
-  }, [card.action_graph, saving]);
-  useEffect(() => {
     if (dispatchFirst) setView("workspace");
   }, [dispatchFirst]);
   useEffect(() => { if (currentSession) setView("workspace"); }, [currentSession?.session_id]);
 
-  function saveGraph(change: (graph: Graph) => Graph) {
-    const next = change(graphRef.current);
-    graphRef.current = next;
-    setGraph(next);
-    setSaving(true);
-    setGraphError("");
-    const revision = ++graphRevision.current;
-    graphQueue.current = graphQueue.current.then(async () => {
-      try {
-        await apiPost("/api/projects/upsert", { action: "update", id: card.id, action_graph: next });
-        graphFailed.current = false;
-        if (revision === graphRevision.current) setGraphError("");
-      } catch (error) {
-        graphFailed.current = true;
-        setGraphError(error instanceof Error ? error.message : String(error));
-      } finally {
-        if (revision === graphRevision.current) {
-          await refresh();
-          if (revision === graphRevision.current) setSaving(false);
-        }
-      }
-    });
-  }
   async function save(changes: Partial<Draft> = {}) {
-    await graphQueue.current;
+    await waitForSave();
     const delta = { ...edited, ...changes };
     if (!Object.keys(delta).length) return;
     if (delta.name !== undefined && !delta.name.trim()) throw new Error("请输入行动卡标题。");
     const { completed, blockers, ...fields } = delta;
-    await apiPost("/api/projects/upsert", { action: "update", id: card.id, ...fields,
+    await api.saveProject({ action: "update", id: card.id, ...fields,
       ...(completed !== undefined && { completed: lines(completed) }),
       ...(blockers !== undefined && { blockers: lines(blockers) }),
     });
@@ -142,13 +107,12 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
     setSaveNotice("已保存");
   }
   async function beforeDispatch() {
-    await graphQueue.current;
-    if (graphFailed.current) throw new Error("步骤保存失败，请先修正步骤再派单。");
+    await ensureSaved();
     await save();
   }
   async function link(files: { local_path: string; filename?: string }[]) {
     if (!files.length) return;
-    await apiPost("/api/attachments/link-local", { project_id: card.id, files });
+    await api.linkAttachments({ project_id: card.id, files });
     setLocalPath("");
     await refresh();
   }
@@ -182,8 +146,8 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
         <form className="flex min-w-0 items-center gap-2" onSubmit={event => {
           event.preventDefault();
           void action.run(async () => {
-            await graphQueue.current;
-            await apiPost("/api/projects/upsert", { action: "update", id: card.id, add_progress: progress.trim() });
+            await waitForSave();
+            await api.saveProject({ action: "update", id: card.id, add_progress: progress.trim() });
             setProgress("");
             await refresh();
             setSaveNotice("进展已记录");
@@ -240,7 +204,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
           setWorkspaceNotice("");
           setWorkspaceError("");
-          const result = await apiPost<{ ok?: boolean; path?: string; error?: string }>("/api/system/pick-folder");
+          const result = await api.pickFolder();
           if (!result.path) {
             if (result.error) {
               setWorkspaceError(result.error);
@@ -251,7 +215,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
             return;
           }
           set("workspace_dir", result.path);
-          await apiPost("/api/projects/upsert", { action: "update", id: card.id, workspace_dir: result.path });
+          await api.saveProject({ action: "update", id: card.id, workspace_dir: result.path });
           await refresh();
           setWorkspaceNotice(`已绑定工作区：${result.path}`);
           toast("工作区路径已保存");
@@ -259,7 +223,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
         <Button size="sm" variant="secondary" disabled={action.busy || !values.workspace_dir.trim()} onClick={() => void action.run(async () => {
           setWorkspaceNotice("");
           setWorkspaceError("");
-          await apiPost("/api/system/open-path", { path: values.workspace_dir.trim() });
+          await api.openPath({ path: values.workspace_dir.trim() });
           toast("已打开工作区目录", "info");
         }, "workspace")}>打开工作区</Button>
       </div>
@@ -305,20 +269,20 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => fileInput.current?.click()}><Plus className="size-4" />上传附件</Button>
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
-          const result = await apiPost<{ files?: { local_path: string; filename?: string }[] }>("/api/system/pick-files");
+          const result = await api.pickFiles();
           await link(result.files || []);
         })}>选择本地原件</Button>
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
           setPicked(new Set());
           setPickerQuery("");
           setPickerOpen(true);
-          if (!candidates) setCandidates((await apiGet<{ candidates: Candidate[] }>("/api/attachments/candidates")).candidates);
+          if (!candidates) setCandidates((await api.attachmentCandidates()).candidates);
         })}>从微信原件中选择</Button>
         <Input ref={fileInput} type="file" className="hidden" aria-label="选择上传附件" onChange={event => {
           const file = event.target.files?.[0];
           event.target.value = "";
           if (file) void action.run(async () => {
-            await apiPost("/api/attachments/upload", { project_id: card.id, filename: file.name, content_base64: await uploadData(file) });
+            await api.uploadAttachment({ project_id: card.id, filename: file.name, content_base64: await uploadData(file) });
             await refresh();
           });
         }} />
@@ -328,7 +292,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
         <Button size="sm" variant="secondary" disabled={action.busy || !localPath.trim()} onClick={() => void action.run(() => link([{ local_path: localPath.trim() }]))}>绑定本地文件</Button>
       </div>
       {card.attachments?.map(path => <Button key={path} size="sm" variant="ghost" className="h-auto justify-start whitespace-normal break-all text-left" onClick={() => void action.run(async () => {
-        await apiPost("/api/system/open-path", { path });
+        await api.openPath({ path });
       })}>{path}</Button>)}
       {!!card.attachment_bindings?.length && <ul className="grid gap-1 text-sm">
         {card.attachment_bindings.map(file => <li key={file.file_id}>
@@ -348,7 +312,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
       <div className="flex flex-wrap gap-2">
         {(["google", "workbench"] as const).map(choice => <Button type="button" size="sm" variant="secondary"
           disabled={action.busy} key={choice} onClick={() => void action.run(async () => {
-            await apiPost("/api/source/conflict", { id: card.id, field, conflict, choice });
+            await api.resolveSourceConflict({ id: card.id, field, conflict, choice });
             await refresh();
           }, "conflict")}>{action.operation === "conflict" ? "正在处理…" : choice === "google" ? "保留 Google" : conflict.reason === "shared_notes" ? "确认写入共享活动" : "保留工作台"}</Button>)}
       </div>
@@ -362,7 +326,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
       <div className="flex flex-wrap gap-2">
         {(["google", "workbench"] as const).map(choice => <Button type="button" size="sm" variant="secondary"
           disabled={action.busy} key={choice} onClick={() => void action.run(async () => {
-            await apiPost("/api/source/conflict", { id: card.id, field, conflict, choice, channel: "drive" });
+            await api.resolveSourceConflict({ id: card.id, field, conflict, choice, channel: "drive" });
             await refresh();
           }, "conflict")}>{action.operation === "conflict" ? "正在处理…" : choice === "google" ? "保留 Drive" : "保留工作台"}</Button>)}
       </div>
@@ -370,7 +334,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
     {(action.error || saveNotice) && <Notice error={!!action.error}>{action.error || saveNotice}</Notice>}
     <footer className="flex flex-wrap items-center justify-end gap-2">
       {card.linked_source && <Button variant="ghost" disabled={action.busy} onClick={() => void action.run(async () => {
-        await apiPost("/api/projects/upsert", { action: "unlink_source", id: card.id });
+        await api.saveProject({ action: "unlink_source", id: card.id });
         await refresh();
         close();
       })}>取消上板</Button>}
@@ -387,7 +351,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
       {action.error && <Notice error>{action.error}</Notice>}
       <div className="mt-3 flex justify-end gap-2"><Button variant="ghost" onClick={() => setDeleteConfirm(false)}>取消</Button>
         <Button disabled={action.busy} onClick={() => void action.run(async () => {
-          await apiPost("/api/projects/upsert", { action: "delete", id: card.id, ...(deleteRemote && source ? {
+          await api.saveProject({ action: "delete", id: card.id, ...(deleteRemote && source ? {
             delete_google_source: true, google_source: [source.kind, source.item_id, source.container_id],
           } : { force_local_only: true }) });
           await refresh();

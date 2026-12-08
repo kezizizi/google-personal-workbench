@@ -1,7 +1,7 @@
-﻿import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Maximize2, Minimize2, Send, Square, Terminal as TerminalIcon } from "lucide-react";
 import { Terminal as Emulator } from "@xterm/headless";
-import { apiPost, openSocket, resource } from "@/lib/api";
+import { api } from "@/lib/api";
 import { sessionStates, type Session } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import { Badge, Button, Checkbox, Input, ScrollArea } from "./ui/controls";
@@ -10,7 +10,6 @@ import { Notice, useAction } from "./shared";
 
 export default function SessionTerminal({ session, projectId, reload }: { session: Session; projectId?: string; reload: () => Promise<void> }) {
   const action = useAction();
-  const path = resource("sessions", session.session_id);
   const viewport = useRef<HTMLPreElement>(null);
   const socketRef = useRef<WebSocket>(null);
   const [screen, setScreen] = useState("");
@@ -37,7 +36,7 @@ export default function SessionTerminal({ session, projectId, reload }: { sessio
     const connect = () => {
       terminal.reset();
       offset = undefined;
-      socket = openSocket(`/ws/sessions/${encodeURIComponent(session.session_id)}?replay=1`);
+      socket = api.terminalSocket(session.session_id);
       socketRef.current = socket;
       socket.onopen = () => {
         setConnected(true);
@@ -75,12 +74,12 @@ export default function SessionTerminal({ session, projectId, reload }: { sessio
   }, [session.session_id, active]);
   useEffect(() => { if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight; }, [screen]);
   const send = (data: string) => action.run(async () => {
-    await apiPost(path + "/input", { data });
+    await api.sendSessionInput(session.session_id, { data });
     setInput("");
   });
   const closeSession = () => action.run(async () => {
-    try { await apiPost(path + "/close"); }
-    catch { await apiPost(path + "/cancel"); }
+    try { await api.closeSession(session.session_id); }
+    catch { await api.cancelSession(session.session_id); }
     toast("会话已结束", "info");
     await reload();
   });
@@ -113,7 +112,7 @@ export default function SessionTerminal({ session, projectId, reload }: { sessio
         checked={paths.includes(artifact.path)} onChange={checked => setPaths(current => checked ? [...current, artifact.path] : current.filter(path => path !== artifact.path))} />)}</ScrollArea>
       {(projectId || session.project_id) && <Button className="justify-self-start" size="sm" disabled={action.busy || !paths.length}
         onClick={() => void action.run(async () => {
-          await apiPost(path + "/artifacts/attach", { paths, project_id: projectId || session.project_id });
+          await api.attachSessionArtifacts(session.session_id, { paths, project_id: projectId || session.project_id });
           setPaths([]);
           toast("已绑定所选产物");
           await reload();

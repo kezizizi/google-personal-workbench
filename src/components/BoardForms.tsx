@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { X } from "lucide-react";
-import { apiPost } from "@/lib/api";
+import { api } from "@/lib/api";
 import { CATEGORY_COLORS, CATEGORY_ICONS } from "@/lib/icons";
 import { cardStates, scheduleDateTime, type Category, type Source } from "@/lib/model";
 import { cn } from "@/lib/utils";
@@ -68,7 +68,7 @@ export function NewCardForm({ categories, initial, done }: { categories: Categor
   return <form className="grid gap-3" onSubmit={event => {
     event.preventDefault();
     void action.run(async () => {
-      const result = await apiPost<{ id: string }>("/api/projects/upsert", {
+      const result = await api.saveProject({
         action: "create", id: key, name: name.trim(), category, status, goal: goal.trim(),
       });
       toast("行动卡已创建");
@@ -101,7 +101,7 @@ export function CategoryForm({ categories, done }: { categories: Category[]; don
   return <form className="grid gap-3" onSubmit={event => {
     event.preventDefault();
     void action.run(async () => {
-      await apiPost("/api/categories/upsert", { action: selected ? "rename" : "create", id: selected || undefined, name: name.trim(), icon, color });
+      await api.saveCategory({ action: selected ? "rename" : "create", id: selected || undefined, name: name.trim(), icon, color });
       toast(selected ? "分类已更新" : "分类已添加");
       await done();
     });
@@ -150,7 +150,7 @@ export function CategoryForm({ categories, done }: { categories: Category[]; don
     <div className="flex justify-end gap-2">
       {selected && <Button variant="ghost" disabled={action.busy} onClick={() => {
         if (!confirm) { setConfirm(true); return; }
-        void action.run(async () => { await apiPost("/api/categories/upsert", { action: "delete", id: selected }); toast("分类已删除"); await done(); });
+        void action.run(async () => { await api.saveCategory({ action: "delete", id: selected }); toast("分类已删除"); await done(); });
       }}>{confirm ? "确认删除分类" : "删除分类"}</Button>}
       <Button type="submit" disabled={action.busy || !name.trim()}>{action.busy ? "保存中…" : selected ? "保存分类" : "添加分类"}</Button>
     </div>
@@ -188,7 +188,7 @@ export function ScheduleForm({ source, categories, googleAllowed, timeZone, done
     }
     const values = { kind, name: name.trim(), category, location, start_at: startValue, end_at: kind === "event" ? endValue : "",
       deadline_at: start.slice(0, 10), background: notes };
-    if (!google) await apiPost("/api/local-schedules/upsert", { ...values, action: source ? "update" : "create", id: source?.id || key,
+    if (!google) await api.saveLocalSchedule({ ...values, action: source ? "update" : "create", id: source?.id || key,
       bound_project_id: source?.bound_project_id || undefined, ...(source && { notes }) });
     else if (source) {
       const titleBefore = source.summary || "";
@@ -208,13 +208,13 @@ export function ScheduleForm({ source, categories, googleAllowed, timeZone, done
       };
       const confirmNotes = kind === "event" && edits.notes !== undefined;
       if (confirmNotes && !window.confirm("Google 活动的参与者可能看到备注。确认提交这次修改？")) return;
-      if (Object.keys(edits).length) await apiPost("/api/source/update", {
+      if (Object.keys(edits).length) await api.updateSource({
         ...ids, ...edits, confirm_notes: confirmNotes, base: { title: titleBefore, notes: notesBefore, due_at: dueBefore,
           start_at: startRaw, end_at: endRaw, location: locationBefore },
       });
     }
     else {
-      const result = await apiPost<{ google?: boolean; warning?: string; error?: string }>("/api/schedules/create", { ...values, client_key: key });
+      const result = await api.createSchedule({ ...values, client_key: key });
       if (!result.google) throw new Error(result.warning || result.error || "日程已保存到本机，Google 写入状态请在日程列表核对。");
     }
     toast(source ? "日程已更新" : "日程已创建");
@@ -263,7 +263,7 @@ export function ScheduleForm({ source, categories, googleAllowed, timeZone, done
           disabled={action.busy} onClick={() => void action.run(async () => {
             const confirmNotes = choice === "workbench" && kind === "event";
             if (confirmNotes && !window.confirm("Google 活动的参与者可能看到备注。确认写入这次修改？")) return;
-            await apiPost("/api/source/conflict", { channel: "local_schedule", field: "binding", id: source.id,
+            await api.resolveSourceConflict({ channel: "local_schedule", field: "binding", id: source.id,
               conflict: source.remote_conflict, choice, confirm_notes: confirmNotes });
             await done();
           }, "conflict")}>{action.operation === "conflict" ? "正在处理…" : choice === "google" ? "保留 Google" : "保留工作台"}</Button>)}
@@ -273,11 +273,11 @@ export function ScheduleForm({ source, categories, googleAllowed, timeZone, done
     <div className="flex flex-wrap justify-end gap-2">
       {source && <Button variant="ghost" disabled={action.busy} onClick={() => {
         if (!confirm) { setConfirm(true); return; }
-        void action.run(async () => { await apiPost("/api/source/delete", { ...ids, bound_project_id: source.bound_project_id || "", keep_card: true }); toast("日程已删除"); await done(); });
+        void action.run(async () => { await api.deleteSource({ ...ids, bound_project_id: source.bound_project_id || "", keep_card: true }); toast("日程已删除"); await done(); });
       }}>{confirm ? "确认删除" : "删除"}</Button>}
       {source?.kind === "task" && <Button variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
         const reopen = source.status === "done" || source.status === "completed";
-        await apiPost("/api/tasks/complete", { list_id: source.local ? "local" : source.list_id, task_id: source.id, reopen });
+        await api.completeTask({ list_id: source.local ? "local" : source.list_id, task_id: source.id, reopen });
         toast(reopen ? "待办已恢复" : "待办已完成");
         await done();
       }, "complete")}>{action.operation === "complete" ? "正在更新…" : source.status === "done" || source.status === "completed" ? "恢复待办" : "标记完成"}</Button>}

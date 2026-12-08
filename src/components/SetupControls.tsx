@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Plus, Search, Trash2, Wrench } from "lucide-react";
-import { apiPost } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { Setup } from "@/lib/model";
-import { assistantKeys, collectorInstallOutcome, detectedAssistantKeys, normalizedRules, routingRules, skillInstallOutcome,
-  type DetectedAgent, type InstallResult, type ModelDraft, type RoutingRule } from "@/lib/setup";
+import { assistantKeys, collectorInstallOutcome, detectedAssistantKeys, normalizedRules, routingRules, skillInstallOutcome, type ModelDraft, type RoutingRule } from "@/lib/setup";
 import { Badge, Button, Checkbox, Input, Textarea } from "./ui/controls";
 import { useToast } from "./ui/toast";
 import { Field, Notice, useAction } from "./shared";
@@ -35,7 +34,7 @@ export function AssistantPicker({ setup, selected, onChange }: { setup?: Setup; 
   return <div className="grid gap-2.5">
     <div className="flex flex-wrap items-center gap-2">
       <Button size="sm" variant="secondary" disabled={detect.busy} onClick={() => void detect.run(async () => {
-        const result = await apiPost<{ installed?: DetectedAgent[] }>("/api/setup/detect-agents");
+        const result = await api.detectAgents();
         const keys = detectedAssistantKeys(result.installed, options, setup?.agent_aliases);
         setDetected(keys);
         const current = latest.current; // the user may have changed boxes while detection ran
@@ -84,7 +83,7 @@ export function SkillInstaller() {
   const [result, setResult] = useState<ReturnType<typeof skillInstallOutcome>>();
   const action = useAction();
   const install = (overwrite: boolean) => void action.run(async () => {
-    setResult(skillInstallOutcome(await apiPost<InstallResult>("/api/setup/install-skill", overwrite ? { overwrite: true } : {})));
+    setResult(skillInstallOutcome(await api.installSkill(overwrite ? { overwrite: true } : {})));
   });
   return <div className="grid gap-2">
     <div className="flex flex-wrap items-center gap-2">
@@ -110,7 +109,7 @@ export function CollectorInstaller({ setup, refresh }: { setup?: Setup; refresh:
     <div className="flex flex-wrap items-center gap-2">
       <Badge tone="amber">未安装微信采集工具</Badge>
       <Button size="sm" variant="secondary" disabled={action.busy || !setup} onClick={() => void action.run(async () => {
-        const result = collectorInstallOutcome(await apiPost<InstallResult>("/api/setup/install-wechat-collector"));
+        const result = collectorInstallOutcome(await api.installWechatCollector());
         setOutcome(result);
         if (result.ready) await refresh();
       })}>{action.busy ? "正在安装…" : "一键安装采集工具"}</Button>
@@ -158,7 +157,7 @@ export function ModelConnection({ setup, refresh, onDraft }: {
     {saved && !action.error && <Notice>模型连接已保存</Notice>}
     <Button className="justify-self-start" disabled={action.busy || !customApi.trim() || !model.trim()} onClick={() => void action.run(async () => {
       setSaved(false);
-      await apiPost("/api/setup/credential", { provider: "OpenAI 兼容", key, builtin_model: model.trim(), custom_api: customApi.trim() });
+      await api.saveCredential({ provider: "OpenAI 兼容", key, builtin_model: model.trim(), custom_api: customApi.trim() });
       setKey("");
       setSaved(true);
       toast("模型连接已保存");

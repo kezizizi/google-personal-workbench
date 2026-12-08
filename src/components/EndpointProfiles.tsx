@@ -1,19 +1,8 @@
+import type { BalanceLine, Snapshot, Preview } from "@/lib/apiTypes";
 import { useEffect, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api";
+import { api } from "@/lib/api";
 import { Button, Input, Select } from "./ui/controls";
 import { Notice, useAction } from "./shared";
-
-const endpoint = "/api/endpoint-profiles";
-
-type BalanceLine = { label: string; amount: number; unit: string };
-type Balance = { available: boolean; lines: BalanceLine[]; error?: string; observed_at?: string };
-type Profile = {
-  id: string; label: string; platform: string; platform_label: string; base_url: string; model: string;
-  has_key: boolean; executable: boolean; active: boolean; balance: Balance;
-};
-type Platform = { id: string; label: string; base_url: string; executable: boolean };
-type Snapshot = { active: string; profiles: Profile[]; platforms: Platform[] };
-type Preview = { agent: string; active: string; account: string; affected: [string, number][]; slot_digest: string };
 
 const when = (value?: string) => value ? new Date(value).toLocaleString() : "未知";
 
@@ -35,7 +24,7 @@ export function DeepSeekEndpoints() {
   const [pending, setPending] = useState<Preview>();
   const action = useAction();
 
-  const load = () => apiGet<Snapshot>(endpoint).then(setSnapshot).catch(() => setSnapshot(undefined));
+  const load = () => api.endpointProfiles().then(setSnapshot).catch(() => setSnapshot(undefined));
   useEffect(() => { void load(); }, []);
 
   const run = (work: () => Promise<unknown>) => void action.run(async () => {
@@ -44,13 +33,12 @@ export function DeepSeekEndpoints() {
   });
 
   const save = () => run(async () => {
-    await apiPost(endpoint, { action: "save", label, platform, base_url: baseUrl, model, key });
+    await api.saveEndpointProfile({ action: "save", label, platform, base_url: baseUrl, model, key });
     setLabel(""); setBaseUrl(""); setModel(""); setKey("");
   });
 
   const activate = (profile: string, confirmation?: Preview) => run(async () => {
-    const { switched, ...preview } = await apiPost<Preview & { switched: boolean }>(
-      endpoint, { action: "switch", profile, confirmation });
+    const { switched, ...preview } = await api.switchEndpointProfile({ action: "switch", profile, confirmation });
     if (!switched) { setPending(preview); return; }
     setPending(undefined);
     window.dispatchEvent(new Event("assistant-account-changed"));
@@ -78,7 +66,7 @@ export function DeepSeekEndpoints() {
               onClick={() => activate(profile.id)}>启用</Button>
             : <span className="text-xs text-muted-foreground">不可启用 · 未接入本机执行</span>}
           <Button size="sm" variant="ghost" disabled={action.busy || !!pending}
-            onClick={() => run(() => apiPost(endpoint, { action: "remove", profile: profile.id }))}>删除</Button>
+            onClick={() => run(() => api.removeEndpointProfile({ action: "remove", profile: profile.id }))}>删除</Button>
         </>}
       </div>
       <p className="text-xs text-slate">

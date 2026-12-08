@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGet, openSocket } from "@/lib/api";
+import { api } from "@/lib/api";
+import type { Health } from "@/lib/apiTypes";
 import type { Overview, Session, Setup, Wave } from "@/lib/model";
 
 export function useWorkbench() {
   const [overview, setOverview] = useState<Overview>();
   const [setup, setSetup] = useState<Setup>();
-  const [health, setHealth] = useState<{ google: { enabled: boolean }; drive: { enabled: boolean } }>();
+  const [health, setHealth] = useState<Health>();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [waves, setWaves] = useState<Wave[]>([]);
   const [error, setError] = useState("");
@@ -15,7 +16,7 @@ export function useWorkbench() {
   const refresh = useCallback(async () => {
     const id = ++revision.current;
     const entries = await Promise.allSettled([
-      apiGet<Overview>("/api/overview"), apiGet<Setup>("/api/setup"), apiGet<typeof health>("/api/health"),
+      api.overview(), api.setup(), api.health(),
     ]);
     if (revision.current !== id) return;
     const [board, preferences, status] = entries;
@@ -28,7 +29,7 @@ export function useWorkbench() {
   const refreshDispatch = useCallback(async () => {
     const id = ++liveRevision.current;
     const [sessionData, waveData] = await Promise.allSettled([
-      apiGet<{ sessions: Session[] }>("/api/sessions?include_closed=1"), apiGet<{ waves: Wave[] }>("/api/waves"),
+      api.sessions(), api.waves(),
     ]);
     if (id !== liveRevision.current) return;
     if (sessionData.status === "fulfilled") setSessions(sessionData.value.sessions);
@@ -58,7 +59,7 @@ export function useWorkbench() {
       pending = setTimeout(() => { pending = undefined; void refreshDispatch(); }, 250);
     };
     const connect = () => {
-      socket = openSocket("/ws/events");
+      socket = api.eventsSocket();
       socket.onopen = () => { setLive(true); read(); };
       socket.onmessage = event => {
         const type = JSON.parse(event.data).type;

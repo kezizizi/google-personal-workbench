@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Plus, RefreshCw, Trash2 } from "lucide-react";
-import { apiGet, apiPost } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { Setup, WechatRule, WechatSessionRow } from "@/lib/model";
 import { Badge, Button, Input, Select, Switch } from "./ui/controls";
 import { Field, Notice, useAction } from "./shared";
@@ -48,14 +48,13 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
   const save = (patch: { rules?: WechatRule[]; sources?: { groups: boolean; private: boolean }; session_rules?: Record<string, string> }) =>
     action.run(async () => {
       setMessage("");
-      await apiPost("/api/setup/messages", patch);
+      await api.saveMessages(patch);
       await refresh();
       if (rows) await reload();
     });
 
   async function reload() {
-    const result = await apiGet<{ sessions: WechatSessionRow[]; counts: Record<string, number> }>(
-      "/api/wechat/sessions", AbortSignal.timeout(20000));
+    const result = await api.wechatSessions(AbortSignal.timeout(20000));
     setRows(result.sessions);
     setCounts(result.counts);
     return result.sessions;

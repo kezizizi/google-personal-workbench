@@ -1,26 +1,9 @@
+import type { DispatchRecord, DispatchStatus } from "@/lib/apiTypes";
 import { useEffect, useState, type ReactNode } from "react";
-import { apiGet } from "@/lib/api";
+import { api } from "@/lib/api";
 import { dateLabel, sessionStates } from "@/lib/model";
 import { Notice, useAction } from "./shared";
 import { Button } from "./ui/controls";
-
-interface DispatchRecord {
-  id: string;
-  timestamp?: string;
-  channel: string;
-  group_name?: string;
-  agents?: string[];
-  final_prompt?: string;
-  user_edited?: boolean;
-}
-
-interface DispatchStatus {
-  state: string;
-  warning?: string;
-  output?: string;
-  exit_code?: number | null;
-  orca_launch?: { outcome?: { handle?: string }; receipt?: { detail?: string } };
-}
 
 const channelNames: Record<string, string> = {
   orca: "Orca", local_cli: "本机 CLI", pachat: "Pachat", direct_chat: "直接对话",
@@ -45,8 +28,7 @@ function DispatchLog({ projectId, item }: { projectId: string; item: DispatchRec
   function refresh() {
     void action.run(async () => {
       setStatus(undefined);
-      const query = new URLSearchParams({ project_id: projectId, dispatch_id: item.id });
-      setStatus(await apiGet<DispatchStatus>(`/api/dispatch/status?${query}`));
+      setStatus(await api.dispatchStatus({ project_id: projectId, dispatch_id: item.id }));
     });
   }
 
@@ -90,8 +72,7 @@ function HistoryList({ projectId }: { projectId: string }) {
 
   function refresh() {
     void action.run(async () => {
-      const query = new URLSearchParams({ project_id: projectId });
-      const result = await apiGet<{ items: DispatchRecord[] }>(`/api/dispatch/history?${query}`);
+      const result = await api.dispatchHistory({ project_id: projectId });
       setItems(result.items);
     });
   }

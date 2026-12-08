@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Check } from "lucide-react";
-import { apiPost } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { Setup } from "@/lib/model";
 import { aiSetupPayload, type ModelDraft, type RoutingRule } from "@/lib/setup";
 import { cn } from "@/lib/utils";
@@ -135,7 +135,7 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
   ];
 
   const finish = (next?: "card" | "schedule") => void action.run(async () => {
-    await apiPost("/api/setup/complete");
+    await api.completeSetup();
     await refresh();
     startWith(next);
   });
@@ -159,15 +159,15 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
       </>}
       {step > 0 && step < 4 && <Button variant="ghost" disabled={action.busy} onClick={() => { setNotice(""); setStep(step - 1); }}>上一步</Button>}
       {step === 1 && <Button disabled={action.busy || !setup} onClick={() => go(2, async () => {
-        const result = await apiPost<{ warning?: string }>("/api/setup/messages", source === "wechat"
+        const result = await api.saveMessages(source === "wechat"
           ? { wechat: true, automation: true, ...schedules[wechatSchedule].body }
           : { wechat: false, automation: false, ...savedSchedule }); // keep the saved cadence for when WeChat is turned back on
         return result.warning;
       })}>下一步，连接 AI</Button>}
       {step === 2 && <Button disabled={action.busy || !setup || Object.values(rules).some(rule => !rule.name.trim())}
-        onClick={() => go(3, async () => { await apiPost("/api/setup/ai", aiSetupPayload(assistants, rules, modelDraft)); })}>下一步，设置日程</Button>}
+        onClick={() => go(3, async () => { await api.saveAi(aiSetupPayload(assistants, rules, modelDraft)); })}>下一步，设置日程</Button>}
       {step === 3 && <Button disabled={action.busy || !setup || (scheduleMode === "google" && !googleReady)}
-        onClick={() => go(4, async () => { await apiPost("/api/setup/schedule", { mode: scheduleMode }); })}>下一步</Button>}
+        onClick={() => go(4, async () => { await api.saveScheduleMode({ mode: scheduleMode }); })}>下一步</Button>}
       {step === 4 && ([["稍后添加", undefined], ["新建日程", "schedule"], ["新建行动卡", "card"]] as const).map(([label, next]) =>
         <Button key={label} variant={next === "card" ? "primary" : "secondary"} disabled={action.busy} onClick={() => finish(next)}>{label}</Button>)}
     </footer>

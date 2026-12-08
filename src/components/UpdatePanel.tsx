@@ -1,17 +1,11 @@
 /// <reference types="vite/client" />
+import type { UpdateResult } from "@/lib/apiTypes";
 
 import { useState } from "react";
-import { apiPost } from "@/lib/api";
+import { api } from "@/lib/api";
 import { Button } from "./ui/controls";
 import { Notice, useAction } from "./shared";
 import buildVersion from "../../VERSION?raw";
-
-interface UpdateResult {
-  current?: string;
-  latest?: string;
-  available: boolean;
-  staged?: boolean;
-}
 
 function updateError(reason: unknown, stage: boolean) {
   const message = reason instanceof Error ? reason.message : "";
@@ -31,7 +25,7 @@ export function UpdatePanel() {
     void action.run(async () => {
       if (!stage) setResult(undefined);
       try {
-        const next = await apiPost<UpdateResult>("/api/update", stage ? { stage: true } : {});
+        const next = await api.checkUpdate(stage ? { stage: true } : {});
         if (next.current) setCurrent(next.current);
         setResult(next);
       } catch (reason) {

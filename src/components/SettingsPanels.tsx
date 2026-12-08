@@ -1,6 +1,8 @@
+import { McpBindings } from "./McpBindings";
+import type { Report, SettingsResult } from "@/lib/apiTypes";
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, CircleAlert, Copy, ExternalLink, Plus, Trash2, Upload } from "lucide-react";
-import { apiGet, apiPost } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { Overview, Setup } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import { Badge, Button, Select, Separator, Switch } from "./ui/controls";
@@ -17,7 +19,7 @@ import { UpdatePanel } from "./UpdatePanel";
 const tabs = [{ value: "messages", label: "消息来源" }, { value: "ai", label: "AI 与分工" },
   { value: "google", label: "Google 与同步" }, { value: "tools", label: "本机工具与技能" },
   { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }];
-type Report = Record<string, unknown>;
+
 type InstalledTool = { label?: string; command?: string; path?: string };
 const timeZones = [
   { value: "auto", label: "自动跟随浏览器时区" },
@@ -95,140 +97,6 @@ function HumanReport({ data, onGoLegacy }: { data: Report; onGoLegacy?: () => vo
       data.available === false ? "当前已是最新版本，或暂未获取到更新信息。" : "操作已完成。";
   return <Notice>{summary}</Notice>;
 }
-type McpBindingRow = { agent: string; format: string; path: string; available: boolean; installed: boolean; note?: string; changed?: boolean };
-
-function McpBindings() {
-  const [rows, setRows] = useState<McpBindingRow[]>();
-  const [server, setServer] = useState<{ name: string; command?: string }>();
-  const [unsupported, setUnsupported] = useState<string[]>([]);
-  const [prompt, setPrompt] = useState("");
-  const [showPrompt, setShowPrompt] = useState(false);
-  const [pending, setPending] = useState("");
-  const [error, setError] = useState("");
-  const toast = useToast();
-  useEffect(() => {
-    void apiGet<{ server?: { name: string; command?: string }; bindings?: McpBindingRow[]; unsupported?: string[]; prompt?: string }>("/api/mcp/bindings")
-      .then(result => {
-        setServer(result.server);
-        setRows(result.bindings || []);
-        setUnsupported(result.unsupported || []);
-        setPrompt(result.prompt || "");
-      })
-      .catch(reason => setError(reason instanceof Error ? reason.message : String(reason)));
-  }, []);
-  const copyPrompt = async () => {
-    try {
-      await navigator.clipboard.writeText(prompt);
-      toast("已复制：给任意 Agent 的 MCP 接入提示词", "success");
-    } catch {
-      toast("复制失败，请检查浏览器剪贴板权限", "error");
-    }
-  };
-  const toggle = async (row: McpBindingRow, enabled: boolean) => {
-    setPending(row.agent);
-    setError("");
-    try {
-      const result = await apiPost<{ binding: McpBindingRow }>("/api/mcp/bindings", { agent: row.agent, enabled });
-      setRows(current => (current || []).map(item => item.agent === row.agent ? { ...item, ...result.binding } : item));
-      toast(enabled ? `已给 ${row.agent} 装载工作台 MCP` : `已从 ${row.agent} 移除工作台 MCP`, enabled ? "success" : "info");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setPending("");
-    }
-  };
-  return <section className="grid grid-cols-1 gap-2.5 rounded-node border border-[var(--border-hairline)] bg-secondary p-3.5 text-sm">
-    <div className="flex items-center justify-between gap-2">
-      <span className="font-semibold">给 Agent 装载工作台 MCP</span>
-      {server?.name && <Badge tone="neutral">{server.name}</Badge>}
-    </div>
-    <p className="text-xs leading-relaxed text-muted-foreground">
-      装载后该助手下次启动就会带上工作台的行动卡片工具（列卡片、取派单上下文、回写步骤与进展），不必再手工粘贴配置；卸载只删这一条服务器，其它 MCP 配置与其余内容原样保留。
-    </p>
-    <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="secondary" disabled={!prompt} onClick={() => void copyPrompt()}>
-        <Copy className="size-3.5" />一键复制给任意 Agent 的提示词
-      </Button>
-      <Button size="sm" variant="ghost" disabled={!prompt} onClick={() => setShowPrompt(value => !value)}>
-        {showPrompt ? "收起提示词" : "看看这段提示词"}
-      </Button>
-      <span className="text-xs text-muted-foreground">粘给任意支持 MCP 的助手（Codex / Claude / Gemini / Cursor / DSH…），它就能自己接上同样的工具（路径已按本机写好）。</span>
-    </div>
-    {showPrompt && <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-input bg-card p-3 text-xs leading-relaxed text-slate">{prompt}</pre>}
-    {error && <Notice error>{error}</Notice>}
-    {!rows ? <p className="text-xs text-slate">正在读取各助手的 MCP 配置…</p> : <div className="grid grid-cols-1 gap-1.5">
-      {rows.map(row => <div key={row.agent} className="flex items-center justify-between gap-3 rounded-input bg-card px-3 py-2 shadow-paper">
-        <div className="min-w-0">
-          <p className="flex flex-wrap items-center gap-2 font-medium">{row.agent}{row.installed && <Badge tone="sage">已装载</Badge>}</p>
-          <p className="truncate text-xs text-muted-foreground">{row.available ? row.path : row.note || row.path}</p>
-        </div>
-        {row.available
-          ? <Button size="sm" variant="secondary" disabled={pending === row.agent}
-            onClick={() => void toggle(row, !row.installed)}>{pending === row.agent ? "处理中…" : row.installed ? "卸载" : "装载"}</Button>
-          : <span className="shrink-0 text-xs text-muted-foreground">不可用</span>}
-      </div>)}
-    </div>}
-    {!!unsupported.length && <p className="text-xs leading-relaxed text-muted-foreground">
-      {unsupported.join("、")} 没有稳定的 MCP 配置文件约定，这里不提供一键装载；可以用上面的提示词让它们自己接。
-    </p>}
-  </section>;
-}
-
-type SyncPreview = { direction: string; idempotency_key: string; remote_count: number; local: object[]; create_count?: number; update_count?: number;
-  conflict_detail?: { id: string; name?: string; resolution: string }[]; conflict_policy?: string; cards?: Record<string, number>; targets?: { name?: string; count?: number }[] };
-type Receipt = { direction: string; completed_at?: string; status?: string; state?: string; counts?: Record<string, number>;
-  items?: { name?: string; state?: string; error?: string }[]; warnings?: string[] };
-const directions: Record<string, string> = { push: "推送本地日程", pull: "从 Google 拉取", cards: "推送卡片状态", cards_pull: "从 Drive 拉取卡片状态" };
-const outcome: Record<string, string> = { created: "已创建", updated: "已更新", skipped: "已跳过", failed: "失败", conflict: "冲突", completed: "已完成", partial: "部分完成" };
-
-export function SyncPanel({ overview, driveEnabled, refresh }: { overview?: Overview; driveEnabled?: boolean; refresh: () => Promise<void> }) {
-  const [direction, setDirection] = useState("push");
-  const [preview, setPreview] = useState<SyncPreview>();
-  const [receipts, setReceipts] = useState<Receipt[]>();
-  const action = useAction();
-  const enabled = overview?.google_capabilities.enabled === true;
-  const drive = driveEnabled ?? overview?.drive_sync.enabled ?? overview?.google_capabilities.drive;
-  return <div className="grid gap-3">
-    {!enabled && <Notice>Google 未启用，日程与卡片保存在本机。</Notice>}
-    {action.error && <Notice error>{action.error}</Notice>}
-    <div className="flex flex-wrap gap-2">
-      <Select aria-label="同步方向" value={direction} disabled={!enabled || action.busy} onChange={event => { setDirection(event.target.value); setPreview(undefined); }}>
-        {Object.entries(directions).map(([value, label]) => <option value={value} key={value} disabled={value.startsWith("cards") && !drive}>{label}</option>)}
-      </Select>
-      <Button disabled={!enabled || action.busy || (direction.startsWith("cards") && !drive)} onClick={() => void action.run(async () => {
-        setPreview(undefined);
-        setPreview(await apiPost<SyncPreview>("/api/sync/manual/preview", { direction }));
-      })}>预览变更</Button>
-      <Button variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
-        setReceipts((await apiGet<{ receipts: Receipt[] }>("/api/sync/manual/receipts?limit=10")).receipts);
-      })}>查看回执</Button>
-    </div>
-    {preview && <section className="grid gap-2 rounded-node bg-secondary p-4 text-sm">
-      <h3 className="font-semibold">{directions[preview.direction]}</h3>
-      {preview.direction.startsWith("cards") ? <p>本机行动卡 {preview.cards?.projects ?? 0} 张</p> : <p>{preview.direction === "push" ?
-        `新建 ${preview.create_count ?? 0} 项 · 更新 ${preview.update_count ?? 0} 项` : `远端 ${preview.remote_count} 项`} · 本地 {preview.local.length} 项</p>}
-      {!!preview.targets?.length && <p>{preview.targets.map(target => [target.name, target.count].filter(part => part !== undefined).join(" · ")).join("、")}</p>}
-      <p>冲突 {preview.conflict_detail?.length || 0} 项</p>
-      {preview.conflict_detail?.map(row => <p key={row.id} className="text-clay">{row.name || row.id} · {outcome[row.resolution] || row.resolution}</p>)}
-      {preview.conflict_policy && <p className="text-slate">{preview.conflict_policy}</p>}
-      <Button className="justify-self-start" disabled={!enabled || action.busy || (preview.direction.startsWith("cards") && !drive)} onClick={() => void action.run(async () => {
-        const result = await apiPost<{ receipt: Receipt }>("/api/sync/manual/confirm", {
-          direction: preview.direction, confirmed: true, idempotency_key: preview.idempotency_key,
-        });
-        setPreview(undefined);
-        setReceipts([result.receipt]);
-        await refresh();
-      })}>确认同步</Button>
-    </section>}
-    {receipts && (!receipts.length ? <Notice>暂无同步回执。</Notice> : receipts.map((receipt, index) => <article key={index} className="grid gap-1 rounded-node bg-secondary p-3 text-sm">
-      <p className="font-semibold">{directions[receipt.direction]} · {outcome[receipt.state || receipt.status || ""] || "回执"}</p>
-      {receipt.completed_at && <p className="text-slate">{receipt.completed_at.slice(0, 16).replace("T", " ")}</p>}
-      {receipt.counts && <p>{Object.entries(receipt.counts).map(([key, count]) => `${outcome[key] || key} ${count} 项`).join(" · ")}</p>}
-      {receipt.items?.map((item, itemIndex) => <p key={itemIndex}>{[item.name, outcome[item.state || ""], item.error].filter(Boolean).join(" · ")}</p>)}
-      {receipt.warnings?.map(warning => <Notice key={warning}>{warning}</Notice>)}
-    </article>))}
-  </div>;
-}
 
 export function SettingsPanel({ setup, overview, refresh, initial = "messages" }: { setup?: Setup; overview?: Overview; refresh: () => Promise<void>; initial?: string }) {
   const [tab, setTab] = useState(initial);
@@ -276,12 +144,12 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
 
   useEffect(() => {
     if (tab !== "legacy") return;
-    void action.run(async () => { setMigration(await apiGet<Report>("/api/migration/legacy")); });
+    void action.run(async () => { setMigration(await api.legacyReport()); });
   }, [tab]);
 
-  const post = (path: string, payload: object = {}, showReport = false) => action.run(async () => {
+  const saveSetting = <T,>(send: (body: T) => Promise<SettingsResult>, body: T, showReport = false) => action.run(async () => {
     setMessage("");
-    const result = await apiPost<Report & { warning?: string; message?: string }>("/api/" + path, payload);
+    const result = await send(body);
     if (showReport) {
       setReport(result);
     } else {
@@ -311,7 +179,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
             <p className="text-xs text-slate">上传位置固定为 <code>Personal_Workbench/02_inbox/wechat</code>，不需要另选文件夹。</p>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
-                const result = await apiPost<{ folder: { id: string; name: string } }>("/api/wechat/drive/folder");
+                const result = await api.createWechatFolder();
                 setFolderSaved(result.folder.id);
                 setMessage(`归档目录已就绪 · ${result.folder.name}`);
                 await refresh();
@@ -344,14 +212,14 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
             </div>)}
           </div>
         </div>}
-        <div className="flex flex-wrap gap-2"><Button disabled={action.busy} onClick={() => void post("setup/messages", {
+        <div className="flex flex-wrap gap-2"><Button disabled={action.busy} onClick={() => void saveSetting(api.saveMessages, {
           wechat, automation,
           ...(typeof setup?.wechat_filters?.drive_archive_enabled === "boolean" ? { drive_archive_enabled: archiveToDrive } : {}),
           schedule_mode: scheduleMode,
           ...(scheduleMode === "interval" ? { interval_hours: Number(intervalHours) || 2 } : {}),
           ...(scheduleMode === "fixed_times" ? { fixed_times: fixedTimes } : {}),
         })}>保存消息来源</Button>
-        <Button variant="secondary" disabled={action.busy} onClick={() => void post("setup/probe-wechat", {}, true)}>检测采集工具</Button>
+        <Button variant="secondary" disabled={action.busy} onClick={() => void saveSetting(() => api.probeWechat(), undefined, true)}>检测采集工具</Button>
 </div>
         <CollectorInstaller setup={setup} refresh={refresh} />
       </>}
@@ -368,20 +236,20 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
             <RoutingEditor rules={rules} agents={agents} labels={assistantOptions(setup)} onChange={editRule} instructions />
           </details>
           <Button className="justify-self-start" disabled={action.busy || Object.values(rules).some(rule => !rule.name.trim())}
-            onClick={() => void post("setup/ai", aiSetupPayload(agents, rules))}>保存助手与分工</Button>
+            onClick={() => void saveSetting(api.saveAi, aiSetupPayload(agents, rules))}>保存助手与分工</Button>
         </section>
         <ModelConnection setup={setup} refresh={refresh} />
       </div>}
       {tab === "google" && <>
         <Switch checked={setup?.settings.google_enabled ?? !!overview?.google_capabilities.enabled} disabled={action.busy || !setup} label="Google 总开关"
-          onCheckedChange={enabled => void post("settings/google-preferences", { google_enabled: enabled })} />
+          onCheckedChange={enabled => void saveSetting(api.saveGooglePreferences, { google_enabled: enabled })} />
         <Switch checked={setup?.settings.drive_enabled ?? !!overview?.drive_sync.enabled} disabled={action.busy || !setup} label="Drive 独立开关"
-          onCheckedChange={enabled => void post("settings/google-preferences", { drive_enabled: enabled })} />
+          onCheckedChange={enabled => void saveSetting(api.saveGooglePreferences, { drive_enabled: enabled })} />
         <Switch checked={setup?.settings.drive_card_sync === true} disabled={action.busy || !setup?.settings.drive_enabled}
           label="自动双向同步卡片状态"
-          onCheckedChange={enabled => void post("settings/google-preferences", { drive_card_sync: enabled })} />
+          onCheckedChange={enabled => void saveSetting(api.saveGooglePreferences, { drive_card_sync: enabled })} />
         <Field label="日程模式"><Select value={setup?.settings.schedule_mode || "local"} disabled={action.busy || !setup}
-          onChange={event => void post("setup/schedule", { mode: event.target.value })}><option value="local">本地日程</option>
+          onChange={event => void saveSetting(api.saveScheduleMode, { mode: event.target.value })}><option value="local">本地日程</option>
           <option value="google" disabled={!setup?.google_linked || !setup?.settings.google_enabled}>Google 日程</option></Select></Field>
         {setup?.google_linked && setup.google_containers && overview && <details className="grid gap-3">
           <summary className="cursor-pointer text-sm font-semibold">Google 来源分类映射</summary>
@@ -394,7 +262,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
                 const mapping = { ...setup.google_source_category_map };
                 if (event.target.value) mapping[row.id] = event.target.value;
                 else delete mapping[row.id];
-                void post("settings/google-preferences", { google_source_category_map: mapping });
+                void saveSetting(api.saveGooglePreferences, { google_source_category_map: mapping });
               }}>
                 <option value="">自动匹配</option>
                 {overview.categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}
@@ -446,14 +314,14 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
         </div>
         <Button className="justify-self-start" disabled={action.busy || (!client && !setup?.google_has_client)} onClick={() => void action.run(async () => {
           const payload = client ? { client: JSON.parse(await client.text()), services: { calendar: true, tasks: true } } : { reuse_saved: true };
-          const result = await apiPost<{ url?: string }>("/api/setup/google", { enabled: true, ...payload });
+          const result = await api.setupGoogle({ enabled: true, ...payload });
           if (result.url) location.assign(result.url);
           else await refresh();
         })}>授权 Google</Button>
       </>}
       {tab === "tools" && <>
         <div className="flex flex-wrap gap-2">
-          <Button disabled={action.busy} onClick={() => void post("setup/detect-agents", {}, true)}>检测本机助手</Button>
+          <Button disabled={action.busy} onClick={() => void saveSetting(() => api.detectAgents(), undefined, true)}>检测本机助手</Button>
         </div>
         <SkillInstaller />
         <Separator />
@@ -465,14 +333,14 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
           {timezone && !timeZones.some(zone => zone.value === timezone) && <option value={timezone}>{timezone}（当前值）</option>}
         </Select></Field>
         <p className="text-xs text-muted-foreground">用于日程和行动卡的日期时间、录入日程时的时间解释，以及每日简报的定时。微信定点采集使用电脑时区。</p>
-        <Button className="justify-self-start" disabled={action.busy || !timezone.trim()} onClick={() => void post("setup/timezone", {
+        <Button className="justify-self-start" disabled={action.busy || !timezone.trim()} onClick={() => void saveSetting(api.saveTimezone, {
           time_zone: timezone.trim(), browser_time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         })}>保存时区</Button>
         <Separator />
         <Field label="简报生成"><Select value={briefMode} onChange={event => setBriefMode(event.target.value)}><option value="daily">每日定时</option>
           <option value="wechat">微信采集后</option><option value="off">关闭定时生成</option></Select></Field>
         <Field label="每日生成时间"><TimePicker value={briefTime} onChange={setBriefTime} ariaLabel="每日生成时间" /></Field>
-        <Button className="justify-self-start" disabled={action.busy || !briefTime} onClick={() => void post("setup/brief", { mode: briefMode, time: briefTime })}>保存简报设置</Button>
+        <Button className="justify-self-start" disabled={action.busy || !briefTime} onClick={() => void saveSetting(api.saveBriefSettings, { mode: briefMode, time: briefTime })}>保存简报设置</Button>
         <Separator />
         <UpdatePanel />
       </>}
@@ -480,7 +348,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
         <Notice>旧数据迁移用于将旧版本工作台的个人配置、本地日程与微信规则无损导入当前数据目录，不会自动上传云端。</Notice>
         {migration ? <HumanReport data={migration} /> : <Notice>正在读取旧数据迁移预览。</Notice>}
         <Button className="justify-self-start" disabled={action.busy || !migration} onClick={() => void action.run(async () => {
-          const result = await apiPost<Report>("/api/migration/legacy", { dry_run: false });
+          const result = await api.migrateLegacy({ dry_run: false });
           setMigration(result);
           const failures = Array.isArray(result.failures) ? result.failures.length : 0;
           const applied = typeof result.applied === "number" ? result.applied : 0;
