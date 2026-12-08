@@ -10,6 +10,7 @@ import { useToast } from "./ui/toast";
 import { Field, Notice, useAction } from "./shared";
 import { WechatSessionRules } from "./WechatSessionRules";
 import { AssistantAccountSettings } from "./AssistantAccounts";
+import { UpdatePanel } from "./UpdatePanel";
 
 const tabs = [{ value: "messages", label: "消息来源" }, { value: "ai", label: "AI 与分工" },
   { value: "google", label: "Google 与同步" }, { value: "tools", label: "本机工具与技能" },
@@ -533,8 +534,9 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
         <Field label="简报生成"><Select value={briefMode} onChange={event => setBriefMode(event.target.value)}><option value="daily">每日定时</option>
           <option value="wechat">微信采集后</option><option value="off">关闭定时生成</option></Select></Field>
         <Field label="每日生成时间"><TimePicker value={briefTime} onChange={setBriefTime} ariaLabel="每日生成时间" /></Field>
-        <div className="flex flex-wrap gap-2"><Button disabled={action.busy || !briefTime} onClick={() => void post("setup/brief", { mode: briefMode, time: briefTime })}>保存简报设置</Button>
-        <Button variant="secondary" disabled={action.busy} onClick={() => void post("update", {}, true)}>检查更新</Button></div>
+        <Button className="justify-self-start" disabled={action.busy || !briefTime} onClick={() => void post("setup/brief", { mode: briefMode, time: briefTime })}>保存简报设置</Button>
+        <Separator />
+        <UpdatePanel />
       </>}
       {tab === "legacy" && <>
         <Notice>旧数据迁移用于将旧版本工作台的个人配置、本地日程与微信规则无损导入当前数据目录，不会自动上传云端。</Notice>
