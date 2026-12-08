@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Plus, Search, Wrench } from "lucide-react";
+import { CheckCircle2, Plus, Search, Trash2, Wrench } from "lucide-react";
 import { apiPost } from "@/lib/api";
 import type { Setup } from "@/lib/model";
 import { assistantKeys, collectorInstallOutcome, detectedAssistantKeys, normalizedRules, routingRules, skillInstallOutcome,
-  type DetectedAgent, type InstallResult, type RoutingRule } from "@/lib/setup";
+  type DetectedAgent, type InstallResult, type ModelDraft, type RoutingRule } from "@/lib/setup";
 import { Badge, Button, Checkbox, Input, Textarea } from "./ui/controls";
 import { useToast } from "./ui/toast";
 import { Field, Notice, useAction } from "./shared";
@@ -56,12 +56,17 @@ export function AssistantPicker({ setup, selected, onChange }: { setup?: Setup; 
 
 export function RoutingEditor({ rules, agents, labels, onChange, instructions = false }: {
   rules: Record<string, RoutingRule>; agents: string[]; labels: Record<string, string>;
-  onChange: (id: string, rule: RoutingRule) => void; instructions?: boolean;
+  /** `undefined` removes a custom task category. */
+  onChange: (id: string, rule?: RoutingRule) => void; instructions?: boolean;
 }) {
+  // randomUUID exists only in secure contexts; a LAN http:// address still needs unique ids.
+  const newId = () => `custom_${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
   return <div className="grid gap-3">
     {Object.entries(rules).map(([id, rule]) => <div key={id} className="grid gap-2 border-t border-input pt-3 first:border-t-0 first:pt-0">
-      {id.startsWith("custom_") ? <Input aria-label="任务类别" placeholder="任务名称" value={rule.name} onChange={event => onChange(id, { ...rule, name: event.target.value })} />
-        : <span className="text-sm font-medium">{rule.name}</span>}
+      {id.startsWith("custom_") ? <div className="flex items-center gap-1.5">
+        <Input aria-label="任务类别" placeholder="任务名称（必填）" value={rule.name} onChange={event => onChange(id, { ...rule, name: event.target.value })} />
+        <Button size="icon" variant="ghost" aria-label="删除任务类别" onClick={() => onChange(id)}><Trash2 className="size-3.5" /></Button>
+      </div> : <span className="text-sm font-medium">{rule.name}</span>}
       {agents.length ? <div className="flex flex-wrap gap-x-4 gap-y-2">{agents.map(name => <Checkbox key={name} label={labels[name] || name}
         checked={rule.agents.includes(name)}
         onChange={checked => onChange(id, { ...rule, agents: checked ? [...rule.agents, name] : rule.agents.filter(agent => agent !== name) })} />)}</div>
@@ -70,7 +75,8 @@ export function RoutingEditor({ rules, agents, labels, onChange, instructions = 
         onChange={event => onChange(id, { ...rule, instruction: event.target.value })} />}
     </div>)}
     <Button className="justify-self-start" size="sm" variant="secondary"
-      onClick={() => onChange(`custom_${crypto.randomUUID()}`, { name: "", agents: [], model: "", instruction: "" })}><Plus className="size-4" />添加任务类别</Button>
+      onClick={() => onChange(newId(), { name: "", agents: [], model: "", instruction: "" })}><Plus className="size-4" />添加任务类别</Button>
+    {Object.values(rules).some(rule => !rule.name.trim()) && <p className="text-xs text-clay">请填写新任务类别的名称，或删除它后再保存。</p>}
   </div>;
 }
 
@@ -116,7 +122,11 @@ export function CollectorInstaller({ setup, refresh }: { setup?: Setup; refresh:
 const endpoints = [["硅基流动", "https://api.siliconflow.cn/v1"], ["玻尔", "https://openapi.dp.tech/openapi/v1"],
   ["DeepSeek", "https://api.deepseek.com/v1"], ["OpenRouter", "https://openrouter.ai/api/v1"]] as const;
 
-export function ModelConnection({ setup, refresh }: { setup?: Setup; refresh: () => Promise<void> }) {
+export function ModelConnection({ setup, refresh, onDraft }: {
+  setup?: Setup; refresh: () => Promise<void>;
+  /** Reports typed fields that differ from the saved connection, or `undefined` when nothing is pending. */
+  onDraft?: (draft?: ModelDraft) => void;
+}) {
   const [customApi, setCustomApi] = useState(setup?.settings.custom_api || "");
   const [model, setModel] = useState(setup?.settings.builtin_model || "");
   const [key, setKey] = useState("");
@@ -127,6 +137,8 @@ export function ModelConnection({ setup, refresh }: { setup?: Setup; refresh: ()
     if (setup?.settings.custom_api) setCustomApi(current => current || setup.settings.custom_api || "");
     if (setup?.settings.builtin_model) setModel(current => current || setup.settings.builtin_model || "");
   }, [setup?.settings.custom_api, setup?.settings.builtin_model]);
+  const pending = model.trim() !== (setup?.settings.builtin_model || "") || customApi.trim() !== (setup?.settings.custom_api || "");
+  useEffect(() => { onDraft?.(pending ? { customApi, model } : undefined); }, [pending, customApi, model]);
   return <section className="grid gap-3 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="grid gap-0.5">

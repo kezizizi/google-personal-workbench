@@ -83,3 +83,12 @@ test("a non-ready collector install is reported as a failure", () => {
   assert.equal(collectorInstallOutcome({ state: "missing", message: "未找到安装脚本" }).failed, true);
   assert.equal(collectorInstallOutcome({ state: "ready" }).failed, false);
 });
+
+test("unsaved model input typed in the wizard travels with the AI step like the legacy wizard", () => {
+  const payload = aiSetupPayload(["Codex CLI"], {}, { customApi: "https://api.deepseek.com/v1/", model: " deepseek-chat " });
+  assert.equal(payload.builtin_provider, "OpenAI 兼容");
+  assert.equal(payload.provider, "OpenAI 兼容");
+  assert.equal(payload.builtin_model, "deepseek-chat");
+  assert.equal(payload.custom_api, "https://api.deepseek.com/v1");
+  assert.deepEqual(payload.selected, ["Codex CLI"]);
+});

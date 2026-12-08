@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Check } from "lucide-react";
 import { apiPost } from "@/lib/api";
 import type { Setup } from "@/lib/model";
-import { aiSetupPayload, type RoutingRule } from "@/lib/setup";
+import { aiSetupPayload, type ModelDraft, type RoutingRule } from "@/lib/setup";
 import { cn } from "@/lib/utils";
 import { Button, Select } from "./ui/controls";
 import { Notice, useAction } from "./shared";
@@ -14,8 +14,9 @@ const benefits = [["收进微信与日常待办", "零散消息整理成结构�
   ["定时产出每日简报", "汇总进度与截止提醒"]];
 /** Collection cadences; saved hours and times are kept so passing this step again never resets them. */
 function wechatSchedules(setup?: Setup): Record<string, { label: string; body: object }> {
-  const hours = setup?.settings.interval_hours || 2;
-  const times = setup?.settings.fixed_times?.length ? setup.settings.fixed_times : ["09:00", "21:00"];
+  const saved = setup?.wechat_schedule; // the backend's resolved cadence, including legacy frequency fields
+  const hours = saved?.interval_hours || setup?.settings.interval_hours || 2;
+  const times = saved?.fixed_times?.length ? saved.fixed_times : setup?.settings.fixed_times?.length ? setup.settings.fixed_times : ["09:00", "21:00"];
   return {
     manual: { label: "仅手动触发", body: { schedule_mode: "manual" } },
     interval: { label: `每 ${hours} 小时采集一次`, body: { schedule_mode: "interval", interval_hours: hours } },
@@ -45,14 +46,15 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
   setup?: Setup; refresh: () => Promise<void>; openSettings: (tab: string, resumeStep: number) => void;
   startWith: (next?: "card" | "schedule") => void; initialStep?: number;
 }) {
-  // The backend records the furthest saved step (messages → 2, ai → 3, schedule → 4), so a reload resumes there.
+  // The backend records the last saved step (messages → 2, ai → 3, schedule → 4); a reload resumes there.
+  // Settings saves write the same field, so this is a best-effort resume, not a progress guarantee.
   const [step, setStep] = useState(() => initialStep ?? Math.min(Math.max(setup?.settings.step || 0, 0), steps.length - 1));
   const [notice, setNotice] = useState("");
   const [source, setSource] = useState(setup?.settings.wechat ? "wechat" : "manual");
   const schedules = wechatSchedules(setup);
   const [wechatSchedule, setWechatSchedule] = useState(() => {
     // Keep a saved cadence; a first-time choice of automatic organizing starts on a schedule, not manual.
-    const saved = setup?.settings.wechat ? setup.settings.wechat_schedule_mode || "" : "";
+    const saved = setup?.settings.wechat ? setup.wechat_schedule?.schedule_mode || setup.settings.wechat_schedule_mode || "" : "";
     return Object.hasOwn(schedules, saved) ? saved : "interval";
   });
   const [assistants, setAssistants] = useState(() => initialAssistants(setup));
@@ -66,7 +68,12 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
     if (save) await refresh();
     setStep(next);
   });
-  const editRule = (id: string, rule: RoutingRule) => setRules(current => ({ ...current, [id]: rule }));
+  const [modelDraft, setModelDraft] = useState<ModelDraft>();
+  const editRule = (id: string, rule?: RoutingRule) => setRules(current => {
+    const { [id]: _removed, ...rest } = current;
+    return rule ? { ...current, [id]: rule } : rest;
+  });
+  const savedSchedule = schedules[setup?.wechat_schedule?.schedule_mode || ""]?.body || {};
 
   const body = [
     <div key="welcome" className="grid gap-3">
@@ -101,7 +108,7 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
       <Section title="工作台技能"><SkillInstaller /></Section>
       <details className="grid gap-2">
         <summary className="cursor-pointer text-sm font-semibold">配置内置模型（可稍后在设置中填写）</summary>
-        <div className="mt-2"><ModelConnection setup={setup} refresh={refresh} /></div>
+        <div className="mt-2"><ModelConnection setup={setup} refresh={refresh} onDraft={setModelDraft} /></div>
       </details>
     </div>,
     <div key="schedule" className="grid gap-3">
@@ -154,11 +161,11 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
       {step === 1 && <Button disabled={action.busy || !setup} onClick={() => go(2, async () => {
         const result = await apiPost<{ warning?: string }>("/api/setup/messages", source === "wechat"
           ? { wechat: true, automation: true, ...schedules[wechatSchedule].body }
-          : { wechat: false, automation: false, schedule_mode: "manual" });
+          : { wechat: false, automation: false, ...savedSchedule }); // keep the saved cadence for when WeChat is turned back on
         return result.warning;
       })}>下一步，连接 AI</Button>}
       {step === 2 && <Button disabled={action.busy || !setup || Object.values(rules).some(rule => !rule.name.trim())}
-        onClick={() => go(3, async () => { await apiPost("/api/setup/ai", aiSetupPayload(assistants, rules)); })}>下一步，设置日程</Button>}
+        onClick={() => go(3, async () => { await apiPost("/api/setup/ai", aiSetupPayload(assistants, rules, modelDraft)); })}>下一步，设置日程</Button>}
       {step === 3 && <Button disabled={action.busy || !setup || (scheduleMode === "google" && !googleReady)}
         onClick={() => go(4, async () => { await apiPost("/api/setup/schedule", { mode: scheduleMode }); })}>下一步</Button>}
       {step === 4 && ([["稍后添加", undefined], ["新建日程", "schedule"], ["新建行动卡", "card"]] as const).map(([label, next]) =>

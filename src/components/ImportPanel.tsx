@@ -338,6 +338,10 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
           <p className="text-sm font-semibold">当前为手动模式，且尚未安装微信采集工具</p>
           <p className="text-xs leading-relaxed text-slate">采集微信消息前，需先在「设置 → 消息来源」安装采集工具并开启微信采集。也可以在「文本提案」粘贴聊天内容，由 AI 提取待办。</p>
           <Button variant="secondary" size="sm" className="justify-self-start" onClick={openSettings}>前往安装采集工具</Button>
+        </section> : enabled && prerequisite === "not_installed" ? <section aria-label="微信采集前置条件" className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-amber-soft/60 px-4 py-3">
+          <p className="text-sm font-semibold">已开启微信采集，但本机未检测到采集工具</p>
+          <p className="text-xs leading-relaxed text-slate">采集可能失败。请在「设置 → 消息来源」重新安装或检测采集工具。</p>
+          <Button variant="secondary" size="sm" className="justify-self-start" onClick={openSettings}>前往检测采集工具</Button>
         </section> : !enabled && <><Notice>微信采集未开启。可在「设置 → 消息来源」开启微信采集。</Notice><Button variant="secondary" className="justify-self-start" onClick={openSettings}>前往设置</Button></>}
         <section aria-label="当前水位线" className="grid gap-1 rounded-node bg-secondary px-4 py-3">
           <h3 className="text-xs font-medium text-slate">当前水位线</h3>

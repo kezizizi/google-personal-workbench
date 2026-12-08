@@ -265,9 +265,12 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
     if (!rulesDirty) setRules(initialRules(setup));
   }, [setup]);
 
-  const editRule = (id: string, rule: RoutingRule) => {
+  const editRule = (id: string, rule?: RoutingRule) => {
     setRulesDirty(true);
-    setRules(current => ({ ...current, [id]: rule }));
+    setRules(current => {
+      const { [id]: _removed, ...rest } = current;
+      return rule ? { ...current, [id]: rule } : rest;
+    });
   };
 
   useEffect(() => {

@@ -83,6 +83,7 @@ export interface Setup {
     sources?: { groups: boolean; private: boolean };
   };
   assistants_catalog?: Record<string, string>; agent_aliases?: Record<string, string>;
+  wechat_schedule?: { schedule_mode?: string; interval_hours?: number; fixed_times?: string[] };
   model_label?: string; time_zone?: string; wechat_available?: boolean; google_linked?: boolean; google_has_client?: boolean;
 }
 export interface Session {

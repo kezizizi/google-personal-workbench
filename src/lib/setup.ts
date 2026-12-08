@@ -42,14 +42,20 @@ export function normalizedRules(rules: Record<string, RoutingRule>, catalog: Cat
     [id, { ...rule, agents: assistantKeys(rule.agents, catalog, aliases) }])) as Record<string, RoutingRule>;
 }
 
-/** Body for POST /api/setup/ai. Model fields are omitted so the saved model connection stays unchanged. */
-export function aiSetupPayload(selected: string[], rules: Record<string, RoutingRule>) {
+export type ModelDraft = { customApi: string; model: string };
+/**
+ * Body for POST /api/setup/ai. Model fields are sent only for an unsaved draft, as the legacy wizard did;
+ * otherwise they are omitted so the saved model connection stays unchanged.
+ */
+export function aiSetupPayload(selected: string[], rules: Record<string, RoutingRule>, draft?: ModelDraft) {
+  const model = draft && draft.model.trim() ? { provider: "OpenAI 兼容", builtin_provider: "OpenAI 兼容",
+    builtin_model: draft.model.trim(), custom_api: draft.customApi.trim().replace(/\/+$/, "") } : {};
   const routing = Object.fromEntries(Object.entries(rules).map(([id, rule]) => {
     const agents = rule.agents.filter(agent => selected.includes(agent));
     return [id, { ...rule, agent: agents[0] || "", agents }];
   }));
   return { selected, roles: Object.fromEntries(Object.entries(rules).map(([id, rule]) => [id, rule.name])),
-    routing, preserve_routes: true };
+    routing, preserve_routes: true, ...model };
 }
 
 const skillMessages: Record<string, string> = {
