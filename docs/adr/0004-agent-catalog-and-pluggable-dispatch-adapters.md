@@ -15,7 +15,7 @@ Previously, execution assistants were defined across seven separate places (`con
 - **Keep Orca-only dispatch and patch individual alias maps**: rejected because cross-host open-source users rarely pre-install Orca, and duplicated assistant lists repeatedly drift.
 - **Introduce `AgentCatalog` SSOT + `DispatchAdapter` + MCP/CLI/Receipt contracts (chosen)**:
   - `AgentCatalog` separates LLM API Providers (for built-in summarization/prompt optimization) from Execution Assistants, driving settings, onboarding, capability briefs, CLI detection, and Orca mappings from one source.
-  - Dispatch prompts omit internal HTTP endpoints, CSRF tokens, and raw enum names; writebacks flow through MCP tools, a local CLI wrapper, or structured Dispatch Receipts parsed by `/api/handoff/save`.
+  - Dispatch prompts omit internal HTTP endpoints, CSRF tokens, and raw enum names; writebacks flow through MCP tools, a local CLI wrapper, or structured Dispatch Receipts parsed by `/api/handoff/save`. (2026-12: that route was removed in #21; see ADR-0019.)
   - `DispatchAdapter` abstracts Local CLI, MCP pull/writeback, Clipboard/DeepLink, and Orca as interchangeable backends.
 
 ## Consequences

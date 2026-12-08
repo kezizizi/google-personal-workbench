@@ -1,13 +1,11 @@
-
 # Track application source only. Keep personal data and local experiments on disk.
+# Everything is ignored first; only the allowlist below is tracked.
 /*
 !/.gitignore
 !/README.md
 !/PRIVACY.md
 !/CHANGELOG.md
 !/DEVELOPMENT.md
-!/pyproject.toml
-!/PLAN.md
 !/STYLE.md
 !/AGENTS.md
 !/GLOSSARY.md
@@ -15,8 +13,11 @@
 !/NOTICE
 !/SECURITY.md
 !/CONTRIBUTING.md
+!/RELEASE_README.md
+!/VERSION
+!/pyproject.toml
+!/.env.example
 !/.github/
-!/启动工作�?bat
 !/workbench/
 !/scripts/
 !/src/
@@ -28,33 +29,25 @@
 !/tailwind.config.cjs
 !/postcss.config.cjs
 !/components.json
+!/docs/
 
-/scripts/wechat_config.json
-__pycache__/
-*.py[cod]
-*.log
-/node_modules/
-/workbench/static/dist/
-.env
-.env.*
-client_secret*.json
-credentials*.json
-*token*.json
-
-!/一键启�?bat
-!/环境检�?bat
-!/build_release.ps1
-!/build_compiled_release.ps1
-!/VERSION
+# Root entry points (Windows).
+!/启动工作台.bat
+!/一键启动.bat
+!/初始化配置.bat
+!/环境检测.bat
+!/检查更新.bat
 !/launcher.py
 !/updater.py
-!/初始化配�?bat
-!/检查更�?bat
-!/RELEASE_README.md
-!/.env.example
+!/build_release.ps1
+!/build_compiled_release.ps1
+
+# Local state: only the sample is tracked.
 !/1_state/
 /1_state/*
 !/1_state/ACTIVE_PROJECTS.sample.json
+
+# Configuration: only neutral templates are tracked.
 !/config/
 /config/*
 !/config/google_config.example.json
@@ -64,6 +57,8 @@ credentials*.json
 !/config/tools.example.json
 !/config/agent_routing.example.json
 !/config/dispatch_prompt.md
+
+# Marketing site and its demo media.
 !/marketing/
 /marketing/*
 !/marketing/README.md
@@ -79,19 +74,20 @@ credentials*.json
 !/marketing/landing/media/02-dispatch.png
 !/marketing/landing/media/03-writeback.png
 
-!/docs/
-!/docs/ui-0.2.1/
-!/docs/ui-0.2.1/*.png
-!/docs/ui-0.2.1/*.md
-!/docs/ui-0.2.2/
-!/docs/ui-0.2.2/*.png
-!/docs/ui-0.2.2/*.md
-!/docs/ui-0.2.3/
-!/docs/ui-0.2.3/*.png
-!/docs/ui-0.2.3/*.md
-!/docs/ui-0.2.4/
-!/docs/ui-0.2.4/*.png
-!/docs/ui-0.2.4/*.md
+# Workbench skill fixture.
 !/skills/
 !/skills/workbench-ops/
 !/skills/workbench-ops/SKILL.md
+
+# Generated, local-only artifacts.
+/scripts/wechat_config.json
+__pycache__/
+*.py[cod]
+*.log
+/node_modules/
+/workbench/static/dist/
+.env
+.env.*
+client_secret*.json
+credentials*.json
+*token*.json

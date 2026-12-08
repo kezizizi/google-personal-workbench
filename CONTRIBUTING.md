@@ -15,8 +15,7 @@ From the repository root, start the local server with:
 python workbench/server.py
 ```
 
-Open the loopback address printed at startup. The portable profile selects an
-available port by default. See [DEVELOPMENT.md](DEVELOPMENT.md) for repository
+Open the loopback address printed at startup. A source checkout uses `19065`; a packaged installation picks a free port on first run. The interface is the React build in `workbench/static/dist`, so run `npm ci && npm run build` first if you have not built it. See [DEVELOPMENT.md](DEVELOPMENT.md) for repository
 workflows and isolated test instances.
 
 ## Tests and release validation
@@ -25,7 +24,7 @@ workflows and isolated test instances.
 
 运行器构建 React，并逐个执行 `workbench/tests/*_test.py`，包括 Orca 派单回归。它给子进程设置测试模式和 UTF-8，并让回环请求绕过代理。账号切换单独使用生产语义和临时数据目录，供应商调用由测试替身接管。发行包验收接收当次生成的源码 ZIP。Smoke 和浏览器测试各自启动隔离实例并在退出时关闭。浏览器脚本对隔离实例驱动 React 界面；根路径只提供 React 构建产物，未构建时返回中文构建提示页（`react_entry_test.py`），React 首屏和设置 API 由 `default_profile_test.py` 验收。
 
-路由快照 `workbench/tests/api_routes.snapshot` 记录显式 HTTP、WebSocket 路由及动态路径模板。`GET /{static-file}` 表示静态文件入口，`POST /api/setup/{subpath}/{step}` 表示现有设置入口按最后一段分发的兼容路径。后续改用显式路由表时，应从注册表提取清单，与当前快照比对后再审议有意的路由变更。
+路由快照 `workbench/tests/api_routes.snapshot` 记录显式 HTTP、WebSocket 路由及动态路径模板。`GET /{static-file}` 表示静态文件入口，`POST /api/setup/{subpath}/{step}` 表示现有设置入口按最后一段分发的兼容路径。`api_routes_test.py` 从 `server.py` 的显式路由表提取清单并与快照比对；任何有意的路由变更都必须同步更新快照并说明理由。
 
 Build the frontend before packaging a release. To install the locked frontend
 dependencies, build the frontend, and package the source archive in one step,

@@ -1,11 +1,11 @@
 # 个人工作台 Windows 发行版
 
-解压 ZIP 到独立目录，双击 `初始化配置.bat`。启动器需要 Python 3.10 及以上版本，自动检查端口、创建 `data/` 和 `data/.env`，并打开只监听本机回环地址的工作台。关闭启动器中的工作台进程后可重新运行同一脚本。可传入 `--initialize-only` 仅初始化，或传入 `--port 端口号` 优先尝试指定端口。
+解压 ZIP 到独立目录，双击 `初始化配置.bat`。启动器要求 Python 3.10 及以上版本（开发、测试与 CI 统一使用 3.12），自动检查端口、创建 `data/` 和 `data/.env`，并打开只监听本机回环地址的工作台；界面是随包附带的 React 构建产物，不需要另行构建。关闭启动器中的工作台进程后可重新运行同一脚本。可传入 `--initialize-only` 仅初始化，或传入 `--port 端口号` 优先尝试指定端口。
 
 ## 首次配置
 
-1. 手动录入，或启用已在本机安装并初始化的 `wechat-cli`。工作台运行期间按所选周期采集，输出保存在 `data/inbox/wechat/`。可单独开启采集后的候选卡片识别与简报生成。候选卡片在智能导入中等待确认，简报写入 `data/briefs/`。未安装采集工具时进入手动模式。
-2. 勾选常用 AI，配置各任务类型的 Agent 和模型，并为候选卡片与简报选择内置模型。分工文件位于 `data/config/agent_routing.json`，通用验收提示词位于 `config/dispatch_prompt.md`。API Key 经本地网页测试，使用 Windows DPAPI 按当前用户加密。用户可在生成提示词时明确勾选模型优化，也可使用离线模板。
+1. 手动录入，或启用已在本机安装并初始化的 `wechat-cli`。工作台运行期间按所选周期采集，输出保存在 `data/02_inbox/wechat/`。可单独开启采集后的候选卡片识别与简报生成。候选卡片在「候选卡」弹窗中等待确认，简报写入 `data/03_daily_briefs/`。未安装采集工具时进入手动模式。
+2. 勾选常用 AI，配置各任务类型的 Agent 和模型，并为候选卡片与简报选择内置模型。助手选择与任务分工偏好保存在 `data/config/` 下的设置文件中，通用验收提示词模板位于 `config/dispatch_prompt.md`。API Key 经本地网页测试，使用 Windows DPAPI 按当前用户加密。用户可在生成提示词时明确勾选模型优化，也可使用离线模板。
 3. 按需连接 Google Calendar、Tasks、Drive。先在 Google Cloud 启用需要的 API，并下载「桌面应用」OAuth 客户端 JSON。每项服务单独授权，回环回调使用 PKCE。本地日程与看板随时可用。日历接入后会寻找或创建 Personal Workbench 日历，Drive 接入后会寻找或创建 Personal_Workbench 文件夹。
 
 4. 生成示例卡提示词，复制给常用 AI，或发送到本机 CLI 并读回回执。验收后将结果写回卡片。
@@ -24,7 +24,7 @@
 
 默认只使用 GitHub Releases。在进程环境或 `data/.env` 设置 `WORKBENCH_UPDATE_MIRROR=1`，可在直连失败时回退到 `gh-proxy.com`。设置 `WORKBENCH_UPDATE_URL` 可替换整个源列表，多个 URL 用英文逗号分隔并按顺序尝试。清单中的相对 `url` 以实际使用的清单位置为基准。更新器通过 SHA-256 核对 ZIP，清单的可信度取决于所选 HTTPS 源。
 
-0.3.0 之前的启动器使用旧清单地址。迁移时先关闭旧实例，将同类型的 0.3.0 发行包解压到独立目录，再整体复制原 `data/`，包括原有子目录。若 `data/.env` 指向旧清单，请更新或移除该 URL。旧环境变量 `WORKBENCH_PROFILE=commercial` 和 `WORKBENCH_COMMERCIAL=1` 仍兼容，新配置使用 `WORKBENCH_PROFILE=portable`。
+0.3.0 之前的启动器使用旧清单地址。迁移时先关闭旧实例，将同类型的 0.3.0 发行包解压到独立目录，再整体复制原 `data/`，包括原有子目录。若 `data/.env` 指向旧清单，请更新或移除该 URL。旧档位环境变量（如 `WORKBENCH_PROFILE=portable|commercial`、`WORKBENCH_COMMERCIAL=1`）现在只在一次性迁移读取处出现，不再决定运行档位；当前只有单一的 `public` 运行时，无需设置。
 
 手动回滚时先关闭应用，从 `backups/` 中恢复所选版本的 `app/` 并保留当前 `data/`。如需恢复卡片或配置，再从备份中单独还原相应数据。
 

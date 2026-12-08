@@ -1,8 +1,17 @@
 # 更新日志
 
+## 未发布（整改）
+
+- 前端只保留 React（Vite + Tailwind + Radix，源码 `src/`），构建产物输出到 `workbench/static/dist`。旧原生 HTML/CSS/ESM 前端已删除；构建缺失时 `/` 返回中文构建提示页，不再回退到另一套界面。
+- 后端 `server.py` 拆为显式路由表 + 领域模块，HTTP/WS 的路径、方法、请求与响应保持不变。路由清单由 `workbench/tests/api_routes.snapshot` 冻结。
+- 配置收敛到 `workbench/config.py` 单一入口，运行时只有 `public` 档位；`WORKBENCH_PROFILE` 等档位变量只在一次性迁移读取处出现。
+- 删除 `POST /api/handoff/save` 及其前端入口。
+- Python 统一 3.12（`pyproject.toml` 与 CI）；全部后端测试入口为 `python workbench/tests/run_all.py`。
+- 文档统一：删除历史计划与版本文档，重写 `DEVELOPMENT.md` 与 `STYLE.md`；ADR 去掉重复编号，新增 0018（Orca 派单渠道）与 0019（仅 React 前端与 API 冻结拆分）。
+
 ## 0.3.0
 
 - 源码包和 Windows 可执行包使用独立的更新通道。检查更新默认直连 GitHub Releases，可显式启用镜像。
-- Windows 发行包的入口改为 `launcher.py`，源码声明 Python 3.10 或以上版本。
-- 开源默认档统一命名为 `portable`，继续识别原有环境变量和数据目录。
+- Windows 发行包的入口改为 `launcher.py`，源码包的启动脚本自检 Python 版本。
+- 运行时统一为单一 `public` 档位；旧档位环境变量只作一次性迁移读取。
 - 新增开源使用指南，将内部开发和运维约定移至 `DEVELOPMENT.md`。
