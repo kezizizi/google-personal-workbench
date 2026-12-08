@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPost } from "@/lib/api";
+import { wechatPrerequisite } from "@/lib/setup";
 import type { Overview, Setup } from "@/lib/model";
 import { uiText } from "@/lib/utils";
 import { Badge, Button, Checkbox, Textarea } from "./ui/controls";
@@ -170,6 +171,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
   const statusListener = useRef(refresh);
   statusListener.current = refresh;
   const enabled = !!setup?.settings.wechat || (!!overview?.messages_mode && overview.messages_mode !== "manual");
+  const prerequisite = wechatPrerequisite(setup);
   const analysisId = analysis?.state === "running" ? analysis.job_id : undefined;
   const collectionId = collection?.state === "running" ? collection.job_id : undefined;
 
@@ -332,7 +334,11 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
         <Textarea rows={7} aria-label="待解析文本" placeholder="粘贴待整理的消息、会议纪要或笔记…" value={text} onChange={event => setText(event.target.value)} />
         <Button className="justify-self-start" disabled={action.busy || !text.trim()} onClick={() => void analyze()}>解析提案</Button>
       </> : <>
-        {!enabled && <><Notice>微信采集未启用。</Notice><Button variant="secondary" className="justify-self-start" onClick={openSettings}>前往设置</Button></>}
+        {prerequisite === "not_installed" ? <section aria-label="微信采集前置条件" className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-amber-soft/60 px-4 py-3">
+          <p className="text-sm font-semibold">{enabled ? "未检测到微信采集工具" : "当前为手动模式，且尚未安装微信采集工具"}</p>
+          <p className="text-xs leading-relaxed text-slate">采集微信消息前，需先在「设置 → 消息来源」安装采集工具并开启微信采集。也可以在「文本提案」粘贴聊天内容，由 AI 提取待办。</p>
+          <Button variant="secondary" size="sm" className="justify-self-start" onClick={openSettings}>前往安装采集工具</Button>
+        </section> : !enabled && <><Notice>微信采集未开启。可在「设置 → 消息来源」开启微信采集。</Notice><Button variant="secondary" className="justify-self-start" onClick={openSettings}>前往设置</Button></>}
         <section aria-label="当前水位线" className="grid gap-1 rounded-node bg-secondary px-4 py-3">
           <h3 className="text-xs font-medium text-slate">当前水位线</h3>
           <p className="text-base font-semibold tabular-nums">
@@ -372,7 +378,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
         {(collectionStart.error || archiveList.error || analysisStart.error || jobError || archiveUpload.error || watermarkUndo.error) &&
           <Notice error>{collectionStart.error || archiveList.error || analysisStart.error || jobError || archiveUpload.error || watermarkUndo.error}</Notice>}
         <div className="flex flex-wrap gap-2">
-          <Button disabled={!enabled || collecting} onClick={() => void collectionStart.run(async () => {
+          <Button disabled={!enabled || collecting || prerequisite === "not_installed"} onClick={() => void collectionStart.run(async () => {
             setMessage("");
             setArchive("");
             const job = await apiPost<Job<Collection>>("/api/wechat/collect/start", { mode: "since_last", no_advance: keepWatermark }, AbortSignal.timeout(10000));

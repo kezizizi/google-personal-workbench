@@ -29,6 +29,7 @@ def main():
     if os.name != "nt":
         env["no_proxy"] = env["NO_PROXY"]
     subprocess.run([npm, "run", "build"], cwd=ROOT, env=env, check=True)
+    subprocess.run([npm, "test"], cwd=ROOT, env=env, check=True)
 
     failed = []
     for test in tests:

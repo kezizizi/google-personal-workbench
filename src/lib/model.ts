@@ -82,7 +82,7 @@ export interface Setup {
     rules?: WechatRule[];
     sources?: { groups: boolean; private: boolean };
   };
-  assistants_catalog?: Array<string | { id: string; label?: string; name?: string }>;
+  assistants_catalog?: Record<string, string>; agent_aliases?: Record<string, string>;
   model_label?: string; time_zone?: string; wechat_available?: boolean; google_linked?: boolean; google_has_client?: boolean;
 }
 export interface Session {

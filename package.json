@@ -8,7 +8,8 @@
   "scripts": {
     "dev": "vite --configLoader native",
     "build": "vite build --configLoader native",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test src/lib/setup.test.mjs src/lib/dispatchDrafts.test.mjs"
   },
   "dependencies": {
     "@radix-ui/react-checkbox": "1.4.1",

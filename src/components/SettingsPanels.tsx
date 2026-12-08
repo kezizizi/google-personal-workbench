@@ -3,30 +3,20 @@ import { CheckCircle2, ChevronDown, CircleAlert, Copy, ExternalLink, Plus, Trash
 import { apiGet, apiPost } from "@/lib/api";
 import type { Overview, Setup } from "@/lib/model";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea } from "./ui/controls";
+import { Badge, Button, Select, Separator, Switch } from "./ui/controls";
 import { TimePicker } from "./ui/datetime";
 import { Tabs } from "./ui/overlays";
 import { useToast } from "./ui/toast";
 import { Field, Notice, useAction } from "./shared";
 import { WechatSessionRules } from "./WechatSessionRules";
 import { AssistantAccountSettings } from "./AssistantAccounts";
+import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, ModelConnection, RoutingEditor, SkillInstaller } from "./SetupControls";
+import { aiSetupPayload, type RoutingRule } from "@/lib/setup";
 
 const tabs = [{ value: "messages", label: "消息来源" }, { value: "ai", label: "AI 与分工" },
   { value: "google", label: "Google 与同步" }, { value: "tools", label: "本机工具与技能" },
   { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }];
 type Report = Record<string, unknown>;
-type RoutingRule = { name: string; agents: string[]; model: string; instruction: string };
-
-function routingRules(setup?: Setup): Record<string, RoutingRule> {
-  const custom = setup?.routing?._roles as Record<string, string> | undefined;
-  const hidden = setup?.routing?._disabled_tasks as string[] | undefined;
-  return Object.fromEntries(Object.entries({ ...setup?.roles, ...custom }).filter(([id]) => !hidden?.includes(id))
-    .map(([id, name]) => {
-      const row = setup?.routing?.[id] as (Partial<RoutingRule> & { agent?: string }) | undefined;
-      return [id, { name, agents: row?.agents || (row?.agent && row.agent !== "手动选择" ? [row.agent] : []),
-        model: row?.model || "", instruction: row?.instruction || "" }];
-    }));
-}
 type InstalledTool = { label?: string; command?: string; path?: string };
 const timeZones = [
   { value: "auto", label: "自动跟随浏览器时区" },
@@ -158,7 +148,7 @@ function McpBindings() {
       setPending("");
     }
   };
-  return <section className="grid gap-2.5 rounded-node border border-[var(--border-hairline)] bg-secondary p-3.5 text-sm">
+  return <section className="grid grid-cols-1 gap-2.5 rounded-node border border-[var(--border-hairline)] bg-secondary p-3.5 text-sm">
     <div className="flex items-center justify-between gap-2">
       <span className="font-semibold">给 Agent 装载工作台 MCP</span>
       {server?.name && <Badge tone="neutral">{server.name}</Badge>}
@@ -177,7 +167,7 @@ function McpBindings() {
     </div>
     {showPrompt && <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-input bg-card p-3 text-xs leading-relaxed text-slate">{prompt}</pre>}
     {error && <Notice error>{error}</Notice>}
-    {!rows ? <p className="text-xs text-slate">正在读取各助手的 MCP 配置…</p> : <div className="grid gap-1.5">
+    {!rows ? <p className="text-xs text-slate">正在读取各助手的 MCP 配置…</p> : <div className="grid grid-cols-1 gap-1.5">
       {rows.map(row => <div key={row.agent} className="flex items-center justify-between gap-3 rounded-input bg-card px-3 py-2 shadow-paper">
         <div className="min-w-0">
           <p className="flex flex-wrap items-center gap-2 font-medium">{row.agent}{row.installed && <Badge tone="sage">已装载</Badge>}</p>
@@ -275,11 +265,8 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
   const [timezone, setTimezone] = useState(setup?.settings.time_zone || setup?.time_zone || "auto");
   const [briefMode, setBriefMode] = useState(setup?.settings.brief_mode || "daily");
   const [briefTime, setBriefTime] = useState(setup?.settings.brief_time || "09:00");
-  const [model, setModel] = useState(setup?.settings.builtin_model || "");
-  const [key, setKey] = useState("");
-  const [customApi, setCustomApi] = useState(setup?.settings.custom_api || "");
-  const [agents, setAgents] = useState(setup?.settings.tools || []);
-  const [rules, setRules] = useState(() => routingRules(setup));
+  const [agents, setAgents] = useState(() => initialAssistants(setup));
+  const [rules, setRules] = useState(() => initialRules(setup));
   const [rulesDirty, setRulesDirty] = useState(false);
   const oauthFileRef = useRef<HTMLInputElement>(null);
   const toast = useToast();
@@ -287,9 +274,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
 
   useEffect(() => {
     if (!setup) return;
-    if (!model && setup.settings.builtin_model) setModel(setup.settings.builtin_model);
-    if (!customApi && setup.settings.custom_api) setCustomApi(setup.settings.custom_api);
-    if (!rulesDirty) setRules(routingRules(setup));
+    if (!rulesDirty) setRules(initialRules(setup));
   }, [setup]);
 
   const editRule = (id: string, rule: RoutingRule) => {
@@ -375,7 +360,8 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
           ...(scheduleMode === "fixed_times" ? { fixed_times: fixedTimes } : {}),
         })}>保存消息来源</Button>
         <Button variant="secondary" disabled={action.busy} onClick={() => void post("setup/probe-wechat", {}, true)}>检测采集工具</Button>
-        <Button variant="secondary" disabled={action.busy} onClick={() => void post("setup/install-wechat-collector", {}, true)}>安装采集工具</Button></div>
+</div>
+        <CollectorInstaller setup={setup} refresh={refresh} />
       </>}
       {tab === "ai" && <div className="grid gap-4">
         <AssistantAccountSettings refresh={refresh} />
@@ -384,54 +370,15 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
             <h3 className="text-sm font-semibold text-foreground">外部派单与协作助手</h3>
             <p className="text-xs text-muted-foreground">勾选你常用的 AI 工具，用于行动卡步骤分配与一键派单</p>
           </div>
-          <div className="flex flex-wrap gap-3">{Object.entries(setup?.catalog || {}).map(([name]) => <Checkbox key={name}
-            label={name} checked={agents.includes(name)} onChange={checked => setAgents(current => checked ? [...current, name] : current.filter(agent => agent !== name))} />)}</div>
+          <AssistantPicker setup={setup} selected={agents} onChange={setAgents} />
           <details className="grid gap-2" open>
-            <summary className="cursor-pointer font-semibold">任务分工偏好</summary>
-            {Object.entries(rules).map(([id, rule]) => <div key={id} className="mt-3 grid gap-2 border-t border-input pt-3">
-              {id.startsWith("custom_") ? <Input aria-label="任务类别" value={rule.name} onChange={event => editRule(id, { ...rule, name: event.target.value })} />
-                : <span className="text-sm font-medium">{rule.name}</span>}
-              <div className="flex flex-wrap gap-3">{agents.map(name => <Checkbox key={name} label={name} checked={rule.agents.includes(name)}
-                onChange={checked => editRule(id, { ...rule, agents: checked ? [...rule.agents, name] : rule.agents.filter(agent => agent !== name) })} />)}</div>
-              <Textarea aria-label={`${rule.name || "自定义任务"}的分工说明`} rows={2} placeholder="填写这一类工作如何分工" value={rule.instruction}
-                onChange={event => editRule(id, { ...rule, instruction: event.target.value })} />
-            </div>)}
-            <Button className="mt-3" size="sm" variant="secondary" onClick={() => editRule(`custom_${crypto.randomUUID()}`, { name: "", agents: [], model: "", instruction: "" })}><Plus className="size-4" />添加任务类别</Button>
+            <summary className="mb-3 cursor-pointer font-semibold">任务分工偏好</summary>
+            <RoutingEditor rules={rules} agents={agents} labels={assistantOptions(setup)} onChange={editRule} instructions />
           </details>
           <Button className="justify-self-start" disabled={action.busy || Object.values(rules).some(rule => !rule.name.trim())}
-            onClick={() => void post("setup/ai", { selected: agents,
-              roles: Object.fromEntries(Object.entries(rules).map(([id, rule]) => [id, rule.name])), routing: rules, preserve_routes: true })}>保存助手与分工</Button>
+            onClick={() => void post("setup/ai", aiSetupPayload(agents, rules))}>保存助手与分工</Button>
         </section>
-        <section className="grid gap-3 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="grid gap-0.5">
-              <h3 className="text-sm font-semibold text-foreground">内置工作台模型</h3>
-              <p className="text-xs text-muted-foreground">驱动内置 AI 助手、每日简报与智能整理，支持硅基流动、玻尔、DeepSeek、OpenRouter 及任意 OpenAI 兼容接口</p>
-            </div>
-            <Badge tone={setup?.model_label ? "sage" : "neutral"}>{setup?.model_label || "未配置"}</Badge>
-          </div>
-          <Field label="接口地址 Base URL">
-            <Input value={customApi} placeholder="https://api.siliconflow.cn/v1" onChange={event => setCustomApi(event.target.value)} />
-          </Field>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs text-muted-foreground">常用接口示例：</span>
-            {([
-              ["硅基流动", "https://api.siliconflow.cn/v1"],
-              ["玻尔", "https://openapi.dp.tech/openapi/v1"],
-              ["DeepSeek", "https://api.deepseek.com/v1"],
-              ["OpenRouter", "https://openrouter.ai/api/v1"],
-            ] as const).map(([label, url]) => <Button key={label} type="button" size="sm" variant="secondary" onClick={() => setCustomApi(url)}>{label}</Button>)}
-          </div>
-          <Field label="模型名称"><Input value={model} placeholder="例如 deepseek-ai/DeepSeek-V3 或 gemini-2.5-pro" onChange={event => setModel(event.target.value)} /></Field>
-          <Field label="API 密钥"><Input type="password" autoComplete="off" value={key} placeholder="输入接口密钥，留空沿用已保存密钥" onChange={event => setKey(event.target.value)} /></Field>
-          <Button className="justify-self-start" disabled={action.busy || !customApi.trim() || !model.trim()} onClick={() => void action.run(async () => {
-            await apiPost("/api/setup/credential", { provider: "OpenAI 兼容", key, builtin_model: model.trim(), custom_api: customApi.trim() });
-            setKey("");
-            setMessage("模型连接已保存");
-            toast("模型连接已保存");
-            await refresh();
-          })}>测试并保存模型</Button>
-        </section>
+        <ModelConnection setup={setup} refresh={refresh} />
       </div>}
       {tab === "google" && <>
         <Switch checked={setup?.settings.google_enabled ?? !!overview?.google_capabilities.enabled} disabled={action.busy || !setup} label="Google 总开关"
@@ -515,8 +462,8 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
       {tab === "tools" && <>
         <div className="flex flex-wrap gap-2">
           <Button disabled={action.busy} onClick={() => void post("setup/detect-agents", {}, true)}>探测本机助手</Button>
-          <Button variant="secondary" disabled={action.busy} onClick={() => void post("setup/install-skill", {}, true)}>安装工作台技能</Button>
         </div>
+        <SkillInstaller />
         <Separator />
         <McpBindings />
       </>}

@@ -53,7 +53,8 @@ def isolated_test_port():
 def live_server(*, legacy_frontend=False):
     with temp_directory() as scratch, isolated_test_port() as (port, data_dir):
         scratch = Path(scratch)
-        command = [sys.executable, str(ROOT / "workbench/server.py")]
+        python = os.environ.get("WORKBENCH_SERVER_PYTHON") or sys.executable
+        command = [python, str(ROOT / "workbench/server.py")]
         env = {
             "WORKBENCH_MODE": "test",
             "WORKBENCH_PORT": str(port),
@@ -67,7 +68,7 @@ def live_server(*, legacy_frontend=False):
         if legacy_frontend:
             static = scratch / "static"
             shutil.copytree(ROOT / "workbench/static", static, ignore=shutil.ignore_patterns("dist"))
-            command = [sys.executable, "-c",
+            command = [python, "-c",
                        "import sys; from pathlib import Path; sys.path.insert(0, 'workbench'); "
                        "import server; server.STATIC_DIR = Path(sys.argv[1]); server.main()", str(static)]
         log = scratch / "server.log"

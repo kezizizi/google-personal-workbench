@@ -17,7 +17,8 @@ import { DispatchDesk } from "@/components/DispatchDesk";
 import { Badge, Button, Input, Select } from "@/components/ui/controls";
 import { Dialog, Sheet, Tooltip } from "@/components/ui/overlays";
 import { useToast } from "@/components/ui/toast";
-import { Notice, useAction } from "@/components/shared";
+import { Notice } from "@/components/shared";
+import { SetupWizard } from "@/components/SetupWizard";
 
 type Overlay = "brief" | "assistant" | "import" | "candidates" | "sync" | "settings" | "create" | "category" | "schedule" | "setup" | "terminal";
 const SessionTerminal = lazy(() => import("@/components/SessionTerminal"));
@@ -63,9 +64,8 @@ export function App() {
   const [ongoingOrdering, setOngoingOrdering] = useLocalOrder("workbench.view.ongoing");
   const [createTab, setCreateTab] = useState<"card" | "schedule">("card");
   const toast = useToast();
-  const onboarding = useAction();
-  const [setupStep, setSetupStep] = useState(0);
   const [setupSeen, setSetupSeen] = useState(false);
+  const [setupResume, setSetupResume] = useState<number>();
   const card = overview?.projects.find(item => item.id === route.id);
   const pins = overview ? storedPins.filter(id => overview.projects.some(item => item.id === id && !closedStates.includes(item.status))) : storedPins;
   const statusOptions = Object.entries(cardStates).filter(([value]) => closedStates.includes(value) === (category === "@done"));
@@ -281,7 +281,9 @@ export function App() {
         requestAnimationFrame(() => setLocatedSource(id));
       }} /></Dialog>}
     {overlay === "sync" && <Dialog title="手动 Google 同步" onClose={close}><SyncPanel overview={overview} driveEnabled={driveEnabled} refresh={refresh} /></Dialog>}
-    {overlay === "settings" && <Dialog title="设置" onClose={close} wide><SettingsPanel setup={setup} overview={overview} refresh={refresh} initial={settingsTab} /></Dialog>}
+    {overlay === "settings" && <Dialog title="设置" onClose={() => {
+      if (setupResume === undefined) close(); else setOverlay("setup"); // back to the wizard step that sent the user here
+    }} wide><SettingsPanel setup={setup} overview={overview} refresh={refresh} initial={settingsTab} /></Dialog>}
     {overlay === "create" && overview && <Dialog title="新建事务" onClose={close}><UnifiedCreatePanel initialTab={createTab}
       categories={overview.categories} initialCategory={category.startsWith("@") ? undefined : category} timeZone={overview.time_zone}
       googleAllowed={!!google?.enabled && !!google.available && setup?.settings.schedule_mode === "google"}
@@ -293,25 +295,13 @@ export function App() {
     {overlay === "terminal" && terminal && <Dialog title="助手终端" onClose={close} wide>
       <Suspense fallback={<Notice>正在载入终端…</Notice>}><SessionTerminal key={terminal.session_id} session={sessions.find(item => item.session_id === terminal.session_id) || terminal} reload={async () => { await Promise.all([refresh(), refreshDispatch()]); }} /></Suspense>
     </Dialog>}
-    {overlay === "setup" && <Dialog title={setupStep === 0 ? "开始使用个人工作台" : "添加第一项事务"} onClose={close}>
-      <div className="grid gap-3">
-        <Notice>{setupStep === 0 ? "可直接在本机保存行动卡和日程。微信、Google 和模型服务可在设置中开启。" :
-          "用行动卡记录要推进的事，用日程记录活动和待办。"}</Notice>
-        {onboarding.error && <Notice error>{onboarding.error}</Notice>}
-        {setupStep === 0 ? <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" onClick={() => openSettings()}>打开设置</Button>
-          <Button onClick={() => setSetupStep(1)}>开始使用</Button>
-        </div> : <div className="flex flex-wrap justify-end gap-2">
-          {([["稍后添加", undefined], ["新建日程", "schedule"], ["新建行动卡", "card"]] as const).map(([label, next]) =>
-            <Button key={label} variant={next === "card" ? "primary" : "secondary"} disabled={onboarding.busy} onClick={() => void onboarding.run(async () => {
-              await apiPost("/api/setup/complete");
-              await refresh();
-              setSource(undefined);
-              if (!next) setOverlay(undefined);
-              else openCreate(next);
-            })}>{label}</Button>)}
-        </div>}
-      </div>
+    {overlay === "setup" && <Dialog title="开始使用个人工作台" onClose={() => { setSetupResume(undefined); close(); }} wide>
+      <SetupWizard setup={setup} refresh={refresh} initialStep={setupResume}
+        openSettings={(tab, resumeStep) => { setSetupResume(resumeStep); openSettings(tab); }} startWith={next => {
+        setSetupResume(undefined);
+        setSource(undefined);
+        if (next) openCreate(next); else close();
+      }} />
     </Dialog>}
   </>;
 }
