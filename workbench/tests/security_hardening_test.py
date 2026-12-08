@@ -35,11 +35,18 @@ class SecurityHardeningTest(unittest.TestCase):
         self.projects.write_text('{"projects":[]}', encoding="utf-8")
         self.handoff = root / "handoff"
         self.uploads = root / "uploads"
+        # A fixture React build keeps the static assertions independent of npm run build.
+        static = root / "static"
+        (static / "dist" / "assets").mkdir(parents=True)
+        (static / "dist" / "index.html").write_text(
+            '<!doctype html><html><head><script type="module" src="/dist/assets/index-fixture.js"></script>'
+            '</head><body><div id="root"></div></body></html>', encoding="utf-8")
+        (static / "dist" / "assets" / "index-fixture.js").write_text("export {};", encoding="utf-8")
         app = stack.enter_context(server.ThreadingHTTPServer(("127.0.0.1", 0), server.WorkbenchHandler))
         self.port = app.server_port
         stack.enter_context(patch_server_multiple(
             PORT=self.port, TEST_MODE=False, PROJECTS_JSON=self.projects,
-            HANDOFF_DIR=self.handoff, MANUAL_UPLOADS_DIR=self.uploads,
+            HANDOFF_DIR=self.handoff, MANUAL_UPLOADS_DIR=self.uploads, STATIC_DIR=static,
             get_gdrive_bin=lambda: None,
         ))
         thread = threading.Thread(target=app.serve_forever, daemon=True)
@@ -279,7 +286,8 @@ class SecurityHardeningTest(unittest.TestCase):
                         self.assertEqual(self.projects.read_bytes(), before)
 
     def test_security_headers_on_json_and_static_responses(self):
-        for path, expected in (("/", 200), ("/index.html", 200), ("/app.js", 200),
+        script = "/dist/assets/index-fixture.js"
+        for path, expected in (("/", 200), ("/index.html", 200), (script, 200),
                                ("/api/health", 200), ("/missing", 404)):
             with self.subTest(path=path):
                 status, headers, _ = self.request("GET", path)
@@ -290,7 +298,7 @@ class SecurityHardeningTest(unittest.TestCase):
                 csp = headers["Content-Security-Policy"]
                 self.assertIn("script-src 'self'", csp)
                 self.assertIn("frame-ancestors 'none'", csp)
-                if path == "/app.js":
+                if path == script:
                     self.assertEqual(headers.get_content_type(), "text/javascript")
 
 

@@ -50,7 +50,7 @@ def isolated_test_port():
 
 
 @contextmanager
-def live_server(*, legacy_frontend=False):
+def live_server():
     with temp_directory() as scratch, isolated_test_port() as (port, data_dir):
         scratch = Path(scratch)
         python = os.environ.get("WORKBENCH_SERVER_PYTHON") or sys.executable
@@ -65,12 +65,6 @@ def live_server(*, legacy_frontend=False):
         }
         if os.name != "nt":
             env["no_proxy"] = env["NO_PROXY"]
-        if legacy_frontend:
-            static = scratch / "static"
-            shutil.copytree(ROOT / "workbench/static", static, ignore=shutil.ignore_patterns("dist"))
-            command = [python, "-c",
-                       "import sys; from pathlib import Path; sys.path.insert(0, 'workbench'); "
-                       "import server; server.STATIC_DIR = Path(sys.argv[1]); server.main()", str(static)]
         log = scratch / "server.log"
         with patch.dict(os.environ, env), log.open("wb") as output:
             server = subprocess.Popen(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT)

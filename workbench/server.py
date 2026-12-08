@@ -118,6 +118,35 @@ SECURITY_HEADERS = {
 }
 
 
+# Served at / when the React build is missing; there is no other interface to fall back to.
+FRONTEND_BUILD_MISSING_PAGE = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工作台前端尚未构建</title>
+<style>
+body { margin: 0; padding: 48px 16px; background: #f7f7f5; color: #2e2e2e;
+       font: 15px/1.7 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+main { max-width: 560px; margin: 0 auto; }
+h1 { font-size: 20px; margin: 0 0 12px; }
+pre { background: #fff; border: 1px solid #e3e3e0; border-radius: 8px; padding: 12px 16px; overflow-x: auto; }
+</style>
+</head>
+<body>
+<main>
+<h1>React 前端尚未构建</h1>
+<p>服务已经启动，但没有找到前端构建产物 <code>workbench/static/dist/index.html</code>。</p>
+<p>请在仓库根目录执行以下命令（需要 Node.js），完成后刷新本页：</p>
+<pre>npm ci
+npm run build</pre>
+<p>使用发行包安装的用户无需构建；如果看到本页，请重新下载发行包。</p>
+</main>
+</body>
+</html>
+"""
+
+
 # ---------------------------------------------------------------- 路由表
 # 处理函数签名统一为 (handler, parsed, body)；GET 的 body 恒为 None。
 Handler = Callable[[Any, urllib.parse.ParseResult, Optional[Dict[str, Any]]], None]
@@ -353,21 +382,27 @@ class WorkbenchHandler(DispatchRoutes, SyncRoutes, ScheduleRoutes, WechatRoutes,
         self.serve_static(parsed)
 
     def serve_static(self, parsed) -> None:
-        react_index = STATIC_DIR / "dist" / "index.html"
+        # Only the React build is served: / maps to dist/index.html and assets live under /dist/.
+        dist = (STATIC_DIR / "dist").resolve()
+        react_index = dist / "index.html"
         rel = parsed.path.lstrip("/") or "index.html"
-        if rel == "index.html" and react_index.is_file():
+        if rel == "index.html":
             rel = "dist/index.html"
         target = (STATIC_DIR / rel).resolve()
-        if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
+        is_index = target == react_index
+        if is_index and not target.is_file():
+            ctype, content = "text/html", FRONTEND_BUILD_MISSING_PAGE.encode("utf-8")
+        elif target.is_relative_to(dist) and target.is_file():
+            ctype = "text/javascript" if target.suffix == ".js" else mimetypes.guess_type(str(target))[0]
+            content = target.read_bytes()
+        else:
             self.send_response(404)
             self.end_headers()
             self.wfile.write(b"Not found")
             return
 
-        ctype = "text/javascript" if target.suffix == ".js" else mimetypes.guess_type(str(target))[0]
-        content = target.read_bytes()
-        is_index = target in {(STATIC_DIR / "index.html").resolve(), react_index.resolve()}
         if is_index:
+            # The build hint carries the token too, so API clients can bootstrap from GET / without a build.
             csrf_meta = f'<meta name="workbench-csrf" content="{CSRF_TOKEN}">'.encode("ascii")
             content = content.replace(b"</head>", csrf_meta + b"\n</head>", 1)
         try:

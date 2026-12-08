@@ -116,8 +116,12 @@ class DefaultProfile(unittest.TestCase):
                         self.assertEqual(asset_status, 200)
                         self.assertTrue(asset_body)
                     else:
-                        # The current source fallback is frozen until the React-only ticket.
-                        self.assertIn(b'id="setup-screen"', body)
+                        # Without a build the root explains how to build React; there is no legacy UI.
+                        hint = body.decode("utf-8")
+                        self.assertIn("React 前端尚未构建", hint)
+                        self.assertIn("npm ci", hint)
+                        self.assertIn("npm run build", hint)
+                        self.assertNotIn("setup-screen", hint)
                     csrf_match = re.search(rb'<meta name="workbench-csrf" content="([^"]+)"', body)
                     self.assertIsNotNone(csrf_match)
                     csrf = csrf_match[1].decode("ascii")

@@ -28,10 +28,8 @@ MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistan
            "wechat_archive", "attachments", "daily_brief", "action_cards", "wechat_landing", "import_candidates",
            "wechat_pipeline", "assistant_chat", "dispatch_routes", "sync_routes", "schedule_routes",
            "wechat_routes", "assistant_routes", "card_dispatch_routes", "attachment_routes", "settings_routes")
-STATIC = ("action_canvas.js", "app.js", "icons.js", "index.html", "onboarding.css", "onboarding.js", "styles.css", "time_zone.js")
-PUBLIC_APP = ("workbench/timezones.zip",
-              *("workbench/static/" + name for name in STATIC))
-SOURCE_APP = (*PUBLIC_APP, *("workbench/" + name + ".py" for name in MODULES),
+# The React build under workbench/static/dist/ is added separately after checking it exists.
+SOURCE_APP = ("workbench/timezones.zip", *("workbench/" + name + ".py" for name in MODULES),
               "scripts/wechat_collector.py", "scripts/gtasks_cli.py",
               "scripts/install_wechat_collector.ps1", "skills/workbench-ops/SKILL.md")
 PRIVATE_FILES = {"google_config.json", "wechat_config.json", "dispatch_history.jsonl",

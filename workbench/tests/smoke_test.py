@@ -2,7 +2,7 @@
 """
 个人工作台（v2）一键回归 Smoke Test
 验证：
-1. 全部 .py 编译与 app.js 语法、index.html/app.js DOM ID 匹配
+1. 全部 .py 编译；根路径提供 React 构建入口及其 JS/CSS 资源
 2. server.py 向后兼容导出与结构化备注（含 本地文件路径：）往返
 3. wechat_collector.py 跨进程文件锁
 4. 隔离测试端口的实时接口、restricted 隔离、工作区与派单历史沉淀
@@ -14,7 +14,6 @@ import datetime as dt
 import json
 import py_compile
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -57,7 +56,8 @@ def main() -> int:
         assert status["watermark"]["source"] in {"file", "legacy_archive", "unset"}, status
         assert len(status["recent_runs"]) <= 1
     with urllib.request.urlopen(f"{BASE_URL}/", timeout=10) as resp:
-        match = re.search(rb'name="workbench-csrf" content="([^"]+)"', resp.read())
+        index_html = resp.read()
+        match = re.search(rb'name="workbench-csrf" content="([^"]+)"', index_html)
         assert match, "index.html did not contain CSRF meta"
         CSRF_TOKEN = match.group(1).decode("ascii")
     # 1. Compile check all .py files
@@ -66,22 +66,16 @@ def main() -> int:
         py_compile.compile(str(pf), doraise=True)
     print(f"1. PY_COMPILE_OK count={len(py_files)}")
 
-    # 2. JS syntax & DOM ID check
-    node_res = subprocess.run(["node", "--check", str(WORKBENCH_DIR / "static" / "app.js")], capture_output=True, text=True)
-    assert node_res.returncode == 0, node_res.stderr
-    canvas_res = subprocess.run(["node", "--check", str(WORKBENCH_DIR / "static" / "action_canvas.js")], capture_output=True, text=True)
-    assert canvas_res.returncode == 0, canvas_res.stderr
-    html = (WORKBENCH_DIR / "static" / "index.html").read_text(encoding="utf-8")
-    js = (WORKBENCH_DIR / "static" / "app.js").read_text(encoding="utf-8")
-    canvas_js = (WORKBENCH_DIR / "static" / "action_canvas.js").read_text(encoding="utf-8")
-    app_ids = re.findall(r'\$\(\s*"([a-zA-Z0-9_-]+)"\s*\)', js)
-    canvas_ids = re.findall(r'querySelector\("#((?:action-canvas|canvas|btn-canvas)-[\w-]+)"\)', canvas_js)
-    ids = sorted(set(app_ids + canvas_ids))
-    assert "btn-canvas-select-agent" in canvas_ids
-    assert 'id="btn-canvas-connect"' not in html
-    missing = [i for i in ids if f'id="{i}"' not in html]
-    assert not missing, f"Missing DOM IDs: {missing}"
-    print(f"2. FRONTEND_OK ids={len(ids)}")
+    # 2. The root serves the React build and every asset it references
+    assert b'id="root"' in index_html, "GET / did not serve the React build; run npm run build"
+    assets = re.findall(rb'(?:src|href)="(/dist/assets/[^"]+\.(js|css))"', index_html)
+    assert {kind for _, kind in assets} == {b"js", b"css"}, assets
+    for asset, kind in assets:
+        with urllib.request.urlopen(f"{BASE_URL}{asset.decode('ascii')}", timeout=10) as resp:
+            expected = "text/javascript" if kind == b"js" else "text/css"
+            assert resp.status == 200 and resp.headers.get_content_type() == expected, (asset, resp.headers)
+            assert resp.read(), asset
+    print(f"2. FRONTEND_OK assets={len(assets)}")
 
     # 3. Module imports, backward re-exports, structured notes round-trip
     sys.path.insert(0, str(WORKBENCH_DIR))

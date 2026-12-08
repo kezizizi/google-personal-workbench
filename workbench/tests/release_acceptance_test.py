@@ -532,6 +532,14 @@ def run(artifact):
                               "config/google_config.example.json", "config/wechat.example.json",
                               "config/tools.example.json"}
         assert required_templates <= names, required_templates - names
+        if "app/workbench/server.py" in names:
+            # The source channel ships the React build and nothing else under static/.
+            static = {name for name in names if name.startswith("app/workbench/static/") and not name.endswith("/")}
+            assert "app/workbench/static/dist/index.html" in static, sorted(static)
+            assets = static - {"app/workbench/static/dist/index.html"}
+            assert all(re.fullmatch(r"app/workbench/static/dist/assets/[A-Za-z0-9_-]+\.(?:css|js)", name)
+                       for name in assets), sorted(assets)
+            assert {Path(name).suffix for name in assets} == {".css", ".js"}, sorted(assets)
         for name in names:
             if Path(name).suffix.lower() not in TEXT_SUFFIXES:
                 continue
@@ -577,6 +585,9 @@ def run(artifact):
         process = start()
         try:
             wait_ready(process, selected, root)
+            with urllib.request.urlopen(f"http://127.0.0.1:{selected}/", timeout=5) as response:
+                entry = response.read()
+            assert b'id="root"' in entry and b"/dist/assets/" in entry, entry[:200]
             status = request(selected, "/api/setup")
             assert not status["settings"].get("complete")
             assert Path(status["data"]) == root / "data"
