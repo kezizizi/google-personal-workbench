@@ -10,14 +10,9 @@ import importlib
 from contextlib import ExitStack
 from unittest.mock import DEFAULT, MagicMock, patch
 
-SPLIT_MODULES = (
-    "server",
-    "local_schedules", "remote_refresh", "import_sources", "schedule_sources", "manual_sync", "overview",
-    "wechat_archive", "attachments", "daily_brief", "action_cards", "wechat_landing", "import_candidates",
-    "wechat_pipeline", "assistant_chat",
-    "dispatch_routes", "sync_routes", "schedule_routes", "wechat_routes", "assistant_routes",
-    "card_dispatch_routes", "attachment_routes", "settings_routes",
-)
+from config import SERVER_MODULES
+
+SPLIT_MODULES = SERVER_MODULES
 # The pre-split server.py imported these names without using them, so patching them on
 # `server` had no effect. Patching them here stays a no-op instead of failing.
 FORMER_UNUSED_IMPORTS = frozenset({

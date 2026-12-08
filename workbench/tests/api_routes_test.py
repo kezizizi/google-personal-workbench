@@ -66,10 +66,50 @@ class ApiRoutes(unittest.TestCase):
         for handler in tables:
             called = handler_methods(handler)
             self.assertTrue(called, handler)
+            names = set(handler.__code__.co_names)
+            owners = [getattr(server, name) for name in names if name.endswith("Routes")]
             for name in called:
                 self.assertTrue(callable(getattr(server.WorkbenchHandler, name, None)), name)
+                if owners:
+                    self.assertTrue(any(name in vars(owner) for owner in owners), (name, owners))
         for route in [*server.POST_ROUTES.values(), *(route for _, route in server.POST_PREFIX_ROUTES)]:
             self.assertIn(route.stage, {"", "early", "installation"})
+
+    def test_post_gates_match_the_pre_split_sets(self):
+        # Literal copies of the former do_POST `test_allowed` and `state_handlers` sets.
+        test_allowed = {
+            "/api/projects/upsert", "/api/categories/upsert", "/api/dispatch/log",
+            "/api/attachments/upload", "/api/attachments/link-local", "/api/overview/reconcile",
+            "/api/attachments/bindings/apply", "/api/attachments/bindings/rollback",
+            "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
+            "/api/source/delete", "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
+            "/api/sync/manual/preview", "/api/sync/manual/confirm", "/api/migration/legacy",
+            "/api/llm/chat", "/api/wechat/analyze/start", "/api/wechat/candidates",
+            "/api/wechat/adopt-proposals", "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
+        }
+        state_handlers = {
+            "/api/overview/reconcile", "/api/source/conflict", "/api/attachments/upload",
+            "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
+            "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete", "/api/source/update",
+            "/api/wechat/adopt-proposals", "/api/wechat/candidates",
+        }
+        routes = server.POST_ROUTES
+        self.assertEqual({path for path, route in routes.items() if route.test_allowed is True}, test_allowed)
+        self.assertEqual({path for path, route in routes.items() if route.state_write}, state_handlers)
+        conditional = {path: route.test_allowed for path, route in routes.items() if callable(route.test_allowed)}
+        self.assertEqual(set(conditional), {"/api/dispatch/send"})
+        self.assertTrue(conditional["/api/dispatch/send"]({"channel": "direct_chat"}))
+        self.assertFalse(conditional["/api/dispatch/send"]({"channel": "orca"}))
+        self.assertFalse(conditional["/api/dispatch/send"]({}))
+        early = {path for path, route in routes.items() if route.stage == "early"}
+        self.assertEqual(early, {"/api/sessions", "/api/waves", "/api/assistant-accounts", "/api/endpoint-profiles"})
+        installation = {path for path, route in routes.items() if route.stage == "installation"}
+        self.assertEqual(installation, {"/api/update", "/api/settings/google-preferences"})
+        prefix_stages = {prefix: route.stage for prefix, route in server.POST_PREFIX_ROUTES}
+        self.assertEqual(prefix_stages, {"/api/sessions/": "early", "/api/waves/": "early",
+                                         "/api/setup/": "installation"})
+        for _, route in server.POST_PREFIX_ROUTES:
+            self.assertFalse(route.test_allowed or route.state_write)
 
     def test_route_inventory_matches_snapshot(self):
         routes = set()
