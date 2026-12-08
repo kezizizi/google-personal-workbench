@@ -4,6 +4,7 @@ import { apiGet, apiPost } from "@/lib/api";
 import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Graph, type Overview, type Project, type Session, type Wave } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
 import { Dispatch, WavePanel } from "./Dispatch";
+import { DispatchHistory } from "./DispatchHistory";
 import { updateDispatchDraft, useDispatchDraft } from "@/lib/dispatchDrafts";
 import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea } from "./ui/controls";
 import { Dialog, Tabs } from "./ui/overlays";
@@ -269,6 +270,7 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
       initialAdapters={overview.dispatch_adapters} modelConfigured={overview.model_configured} localSkills={overview.skills}
       beforeDispatch={beforeDispatch} openTerminal={session => openDesk(card.id, session.session_id)} reload={reloadDispatch} />
     <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => openDesk(card.id)}>打开派单工作台</Button>
+    <DispatchHistory projectId={card.id} />
     {currentSession && <><div className="flex justify-end"><Button variant="ghost" size="sm" onClick={() => openTerminal(undefined)}>收起终端</Button></div>
       <Suspense fallback={<Notice>正在载入终端…</Notice>}><SessionTerminal key={currentSession.session_id} session={currentSession} projectId={card.id} reload={reloadDispatch} /></Suspense></>}
     <WavePanel card={card} agents={selectedAssistants} waves={waves.filter(wave => wave.project_id === card.id)} sessions={sessions}
