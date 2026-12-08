@@ -47,7 +47,14 @@ from google_card_sync import apply_card_source_write, patch_note_fields, stage_c
 import google_sync  # noqa: E402
 import onboarding  # noqa: E402
 import server  # noqa: E402
+import google_health  # noqa: E402
+import import_sources  # noqa: E402
+import local_schedules  # noqa: E402
+import overview  # noqa: E402
+import schedule_sources  # noqa: E402
 import storage  # noqa: E402
+import wechat_auto_apply  # noqa: E402
+from split_patch import patch_server, patch_server_multiple# noqa: E402
 from scripts import gtasks_cli  # noqa: E402
 
 UTC = dt.timezone.utc
@@ -441,7 +448,7 @@ class InstallationRequestErrorTests(unittest.TestCase):
 
     def _handle(self, error):
         handler = self.Handler()
-        with patch.object(server, "save_step", side_effect=error):
+        with patch_server("save_step", side_effect=error):
             server.WorkbenchHandler.handle_installation_request(handler, "/api/setup/timezone", {})
         return handler.sent
 
@@ -859,24 +866,24 @@ class OverviewSyncTests(unittest.TestCase):
             {"id": "unmapped", "cal_id": "other", "cal_name": "Other Calendar"},
         ]
         tasks = [{"id": "local", "local": True, "category": "work"}]
-        with patch.object(server, "PROJECTS_JSON", self.projects):
-            _write_json(server.source_category_path(), {
-                server.import_source_key("event", "same", "first", False): "study",
+        with patch_server("PROJECTS_JSON", self.projects):
+            _write_json(schedule_sources.source_category_path(), {
+                import_sources.import_source_key("event", "same", "first", False): "study",
             })
-            server.project_source_categories(events, tasks, [], categories, {"event:second": "work"})
+            schedule_sources.project_source_categories(events, tasks, [], categories, {"event:second": "work"})
         self.assertEqual([row["category"] for row in events + tasks], ["study", "work", "", "work"])
         self.assertEqual(events[0]["cal_name"], "Google-only")
         self.assertIsNone(events[1]["category_override"])
 
     def test_pending_legacy_schedule_builds_a_baseline_without_losing_its_edit(self):
         path = self.root / "local_schedules.json"
-        with patch.object(server, "LOCAL_SCHEDULES_JSON", path):
-            server.save_local_schedules([{
+        with patch_server("LOCAL_SCHEDULES_JSON", path):
+            local_schedules.save_local_schedules([{
                 "id": "local-1", "kind": "task", "name": "Pending local edit",
                 "updated_at": "2031-04-05T00:00:00Z", "pending_push": True,
                 "remote": {"item_id": "T", "container_id": "L", "synced_at": "2031-04-04T00:00:00Z"},
             }])
-            server.refresh_local_schedule_mirrors({("task", "L", "T"): {
+            overview.refresh_local_schedule_mirrors({("task", "L", "T"): {
                 "summary": "Old title", "updated": "2031-04-04T00:00:00Z",
             }}, set(), set(), [])
             row = server.load_local_schedules()[0]
@@ -891,8 +898,7 @@ class OverviewSyncTests(unittest.TestCase):
         cache = {"calendar_fetch_status": {"cal1": True}}
         tasks = {"counts": {}, "items": [task] if task is not None else []}
         events = [] if event is None else [event]
-        with patch.multiple(
-            server,
+        with patch_server_multiple(
             TEST_MODE=False,
             PROJECTS_JSON=self.projects,
             PROJECTS_MD=self.markdown,
@@ -918,15 +924,15 @@ class OverviewSyncTests(unittest.TestCase):
                 "skip_delete_remote_confirm": False, "drive_upload_attachments": False,
                 "drive_attachment_max_mb": 10,
             },
-        ), patch.object(server.google_health, "snapshot", return_value={}), \
-                patch.object(server.wechat_auto_apply, "latest_receipt", return_value=None):
+        ), patch.object(google_health, "snapshot", return_value={}), \
+                patch.object(wechat_auto_apply, "latest_receipt", return_value=None):
             if reconcile:
                 responses = []
                 handler = types.SimpleNamespace(send_json=lambda status, payload: responses.append((status, payload)))
                 server.WorkbenchHandler.handle_overview_reconcile(handler, {})
                 self.assertEqual(responses[0][0], 200)
                 return responses[0][1]
-            return server.build_overview(force_refresh=True)
+            return overview.build_overview(force_refresh=True)
 
     def test_overview_projects_reconciliation_without_persisting(self):
         event = {"id": "e1", "cal_id": "cal1", "summary": "远端更新",
@@ -1021,16 +1027,16 @@ class HandlerHarness(unittest.TestCase):
 
         self.stack = []
         for patcher in (
-            patch.object(server, "TEST_MODE", True),
-            patch.object(server, "PROJECTS_JSON", self.projects),
-            patch.object(server, "PROJECTS_MD", self.markdown),
-            patch.object(server, "load_local_schedules", return_value=[]),
-            patch.object(server, "sync_projects_to_drive_async", return_value=None),
-            patch.object(server, "sync_card_attachments_to_drive_async", return_value=False),
-            patch.object(server, "sync_source_back_async", return_value=False),
-            patch.object(server, "remove_cached_google_source", return_value=None),
-            patch.object(server, "get_gdrive_bin", return_value=None),
-            patch.object(server, "onboarding_settings", return_value={
+            patch_server("TEST_MODE", True),
+            patch_server("PROJECTS_JSON", self.projects),
+            patch_server("PROJECTS_MD", self.markdown),
+            patch_server("load_local_schedules", return_value=[]),
+            patch_server("sync_projects_to_drive_async", return_value=None),
+            patch_server("sync_card_attachments_to_drive_async", return_value=False),
+            patch_server("sync_source_back_async", return_value=False),
+            patch_server("remove_cached_google_source", return_value=None),
+            patch_server("get_gdrive_bin", return_value=None),
+            patch_server("onboarding_settings", return_value={
                 "drive_upload_attachments": False, "skip_delete_remote_confirm": False,
                 "drive_attachment_max_mb": 10, "google_source_category_map": {},
             }),
@@ -1238,7 +1244,7 @@ class CardDeleteAndUnlinkTests(HandlerHarness):
     def test_unlink_source_keeps_remote_and_records_tombstone(self):
         self._doc(self._card())
         handler, responses = self._handler()
-        with patch.object(server, "delete_google_source") as remote_delete:
+        with patch_server("delete_google_source") as remote_delete:
             handler.handle_project_upsert({"action": "unlink_source", "id": "CARD-1"})
 
         status, payload = responses[-1]
@@ -1253,7 +1259,7 @@ class CardDeleteAndUnlinkTests(HandlerHarness):
         self._doc(self._card())
         handler, responses = self._handler()
         error = "Google Calendar 删除失败，卡片和本地状态均已保留。"
-        with patch.object(server, "delete_google_source", return_value=(502, error)) as remote_delete:
+        with patch_server("delete_google_source", return_value=(502, error)) as remote_delete:
             handler.handle_project_upsert({
                 "action": "delete", "id": "CARD-1", "delete_google_source": True,
                 "google_source": ["event", "e1", "cal1"],
@@ -1271,7 +1277,7 @@ class CardDeleteAndUnlinkTests(HandlerHarness):
     def test_force_local_only_deletes_locally_after_remote_failure(self):
         self._doc(self._card())
         handler, responses = self._handler()
-        with patch.object(server, "delete_google_source",
+        with patch_server("delete_google_source",
                           return_value=(502, "remote failed")) as remote_delete:
             handler.handle_project_upsert({
                 "action": "delete", "id": "CARD-1", "delete_google_source": True,
@@ -1289,7 +1295,7 @@ class CardDeleteAndUnlinkTests(HandlerHarness):
     def test_remote_first_delete_removes_card_after_success(self):
         self._doc(self._card())
         handler, responses = self._handler()
-        with patch.object(server, "delete_google_source", return_value=(200, "")) as remote_delete:
+        with patch_server("delete_google_source", return_value=(200, "")) as remote_delete:
             handler.handle_project_upsert({
                 "action": "delete", "id": "CARD-1", "delete_google_source": True,
                 "google_source": ["event", "e1", "cal1"],
@@ -1305,11 +1311,11 @@ class CardDeleteAndUnlinkTests(HandlerHarness):
 
 class DeleteGoogleSourceTests(unittest.TestCase):
     def _delete(self, rc, out, err):
-        with patch.object(server, "TEST_MODE", False), \
-                patch.object(server, "google_sync_config_error", return_value=""), \
-                patch.object(server, "get_gcalendar_bin", return_value="workbench-calendar"), \
-                patch.object(server, "run_cmd", return_value=(rc, out, err)):
-            return server.delete_google_source("event", "e1", "cal1")
+        with patch_server("TEST_MODE", False), \
+                patch_server("google_sync_config_error", return_value=""), \
+                patch_server("get_gcalendar_bin", return_value="workbench-calendar"), \
+                patch_server("run_cmd", return_value=(rc, out, err)):
+            return schedule_sources.delete_google_source("event", "e1", "cal1")
 
     def test_404_and_410_are_treated_as_already_deleted(self):
         for code in ("404", "410"):

@@ -22,7 +22,12 @@ MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistan
            "llm_protocol", "llm_service", "mcp_bindings", "onboarding", "process_tree", "pty_backend", "receipt_publication",
            "session_manager", "wave_orchestrator", "ws_protocol", "server", "storage",
            "system_picker", "wechat_auto_apply", "wechat_collect_runtime", "wechat_diagnostics",
-           "wechat_drive", "wechat_jobs", "wechat_rules", "workbench_mcp")
+           "wechat_drive", "wechat_jobs", "wechat_rules", "workbench_mcp",
+           # Domain and route modules split out of server.py.
+           "local_schedules", "remote_refresh", "import_sources", "schedule_sources", "manual_sync", "overview",
+           "wechat_archive", "attachments", "daily_brief", "action_cards", "wechat_landing", "import_candidates",
+           "wechat_pipeline", "assistant_chat", "dispatch_routes", "sync_routes", "schedule_routes",
+           "wechat_routes", "assistant_routes", "card_dispatch_routes", "attachment_routes", "settings_routes")
 STATIC = ("action_canvas.js", "app.js", "icons.js", "index.html", "onboarding.css", "onboarding.js", "styles.css", "time_zone.js")
 PUBLIC_APP = ("workbench/timezones.zip",
               *("workbench/static/" + name for name in STATIC))

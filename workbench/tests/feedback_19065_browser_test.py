@@ -17,6 +17,7 @@ def seed_synthetic_preview(port, data_dir):
     import config
     import onboarding
     import server
+    import local_schedules  # noqa: E402
 
     assert config.TEST_MODE and config.RUNTIME_PROFILE == "public" and config.PORT == port
     assert config.DATA_DIR.resolve() == data_dir
@@ -43,11 +44,11 @@ def seed_synthetic_preview(port, data_dir):
         },
     })
     server.atomic_write_json(config.PROJECTS_JSON, doc)
-    schedules = (server.load_json(server.LOCAL_SCHEDULES_JSON) if server.LOCAL_SCHEDULES_JSON.exists()
+    schedules = (server.load_json(local_schedules.LOCAL_SCHEDULES_JSON) if local_schedules.LOCAL_SCHEDULES_JSON.exists()
                  else {"items": []})
     items = schedules.setdefault("items", [])
     items[:] = [item for item in items if item.get("id") != "LS-UI-FIXTURE"]
-    now = server.workbench_now()
+    now = local_schedules.workbench_now()
     date = (now.date() + dt.timedelta(days=1)).isoformat()
     items.append({
         "id": "LS-UI-FIXTURE", "kind": "event", "name": "Synthetic source deletion check",
@@ -55,7 +56,7 @@ def seed_synthetic_preview(port, data_dir):
         "end_at": (now.date() + dt.timedelta(days=2)).isoformat(),
         "due_at": date, "created_at": now.isoformat(),
     })
-    server.atomic_write_json(server.LOCAL_SCHEDULES_JSON, schedules)
+    server.atomic_write_json(local_schedules.LOCAL_SCHEDULES_JSON, schedules)
     config.BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
     titles = (
         "① 今日与 48h 日程速览", "② 今日行动建议", "③ 需你拍板 / 回复",

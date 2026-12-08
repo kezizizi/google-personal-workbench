@@ -47,6 +47,7 @@ class Batch1Tests(unittest.TestCase):
     def test_prompt_clean_and_portable_online_uses_main_model(self):
         import llm_service
         import server
+        from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
         proj = {
             "id": "P-CLEAN",
@@ -71,10 +72,10 @@ class Batch1Tests(unittest.TestCase):
         with temp_directory() as tmp:
             pjson = Path(tmp) / "ACTIVE_PROJECTS.json"
             pjson.write_text(json.dumps({"projects": [proj]}), encoding="utf-8")
-            with patch.multiple(
-                server, PROJECTS_JSON=pjson,
+            with patch_server_multiple(
+                PROJECTS_JSON=pjson,
                 load_local_skills=lambda: [], load_all_attachments=lambda: [],
-            ), patch.object(server, "call_llm_with_meta", return_value=(
+            ), patch_server("call_llm_with_meta", return_value=(
                 True, json.dumps({"selected_skills": [], "prompt": (
                     f"一、核心目标\n完成步骤1\n\n二、必要背景与资料\n工作区：{ROOT}"
                 )}), "MockModel"
@@ -122,6 +123,7 @@ class Batch1Tests(unittest.TestCase):
         import llm_service
         import onboarding
         import server
+        from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
         opener = Mock()
         request_error = urllib.error.HTTPError("http://127.0.0.1", 429, "quota", {}, Mock())
@@ -130,7 +132,7 @@ class Batch1Tests(unittest.TestCase):
             path = Path(tmp) / "projects.json"
             path.write_text(json.dumps({"projects": [{"id": "P-FAIL", "name": "Fixture", "goal": "Use template"}]}),
                             encoding="utf-8")
-            with patch.multiple(server, PROJECTS_JSON=path, load_local_skills=lambda: [], load_all_attachments=lambda: []), \
+            with patch_server_multiple(PROJECTS_JSON=path, load_local_skills=lambda: [], load_all_attachments=lambda: []), \
                     patch.object(llm_service, "TEST_MODE", False), patch.multiple(
                         onboarding, TEST_MODE=False, credential_names=lambda: ["Gemini"],
                         credential=lambda _: "fixture", provider_opener=Mock(return_value=opener),
@@ -152,6 +154,7 @@ class Batch1Tests(unittest.TestCase):
         import mcp_bindings
         import onboarding
         import server
+        from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
         handler = Mock(spec=server.WorkbenchHandler)
         project = {"id": "P-TEST", "name": "测试", "goal": "验收产出"}
@@ -169,12 +172,12 @@ class Batch1Tests(unittest.TestCase):
                                            "ignored": {"agent": "Cursor", "instruction": "CURSOR_SENTINEL"},
                                            "disabled": {"agent": "Codex", "instruction": "DISABLED_SENTINEL"}}),
                                encoding="utf-8")
-            with patch.multiple(server, USER_PROFILE_MD=profile, load_json=lambda _: {"projects": [project]},
+            with patch_server_multiple(USER_PROFILE_MD=profile, load_json=lambda _: {"projects": [project]},
                                 load_local_skills=lambda: [{"name": "unrelated", "description": "oceanography"}],
                                 load_all_attachments=lambda: []), patch.object(onboarding, "ROUTING", routing), \
                  patch.object(mcp_bindings, "binding_status", return_value=[
                      {"agent": "Claude", "installed": True}
-                 ]) as probe, patch.object(server, "call_llm_with_meta", return_value=(
+                 ]) as probe, patch_server("call_llm_with_meta", return_value=(
                      True, json.dumps({"prompt": model_prompt, "selected_skills": []}), "MockModel"
                  )) as model:
                 base = {"project_id": project["id"], "channel": "local_cli", "online": True}
@@ -212,7 +215,7 @@ class Batch1Tests(unittest.TestCase):
                 self.assertEqual(response["notice"], "")
 
                 model.return_value = (False, "offline", "")
-                with patch.object(server, "channel_blocked_skills", return_value={"blocked"}):
+                with patch_server("channel_blocked_skills", return_value={"blocked"}):
                     server.WorkbenchHandler.handle_generate_prompt(handler, {
                         **base, "channel": "direct_chat", "agents": ["Codex"],
                         "selected_skills": ["manual-only", "BLOCKED"],
@@ -224,6 +227,7 @@ class Batch1Tests(unittest.TestCase):
 
     def test_prompt_accepts_windows_slashes_and_skill_terms_in_task_prose(self):
         import server
+        from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
         handler = Mock(spec=server.WorkbenchHandler)
         step = r"核对 C:\workspace\notes 的关联 Skills 与群聊唤醒说明"
@@ -238,9 +242,9 @@ class Batch1Tests(unittest.TestCase):
             f"一、核心目标\n- {normalized_step}\n"
             "二、必要背景与资料\n- 工作区 C:/workspace\n- 原件 D:/资料/notes.md"
         )
-        with patch.multiple(server, load_json=lambda _: {"projects": [project]}, load_local_skills=lambda: [],
+        with patch_server_multiple(load_json=lambda _: {"projects": [project]}, load_local_skills=lambda: [],
                             load_all_attachments=lambda: [attachment], dispatch_mcp_installed=lambda _: False), \
-             patch.object(server, "call_llm_with_meta") as model:
+             patch_server("call_llm_with_meta") as model:
             args = {"project_id": "P-PATH", "agents": ["Codex"], "online": True, "channel": "local_cli",
                     "selected_node_ids": ["N1"]}
             variants = ((prompt, True), (prompt.replace("D:/资料/notes.md", "D:/elsewhere/notes.md"), False),
@@ -257,6 +261,7 @@ class Batch1Tests(unittest.TestCase):
     def test_node_updates_and_handoff_save_non_clobbering(self):
         import action_graph
         import server
+        from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
         graph = {
             "version": 1,
@@ -285,8 +290,8 @@ class Batch1Tests(unittest.TestCase):
                 "id": "P-HO", "name": "HO", "status": "in_progress",
                 "action_graph": graph, "next_actions": ["step 1", "step 2"], "blockers": ["existing blk"],
             }]}), encoding="utf-8")
-            with patch.multiple(
-                server, PROJECTS_JSON=pjson, PROJECTS_MD=pmd, HANDOFF_DIR=hdir,
+            with patch_server_multiple(
+                PROJECTS_JSON=pjson, PROJECTS_MD=pmd, HANDOFF_DIR=hdir,
                 TEST_MODE=True, get_gdrive_bin=lambda: None, sync_projects_to_drive_async=lambda: None,
             ):
                 server.WorkbenchHandler.handle_handoff_save(handler, {

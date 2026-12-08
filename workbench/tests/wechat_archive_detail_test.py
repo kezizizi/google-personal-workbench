@@ -30,7 +30,9 @@ sys.path.insert(0, str(ROOT))
 
 import config  # noqa: E402
 import server  # noqa: E402
+import wechat_archive  # noqa: E402
 import wechat_auto_apply  # noqa: E402
+from split_patch import patch_server  # noqa: E402
 
 ARCHIVE = "2030-01-06_090000_" + "a" * 32 + "_wechat_raw"
 NOMINAL = "2030-01-05 09:00:00"
@@ -64,7 +66,7 @@ class WechatArchiveDetailTests(unittest.TestCase):
         self.inbox = self.root / "inbox" / "wechat"
         self.inbox.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, self.root)
-        patcher = patch.object(server, "WECHAT_DIR", self.inbox)
+        patcher = patch_server("WECHAT_DIR", self.inbox)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -98,7 +100,7 @@ class WechatArchiveDetailTests(unittest.TestCase):
                            "progress": [], "blockers": [], "local_file_path": ""}],
         }
         document.update(overrides)
-        server.atomic_write_json(server.wechat_proposals_path(md), document)
+        server.atomic_write_json(wechat_archive.wechat_proposals_path(md), document)
 
     def _receipt(self, md, **overrides):
         document = {

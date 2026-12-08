@@ -23,6 +23,7 @@ import dispatch_history
 import workbench_mcp as mcp
 import onboarding
 import server
+from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
 
 class Batch2Tests(unittest.TestCase):
@@ -76,8 +77,8 @@ class Batch2Tests(unittest.TestCase):
             dispatch_history, DISPATCH_LOGS_DIR=self.root / "history",
             sync_dispatch_logs_to_drive_async=Mock(),
         ))
-        stack.enter_context(patch.multiple(
-            server, PROJECTS_JSON=self.projects, PROJECTS_MD=self.root / "projects.md",
+        stack.enter_context(patch_server_multiple(
+            PROJECTS_JSON=self.projects, PROJECTS_MD=self.root / "projects.md",
             sync_projects_to_drive_async=Mock(), get_gdrive_bin=Mock(return_value=None),
         ))
         stack.enter_context(patch.object(mcp, "PROJECTS_JSON", self.projects))
@@ -527,7 +528,7 @@ time.sleep(20)
             worker = threading.Thread(target=http.serve_forever, daemon=True)
             worker.start()
             try:
-                with patch.object(server, "PORT", port), patch.object(mcp, "PORT", port):
+                with patch_server("PORT", port), patch.object(mcp, "PORT", port):
                     yield
             finally:
                 http.shutdown()

@@ -35,7 +35,8 @@ Windows 发行包启动与 Google 配置见 [发行版使用说明](RELEASE_READ
 ```text
 谷歌个人工作台/
 ├── workbench/                     # Web 工作台前后端与运维脚本
-│   ├── server.py                  # HTTP 路由、build_overview() 聚合与入口
+│   ├── server.py                  # 入口、显式路由表、安全校验与静态服务（见 ADR 0017）
+│   ├── *_routes.py                # 各领域 HTTP 处理方法（WorkbenchHandler 的 mixin）
 │   ├── config.py                  # 路径常量、日历/清单/分类、锁、日志、代理与 CLI 解析
 │   ├── storage.py                 # 原子 JSON 读写、四段备注解析/格式化、MD 渲染、附件与 Skills 扫描
 │   ├── google_sync.py             # Google Calendar / Tasks / Drive 读写与异步回写
@@ -92,7 +93,7 @@ Google Tasks    (gtasks_cli.py) ──┼──▶ build_overview() ──▶ We
 | [wechat_jobs.py](workbench/wechat_jobs.py) | `start`, `status`, `progress` | 手动采集与分析的短任务：即时返回 `202`，后台线程执行，回执保留 `_RESULT_SECONDS`（3600 秒）或最多 20 条 |
 | [wechat_drive.py](workbench/wechat_drive.py) | `choose_folder`, `upload`, `uploaded`, `archive_folder` | 普通微信归档的 Drive 目的地校验（必须可写且属于本人「我的云端硬盘」）与可重试上传 |
 | [system_picker.py](workbench/system_picker.py) | `pick_folder_dialog`, `pick_files_dialog`, `open_in_explorer` | Loopback 限定的 Windows 原生文件夹/多文件选择框及资源管理器定位 |
-| [server.py](workbench/server.py) | `WorkbenchHandler`, `build_overview`, `_normalize_iso_datetime` | HTTP 静态资源托管与全部 REST API 路由 |
+| [server.py](workbench/server.py) | `WorkbenchHandler`, `GET_ROUTES`, `POST_ROUTES` | 启动、显式路由表分发、Trusted Local 校验与静态资源托管；业务逻辑在领域模块（`overview.py` 的 `build_overview` 等，见 ADR 0017） |
 
 ### 3.3 多模型 LLM 路由与容错
 

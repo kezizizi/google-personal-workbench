@@ -121,12 +121,13 @@ class SessionCloseTests(unittest.TestCase):
 
     def start_http_server(self):
         from server import WorkbenchHandler, WorkbenchServer
+        from split_patch import patch_server
         from wave_orchestrator import WaveOrchestrator
 
         httpd = WorkbenchServer(("127.0.0.1", 0), WorkbenchHandler)
         httpd.dispatch_runtime = self.manager, WaveOrchestrator(self.manager, self.root)
-        for target, value in (("server.PORT", httpd.server_port), ("server.TEST_MODE", False)):
-            patcher = patch(target, value)
+        for name, value in (("PORT", httpd.server_port), ("TEST_MODE", False)):
+            patcher = patch_server(name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)

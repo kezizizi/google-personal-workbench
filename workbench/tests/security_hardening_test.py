@@ -22,6 +22,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 with patch.dict(os.environ, {"WORKBENCH_MODE": "test", "WORKBENCH_PORT": os.environ.get("WORKBENCH_PORT", "")}):
     import server
+    import attachment_routes  # noqa: E402
+    from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
 
 class SecurityHardeningTest(unittest.TestCase):
@@ -35,8 +37,8 @@ class SecurityHardeningTest(unittest.TestCase):
         self.uploads = root / "uploads"
         app = stack.enter_context(server.ThreadingHTTPServer(("127.0.0.1", 0), server.WorkbenchHandler))
         self.port = app.server_port
-        stack.enter_context(patch.multiple(
-            server, PORT=self.port, TEST_MODE=False, PROJECTS_JSON=self.projects,
+        stack.enter_context(patch_server_multiple(
+            PORT=self.port, TEST_MODE=False, PROJECTS_JSON=self.projects,
             HANDOFF_DIR=self.handoff, MANUAL_UPLOADS_DIR=self.uploads,
             get_gdrive_bin=lambda: None,
         ))
@@ -123,7 +125,7 @@ class SecurityHardeningTest(unittest.TestCase):
             with self.subTest(path=path):
                 oversized = headers | {"Content-Length": str(limit + 1)}
                 self.assertEqual(self.request("POST", path, body=b"", headers=oversized)[0], 413)
-        attachment = base64.b64encode(b"x" * (server.MAX_ATTACHMENT_BYTES + 1)).decode("ascii")
+        attachment = base64.b64encode(b"x" * (attachment_routes.MAX_ATTACHMENT_BYTES + 1)).decode("ascii")
         body = json.dumps({"filename": "fixture.txt", "content_base64": attachment}).encode()
         self.assertEqual(self.request("POST", "/api/attachments/upload", body=body, headers=headers)[0], 413)
         self.assertFalse(self.uploads.exists())
@@ -148,7 +150,7 @@ class SecurityHardeningTest(unittest.TestCase):
         saved = self.projects.read_bytes()
         event = {"id": "E-1", "cal_id": "C-1", "summary": "新题",
                  "raw_start": "2031-04-04", "updated": "2031-04-04T00:00:00Z"}
-        with patch.multiple(server, PROJECTS_MD=self.projects.with_suffix(".md"),
+        with patch_server_multiple(PROJECTS_MD=self.projects.with_suffix(".md"),
                             GOOGLE_CACHE={"calendar_fetch_status": {}}, google_available=lambda: True,
                             get_gcalendar_bin=lambda: "fixture", google_tasks_available=lambda: False,
                             get_cached_google_data=lambda: ([dict(event)], {"items": []}, [], time.time()),
@@ -196,7 +198,7 @@ class SecurityHardeningTest(unittest.TestCase):
                 real_write(target, document)
 
             with self.subTest(path=path, filename=payload.get("filename")), \
-                    patch.object(server, "atomic_write_json", side_effect=fail_write), \
+                    patch_server("atomic_write_json", side_effect=fail_write), \
                     patch.object(server.LOGGER, "exception"):
                 status, _, raw = self.request("POST", path, body=json.dumps({"project_id": "CARD-1", **payload}), headers=headers)
                 self.assertEqual(status, 503)
@@ -227,8 +229,8 @@ class SecurityHardeningTest(unittest.TestCase):
                 raise server.StateWriteError(target, 1, "fixture lock")
             return real_write(target, content)
 
-        with patch.object(server, "PROJECTS_MD", markdown), \
-                patch.object(server, "atomic_write_text", side_effect=fail_export), \
+        with patch_server("PROJECTS_MD", markdown), \
+                patch_server("atomic_write_text", side_effect=fail_export), \
                 patch.object(server.LOGGER, "warning") as warn:
             for route, payload, destination in scenarios:
                 with self.subTest(route=route):
@@ -247,7 +249,7 @@ class SecurityHardeningTest(unittest.TestCase):
         current, previous = [{"id": "new"}], [{"id": "old"}]
         write_error = server.StateWriteError(self.projects, 1, "fixture card lock")
         rollback_error = server.StateWriteError(self.projects.with_name("schedule.json"), 1, "fixture schedule lock")
-        with patch.multiple(server, render_projects_markdown=lambda doc: "", atomic_write_json=Mock(side_effect=write_error),
+        with patch_server_multiple(render_projects_markdown=lambda doc: "", atomic_write_json=Mock(side_effect=write_error),
                             save_local_schedules=Mock(side_effect=[None, rollback_error])):
             with self.assertRaises(OSError) as caught:
                 server.write_schedule_and_projects(current, previous, {"projects": []})

@@ -195,6 +195,11 @@ def check_optional_integrations(root, google, onboarding):
         assert not google_sync.sync_source_back_async(
             dict(remote, linked_source=dict(remote["linked_source"], local=True)))
     import server
+    import import_sources  # noqa: E402
+    import local_schedules  # noqa: E402
+    import overview as overview_module  # noqa: E402
+    import wechat_archive  # noqa: E402
+    from split_patch import patch_server  # noqa: E402
     from config import normalize_schedule_time
 
     onboarding.save_step("timezone", {"browser_time_zone": "Asia/Shanghai"})
@@ -211,7 +216,7 @@ def check_optional_integrations(root, google, onboarding):
         raise AssertionError("A nonexistent DST time was accepted")
 
     handler = Mock(spec=server.WorkbenchHandler)
-    paths = [server.PROJECTS_JSON, server.LOCAL_SCHEDULES_JSON]
+    paths = [server.PROJECTS_JSON, local_schedules.LOCAL_SCHEDULES_JSON]
     original = {path: path.read_bytes() for path in paths}
     common = {"name": "Calendar fixture", "background": "Context", "goal": "Result"}
     containers = {
@@ -221,11 +226,11 @@ def check_optional_integrations(root, google, onboarding):
         "preferred_tasklist_id": "preferred-list",
     }
     with (
-        patch.object(server, "google_containers", return_value=containers),
+        patch_server("google_containers", return_value=containers),
         # The Schedule Source write seam lives in google_sync after the
         # architecture deepening, so the fake CLI is bound there.
         patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"),
-        patch.object(server, "get_gcalendar_bin", return_value="synthetic-gcalendar"),
+        patch_server("get_gcalendar_bin", return_value="synthetic-gcalendar"),
         patch.object(google_sync, "run_cmd", side_effect=[
             (0, '{"id": "created-event"}', ""),
             (0, '{"id": "created-task", "list_id": "preferred-list", "list_title": "Fixture Tasks"}', ""),
@@ -244,7 +249,7 @@ def check_optional_integrations(root, google, onboarding):
         assert event_cmd[event_cmd.index("--description") + 1] == "[背景] Context\n[目标] Result"
         assert event_cmd[event_cmd.index("--location") + 1] == "Fixture room"
         assert event_cmd[event_cmd.index("--time-zone") + 1] == "America/New_York"
-        assert task_cmd[:4] == [str(server.PYTHON_EXE), str(server.GTASKS_CLI), "add", "--list"]
+        assert task_cmd[:4] == [str(import_sources.PYTHON_EXE), str(import_sources.GTASKS_CLI), "add", "--list"]
         assert task_cmd[task_cmd.index("--list") + 1] == "preferred-list"
         assert task_cmd[task_cmd.index("--title") + 1] == "Calendar fixture"
         assert task_cmd[task_cmd.index("--due") + 1] == "2030-07-03"
@@ -273,7 +278,7 @@ def check_optional_integrations(root, google, onboarding):
     with (
         patch.object(google, "list_items", return_value=[preferred_task_list]),
         patch.object(google, "call", side_effect=remote_source) as call,
-        patch.object(server, "run_cmd", return_value=(0, "", "")) as complete,
+        patch_server("run_cmd", return_value=(0, "", "")) as complete,
     ):
         server.WorkbenchHandler.handle_source_update(handler, {
             "kind": "event", "item_id": "created-event", "container_id": "batch-calendar",
@@ -323,14 +328,14 @@ def check_optional_integrations(root, google, onboarding):
         patch.object(onboarding, "settings", return_value={"wechat": True}),
         patch.object(wechat_collector, "_run_collection", collector),
     ):
-        assert not server.wechat_collection_start()
+        assert not wechat_archive.wechat_collection_start()
         server.WorkbenchHandler.handle_collect_wechat(handler, {})
         handler.send_json.assert_called_with(200, {"ok": True, "total_messages": 0})
         args = collector.call_args.args[0]
         assert args.hours == 72 and not args.no_advance and not args.since_last
-        archive = server.WECHAT_DIR / "2030-01-08_1200_wechat_raw.json"
+        archive = overview_module.WECHAT_DIR / "2030-01-08_1200_wechat_raw.json"
         archive.write_text('{"window":{"end":"2030-01-08 12:00:00"},"errors":[]}', encoding="utf-8")
-        assert server.wechat_collection_start() == "2030-01-08 12:00:00"
+        assert wechat_archive.wechat_collection_start() == "2030-01-08 12:00:00"
         server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "since_last"})
         handler.send_json.assert_called_with(200, {"ok": True, "total_messages": 0})
         args = collector.call_args.args[0]
@@ -358,14 +363,14 @@ def check_optional_integrations(root, google, onboarding):
     assert not google_sync.sync_source_back_async(remote)
     google.disable()
     base_settings = onboarding.settings()
-    with patch.object(server, "onboarding_settings", return_value={**base_settings, "wechat": False}):
-        overview = server.build_overview(local_only=True)
+    with patch_server("onboarding_settings", return_value={**base_settings, "wechat": False}):
+        overview = overview_module.build_overview(local_only=True)
         assert overview["messages_mode"] == "manual"
         assert overview["wechat_has_collected"] and overview["wechat_last_collected_at"] == "2030-01-08 12:00:00"
-    with patch.object(server, "onboarding_settings", return_value={
+    with patch_server("onboarding_settings", return_value={
         **base_settings, "wechat": True, "wechat_automation": True, "frequency": "two_hours",
     }):
-        assert server.build_overview(local_only=True)["messages_mode"] == "auto"
+        assert overview_module.build_overview(local_only=True)["messages_mode"] == "auto"
     print("PORTABLE_DPAPI_AND_MOCK_OAUTH_OK", flush=True)
 
     fixture_message = "Synthetic inbox: schedule a fixture task on Jan 2."
@@ -396,7 +401,12 @@ def check_optional_integrations(root, google, onboarding):
             self.wfile.write(payload)
 
     import server
-    fixture_log = server.WECHAT_DIR / "fixture_wechat_raw.md"
+    import import_sources  # noqa: E402
+    import local_schedules  # noqa: E402
+    import overview as overview_module  # noqa: E402
+    import wechat_archive  # noqa: E402
+    from split_patch import patch_server  # noqa: E402
+    fixture_log = overview_module.WECHAT_DIR / "fixture_wechat_raw.md"
     fixture_log.write_text(fixture_message, encoding="utf-8")
     onboarding.update_settings(wechat=True, wechat_automation=True, wechat_schedule_mode="fixed_times",
                                wechat_fixed_times=["09:00", "18:00"], brief_mode="wechat")
@@ -433,11 +443,11 @@ def check_optional_integrations(root, google, onboarding):
         finally:
             model.shutdown()
             thread.join()
-    candidates = json.loads(server.wechat_proposals_path(fixture_log).read_text(encoding="utf-8"))
+    candidates = json.loads(wechat_archive.wechat_proposals_path(fixture_log).read_text(encoding="utf-8"))
     assert candidates["ok"] and len(candidates["proposals"]) == 1, candidates
     assert candidates["proposals"][0]["summary"] == "Fixture task"
     assert any("Fixture daily briefing" in path.read_text(encoding="utf-8")
-               for path in server.BRIEFS_DIR.glob("*_human.md"))
+               for path in overview_module.BRIEFS_DIR.glob("*_human.md"))
     onboarding.update_settings(wechat=False, wechat_automation=False)
     print("PORTABLE_SCHEDULER_AND_OPENAI_PROTOCOL_OK", flush=True)
 
