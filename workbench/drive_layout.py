@@ -118,7 +118,7 @@ def folder_for(key: str, *, create: bool = True) -> str:
 
 
 def _persist(ids: Dict[str, str], folders: Dict[str, str]) -> None:
-    from config_kernel import save_config
+    from config import save_config
 
     if ids.get("workbench_root"):
         document = dict(config.GOOGLE_KERNEL_CONFIG or {})

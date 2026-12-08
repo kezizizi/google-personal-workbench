@@ -22,7 +22,6 @@ def assert_five_sections(text: str, titles):
 
 def main():
     import config
-    import config_kernel
     import onboarding
     import server
     import daily_brief  # noqa: E402
@@ -32,7 +31,7 @@ def main():
 
     profile = "public"
     assert config.TEST_MODE and config.RUNTIME_PROFILE == profile
-    assert config.DATA_DIR == ROOT / ".workbench-test" / str(config.PORT)
+    assert config.DATA_DIR == config.TEST_DATA_ROOT / str(config.PORT)
     expected_brief_dir = config.DATA_DIR / "03_daily_briefs"
     assert overview.BRIEFS_DIR == expected_brief_dir
     assert onboarding.SETTINGS.is_relative_to(config.DATA_DIR)
@@ -47,9 +46,9 @@ def main():
     # workbench.json too, otherwise its stale brief_mode leaks through the
     # settings() fallback for keys missing from onboarding.json.
     workbench_json = config.CONFIG_DIR / "workbench.json"
-    config_kernel.atomic_write_json(workbench_json, config_kernel.DEFAULTS["workbench.json"])
+    config.atomic_write_json(workbench_json, config.DEFAULTS["workbench.json"])
     config.WORKBENCH_CONFIG.clear()
-    config.WORKBENCH_CONFIG.update(config_kernel.DEFAULTS["workbench.json"])
+    config.WORKBENCH_CONFIG.update(config.DEFAULTS["workbench.json"])
 
 
     onboarding.save_step("timezone", {"time_zone": "Asia/Shanghai"})

@@ -175,6 +175,7 @@ def check_optional_integrations(root, google, onboarding):
     assert onboarding.settings()["schedule_mode"] == "google"
     assert all(google.available(service) for service in google.SCOPES)
     import google_sync
+    from split_patch import patch_google_sync
 
     remote = {"name": "Fixture event", "linked_source": {
         "kind": "event", "item_id": "fixture-event", "container_id": "batch-calendar",
@@ -183,8 +184,8 @@ def check_optional_integrations(root, google, onboarding):
     }}
     with (
         patch.object(google_sync.threading, "Thread") as thread,
-        patch.object(google_sync, "_run_source_cmd_with_retry", return_value=(0, "", "")) as command,
-        patch.object(google_sync, "save_remote_cache_to_disk"),
+        patch_google_sync("_run_source_cmd_with_retry", return_value=(0, "", "")) as command,
+        patch_google_sync("save_remote_cache_to_disk"),
     ):
         thread.side_effect = lambda target, **kwargs: Mock(start=target)
         assert google_sync.sync_source_back_async(remote)
@@ -199,7 +200,7 @@ def check_optional_integrations(root, google, onboarding):
     import local_schedules  # noqa: E402
     import overview as overview_module  # noqa: E402
     import wechat_archive  # noqa: E402
-    from split_patch import patch_server  # noqa: E402
+    from split_patch import patch_google_sync, patch_server  # noqa: E402
     from config import normalize_schedule_time
 
     onboarding.save_step("timezone", {"browser_time_zone": "Asia/Shanghai"})
@@ -229,9 +230,9 @@ def check_optional_integrations(root, google, onboarding):
         patch_server("google_containers", return_value=containers),
         # The Schedule Source write seam lives in google_sync after the
         # architecture deepening, so the fake CLI is bound there.
-        patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"),
+        patch_google_sync("get_gcalendar_bin", return_value="synthetic-gcalendar"),
         patch_server("get_gcalendar_bin", return_value="synthetic-gcalendar"),
-        patch.object(google_sync, "run_cmd", side_effect=[
+        patch_google_sync("run_cmd", side_effect=[
             (0, '{"id": "created-event"}', ""),
             (0, '{"id": "created-task", "list_id": "preferred-list", "list_title": "Fixture Tasks"}', ""),
         ]) as run_cmd,

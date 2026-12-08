@@ -133,7 +133,7 @@ def main() -> int:
     print("3. NOTES_AND_EXPORTS_OK")
     # 4. wechat_collector lock test
     import wechat_collector as wc  # noqa: WPS433
-    inbox = BASE_DIR / ".workbench-test" / str(PORT) / "02_inbox" / "wechat"
+    inbox = DATA_DIR / "02_inbox" / "wechat"
     lock = wc.runtime.acquire_archive_lock(inbox)
     assert lock is not None
     with lock:
@@ -306,7 +306,7 @@ def main() -> int:
         })
         assert st == 200 and up.get("ok") and up.get("drive_sync") == "disabled", up
         assert isinstance(up.get("project"), dict) and up["project"].get("id") == temp_pid, up
-        state_dir = BASE_DIR / ".workbench-test" / str(PORT) / "01_state"
+        state_dir = DATA_DIR / "01_state"
         markdown = (state_dir / "ACTIVE_PROJECTS.md").read_text(encoding="utf-8")
         assert "[Agent|" in markdown and "[\u4eba|" in markdown, markdown
         assert "- **\u6b65\u9aa4\u5173\u7cfb**\uff1a" in markdown and "- **\u5361\u70b9**\uff1a" in markdown, markdown
@@ -404,7 +404,7 @@ def main() -> int:
         except Exception:
             pass
         # Clean up test record from 05_dispatch_logs/
-        d_dir = BASE_DIR / ".workbench-test" / str(PORT) / "05_dispatch_logs"
+        d_dir = DATA_DIR / "05_dispatch_logs"
         jsonl = d_dir / "dispatch_history.jsonl"
         if jsonl.exists():
             kept = [ln for ln in jsonl.read_text(encoding="utf-8").splitlines() if temp_pid not in ln and (not dispatch_id or dispatch_id not in ln)]
@@ -415,7 +415,7 @@ def main() -> int:
             for record_id in filter(None, [dispatch_id, copy_id]):
                 txt = re.sub(rf"## [^\n]*{re.escape(record_id)}[\s\S]*?(?=\n## |\Z)", "", txt)
             month_md.write_text(txt.strip() + "\n\n", encoding="utf-8")
-        if envelope_path and envelope_path.is_relative_to(BASE_DIR / ".workbench-test" / str(PORT)):
+        if envelope_path and envelope_path.is_relative_to(DATA_DIR):
             envelope_path.unlink(missing_ok=True)
 
     # 7. 绑定台账 HTTP 接口（GET 列表 + POST 人工绑定），含清理
@@ -503,6 +503,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    with live_server() as (PORT, _data_dir, _scratch):
+    with live_server() as (PORT, DATA_DIR, _scratch):
         BASE_URL = f"http://127.0.0.1:{PORT}"
         raise SystemExit(main())

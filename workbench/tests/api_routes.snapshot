@@ -45,7 +45,6 @@ POST /api/collect/wechat
 POST /api/dispatch/log
 POST /api/dispatch/send
 POST /api/endpoint-profiles
-POST /api/handoff/save
 POST /api/llm/chat
 POST /api/llm/chat/clear
 POST /api/llm/generate-prompt

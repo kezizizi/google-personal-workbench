@@ -54,7 +54,7 @@ import overview  # noqa: E402
 import schedule_sources  # noqa: E402
 import storage  # noqa: E402
 import wechat_auto_apply  # noqa: E402
-from split_patch import patch_server, patch_server_multiple# noqa: E402
+from split_patch import patch_google_sync, patch_google_sync_multiple, patch_server, patch_server_multiple  # noqa: E402
 from scripts import gtasks_cli  # noqa: E402
 
 UTC = dt.timezone.utc
@@ -151,9 +151,9 @@ class DriveFieldSyncTests(unittest.TestCase):
         with temp_directory() as root:
             path = _write_json(root / "ACTIVE_PROJECTS.json", {"projects": [{"id": "P", "name": "Local"}]})
             with (
-                patch.multiple(google_sync, TEST_MODE=False, PROJECTS_JSON=path, PROJECTS_MD=root / "cards.md",
+                patch_google_sync_multiple(TEST_MODE=False, PROJECTS_JSON=path, PROJECTS_MD=root / "cards.md",
                                get_gdrive_bin=lambda: "drive", uses_google_oauth=lambda: True),
-                patch.object(google_sync, "_drive_project_id", return_value="file"),
+                patch_google_sync("_drive_project_id", return_value="file"),
                 patch.object(google_oauth, "call", return_value=(b'{"projects":[]}', "")) as api,
             ):
                 result = google_sync.reconcile_drive_cards(upload=True)
@@ -388,9 +388,9 @@ class CompletedTaskTests(unittest.TestCase):
                 "items": [{"id": "done", "status": "completed", "bucket": "overdue"}],
             }}}), encoding="utf-8")
             cache = {"tasks_data": {"counts": {}, "items": []}}
-            with patch.object(google_sync, "REMOTE_CACHE_JSON", cache_path), \
-                    patch.object(google_sync, "TEST_MODE", False), \
-                    patch.object(google_sync, "GOOGLE_CACHE", cache):
+            with patch_google_sync("REMOTE_CACHE_JSON", cache_path), \
+                    patch_google_sync("TEST_MODE", False), \
+                    patch_google_sync("GOOGLE_CACHE", cache):
                 google_sync.load_remote_cache_from_disk()
             self.assertEqual(cache["tasks_data"]["items"][0]["bucket"], "completed")
             self.assertEqual(cache["tasks_data"]["counts"]["overdue"], 0)
@@ -548,27 +548,23 @@ class IncrementalFetchTests(unittest.TestCase):
 
     def _patches(self, cache, fake_run):
         return [
-            patch.object(google_sync, "TEST_MODE", False),
-            patch.object(google_sync, "GOOGLE_ENABLED", True),
-            patch.object(google_sync, "GOOGLE_CACHE", cache),
-            patch.object(google_sync, "CALENDARS", list(self.calendars)),
-            patch.object(google_sync, "get_gcalendar_bin", return_value="workbench-calendar"),
-            patch.object(google_sync, "google_tasks_available", return_value=True),
-            patch.object(google_sync, "uses_google_oauth", return_value=True),
-            patch.object(google_sync, "refresh_proxy_env_if_needed", return_value=None),
-            patch.object(google_sync, "run_cmd", side_effect=fake_run),
+            patch_google_sync("TEST_MODE", False),
+            patch_google_sync("GOOGLE_ENABLED", True),
+            patch_google_sync("GOOGLE_CACHE", cache),
+            patch_google_sync("CALENDARS", list(self.calendars)),
+            patch_google_sync("get_gcalendar_bin", return_value="workbench-calendar"),
+            patch_google_sync("google_tasks_available", return_value=True),
+            patch_google_sync("uses_google_oauth", return_value=True),
+            patch_google_sync("refresh_proxy_env_if_needed", return_value=None),
+            patch_google_sync("run_cmd", side_effect=fake_run),
             patch.object(google_oauth, "list_calendars", return_value=list(self.calendars)),
         ]
 
     def _run(self, cache, fake_run):
-        patches = self._patches(cache, fake_run)
-        for item in patches:
-            item.start()
-        try:
+        with ExitStack() as stack:
+            for item in self._patches(cache, fake_run):
+                stack.enter_context(item)
             return google_sync.fetch_google_data(force=True)
-        finally:
-            for item in reversed(patches):
-                item.stop()
 
     def test_calendar_and_tasks_incremental_merge(self):
         commands = []
@@ -665,13 +661,13 @@ class AttachmentDriveTests(unittest.TestCase):
 
     def _cleanup(self):
         for patcher in reversed(self.stack):
-            patcher.stop()
+            patcher.__exit__(None, None, None)
 
     def _patch(self, obj, name, value=None, **kwargs):
         if value is not None:
             kwargs["new"] = value
-        patcher = patch.object(obj, name, **kwargs)
-        patcher.start()
+        patcher = patch_google_sync(name, **kwargs) if obj is google_sync else patch.object(obj, name, **kwargs)
+        patcher.__enter__()
         self.stack.append(patcher)
         return patcher
 
@@ -694,7 +690,7 @@ class AttachmentDriveTests(unittest.TestCase):
         path = self.root / "a.txt"
         path.write_text("x", encoding="utf-8")
         self._prepare({"id": "CARD-1", "attachments": [str(path)]}, upload=False)
-        with patch.object(google_sync, "_drive_json") as drive:
+        with patch_google_sync("_drive_json") as drive:
             self.assertFalse(google_sync.sync_card_attachments_to_drive_async(
                 {"id": "CARD-1", "attachments": [str(path)]}))
         drive.assert_not_called()
@@ -703,7 +699,7 @@ class AttachmentDriveTests(unittest.TestCase):
         path = self.root / "big.bin"
         path.write_bytes(b"x" * (1024 * 1024 + 1))
         self._prepare({"id": "CARD-1", "attachments": [str(path)]}, max_mb=1)
-        with patch.object(google_sync, "_drive_json") as drive:
+        with patch_google_sync("_drive_json") as drive:
             self.assertTrue(google_sync.sync_card_attachments_to_drive_async(
                 {"id": "CARD-1", "attachments": [str(path)]}))
         drive.assert_not_called()
@@ -715,7 +711,7 @@ class AttachmentDriveTests(unittest.TestCase):
         project = {"id": "CARD-1", "attachments": [str(path)],
                    "drive_attachments": [{"file_id": "OLD", "name": "a.txt", "sha256": digest}]}
         self._prepare(project)
-        with patch.object(google_sync, "_drive_json") as drive:
+        with patch_google_sync("_drive_json") as drive:
             self.assertTrue(google_sync.sync_card_attachments_to_drive_async(project))
         drive.assert_not_called()
 
@@ -725,7 +721,7 @@ class AttachmentDriveTests(unittest.TestCase):
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         project = {"id": "CARD-9", "attachments": [str(path)]}
         self._prepare(project)
-        with patch.object(google_sync, "_drive_json", return_value={
+        with patch_google_sync("_drive_json", return_value={
                 "id": "DRIVE-1", "name": path.name, "webViewLink": "https://drive/1"}) as drive:
             self.assertTrue(google_sync.sync_card_attachments_to_drive_async(project))
 
@@ -758,7 +754,7 @@ class AttachmentDriveTests(unittest.TestCase):
             remote = args[args.index("--name") + 1] if "--name" in args else Path(args[3]).name
             return {"id": f"ID-{len(calls)}", "name": remote, "webViewLink": ""}
 
-        with patch.object(google_sync, "_drive_json", side_effect=fake_drive):
+        with patch_google_sync("_drive_json", side_effect=fake_drive):
             self.assertTrue(google_sync.sync_card_attachments_to_drive_async(project))
 
         names = [
@@ -818,12 +814,12 @@ class LocalSchedulesMergeTests(unittest.TestCase):
                 out_path.write_text(json.dumps(remote), encoding="utf-8")
                 return 0, "", ""
 
-            with patch.object(google_sync, "TEST_MODE", False), \
-                    patch.object(google_sync, "LOCAL_SCHEDULES_JSON", local_path), \
-                    patch.object(google_sync, "get_gdrive_bin", return_value="workbench-drive"), \
-                    patch.object(google_sync, "_drive_project_id", return_value="FILE-ID"), \
-                    patch.object(google_sync, "drive_context", return_value=(("oauth", "root"), {})), \
-                    patch.object(google_sync, "run_cmd", side_effect=fake_run):
+            with patch_google_sync("TEST_MODE", False), \
+                    patch_google_sync("LOCAL_SCHEDULES_JSON", local_path), \
+                    patch_google_sync("get_gdrive_bin", return_value="workbench-drive"), \
+                    patch_google_sync("_drive_project_id", return_value="FILE-ID"), \
+                    patch_google_sync("drive_context", return_value=(("oauth", "root"), {})), \
+                    patch_google_sync("run_cmd", side_effect=fake_run):
                 error = google_sync._pull_local_schedules_from_drive()
 
             self.assertIsNone(error)
@@ -911,7 +907,6 @@ class OverviewSyncTests(unittest.TestCase):
             google_tasks_available=lambda: True,
             get_gdrive_bin=lambda: "workbench-drive",
             trigger_remote_refresh_async=lambda **kwargs: False,
-            sync_projects_to_drive_async=lambda **kwargs: None,
             inject_local_schedules=lambda events, tasks_data: None,
             load_local_schedules=lambda: [],
             google_containers=lambda *args, **kwargs: {"calendars": [], "tasklists": []},
@@ -1031,8 +1026,6 @@ class HandlerHarness(unittest.TestCase):
             patch_server("PROJECTS_JSON", self.projects),
             patch_server("PROJECTS_MD", self.markdown),
             patch_server("load_local_schedules", return_value=[]),
-            patch_server("sync_projects_to_drive_async", return_value=None),
-            patch_server("sync_card_attachments_to_drive_async", return_value=False),
             patch_server("sync_source_back_async", return_value=False),
             patch_server("remove_cached_google_source", return_value=None),
             patch_server("get_gdrive_bin", return_value=None),
@@ -1047,7 +1040,7 @@ class HandlerHarness(unittest.TestCase):
 
     def _stop(self):
         for patcher in reversed(self.stack):
-            patcher.stop()
+            patcher.__exit__(None, None, None)
 
     def _doc(self, *cards):
         _write_json(self.projects, {
@@ -1213,17 +1206,6 @@ class ActionGraphCardInterfaceTests(unittest.TestCase):
         self.assertEqual([n["text"] for n in card["action_graph"]["nodes"]], ["新步骤"])
         self.assertEqual(card["blockers"], ["新卡点"])
 
-    def test_handoff_append_projects_card_lists(self):
-        from action_graph import append_handoff_to_card
-        card = {"action_graph": self._graph(),
-                "next_actions": ["旧步骤"], "blockers": ["旧卡点"]}
-        append_handoff_to_card(card, "复核交付", "补充资料")
-        texts = [n["text"] for n in card["action_graph"]["nodes"]]
-        self.assertIn("复核交付", texts)
-        self.assertIn("复核交付", card["next_actions"])
-        self.assertIn("补充资料", card["blockers"])
-
-    def test_scoped_patch_updates_only_selected_steps_and_never_adds_nodes(self):
         from action_graph import patch_scoped_graph
         graph = self._graph()
         result = patch_scoped_graph(graph, blocker="补充资料", next_action="复核",
@@ -1409,19 +1391,19 @@ class SourceBackReopenTests(unittest.TestCase):
     def _run(self, run_cmd_side_effect):
         card = self._card()
         _write_json(self.projects, {"projects": [card]})
-        with patch.object(google_sync, "TEST_MODE", False), \
-                patch.object(google_sync, "PROJECTS_JSON", self.projects), \
-                patch.object(google_sync, "PROJECTS_MD", self.markdown), \
-                patch.object(google_sync, "PYTHON_EXE", "python"), \
-                patch.object(google_sync, "GTASKS_CLI", self.root / "gtasks_cli.py"), \
-                patch.object(google_sync, "google_source_available", return_value=True), \
-                patch.object(google_sync, "google_tasks_available", return_value=True), \
-                patch.object(google_sync, "uses_google_oauth", return_value=True), \
-                patch.object(google_sync, "get_gcalendar_bin", return_value=None), \
-                patch.object(google_sync, "run_cmd", side_effect=run_cmd_side_effect), \
-                patch.object(google_sync, "patch_google_cache_item_update"), \
-                patch.object(google_sync, "save_remote_cache_to_disk"), \
-                patch.object(google_sync, "sync_projects_to_drive_async"), \
+        with patch_google_sync("TEST_MODE", False), \
+                patch_google_sync("PROJECTS_JSON", self.projects), \
+                patch_google_sync("PROJECTS_MD", self.markdown), \
+                patch_google_sync("PYTHON_EXE", "python"), \
+                patch_google_sync("GTASKS_CLI", self.root / "gtasks_cli.py"), \
+                patch_google_sync("google_source_available", return_value=True), \
+                patch_google_sync("google_tasks_available", return_value=True), \
+                patch_google_sync("uses_google_oauth", return_value=True), \
+                patch_google_sync("get_gcalendar_bin", return_value=None), \
+                patch_google_sync("run_cmd", side_effect=run_cmd_side_effect), \
+                patch_google_sync("patch_google_cache_item_update"), \
+                patch_google_sync("save_remote_cache_to_disk"), \
+                patch_google_sync("sync_projects_to_drive_async"), \
                 patch.object(google_sync.threading, "Thread", self.ImmediateThread):
             started = google_sync.sync_source_back_async(card)
         return started, json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
@@ -1451,11 +1433,11 @@ class SourceBackReopenTests(unittest.TestCase):
         card["linked_source"]["pending_fields"] = {"status": {"base": "completed", "value": "needsAction"}}
         _write_json(self.projects, {"projects": [card]})
         with (
-            patch.multiple(google_sync, TEST_MODE=False, PROJECTS_JSON=self.projects,
+            patch_google_sync_multiple(TEST_MODE=False, PROJECTS_JSON=self.projects,
                            google_source_available=lambda _: True, uses_google_oauth=lambda: True,
                            google_tasks_available=lambda: True, save_remote_cache_to_disk=lambda: None),
             patch.object(google_sync.threading, "Thread", self.ImmediateThread),
-            patch.object(google_sync, "patch_google_cache_item_update"),
+            patch_google_sync("patch_google_cache_item_update"),
             patch.object(google_oauth, "call", side_effect=[
                 {"id": "t1", "status": "completed", "etag": "v1"},
                 TimeoutError(),

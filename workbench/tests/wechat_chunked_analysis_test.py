@@ -144,10 +144,9 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.log.parent.mkdir(parents=True, exist_ok=True)
         self.log.write_text("合成夹具：群里通知周六前把学年材料交到学工办。", encoding="utf-8")
         self._reset_state()
-        for name in ("sync_projects_to_drive_async", "sync_source_back_async"):
-            patcher = patch_server(name)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = patch_server("sync_source_back_async")
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         self._reset_state()

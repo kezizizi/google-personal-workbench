@@ -56,7 +56,7 @@ def main():
     from split_patch import patch_server  # noqa: E402
 
     assert config.TEST_MODE and config.RUNTIME_PROFILE == "public"
-    assert config.DATA_DIR == ROOT / ".workbench-test" / str(config.PORT)
+    assert config.DATA_DIR == config.TEST_DATA_ROOT / str(config.PORT)
     config.PROJECTS_JSON.parent.mkdir(parents=True, exist_ok=True)
     write_json(config.PROJECTS_JSON, {"projects": []})
     write_json(local_schedules.LOCAL_SCHEDULES_JSON, {"version": "1.0", "items": [
@@ -118,8 +118,7 @@ def main():
             "status": "in_progress", "linked_source": dict(bound_event)}]})
         with schedule_sources.CACHE_LOCK:
             schedule_sources.GOOGLE_CACHE["calendar_events"] = [{"id": "bound-cal", "cal_id": "cal-1"}]
-        with patch_server("sync_projects_to_drive_async"), \
-                patch_server("run_cmd", return_value=(0, "", "")) as cli:
+        with patch_server("run_cmd", return_value=(0, "", "")) as cli:
             assert call_delete({"kind": "event", "item_id": "bound-cal", "container_id": "cal-1"})[0] == 200
             cli.assert_called_once()
         saved_card = server.load_json(config.PROJECTS_JSON)["projects"][0]

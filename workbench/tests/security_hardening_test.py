@@ -137,16 +137,14 @@ class SecurityHardeningTest(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/attachments/upload", body=body, headers=headers)[0], 413)
         self.assertFalse(self.uploads.exists())
 
-    def test_rejects_invalid_handoff_and_card_ids(self):
+    def test_handoff_save_is_removed_and_invalid_card_ids_are_rejected(self):
         headers = self.post_headers()
-        for path, field, ids, payload in (
-            ("/api/handoff/save", "project_id", (r"..\evil", "a" * 65, 123), {"content": "fixture"}),
-            ("/api/projects/upsert", "id", ('bad"id', "a" * 81, False), {"action": "create"}),
-        ):
-            for value in ids:
-                with self.subTest(path=path, value=value):
-                    body = json.dumps(payload | {field: value}).encode()
-                    self.assertEqual(self.request("POST", path, body=body, headers=headers)[0], 400)
+        handoff = json.dumps({"project_id": "CARD-1", "content": "fixture"}).encode()
+        self.assertEqual(self.request("POST", "/api/handoff/save", body=handoff, headers=headers)[0], 404)
+        for value in ('bad"id', "a" * 81, False):
+            with self.subTest(value=value):
+                body = json.dumps({"action": "create", "id": value}).encode()
+                self.assertEqual(self.request("POST", "/api/projects/upsert", body=body, headers=headers)[0], 400)
         self.assertFalse(self.handoff.exists())
         self.assertEqual(json.loads(self.projects.read_text(encoding="utf-8")), {"projects": []})
 

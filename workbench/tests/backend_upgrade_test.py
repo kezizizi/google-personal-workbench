@@ -196,7 +196,7 @@ class SessionCloseTests(unittest.TestCase):
 
 class WechatScheduleTests(unittest.TestCase):
     def test_new_and_legacy_schedules_normalize(self):
-        from config_kernel import normalize_wechat_schedule
+        from config import normalize_wechat_schedule
 
         self.assertEqual(
             normalize_wechat_schedule({"schedule_mode": "interval", "interval_hours": 6}),

@@ -661,7 +661,7 @@ class DispatchTransportTest(unittest.TestCase):
         self.headers = {"Content-Type": "application/json", "X-CSRF-Token": server.CSRF_TOKEN}
         stack.enter_context(patch_server_multiple(
             PORT=self.port, TEST_MODE=False, PROJECTS_JSON=self.projects,
-            PROJECTS_MD=root / "projects.md", sync_projects_to_drive_async=lambda: None,
+            PROJECTS_MD=root / "projects.md",
         ))
         thread = threading.Thread(target=app.serve_forever, daemon=True)
         thread.start()

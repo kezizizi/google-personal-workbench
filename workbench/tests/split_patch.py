@@ -7,18 +7,12 @@ binding so the patch reaches exactly the code it reached before.
 """
 
 import importlib
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from unittest.mock import DEFAULT, MagicMock, patch
 
 from config import SERVER_MODULES
 
 SPLIT_MODULES = SERVER_MODULES
-# The pre-split server.py imported these names without using them, so patching them on
-# `server` had no effect. Patching them here stays a no-op instead of failing.
-FORMER_UNUSED_IMPORTS = frozenset({
-    "LOCAL_AGENTS", "TASK_LISTS", "WEB_AGENTS", "call_gemini_cli", "generate_for_route",
-    "sync_card_attachments_to_drive_async", "sync_handoff_file_to_drive_async", "sync_projects_to_drive_async",
-})
 
 
 def split_modules():
@@ -28,8 +22,6 @@ def split_modules():
 def bindings(name):
     """Return the split modules that bind `name`; they must all bind the same object."""
     found = [module for module in split_modules() if name in vars(module)]
-    if not found and name in FORMER_UNUSED_IMPORTS:
-        return []
     if not found:
         raise AttributeError(f"no split server module binds {name!r}")
     first = vars(found[0])[name]
@@ -99,3 +91,33 @@ def patch_server_multiple(**values):
 def server_attr(name):
     """The (possibly patched) value the split server code sees for `name`."""
     return vars(bindings(name)[0])[name]
+
+
+@contextmanager
+def patch_google_sync(name, new=DEFAULT, **kwargs):
+    """Patch the same test double into each Google sync module that binds it."""
+    import google_sync
+    import google_drive_cards
+    import google_drive_transfer
+    import google_source_write
+
+    modules = [module for module in (google_sync, google_drive_cards, google_drive_transfer, google_source_write)
+               if name in vars(module)]
+    if not modules:
+        raise AttributeError(name)
+    with ExitStack() as stack:
+        value = stack.enter_context(patch.object(modules[0], name, new, **kwargs))
+        if new is not DEFAULT:
+            value = new
+        for module in modules[1:]:
+            stack.enter_context(patch.object(module, name, value))
+        yield value
+
+
+@contextmanager
+def patch_google_sync_multiple(**values):
+
+    with ExitStack() as stack:
+        for name, value in values.items():
+            stack.enter_context(patch_google_sync(name, value))
+        yield

@@ -79,7 +79,7 @@ class Batch2Tests(unittest.TestCase):
         ))
         stack.enter_context(patch_server_multiple(
             PROJECTS_JSON=self.projects, PROJECTS_MD=self.root / "projects.md",
-            sync_projects_to_drive_async=Mock(), get_gdrive_bin=Mock(return_value=None),
+            get_gdrive_bin=Mock(return_value=None),
         ))
         stack.enter_context(patch.object(mcp, "PROJECTS_JSON", self.projects))
 
@@ -554,23 +554,6 @@ time.sleep(20)
         card = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
         self.assertEqual(card["action_graph"]["nodes"][0]["status"], "done")
         self.assertTrue(card["completed"][0].endswith("[Agent] Checked"))
-
-    def test_silent_handoff_keeps_completed_steps_and_blockers(self):
-        self.projects.write_text(json.dumps({"projects": [{
-            "id": "P1", "name": "Card", "status": "in_progress",
-            "action_graph": {"nodes": [
-                {"id": "N1", "text": "Inspect.", "status": "done", "blocker": "Old closed blocker"},
-                {"id": "N2", "text": "Review", "status": "in_progress", "blocker": "Waiting"},
-            ], "edges": []},
-        }]}), encoding="utf-8")
-        server.WorkbenchHandler.handle_project_upsert_silent(None, "P1", "Checked", " inspect ", "Needs input")
-        server.WorkbenchHandler.handle_project_upsert_silent(None, "P1", "Updated", "Archive", "Needs input")
-        card = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
-        nodes = card["action_graph"]["nodes"]
-        self.assertEqual([(node["text"], node["status"]) for node in nodes],
-                         [("Inspect.", "done"), ("Review", "in_progress"), ("Archive", "todo")])
-        self.assertEqual(nodes[0]["blocker"], "Old closed blocker")
-        self.assertEqual(card["blockers"], ["Waiting", "Needs input"])
 
     def test_mcp_rpc_card_tools(self):
         first = {"id": "N1", "text": "Inspect", "owner": "agent", "status": "todo", "blocker": ""}
