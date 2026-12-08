@@ -166,7 +166,7 @@ def resolve_action(
     if best is not None:
         rule = best[2]
         # An ID rule matches something the user never sees; show the conversation
-        # name instead, because a reason like 「示例2」 is unreadable.
+        # name instead, because a reason like 「10000000@chatroom」 is unreadable.
         if rule["match"] == "id":
             label = str(session.get("chat") or rule["value"])
             detail = "（按会话 ID）"
