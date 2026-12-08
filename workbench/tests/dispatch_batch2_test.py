@@ -84,7 +84,7 @@ class Batch2Tests(unittest.TestCase):
 
     def test_probe_local_cli_agents(self):
         binary = str(self.root / "codex.exe")
-        with patch.object(adapters.shutil, "which", side_effect=lambda name: binary if name == "codex" else None):
+        with patch.object(adapters.shutil, "which", side_effect=lambda name, *, path=None: binary if name == "codex" else None):
             result = adapters.probe_local_cli_agents()
         self.assertEqual(result["available"], ["Codex"])
         self.assertEqual(result["agents"]["Codex"]["path"], binary)
@@ -96,13 +96,13 @@ class Batch2Tests(unittest.TestCase):
 
     def test_antigravity_structured_chat_uses_catalog_command_without_changing_generic_cli(self):
         binaries = {"antigravity": "C:/bin/antigravity.exe", "agy": "C:/bin/agy.exe"}
-        with patch.object(adapters.shutil, "which", side_effect=lambda name: binaries.get(name)):
+        with patch.object(adapters.shutil, "which", side_effect=lambda name, *, path=None: binaries.get(name)):
             self.assertEqual(adapters._resolve_cli_binary("Antigravity"),
                              ("antigravity", binaries["antigravity"]))
             self.assertEqual(adapters._resolve_cli_binary("Antigravity", structured=True),
                              ("agy", binaries["agy"]))
 
-        with patch.object(adapters.shutil, "which", side_effect=lambda name: binaries.get(name)
+        with patch.object(adapters.shutil, "which", side_effect=lambda name, *, path=None: binaries.get(name)
                           if name == "antigravity" else None):
             result = adapters.probe_local_cli_agents()
         self.assertEqual(result["agents"]["Antigravity"]["state"], "available")

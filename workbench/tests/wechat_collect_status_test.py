@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
+FIXTURE_CLI = str(Path(sys.executable).resolve())
 sys.path[:0] = [str(ROOT / "workbench"), str(ROOT)]
 
 import onboarding
@@ -37,8 +38,10 @@ class CollectionStatusTests(unittest.TestCase):
         self.root.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, self.root)
         self.inbox = self.root / "inbox"
+        projects = self.root / "ACTIVE_PROJECTS.json"
+        projects.write_text('{"projects": []}', encoding="utf-8")
         cfg = self.root / "default-wechat.json"
-        cfg.write_text(json.dumps({"enabled": True, "cli_path": sys.executable}), encoding="utf-8")
+        cfg.write_text(json.dumps({"enabled": True, "cli_path": FIXTURE_CLI}), encoding="utf-8")
         patcher = patch.object(onboarding, "wechat_config_path", return_value=cfg)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -47,6 +50,7 @@ class CollectionStatusTests(unittest.TestCase):
             (runtime, "WECHAT_DIR", self.inbox),
             (onboarding, "WECHAT_DIR", self.inbox),
             (server, "WECHAT_DIR", self.inbox),
+            (server, "PROJECTS_JSON", projects),
         ):
             replacement = patch.object(module, name, value)
             replacement.start()
@@ -71,7 +75,7 @@ class CollectionStatusTests(unittest.TestCase):
     def test_dynamic_only_preserves_fixed_configuration(self):
         cfg = onboarding.wechat_config_path()
         cfg.write_text(json.dumps({
-            "enabled": True, "cli_path": sys.executable, "sessions": ["fixed"],
+            "enabled": True, "cli_path": FIXTURE_CLI, "sessions": ["fixed"],
             "dynamic_context": {"enabled": True}, "dynamic_groups": {"enabled": False},
             "attachments": {"enabled": False},
         }), encoding="utf-8")
@@ -117,7 +121,7 @@ class CollectionStatusTests(unittest.TestCase):
     def test_attachment_history_failure_keeps_messages_and_advances_watermark(self):
         cfg = onboarding.wechat_config_path()
         cfg.write_text(json.dumps({
-            "enabled": True, "cli_path": sys.executable, "sessions": ["sample"],
+            "enabled": True, "cli_path": FIXTURE_CLI, "sessions": ["sample"],
             "dynamic_context": {"enabled": False},
         }), encoding="utf-8")
         self.inbox.mkdir()
@@ -142,7 +146,7 @@ class CollectionStatusTests(unittest.TestCase):
         cfg = self.root / "admission.json"
         collect = Mock()
         for document, expected in (
-            ({"enabled": False, "cli_path": sys.executable}, 4),
+            ({"enabled": False, "cli_path": FIXTURE_CLI}, 4),
             ({"enabled": True, "cli_path": ""}, 2),
         ):
             cfg.write_text(json.dumps(document), encoding="utf-8")
@@ -210,7 +214,7 @@ class CollectionStatusTests(unittest.TestCase):
 
     def test_collector_rejects_unsafe_isolated_subfolder_before_writing(self):
         cfg = self.root / "wechat.json"
-        doc = {"enabled": True, "cli_path": sys.executable,
+        doc = {"enabled": True, "cli_path": FIXTURE_CLI,
                "dynamic_context": {"enabled": False}, "attachments": {"enabled": False},
                "protected_subtrees": ["restricted"]}
         handler = Mock(spec=server.WorkbenchHandler)
@@ -258,11 +262,11 @@ class CollectionStatusTests(unittest.TestCase):
             return handler.send_json.call_args.args
 
         with patch.object(onboarding, "wechat_config_path", return_value=cfg):
-            cfg.write_text(json.dumps({"enabled": False, "cli_path": sys.executable}), encoding="utf-8")
+            cfg.write_text(json.dumps({"enabled": False, "cli_path": FIXTURE_CLI}), encoding="utf-8")
             self.assertEqual(collect()[0], 403)
             cfg.write_text('{"enabled":true,"cli_path":""}', encoding="utf-8")
             self.assertEqual(collect()[0], 400)
-            cfg.write_text(json.dumps({"enabled": True, "cli_path": sys.executable}), encoding="utf-8")
+            cfg.write_text(json.dumps({"enabled": True, "cli_path": FIXTURE_CLI}), encoding="utf-8")
             with runtime.acquire_archive_lock(self.inbox):
                 self.assertEqual(collect()[0], 409)
             self.assertFalse((self.inbox / "_watermark.json").exists())
@@ -270,7 +274,7 @@ class CollectionStatusTests(unittest.TestCase):
 
     def test_watchdog_cancels_follow_up_process_and_unlocks(self):
         cfg = self.root / "wechat.json"
-        cfg.write_text(json.dumps({"enabled": True, "cli_path": sys.executable}), encoding="utf-8")
+        cfg.write_text(json.dumps({"enabled": True, "cli_path": FIXTURE_CLI}), encoding="utf-8")
         handler = Mock(spec=server.WorkbenchHandler)
         child_pid = self.root / "watchdog-child.pid"
         wrapper = self.root / "watchdog-wrapper.py"
@@ -351,7 +355,7 @@ class CollectionStatusTests(unittest.TestCase):
     def test_real_stage_error_is_persisted_and_redacted_before_response(self):
         cfg = self.root / "wechat.json"
         private_chat = "synthetic-private-session"
-        cfg.write_text(json.dumps({"enabled": True, "cli_path": sys.executable,
+        cfg.write_text(json.dumps({"enabled": True, "cli_path": FIXTURE_CLI,
                                    "isolated_sessions": [{"chat": private_chat}]}), encoding="utf-8")
         detail = (
             "Traceback (most recent call last):\n"
@@ -379,7 +383,7 @@ class CollectionStatusTests(unittest.TestCase):
     def test_same_second_collections_keep_distinct_archives_and_application_keys(self):
         cfg = self.root / "wechat.json"
         cfg.write_text(json.dumps({
-            "enabled": True, "cli_path": sys.executable, "sessions": ["synthetic-main"],
+            "enabled": True, "cli_path": FIXTURE_CLI, "sessions": ["synthetic-main"],
             "dynamic_context": {"enabled": False},
             "isolated_sessions": [{"chat": "synthetic-isolated", "subfolder": "separate"}],
         }), encoding="utf-8")
@@ -576,12 +580,12 @@ class CollectionStatusTests(unittest.TestCase):
     def test_upload_skips_without_drive_folders_and_keeps_later_stages(self):
         cfg = self.root / "wechat-no-drive.json"
         cfg.write_text(json.dumps({
-            "enabled": True, "cli_path": sys.executable, "sessions": ["A"],
+            "enabled": True, "cli_path": FIXTURE_CLI, "sessions": ["A"],
             "dynamic_groups": {"enabled": False}, "dynamic_context": {"enabled": False},
             "attachments": {"enabled": False},
         }), encoding="utf-8")
         args = argparse.Namespace(config=str(cfg), hours=1, since_last=False, no_upload=False,
-                                  no_advance=False, cli_path=sys.executable)
+                                  no_advance=False, cli_path=FIXTURE_CLI)
         self.inbox.mkdir(parents=True, exist_ok=True)
 
         with patch.object(collector, "INBOX_DIR", self.inbox), \
@@ -614,7 +618,7 @@ class CollectionStatusTests(unittest.TestCase):
         source_name = "SENSITIVE_SESSION"
         source_text = "SENSITIVE_MESSAGE"
         cfg.write_text(json.dumps({
-            "wechat_cli": sys.executable, "sessions": [source_name, "other"],
+            "wechat_cli": FIXTURE_CLI, "sessions": [source_name, "other"],
             "dynamic_context": {"enabled": False},
             "attachments": {"enabled": False},
         }), encoding="utf-8")
@@ -685,12 +689,12 @@ class CollectionStatusTests(unittest.TestCase):
         environment.update(WORKBENCH_MODE="production", WORKBENCH_DATA_DIR=str(self.root), PYTHONIOENCODING="utf-8")
         cfg = self.root / "standalone.json"
         args = [sys.executable, str(script), "--config", str(cfg), "--no-upload"]
-        cfg.write_text(json.dumps({"enabled": False, "cli_path": sys.executable}), encoding="utf-8")
+        cfg.write_text(json.dumps({"enabled": False, "cli_path": FIXTURE_CLI}), encoding="utf-8")
         disabled = subprocess.run(args, cwd=checkout, env=environment, capture_output=True, timeout=15)
         self.assertEqual(disabled.returncode, 4, disabled.stderr)
         self.assertEqual(json.loads(disabled.stdout)["error_code"], "wechat_collect_disabled")
         self.assertFalse(runtime.RUNTIME_DIR.exists())
-        cfg.write_text(json.dumps({"enabled": True, "cli_path": sys.executable,
+        cfg.write_text(json.dumps({"enabled": True, "cli_path": FIXTURE_CLI,
                                    "history_limit": "invalid"}), encoding="utf-8")
         result = subprocess.run(args, cwd=checkout, env=environment, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 1, result.stderr)
@@ -845,7 +849,7 @@ class CollectionStatusTests(unittest.TestCase):
     def test_public_drive_requires_saved_opt_in_even_with_a_folder(self):
         cfg = onboarding.wechat_config_path()
         cfg.write_text(json.dumps({
-            "enabled": True, "cli_path": sys.executable, "sessions": ["Normal"],
+            "enabled": True, "cli_path": FIXTURE_CLI, "sessions": ["Normal"],
             "dynamic_groups": {"enabled": False}, "dynamic_context": {"enabled": False},
             "attachments": {"enabled": False},
             "drive_folders": {"wechat_inbox": "legacy"},
@@ -960,7 +964,7 @@ class CollectionStatusTests(unittest.TestCase):
     def test_archive_only_and_excluded_sessions_do_not_enter_normal_archive(self):
         cfg = self.root / "rules.json"
         cfg.write_text(json.dumps({
-            "enabled": True, "cli_path": sys.executable, "sessions": ["Private alias", "Normal", "Unresolved"],
+            "enabled": True, "cli_path": FIXTURE_CLI, "sessions": ["Private alias", "Normal", "Unresolved"],
             "session_rules": {"private-id": "archive_only", "excluded-id": "exclude"},
             "dynamic_groups": {"enabled": False}, "dynamic_context": {"enabled": True},
             "attachments": {"enabled": False},

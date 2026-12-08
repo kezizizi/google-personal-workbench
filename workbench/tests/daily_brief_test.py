@@ -48,6 +48,7 @@ def main():
     config.WORKBENCH_CONFIG.update(config_kernel.DEFAULTS["workbench.json"])
 
 
+    onboarding.save_step("timezone", {"time_zone": "Asia/Shanghai"})
     now = dt.datetime(2031, 4, 4, 10, tzinfo=config.named_time_zone("Asia/Shanghai"))
     wx = ("## 会话扫描统计\n- 扫描元数据\n## 重点消息原文\n"
           "- [2031-04-04 09:10] 示例：请准备样例材料\n"
@@ -164,8 +165,11 @@ def main():
 
     failed_handler = Mock(spec=server.WorkbenchHandler)
     with patch.object(server, "run_cmd", return_value=(1, json.dumps({**base, "ok": False}), "")), \
-            patch.object(server, "maybe_generate_brief_from_collection") as generated_from_collect:
+            patch.object(server, "maybe_generate_brief_from_collection",
+                         wraps=server.maybe_generate_brief_from_collection) as collection_gate, \
+            patch.object(server, "generate_daily_brief") as generated_from_collect:
         server.WorkbenchHandler.handle_collect_wechat(failed_handler, {"mode": "since_last"})
+        collection_gate.assert_called_once()
         generated_from_collect.assert_not_called()
 
     # Switching to off stops both trigger paths and preserves all existing files.

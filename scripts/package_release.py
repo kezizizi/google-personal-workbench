@@ -15,8 +15,10 @@ BOOTSTRAP = ("launcher.py", "updater.py", "初始化配置.bat", "检查更新.b
 TEMPLATES = ("config/agent_routing.example.json", "config/dispatch_prompt.md",
              "config/workbench.example.json", "config/google.example.json",
              "config/google_config.example.json", "config/wechat.example.json", "config/tools.example.json")
-MODULES = ("action_graph", "agent_catalog", "attachment_binder", "google_oauth", "collect_deadline", "config", "config_kernel", "dispatch_adapters",
-           "dispatch_history", "dispatch_coordination", "artifact_discovery", "drive_layout", "google_health", "google_sync",
+MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistant_accounts", "attachment_binder",
+           "google_oauth", "collect_deadline", "config", "config_kernel", "dispatch_adapters",
+           "dispatch_history", "dispatch_coordination", "artifact_discovery", "drive_layout", "endpoint_profiles",
+           "google_card_sync", "google_health", "google_sync", "orca_dispatch",
            "llm_protocol", "llm_service", "mcp_bindings", "onboarding", "process_tree", "pty_backend", "receipt_publication",
            "session_manager", "wave_orchestrator", "ws_protocol", "server", "storage",
            "system_picker", "wechat_auto_apply", "wechat_collect_runtime", "wechat_diagnostics",

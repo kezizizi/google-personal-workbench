@@ -169,18 +169,19 @@ class ProposalTests(unittest.TestCase):
     def test_public_keeps_all_candidates_and_normalizes_schedule_values(self):
         rows = [{"summary": f"事项{i}", "due_at": "2031-04-06T10:00:00+08:00"} for i in range(12)]
         rows.extend([
-            {"summary": "会议", "kind": "event", "container_name": "个人安排", "start_at": "2031-04-06 10:30",
-             "end_at": "2031-04-06 09:00"},
+            {"summary": "会议", "kind": "event", "container_name": "个人安排", "start_at": "2031-04-06 10:30+08:00",
+             "end_at": "2031-04-06 09:00+08:00"},
             {"summary": "无效日期", "due_at": "2031-02-30"},
         ])
         ok, proposals, error = llm._parse_proposal_payload(json.dumps({"proposals": rows}))
         self.assertTrue(ok, error)
         self.assertEqual(len(proposals), 14)
-        self.assertEqual(proposals[0]["due_at"], "2031-04-06")
+        self.assertEqual(proposals[0]["due_at"], "2031-04-06T10:00:00+08:00")
         event = proposals[-2]
         self.assertIn(event["container_name"], llm.LIST_COLORS)
-        self.assertTrue(event["start_at"].startswith("2031-04-06T10:30:00"))
-        self.assertTrue(event["end_at"].startswith("2031-04-06T11:30:00"))
+        self.assertEqual(event["start_at"], "2031-04-06T10:30:00+08:00")
+        # Candidates retain the source time for review. Adoption validates the interval.
+        self.assertEqual(event["end_at"], "2031-04-06T09:00:00+08:00")
         self.assertEqual(proposals[-1]["due_at"], "")
 
     def test_analysis_sees_goal_and_background_for_append(self):

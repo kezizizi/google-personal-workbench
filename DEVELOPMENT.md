@@ -209,9 +209,9 @@ Drive 只有一个根文件夹 `Personal_Workbench`（名称可被 `google.json`
 
 ## 5. 本机运行环境与坑点提示
 
-- **Python 解释器**：内部启动脚本 `workbench/start_workbench.ps1` 最低探测 Python 3.9，支持从 PATH 和 `runtime/python/` 查找解释器。开源通用入口 `python workbench/server.py` 和发行包入口 `launcher.py` 均要求 **Python 3.10+**，与 [贡献指南](CONTRIBUTING.md) 一致。启动脚本使用选中的解释器启动子进程。
+- **Python 解释器**：内部启动脚本 `workbench/start_workbench.ps1` 最低探测 Python 3.9，支持从 PATH 和 `runtime/python/` 查找解释器。开源通用入口 `python workbench/server.py` 和发行包入口 `launcher.py` 均要求 **Python 3.10+**。仓库开发与 CI 现以 Python 3.12 为验证基线。启动脚本使用选中的解释器启动子进程。
   *(注意：该虚拟环境不含 `tkinter`，因此 `system_picker.py` 使用 PowerShell `-NoProfile -STA` 调用 `System.Windows.Forms`)*
-  开发与自测统一写 `python3.12`（本机可用的 CPython 3.12+，路径以本机安装为准，不写死开发者目录，例如由 uv 管理）；本机 PATH 上默认的 `python` 是 3.9.13。冒烟测试的完整开关组合见第 6 节。
+  开发与自测统一写 `python3.12`（本机可用的 CPython 3.12，路径以本机安装为准，不写死开发者目录，例如由 uv 管理）；本机 PATH 上默认的 `python` 是 3.9.13。统一回归及单独运行冒烟测试的方法见第 6 节。
 - **测试实例的生成提示词开关**：`WORKBENCH_TEST_ALLOW_LLM=1`。隔离测试实例默认拒掉写外部状态与调外部模型的动作，`POST /api/llm/generate-prompt` 也在其中（回 403"该操作在隔离测试实例中不可用"）；本地调试要生成派单提示词时用这个开关单独放行它——它只放行提示词生成，不写 Drive、不发外部消息。
 - **Node 运行时**：从 PATH 或 runtime/ 解析。
 - **Google 配额隔离**：`scripts/gtasks_cli.py` 使用用户个人 OAuth 凭据（50,000 次/天独立额度），不与外部云端连接器共享额度。
@@ -257,67 +257,22 @@ $env:WORKBENCH_PORT = "18767"
 
 `/api/health` 返回 `{ok, mode, port, port_source}`，`port_source` 取值 `auto`（自动分配）、`env`（显式指定）或 `default`（正式实例）。
 
-### 跑项目自测（冒烟测试）的最小步骤
+### 运行后端回归与冒烟测试
 
-`workbench/tests/smoke_test.py` 是端到端回归，**必须对着一个已经跑起来的测试实例跑**，它自己不启动服务。四件事缺一不可：**用哪个解释器、服务与测试脚本各带哪些开关、端口怎么写、两个终端都要设 `WORKBENCH_MODE=test`**。
-
-**终端 1 —— 起隔离测试实例**（工作目录是这个 worktree）：
+使用 Python 3.12 执行统一回归，环境准备见 [贡献指南](CONTRIBUTING.md#tests-and-release-validation)。
 
 ```powershell
-$env:WORKBENCH_MODE          = "test"      # 数据落在 .workbench-test\<端口>\，不碰正式数据
-$env:WORKBENCH_PORT          = "18791"     # 任意非 19065 的空闲端口；不设则自动分配，见上面
-$env:WORKBENCH_TEST_ALLOW_LLM = "1"        # 允许本地生成派单提示词的开关，见下
-python3.12 workbench/server.py
+python3.12 workbench/tests/run_all.py
 ```
 
-启动成功会打印一行，记下里面的端口（下面用 18791 举例）：
-
-```text
-Personal Workbench running at http://127.0.0.1:18791/ (test, port=env, data=E:\...\.workbench-test\18791, proxy=direct)
-```
-
-**终端 2 —— 同一个 worktree、同一个端口、同一个解释器，跑冒烟测试**：
+只需运行冒烟测试时，执行以下命令。
 
 ```powershell
-$env:WORKBENCH_MODE = "test"               # 必须！见下"为什么"
-$env:WORKBENCH_PORT = "18791"              # 必须和终端 1 打印的那个端口一致
 python3.12 workbench/tests/smoke_test.py
 ```
 
-**期望输出**：逐项打印、最后一行是全部通过：
+冒烟脚本会自行启动隔离测试实例、为回环请求绕开代理，并在结束后关闭实例、清理本轮数据。逐项输出后以 `SMOKE_TEST_ALL_PASSED` 结束即通过。
 
-```text
-1. PY_COMPILE_OK count=17
-2. FRONTEND_OK ids=153
-3a. ACTION_GRAPH_AND_SCOPED_CONTEXT_OK
-3. NOTES_AND_EXPORTS_OK
-3b. CHANNEL_ROUTING_OK
-3d. FILE_DISCOVERY_OK
-4. WECHAT_LOCK_OK
-4b. ATTACHMENT_BINDING_ENGINE_OK
-4c. ATTACHMENT_BINDING_ROLLBACK_OK
-5. LIVE_OVERVIEW_OK elapsed=0.004s projects=0
-6a. HTTP_SCOPE_AND_RECONCILE_OK mode=fallback plan_mode_verified=True
-6. WORKSPACE_AND_DISPATCH_LOG_OK
-7. ATTACHMENT_BINDING_API_OK
-7b. ATTACHMENT_BINDING_ROLLBACK_API_OK
-SMOKE_TEST_ALL_PASSED
-```
-
-`(count= / ids= / agents= / projects= / elapsed=)` 这几个数字会随仓库状态浮动，判定看的是**每一项都打印出来**且最后一行是 `SMOKE_TEST_ALL_PASSED`。
-
-**每个开关的作用（漏了会在哪一步挂）**：
-
-| 项 | 漏了会怎样 |
-|---|---|
-| 用 `python3.12`（本机可用的 CPython 3.12+，路径以本机安装为准） | 见下面"为什么用这个解释器" |
-| 终端 1 带 `WORKBENCH_TEST_ALLOW_LLM=1` | 第 6a 项挂：`POST /api/llm/generate-prompt` 返回 `HTTP Error 403: Forbidden`（隔离测试实例默认拒这个接口，报"该操作在隔离测试实例中不可用"） |
-| 终端 2 也带 `WORKBENCH_MODE=test` | 第 7 项挂：测试脚本自己也要按这个变量解析数据目录，不设的话它按生产路径去找台账，页面侧读的是测试目录，两边对不上，报 `AssertionError`、`items` 为空 |
-| 两个终端的端口一致 | 第一项就挂：读不到 `/api/health`，或读到的是别的实例（`port` 对不上） |
-
-**为什么用这个解释器**：本项目自己的对账一行命令也一直写 `python3.12`，本机默认的 `python` 是 3.9.13。在 3.12 下、上面四个条件齐备时，冒烟测试实测全绿（末行 `SMOKE_TEST_ALL_PASSED`）。
-
-> 未定论的一点，如实记下，别当成结论：任务书里说"默认解释器 3.9 会中途失败、换 3.12 才通过"。**本机实测复现不出来**——3.9 在四个条件齐备时同样全绿（服务与测试脚本都用 3.9 也全绿），两个解释器解析 `TEST_MODE` / `WECHAT_DIR` 的结果逐字相同。实测复现出来的"中途失败"只有一个原因：**终端 2 少设了 `WORKBENCH_MODE=test`**，会在第 7 项挂（换哪个解释器都一样）。所以这条按"跟着仓库里其它命令统一用 `python3.12`"执行，但**不要把失败归因于解释器版本**，先查那四个条件。
 
 ### 跑助手账号切换自测
 

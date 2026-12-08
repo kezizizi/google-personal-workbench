@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import os
 import py_compile
 import re
 import subprocess
@@ -23,11 +22,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from live_server import live_server
+
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 WORKBENCH_DIR = BASE_DIR / "workbench"
 SCRIPTS_DIR = BASE_DIR / "scripts"
-PORT = int(os.environ.get("WORKBENCH_PORT", "18767"))
-BASE_URL = f"http://127.0.0.1:{PORT}"
 CSRF_TOKEN = ""
 
 
@@ -509,4 +508,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    with live_server() as (PORT, _data_dir, _scratch):
+        BASE_URL = f"http://127.0.0.1:{PORT}"
+        raise SystemExit(main())

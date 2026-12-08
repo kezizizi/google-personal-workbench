@@ -39,14 +39,25 @@ def request(port, path, payload=None, csrf_token=None):
 
 
 class DefaultProfile(unittest.TestCase):
-    def test_unconfigured_source_checkout(self):
+    def test_unconfigured_checkout_without_react_build(self):
+        self.check_unconfigured_checkout(react_built=False)
+
+    def test_unconfigured_checkout_with_react_build(self):
+        if not (ROOT / "workbench/static/dist/index.html").is_file():
+            self.skipTest("Run npm run build to exercise the React entry point")
+        self.check_unconfigured_checkout(react_built=True)
+
+    def check_unconfigured_checkout(self, react_built):
         with temp_directory(prefix="workbench-default-") as tmp:
             root = Path(tmp)
             checkout = root / "checkout"
             home = root / "home"
             home.mkdir()
+            ignored = ["__pycache__", "tests"]
+            if not react_built:
+                ignored.append("dist")
             shutil.copytree(ROOT / "workbench", checkout / "workbench",
-                            ignore=shutil.ignore_patterns("__pycache__", "tests"))
+                            ignore=shutil.ignore_patterns(*ignored))
             shutil.copytree(ROOT / "scripts", checkout / "scripts",
                             ignore=shutil.ignore_patterns("__pycache__", "wechat_config.json"))
             before = set(checkout.rglob("*"))
@@ -96,7 +107,17 @@ class DefaultProfile(unittest.TestCase):
                     self.assertTrue((data_dir / "01_state/ACTIVE_PROJECTS.json").is_file())
                     status, body = request(port, "/")
                     self.assertEqual(status, 200)
-                    self.assertIn(b'id="setup-screen"', body)
+                    if react_built:
+                        self.assertIn(b'id="root"', body)
+                        self.assertNotIn(b'id="setup-screen"', body)
+                        asset = re.search(rb'<script type="module"[^>]+src="(/dist/[^"]+\.js)"', body)
+                        self.assertIsNotNone(asset, body)
+                        asset_status, asset_body = request(port, asset[1].decode("ascii"))
+                        self.assertEqual(asset_status, 200)
+                        self.assertTrue(asset_body)
+                    else:
+                        # The current source fallback is frozen until the React-only ticket.
+                        self.assertIn(b'id="setup-screen"', body)
                     csrf_match = re.search(rb'<meta name="workbench-csrf" content="([^"]+)"', body)
                     self.assertIsNotNone(csrf_match)
                     csrf = csrf_match[1].decode("ascii")

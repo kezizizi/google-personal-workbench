@@ -404,7 +404,7 @@ WB_CAT_ICON.academic           // 分类 → 图标名映射（"book"）
 - [ ] 中文状态、无英文 key、无方括号标签
 - [ ] 窄屏（≈1180px）下不塌：抽屉回单列、卡片不横向溢出
 - [ ] 跑过「引用与定义对账」：**没有"引用了未定义变量、且没带兜底"的条目**；带兜底的条目已逐条确认过兜底是否还需要；没被引用的定义已记下（见 13.1）
-- [ ] 跑过 `python3.12 workbench/tests/smoke_test.py`，末行 `SMOKE_TEST_ALL_PASSED`（两个终端都要 `WORKBENCH_MODE=test`，服务端另带 `WORKBENCH_TEST_ALLOW_LLM=1`，见第 14 节）
+- [ ] 跑过 `python3.12 workbench/tests/smoke_test.py`，末行 `SMOKE_TEST_ALL_PASSED`
 
 ### 13.1 引用与定义对账（2026-12-01 新增的硬检查）
 
@@ -457,21 +457,10 @@ C. DEFINED_NOT_REFERENCED: ['--gray-300', '--gray-500']
 | `workbench/static/action_canvas.js` | 步骤关系画布模块 |
 | `workbench/static/index.html` | 单页结构 |
 
-改完自测（**完整步骤、各项作用和期望输出见 [`DEVELOPMENT.md` 第 6 节](DEVELOPMENT.md#6-常用运维与验证命令powershell)**）：
+使用 Python 3.12 运行冒烟测试。脚本会自行启动和清理隔离实例，末行应为 `SMOKE_TEST_ALL_PASSED`。
 
 ```powershell
-# 终端 1：起隔离测试实例（必须带那个开关，否则自测会在第 6 项挂掉）
-$env:WORKBENCH_MODE = "test"; $env:WORKBENCH_PORT = "18791"; $env:WORKBENCH_TEST_ALLOW_LLM = "1"
-python3.12 workbench/server.py          # 记下打印的端口
-
-# 终端 2：同一个 worktree、同一个端口、同一个解释器
-$env:WORKBENCH_MODE = "test"; $env:WORKBENCH_PORT = "18791"
 python3.12 workbench/tests/smoke_test.py
 ```
 
-看到最后一行 `SMOKE_TEST_ALL_PASSED` 再提交。
-
-- 解释器写 `python3.12`（本机可用的 CPython 3.12+，路径以本机安装为准，不写死开发者目录）：本机默认的 `python` 是 3.9.13，两个解释器对这轮自测的实际差别见 DEVELOPMENT.md 第 6 节，不要想当然。
-- 两个终端**都必须**设 `WORKBENCH_MODE=test`：测试脚本自己要按这个变量解析数据目录，不设的话它会去动正式的数据目录，第 7 项直接失败。
-- `WORKBENCH_TEST_ALLOW_LLM=1` 是给测试实例开"允许本地生成派单提示词"的开关，不设的话第 6 项那个接口回 403。
-- **不要**在任务分支用 `WORKBENCH_MODE=production`，也不要用 19065。
+完整后端回归见 [开发指南](DEVELOPMENT.md#运行后端回归与冒烟测试)。

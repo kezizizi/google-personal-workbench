@@ -28,6 +28,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
+FIXTURE_CLI = str(Path(sys.executable).resolve())
 sys.path.insert(0, str(ROOT / "workbench"))
 sys.path.insert(0, str(ROOT))
 
@@ -51,7 +52,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
                      onboarding.CONFIG / "wechat_config.json"}:
             path.unlink(missing_ok=True)
         onboarding.wechat_config_path().write_text(
-            json.dumps({"enabled": True, "cli_path": sys.executable}), encoding="utf-8")
+            json.dumps({"enabled": True, "cli_path": FIXTURE_CLI}), encoding="utf-8")
 
     # --- 1. 统一进程内采集入口 ------------------------------------------------
     def test_collect_wechat_uses_wechat_dir_profile_config_and_upload_defaults(self):
@@ -108,7 +109,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         cfg_path = onboarding.wechat_config_path()
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_path.write_text(json.dumps({
-            "enabled": True, "cli_path": sys.executable,
+            "enabled": True, "cli_path": FIXTURE_CLI,
             "dynamic_context": {"enabled": False}, "attachments": {"enabled": False},
         }), encoding="utf-8")
         saved_path = list(sys.path)

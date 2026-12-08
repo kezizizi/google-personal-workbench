@@ -36,15 +36,18 @@ def request(port, path, body=None, origin=None):
         return json.load(response)
 
 
-def wait_ready(process, port):
+def wait_ready(process, port, root):
     for _ in range(120):
-        assert process.poll() is None, f"Server exited with {process.returncode}"
+        if process.poll() is not None:
+            break
         try:
             if request(port, "/api/health")["port"] == port:
                 return
         except OSError:
             time.sleep(0.15)
-    raise AssertionError("Timed out waiting for health")
+    log = root / "data/logs/launcher.log"
+    details = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    raise AssertionError(f"Launcher did not reach health (exit={process.poll()}):\n{details}")
 
 
 def stop(process, port, root):
@@ -96,6 +99,22 @@ def verify_optional_integrations(root):
     sys.path.insert(0, str(root / "app/workbench"))
     import google_oauth as google
     import onboarding
+    inventories = {
+        ("calendar", "/users/me/calendarList"): {
+            "items": [{"id": "batch-calendar", "summary": "Fixture Calendar", "accessRole": "owner"}],
+        },
+        ("tasks", "/users/@me/lists"): {"items": [{"id": "preferred-list", "title": "Fixture Tasks"}]},
+    }
+
+    def google_inventory(service, method, path, *_args, **_kwargs):
+        assert method == "GET" and (service, path) in inventories, (service, method, path)
+        return inventories[service, path]
+
+    with patch.object(google, "call", side_effect=google_inventory):
+        check_optional_integrations(root, google, onboarding)
+
+
+def check_optional_integrations(root, google, onboarding):
     assert onboarding.CONFIG.resolve() == (root / "data/config").resolve()
 
     with patch.object(onboarding, "probe_provider", return_value=True):
@@ -237,16 +256,31 @@ def verify_optional_integrations(root):
     assert any(t["id"] == "created-task" and t["list_id"] == "preferred-list" for t in tasks["items"])
     assert any(t["id"] == "created-task" and t["due_date"] == "2030-07-03" for t in tasks["items"])
     source_notes = "[背景] Context\n[目标] Result\n[进展]\n- Keep progress\n[卡点]\n- Keep blocker"
+    remote_sources = {
+        "calendar": {"id": "created-event", "etag": '"event-v1"'},
+        "tasks": {"id": "created-task", "etag": '"task-v1"', "due": "2030-07-03T00:00:00.000Z"},
+    }
+
+    def remote_source(service, method, _path, *, payload=None, if_match=None):
+        remote_item = remote_sources[service]
+        if method == "PATCH":
+            assert if_match == remote_item["etag"]
+            remote_item.update(payload)
+        else:
+            assert method == "GET"
+        return remote_item.copy()
+
     with (
         patch.object(google, "list_items", return_value=[preferred_task_list]),
-        patch.object(google, "call", return_value={"id": "fixture"}) as call,
+        patch.object(google, "call", side_effect=remote_source) as call,
+        patch.object(server, "run_cmd", return_value=(0, "", "")) as complete,
     ):
         server.WorkbenchHandler.handle_source_update(handler, {
             "kind": "event", "item_id": "created-event", "container_id": "batch-calendar",
             "title": "Updated event", "notes": source_notes, "location": "Updated room",
-            "start_at": "2030-07-04", "end_at": "2030-07-06",
+            "start_at": "2030-07-04", "end_at": "2030-07-06", "base": {}, "confirm_notes": True,
         })
-        assert handler.send_json.call_args.args[0] == 200
+        assert handler.send_json.call_args.args[0] == 200, handler.send_json.call_args
         assert call.call_args.args == ("calendar", "PATCH", "/calendars/batch-calendar/events/created-event")
         assert call.call_args.kwargs["payload"] == {
             "summary": "Updated event", "description": source_notes, "location": "Updated room",
@@ -254,7 +288,7 @@ def verify_optional_integrations(root):
         }
         server.WorkbenchHandler.handle_source_update(handler, {
             "kind": "task", "item_id": "created-task", "container_id": "preferred-list",
-            "title": "Updated task", "notes": source_notes, "due_at": "",
+            "title": "Updated task", "notes": source_notes, "due_at": "", "base": {"due_at": "2030-07-03"},
         })
         assert handler.send_json.call_args.args[0] == 200
         assert call.call_args.args == ("tasks", "PATCH", "/lists/preferred-list/tasks/created-task")
@@ -266,7 +300,9 @@ def verify_optional_integrations(root):
                    and t["notes"] == source_notes for t in tasks["items"])
         server.WorkbenchHandler.handle_task_complete(handler, {"list_id": "preferred-list", "task_id": "created-task"})
         assert handler.send_json.call_args.args[0] == 200
-        assert call.call_args.kwargs["payload"] == {"status": "completed"}
+        assert complete.call_args.args[0][2:] == ["complete", "--list", "preferred-list", "--task-id", "created-task"]
+        assert any(t["id"] == "created-task" and t["status"] == "completed"
+                   for t in google_sync.get_cached_google_data()[1]["items"])
     print("PORTABLE_GOOGLE_SOURCE_UPDATE_AND_COMPLETE_OK", flush=True)
     onboarding.save_step("timezone", {"time_zone": "auto"})
     assert onboarding.status()["time_zone"] == "Asia/Shanghai"
@@ -320,6 +356,7 @@ def verify_optional_integrations(root):
     onboarding.save_step("schedule", {"mode": "local"})
     assert all(not google.available(service) for service in google.SCOPES)
     assert not google_sync.sync_source_back_async(remote)
+    google.disable()
     base_settings = onboarding.settings()
     with patch.object(server, "onboarding_settings", return_value={**base_settings, "wechat": False}):
         overview = server.build_overview(local_only=True)
@@ -330,6 +367,8 @@ def verify_optional_integrations(root):
     }):
         assert server.build_overview(local_only=True)["messages_mode"] == "auto"
     print("PORTABLE_DPAPI_AND_MOCK_OAUTH_OK", flush=True)
+
+    fixture_message = "Synthetic inbox: schedule a fixture task on Jan 2."
 
     class Model(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -345,7 +384,10 @@ def verify_optional_integrations(root):
             assert self.path == "/v1/chat/completions" and data["model"] == "fixture-model"
             assert self.headers.get("Authorization") == "Bearer fixture-openai-key"
             content = data["messages"][0]["content"]
-            answer = (json.dumps({"proposals": [{"summary": "Fixture task", "kind": "task", "due_at": "2030-01-02"}]})
+            answer = (json.dumps({"proposals": [{
+                "summary": "Fixture task", "kind": "task", "due_at": "2030-01-02",
+                "goal": "Schedule the fixture task", "evidence": fixture_message,
+            }]})
                       if "proposals" in content else "Fixture daily briefing")
             payload = json.dumps({"choices": [{"message": {"content": answer}}]}).encode()
             self.send_response(200)
@@ -355,7 +397,7 @@ def verify_optional_integrations(root):
 
     import server
     fixture_log = server.WECHAT_DIR / "fixture_wechat_raw.md"
-    fixture_log.write_text("Synthetic inbox: schedule a fixture task on Jan 2.", encoding="utf-8")
+    fixture_log.write_text(fixture_message, encoding="utf-8")
     onboarding.update_settings(wechat=True, wechat_automation=True, wechat_schedule_mode="fixed_times",
                                wechat_fixed_times=["09:00", "18:00"], brief_mode="wechat")
     scope = dt.datetime(2030, 1, 1, 9)
@@ -378,18 +420,21 @@ def verify_optional_integrations(root):
             assert onboarding.settings()["builtin_model"] == "fixture-model"
             assert onboarding.credential("OpenAI 兼容") == "fixture-openai-key"
             def collect_scheduled(_args):
-                wechat_collector.print(json.dumps({"total_messages": 1, "md_path": str(fixture_log)}))
+                wechat_collector.print(json.dumps({"ok": True, "total_messages": 1, "md_path": str(fixture_log)}))
                 return 0
 
             with (patch.object(onboarding, "TEST_MODE", False),
                   patch.object(wechat_collector, "_run_collection", side_effect=collect_scheduled) as collector):
-                assert onboarding.run_scheduled_wechat(scope, server.run_wechat_follow_up) == 0
+                code = onboarding.run_scheduled_wechat(scope, server.run_wechat_follow_up)
+                assert code == 0, (code, onboarding.wechat_schedule_config(),
+                                   onboarding.settings().get("wechat_last_schedule"))
                 assert onboarding.run_scheduled_wechat(scope, server.run_wechat_follow_up) is None
                 assert collector.call_count == 1
         finally:
             model.shutdown()
             thread.join()
     candidates = json.loads(server.wechat_proposals_path(fixture_log).read_text(encoding="utf-8"))
+    assert candidates["ok"] and len(candidates["proposals"]) == 1, candidates
     assert candidates["proposals"][0]["summary"] == "Fixture task"
     assert any("Fixture daily briefing" in path.read_text(encoding="utf-8")
                for path in server.BRIEFS_DIR.glob("*_human.md"))
@@ -520,7 +565,7 @@ def run(artifact):
 
         process = start()
         try:
-            wait_ready(process, selected)
+            wait_ready(process, selected, root)
             status = request(selected, "/api/setup")
             assert not status["settings"].get("complete")
             assert Path(status["data"]) == root / "data"
@@ -578,10 +623,12 @@ def run(artifact):
                 request(selected, "/api/setup/google", {"service": service, "enabled": False})
             request(selected, "/api/projects/upsert", {"action": "create", "id": "ONBOARDING-SAMPLE",
                     "name": "Portable fixture", "deadline_at": "2030-01-01"})
-            prompt = request(selected, "/api/llm/generate-prompt", {
+            generated = request(selected, "/api/llm/generate-prompt", {
                 "project_id": "ONBOARDING-SAMPLE", "agents": ["Codex"], "local": True,
-            })["prompt"]
-            assert "local-fixture" in prompt
+            })
+            assert generated["ok"] and generated["mode"] == "fallback" and generated["model_used"] == "", generated
+            prompt = generated["prompt"]
+            assert "Portable fixture" in prompt and "Codex" in prompt, prompt
             request(selected, "/api/setup/ai", {
                 "selected": ["DeepSeek", "Codex CLI"], "provider": "DeepSeek",
                 "routing": {"code": {"agents": ["Codex CLI", "DeepSeek"], "model": ""}},
@@ -633,7 +680,7 @@ def run(artifact):
         assert updater.check(root, manifest.as_uri(), stage=True, allow_file=True)["staged"]
         process = start()
         try:
-            wait_ready(process, selected)
+            wait_ready(process, selected, root)
             assert (root / "app/VERSION").read_text().strip() == "99.0.0"
             assert request(selected, "/api/setup")["settings"]["complete"]
             overview = request(selected, "/api/overview?local_only=1")
