@@ -48,7 +48,6 @@ class ProviderTests(unittest.TestCase):
                 patch.dict(os.environ, {"OPENAI_MODEL": "", "WORKBENCH_LLM_PROVIDER": ""}),
                 patch.object(llm, "get_gemini_api_key", return_value=""),
                 patch.object(llm, "get_coding_plan_api_key", return_value=""),
-                patch.object(llm, "has_gemini_auth", return_value=False),
                 patch.object(onboarding, "settings", return_value={
                     "builtin_provider": provider, "builtin_model": "fixture-model", "custom_api": endpoint}),
                 patch.object(onboarding, "credential_names", return_value=[]),
@@ -208,7 +207,6 @@ class ProposalTests(unittest.TestCase):
                 "progress": [], "next_actions": ["准备议程"], "blockers": ["等待审批"],
             }]})
             stack.enter_context(patch_server("PROJECTS_JSON", path))
-            stack.enter_context(patch_server("sync_projects_to_drive_async"))
             stack.enter_context(patch_server("sync_source_back_async"))
             item = {"mode": "append", "target_project_id": "fixture", "goal": "议程已起草"}
             wechat_landing.apply_wechat_proposals([{**item, "blockers": []}])

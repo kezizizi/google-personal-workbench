@@ -9,7 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from config_kernel import load_config, load_memory, migrate_legacy, save_config
+from config import load_config, load_memory, save_config
+from config_migration import migrate_legacy
 
 
 class LegacyMigrationCompatibility(unittest.TestCase):

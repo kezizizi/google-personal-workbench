@@ -6,7 +6,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config_kernel import ConfigError, DEFAULTS, load_config, load_memory, migrate_legacy
+from config import ConfigError, DEFAULTS, load_config, load_memory
+from config_migration import migrate_legacy
 
 
 def run():

@@ -18,7 +18,6 @@ from config import (
     STATE_LOCK,
     TEST_MODE,
     WORKBENCH_MODE,
-    migrate_legacy,
     reload_runtime_configs,
 )
 from workbench_mcp import mcp_client_config
@@ -31,6 +30,7 @@ from mcp_bindings import (
     unsupported_agents,
 )
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog
+from config_migration import migrate_legacy
 from onboarding import (
     detect_agents,
     install_skill,

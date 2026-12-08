@@ -132,7 +132,7 @@ class ApiRoutes(unittest.TestCase):
 
         # Setup steps come from the onboarding step dispatcher and the installation actions.
         self.assertEqual(post_prefixes - DISPATCH_PREFIXES, {"/api/setup/"})
-        onboarding = next(node for node in parse("onboarding.py").body if isinstance(node, ast.FunctionDef)
+        onboarding = next(node for node in parse("onboarding_preferences.py").body if isinstance(node, ast.FunctionDef)
                           and node.name == "save_step")
         installation = method("settings_routes.py", "SettingsRoutes", "handle_installation_request")
         steps = compared_values(onboarding, "step") | compared_values(installation, "action")

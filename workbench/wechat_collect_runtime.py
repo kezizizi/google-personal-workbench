@@ -19,7 +19,7 @@ from pathlib import Path
 
 from collect_deadline import CollectionTimeout, TIMEOUT_DETAIL, TIMEOUT_ERROR_CODE, checkpoint, deadline
 from config import DATA_DIR, RUNTIME_DIR, WECHAT_DIR
-from config_kernel import _expand_path, resolve_wechat_child
+from config import _expand_path, resolve_wechat_child
 from storage import atomic_write_json, load_json, safe_wechat_file
 import wechat_rules
 from wechat_diagnostics import configured_private_values, private_values, redact_error

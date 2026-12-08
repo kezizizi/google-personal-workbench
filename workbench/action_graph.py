@@ -526,16 +526,6 @@ def apply_card_graph_edit(
     return None
 
 
-def append_handoff_to_card(
-    card: Dict[str, Any],
-    next_action: Optional[str],
-    blocker: Optional[str],
-) -> Dict[str, Any]:
-    """Append a handoff's next action and blocker, then project the card lists."""
-    graph = append_handoff_to_graph(read_card_graph(card), next_action, blocker)
-    return store_card_graph(card, graph)
-
-
 def update_card_blockers(
     card: Dict[str, Any],
     blockers: List[str],

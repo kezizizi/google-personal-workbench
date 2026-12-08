@@ -613,7 +613,7 @@ def reconcile_drive_card_fields(local, remote, baseline):
 
 def safe_wechat_file(path: Path, directory: Path) -> bool:
     from config import is_protected_subtree
-    from config_kernel import resolve_wechat_child
+    from config import resolve_wechat_child
 
     if path.parent != directory or is_protected_subtree(Path(path.name)):
         return False

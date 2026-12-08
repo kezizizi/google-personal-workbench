@@ -237,7 +237,7 @@ class CollectionStatusTests(unittest.TestCase):
         self.assertEqual(list(self.inbox.glob("*_wechat_raw.*")), [])
 
     def test_reparse_point_is_rejected_by_config_and_receipt_reader(self):
-        from config_kernel import ConfigError, save_config
+        from config import ConfigError, save_config
 
         outside = self.root / "outside"
         outside.mkdir()
@@ -412,7 +412,6 @@ class CollectionStatusTests(unittest.TestCase):
             }]}
 
         apply = Mock(return_value={"results": [{"idx": 0, "inserted": True, "card": {"id": "fixture"}}]})
-        bind = Mock(side_effect=lambda **kwargs: {"run_id": kwargs["run_id"], "attempted": 0})
         with (patch.object(onboarding, "wechat_config_path", return_value=cfg),
               patch.object(onboarding, "DRIVE_ENABLED", False),
               patch.object(collector, "compute_window",
@@ -423,7 +422,6 @@ class CollectionStatusTests(unittest.TestCase):
               patch.object(collector, "fetch_chat_history", side_effect=fetch),
               patch.object(collector, "collect_attachments_for_tiers", return_value=[{"eligible": True}]),
               patch.object(collector, "render_attachments_markdown", return_value="synthetic attachment"),
-              patch.object(collector, "run_auto_binding", bind),
               patch_server("WECHAT_DIR", self.inbox),
               patch_server("onboarding_settings", return_value={"wechat_automation": True}),
               patch_server("maybe_generate_brief_from_collection", return_value={"ok": True}),
