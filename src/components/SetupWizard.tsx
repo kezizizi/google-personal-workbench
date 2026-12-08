@@ -12,11 +12,16 @@ import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistant
 const steps = ["欢迎", "消息来源", "AI 与分工", "日程方式", "开始使用"];
 const benefits = [["收进微信与日常待办", "零散消息整理成结构化行动卡"], ["一键派给顺手的 AI", "按任务类别指定常用助手"],
   ["定时产出每日简报", "汇总进度与截止提醒"]];
-const wechatSchedules: Record<string, { label: string; body: object }> = {
-  manual: { label: "仅手动触发", body: { schedule_mode: "manual" } },
-  interval: { label: "每 2 小时采集一次", body: { schedule_mode: "interval", interval_hours: 2 } },
-  fixed_times: { label: "每天 09:00 与 21:00 采集", body: { schedule_mode: "fixed_times", fixed_times: ["09:00", "21:00"] } },
-};
+/** Collection cadences; saved hours and times are kept so passing this step again never resets them. */
+function wechatSchedules(setup?: Setup): Record<string, { label: string; body: object }> {
+  const hours = setup?.settings.interval_hours || 2;
+  const times = setup?.settings.fixed_times?.length ? setup.settings.fixed_times : ["09:00", "21:00"];
+  return {
+    manual: { label: "仅手动触发", body: { schedule_mode: "manual" } },
+    interval: { label: `每 ${hours} 小时采集一次`, body: { schedule_mode: "interval", interval_hours: hours } },
+    fixed_times: { label: `每天 ${times.join("、")} 采集`, body: { schedule_mode: "fixed_times", fixed_times: times } },
+  };
+}
 
 function Choice({ name, value, current, title, detail, disabled, onSelect }: {
   name: string; value: string; current: string; title: string; detail: string; disabled?: boolean; onSelect: (value: string) => void;
@@ -36,14 +41,20 @@ function Section({ title, detail, children }: { title: string; detail?: string; 
   </section>;
 }
 
-export function SetupWizard({ setup, refresh, openSettings, startWith, initialStep = 0 }: {
+export function SetupWizard({ setup, refresh, openSettings, startWith, initialStep }: {
   setup?: Setup; refresh: () => Promise<void>; openSettings: (tab: string, resumeStep: number) => void;
   startWith: (next?: "card" | "schedule") => void; initialStep?: number;
 }) {
-  const [step, setStep] = useState(initialStep);
+  // The backend records the furthest saved step (messages → 2, ai → 3, schedule → 4), so a reload resumes there.
+  const [step, setStep] = useState(() => initialStep ?? Math.min(Math.max(setup?.settings.step || 0, 0), steps.length - 1));
   const [notice, setNotice] = useState("");
   const [source, setSource] = useState(setup?.settings.wechat ? "wechat" : "manual");
-  const [wechatSchedule, setWechatSchedule] = useState("manual");
+  const schedules = wechatSchedules(setup);
+  const [wechatSchedule, setWechatSchedule] = useState(() => {
+    // Keep a saved cadence; a first-time choice of automatic organizing starts on a schedule, not manual.
+    const saved = setup?.settings.wechat ? setup.settings.wechat_schedule_mode || "" : "";
+    return Object.hasOwn(schedules, saved) ? saved : "interval";
+  });
   const [assistants, setAssistants] = useState(() => initialAssistants(setup));
   const [rules, setRules] = useState(() => initialRules(setup));
   const [scheduleMode, setScheduleMode] = useState(setup?.settings.schedule_mode === "google" ? "google" : "local");
@@ -75,7 +86,7 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
         <CollectorInstaller setup={setup} refresh={refresh} />
         {source === "wechat" && <label className="grid gap-1.5 text-xs font-semibold text-slate">采集频率
           <Select aria-label="采集频率" value={wechatSchedule} onChange={event => setWechatSchedule(event.target.value)}>
-            {Object.entries(wechatSchedules).map(([value, row]) => <option key={value} value={value}>{row.label}</option>)}
+            {Object.entries(schedules).map(([value, row]) => <option key={value} value={value}>{row.label}</option>)}
           </Select></label>}
       </Section>
     </div>,
@@ -142,7 +153,7 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
       {step > 0 && step < 4 && <Button variant="ghost" disabled={action.busy} onClick={() => { setNotice(""); setStep(step - 1); }}>上一步</Button>}
       {step === 1 && <Button disabled={action.busy || !setup} onClick={() => go(2, async () => {
         const result = await apiPost<{ warning?: string }>("/api/setup/messages", source === "wechat"
-          ? { wechat: true, automation: true, ...wechatSchedules[wechatSchedule].body }
+          ? { wechat: true, automation: true, ...schedules[wechatSchedule].body }
           : { wechat: false, automation: false, schedule_mode: "manual" });
         return result.warning;
       })}>下一步，连接 AI</Button>}

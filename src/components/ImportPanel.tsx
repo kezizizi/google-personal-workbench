@@ -334,8 +334,8 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
         <Textarea rows={7} aria-label="待解析文本" placeholder="粘贴待整理的消息、会议纪要或笔记…" value={text} onChange={event => setText(event.target.value)} />
         <Button className="justify-self-start" disabled={action.busy || !text.trim()} onClick={() => void analyze()}>解析提案</Button>
       </> : <>
-        {prerequisite === "not_installed" ? <section aria-label="微信采集前置条件" className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-amber-soft/60 px-4 py-3">
-          <p className="text-sm font-semibold">{enabled ? "未检测到微信采集工具" : "当前为手动模式，且尚未安装微信采集工具"}</p>
+        {!enabled && prerequisite === "not_installed" ? <section aria-label="微信采集前置条件" className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-amber-soft/60 px-4 py-3">
+          <p className="text-sm font-semibold">当前为手动模式，且尚未安装微信采集工具</p>
           <p className="text-xs leading-relaxed text-slate">采集微信消息前，需先在「设置 → 消息来源」安装采集工具并开启微信采集。也可以在「文本提案」粘贴聊天内容，由 AI 提取待办。</p>
           <Button variant="secondary" size="sm" className="justify-self-start" onClick={openSettings}>前往安装采集工具</Button>
         </section> : !enabled && <><Notice>微信采集未开启。可在「设置 → 消息来源」开启微信采集。</Notice><Button variant="secondary" className="justify-self-start" onClick={openSettings}>前往设置</Button></>}
@@ -378,7 +378,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
         {(collectionStart.error || archiveList.error || analysisStart.error || jobError || archiveUpload.error || watermarkUndo.error) &&
           <Notice error>{collectionStart.error || archiveList.error || analysisStart.error || jobError || archiveUpload.error || watermarkUndo.error}</Notice>}
         <div className="flex flex-wrap gap-2">
-          <Button disabled={!enabled || collecting || prerequisite === "not_installed"} onClick={() => void collectionStart.run(async () => {
+          <Button disabled={!enabled || collecting} onClick={() => void collectionStart.run(async () => {
             setMessage("");
             setArchive("");
             const job = await apiPost<Job<Collection>>("/api/wechat/collect/start", { mode: "since_last", no_advance: keepWatermark }, AbortSignal.timeout(10000));

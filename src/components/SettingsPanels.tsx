@@ -32,7 +32,7 @@ const timeZones = [
   { value: "Australia/Sydney", label: "Australia/Sydney（悉尼时间）" },
 ];
 
-function HumanReport({ data, onGoLegacy, onOverwriteSkill }: { data: Report; onGoLegacy?: () => void; onOverwriteSkill?: () => void }) {
+function HumanReport({ data, onGoLegacy }: { data: Report; onGoLegacy?: () => void }) {
   const installed = Array.isArray(data.installed) ? (data.installed as InstalledTool[]) : null;
   if (installed) {
     return <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary p-4 text-sm">
@@ -87,18 +87,6 @@ function HumanReport({ data, onGoLegacy, onOverwriteSkill }: { data: Report; onG
       {dryRun && !actions.length && !failures.length && <p className="text-slate">当前数据目录已是干净或最新状态，没有检测到需要导入的旧版配置。</p>}
       {actions.map((item, idx) => <p key={idx} className="flex items-center gap-1.5 text-slate"><CheckCircle2 className="size-3.5 shrink-0 text-primary" />{typeof item === "string" ? item : JSON.stringify(item)}</p>)}
       {failures.map((item, idx) => <p key={idx} className="flex items-center gap-1.5 text-clay"><CircleAlert className="size-3.5 shrink-0" />{typeof item === "string" ? item : JSON.stringify(item)}</p>)}
-    </div>;
-  }
-  if (data.state === "exists" && onOverwriteSkill) {
-    return <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary p-4 text-sm">
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-semibold">已存在同名工作台技能，当前未覆盖</span>
-        <Badge tone="amber">待确认</Badge>
-      </div>
-      {typeof data.target === "string" && data.target && <p className="break-all text-xs text-muted-foreground">目标目录 · {data.target}</p>}
-      <div className="flex flex-wrap gap-2 pt-1">
-        <Button size="sm" onClick={onOverwriteSkill}>覆盖升级技能</Button>
-      </div>
     </div>;
   }
   const summary = typeof data.message === "string" ? data.message :
@@ -461,7 +449,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
       </>}
       {tab === "tools" && <>
         <div className="flex flex-wrap gap-2">
-          <Button disabled={action.busy} onClick={() => void post("setup/detect-agents", {}, true)}>探测本机助手</Button>
+          <Button disabled={action.busy} onClick={() => void post("setup/detect-agents", {}, true)}>检测本机助手</Button>
         </div>
         <SkillInstaller />
         <Separator />
@@ -497,8 +485,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
           await refresh();
         })}>确认迁移</Button>
       </>}
-      {report && <HumanReport data={report} onGoLegacy={() => { setTab("legacy"); setReport(undefined); setMessage(""); }}
-        onOverwriteSkill={() => void post("setup/install-skill", { overwrite: true }, true)} />}
+      {report && <HumanReport data={report} onGoLegacy={() => { setTab("legacy"); setReport(undefined); setMessage(""); }} />}
     </div>
   </Tabs>;
 }
