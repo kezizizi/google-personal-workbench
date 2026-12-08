@@ -22,6 +22,11 @@ sys.path[:0] = [str(ROOT / "workbench"), str(ROOT)]
 import llm_service as llm
 import onboarding
 import server
+import assistant_chat  # noqa: E402
+import local_schedules  # noqa: E402
+import overview  # noqa: E402
+import wechat_landing  # noqa: E402
+from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
 
 class ProviderTests(unittest.TestCase):
@@ -202,13 +207,13 @@ class ProposalTests(unittest.TestCase):
                 "id": "fixture", "name": "例会", "status": "in_progress",
                 "progress": [], "next_actions": ["准备议程"], "blockers": ["等待审批"],
             }]})
-            stack.enter_context(patch.object(server, "PROJECTS_JSON", path))
-            stack.enter_context(patch.object(server, "sync_projects_to_drive_async"))
-            stack.enter_context(patch.object(server, "sync_source_back_async"))
+            stack.enter_context(patch_server("PROJECTS_JSON", path))
+            stack.enter_context(patch_server("sync_projects_to_drive_async"))
+            stack.enter_context(patch_server("sync_source_back_async"))
             item = {"mode": "append", "target_project_id": "fixture", "goal": "议程已起草"}
-            server.apply_wechat_proposals([{**item, "blockers": []}])
+            wechat_landing.apply_wechat_proposals([{**item, "blockers": []}])
             self.assertEqual(server.load_json(path)["projects"][0]["blockers"], ["等待审批"])
-            server.apply_wechat_proposals([{**item, "blockers": ["等待回执"]}])
+            wechat_landing.apply_wechat_proposals([{**item, "blockers": ["等待回执"]}])
             self.assertEqual(server.load_json(path)["projects"][0]["blockers"], ["等待审批", "等待回执"])
 
 
@@ -224,7 +229,7 @@ class AssistantTests(unittest.TestCase):
             "CHAT_HISTORY_JSON": self.data / "01_state" / "chat_history.json",
             "MEMORY_MD": self.data / "00_profile" / "MEMORY.md",
         }.items():
-            stack.enter_context(patch.object(server, name, path))
+            stack.enter_context(patch_server(name, path))
         settings = self.data / "settings.json"
         stack.enter_context(patch.object(onboarding, "SETTINGS", settings))
         self.handler = Mock(spec=server.WorkbenchHandler)
@@ -233,7 +238,7 @@ class AssistantTests(unittest.TestCase):
         server.atomic_write_json(server.PROJECTS_JSON, {"projects": [{"id": "fixture", "name": "示例事项"}]})
         tool = {"id": "c1", "type": "function", "function": {"name": "list_cards", "arguments": "{}"}}
         native = llm.ModelReply("", message={"role": "assistant", "content": None, "tool_calls": [tool]})
-        with patch.object(server, "call_llm_with_meta", side_effect=[
+        with patch_server("call_llm_with_meta", side_effect=[
             (True, native, "fixture"), (True, "查到了", "fixture"), (True, "上一件事", "fixture"),
         ]) as call:
             server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "有哪些卡片？"})
@@ -248,11 +253,11 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(server.load_json(self.data / "01_state/chat_history.json")["messages"], [])
 
     def test_chat_falls_back_with_brief_and_safe_latest_wechat_then_reports_errors(self):
-        server.BRIEFS_DIR.mkdir()
-        (server.BRIEFS_DIR / "2030-01-01_human.md").write_text("合成简报", encoding="utf-8")
-        server.WECHAT_DIR.mkdir()
-        (server.WECHAT_DIR / "fixture_wechat_raw.md").write_text("合成微信摘要", encoding="utf-8")
-        with patch.object(server, "call_llm_with_meta", side_effect=[
+        overview.BRIEFS_DIR.mkdir()
+        (overview.BRIEFS_DIR / "2030-01-01_human.md").write_text("合成简报", encoding="utf-8")
+        overview.WECHAT_DIR.mkdir()
+        (overview.WECHAT_DIR / "fixture_wechat_raw.md").write_text("合成微信摘要", encoding="utf-8")
+        with patch_server("call_llm_with_meta", side_effect=[
             (False, llm.tool_rejection(), ""), (True, "回答", "fixture"), (False, "模型请求超时", ""),
             (False, "模型请求超时", ""),
         ]) as call:
@@ -267,21 +272,21 @@ class AssistantTests(unittest.TestCase):
             self.assertIn("超时", self.handler.send_json.call_args.args[1]["error"])
 
     def test_memory_endpoint_and_tool_share_profile_file_and_preserve_legacy_profile(self):
-        server.USER_PROFILE_MD.parent.mkdir(parents=True)
-        server.USER_PROFILE_MD.write_text("# 旧画像", encoding="utf-8")
+        assistant_chat.USER_PROFILE_MD.parent.mkdir(parents=True)
+        assistant_chat.USER_PROFILE_MD.write_text("# 旧画像", encoding="utf-8")
         server.WorkbenchHandler.handle_memory_save(self.handler, {"content": "# 我的记忆"})
         self.assertTrue(self.handler.send_json.call_args.args[1]["ok"])
         tool = {"id": "c1", "type": "function", "function": {
             "name": "save_memory", "arguments": '{"content":"周五整理周报"}'}}
         native = llm.ModelReply("", message={"role": "assistant", "content": None, "tool_calls": [tool]})
-        with patch.object(server, "call_llm_with_meta", side_effect=[
+        with patch_server("call_llm_with_meta", side_effect=[
             (True, native, "fixture"), (True, "已保存", "fixture"),
         ]) as call:
             server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "请记住：周五整理周报"})
         doc = (self.data / "00_profile/MEMORY.md").read_text(encoding="utf-8")
         self.assertIn("我的记忆", doc)
         self.assertIn("周五整理周报", doc)
-        self.assertEqual(server.USER_PROFILE_MD.read_text(encoding="utf-8"), "# 旧画像")
+        self.assertEqual(assistant_chat.USER_PROFILE_MD.read_text(encoding="utf-8"), "# 旧画像")
         self.assertIn("旧画像", call.call_args.kwargs["messages"][0]["content"])
 
     def test_wechat_tool_rejects_protected_absolute_and_traversal_paths_before_read(self):
@@ -300,7 +305,7 @@ class AssistantTests(unittest.TestCase):
                     "name": "read_wechat_log", "arguments": json.dumps({"filename": filename})}}
                 native = llm.ModelReply("", message={"role": "assistant", "content": None, "tool_calls": [tool]})
                 with (
-                    patch.object(server, "call_llm_with_meta", side_effect=[
+                    patch_server("call_llm_with_meta", side_effect=[
                         (True, native, "fixture"), (True, "没有该记录", "fixture"),
                     ]) as call,
                     patch.object(Path, "open", autospec=True, side_effect=guarded_open) as opened,
@@ -315,7 +320,7 @@ class AssistantTests(unittest.TestCase):
         tools = [{"id": f"fixture-{i}", "function": {"name": name, "arguments": json.dumps(args)}}
                  for i, (name, args) in enumerate(calls)]
         native = llm.ModelReply("", message={"role": "assistant", "tool_calls": tools})
-        with patch.object(server, "call_llm_with_meta", side_effect=[
+        with patch_server("call_llm_with_meta", side_effect=[
             (True, native, "fixture"), answer, (True, "降级回答", "fixture"),
         ]) as call:
             server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": question})
@@ -327,9 +332,9 @@ class AssistantTests(unittest.TestCase):
             "id": "fixture", "name": "示例卡片", "status": "in_progress",
             "completed": ["原有进展"], "next_actions": ["原有步骤"], "blockers": ["原有卡点"],
         }]})
-        with patch.multiple(server, PROJECTS_MD=self.data / "projects.md",
+        with patch_server_multiple(PROJECTS_MD=self.data / "projects.md",
                             LOCAL_SCHEDULES_JSON=self.data / "schedules.json"), \
-                patch.object(server, "_brief_context", return_value=([], [], {"items": []}, [], [], "")), \
+                patch_server("_brief_context", return_value=([], [], {"items": []}, [], [], "")), \
                 patch.object(onboarding, "collect_wechat") as collect:
             results, _ = self._chat_tools([
                 ("get_card_detail", {"card_id": "fixture"}),
@@ -379,7 +384,7 @@ class AssistantTests(unittest.TestCase):
             self.assertEqual(results, [])
             self.assertEqual(self.handler.send_json.call_args.args[1]["mode"], "context_fallback")
             self.assertEqual(server.load_json(server.PROJECTS_JSON)["projects"][0]["status"], "in_progress")
-            with patch.object(server, "generate_daily_brief", return_value={"ok": True}) as refresh:
+            with patch_server("generate_daily_brief", return_value={"ok": True}) as refresh:
                 results, _ = self._chat_tools([("refresh_brief", {})])
                 self.assertTrue(results[0]["ok"])
                 refresh.assert_called_once_with("manual")
@@ -391,7 +396,7 @@ class AssistantTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 valid = {"id": "c1", "function": {"name": "save_memory", "arguments": '{"content":"每周复盘"}'}}
                 native = llm.ModelReply("", message={"role": "assistant", "tool_calls": [valid, invalid]})
-                with patch.object(server, "call_llm_with_meta", side_effect=[
+                with patch_server("call_llm_with_meta", side_effect=[
                     (True, native, "fixture"), (True, "降级回答", "fixture"),
                 ]) as call:
                     server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "请记住：每周复盘"})
@@ -400,11 +405,11 @@ class AssistantTests(unittest.TestCase):
                 self.assertTrue(response["fallback_reason"])
                 self.assertEqual(call.call_count, 2)
                 self.assertFalse(call.call_args.kwargs.get("tools"))
-                self.assertFalse(server.MEMORY_MD.exists())
+                self.assertFalse(assistant_chat.MEMORY_MD.exists())
 
     def test_non_auth_errors_preserve_first_reason_even_when_retry_fails(self):
         for reason in ("模型请求超时", "HTTP 429", "HTTP 503"):
-            with self.subTest(reason=reason), patch.object(server, "call_llm_with_meta", side_effect=[
+            with self.subTest(reason=reason), patch_server("call_llm_with_meta", side_effect=[
                 (False, reason, ""), (False, "降级请求失败", ""),
             ]) as call:
                 server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "查询示例数据"})
@@ -414,16 +419,16 @@ class AssistantTests(unittest.TestCase):
                 self.assertEqual(response["error"], "降级请求失败")
                 self.assertEqual(call.call_count, 2)
         for reason in ("HTTP 401", "HTTP 403", "尚未配置 API 密钥"):
-            with self.subTest(reason=reason), patch.object(server, "call_llm_with_meta",
+            with self.subTest(reason=reason), patch_server("call_llm_with_meta",
                                                            return_value=(False, reason, "")) as call:
                 server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "查询示例数据"})
                 self.assertEqual(self.handler.send_json.call_args.args[1]["mode"], "unavailable")
                 call.assert_called_once()
 
     def test_tool_timeout_exception_and_unreadable_snapshot_still_fall_back(self):
-        with patch.object(server, "call_llm_with_meta", side_effect=[
+        with patch_server("call_llm_with_meta", side_effect=[
             TimeoutError(), (True, "降级回答", "fixture"),
-        ]) as call, patch.object(server, "_latest_wechat_excerpt", side_effect=OSError("fixture read error")):
+        ]) as call, patch_server("_latest_wechat_excerpt", side_effect=OSError("fixture read error")):
             server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "查询示例数据"})
         response = self.handler.send_json.call_args.args[1]
         self.assertEqual(response["mode"], "context_fallback")
@@ -436,9 +441,9 @@ class AssistantTests(unittest.TestCase):
         reads = [{"id": f"read-{i}", "function": {"name": "list_cards", "arguments": "{}"}} for i in range(4)]
         replies = [(True, llm.ModelReply("", message={"role": "assistant", "tool_calls": [tool]}), "fixture")
                    for tool in [write, *reads]]
-        with patch.object(server, "call_llm_with_meta", side_effect=[
+        with patch_server("call_llm_with_meta", side_effect=[
             *replies, (True, "降级回答", "fixture"),
-        ]) as call, patch.object(server, "atomic_write_text", wraps=server.atomic_write_text) as save:
+        ]) as call, patch_server("atomic_write_text", wraps=server.atomic_write_text) as save:
             server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "请记住：每周复盘"})
         response = self.handler.send_json.call_args.args[1]
         self.assertEqual(response["mode"], "context_fallback")
@@ -453,7 +458,7 @@ class AssistantTests(unittest.TestCase):
                 (result,), _ = self._chat_tools(
                     [("save_memory", {"content": "每周复盘", "confirm": True})], question=question)
                 self.assertTrue(result["requires_confirmation"])
-                self.assertFalse(server.MEMORY_MD.exists())
+                self.assertFalse(assistant_chat.MEMORY_MD.exists())
         (result,), _ = self._chat_tools([("save_memory", {"content": "每周复盘"})],
                                         question="请记住：每周复盘")
         self.assertTrue(result["ok"])
@@ -461,14 +466,14 @@ class AssistantTests(unittest.TestCase):
     def test_manual_brief_refresh_replaces_today_keeps_source_and_is_debounced(self):
         server.atomic_write_json(server.PROJECTS_JSON, {"projects": []})
         onboarding.update_settings(brief_mode="off")
-        server.BRIEFS_DIR.mkdir()
-        filename = server.workbench_now().date().isoformat() + "_human.md"
-        today = server.BRIEFS_DIR / filename
+        overview.BRIEFS_DIR.mkdir()
+        filename = local_schedules.workbench_now().date().isoformat() + "_human.md"
+        today = overview.BRIEFS_DIR / filename
         today.write_text("旧简报", encoding="utf-8")
         empty_context = ([], [], {"items": []}, [], [], "")
         with (
-            patch.object(server, "_brief_context", return_value=empty_context),
-            patch.object(server, "call_llm_with_meta", return_value=(False, "模型限流", "")) as call,
+            patch_server("_brief_context", return_value=empty_context),
+            patch_server("call_llm_with_meta", return_value=(False, "模型限流", "")) as call,
         ):
             server.WorkbenchHandler.handle_brief_refresh(self.handler, {})
             response = self.handler.send_json.call_args.args[1]
@@ -479,7 +484,7 @@ class AssistantTests(unittest.TestCase):
             self.assertEqual(self.handler.send_json.call_args.args[1]["skipped"], "recent_attempt")
             call.assert_called_once()
         self.assertIn("## ", today.read_text(encoding="utf-8"))
-        self.assertEqual(server.build_overview(local_only=True)["brief_generation"], response["brief_generation"])
+        self.assertEqual(overview.build_overview(local_only=True)["brief_generation"], response["brief_generation"])
 
 
 if __name__ == "__main__":

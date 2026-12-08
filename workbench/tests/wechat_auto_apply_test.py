@@ -31,7 +31,16 @@ sys.path.insert(0, str(ROOT))
 import config  # noqa: E402
 import onboarding  # noqa: E402
 import server  # noqa: E402
+import daily_brief  # noqa: E402
+import import_sources  # noqa: E402
+import local_schedules  # noqa: E402
+from overview import build_overview  # noqa: E402
+import schedule_sources  # noqa: E402
+import wechat_archive  # noqa: E402
 import wechat_auto_apply  # noqa: E402
+import wechat_landing  # noqa: E402
+import wechat_pipeline  # noqa: E402
+from split_patch import patch_server  # noqa: E402
 
 RUN_STAMP = "2030-01-05_0900"
 RUN_ID = RUN_STAMP
@@ -74,7 +83,7 @@ class WechatAutoApplyTests(unittest.TestCase):
         self.log.write_text("合成夹具：群里通知周六前把学年材料交到学工办。", encoding="utf-8")
         self._reset_state()
         for name in ("sync_projects_to_drive_async", "sync_source_back_async"):
-            patcher = patch.object(server, name)
+            patcher = patch_server(name)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -83,8 +92,8 @@ class WechatAutoApplyTests(unittest.TestCase):
 
     def _reset_state(self):
         write_json(config.PROJECTS_JSON, {"projects": []})
-        server.LOCAL_SCHEDULES_JSON.unlink(missing_ok=True)
-        server.import_candidate_path().unlink(missing_ok=True)
+        local_schedules.LOCAL_SCHEDULES_JSON.unlink(missing_ok=True)
+        import_sources.import_candidate_path().unlink(missing_ok=True)
         wechat_auto_apply.ledger_path().unlink(missing_ok=True)
         if config.WECHAT_DIR.exists():
             for pattern in ("*_auto_apply.json", f"{RUN_STAMP}_wechat_raw.md", f"{RUN_STAMP}_wechat_raw.json",
@@ -94,7 +103,7 @@ class WechatAutoApplyTests(unittest.TestCase):
 
     def _execute(self, proposals, **kwargs):
         analyzed = {"ok": True, "proposals": proposals, "md_path": str(self.log)}
-        return wechat_auto_apply.execute(analyzed, self.log, server._auto_apply_items, now=NOW, **kwargs)
+        return wechat_auto_apply.execute(analyzed, self.log, wechat_landing._auto_apply_items, now=NOW, **kwargs)
 
     def _cards(self):
         return server.load_json(config.PROJECTS_JSON).get("projects", [])
@@ -161,7 +170,7 @@ class WechatAutoApplyTests(unittest.TestCase):
         # 落成本地待办后同时登记进左栏时间轴，点开就是来源详情那一套。
         local_items = server.load_local_schedules()
         self.assertTrue(any(item["id"] == created["item_id"] for item in local_items))
-        overview = server.build_overview(local_only=True)
+        overview = build_overview(local_only=True)
         row = next((t for t in overview["tasks"]["items"] if t["summary"] == "提交学年材料"), None)
         self.assertIsNotNone(row)
         self.assertTrue(row["local"])
@@ -176,7 +185,7 @@ class WechatAutoApplyTests(unittest.TestCase):
         self.assertEqual(receipt["new_count"], 1)
         card = self._cards()[0]
         self.assertEqual(card["deadline_at"], "")
-        overview = server.build_overview(local_only=True)
+        overview = build_overview(local_only=True)
         row = next(t for t in overview["tasks"]["items"] if t["summary"] == "提交学年材料")
         self.assertEqual(row["bucket"], "no_due")
         self.assertEqual(row["due_date"], "")
@@ -286,7 +295,7 @@ class WechatAutoApplyTests(unittest.TestCase):
 
     def test_ledger_write_failure_keeps_success_receipt_and_brief(self):
         collection = {"ok": True, "total_messages": 1, "md_path": str(self.log)}
-        analyzed = {"ok": True, "proposals": [create_proposal(category=server.get_categories({})[0]["id"],
+        analyzed = {"ok": True, "proposals": [create_proposal(category=schedule_sources.get_categories({})[0]["id"],
                                                                evidence="提交学年材料")]}
         write = wechat_auto_apply.atomic_write_json
 
@@ -295,9 +304,9 @@ class WechatAutoApplyTests(unittest.TestCase):
                 raise OSError("fixture ledger unavailable")
             write(path, doc)
 
-        with (patch.object(server, "onboarding_settings", return_value={"wechat_automation": True}),
-              patch.object(server, "analyze_wechat_log", return_value=analyzed),
-              patch.object(server, "maybe_generate_brief_from_collection") as brief,
+        with (patch_server("onboarding_settings", return_value={"wechat_automation": True}),
+              patch_server("analyze_wechat_log", return_value=analyzed),
+              patch_server("maybe_generate_brief_from_collection") as brief,
               patch.object(wechat_auto_apply, "atomic_write_json", side_effect=fail_ledger_only)):
             outcome = server.run_wechat_follow_up(collection)
         brief.assert_called_once()
@@ -306,13 +315,13 @@ class WechatAutoApplyTests(unittest.TestCase):
         self.assertEqual(stored["status"], "success")
         self.assertEqual(stored["new_count"], 1)
         self.assertFalse(wechat_auto_apply.ledger_path().exists())
-        retry = server.apply_automatic_import(analyzed, self.log)
+        retry = wechat_pipeline.apply_automatic_import(analyzed, self.log)
         self.assertEqual((retry["new_count"], retry["updated_count"], len(self._cards())), (1, 0, 0))
         self.assertEqual(len(server.load_local_schedules()), 1)
 
     def test_model_failure_creates_nothing_but_records_reason(self):
         analyzed = {"ok": False, "proposals": [], "error": "连接主力模型超时"}
-        receipt = wechat_auto_apply.execute(analyzed, self.log, server._auto_apply_items, now=NOW)
+        receipt = wechat_auto_apply.execute(analyzed, self.log, wechat_landing._auto_apply_items, now=NOW)
         self.assertFalse(receipt["model_ok"])
         self.assertEqual(receipt["new_count"], 0)
         self.assertEqual(receipt["updated_count"], 0)
@@ -334,9 +343,9 @@ class WechatAutoApplyTests(unittest.TestCase):
 
     def test_follow_up_writes_failure_receipt_when_analysis_raises(self):
         collection = {"ok": True, "total_messages": 2, "md_path": str(self.log)}
-        with (patch.object(server, "onboarding_settings", return_value={"wechat_automation": True}),
-              patch.object(server, "analyze_wechat_log", side_effect=ValueError("bad log")),
-              patch.object(server, "maybe_generate_brief_from_collection") as brief):
+        with (patch_server("onboarding_settings", return_value={"wechat_automation": True}),
+              patch_server("analyze_wechat_log", side_effect=ValueError("bad log")),
+              patch_server("maybe_generate_brief_from_collection") as brief):
             server.run_wechat_follow_up(collection)
         brief.assert_called_once()
         receipt = server.load_json(wechat_auto_apply.receipt_path(self.log))
@@ -346,10 +355,10 @@ class WechatAutoApplyTests(unittest.TestCase):
 
     def test_follow_up_with_model_failure_receipt_and_no_cards(self):
         collection = {"ok": True, "total_messages": 2, "md_path": str(self.log)}
-        with (patch.object(server, "onboarding_settings", return_value={"wechat_automation": True}),
-              patch.object(server, "analyze_wechat_log",
+        with (patch_server("onboarding_settings", return_value={"wechat_automation": True}),
+              patch_server("analyze_wechat_log",
                            return_value={"ok": False, "proposals": [], "error": "模型暂不可用"}),
-              patch.object(server, "maybe_generate_brief_from_collection")):
+              patch_server("maybe_generate_brief_from_collection")):
             server.run_wechat_follow_up(collection)
         receipt = server.load_json(wechat_auto_apply.receipt_path(self.log))
         self.assertFalse(receipt["model_ok"])
@@ -359,15 +368,15 @@ class WechatAutoApplyTests(unittest.TestCase):
     def test_follow_up_accepts_sources_when_automation_on(self):
         collection = {"ok": True, "total_messages": 2, "md_path": str(self.log)}
         analyzed = {"ok": True, "status": "success",
-                    "proposals": [create_proposal(category=server.get_categories({})[0]["id"],
+                    "proposals": [create_proposal(category=schedule_sources.get_categories({})[0]["id"],
                                                   evidence="提交学年材料")], "model_used": "fixture"}
-        with (patch.object(server, "onboarding_settings", return_value={"wechat_automation": True}),
-              patch.object(server, "analyze_wechat_log", return_value=analyzed),
-              patch.object(server, "maybe_generate_brief_from_collection")):
+        with (patch_server("onboarding_settings", return_value={"wechat_automation": True}),
+              patch_server("analyze_wechat_log", return_value=analyzed),
+              patch_server("maybe_generate_brief_from_collection")):
             server.run_wechat_follow_up(collection)
         self.assertEqual(len(server.load_local_schedules()), 1)
         self.assertEqual(self._cards(), [])
-        proposals_file = server.wechat_proposals_path(self.log)
+        proposals_file = wechat_archive.wechat_proposals_path(self.log)
         self.assertTrue(proposals_file.is_file())
 
     # --- 6. 回执字段与日报 / 界面共用 --------------------------------------
@@ -392,7 +401,7 @@ class WechatAutoApplyTests(unittest.TestCase):
 
     def test_overview_exposes_latest_receipt(self):
         self._execute([create_proposal()])
-        overview = server.build_overview(local_only=True)
+        overview = build_overview(local_only=True)
         receipt = overview["wechat_auto_apply"]
         self.assertEqual(receipt["run_id"], RUN_ID)
         self.assertEqual(receipt["new_count"], 1)
@@ -409,12 +418,12 @@ class WechatAutoApplyTests(unittest.TestCase):
         empty_context = ([], [], {"items": []}, [], [], "")
         model_text = "\n\n".join(
             f"## {title}\n\n" + ("模型自述的回执" if i == 4 else "")
-            for i, title in enumerate(server.BRIEF_SECTION_TITLES))
-        with (patch.object(server, "_brief_context", return_value=empty_context),
-              patch.object(server, "call_llm_with_meta", return_value=(True, model_text, "fixture-model"))):
-            content, mode = server._build_brief_content(NOW)
+            for i, title in enumerate(daily_brief.BRIEF_SECTION_TITLES))
+        with (patch_server("_brief_context", return_value=empty_context),
+              patch_server("call_llm_with_meta", return_value=(True, model_text, "fixture-model"))):
+            content, mode = daily_brief._build_brief_content(NOW)
         self.assertEqual(mode, "llm")
-        self.assertEqual(content.count(f"## {server.BRIEF_SECTION_TITLES[4]}"), 1)
+        self.assertEqual(content.count(f"## {daily_brief.BRIEF_SECTION_TITLES[4]}"), 1)
         self.assertNotIn("模型自述的回执", content)
         self.assertIn("本轮自动新增 1 张待办", content)
         self.assertIn("提交学年材料", content)
@@ -424,11 +433,11 @@ class WechatAutoApplyTests(unittest.TestCase):
 
     def test_brief_without_receipt_keeps_placeholder(self):
         empty_context = ([], [], {"items": []}, [], [], "")
-        with (patch.object(server, "_brief_context", return_value=empty_context),
-              patch.object(server, "call_llm_with_meta", return_value=(False, "unavailable", ""))):
-            content, mode = server._build_brief_content(NOW)
+        with (patch_server("_brief_context", return_value=empty_context),
+              patch_server("call_llm_with_meta", return_value=(False, "unavailable", ""))):
+            content, mode = daily_brief._build_brief_content(NOW)
         self.assertEqual(mode, "local_fallback")
-        self.assertTrue(all(f"## {title}\n\n暂无" in content for title in server.BRIEF_SECTION_TITLES))
+        self.assertTrue(all(f"## {title}\n\n暂无" in content for title in daily_brief.BRIEF_SECTION_TITLES))
 
 
 if __name__ == "__main__":

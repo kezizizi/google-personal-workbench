@@ -11,6 +11,7 @@ import config
 import google_oauth
 import google_sync
 import server
+from split_patch import patch_server  # noqa: E402
 
 
 class GoogleOffTest(unittest.TestCase):
@@ -44,8 +45,8 @@ class GoogleOffTest(unittest.TestCase):
                   patch.object(google_sync, "get_gcalendar_bin") as calendar,
                   patch.object(google_sync, "google_tasks_available") as tasks,
                   patch.object(google_oauth, "form") as oauth,
-                  patch.object(server, "LOCAL_SCHEDULES_JSON", schedule_file),
-                  patch.object(server, "PROJECTS_JSON", project_file)):
+                  patch_server("LOCAL_SCHEDULES_JSON", schedule_file),
+                  patch_server("PROJECTS_JSON", project_file)):
                 events, task_data, warnings = google_sync.fetch_google_data(force=True)
                 self.assertEqual((events, task_data["items"], warnings), ([], [], []))
                 calendar.assert_not_called()

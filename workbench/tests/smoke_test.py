@@ -87,6 +87,7 @@ def main() -> int:
     sys.path.insert(0, str(WORKBENCH_DIR))
     sys.path.insert(0, str(SCRIPTS_DIR))
     import server as srv  # noqa: WPS433
+    import config as srv_config  # noqa: WPS433
     assert callable(srv.render_projects_markdown)
     assert callable(srv.parse_structured_notes)
     assert callable(srv.format_structured_notes)
@@ -425,7 +426,7 @@ def main() -> int:
 
     # 7. 绑定台账 HTTP 接口（GET 列表 + POST 人工绑定），含清理
     live_pid = "SMOKE-BIND-9992"
-    live_dir = srv.WECHAT_DIR
+    live_dir = srv_config.WECHAT_DIR
     live_dir.mkdir(parents=True, exist_ok=True)
     live_ledger = live_dir / "_bindings.json"
     live_file = Path(tempfile.mkdtemp(prefix="wb_bind_live_")) / "live.docx"

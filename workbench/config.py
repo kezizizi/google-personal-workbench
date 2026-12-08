@@ -209,6 +209,18 @@ MEMORY_CONFIG_PATH = CONFIG_DIR / "memory.md"
 load_memory(DATA_DIR)
 
 
+# server.py and the domain/route modules split out of it. They import runtime config by
+# value, so every refresh below must reach each of them.
+SERVER_MODULES = (
+    "server",
+    "local_schedules", "remote_refresh", "import_sources", "schedule_sources", "manual_sync", "overview",
+    "wechat_archive", "attachments", "daily_brief", "action_cards", "wechat_landing", "import_candidates",
+    "wechat_pipeline", "assistant_chat",
+    "dispatch_routes", "sync_routes", "schedule_routes", "wechat_routes", "assistant_routes",
+    "card_dispatch_routes", "attachment_routes", "settings_routes",
+)
+
+
 def update_google_flags(*, enabled=None, drive_enabled=None, service_enabled=None):
     global GOOGLE_ENABLED, DRIVE_ENABLED
     # Re-read from disk first: a migration or another writer may have changed
@@ -231,7 +243,7 @@ def update_google_flags(*, enabled=None, drive_enabled=None, service_enabled=Non
     GOOGLE_KERNEL_CONFIG.update(validated)
     GOOGLE_ENABLED = not TEST_MODE and bool(validated["enabled"])
     DRIVE_ENABLED = GOOGLE_ENABLED and bool(validated["drive"]["enabled"])
-    for module_name in ("onboarding", "google_oauth", "google_sync", "google_health", "server"):
+    for module_name in ("onboarding", "google_oauth", "google_sync", "google_health", *SERVER_MODULES):
         module = sys.modules.get(module_name)
         if module is not None:
             setattr(module, "GOOGLE_ENABLED", GOOGLE_ENABLED)
@@ -326,7 +338,7 @@ def configured_path(value: str) -> Path:
 
 GOOGLE_TOOLS = GOOGLE_CONFIG.get("tools", {}) if not TEST_MODE else {}
 
-_RELOAD_MODULES = ("onboarding", "google_oauth", "google_sync", "google_health", "server", "workbench_mcp")
+_RELOAD_MODULES = ("onboarding", "google_oauth", "google_sync", "google_health", *SERVER_MODULES, "workbench_mcp")
 
 
 def reload_runtime_configs() -> Dict[str, Any]:

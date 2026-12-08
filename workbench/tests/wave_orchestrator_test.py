@@ -635,6 +635,7 @@ else:
 class DispatchTransportTest(unittest.TestCase):
     def setUp(self):
         import server
+        from split_patch import patch_server_multiple  # noqa: E402
         from session_manager import SessionManager
         from wave_orchestrator import WaveOrchestrator
 
@@ -658,8 +659,8 @@ class DispatchTransportTest(unittest.TestCase):
         self.port = app.server_port
         self.origin = f"http://127.0.0.1:{self.port}"
         self.headers = {"Content-Type": "application/json", "X-CSRF-Token": server.CSRF_TOKEN}
-        stack.enter_context(patch.multiple(
-            server, PORT=self.port, TEST_MODE=False, PROJECTS_JSON=self.projects,
+        stack.enter_context(patch_server_multiple(
+            PORT=self.port, TEST_MODE=False, PROJECTS_JSON=self.projects,
             PROJECTS_MD=root / "projects.md", sync_projects_to_drive_async=lambda: None,
         ))
         thread = threading.Thread(target=app.serve_forever, daemon=True)

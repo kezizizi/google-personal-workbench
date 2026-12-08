@@ -1,11 +1,17 @@
-"""Freeze the routes exposed by the pre-split HTTP and WebSocket handlers."""
+"""Freeze the HTTP and WebSocket routes exposed by the explicit route tables in server.py."""
 
 import ast
 from pathlib import Path
+import sys
 import unittest
 
 WORKBENCH = Path(__file__).resolve().parents[1]
 SNAPSHOT = Path(__file__).with_name("api_routes.snapshot")
+sys.path.insert(0, str(WORKBENCH))
+
+import server  # noqa: E402
+
+DISPATCH_PREFIXES = {"/api/sessions/", "/api/waves/"}
 
 
 def parse(filename):
@@ -25,81 +31,133 @@ def values(node):
     return set()
 
 
-def compared_values(scope, selector, *, ignore=()):
+def compared_values(scope, selector):
     result = set()
     for node in ast.walk(scope):
-        if isinstance(node, ast.Compare) and node not in ignore and ast.unparse(node.left) == selector:
+        if isinstance(node, ast.Compare) and ast.unparse(node.left) == selector:
             for operator, comparator in zip(node.ops, node.comparators, strict=True):
                 if isinstance(operator, (ast.Eq, ast.In, ast.NotEq)):
                     result.update(values(comparator))
     return result
 
 
-def prefixes(handler):
-    return {prefix for node in ast.walk(handler) if isinstance(node, ast.Call)
-            and ast.unparse(node.func) == "parsed.path.startswith"
-            for argument in node.args for prefix in values(argument)}
+def method(filename, class_name, name):
+    cls = next(node for node in parse(filename).body if isinstance(node, ast.ClassDef) and node.name == class_name)
+    return next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == name)
+
+
+def handler_methods(handler):
+    """Names of WorkbenchHandler methods a route-table handler calls."""
+    code = handler.__code__
+    names = set(code.co_names)
+    for const in code.co_consts:
+        if hasattr(const, "co_names"):
+            names.update(const.co_names)
+    return {name for name in names if name.startswith(("handle_", "dispatch_"))}
 
 
 class ApiRoutes(unittest.TestCase):
-    def test_route_inventory_matches_snapshot(self):
-        server = parse("server.py")
-        handler = next(node for node in server.body if isinstance(node, ast.ClassDef)
-                       and node.name == "WorkbenchHandler")
-        methods = {node.name: node for node in handler.body if isinstance(node, ast.FunctionDef)}
-        routes = set()
-        get, post = methods["do_GET"], methods["do_POST"]
-        # These two conditions gate existing routes. They must not mask a removed handler.
-        post_guards = [node for branch in post.body if isinstance(branch, ast.If)
-                       and ("google_sync_config_error()" in ast.unparse(branch.test)
-                            or any(isinstance(node, ast.Call) and ast.unparse(node.func) == "test_allowed.add"
-                                   for node in ast.walk(branch)))
-                       for node in ast.walk(branch.test)]
-        for name, method in methods.items():
-            if name.startswith("do_"):
-                paths = compared_values(method, "parsed.path", ignore=post_guards if method is post else ())
-                routes.update(f"{name[3:]} {path}" for path in paths)
+    def test_route_tables_call_existing_handlers(self):
+        tables = [*server.GET_ROUTES.values(), *server.STREAM_ROUTES.values(),
+                  *(handler for _, handler in server.GET_PREFIX_ROUTES),
+                  *(handler for _, handler in server.STREAM_PREFIX_ROUTES),
+                  *(route.handler for route in server.POST_ROUTES.values()),
+                  *(route.handler for _, route in server.POST_PREFIX_ROUTES)]
+        for handler in tables:
+            called = handler_methods(handler)
+            self.assertTrue(called, handler)
+            names = set(handler.__code__.co_names)
+            owners = [getattr(server, name) for name in names if name.endswith("Routes")]
+            for name in called:
+                self.assertTrue(callable(getattr(server.WorkbenchHandler, name, None)), name)
+                if owners:
+                    self.assertTrue(any(name in vars(owner) for owner in owners), (name, owners))
+        for route in [*server.POST_ROUTES.values(), *(route for _, route in server.POST_PREFIX_ROUTES)]:
+            self.assertIn(route.stage, {"", "early", "installation"})
 
-        # Read the live selectors. Permission allowlists alone do not register routes.
-        routes.update(f"POST {path}" for key in assigned(post, "state_handlers").keys for path in values(key))
-        callback = ast.literal_eval(assigned(parse("google_oauth.py"), "CALLBACK_PATH"))
-        self.assertEqual(ast.unparse(assigned(get, "allow_oauth_callback")), "parsed.path == CALLBACK_PATH")
-        routes.add(f"GET {callback}")
-        self.assertEqual(ast.unparse(assigned(get, "rel")), "parsed.path.lstrip('/') or 'index.html'")
-        routes.update({"GET /", "GET /index.html", "GET /{static-file}"})
-        get_prefixes = prefixes(get)
-        self.assertIn("/ws/", get_prefixes)
-        for prefix in get_prefixes - {"/ws/"}:
+    def test_post_gates_match_the_pre_split_sets(self):
+        # Literal copies of the former do_POST `test_allowed` and `state_handlers` sets.
+        test_allowed = {
+            "/api/projects/upsert", "/api/categories/upsert", "/api/dispatch/log",
+            "/api/attachments/upload", "/api/attachments/link-local", "/api/overview/reconcile",
+            "/api/attachments/bindings/apply", "/api/attachments/bindings/rollback",
+            "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
+            "/api/source/delete", "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
+            "/api/sync/manual/preview", "/api/sync/manual/confirm", "/api/migration/legacy",
+            "/api/llm/chat", "/api/wechat/analyze/start", "/api/wechat/candidates",
+            "/api/wechat/adopt-proposals", "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
+        }
+        state_handlers = {
+            "/api/overview/reconcile", "/api/source/conflict", "/api/attachments/upload",
+            "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
+            "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete", "/api/source/update",
+            "/api/wechat/adopt-proposals", "/api/wechat/candidates",
+        }
+        routes = server.POST_ROUTES
+        self.assertEqual({path for path, route in routes.items() if route.test_allowed is True}, test_allowed)
+        self.assertEqual({path for path, route in routes.items() if route.state_write}, state_handlers)
+        conditional = {path: route.test_allowed for path, route in routes.items() if callable(route.test_allowed)}
+        self.assertEqual(set(conditional), {"/api/dispatch/send"})
+        self.assertTrue(conditional["/api/dispatch/send"]({"channel": "direct_chat"}))
+        self.assertFalse(conditional["/api/dispatch/send"]({"channel": "orca"}))
+        self.assertFalse(conditional["/api/dispatch/send"]({}))
+        early = {path for path, route in routes.items() if route.stage == "early"}
+        self.assertEqual(early, {"/api/sessions", "/api/waves", "/api/assistant-accounts", "/api/endpoint-profiles"})
+        installation = {path for path, route in routes.items() if route.stage == "installation"}
+        self.assertEqual(installation, {"/api/update", "/api/settings/google-preferences"})
+        prefix_stages = {prefix: route.stage for prefix, route in server.POST_PREFIX_ROUTES}
+        self.assertEqual(prefix_stages, {"/api/sessions/": "early", "/api/waves/": "early",
+                                         "/api/setup/": "installation"})
+        for _, route in server.POST_PREFIX_ROUTES:
+            self.assertFalse(route.test_allowed or route.state_write)
+
+    def test_route_inventory_matches_snapshot(self):
+        routes = set()
+        routes.update(f"GET {path}" for path in server.GET_ROUTES)
+        routes.update(f"GET {path}" for path in server.STREAM_ROUTES)
+        routes.update(f"POST {path}" for path in server.POST_ROUTES)
+
+        get_prefixes = {prefix for prefix, _ in server.GET_PREFIX_ROUTES}
+        post_prefixes = {prefix for prefix, _ in server.POST_PREFIX_ROUTES}
+        stream_prefixes = {prefix for prefix, _ in server.STREAM_PREFIX_ROUTES}
+        self.assertEqual(stream_prefixes, {"/ws/"})
+        self.assertTrue(DISPATCH_PREFIXES <= get_prefixes and DISPATCH_PREFIXES <= post_prefixes)
+        for prefix in get_prefixes - DISPATCH_PREFIXES:
             routes.add(f"GET {prefix}{{path}}")
 
+        # Unmatched GET paths fall through to the static server, which serves the React build at /.
+        serve_static = method("server.py", "WorkbenchHandler", "serve_static")
+        self.assertEqual(ast.unparse(assigned(serve_static, "rel")), "parsed.path.lstrip('/') or 'index.html'")
+        routes.update({"GET /", "GET /index.html", "GET /{static-file}"})
+
+        # Setup steps come from the onboarding step dispatcher and the installation actions.
+        self.assertEqual(post_prefixes - DISPATCH_PREFIXES, {"/api/setup/"})
         onboarding = next(node for node in parse("onboarding.py").body if isinstance(node, ast.FunctionDef)
                           and node.name == "save_step")
-        steps = compared_values(onboarding, "step") | compared_values(methods["handle_installation_request"], "action")
-        for prefix in prefixes(post):
-            routes.update(f"POST {prefix}{step}" for step in steps)
+        installation = method("settings_routes.py", "SettingsRoutes", "handle_installation_request")
+        steps = compared_values(onboarding, "step") | compared_values(installation, "action")
+        routes.update(f"POST /api/setup/{step}" for step in steps)
         # The setup dispatcher uses the final segment, so these also accept an intermediate subpath.
-        self.assertEqual(ast.unparse(assigned(methods["handle_installation_request"], "action")),
-                         "path.rsplit('/', 1)[-1]")
+        self.assertEqual(ast.unparse(assigned(installation, "action")), "path.rsplit('/', 1)[-1]")
         routes.add("POST /api/setup/{subpath}/{step}")
 
-        rest = methods["handle_dispatch_rest"]
-        for entry in (get, post):
-            dispatch_groups = compared_values(entry, "parsed.path.split('/')[1:3]")
-            self.assertEqual(dispatch_groups, {"api", "sessions", "waves"})
-        resource_regex = ast.literal_eval(assigned(server, "_DISPATCH_RESOURCE").args[0])
+        dispatch = parse("dispatch_routes.py")
+        rest = method("dispatch_routes.py", "DispatchRoutes", "handle_dispatch_rest")
+        resource_regex = ast.literal_eval(assigned(dispatch, "_DISPATCH_RESOURCE").args[0])
         self.assertEqual(resource_regex, r"/api/(sessions|waves)(?:/([A-Za-z0-9_-]+)(?:/(.+))?)?\Z")
         for resource, identifier in (("sessions", "session_id"), ("waves", "wave_id")):
             base = f"/api/{resource}"
             detail = f"{base}/{{{identifier}}}"
             routes.update({f"GET {base}", f"GET {detail}", f"POST {base}"})
-            actions = compared_values(methods[f"dispatch_{resource[:-1]}_action"], "action")
-            routes.update(f"POST {detail}/{action}" for action in actions)
+            action = method("dispatch_routes.py", "DispatchRoutes", f"dispatch_{resource[:-1]}_action")
+            routes.update(f"POST {detail}/{name}" for name in compared_values(action, "action"))
         routes.update(f"GET /api/sessions/{{session_id}}/{action}" for action in compared_values(rest, "action"))
 
-        websocket_regex = ast.literal_eval(assigned(server, "_DISPATCH_WS_SESSION").args[0])
+        websocket_regex = ast.literal_eval(assigned(dispatch, "_DISPATCH_WS_SESSION").args[0])
         self.assertEqual(websocket_regex, r"/ws/sessions/([A-Za-z0-9_-]+)\Z")
         routes.add("WS /ws/sessions/{session_id}")
-        routes.update(f"WS {path}" for path in compared_values(methods["handle_dispatch_websocket"], "parsed.path"))
+        websocket = method("dispatch_routes.py", "DispatchRoutes", "handle_dispatch_websocket")
+        routes.update(f"WS {path}" for path in compared_values(websocket, "parsed.path"))
 
         expected = SNAPSHOT.read_text(encoding="utf-8").splitlines()
         self.maxDiff = None
