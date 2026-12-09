@@ -78,7 +78,6 @@ from attachment_routes import AttachmentRoutes  # noqa: E402
 from settings_routes import SettingsRoutes  # noqa: E402
 from tool_routes import ToolRoutes  # noqa: E402
 from run_routes import RUNNER_LOCK, RunRoutes, builtin_runner  # noqa: E402
-import google_cutover  # noqa: E402
 from store import default_store  # noqa: E402
 from store_db import StoreDataError  # noqa: E402
 from store_routes import COLLECTIONS as STORE_COLLECTIONS, StoreRoutes  # noqa: E402
@@ -225,8 +224,6 @@ POST_ROUTES: Dict[str, PostRoute] = {
     "/api/assistant-accounts": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h, body), stage="early"),
     "/api/endpoint-profiles": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_endpoint_profiles(h, body), stage="early"),
     "/api/update": PostRoute(_installation, stage="installation"),
-    "/api/settings/google-import": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_google_import(h),
-                                            test_allowed=True, state_write=True),
     "/api/tools/call": PostRoute(lambda h, parsed, body: ToolRoutes.handle_tool_call(h, body),
                                  test_allowed=True, state_write=True, auth="grant"),
     "/api/migration/legacy": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_migration(h, body), test_allowed=True),
@@ -609,7 +606,6 @@ def main() -> None:
             builtin_runner(server)  # 启动时就把上次遗留的“运行中”标为已中断，并结束残留的助手进程
         except Exception:  # noqa: BLE001 - 内置执行器不可用不应阻止工作台启动
             LOGGER.exception("Built-in Runner could not start")
-        google_cutover.start_pending_import(store, DATA_DIR)  # 后台一次性只读导入；失败只记录，不影响启动
         proxy_used = None if TEST_MODE else ensure_proxy_env()
         msg = (
             f"Personal Workbench running at http://{host}:{PORT}/ "

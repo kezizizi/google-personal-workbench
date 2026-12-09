@@ -21,3 +21,5 @@ The Google Calendar, Tasks and Drive integration is deleted: OAuth, background r
 ## Consequences
 
 Supersedes ADR-0006 and ADR-0016 and the Google parts of ADR-0008 and ADR-0004. The first start of v2 runs a one-time read-only import, as part of the data migration, that copies the user's Google calendars and task lists into Calendar Entries using the saved authorization (one category per Google calendar or task list, recurring items mapped when they fit the three rules and otherwise expanded); nothing is written to Google. The importer is the only Google code left in v2 and is removed in the following release. Settings offers a retry and the latest report. The importer refreshes the saved authorization and reads calendar and task data. Retired sync fields in existing records remain available to the data migration.
+
+**v2.1 completion (#63):** the one-time importer, its Settings section and `POST /api/settings/google-import` were deleted in v2.1; the workbench no longer contains any Google code. Legacy markers (`meta.google_cutover`, `google_import.json`) are ignored, and the saved Google credential entry is left for the user to remove.

@@ -29,20 +29,13 @@ from onboarding import (
     save_step,
     status as onboarding_status,
 )
-from google_cutover import bindings_of
-from google_import import last_google_import, run_saved_google_import
-from store import default_store
 
 
 class SettingsRoutes:
     """WorkbenchHandler 的路由处理方法：只做参数解析与响应。"""
 
     def handle_setup_status(self) -> None:
-        self.send_json(200, {**onboarding_status(), "google_import": last_google_import(DATA_DIR)})
-
-    def handle_google_import(self) -> None:
-        store = default_store()
-        self.send_json(200, run_saved_google_import(store, DATA_DIR, legacy_bindings=bindings_of(store)))
+        self.send_json(200, onboarding_status())
 
     def handle_health(self) -> None:
         self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "profile": RUNTIME_PROFILE,

@@ -106,7 +106,6 @@ class MigrationTest(StoreCase):
         self.assertEqual(cards["CARD-fx0002"]["next_actions"], ["撰写第一节", "请负责人审阅"])
         stored = store.read_projects_doc()
         self.assertTrue(all("next_actions" not in card and "blockers" not in card for card in stored["projects"]))
-        self.assertNotIn("deleted_projects", stored)  # #51：Google 同步墓碑在首次启动时清除
         self.assertEqual(stored["updated_at"], expected["projects"]["updated_at"])
 
         self.assertEqual(store.read_categories(), expected["projects"]["categories"])

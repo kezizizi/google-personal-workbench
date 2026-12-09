@@ -78,7 +78,6 @@ class ApiRoutes(unittest.TestCase):
 
     def test_post_gates_match_the_reviewed_sets(self):
         test_allowed = {
-            "/api/settings/google-import",
             "/api/projects/upsert", "/api/categories/upsert",
             "/api/attachments/upload", "/api/attachments/link-local",
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
@@ -89,7 +88,6 @@ class ApiRoutes(unittest.TestCase):
             *STORE_WRITES,
         }
         state_handlers = {
-            "/api/settings/google-import",
             "/api/attachments/upload",
             "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
             "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete",

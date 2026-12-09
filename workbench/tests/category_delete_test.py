@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """删除分类（#72，ADR-0030）：其下事项转入“未分类”，或按选择同时永久删除其下日程。
 
-全部使用隔离的临时数据目录与假 Google 接口，不读写真实数据目录。
+全部使用隔离的临时数据目录，不读写真实数据目录。
 """
 
 from __future__ import annotations
@@ -18,27 +18,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import store_db  # noqa: E402
-from google_import import import_google  # noqa: E402
 from store import Actor, NotFound, RevisionConflict, Store  # noqa: E402
 
 USER = Actor(kind="user", source="ui")
-
-
-class FakeGoogle:
-    """只读的假 Google 接口：两个日历、一个任务列表。"""
-
-    def list_items(self, service, path, params=None):
-        if path == "/users/me/calendarList":
-            return [{"id": "holidays", "summary": "节假日"}, {"id": "work", "summary": "工作日历"}]
-        if path == "/users/@me/lists":
-            return [{"id": "todo", "title": "节假日"}]
-        if path == "/calendars/holidays/events":
-            return [{"id": "h1", "summary": "春节", "start": {"date": "2030-02-01"}, "end": {"date": "2030-02-02"}}]
-        if path == "/calendars/work/events":
-            return [{"id": "w1", "summary": "周会", "start": {"date": "2030-02-03"}, "end": {"date": "2030-02-04"}}]
-        if path == "/lists/todo/tasks":
-            return [{"id": "t1", "title": "节假日待办"}]
-        return []
 
 
 class CategoryDeleteCase(unittest.TestCase):
@@ -194,44 +176,6 @@ class DeleteCategoryTest(CategoryDeleteCase):
             self.assertLess(time.perf_counter() - started, 1.0)
             remaining = [row for row in self.store.list_calendar_entries() if row["id"].startswith(f"LS-big{delete_entries}")]
             self.assertEqual(len(remaining), 0 if delete_entries else 1000)
-
-
-class ReimportTest(CategoryDeleteCase):
-    def test_deleted_category_names_are_skipped_on_reimport_in_both_modes(self):
-        for delete_entries in (False, True):
-            with self.subTest(delete_entries=delete_entries):
-                if delete_entries:  # 第二轮：全新数据目录
-                    self.tearDown_store()
-                starter = [c["name"] for c in self.store.list_categories()]
-                first = import_google(self.store, FakeGoogle())
-                self.assertEqual(first["errors"], [])
-                holiday = next(c for c in self.store.list_categories() if c["name"] == "节假日")
-                self.store.delete_category(holiday["id"], holiday["revision"], USER, delete_entries=delete_entries)
-                titles = lambda: sorted(r["title"] for r in self.store.list_calendar_entries())  # noqa: E731
-                expected = ["周会"] if delete_entries else ["周会", "春节", "节假日待办"]
-                self.assertEqual(titles(), sorted(expected))
-                second = import_google(self.store, FakeGoogle())
-                self.assertEqual(second["entries"], 0)
-                self.assertEqual(titles(), sorted(expected))
-                self.assertEqual(sorted(c["name"] for c in self.store.list_categories()),
-                                 sorted([*starter, "工作日历"]))
-                self.assertTrue(any("节假日" in w and "已被你删除" in w for w in second["warnings"]), second)
-                self.assertEqual(second["calendars"], 1)
-
-    def tearDown_store(self):
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        self.store = Store(data_dir=Path(tmp.name) / "data2")
-
-    def test_recreating_the_category_by_hand_allows_it_again(self):
-        import_google(self.store, FakeGoogle())
-        holiday = next(c for c in self.store.list_categories() if c["name"] == "节假日")
-        self.store.delete_category(holiday["id"], holiday["revision"], USER, delete_entries=True)
-        self.category("节假日")
-        self.assertEqual(self.store.deleted_category_names(), [])
-        report = import_google(self.store, FakeGoogle())
-        self.assertEqual(report["calendars"], 2)  # 手动重建后，同名日历照常导入（不再被跳过）
-        self.assertFalse(any("已被你删除" in w for w in report["warnings"]))
 
 
 if __name__ == "__main__":

@@ -28,7 +28,6 @@
 | `Calendar Entry` | 内置日历里的日程：有起止时间或全天的活动，或带可选截止日的待办；分类即日历（ADR 0021）。 |
 | `Inbox` | 唯一的待确认队列；候选在这里一步确认为日程、行动卡或追加到已有卡（ADR 0024）。 |
 | `Store` | 唯一的数据模块，底层是 `Data Dir` 里的 SQLite 数据库（ADR 0020）。 |
-| `One-time Google Import` | 首次启动 v2 时，用升级前保存的授权只读复制 Google 日历与任务；不写 Google，下个版本删除。 |
 | `Schedule Source` / `Board Promotion` / `Unlink Source` | 已废弃：v1 的 Google 合并与上版概念，随 Google 同步一并删除（ADR 0021、0024）。 |
 | `Data Dir` | 源码检出之外的安装隔离目录，保存运行状态、日志、凭据、配置与用户数据。 |
 | `Trusted Local` | 仅回环地址、预期 Host、同源校验，REST 写操作另需每进程 CSRF 令牌。 |
@@ -96,17 +95,15 @@
 
 ---
 
-## 4. 本地存储、内置日历与一次性导入
+## 4. 本地存储与内置日历
 
 v2.0 把卡片、步骤图、分类、日程、候选卡和卡片动态存进 `Data Dir` 里的单个 SQLite 数据库 `workbench.db`（ADR 0020）；简报、归档、附件登记和配置仍是文件。没有 Google 同步：日程、待办由内置日历拥有，分类就是日历，重复规则只支持每天、每周指定星期、每月指定日（ADR 0021）。待确认的东西只有一个收件箱（ADR 0024）。
 
 **首次启动 v2** 依次执行：
 
 1. 旧 `01_state/` 里的 JSON 文件整体校验后在单个事务里迁入数据库，原文件移入 `backups/legacy-<时间戳>/`；任何一份损坏则拒绝启动，原文件不动。
-2. 同一步里，先把旧 Google 绑定（日程的远端标识、卡片 `linked_source` 的来源标识）记入数据库，再清除 Google 同步遗留字段（卡片的 `drive_conflicts`、`attachment_bindings`、`deleted_projects` 墓碑；`linked_source` 下的待推送、冲突、同步时间等；日程的 `remote_primary`、`pending_push`、`remote_conflict`、`google_write`、`google_retryable`）。`linked_source` 的来源标识与本地关联保留。
-3. 启动完成后，如果升级前保存过 Google 授权，在后台只读导入一次日历和任务（每个 Google 日历或任务列表一个分类），已有旧绑定的条目不重复导入。没有授权则跳过并记录；导入失败不阻止启动。自动导入只发生一次，之后只能在设置的「旧数据迁移」里手动重新导入并查看最近一次报告。
 
-导入器发起的日历和任务请求均为 GET，不向 Google 写入任何内容；它是 v2 里仅存的 Google 代码，下个版本删除。详见 [ADR-0021](adr/0021-remove-google-integration-and-build-in-calendar.md)。
+v2.0 曾一次性导入 Google 日历与任务；v2.1 起工作台不再含任何 Google 代码。升级前保存的 Google 授权凭据条目（`google:bundle`）留在凭据库里，已不再被使用，可在凭据管理里移除。详见 [ADR-0021](adr/0021-remove-google-integration-and-build-in-calendar.md)。
 
 派单在 v2.0 保留 Orca 派单与卡内无界面会话；ADR 0022 的内置执行器（Built-in Runner）属于 v2.1，不在 v2.0 内。
 
@@ -117,7 +114,7 @@ v2.0 把卡片、步骤图、分类、日程、候选卡和卡片动态存进 `D
 - 卡片包含：ID、分类、名称、状态、背景、目标、进展、卡点、`Action Graph`、`Schedule Source` 关联、附件、负责人、来源。
 - 状态至少覆盖：待办、进行中、待核验、待决策、阻塞、完成、归档。
 - 看板支持按分类、状态、时间筛选；卡片详情可编辑四段摘要与步骤图。
-- 任何分类都可以删除（ADR 0030）：默认其下行动卡和日程转入“未分类”，一条不丢；确认框写明张数和条数，并提供第二项“同时删除其下日程”（永久删除、不是默认项、每次重新选择），行动卡无论如何只转入“未分类”。没有“至少保留一个分类”的限制。被删除的分类名不会被 Google 重新导入再次建出。
+- 任何分类都可以删除（ADR 0030）：默认其下行动卡和日程转入“未分类”，一条不丢；确认框写明张数和条数，并提供第二项“同时删除其下日程”（永久删除、不是默认项、每次重新选择），行动卡无论如何只转入“未分类”。没有“至少保留一个分类”的限制。
 - 所有写操作经 `Trusted Local` + CSRF；并发写使用状态锁与原子替换，失败回滚内存与磁盘。
 
 ### 5.2 Action Graph
@@ -190,7 +187,7 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 - 日程：`/api/schedules/create`、`/api/local-schedules/upsert`、`/api/tasks/complete`；
 - 简报与助手：`/api/brief/refresh`、`/api/llm/chat`、`/api/llm/chat/history`、`/api/memory`；
 - 微信：`/api/wechat/collect`、`/api/wechat/collect/start`、`/api/wechat/collect/status`、`/api/wechat/collect/undo-watermark`、`/api/wechat/recent-logs`、`/api/wechat/archive`、`/api/wechat/sessions`、`/api/wechat/jobs/<id>`、`/api/wechat/analyze-proposals`、`/api/wechat/analyze/start`、`/api/wechat/adopt-proposals`；
-- 安装/生态：`/api/setup`、`/api/settings`、`/api/setup/schedule`、`/api/settings/google-import`；
+- 安装/生态：`/api/setup`、`/api/settings`、`/api/setup/schedule`；
 - 派单：`/api/dispatch/*`、`/api/runs*`、`/ws/events`；
 - 健康：`/api/health`。
 
@@ -251,8 +248,8 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 ### C. 本地日程与导入
 
 - 日历条目可创建、编辑、删除和完成。简报读取本地日程与待办。
-- 首次启动迁移旧 JSON 后自动执行一次后台 Google 只读导入；之后只有设置的「旧数据迁移」保留一次性导入的 Google 入口（重试并更新报告），全局导航没有任何 Google 入口。
-- 重复启动不会再次迁移、清理或自动导入；旧绑定的条目不会被重复导入。
+- 首次启动只迁移旧 JSON；工作台不含任何 Google 入口或代码（v2.0 曾一次性导入，v2.1 起移除）。
+- 重复启动不会再次迁移。
 
 ### F. 核心工作流
 

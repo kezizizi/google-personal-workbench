@@ -97,17 +97,10 @@ def check(page, url, width, shots):
         tab.click()
         expect(page.get_by_text(retired_ui)).to_have_count(0)
     page.get_by_role("tab", name="旧数据迁移").click()
-    google_import = page.get_by_role("region", name="Google 一次性导入")
-    google_import.get_by_role("button", name=re.compile("导入 Google 日历与任务|重新导入")).click()
-    expect(google_import.get_by_role("alert")).to_contain_text("无法使用已保存的 Google 授权")
-    with page.expect_response(lambda response: response.url.endswith("/api/settings/google-import")
-                              and response.request.method == "POST") as retry:
-        google_import.get_by_role("button", name="重新导入").click()
-    expect(google_import.get_by_role("button", name="重新导入")).to_be_enabled()
-    assert retry.value.json()["errors"]
-    assert page.request.get(url + "api/settings").json()["google_import"] == retry.value.json()
+    expect(page.get_by_role("region", name="Google 一次性导入")).to_have_count(0)
+    expect(page.get_by_text(retired_ui)).to_have_count(0)
     no_overflow(page)
-    page.screenshot(path=str(shots / f"google-import-{width}.png"), full_page=True)
+    page.screenshot(path=str(shots / f"legacy-migration-{width}.png"), full_page=True)
 
 
 def main():

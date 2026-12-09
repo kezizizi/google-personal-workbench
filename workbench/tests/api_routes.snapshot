@@ -58,7 +58,6 @@ POST /api/migration/legacy
 POST /api/projects/upsert
 POST /api/runs
 POST /api/schedules/create
-POST /api/settings/google-import
 POST /api/setup/ai
 POST /api/setup/brief
 POST /api/setup/complete

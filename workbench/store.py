@@ -29,7 +29,6 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import card_verification
 import store_backup
-import google_cutover
 import store_migration
 import workbench_runtime
 from action_graph import (
@@ -435,14 +434,6 @@ class Store:
 
     def _bootstrap(self, database: Database) -> None:
         store_migration.prepare(database, self.state_dir, self.backup_root, self.clock())
-        google_cutover.prepare(database, self.clock())
-
-    def google_cutover(self) -> Optional[Dict[str, Any]]:
-        """v2 首次启动的 Google 切换状态（见 google_cutover.py）。"""
-        return self._db.meta(google_cutover.META_KEY)
-
-    def set_google_cutover(self, state: Dict[str, Any]) -> None:
-        self._db.set_meta(google_cutover.META_KEY, state)
 
     def _now(self) -> str:
         return self.clock().isoformat(timespec="seconds")
@@ -896,7 +887,7 @@ class Store:
                 self.forget_deleted_category_name(clean["name"])
         return after, entry
 
-    # 被用户删除的分类名：Google 导入据此不再重建（ADR-0030）。
+    # 被用户删除的分类名：删除后再次创建同名分类时据此解除记录（ADR-0030）。
     _DELETED_NAMES_KEY = "deleted_category_names"
 
     def deleted_category_names(self) -> List[str]:

@@ -1,5 +1,5 @@
 import type { CalendarEntry, CalendarWrite } from "./calendarWeek";
-import type { Adapters, GoogleImportReport, Overview, Setup, WechatSessionRow } from "./model";
+import type { Adapters, Overview, Setup, WechatSessionRow } from "./model";
 import type { DetectedAgent, InstallResult } from "./setup";
 import type {
   AgentEvent, AgentRun, RunStart,
@@ -89,7 +89,6 @@ export const api = {
     apiPost<{ item: CalendarEntry | null }>("/api/store/calendar-entries", { ...body, actor: { kind: "user", source: "ui" } }),
   overview: (signal?: AbortSignal) => apiGet<Overview>("/api/overview", signal),
   setup: (signal?: AbortSignal) => apiGet<Setup>("/api/setup", signal),
-  retryGoogleImport: () => apiPost<GoogleImportReport>("/api/settings/google-import"),
   saveProject: (body: ProjectUpdate, signal?: AbortSignal) => apiPost<{ id: string }>("/api/projects/upsert", body, signal),
   refreshBrief: (signal?: AbortSignal) => apiPost<Pick<Overview, "human_brief" | "brief_generation"> & ApiResult & { skipped?: string }>("/api/brief/refresh", undefined, signal),
   chatHistory: (signal?: AbortSignal) => apiGet<ChatHistory>("/api/llm/chat/history", signal),

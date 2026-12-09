@@ -42,20 +42,7 @@ export interface Overview {
   skills?: LocalSkill[];
 }
 export type LocalSkill = { name: string; description: string };
-export interface GoogleImportReport {
-  calendars: number;
-  task_lists: number;
-  entries: number;
-  rules: number;
-  expanded: number;
-  skipped: number;
-  errors: string[];
-  warnings: string[];
-  finished_at: string;
-}
-
 export interface Setup {
-  google_import?: GoogleImportReport | null;
   settings: {
     complete?: boolean; step?: number; wechat?: boolean; frequency?: string;
     time_zone?: string;

@@ -40,9 +40,6 @@ _Avoid_: Default category, other, inbox
 An Event with a time span or a whole day, or a To-do with an optional due date, owned by the workbench and shown on its calendar in the color of its category; categories are the calendars. It may repeat daily, weekly on chosen weekdays, or monthly on a day of the month, and it may be linked to Action Cards without sharing their fields, and it may carry attachments mounted when it was landed from an Import Candidate.
 _Avoid_: Schedule Source, pending schedule, reminder
 
-**One-time Google Import**:
-A read-only copy of Google calendars and task lists into Calendar Entries using authorization saved before the upgrade. It runs automatically once, in the background, on the first start of v2 after the data migration (skipped without a saved authorization, never blocking startup), skips items already bound in v1, and can be re-run from Settings. The import report records what was copied, skipped or could not be read.
-
 **Calendar Occurrence**:
 A dated instance of a repeating Calendar Entry, identified by the entry ID and the date in the series time zone. Each To-do occurrence has its own completion state.
 
