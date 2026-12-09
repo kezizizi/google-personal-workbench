@@ -16,7 +16,7 @@ from llm_service import (
     call_llm_with_meta,
     prefilter_skills,
 )
-from dispatch_adapters import dispatch_unified, get_adapters_snapshot, read_dispatch_status
+from dispatch_adapters import dispatch_unified, end_orca_dispatch, get_adapters_snapshot, read_dispatch_status
 from dispatch_brief import build_brief, model_fields, readiness, refine_brief, render_brief, text_suggestion
 from dispatch_history import dispatch_records, latest_step_outcomes
 from storage import (
@@ -86,6 +86,14 @@ class CardDispatchRoutes:
     def handle_dispatch_send(self, body) -> None:
         sessions = _dispatch_runtime(self.server) if body.get("channel") == "orca" and not TEST_MODE else None
         status, payload = dispatch_unified(body, sessions)
+        self.send_json(status, payload)
+
+    def handle_orca_dispatch_end(self, body) -> None:
+        project_id, dispatch_id = body.get("project_id"), body.get("dispatch_id")
+        if any(not isinstance(value, str) or not value.strip() for value in (project_id, dispatch_id)):
+            self.send_json(400, {"error": "需要卡片编号和派单编号。"})
+            return
+        status, payload = end_orca_dispatch(project_id.strip(), dispatch_id.strip())
         self.send_json(status, payload)
 
     def handle_generate_prompt(self, body: Dict[str, Any]) -> None:

@@ -11,7 +11,7 @@ const channelNames: Record<string, string> = {
 };
 const dispatchStates: Record<string, string> = {
   ...sessionStates, launched: "已启动", manual: "手动派单", unknown: "未知",
-  working: "运行中", blocked: "受阻", waiting: "等待输入",
+  working: "运行中", blocked: "受阻", waiting: "等待输入", expired: "授权已到期",
   coordinating: "编排中", awaiting_plan: "待确认方案", awaiting_review: "待验收",
 };
 
@@ -24,7 +24,7 @@ function LogText({ label, children }: { label: string; children: ReactNode }) {
 
 function DispatchLog({ projectId, item }: { projectId: string; item: DispatchRecord }) {
   const [status, setStatus] = useState<DispatchStatus>();
-  const action = useAction();
+  const action = useAction<"end">();
 
   function refresh() {
     void action.run(async () => {
@@ -33,15 +33,24 @@ function DispatchLog({ projectId, item }: { projectId: string; item: DispatchRec
     });
   }
 
-  useEffect(refresh, [projectId, item.id]);
+  useEffect(refresh, [projectId, item.id, item.outcome?.state]);
+
+  function end() {
+    void action.run(async () => {
+      const result = await api.endOrcaDispatch({ project_id: projectId, dispatch_id: item.id });
+      setStatus(previous => ({ ...previous, state: result.state }));
+    }, "end");
+  }
 
   return <div className="grid min-w-0 gap-2 border-t border-hairline pt-2">
     <div className="flex flex-wrap items-center gap-2 text-sm">
       <span className="text-muted-foreground">派单状态</span>
       <span role="status">{action.busy ? "读取中…" : status ? dispatchStates[status.state] || status.state : "未读取"}</span>
       <Button size="sm" variant="ghost" disabled={action.busy} onClick={refresh}>刷新状态</Button>
+      {item.channel === "orca" && (status?.state === "launched" || status?.state === "unknown") &&
+        <Button size="sm" variant="secondary" disabled={action.busy} onClick={end}>结束 Orca 派单</Button>}
     </div>
-    {action.error && <Notice error>{`读取状态失败：${action.error}`}</Notice>}
+    {action.error && <Notice error>{action.error}</Notice>}
     {status?.warning && <Notice>{status.warning}</Notice>}
     {status?.orca_launch?.outcome?.handle && <p className="break-all text-xs text-muted-foreground">
       Orca 会话 <span>{status.orca_launch.outcome.handle}</span>
@@ -60,34 +69,42 @@ function DispatchLog({ projectId, item }: { projectId: string; item: DispatchRec
   </div>;
 }
 
-export function DispatchHistory({ projectId }: { projectId: string }) {
+export function DispatchHistory({ projectId, revision }: { projectId: string; revision: number }) {
   const [open, setOpen] = useState(false);
   return <section aria-label="派单历史" className="grid min-w-0 gap-2">
     <Button size="sm" variant="secondary" className="justify-self-start"
       aria-expanded={open} onClick={() => setOpen(!open)}>派单历史</Button>
-    {open && <HistoryList key={projectId} projectId={projectId} />}
+    {open && <HistoryList key={projectId} projectId={projectId} revision={revision} />}
   </section>;
 }
 
-function HistoryList({ projectId }: { projectId: string }) {
+function HistoryList({ projectId, revision }: { projectId: string; revision: number }) {
   const [items, setItems] = useState<DispatchRecord[]>();
   const [selected, setSelected] = useState<string>();
-  const action = useAction();
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
-  function refresh() {
-    void action.run(async () => {
-      const result = await api.dispatchHistory({ project_id: projectId });
-      setItems(result.items);
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    api.dispatchHistory({ project_id: projectId }, controller.signal).then(result => {
+      if (!controller.signal.aborted) setItems(result.items);
+    }).catch(reason => {
+      if (!controller.signal.aborted) setError(String(reason));
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
     });
-  }
-
-  useEffect(refresh, [projectId]);
+    return () => controller.abort();
+  }, [projectId, revision, refreshCount]);
 
   return <div className="grid min-w-0 gap-2 rounded-md border border-hairline p-3.5 [overflow-wrap:anywhere]">
-    <Button size="sm" variant="ghost" className="justify-self-start" disabled={action.busy} onClick={refresh}>刷新历史</Button>
-    {action.error && <Notice error>{`读取历史失败：${action.error}`}</Notice>}
-    {action.busy && <Notice>正在读取派单历史…</Notice>}
-    {!action.busy && items?.length === 0 && <Notice>暂无派单记录</Notice>}
+    <Button size="sm" variant="ghost" className="justify-self-start" disabled={loading}
+      onClick={() => setRefreshCount(value => value + 1)}>刷新历史</Button>
+    {error && <Notice error>{`读取历史失败：${error}`}</Notice>}
+    {loading && !items && <Notice>正在读取派单历史…</Notice>}
+    {!loading && items?.length === 0 && <Notice>暂无派单记录</Notice>}
     {items?.map(item => <article key={item.id} className="grid min-w-0 gap-2 rounded-md bg-secondary/50 p-3">
       <div className="flex flex-wrap items-center gap-3">
         <div className="min-w-0 break-words text-sm">

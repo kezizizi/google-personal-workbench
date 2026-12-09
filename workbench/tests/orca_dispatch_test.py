@@ -1,15 +1,20 @@
 """Orca dispatch contract tests with synthetic CLI responses and isolated history."""
 
+import io
 import json
 import re
 import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+from urllib.request import urlopen
 from unittest.mock import Mock, patch
+
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "workbench"))
@@ -22,6 +27,8 @@ import dispatch_adapters as dispatch
 import dispatch_grants
 import dispatch_history as history
 import orca_dispatch as orca
+import server
+import workbench_tool
 
 
 WORKSPACE = {"id": "repo::C:/workspace", "path": "C:/workspace", "displayName": "Active", "branch": "refs/heads/topic"}
@@ -45,6 +52,7 @@ class OrcaDispatchTests(unittest.TestCase):
         self.cli = stack.enter_context(patch.object(orca.subprocess, "run", side_effect=self.cli_response))
 
     def cli_response(self, command, **_kwargs):
+        self.assertEqual(_kwargs["creationflags"], getattr(subprocess, "CREATE_NO_WINDOW", 0))
         verb = command[1:3]
         if verb == ["agent", "installed"]:
             result = {"agents": [{"id": "codex"}, {"id": "antigravity"}, {"id": "dsh"}]}
@@ -59,6 +67,95 @@ class OrcaDispatchTests(unittest.TestCase):
 
     def launch_command(self):
         return self.cli.call_args.args[0]
+
+    def launch_token(self):
+        command = self.launch_command()
+        return re.search(r"pwg_[A-Za-z0-9_-]+", command[command.index("--prompt") + 1]).group(0)
+
+    @contextmanager
+    def service(self):
+        with server.WorkbenchServer(("127.0.0.1", 0), server.WorkbenchHandler) as http:
+            port = http.server_address[1]
+            worker = threading.Thread(target=http.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with patch("dispatch_brief.PORT", port), patch_server("PORT", port):
+                    yield port
+            finally:
+                http.shutdown()
+                worker.join()
+
+    def test_orca_writeback_and_settlement(self):
+        store_fixtures.seed(projects={"projects": [{"id": "TEST", "name": "Card"}]})
+        with self.service() as port:
+            status, launch = dispatch.dispatch_unified(BODY)
+            self.assertEqual(status, 200)
+            dispatch_id = launch["dispatch_id"]
+            token = self.launch_token()
+            command = self.launch_command()
+            self.assertIn(str(port), command[command.index("--prompt") + 1])
+            for name, args in (("append_progress", {"progress": "Checked"}),
+                               ("end_dispatch", {"summary": "Checked"})):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(workbench_tool.main([
+                        "--token", token, "--port", str(port), "call", name, "--args", json.dumps(args),
+                    ]), 0)
+                self.assertTrue(json.loads(out.getvalue())["ok"])
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(workbench_tool.main([
+                    "--token", token, "--port", str(port), "call", "read_card",
+                ]), 1)
+            self.assertEqual(json.loads(err.getvalue())["code"], "grant_ended")
+            with urlopen(f"http://127.0.0.1:{port}/api/dispatch/status?"
+                         f"project_id=TEST&dispatch_id={dispatch_id}", timeout=5) as response:
+                payload = json.load(response)
+                self.assertEqual((payload["state"], payload["output"]), ("done", "Checked"))
+        self.assertEqual(dispatch.read_dispatch_status("TEST", dispatch_id)[1]["state"], "done")
+        record = history.read_dispatch_history("TEST")[0]
+        self.assertEqual(record["outcome"]["last_summary"], "Checked")
+        (report,) = store_fixtures.default_store().list_verifications(card_id="TEST", dispatch_id=dispatch_id)
+        self.assertEqual(report["summary"], "Checked")
+
+    def test_user_end_is_card_scoped_idempotent_and_revokes_the_grant(self):
+        store_fixtures.seed(projects={"projects": [{"id": "TEST", "name": "Card"}]})
+        _, launch = dispatch.dispatch_unified(BODY)
+        dispatch_id, token = launch["dispatch_id"], self.launch_token()
+        self.assertEqual(dispatch.end_orca_dispatch("OTHER", dispatch_id)[0], 404)
+        with self.service() as port, sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.goto(f"http://127.0.0.1:{port}/#/card/TEST?dispatch")
+                page.get_by_role("button", name="派单历史").click()
+                page.get_by_role("button", name="查看派单日志").click()
+                end = page.get_by_role("button", name="结束 Orca 派单")
+                expect(end).to_be_enabled()
+                end.click()
+                expect(end).to_have_count(0)
+                expect(page.get_by_role("region", name="派单历史")).to_contain_text("已关闭")
+            finally:
+                browser.close()
+        self.assertEqual(dispatch.end_orca_dispatch("TEST", dispatch_id), (200, {"ok": True, "state": "closed"}))
+        self.assertEqual(dispatch.read_dispatch_status("TEST", dispatch_id)[1]["state"], "closed")
+        activity = store_fixtures.default_store().list_activity(card_id="TEST", entity="dispatch")
+        self.assertEqual([(row["action"], row["actor"]["kind"]) for row in activity], [("ended", "user")])
+        with self.assertRaises(dispatch_grants.ToolError) as error:
+            dispatch_grants.default_grants().execute(token, "read_card", {})
+        self.assertEqual(error.exception.code, "grant_ended")
+
+    def test_orca_grant_expiry_rejects_new_and_repeated_calls(self):
+        store_fixtures.seed(projects={"projects": [{"id": "TEST", "name": "Card"}]})
+        _, launch = dispatch.dispatch_unified(BODY)
+        grants, token = dispatch_grants.default_grants(), self.launch_token()
+        grants.execute(token, "append_progress", {"progress": "Once"}, "once")
+        with patch("workbench_runtime.clock", return_value=Mock(time=lambda: grants.lookup(token).expires_at)):
+            self.assertEqual(dispatch.read_dispatch_status("TEST", launch["dispatch_id"])[1]["state"], "expired")
+            for call_id in ("once", "new"):
+                with self.assertRaises(dispatch_grants.ToolError) as error:
+                    grants.execute(token, "append_progress", {"progress": "Once"}, call_id)
+                self.assertEqual(error.exception.code, "grant_expired")
 
     def test_options_omit_archived_and_map_installed_agents(self):
         options = orca.choices()

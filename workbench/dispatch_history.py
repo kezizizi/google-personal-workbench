@@ -88,7 +88,28 @@ def read_dispatch_history(project_id: Optional[str] = None, limit: Optional[int]
             if isinstance(obj, dict) and (not project_id or obj.get("project_id") == project_id):
                 rows.append(obj)
     rows = sorted(reversed(rows), key=lambda row: str(row.get("timestamp") or ""), reverse=True)
-    return rows[:limit]
+    rows = rows[:limit]
+    orca_rows = [row for row in rows if row.get("channel") == "orca" and row.get("project_id")]
+    if orca_rows:
+        from store import default_store
+
+        events = default_store().list_activity(card_id=project_id, entity="dispatch", limit=None)
+        ends = {(event["card_id"], event["entity_id"]): event
+                for event in reversed(events) if event["action"] == "ended"}
+        now = workbench_runtime.clock().time()
+        for row in orca_rows:
+            prior = row.get("outcome") or {}
+            event = ends.get((row["project_id"], row.get("id")))
+            if event:
+                row["outcome"] = {
+                    "state": "closed" if event["actor"]["kind"] == "user" else "done",
+                    "last_summary": event.get("summary", ""),
+                }
+            elif prior.get("state") in {"launched", "unknown"}:
+                expires_at = (row.get("orca") or {}).get("grant_expires_at")
+                if isinstance(expires_at, (int, float)) and now >= expires_at:
+                    row["outcome"] = {**prior, "state": "expired"}
+    return rows
 
 
 def draft_record(body):
@@ -137,7 +158,8 @@ def latest_step_outcomes(rows, node_ids, verifications):
     for node_id in node_ids:
         previous = next((row for row in rows if node_id in row.get("selected_node_ids", [])
                          and (row.get("outcome") or {}).get("state") in
-                         {"done", "failed", "interrupted", "closed", "cancelled", "blocked", "awaiting_review"}), None)
+                         {"done", "failed", "interrupted", "closed", "expired", "cancelled", "blocked",
+                          "awaiting_review"}), None)
         if previous:
             outcome = previous["outcome"]
             reports = [item for item in verifications if previous["id"] in (item["session_id"], item["dispatch_id"])

@@ -11,6 +11,7 @@ The Built-in Assistant and external assistants used two different tool sets (the
 - The MCP server is a thin client of the running workbench. It authenticates with a Dispatch Grant: a token minted per Dispatch, limited to that card and its selected steps, revoked when the Dispatch ends. There is no offline write path; if the workbench is not running the tool call fails.
 - The MCP server is supplied when the Built-in Runner launches an assistant, through that assistant's command-line MCP configuration. The workbench no longer edits assistants' own config files.
 - Every tool call is idempotent by call id and is recorded as Card Activity.
+- Orca sends the grant only to the Lead Assistant. The workbench archives the Dispatch Brief and launch prompt with the grant redacted. Once the grant expires, the workbench rejects tool calls, including retries.
 
 ## Consequences
 

@@ -187,11 +187,11 @@ def _ask_user(ctx: ToolContext, args: Dict[str, Any]):
 
 @_store_errors
 def _end_dispatch(ctx: ToolContext, args: Dict[str, Any]):
-    from dispatch_grants import default_grants
+    from dispatch_grants import default_grants, redact_grant_tokens
     from store import default_store
 
     grant = _grant(ctx)
-    summary = str(args.get("summary") or "").strip()
+    summary = redact_grant_tokens(str(args.get("summary") or "").strip())
     default_store().record_dispatch_event(
         grant.card_id, grant.dispatch_id, "ended", _actor(ctx), {"summary": summary})
     default_grants().revoke(grant.dispatch_id, "ended_by_assistant")

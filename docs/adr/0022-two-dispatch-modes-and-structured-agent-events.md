@@ -9,7 +9,7 @@ Dispatch had seven paths (fire-and-forget CLI, deeplink/clipboard, Orca, PTY and
 - **Orca Dispatch**, when Orca is installed: the workbench sends one task package to the Lead Assistant in an Orca workspace; Orca owns worktrees, processes and monitoring.
 - **Built-in Runner**, with nothing extra installed: the workbench starts the four supported assistants (Antigravity, DeepSeek Harness, Codex, Claude Code) in their headless structured-output modes, records their Agent Events, and renders them as a readable timeline.
 
-Both modes write back only through workbench tools over MCP.
+Both modes write back through Workbench Tools. The Built-in Runner uses MCP. Orca uses the internal tool command described in ADR 0023.
 
 ## Decision
 
@@ -18,6 +18,7 @@ Both modes write back only through workbench tools over MCP.
 - Only the Lead Assistant can start assignments; an assignment cannot start further assignments, and at most three assignments of one Dispatch run at once.
 - If the workbench restarts while a Built-in Runner Dispatch is running, its sessions are marked interrupted and offered for resumption through the assistant's native session; the queue survives the restart.
 - Dispatches run in the Execution Directory by default; a git worktree is optional. A Directory Lease is held by a whole Dispatch (Lead and the assignments it starts); a second Dispatch for the same directory waits in a queue.
+- Orca Dispatches do not take a Directory Lease. The Lead Assistant receives the Dispatch Brief with a scoped grant and submits its conclusion with `end_dispatch`. The user can also end the Dispatch from the card's dispatch log. Either action records Card Activity and revokes the grant. Its 24-hour expiry is the fallback. Workbench settlement leaves the Orca session under Orca's control.
 - Assistants get full permissions by default. Plan-first uses each assistant's native read-only or plan mode rather than a text instruction.
 - The Agent Catalog shrinks to the four assistants above. Claude Code and Codex already offer the needed structured output, per-launch MCP configuration and plan/read-only modes; Antigravity and DeepSeek Harness are verified in a spike before the runner is built on them.
 

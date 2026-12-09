@@ -46,7 +46,10 @@ function what(entry: ActivityEntry): Pick<ActivityView, "what" | "reason"> {
   }
   if (entity === "dispatch") {
     if (action === "asked") return { what: `助手提问：${text(entry.question) || "（无内容）"}` };
-    if (action === "ended") return { what: `助手结束了派单${text(entry.summary) ? `：${text(entry.summary)}` : ""}` };
+    if (action === "ended") {
+      const who = entry.actor.kind === "user" ? "你" : "助手";
+      return { what: `${who}结束了派单${text(entry.summary) ? `：${text(entry.summary)}` : ""}` };
+    }
   }
   if (entity === "step") {
     const after = entry.changes.text?.after ?? entry.changes.text?.before;

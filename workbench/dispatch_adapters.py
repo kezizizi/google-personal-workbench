@@ -226,6 +226,8 @@ def _envelope_fields(body):
 def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[str, Any]]:
     if TEST_MODE:
         return 403, {"error": "隔离测试实例禁用 Orca 派单。"}
+    from store import default_store
+
     try:
         prompt, agents, dispatch_lists = _envelope_fields(body)
         prompt = submitted_prompt = redact_grant_tokens(prompt)
@@ -243,8 +245,6 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
                 prompt += f"\n\n{TOOLS_HEADING}\n{writeback}"
         if "brief" in body:
             from dispatch_brief import readiness
-            from store import default_store
-
             card = default_store().get_card_workspace(body.get("project_id"))
             if not card or readiness(card):
                 raise ValueError("请先保存卡片目标和完成标准")
@@ -278,7 +278,9 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
     envelope = _write_envelope(dispatch_id, prompt, workspace["path"])
     result = {"dispatch_id": dispatch_id, "adapter": "orca", "agent": target,
               "workspace_dir": workspace["path"], "envelope_path": str(envelope)}
-    token = default_grants().mint(dispatch_id, pid, dispatch_lists["selected_node_ids"], agent=target) if pid else ""
+    grants = default_grants()
+    token = grants.mint(dispatch_id, pid, dispatch_lists["selected_node_ids"], agent=target) if pid else ""
+    expires_at = grants.lookup(token).expires_at if token else None
     sent_prompt = prompt.replace(writeback, writeback.replace(GRANT_PLACEHOLDER, token), 1) if token else prompt
     envelope_instruction = (f"读取后将工具与回写章节中的 {GRANT_PLACEHOLDER} 替换为 {token}。"
                             if token else "")
@@ -293,7 +295,7 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
         transport_prompt = getattr(exc, "sent_prompt", sent_prompt)
         state = "failed" if exc.rejected else "unknown"
         if token and exc.rejected:
-            default_grants().revoke(dispatch_id, "launch_rejected")
+            grants.revoke(dispatch_id, "launch_rejected")
         detail = redact_grant_tokens(str(exc))
         result["error"] = detail if exc.rejected else f"{detail} 启动结果待确认，请先在 Orca 中检查。"
     try:
@@ -307,12 +309,18 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
             "outcome": {"state": state, "error": result.get("error", "")},
             "orca": {"worktree": selector, "agent_id": orca_dispatch.AGENT_IDS[target],
                      "model": model, "effort": effort, "focus": focus,
-                     "launch": result.get("orca_launch"), "error": result.get("error", "")},
+                     "launch": result.get("orca_launch"), "error": result.get("error", ""),
+                     "grant_expires_at": expires_at},
             **dispatch_lists,
         })
     except OSError:
         LOGGER.exception("Cannot record Orca dispatch %s", dispatch_id)
         result["error"] = "派单历史写入失败，请根据 Orca 会话及本地信封核对本次发送。"
+    else:
+        if pid:
+            # A fast assistant may have called back before the launch receipt was archived.
+            default_store().changes.publish({"type": "store_change", "entity": "dispatch",
+                                             "card_id": pid, "id": dispatch_id})
     result["ok"] = "error" not in result
     return (200 if result["ok"] else 400 if state == "failed" else 502), result
 
@@ -333,22 +341,54 @@ def dispatch_unified(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[str
         return status, payload
 
 
-def read_dispatch_status(project_id: str, dispatch_id: str) -> Tuple[int, Dict[str, Any]]:
-    """Read the recorded Orca launch status or identify a historical dispatch."""
-    rec = next(
+def _dispatch_record(project_id: str, dispatch_id: str):
+    return next(
         (row for row in read_dispatch_history(project_id=project_id, limit=None) if row.get("id") == dispatch_id),
         None,
     )
+
+
+def end_orca_dispatch(project_id: str, dispatch_id: str) -> Tuple[int, Dict[str, Any]]:
+    from store import Actor, NotFound, default_store
+
+    grants = default_grants()
+    with grants.dispatch_lock(dispatch_id):
+        record = _dispatch_record(project_id, dispatch_id)
+        if not record or record["channel"] != "orca":
+            return 404, {"error": "找不到该卡片的 Orca 派单。"}
+        state = _orca_state(record)
+        if state in {"launched", "unknown"}:
+            try:
+                default_store().record_dispatch_event(
+                    project_id, dispatch_id, "ended", Actor(kind="user", dispatch_id=dispatch_id))
+            except NotFound as exc:
+                return 404, {"error": str(exc)}
+            state = "closed"
+        elif state not in {"done", "closed", "expired"}:
+            return 409, {"error": "该派单无法手动结束。"}
+        grants.revoke(dispatch_id, "ended_by_user")
+        return 200, {"ok": True, "state": state}
+
+
+def read_dispatch_status(project_id: str, dispatch_id: str) -> Tuple[int, Dict[str, Any]]:
+    """Read the recorded Orca outcome or identify a historical dispatch."""
+    rec = _dispatch_record(project_id, dispatch_id)
     if not rec:
         return 404, {"error": "找不到该派单记录。"}
     channel = rec.get("channel") or ""
     if channel == "orca":
         orca = rec.get("orca") or {}
-        launch = orca.get("launch")
-        return 200, {"ok": True, "kind": channel, "state": (rec.get("outcome") or {}).get("state")
-                     or ("launched" if launch else "unknown"),
-                     "orca_launch": launch, "output": "", "warning": orca.get("error", "")}
+        outcome = rec.get("outcome") or {}
+        state = _orca_state(rec)
+        return 200, {"ok": True, "kind": channel, "state": state,
+                     "orca_launch": orca.get("launch"), "output": outcome.get("last_summary", ""),
+                     "warning": "" if state in {"done", "closed"} else outcome.get("error", orca.get("error", ""))}
     return 200, {"ok": True, "kind": channel, "state": "manual", "output": "", "warning": ""}
+
+
+def _orca_state(record):
+    return (record.get("outcome") or {}).get("state") or (
+        "launched" if (record.get("orca") or {}).get("launch") else "unknown")
 
 
 def get_adapters_snapshot() -> Dict[str, Any]:

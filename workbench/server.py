@@ -261,6 +261,8 @@ POST_ROUTES: Dict[str, PostRoute] = {
     "/api/llm/parse-text-proposals": PostRoute(lambda h, parsed, body: WechatRoutes.handle_parse_text_proposals(h, body),
                                                test_allowed=True),
     "/api/dispatch/send": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_send(h, body)),
+    "/api/dispatch/orca/end": PostRoute(
+        lambda h, parsed, body: CardDispatchRoutes.handle_orca_dispatch_end(h, body), test_allowed=True, state_write=True),
     "/api/brief/refresh": PostRoute(lambda h, parsed, body: AssistantRoutes.handle_brief_refresh(h, body), test_allowed=True),
     "/api/system/pick-folder": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_system_pick_folder(h)),
     "/api/system/pick-files": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_system_pick_files(h)),

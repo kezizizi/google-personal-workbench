@@ -213,12 +213,18 @@ python workbench/tests/smoke_test.py
 | `server_split_config_test.py` | 拆分后各模块绑定同一套配置 |
 | `default_profile_test.py` / `public_config_test.py` / `private_profile_test.py` | 空 `Data Dir` 以 `public` 启动、模板可启动、旧 `private` 迁移 |
 | `react_entry_test.py` / `react_shell_browser_test.py` / 各 `*_browser_test.py` | 根路径只提供 React（缺构建时是提示页）与浏览器实测；需要 Playwright |
-| `orca_dispatch_test.py` | Orca 派单渠道 |
+| `orca_dispatch_test.py` | 假 Orca 回执、内部工具回写、手动结束、授权到期 |
 | `release_acceptance_test.py` | 发行包验收 |
 
 浏览器测试依赖已有的 Python Playwright（`python -m pip install playwright` 与 `python -m playwright install chromium`），不新增 npm 依赖。所有测试通过 HTTP/WS + 隔离 `Data Dir` 验证外部行为，不为内部函数补单测替代端到端。
 
 **API 冻结**：任何路由增删都会让 `api_routes_test.py` 变红，必须显式更新 `api_routes.snapshot` 才能通过。本仓库整改期间不允许改名或合并路由。
+
+### Orca 手动验收
+
+使用临时 `WORKBENCH_DATA_DIR` 和空闲的非默认 `WORKBENCH_PORT`。真实 Orca 启动需要生产模式，自动测试始终使用假回执。建一张带目标、完成标准和步骤的样例卡，在 Orca 模式用本地模板生成简报，然后发给主导助手。让主导助手用内部工具命令提交一条样例进展，再用 `end_dispatch` 提交结论。
+
+核对卡片动态和派单日志会显示结束与结论，进展出现在该卡的待核验条目里。再发一单，从派单日志手动结束，核对旧授权被拒绝。手动结束操作只影响工作台派单，Orca 会话由 Orca 管理。
 
 ## 8. 红线与坑点
 
