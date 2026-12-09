@@ -1,0 +1,205 @@
+{
+  "version": "2.0",
+  "updated_at": "2026-11-02T10:00:00+08:00",
+  "categories": [
+    {
+      "id": "study",
+      "name": "学习",
+      "color": "#1F7A53"
+    },
+    {
+      "id": "work",
+      "name": "工作",
+      "color": "#C83E2B"
+    },
+    {
+      "id": "life",
+      "name": "个人生活",
+      "color": "#B45309",
+      "icon": "home",
+      "revision": 2
+    }
+  ],
+  "deleted_projects": {
+    "CARD-removed": "2026-10-01T00:00:00+00:00"
+  },
+  "projects": [
+    {
+      "id": "CARD-fx0001",
+      "name": "整理读书笔记",
+      "category": "study",
+      "status": "in_progress",
+      "background": "读书会需要一页提纲。",
+      "goal": "选出三段值得讨论的文字。",
+      "completed": [
+        "读完第一章"
+      ],
+      "next_actions": [
+        "补上摘录页码",
+        "写下讨论问题"
+      ],
+      "blockers": [
+        "等待书友确认时间"
+      ],
+      "created_at": "2026-10-01T08:00:00+08:00"
+    },
+    {
+      "id": "CARD-fx0002",
+      "name": "季度报告初稿",
+      "category": "work",
+      "status": "blocked",
+      "background": "需要汇总三个部门的数据。",
+      "goal": "交出十页以内的初稿。",
+      "completion_criteria": "负责人确认数据口径",
+      "completed": [],
+      "deadline_at": "2026-12-20",
+      "revision": 4,
+      "updated_at": "2026-11-02T10:00:00+08:00",
+      "created_at": "2026-10-03T08:00:00+08:00",
+      "action_graph": {
+        "version": 1,
+        "updated_at": "2026-10-20T09:00:00+08:00",
+        "nodes": [
+          {
+            "id": "n_0",
+            "text": "收集数据",
+            "owner": "agent",
+            "status": "done",
+            "blocker": "",
+            "agents": [],
+            "x": 28,
+            "y": 28,
+            "w": 216,
+            "updated_at": "2026-10-20T09:00:00+08:00"
+          },
+          {
+            "id": "n_1",
+            "text": "撰写第一节",
+            "owner": "agent",
+            "status": "todo",
+            "blocker": "缺少上季度基线",
+            "agents": [],
+            "x": 284,
+            "y": 28,
+            "w": 216,
+            "updated_at": "2026-10-20T09:00:00+08:00"
+          },
+          {
+            "id": "n_2",
+            "text": "请负责人审阅",
+            "owner": "human",
+            "status": "todo",
+            "blocker": "",
+            "agents": [],
+            "x": 540,
+            "y": 28,
+            "w": 216,
+            "updated_at": "2026-10-20T09:00:00+08:00"
+          }
+        ],
+        "edges": [
+          {
+            "id": "e_1",
+            "from": "n_0",
+            "to": "n_1",
+            "style": "arrow",
+            "label": ""
+          },
+          {
+            "id": "e_2",
+            "from": "n_1",
+            "to": "n_2",
+            "style": "arrow",
+            "label": "完成后"
+          }
+        ]
+      },
+      "attachments": [
+        "demo/notes/outline.md"
+      ],
+      "workspace_dir": "demo/workspace/report"
+    },
+    {
+      "id": "CARD-fx0003",
+      "name": "计划周末短途出行",
+      "category": "life",
+      "status": "pending",
+      "background": "周末预留半天。",
+      "goal": "确定路线和出发时间。",
+      "completed": [],
+      "next_actions": [
+        "列出两个备选目的地"
+      ],
+      "blockers": [],
+      "linked_source": {
+        "kind": "event",
+        "item_id": "LS-fx0001",
+        "container_id": "local",
+        "source_name": "本地日程",
+        "local": true,
+        "due_at": "2026-12-13T09:00:00+08:00",
+        "end_at": "2026-12-13T12:00:00+08:00",
+        "location": "城市公园"
+      }
+    },
+    {
+      "id": "CARD-fx0004",
+      "name": "整理旧照片",
+      "category": "life",
+      "status": "done",
+      "background": "",
+      "goal": "",
+      "completed": [
+        "按年份归档完毕"
+      ],
+      "revision": 2,
+      "updated_at": "2026-10-25T20:00:00+08:00"
+    },
+    {
+      "id": "CARD-fx0005",
+      "name": "复习线性代数",
+      "category": "study",
+      "status": "archived",
+      "background": "期末复习。",
+      "goal": "完成三套习题。",
+      "completed": [
+        "第一套",
+        "第二套",
+        "第三套"
+      ],
+      "action_graph": {
+        "version": 1,
+        "updated_at": "2026-09-01T09:00:00+08:00",
+        "nodes": [
+          {
+            "id": "n_0",
+            "text": "做习题",
+            "owner": "agent",
+            "status": "done",
+            "blocker": "",
+            "agents": [],
+            "x": 28,
+            "y": 28,
+            "w": 216,
+            "updated_at": "2026-10-20T09:00:00+08:00"
+          }
+        ],
+        "edges": []
+      }
+    },
+    {
+      "id": "CARD-fx0006",
+      "name": "仅本机的草稿卡",
+      "category": "work",
+      "status": "in_progress",
+      "background": "不上云。",
+      "goal": "",
+      "completed": [],
+      "local_card_only": true,
+      "next_actions": [],
+      "blockers": [
+        "需要先想清楚范围"
+      ]
+    }
+  ]
+}

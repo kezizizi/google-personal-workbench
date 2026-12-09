@@ -52,9 +52,12 @@ def isolated_test_port():
 
 
 @contextmanager
-def live_server():
+def live_server(prepare=None):
+    """`prepare(data_dir)` runs before the server starts (seed fixtures, never touches a running instance)."""
     with temp_directory() as scratch, isolated_test_port() as (port, data_dir):
         scratch = Path(scratch)
+        if prepare is not None:
+            prepare(data_dir)
         python = os.environ.get("WORKBENCH_SERVER_PYTHON") or sys.executable
         command = [python, str(ROOT / "workbench/server.py")]
         env = {

@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 from config import (
     LOGGER,
     STATE_DIR,
+    effective_time_zone,
     get_gcalendar_bin,
     google_tasks_available,
     normalize_schedule_time,
@@ -244,6 +245,7 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
                            today: Optional[dt.date] = None) -> None:
     """把独立持久化的本地日程并入左栏日历与待办，绝不创建事务卡。"""
     today = today or workbench_now().date()
+    zone = effective_time_zone()
     local_events: List[Dict[str, Any]] = []
     local_tasks: List[Dict[str, Any]] = []
     connected = {"event": bool(get_gcalendar_bin()), "task": google_tasks_available()} if uses_google_oauth() else {}
@@ -292,7 +294,7 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
                 "google_retryable": bool(schedule.get("google_retryable")),
             })
         else:
-            date, time_label, sort_ts = _compute_event_time_fields(start_at or date)
+            date, time_label, sort_ts = _compute_event_time_fields(start_at or date, zone)
             local_events.append({
                 "id": str(schedule.get("id") or ""), "kind": "event", "date": date,
                 "time_label": time_label, "summary": str(schedule.get("name") or ""),

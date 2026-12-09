@@ -76,6 +76,13 @@ def default_store() -> Store:
         return _default_store
 
 
+def forget_default_store() -> None:
+    """丢掉缓存的默认 Store（测试换数据目录时用）。"""
+    global _default_store
+    with _DEFAULT_STORE_LOCK:
+        _default_store = None
+
+
 # ---------------------------------------------------------------- 错误
 
 
@@ -275,12 +282,17 @@ _CARD_MAP = {"name": "name", "category": "category", "status": "status", "backgr
              "due_at": "deadline_at"}
 
 
-def _card_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+def _card_view(raw: Dict[str, Any], graph: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     view = {"id": raw["id"]}
     for field, key in _CARD_MAP.items():
         value = raw.get(key)
         view[field] = (list(value) if isinstance(value, list) else []) if field == "progress" else str(value or "")
-    return {**view, **card_step_fields(raw), "revision": _revision(raw),
+    if graph is None:
+        steps = card_step_fields(raw)
+    else:  # 调用方已经读过步骤图，不再整张归一化第二遍
+        next_actions, blockers = project_graph_to_legacy_fields(graph)
+        steps = {"next_actions": next_actions, "blockers": blockers}
+    return {**view, **steps, "revision": _revision(raw),
             "updated_at": str(raw.get("updated_at") or "")}
 
 
@@ -369,12 +381,14 @@ class Store:
                 after: Optional[Dict[str, Any]], actor: Actor, extra: Optional[Dict[str, Any]] = None):
         """一个事务里写数据、追加这次写入的动态；调用方持有状态锁。成功后发布变更事件。
 
+        领域方法自己管理 revision（例如改步骤不改卡片的 revision），所以这里不自动递增。
+
         `ledger_steps` 是同一次提交里要一并写的账本类文件（日程请求账本、附件索引）：它们在
         数据写入之后、事务提交之前执行，失败则数据库回滚、已写的文件按各步的撤销函数还原。
         """
         entry = self._entry(entity=entity, record_id=record_id, card_id=card_id, action=action,
                             before=before, after=after, actor=actor, extra=extra)
-        self._apply(projects, schedules, candidates, ledger_steps, lambda changes: [entry])
+        self._apply(projects, schedules, candidates, ledger_steps, lambda changes: [entry], assign_revisions=False)
         return entry
 
     def commit_documents(self, *, projects: Optional[Dict[str, Any]] = None,
@@ -418,10 +432,11 @@ class Store:
     def schedules_modified_at(self) -> float:
         return float(self._db.meta("schedules_modified_at", 0.0))
 
-    def _apply(self, projects, schedules, candidates, ledger_steps, build_entries) -> None:
+    def _apply(self, projects, schedules, candidates, ledger_steps, build_entries, *, assign_revisions=True) -> None:
         database = self._db
         with database.transaction():
-            changes = database.save_documents(projects=projects, schedules=schedules, candidates=candidates)
+            changes = database.save_documents(projects=projects, schedules=schedules, candidates=candidates,
+                                              assign_revisions=assign_revisions)
             self._stamp(database, changes)
             entries = build_entries(changes)
             for entry in entries:
@@ -636,7 +651,7 @@ class Store:
             self._save_graph(card, graph, self._now())
             entry = self._commit(projects=doc, entity="step", record_id=step_id,
                                  card_id=card_id, action="deleted", before=before, after=None, actor=actor,
-                                 export_doc=doc, extra={"removed_relations": removed})
+                                 extra={"removed_relations": removed})
         return None, entry
 
     @staticmethod
@@ -679,7 +694,7 @@ class Store:
             after = _relation_view(card_id, next(item for item in graph["edges"] if item["id"] == relation_id))
             entry = self._commit(projects=doc, entity="relation", record_id=relation_id,
                                  card_id=card_id, action="created" if create else "updated", before=before,
-                                 after=after, actor=actor, export_doc=doc)
+                                 after=after, actor=actor)
         return after, entry
 
     def create_relation(self, card_id: str, fields: Any, actor: Actor):
@@ -764,7 +779,7 @@ class Store:
             entry = self._commit(projects=doc, entity="category", record_id=category_id,
                                  card_id=None, action={"create": "created", "update": "updated",
                                                        "delete": "deleted"}[op],
-                                 before=before, after=after, actor=actor, export_doc=doc)
+                                 before=before, after=after, actor=actor)
         return after, entry
 
     def create_category(self, fields: Any, actor: Actor):
@@ -1038,7 +1053,7 @@ class Store:
         edges = graph.get("edges") or []
         linked = raw.get("linked_source")
         return {
-            **_card_view(raw),
+            **_card_view(raw, graph),
             "created_at": str(raw.get("created_at") or ""),
             "deadline_at": str(raw.get("deadline_at") or ""),
             "completed": list(raw.get("completed") or []) if isinstance(raw.get("completed"), list) else [],

@@ -258,7 +258,8 @@ def _bucket_for_due_date(due_str: Optional[str]) -> Tuple[str, Optional[str]]:
     return "within_14d", date_part
 
 
-def _compute_event_time_fields(raw_start: str) -> Tuple[str, str, str]:
+def _compute_event_time_fields(raw_start: str, zone=None) -> Tuple[str, str, str]:
+    """`zone` 让批量调用方只读一次时区设置。"""
     s = (raw_start or "").strip()
     if not s:
         return "", "全天", ""
@@ -269,7 +270,7 @@ def _compute_event_time_fields(raw_start: str) -> Tuple[str, str, str]:
     sort_ts = date_key
     try:
         parsed = dt.datetime.fromisoformat(normalize_schedule_time(s))
-        local_dt = parsed.astimezone(effective_time_zone())
+        local_dt = parsed.astimezone(zone or effective_time_zone())
         date_key = local_dt.strftime("%Y-%m-%d")
         local_time_label = local_dt.strftime("%H:%M")
         sort_ts = local_dt.isoformat()
