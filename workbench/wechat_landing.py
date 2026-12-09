@@ -14,9 +14,7 @@ from config import (
     CALENDARS,
     GTASKS_CLI,
     LIST_COLORS,
-    PROJECTS_JSON,
     PYTHON_EXE,
-    STATE_LOCK,
     get_gcalendar_bin,
     google_sync_config_error,
     google_tasks_available,
@@ -27,17 +25,15 @@ from config import (
 )
 from google_sync import patch_google_cache_item_add, save_remote_cache_to_disk, sync_source_back_async
 from google_card_sync import stage_card_source_write
-from collect_deadline import bounded_lock, checkpoint, deadline
-from storage import format_structured_notes, get_categories, load_json, map_source_to_category
+from collect_deadline import checkpoint, deadline
+from storage import format_structured_notes, get_categories, map_source_to_category
 from action_graph import initialize_card_graph, update_card_blockers
 from google_oauth import linked as google_oauth_linked
 import wechat_collect_runtime as collect_runtime
 from local_schedules import (
     _normalize_iso_datetime,
-    _write_project_state,
     detach_legacy_schedule,
-    load_local_schedules,
-    write_schedule_and_projects,
+    workspace_store,
 )
 import workbench_runtime
 
@@ -51,7 +47,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     gcal_bin = get_gcalendar_bin()
     cal_by_name = {c["name"]: c["id"] for c in CALENDARS}
     cal_color_by_name = {c["name"]: c["color"] for c in CALENDARS}
-    doc_snapshot = load_json(PROJECTS_JSON)
+    doc_snapshot = workspace_store().read_projects_doc()
     categories = get_categories(doc_snapshot)
 
     def _process_one(idx: int, item: Any) -> Dict[str, Any]:
@@ -287,13 +283,12 @@ def apply_wechat_proposals(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     inserted_ids: set = set()
     appended_progress: List[Dict[str, Any]] = []
     if created_cards or appended_targets:
-        with bounded_lock(STATE_LOCK):
-            doc = load_json(PROJECTS_JSON)
+        with workspace_store().edit(projects=True, schedules=True, bounded=True) as ws:
+            doc = ws.projects
             doc["categories"] = get_categories(doc)
             projects = doc.setdefault("projects", [])
             existing_ids = {p["id"] for p in projects}
-            previous_items = load_local_schedules()
-            local_items = [dict(item) for item in previous_items]
+            local_items = [dict(item) for item in ws.schedules]
             schedules_changed = False
             for c in reversed(created_cards):
                 if c["id"] not in existing_ids:
@@ -338,9 +333,10 @@ def apply_wechat_proposals(items: List[Dict[str, Any]]) -> Dict[str, Any]:
                 updated_cards_objs.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
             doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
             if schedules_changed:
-                write_schedule_and_projects(local_items, previous_items, doc)
+                ws.schedules = local_items
+                ws.save_schedules_and_projects()
             else:
-                _write_project_state(doc)
+                ws.save_projects()
         for st in sync_targets:
             sync_source_back_async(st)
         for kind_c, citem in created_cache_items:

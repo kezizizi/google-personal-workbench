@@ -21,7 +21,7 @@ import json
 import queue
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
@@ -36,6 +36,7 @@ from action_graph import (
     read_card_graph,
     store_card_graph,
 )
+from collect_deadline import bounded_lock
 from config import PROJECTS_JSON, STATE_LOCK, workbench_now
 from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK
 from local_schedules import _write_state_steps, normalize_local_schedule
@@ -312,12 +313,15 @@ class Store:
     """唯一的数据模块。一个数据目录一个实例。"""
 
     def __init__(self, state_dir: Optional[Path] = None, *, clock: Callable[[], Any] = workbench_now,
-                 changes: Optional[ChangeFeed] = None) -> None:
+                 changes: Optional[ChangeFeed] = None, projects_path: Optional[Path] = None,
+                 projects_md: Optional[Path] = None, schedules_path: Optional[Path] = None,
+                 candidates_path: Optional[Path] = None) -> None:
         state_dir = Path(state_dir) if state_dir is not None else PROJECTS_JSON.parent
-        self.projects_path = state_dir / "ACTIVE_PROJECTS.json"
-        self.projects_md = state_dir / "ACTIVE_PROJECTS.md"
-        self.schedules_path = state_dir / "local_schedules.json"
-        self.candidates_path = state_dir / "import_candidates.json"
+        # 单文件路径覆盖只给迁移期的 workspace_store() 用：测试会把各文件分别指到临时位置。
+        self.projects_path = Path(projects_path) if projects_path else state_dir / "ACTIVE_PROJECTS.json"
+        self.projects_md = Path(projects_md) if projects_md else state_dir / "ACTIVE_PROJECTS.md"
+        self.schedules_path = Path(schedules_path) if schedules_path else state_dir / "local_schedules.json"
+        self.candidates_path = Path(candidates_path) if candidates_path else state_dir / "import_candidates.json"
         self.activity_path = state_dir / "card_activity.jsonl"
         self.clock = clock
         self.changes = changes or ChangeFeed()
@@ -890,6 +894,97 @@ class Store:
     def delete_candidate(self, candidate_id: str, expected_revision: Any, actor: Actor):
         return self._write_candidate(candidate_id, None, expected_revision, actor, op="delete")
 
+    # ------------------------------------------------------------ 迁移期文档访问（#37，#39 换底层前）
+    #
+    # 日程、导入、微信落地、手动同步这批模块的逻辑依赖旧文档里 Google 同步遗留字段
+    # （remote_primary、pending_push、linked_source 等），这些字段不在上面的领域视图里，
+    # 而且整批代码随 ADR 0021 去 Google 一并删除，所以这里只提供一个窄的、过渡性的文档
+    # 访问面：它不递增 revision，也不追加卡片动态。#39 把底层换成 SQLite 时重新实现这一
+    # 节，调用方无需改动；Google 相关调用方删除后这一节随之收缩。
+    #
+    # 读取不加锁（文件整体原子替换，读到的总是完整文档），与旧 load_* 行为一致。
+    # `write_*` / `save_*` 假定调用方已持有状态锁（可能是另一批模块的旧代码）；需要锁的
+    # 读-改-写一律走 `edit()`。
+
+    def read_projects_doc(self) -> Dict[str, Any]:
+        """整份卡片文档（含 categories）。文件缺失时抛 FileNotFoundError，与旧行为一致。"""
+        return load_json(self.projects_path)
+
+    def read_schedule_items(self) -> List[Dict[str, Any]]:
+        try:
+            doc = load_json(self.schedules_path)
+        except FileNotFoundError:
+            return []
+        items = doc.get("items") if isinstance(doc, dict) else None
+        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+            raise OSError("Invalid local schedules file")
+        return items
+
+    def read_candidate_rows(self) -> Dict[str, Dict[str, Any]]:
+        return load_json(self.candidates_path) if self.candidates_path.is_file() else {}
+
+    def read_categories(self) -> List[Dict[str, Any]]:
+        """分类原始记录（含 icon 等）；没有自定义分类时是内置默认分类。"""
+        return get_categories(self.read_projects_doc())
+
+    def projects_stamp(self) -> int:
+        """卡片数据最近一次变化的戳（纳秒）。只用于“拉取前后卡片是否被改过”的比较。"""
+        try:
+            return self.projects_path.stat().st_mtime_ns
+        except FileNotFoundError:
+            return 0
+
+    def projects_write_step(self, doc: Dict[str, Any]):
+        return ("projects", self.projects_path, lambda: atomic_write_json(self.projects_path, doc), None)
+
+    def schedules_write_step(self, items: List[Dict[str, Any]], previous: List[Dict[str, Any]]):
+        return self._schedules_step(items, previous)
+
+    def candidates_write_step(self, rows: Dict[str, Any], previous: Dict[str, Any]):
+        return self._candidates_step(rows, previous)
+
+    def write_steps(self, steps, *, export_projects: Optional[Dict[str, Any]] = None) -> None:
+        """按顺序提交一组写入，后面失败时补偿前面已成功的步骤（CompoundStateWriteError）。
+
+        `steps` 可以夹带本批之外的账本文件（日程请求账本、附件索引）；`export_projects`
+        给出卡片文档时，提交后顺带尽力刷新 Markdown 导出。
+        """
+        export = None
+        if export_projects is not None:
+            markdown = render_projects_markdown(export_projects)
+            export = ("markdown", self.projects_md, lambda: atomic_write_text(self.projects_md, markdown), None)
+        _write_state_steps(list(steps), export=export)
+
+    def write_project_state(self, doc: Dict[str, Any]) -> None:
+        self.write_steps([self.projects_write_step(doc)], export_projects=doc)
+
+    def write_schedule_and_projects(self, items, previous_items, doc) -> None:
+        self.write_steps([self.schedules_write_step(items, previous_items), self.projects_write_step(doc)],
+                         export_projects=doc)
+
+    def save_schedule_items(self, items: List[Dict[str, Any]]) -> None:
+        atomic_write_json(self.schedules_path, {"version": "1.0", "items": items})
+
+    def save_candidate_rows(self, rows: Dict[str, Any]) -> None:
+        atomic_write_json(self.candidates_path, rows)
+
+    @contextmanager
+    def edit(self, *, projects: bool = False, schedules: bool = False, candidates: bool = False,
+             bounded: bool = False) -> Iterator["Workspace"]:
+        """持锁读-改-写：声明要改的文档并持锁，调用方修改工作副本后用 workspace.save_* 提交。
+
+        锁顺序固定为候选锁、再状态锁。只选 candidates 时不取状态锁，因为候选流程会在
+        持有候选锁期间调用要取状态锁的其他函数。`bounded=True` 时状态锁按微信采集的截止
+        时间取（超时抛 CollectionTimeout），与旧 `bounded_lock(STATE_LOCK)` 一致。
+        离开块时不会自动保存。
+        """
+        with ExitStack() as stack:
+            if candidates:
+                stack.enter_context(IMPORT_CANDIDATE_LOCK)
+            if projects or schedules:
+                stack.enter_context(bounded_lock(STATE_LOCK) if bounded else STATE_LOCK)
+            yield Workspace(self, projects, schedules, candidates)
+
     # ------------------------------------------------------------ 卡片动态
 
     def list_activity(self, *, card_id: Optional[str] = None, entity: Optional[str] = None,
@@ -910,3 +1005,68 @@ class Store:
                 if len(entries) >= limit:
                     break
         return entries
+
+
+class Workspace:
+    """`Store.edit()` 给出的工作副本（迁移期，见 Store 的“迁移期文档访问”一节）。
+
+    三份文档在第一次访问时才读取，所以没碰到的文档缺失或损坏不会让整个流程失败，
+    与旧代码按需 `load_json` 的行为一致。`save_*` 把当前内存状态写盘；日程与候选在
+    读取时留了一份“落盘前”副本，用来在复合写入失败时回滚。
+    """
+
+    def __init__(self, store: Store, projects: bool, schedules: bool, candidates: bool) -> None:
+        self.store = store
+        self._allowed = {"projects": projects, "schedules": schedules, "candidates": candidates}
+        self._docs: Dict[str, Any] = {}
+        self._previous: Dict[str, Any] = {}
+
+    def _get(self, name: str, read: Callable[[], Any], *, keep_previous: bool = False):
+        if not self._allowed[name]:
+            raise RuntimeError(f"edit() 没有声明 {name}")
+        if name not in self._docs:
+            self._docs[name] = read()
+            if keep_previous:
+                self._previous[name] = copy.deepcopy(self._docs[name])
+        return self._docs[name]
+
+    @property
+    def projects(self) -> Dict[str, Any]:
+        return self._get("projects", self.store.read_projects_doc)
+
+    @property
+    def schedules(self) -> List[Dict[str, Any]]:
+        return self._get("schedules", self.store.read_schedule_items, keep_previous=True)
+
+    @schedules.setter
+    def schedules(self, items: List[Dict[str, Any]]) -> None:
+        self.schedules  # 先读一次，留下落盘前副本
+        self._docs["schedules"] = items
+
+    @property
+    def candidates(self) -> Dict[str, Dict[str, Any]]:
+        return self._get("candidates", self.store.read_candidate_rows, keep_previous=True)
+
+    @property
+    def previous_schedules(self) -> List[Dict[str, Any]]:
+        self.schedules
+        return self._previous["schedules"]
+
+    def save_schedules(self) -> None:
+        self.store.save_schedule_items(self.schedules)
+
+    def save_candidates(self) -> None:
+        self.store.save_candidate_rows(self.candidates)
+
+    def save_projects(self, *extra_steps) -> None:
+        """写卡片并刷新 Markdown 导出；`extra_steps` 排在卡片之前一并提交。"""
+        self.store.write_steps([*extra_steps, self.store.projects_write_step(self.projects)],
+                               export_projects=self.projects)
+
+    def save_schedules_and_projects(self) -> None:
+        self.store.write_schedule_and_projects(self.schedules, self.previous_schedules, self.projects)
+
+    def save_schedules_with(self, *extra_steps) -> None:
+        """日程与账本类文件（例如日程请求账本）一并按顺序提交。"""
+        self.store.write_steps([self.store.schedules_write_step(self.schedules, self.previous_schedules),
+                                *extra_steps])

@@ -14,7 +14,6 @@ from config import (
     LOGGER,
     PROJECTS_JSON,
     PROJECTS_MD,
-    STATE_LOCK,
     get_gcalendar_bin,
     google_tasks_available,
     normalize_schedule_time,
@@ -25,10 +24,8 @@ from google_sync import _compute_event_time_fields
 from storage import (
     StateWriteError,
     atomic_write_json,
-    atomic_write_text,
     load_json,
     parse_structured_notes,
-    render_projects_markdown,
 )
 import workbench_runtime
 
@@ -36,19 +33,21 @@ import workbench_runtime
 LOCAL_SCHEDULES_JSON = PROJECTS_JSON.parent / "local_schedules.json"
 
 
+def workspace_store():
+    """本批模块使用的 Store，路径取自此刻本模块可见的（测试可替换的）路径常量。"""
+    from store import Store
+
+    return Store(projects_path=PROJECTS_JSON, projects_md=PROJECTS_MD, schedules_path=LOCAL_SCHEDULES_JSON,
+                 candidates_path=PROJECTS_JSON.parent / "import_candidates.json")
+
+
 def load_local_schedules() -> List[Dict[str, Any]]:
-    try:
-        doc = load_json(LOCAL_SCHEDULES_JSON)
-    except FileNotFoundError:
-        return []
-    items = doc.get("items") if isinstance(doc, dict) else None
-    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
-        raise OSError("Invalid local schedules file")
-    return items
+    return workspace_store().read_schedule_items()
 
 
 def save_local_schedules(items: List[Dict[str, Any]]) -> None:
-    atomic_write_json(LOCAL_SCHEDULES_JSON, {"version": "1.0", "items": items})
+    """调用方已持有状态锁。"""
+    workspace_store().save_schedule_items(items)
 
 
 def normalize_local_schedule(item: Dict[str, Any]) -> None:
@@ -145,30 +144,21 @@ def _write_state_steps(steps, *, export=None):
             LOGGER.warning("Project Markdown export failed after state commit: %s", type(exc).__name__)
 
 
-def _project_export(markdown):
-    return ("markdown", PROJECTS_MD, lambda: atomic_write_text(PROJECTS_MD, markdown), None)
-
-
 def _write_project_state(doc):
-    _write_state_steps([
-        ("projects", PROJECTS_JSON, lambda: atomic_write_json(PROJECTS_JSON, doc), None),
-    ], export=_project_export(render_projects_markdown(doc)))
+    """调用方已持有状态锁。"""
+    workspace_store().write_project_state(doc)
 
 
 def write_schedule_and_projects(
     items: List[Dict[str, Any]], previous_items: List[Dict[str, Any]], doc: Dict[str, Any],
 ) -> None:
-    markdown = render_projects_markdown(doc)
-    _write_state_steps([
-        ("schedules", LOCAL_SCHEDULES_JSON, lambda: save_local_schedules(items),
-         lambda: save_local_schedules(previous_items)),
-        ("projects", PROJECTS_JSON, lambda: atomic_write_json(PROJECTS_JSON, doc), None),
-    ], export=_project_export(markdown))
+    """调用方已持有状态锁。"""
+    workspace_store().write_schedule_and_projects(items, previous_items, doc)
 
 
 def _write_attachment_and_projects(idx_path, previous_index, items, doc, *, upload=None):
+    store = workspace_store()
     index = {**(previous_index or {}), "items": items}
-    export = _project_export(render_projects_markdown(doc)) if doc is not None else None
 
     def restore_index():
         if previous_index is None:
@@ -179,8 +169,8 @@ def _write_attachment_and_projects(idx_path, previous_index, items, doc, *, uplo
     steps = [upload] if upload else []
     steps.append(("attachment_index", idx_path, lambda: atomic_write_json(idx_path, index), restore_index))
     if doc is not None:
-        steps.append(("projects", PROJECTS_JSON, lambda: atomic_write_json(PROJECTS_JSON, doc), None))
-    _write_state_steps(steps, export=export)
+        steps.append(store.projects_write_step(doc))
+    store.write_steps(steps, export_projects=doc)
 
 
 def detach_legacy_schedule(card: Dict[str, Any], items: List[Dict[str, Any]]) -> bool:
@@ -354,11 +344,11 @@ def _upsert_local_schedule(body: Dict[str, Any]) -> tuple[int, Dict[str, Any]]:
     action = (body.get("action") or "create").strip()
     sid = (body.get("id") or "").strip()
     now = workbench_now().isoformat(timespec="seconds")
-    with STATE_LOCK:
-        items = load_local_schedules()
+    with workspace_store().edit(schedules=True, projects=True) as ws:
+        items = ws.schedules
         bound = None
         if action in {"update", "delete"}:
-            doc = load_json(PROJECTS_JSON)
+            doc = ws.projects
             bound = next((
                 p for p in doc.get("projects", [])
                 if p.get("status") not in {"archived", "deprecated"}
@@ -378,8 +368,8 @@ def _upsert_local_schedule(body: Dict[str, Any]) -> tuple[int, Dict[str, Any]]:
                 removed["pending_delete"] = True
                 removed["status"] = "archived"
             else:
-                items = [x for x in items if x.get("id") != sid]
-            save_local_schedules(items)
+                items = ws.schedules = [x for x in items if x.get("id") != sid]
+            ws.save_schedules()
             return (200, {"ok": True, "id": sid, "items": items})
 
         if action == "create":
@@ -399,7 +389,6 @@ def _upsert_local_schedule(body: Dict[str, Any]) -> tuple[int, Dict[str, Any]]:
         else:
             return (400, {"error": "不支持此日程操作"})
 
-        previous_items = [dict(item) for item in items] if bound else []
         if bound and ("status" in body or ("kind" in body and body["kind"] != target.get("kind"))):
             return (400, {"error": "请在已绑定的卡片中管理状态"})
         for key in ("name", "category", "status", "background", "goal", "location", "start_at", "end_at", "deadline_at", "kind"):
@@ -442,9 +431,9 @@ def _upsert_local_schedule(body: Dict[str, Any]) -> tuple[int, Dict[str, Any]]:
                 bound["local_schedule"].update(
                     start_at=target["start_at"], end_at=target["end_at"], location=source["location"])
             doc["updated_at"] = now
-            write_schedule_and_projects(items, previous_items, doc)
+            ws.save_schedules_and_projects()
         else:
-            save_local_schedules(items)
+            ws.save_schedules()
     return (200, {"ok": True, "item": target, "items": items, "updated_projects": [bound] if bound else []})
 
 
@@ -452,18 +441,17 @@ def _complete_local_schedule_task(task_id: str) -> tuple[int, Dict[str, Any]]:
     now = workbench_now().isoformat(timespec="seconds")
     stamp = workbench_now().strftime("%m-%d %H:%M")
     updated_projects: List[Dict[str, Any]] = []
-    with STATE_LOCK:
-        items = load_local_schedules()
+    with workspace_store().edit(schedules=True, projects=True) as ws:
+        items = ws.schedules
         target = next((x for x in items if x.get("id") == task_id and x.get("kind") == "task"), None)
         if not target:
             return (404, {"error": "本地待办不存在"})
-        previous_items = [dict(item) for item in items]
         already_done = target.get("status") == "done"
         if not already_done:
             target.update(status="done", completed_at=now, updated_at=now)
             if target.get("remote_primary"):
                 target["pending_push"] = True
-        doc = load_json(PROJECTS_JSON)
+        doc = ws.projects
         for p in doc.get("projects", []):
             if p.get("status") in {"archived", "deprecated"}:
                 continue
@@ -479,9 +467,9 @@ def _complete_local_schedule_task(task_id: str) -> tuple[int, Dict[str, Any]]:
                 updated_projects.append(json.loads(json.dumps(p, ensure_ascii=False)))
         if updated_projects:
             doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-            write_schedule_and_projects(items, previous_items, doc)
+            ws.save_schedules_and_projects()
         elif not already_done:
-            save_local_schedules(items)
+            ws.save_schedules()
 
     return (200, {
         "ok": True,
