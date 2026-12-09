@@ -13,7 +13,5 @@ test("only resolves an overlay when its required data is available", () => {
     assert.equal(overlayDefinition(id, {}), undefined);
     assert.equal(overlayDefinition(id, { overview: true }).kind, "dialog");
   }
-  assert.equal(overlayDefinition("terminal", { overview: true }), undefined);
-  assert.equal(overlayDefinition("terminal", { terminal: true }).title, "助手终端");
   assert.equal(overlayDefinition("setup", {}).title, "开始使用个人工作台");
 });

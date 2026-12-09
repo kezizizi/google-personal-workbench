@@ -39,13 +39,13 @@ export interface Project {
   action_graph?: Graph;
 }
 export interface Agent {
-  id: string; name: string; settings_key?: string; pty_command?: string[]; resume_args?: string[]; structured_chat?: boolean;
-  models?: string[]; default_model?: string; efforts?: string[]; default_effort?: string; pty_model_supported?: boolean;
+  id: string; name: string; settings_key?: string; structured_chat?: boolean;
+  models?: string[]; default_model?: string; efforts?: string[]; default_effort?: string;
   model_efforts?: Record<string, string[]>;
   structured_model_supported?: boolean;
 }
 export interface Availability { status?: string; state?: string; available?: boolean; error?: string; reason?: string; ok?: boolean }
-export interface Adapters { local_cli?: { agents?: Record<string, Availability & { structured_chat_state?: string; structured_chat_command?: string; structured_chat_path?: string }> }; direct_chat?: Availability; deeplink_envelope?: Availability }
+export interface Adapters { local_cli?: { agents?: Record<string, Availability & { structured_chat_state?: string; structured_chat_command?: string; structured_chat_path?: string }> } }
 export interface Overview {
   deleted_project_ids?: string[];
   candidate_count?: number;
@@ -92,14 +92,8 @@ export interface Session {
   managed_by_coordination?: boolean;
   assistant_account?: string; model?: string; effort?: string;
   error?: string; last_summary?: string; native_session_id?: string | null;
-  turn_index: number; artifacts?: { path: string }[]; orphaned?: boolean; structured_chat?: boolean; coordination_id?: string; node_ids?: string[];
+  turn_index: number; orphaned?: boolean; structured_chat?: boolean; coordination_id?: string; node_ids?: string[];
 }
-export interface Wave {
-  wave_id: string; project_id?: string | null; steward_agent: string; current_stage: number; state: string; error?: string;
-  stages: { tasks: { title: string; agent: string }[]; worker_session_ids: (string | null)[]; steward_session_id?: string | null;
-    steward_result?: { last_summary?: string; error?: string } | null }[];
-}
-
 export const cardStates: Record<string, string> = {
   pending: "待启动", in_progress: "进行中", needs_decision: "待拍板", needs_verification: "待核验",
   blocked: "阻塞", done: "已完成", archived: "已归档", deprecated: "已停用",

@@ -20,7 +20,6 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -29,19 +28,11 @@ import config  # noqa: E402
 assert not config.TEST_MODE, "run this check with WORKBENCH_MODE=production"
 
 import assistant_accounts as aa  # noqa: E402
-from dispatch_adapters import (  # noqa: E402
-    DISPATCH_RUNS_DIR, _apply_managed_account, _run_local_cli_worker, dispatch_unified,
-)
 from session_manager import SessionManager  # noqa: E402
 
 FAILURES = []
 
 
-class _FakeProcess:
-    """Stands in for a live CLI process: alive, so a stop calls terminate."""
-
-    def poll(self):
-        return None
 
 
 def echoed(response):
@@ -132,7 +123,7 @@ def main():
         login["signed_in"] = True
 
         # 4. A confirmed switch interrupts the session and preserves its output.
-        before_log = (manager.root / session_id / "pty.log").read_text(encoding="utf-8", errors="replace")
+        before_log = manager.read_log_tail(session_id).decode("utf-8", errors="replace")
         check("session wrote output before the switch", "PARTIAL-OUTPUT-MARKER" in before_log)
         result = manager.switch_account("Codex", "acctB", confirmation)
         check("confirmed switch is applied", result.get("switched") is True, result)
@@ -141,7 +132,7 @@ def main():
               accounts.document.get("identity"))
         after = manager.get_session(session_id)
         check("running session was interrupted", after["state"] == "interrupted", after["state"])
-        after_log = (manager.root / session_id / "pty.log").read_text(encoding="utf-8", errors="replace")
+        after_log = manager.read_log_tail(session_id).decode("utf-8", errors="replace")
         check("earlier output is preserved", "PARTIAL-OUTPUT-MARKER" in after_log)
 
         # 5. Re-confirming the active account changes nothing.
@@ -161,32 +152,6 @@ def main():
             check("continuing a session bound to the old account is refused", "账号" in str(exc), exc)
 
         # 7. Direct local-cli runs are affected and report an interrupted state.
-        run = SimpleNamespace(lock=threading.Lock(), process=None, interrupted=False, agent="Codex",
-                              finished=threading.Event(), terminate=lambda proc: proc.kill())
-        accounts.runs["DSP-TEST-1"] = run
-        worker = threading.Thread(target=_run_local_cli_worker,
-                                  args=("DSP-TEST-1", sleeper, None, str(workspace)),
-                                  kwargs={"actor": "Codex", "run": run}, daemon=True)
-        worker.start()
-        time.sleep(1.5)
-        check("direct run is registered as active", "DSP-TEST-1" in accounts.direct_runs(),
-              accounts.direct_runs())
-        interrupted = manager.switch_account("Codex", "acctA")
-        check("direct run counts as affected", ["DSP-TEST-1", 0] in interrupted["affected"],
-              interrupted["affected"])
-        check("switch back requires confirmation", interrupted["switched"] is False)
-        checked = manager.switch_account("Codex", "acctA", {**echoed(interrupted),
-                                                             "account": "acctA"})
-        check("confirmed switch back is applied", checked.get("switched") is True, checked)
-        worker.join(10)
-        check("interrupted direct run stops", not worker.is_alive())
-        state = json.loads((DISPATCH_RUNS_DIR / "DSP-TEST-1.json").read_text(encoding="utf-8"))
-        check("direct run reports interrupted", state["state"] == "interrupted", state["state"])
-        check("direct run keeps its captured output", "PARTIAL-OUTPUT-MARKER" in state.get("output", ""),
-              repr(state.get("output", ""))[:120])
-        check("interrupted direct run is no longer active", "DSP-TEST-1" not in accounts.direct_runs(),
-              accounts.direct_runs())
-
         # 8. A slow provider probe must not hold the lock that admits turns,
         #    otherwise opening Settings freezes every send for the probe duration.
         release = threading.Event()
@@ -267,10 +232,7 @@ def main():
             "continue_session reads the provider before admission",
             lambda: manager.continue_session(quick["session_id"], "again"))
 
-        admission_free_during_probe(
-            "local CLI dispatch reads the provider before admission",
-            lambda: dispatch_unified({"channel": "local_cli", "prompt": "probe", "agents": ["Codex"],
-                                      "model": "probe-only-model", "workspace_dir": str(workspace)}, manager))
+
 
         # 10. A provider that cannot be read says so and is logged. An empty
         #     "unknown" with no trace is exactly the silent degradation the ADR
@@ -414,39 +376,9 @@ def main():
         check("removing an endpoint forgets it",
               [item["id"] for item in manager.endpoints.snapshot()["profiles"]] == [first])
 
-        # 13. Regressions from the dual-axis review.
-        #     a) Codex managed-home flags are Codex-only.
-        plain = [sys.executable, "exec", "prompt"]
-        check("managed Codex flags are not injected into Antigravity",
-              _apply_managed_account(plain, "Antigravity", "acct") == plain,
-              _apply_managed_account(plain, "Antigravity", "acct"))
-        check("managed Codex flags are not injected into DeepSeek",
-              _apply_managed_account(plain, "DeepSeek", "acct") == plain)
-        codex_flags = _apply_managed_account(plain, "Codex", "acct")
-        check("managed Codex flags are still injected for Codex",
-              "cli_auth_credentials_store" in " ".join(codex_flags)
-              and codex_flags[0] == sys.executable, codex_flags)
-        check("no managed flags are injected without an account",
-              _apply_managed_account(plain, "Codex", "") == plain)
-
-        #     b) DeepSeek direct runs belong in the endpoint stop set.
         check("DeepSeek is switchable even though it reads no account",
               manager.switchable("DeepSeek") and not manager.needs_provider_read("DeepSeek"))
-        finished = threading.Event()
-        run = SimpleNamespace(lock=threading.Lock(), process=_FakeProcess(), interrupted=False,
-                              finished=finished, agent="DeepSeek",
-                              terminate=lambda proc: finished.set())
-        manager.accounts.runs["DSP-TEST-DS"] = run
-        ds_preview = manager.switch_endpoint(first)
-        check("a DeepSeek direct run is in the endpoint stop list",
-              ["DSP-TEST-DS", 0] in ds_preview["affected"] and ds_preview["switched"] is False,
-              ds_preview["affected"])
-        manager.switch_endpoint(first, echoed(ds_preview))
-        check("a DeepSeek direct run is stopped by the endpoint switch",
-              run.interrupted is True and finished.is_set()
-              and "DSP-TEST-DS" not in manager.accounts.direct_runs("DeepSeek"),
-              (run.interrupted, finished.is_set()))
-
+        manager.endpoints.set_active(first)
         #     c) An unsaved platform cannot become the active endpoint.
         silicon = manager.endpoints.save("硅基流动", "siliconflow")
         check("an endpoint the adapter cannot execute is marked so",

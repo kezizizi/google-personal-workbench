@@ -181,7 +181,6 @@ STREAM_PREFIX_ROUTES = (
 
 GET_ROUTES: Dict[str, Handler] = {
     "/api/sessions": lambda h, parsed, body: DispatchRoutes.handle_dispatch_rest(h, parsed.path),
-    "/api/waves": lambda h, parsed, body: DispatchRoutes.handle_dispatch_rest(h, parsed.path),
     "/api/assistant-accounts": lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h),
     "/api/endpoint-profiles": lambda h, parsed, body: DispatchRoutes.handle_endpoint_profiles(h),
     "/api/setup": lambda h, parsed, body: SettingsRoutes.handle_setup_status(h),
@@ -210,13 +209,11 @@ GET_ROUTES: Dict[str, Handler] = {
 }
 GET_PREFIX_ROUTES = (
     ("/api/sessions/", lambda h, parsed, body: DispatchRoutes.handle_dispatch_rest(h, parsed.path)),
-    ("/api/waves/", lambda h, parsed, body: DispatchRoutes.handle_dispatch_rest(h, parsed.path)),
     ("/api/wechat/jobs/", lambda h, parsed, body: WechatRoutes.handle_wechat_job(h, parsed)),
 )
 
 POST_ROUTES: Dict[str, PostRoute] = {
     "/api/sessions": PostRoute(_dispatch_rest, stage="early"),
-    "/api/waves": PostRoute(_dispatch_rest, stage="early"),
     "/api/assistant-accounts": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h, body), stage="early"),
     "/api/endpoint-profiles": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_endpoint_profiles(h, body), stage="early"),
     "/api/update": PostRoute(_installation, stage="installation"),
@@ -259,10 +256,7 @@ POST_ROUTES: Dict[str, PostRoute] = {
     "/api/llm/parse-text-proposals": PostRoute(lambda h, parsed, body: WechatRoutes.handle_parse_text_proposals(h, body),
                                                test_allowed=True),
     "/api/source/delete": PostRoute(lambda h, parsed, body: ScheduleRoutes.handle_source_delete(h, body), test_allowed=True),
-    # Copy packages write only to the isolated preview directory.
-    "/api/dispatch/send": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_send(h, body),
-                                    test_allowed=lambda body: body.get("channel") == "direct_chat"),
-    "/api/dispatch/log": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_log(h, body), test_allowed=True),
+    "/api/dispatch/send": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_send(h, body)),
     "/api/brief/refresh": PostRoute(lambda h, parsed, body: AssistantRoutes.handle_brief_refresh(h, body), test_allowed=True),
     "/api/attachments/bindings/apply": PostRoute(lambda h, parsed, body: AttachmentRoutes.handle_attachment_binding_apply(h, body),
                                                  test_allowed=True),
@@ -284,7 +278,6 @@ POST_ROUTES: Dict[str, PostRoute] = {
 }
 POST_PREFIX_ROUTES = (
     ("/api/sessions/", PostRoute(_dispatch_rest, stage="early")),
-    ("/api/waves/", PostRoute(_dispatch_rest, stage="early")),
     # 同时覆盖 /api/setup/google-preferences；安装分发器按路径最后一段选择动作。
     ("/api/setup/", PostRoute(_installation, stage="installation")),
 )
@@ -508,11 +501,7 @@ class WorkbenchServer(ThreadingHTTPServer):
             with _DISPATCH_RUNTIME_LOCK:
                 runtime = getattr(self, "dispatch_runtime", None)
             if runtime is not None:
-                sessions, waves = runtime
-                try:
-                    waves.close()
-                finally:
-                    sessions.shutdown()
+                runtime.shutdown()
 
     def shutdown(self):
         super().shutdown()

@@ -1,5 +1,5 @@
-import { lazy, Suspense, useState, type ReactNode } from "react";
-import type { Overview, Session, Setup, Source } from "@/lib/model";
+import { useState, type ReactNode } from "react";
+import type { Overview, Setup, Source } from "@/lib/model";
 import { overlayDefinition, type Overlay } from "@/lib/overlays";
 import { Dialog, Sheet } from "./ui/overlays";
 import { AssistantPanel, BriefPanel } from "@/components/AssistantPanels";
@@ -11,24 +11,23 @@ import { CategoryForm, ScheduleForm, UnifiedCreatePanel } from "@/components/Boa
 import { Notice } from "@/components/shared";
 import { SetupWizard } from "@/components/SetupWizard";
 
-const SessionTerminal = lazy(() => import("./SessionTerminal"));
 
 interface Props {
   overlay?: Overlay; setOverlay: (overlay?: Overlay) => void; close: () => void;
-  overview?: Overview; setup?: Setup; sessions: Session[]; terminal?: Session; source?: Source;
+  overview?: Overview; setup?: Setup; source?: Source;
   candidateMessage: string; settingsTab: string; createTab: "card" | "schedule"; category: string;
   driveEnabled?: boolean; googleAllowed: boolean;
-  refresh: () => Promise<void>; refreshDispatch: () => Promise<void>; changed: () => Promise<void>;
+  refresh: () => Promise<void>; changed: () => Promise<void>;
   openSettings: (tab?: string) => void; openCandidates: (message?: string) => void; openCard: (id: string) => void;
   schedule: (source: Source) => void; openCreate: (tab: "card" | "schedule") => void;
   setCategory: (category: string) => void; setLocatedSource: (id: string) => void; clearSource: () => void;
 }
 
-export function WorkbenchOverlays({ overlay, setOverlay, close, overview, setup, sessions, terminal, source,
-  candidateMessage, settingsTab, createTab, category, driveEnabled, googleAllowed, refresh, refreshDispatch, changed,
+export function WorkbenchOverlays({ overlay, setOverlay, close, overview, setup, source,
+  candidateMessage, settingsTab, createTab, category, driveEnabled, googleAllowed, refresh, changed,
   openSettings, openCandidates, openCard, schedule, openCreate, setCategory, setLocatedSource, clearSource }: Props) {
   const [setupResume, setSetupResume] = useState<number>();
-  const definition = overlayDefinition(overlay, { overview: !!overview, terminal: !!terminal });
+  const definition = overlayDefinition(overlay, { overview: !!overview });
   if (!overlay || !definition) return null;
 
   const content: Record<Overlay, () => ReactNode> = {
@@ -54,7 +53,6 @@ export function WorkbenchOverlays({ overlay, setOverlay, close, overview, setup,
       done={async () => { setCategory("@all"); await changed(); }} />,
     schedule: () => overview && <ScheduleForm source={source} categories={overview.categories} timeZone={overview.time_zone}
       googleAllowed={googleAllowed} done={changed} />,
-    terminal: () => terminal && <Suspense fallback={<Notice>正在载入终端…</Notice>}><SessionTerminal key={terminal.session_id} session={sessions.find(item => item.session_id === terminal.session_id) || terminal} reload={async () => { await Promise.all([refresh(), refreshDispatch()]); }} /></Suspense>,
     setup: () => <SetupWizard setup={setup} refresh={refresh} initialStep={setupResume}
         openSettings={(tab, resumeStep) => { setSetupResume(resumeStep); openSettings(tab); }} startWith={next => {
         setSetupResume(undefined);

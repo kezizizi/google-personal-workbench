@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, Square, Terminal as TerminalIcon } from "lucide-react";
+import { ChevronDown, Square } from "lucide-react";
 
 import { api } from "@/lib/api";
 import { sessionStates, type Agent, type Project, type Session } from "@/lib/model";
@@ -17,9 +17,9 @@ function cleanSummary(raw?: string) {
     .trim();
 }
 
-export function SessionBoard({ sessions, projects, agents, live, open, terminal, reload }: {
+export function SessionBoard({ sessions, projects, agents, live, open, openSession, reload }: {
   sessions: Session[]; projects: Project[]; agents: Agent[]; live: boolean;
-  open: (id: string) => void; terminal: (session: Session) => void; reload: () => Promise<void>;
+  open: (id: string) => void; openSession: (session: Session) => void; reload: () => Promise<void>;
 }) {
   const [showAll, setShowAll] = useState(false);
   const visible = sessions.filter(row => row.state !== "closed");
@@ -36,7 +36,7 @@ export function SessionBoard({ sessions, projects, agents, live, open, terminal,
     {!visible.length && <div className="rounded-node bg-secondary p-4 text-sm text-slate">还没有活跃助手会话。打开行动卡即可选择步骤派单。</div>}
     {shown.map(session => <SessionTile key={session.session_id} session={session}
       project={projects.find(p => p.id === session.project_id)} agent={agents.find(item => item.name === session.agent || item.id === session.agent)}
-      open={open} terminal={() => terminal(session)} reload={reload} />)}
+      open={open} openSession={() => openSession(session)} reload={reload} />)}
     {rest.length > 0 && <Button variant="secondary" size="sm" className="justify-between" onClick={() => setShowAll(!showAll)}>
       {showAll ? "收起历史空闲会话" : `展开其余 ${Math.min(rest.length, 7)} 个空闲会话`}
       <ChevronDown className={cn("size-4 transition-transform", showAll && "rotate-180")} />
@@ -44,17 +44,16 @@ export function SessionBoard({ sessions, projects, agents, live, open, terminal,
   </section>;
 }
 
-function SessionTile({ session, project, agent, open, terminal, reload }: {
-  session: Session; project?: Project; agent?: Agent; open: (id: string) => void; terminal: () => void; reload: () => Promise<void>;
+function SessionTile({ session, project, agent, open, openSession, reload }: {
+  session: Session; project?: Project; agent?: Agent; open: (id: string) => void; openSession: () => void; reload: () => Promise<void>;
 }) {
   const [prompt, setPrompt] = useState("");
   const toast = useToast();
   const action = useAction();
   const summary = cleanSummary(session.error || session.last_summary);
   const canClose = ["running", "idle", "waiting_input"].includes(session.state);
-  const resumable = !session.orphaned && session.state !== "running" && (
-    (session.mode === "pty" && ["idle", "waiting_input"].includes(session.state)) ||
-    !!(session.native_session_id && agent?.resume_args?.length));
+  const resumable = !session.structured_chat && !session.orphaned && session.mode === "headless"
+    && !canClose && Boolean(session.native_session_id && (agent?.name === "Codex" || agent?.name === "Claude"));
   return <article className="grid gap-3 rounded-node border border-[var(--border-hairline)] bg-secondary p-4">
     <div className="flex flex-wrap items-center gap-2">
       <span className="text-[15px] font-semibold">{session.agent}</span>
@@ -69,7 +68,6 @@ function SessionTile({ session, project, agent, open, terminal, reload }: {
     </div>
     {project && <Button className="w-fit justify-start whitespace-normal text-left" variant="ghost" size="sm" onClick={() => open(project.id)}>{project.name}</Button>}
     {summary && <p className="line-clamp-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate">{summary}</p>}
-    {!!session.artifacts?.length && <Badge tone="sage" className="w-fit">{session.artifacts.length} 个产物</Badge>}
     {action.error && <Notice error>{action.error}</Notice>}
     {resumable && <form className="flex gap-2" onSubmit={event => {
       event.preventDefault();
@@ -82,6 +80,6 @@ function SessionTile({ session, project, agent, open, terminal, reload }: {
       <Input value={prompt} onChange={event => setPrompt(event.target.value)} aria-label="继续反馈" placeholder="在工作台原地发反馈继续…" required />
       <Button type="submit" size="sm" disabled={action.busy || !prompt.trim()}>发送反馈</Button>
     </form>}
-    <Button variant="ghost" size="sm" className="justify-self-end" onClick={terminal}><TerminalIcon className="size-4" />展开终端</Button>
+    {session.structured_chat && project && <Button variant="ghost" size="sm" className="justify-self-end" onClick={openSession}>打开会话</Button>}
   </article>;
 }

@@ -58,7 +58,7 @@
 | `03_daily_briefs/` | 每日简报 |
 | `04_handoff/` | 外部 Agent 结果归档 |
 | `05_dispatch_logs/` | `dispatch_history.jsonl` 与按月的派单日志 |
-| `runtime/` | `sessions/`、`waves/`、`coordinations/`、`wechat-collect/`、`wechat-drive/`、`dispatches/`、`receipt_reconciliation.json`、`assistant-accounts.json`、`endpoint-profiles.json`、`brief-generation.lock` |
+| `runtime/` | `sessions/`、`coordinations/`、`wechat-collect/`、`wechat-drive/`、`dispatches/`、`assistant-accounts.json`、`endpoint-profiles.json`、`brief-generation.lock` |
 
 模板见 `config/*.example.json`；示例卡片见 `1_state/ACTIVE_PROJECTS.sample.json`。配置加载、校验与迁移只在 `workbench/config.py`（缺文件时按 `DEFAULTS` 生成等价空配置，不报错）。
 
@@ -79,7 +79,7 @@
 | :--- | :--- |
 | `GET_ROUTES` / `STREAM_ROUTES` | 精确路径 → 处理函数；`/api/events/stream` 是 SSE |
 | `POST_ROUTES` | 精确路径 → `PostRoute(handler, stage, test_allowed, state_write)` |
-| `GET_PREFIX_ROUTES` / `POST_PREFIX_ROUTES` / `STREAM_PREFIX_ROUTES` | 前缀族：`/api/sessions/`、`/api/waves/`、`/api/wechat/jobs/`、`/api/setup/`、`/ws/` |
+| `GET_PREFIX_ROUTES` / `POST_PREFIX_ROUTES` / `STREAM_PREFIX_ROUTES` | 前缀族：`/api/sessions/`、`/api/wechat/jobs/`、`/api/setup/`、`/ws/` |
 
 `PostRoute.stage` 有三种：空串（普通路由，受 Google 配置检查与隔离测试白名单约束）、`early`（在 Google 校验与测试白名单之前分发：会话/波次、账号、端点档案）、`installation`（安装与设置，请求体上限 64 KiB）。`test_allowed` 决定隔离测试实例是否放行，`state_write` 决定状态写入异常统一映射为 503/500/400。请求处理方法是各 `*_routes.py` 里的 mixin 方法，`WorkbenchHandler` 把它们组合起来。
 
@@ -97,7 +97,7 @@
 | 附件 | `attachments.py`、`attachment_binder.py` | 原路径零拷贝登记与挂卡台账 |
 | Google | `google_oauth.py`、`google_sync.py`、`google_sync_support.py`、`google_health.py`、`google_source_write.py`、`google_card_sync.py`、`google_drive_cards.py`、`google_drive_transfer.py`、`drive_layout.py` | OAuth、Calendar/Tasks/Drive 读写与冲突协调、目录规范 |
 | 微信 | `wechat_collect_runtime.py`、`wechat_jobs.py`、`wechat_pipeline.py`、`wechat_archive.py`、`wechat_landing.py`、`wechat_drive.py`、`wechat_rules.py`、`wechat_collect_query.py`、`wechat_diagnostics.py`、`collect_deadline.py` | 采集轮次与阶段、任务回执、归档、分析、会话规则 |
-| 派单 | `dispatch_routes.py`、`session_manager.py`、`session_process.py`、`pty_backend.py`、`process_tree.py`、`artifact_discovery.py`、`wave_orchestrator.py`、`dispatch_coordination.py`、`dispatch_history.py`、`dispatch_prompt.py`、`dispatch_adapters.py`、`receipt_publication.py`、`orca_dispatch.py`、`ws_protocol.py`、`workbench_mcp.py` | 会话/波次/编排、PTY 与进程树、产物发现、回执去重、通道适配器、Orca 派单、MCP |
+| 派单 | `dispatch_routes.py`、`session_manager.py`、`session_process.py`、`session_process_identity.py`、`process_tree.py`、`execution_directory.py`、`dispatch_coordination.py`、`dispatch_history.py`、`dispatch_prompt.py`、`dispatch_adapters.py`、`orca_dispatch.py`、`ws_protocol.py`、`workbench_mcp.py` | 无界面会话、卡内编排、进程树、Orca 派单、MCP |
 | 助手 | `assistant_chat.py`、`llm_service.py`、`llm_protocol.py`、`assistant_accounts.py`、`endpoint_profiles.py`、`antigravity_credentials.py` | 内置助手会话与工具、LLM 统一入口、账号与端点档案 |
 | 设置/迁移 | `settings_routes.py`、`onboarding.py`、`onboarding_preferences.py`、`config_migration.py`、`migrate_private_model.py`、`agent_catalog.py` | 安装向导、偏好读写、旧配置迁移、助手目录 |
 | 系统 | `system_picker.py` | Windows 原生文件/文件夹选择器与资源管理器定位 |
@@ -112,7 +112,7 @@
 
 ### 4.5 派单运行时
 
-`/api/sessions`、`/api/waves` 走 `dispatch_routes.py`：会话由 `SessionManager` 管理（PTY 与 headless 两种模式，元数据与终端日志落在 `runtime/sessions/<id>/`），波次由 `WaveOrchestrator` 按阶段推进并在每阶段后跑 Steward，多助手编排由 `DispatchCoordination` 负责。`dispatch_adapters.py` 提供通道适配器（`local_cli`、`direct_chat`/`deeplink`、`orca`），`receipt_publication.py` 以 `(session_id, turn_index, receipt_hash)` 去重回写卡片。会话/波次接口契约见 [docs/api-dispatch-v2.md](docs/api-dispatch-v2.md)。
+无界面会话通过 `/api/sessions` 由 `SessionManager` 管理，元数据与进程日志保存在 `runtime/sessions/<id>/`。`DispatchCoordination` 管理卡内多助手编排，Orca 派单走 `/api/dispatch/send`。详见 [派单 API](docs/api-dispatch-v2.md)。
 
 ## 5. 前端结构
 

@@ -147,7 +147,7 @@ A Card Workspace whose Action Card is closed or deleted, with its existing assis
 The local directory where an execution assistant works. Action Cards can share an Execution Directory while each retains its own Card Workspace.
 
 **Dispatch Session** (派单会话):
-A durable conversation with one execution assistant, spanning an initial Dispatch and any follow-up turns. A session dispatched from an Action Card belongs to that card's Card Workspace.
+A durable headless conversation with one execution assistant, spanning an initial Dispatch and any follow-up turns. A session dispatched from an Action Card belongs to that card's Card Workspace.
 
 **Execution Attempt** (执行尝试):
 A Dispatch Session that runs one assignment. Retrying a failed assignment may create a new attempt while retaining the earlier conversation.
@@ -171,7 +171,7 @@ _Avoid_: Lock file, queue slot
 A Dispatch in which the Lead Assistant runs in its own read-only or plan mode and starts nothing until the user approves its plan.
 
 **Settled Outcome**:
-The result derived once a Dispatch Session reaches a terminal state, carrying its summary and Workspace Artifacts. An active session has no settled outcome, so `idle` can never stand in for completion.
+The result derived once a Dispatch Session reaches a terminal state, carrying its summary and any registered Workspace Artifacts. An active session has no settled outcome, so `idle` can never stand in for completion.
 _Avoid_: Session snapshot, raw result
 
 **Workspace Artifact**:

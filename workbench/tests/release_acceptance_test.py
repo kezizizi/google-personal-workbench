@@ -647,7 +647,7 @@ def run(artifact):
             request(selected, "/api/projects/upsert", {"action": "create", "id": "ONBOARDING-SAMPLE",
                     "name": "Portable fixture", "deadline_at": "2030-01-01"})
             generated = request(selected, "/api/llm/generate-prompt", {
-                "project_id": "ONBOARDING-SAMPLE", "agents": ["Codex"], "local": True,
+                "project_id": "ONBOARDING-SAMPLE", "agents": ["Codex"], "local": True, "channel": "orca",
             })
             assert generated["ok"] and generated["mode"] == "fallback" and generated["model_used"] == "", generated
             prompt = generated["prompt"]
@@ -666,8 +666,6 @@ def run(artifact):
             assert saved["_disabled_tasks"] == ["organize"], saved
             assistants = request(selected, "/api/overview?local_only=1")["assistant_agents"]
             assert assistants == ["DeepSeek", "Codex"], assistants
-            request(selected, "/api/dispatch/log", {"project_id": "ONBOARDING-SAMPLE",
-                    "final_prompt": prompt, "sync_drive": False})
             request(selected, "/api/projects/upsert", {"action": "update", "id": "ONBOARDING-SAMPLE",
                     "status": "done", "completed": ["Fixture output"]})
             adopted = request(selected, "/api/wechat/adopt-proposals", {"proposals": [
@@ -685,6 +683,10 @@ def run(artifact):
         finally:
             stop(process, selected, root)
         verify_optional_integrations(root)
+        history = root / "data/05_dispatch_logs/dispatch_history.jsonl"
+        history.parent.mkdir(parents=True, exist_ok=True)
+        history.write_text(json.dumps({"id": "DSP-FIXTURE", "project_id": "ONBOARDING-SAMPLE",
+                                       "channel": "orca", "final_prompt": "Fixture prompt"}) + "\n", encoding="utf-8")
         protected = ["01_state/ACTIVE_PROJECTS.json", "config/onboarding.json",
                      "config/agent_routing.json", "05_dispatch_logs/dispatch_history.jsonl", ".env"]
         if (root / "data/config/credentials.dpapi.json").is_file():

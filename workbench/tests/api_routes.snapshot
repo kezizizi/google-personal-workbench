@@ -24,8 +24,6 @@ GET /api/setup
 GET /api/setup/google-callback
 GET /api/sync/manual/receipts
 GET /api/sync/status
-GET /api/waves
-GET /api/waves/{wave_id}
 GET /api/wechat/archive
 GET /api/wechat/candidates
 GET /api/wechat/collect/status
@@ -42,7 +40,6 @@ POST /api/attachments/upload
 POST /api/brief/refresh
 POST /api/categories/upsert
 POST /api/collect/wechat
-POST /api/dispatch/log
 POST /api/dispatch/send
 POST /api/endpoint-profiles
 POST /api/llm/chat
@@ -57,7 +54,6 @@ POST /api/overview/reconcile
 POST /api/projects/upsert
 POST /api/schedules/create
 POST /api/sessions
-POST /api/sessions/{session_id}/artifacts/attach
 POST /api/sessions/{session_id}/cancel
 POST /api/sessions/{session_id}/close
 POST /api/sessions/{session_id}/continuation
@@ -66,8 +62,6 @@ POST /api/sessions/{session_id}/coordination/approve
 POST /api/sessions/{session_id}/coordination/replan
 POST /api/sessions/{session_id}/coordination/retry
 POST /api/sessions/{session_id}/handoff
-POST /api/sessions/{session_id}/input
-POST /api/sessions/{session_id}/resize
 POST /api/settings/google-preferences
 POST /api/setup/ai
 POST /api/setup/brief
@@ -96,10 +90,6 @@ POST /api/system/pick-files
 POST /api/system/pick-folder
 POST /api/tasks/complete
 POST /api/update
-POST /api/waves
-POST /api/waves/{wave_id}/advance
-POST /api/waves/{wave_id}/cancel
-POST /api/waves/{wave_id}/retry
 POST /api/wechat/adopt-proposals
 POST /api/wechat/analyze-proposals
 POST /api/wechat/analyze/start
@@ -110,4 +100,3 @@ POST /api/wechat/collect/undo-watermark
 POST /api/wechat/drive/folder
 POST /api/wechat/drive/retry
 WS /ws/events
-WS /ws/sessions/{session_id}

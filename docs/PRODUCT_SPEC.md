@@ -18,7 +18,7 @@
 2. **Google 可完全关闭**：关闭后 `Schedule Source` 只保存在本机 `local_schedules.json`，支持完整本地 CRUD 与每日简报读取，不发起任何 Google 网络请求。
 3. **Drive 可独立关闭**：即使 Calendar / Tasks 仍开启，Drive 关闭后所有工作台数据不出用户本机，包括卡片、Markdown、`local_schedules.json`、附件、回填归档与派单日志。
 4. **日后开启 Google 不自动强推旧本地数据**：本地日程保持本地，只有用户显式触发同步时才可推送或拉取，且必须先预览、后确认。
-5. **单人、本地优先、无云端协作**：保留行动卡看板、`Action Graph`、每日简报、`Built-in Assistant` 的 `In-Process Tool` 调用、ConPTY/WS 终端会话、`Wave` / `Steward` 编排、产物发现与微信采集运行态；不做 Gmail、云端多端/多人协作。
+5. **单人、本地优先、无云端协作**：保留行动卡看板、`Action Graph`、每日简报、`Built-in Assistant` 的 `In-Process Tool` 调用、Orca 派单、卡内无界面会话与微信采集运行态；不做 Gmail、云端多端/多人协作。
 
 ---
 
@@ -39,11 +39,7 @@
 | `Agent Catalog` | 执行助手的唯一权威注册表，含规范标识、别名与运行时能力。 |
 | `Dispatch Adapter` | 可插拔执行后端，负责投递 `Dispatch` 并回报状态。 |
 | `Dispatch Session` | 与一个执行助手在一个工作区内的持久会话，覆盖首次 `Dispatch` 及后续轮次。 |
-| `Wave` | 按阶段推进的编排单元，每个阶段经 `Steward` 审核后进入下一阶段。 |
-| `Wave Stage` | `Wave` 中的一批任务，其 `Dispatch Session` 可在上一阶段审核后并发执行。 |
-| `Steward` | 审核 `Wave Stage` 的工人结果与产物，并给出下一阶段交接的角色。 |
-| `Workspace Artifact` | `Dispatch Session` 轮次内，在授权工作区中创建或修改、且不在受保护微信子树内的文件。 |
-| `Dispatch Receipt` | 外部助手或适配器返回的结构化完成/进展回执，被对账到 `Action Card` 或 `Action Graph`。 |
+| `Workspace Artifact` | 由助手报告的派单交付文件。 |
 | `Built-in Assistant` | 工作台自带的 AI 对话面，通过 `In-Process Tool` 读取本地卡片、日程、简报与采集消息。 |
 | `In-Process Tool` | `Built-in Assistant` 在工作台进程内调用的命名能力，路径与权限规则与 UI 一致。 |
 | `Context Fallback` | 模型拒绝工具调用时的降级回答模式，只使用最新简报与采集消息的有界快照。 |
@@ -165,7 +161,7 @@ Drive 关闭后，以下数据只写 `Data Dir`，不读不写 Drive：
    - **从 Google 拉取**：展示远端条数与时间范围，用户确认后合并；本地较新的修改不被旧远端覆盖。
    - **推送卡片状态**（仅 Drive 开启时）：独立动作，不与日程推送捆绑。
 3. 未显式触发前，本地日程保持 `local` 类型，不自动生成 Google 事件/任务。
-4. 推送/拉取必须记录 `Dispatch Receipt` 式结果（成功、跳过、冲突、失败原因），可在 UI 回看。
+4. 推送/拉取必须记录同步结果（成功、跳过、冲突、失败原因），可在 UI 回看。
 5. 冲突策略：`Tombstone` 优先；同 ID 以更新时间较新者为准；无法判定时保留双方并标记待用户选择，禁止静默覆盖。
 
 ---
@@ -183,7 +179,7 @@ Drive 关闭后，以下数据只写 `Data Dir`，不读不写 Drive：
 
 - 步骤节点含标题、状态、负责人、依赖边、可选日程绑定。
 - 步骤完成/阻塞必须回写卡片摘要与下一步。
-- `Dispatch` 可选择部分步骤形成 `Dispatch scope`；回执只更新被选步骤，不覆盖其他步骤。
+- `Dispatch` 可选择部分步骤形成 `Dispatch scope`，并将选定的步骤与内部关系交给助手。
 - 图数据损坏时回退到 `next_actions` / `blockers` 的旧字段投影，不丢卡。
 
 ### 5.3 每日简报
@@ -209,10 +205,7 @@ Drive 关闭后，以下数据只写 `Data Dir`，不读不写 Drive：
 - `MCP Binding`：用户在设置的「本机工具与技能」里给指定助手装载工作台 MCP，使该助手被派单时能直接读卡片、取派单上下文并回写进展。装载只写入 `personal-workbench` 一条服务器，写入前备份，卸载不留残留；配置文件位置与格式随助手而定（Codex 用 TOML，Claude、Gemini、Cursor 用 JSON），检测不到配置目录的助手显示为不可用而不是猜测路径。同一处可按本机真实路径生成一段提示词，一键复制后粘给任意支持 MCP 的助手（含本工作台之外的 CLI 与 IDE），让它自己把同一条服务器接上。
 - `Dispatch Adapter` 至少覆盖：本机 CLI、直接聊天、深链/剪贴板信封；适配器能力必须可探测并显示“可用/不可用/无法确认/未接入”。
 - `Dispatch Session` 持久化会话、工作区、轮次与状态；支持后续追问，不因页面刷新丢失。
-- 终端：原生 ConPTY + WebSocket；会话有明确生命周期、尺寸、退出码与清理；禁止把 shell 输出写入受保护微信子树。
-- `Wave` / `Wave Stage` / `Steward`：阶段串行、阶段内并发；`Steward` 审核工人结果与 `Workspace Artifact` 后才能推进；失败阶段可重试或终止。
-- 产物发现：每轮 `Dispatch Session` 前后对授权工作区做快照 diff，产出 `Workspace Artifact` 列表；受保护子树与重解析点必须排除。
-- `Dispatch Receipt`：结构化回执对账到卡片/图，记录成功、跳过、失败与原因；重复回执幂等。
+- 会话：可从卡片发起无界面执行，通过卡内会话查看结果、追问、交接或结束。工作区路径受保护目录校验。
 
 ### 5.6 微信采集
 
@@ -256,7 +249,7 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 - 简报与助手：`/api/brief/refresh`、`/api/llm/chat`、`/api/llm/chat/history`、`/api/memory`；
 - 微信：`/api/wechat/collect`、`/api/wechat/collect/start`、`/api/wechat/collect/status`、`/api/wechat/collect/undo-watermark`、`/api/wechat/recent-logs`、`/api/wechat/archive`、`/api/wechat/sessions`、`/api/wechat/jobs/<id>`、`/api/wechat/analyze-proposals`、`/api/wechat/analyze/start`、`/api/wechat/adopt-proposals`、`/api/wechat/drive/folder`、`/api/wechat/drive/retry`；
 - 安装/生态：`/api/setup`、`/api/settings`、`/api/setup/google`、`/api/setup/schedule`、`/api/setup/google-preferences`；
-- 派单：`/api/dispatch/*`、`/api/sessions/*`、`/api/waves/*`、`/ws/*`；
+- 派单：`/api/dispatch/*`、`/api/sessions/*`、`/ws/events`；
 - 健康：`/api/health`。
 
 约定：
@@ -275,8 +268,7 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 | `workbench/tests/google_sync_review_test.py` | 三服务开关、Drive 独立关闭、无自动上传、手动同步预览与幂等。 |
 | `workbench/tests/daily_brief_test.py` | 五节稳定、模式/定时/并发、Google OFF 与本地日程读取。 |
 | `workbench/tests/wechat_collect_status_test.py` | `WeChat Collection Run` 阶段、进度、终态、单实例锁、状态 API。 |
-| `workbench/tests/pty_session_test.py` | ConPTY/WS 生命周期、尺寸、退出码、受保护路径与清理。 |
-| `workbench/tests/wave_orchestrator_test.py` | `Wave` 阶段推进、`Steward` 审核、并发、失败重试、产物交接。 |
+| `workbench/tests/headless_session_test.py` | 无界面会话创建、原生续聊、退出与重启恢复。 |
 | `workbench/tests/security_hardening_test.py` | `Trusted Local`、CSRF、Host/Origin、路径穿越、权限边界。 |
 | `workbench/tests/release_acceptance_test.py` | 公开发行包验收：无个人串、模板可启动、本地闭环、端口/数据目录契约。 |
 
@@ -338,7 +330,7 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 ### F. 核心工作流
 
 - `Action Card` + `Action Graph` + 每日简报 + `Built-in Assistant` 工具调用 + `Context Fallback` + `User Memory` 通过端到端测试。
-- ConPTY/WS `Dispatch Session` 可创建、追问、退出、清理；`Wave` / `Wave Stage` / `Steward` 可推进并产出 `Workspace Artifact`。
+- Orca 派单保留启动结果，卡内无界面会话可创建、追问、退出和清理。
 - `WeChat Collection Run` 状态 API 返回阶段、进度、终态与错误；单实例锁生效。
 
 ### G. 回归

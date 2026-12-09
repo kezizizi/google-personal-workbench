@@ -24,3 +24,7 @@ Both modes write back only through workbench tools over MCP.
 ## Consequences
 
 Supersedes ADR-0007 (Waves and ConPTY sessions as a user surface), ADR-0012 and the non-Orca adapters of ADR-0004. Dispatch Receipts, receipt ledgers and artifact discovery are deleted; artifacts are registered by the assistant through a tool.
+
+## v2.0 implementation sequence
+
+Issue #31 removes Waves, clipboard and deeplink dispatch, untracked local CLI dispatch, text receipt reconciliation, automatic artifact discovery, and the Workbench terminal view. Orca launches and current headless conversations remain available until the Built-in Runner work in v2.1. Historical session metadata and dispatch history stay readable.

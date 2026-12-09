@@ -27,9 +27,7 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "default_public": True,
         "selectable_in_settings": True,
         "cli_commands": ["codex"],
-        "pty_command": ["codex", "{prompt}"],
         "structured_chat": True,
-        "resume_args": ["resume", "{native_session_id}", "{prompt}"],
         # ChatGPT-account launchable models. API-only slugs (for example
         # `gpt-6.2-sol`) are intentionally absent: Codex rejects them for a
         # ChatGPT login with HTTP 400 before the turn starts.
@@ -51,8 +49,6 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "default_public": True,
         "selectable_in_settings": True,
         "cli_commands": ["claude"],
-        "pty_command": ["claude", "{prompt}"],
-        "resume_args": ["--resume", "{native_session_id}", "{prompt}"],
         "models": ["sonnet", "opus", "haiku"],
         "default_model": "",
         "efforts": ["low", "medium", "high", "xhigh", "max"],
@@ -121,7 +117,6 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "default_effort": "",
         # `dsh-tui run` accepts --model; the interactive TUI launcher does not.
         "model_args": ["--model", "{model}"],
-        "pty_model_args": [],
         "effort_args": [],
         "capability_brief": "DeepSeek Harness / CLI：适合中文整理、脚本编写、数据分析与高性价比批处理任务。",
     },
@@ -273,17 +268,6 @@ def assistant_to_agent_map() -> Dict[str, str]:
     return mapping
 
 
-def pty_metadata(agent):
-    """Return default terminal launch and native resume templates."""
-    for item in AGENT_CATALOG:
-        if item["name"] == agent:
-            return (
-                list(item.get("pty_command", item["cli_commands"][:1])),
-                list(item.get("resume_args", [])),
-            )
-    return [], []
-
-
 def agent_catalog_entry(agent) -> Dict[str, Any]:
     """Return the catalog entry for any canonical name, alias, or settings key."""
     canonical = canonical_agent_name(agent)
@@ -370,15 +354,15 @@ def resolve_agent_options(agent, model=None, effort=None, *, structured=False):
     return model_text, effort_text
 
 
-def agent_option_args(agent, model="", effort="", *, mode="pty"):
+def agent_option_args(agent, model="", effort=""):
     """Render the assistant's real CLI flags for an explicit choice."""
     item = agent_catalog_entry(agent)
-    if not item or mode not in {"pty", "headless"}:
+    if not item:
         return []
-    model_templates = item.get("pty_model_args" if mode == "pty" else "headless_model_args")
+    model_templates = item.get("headless_model_args")
     if model_templates is None:
         model_templates = item.get("model_args") or []
-    effort_templates = item.get("pty_effort_args" if mode == "pty" else "headless_effort_args")
+    effort_templates = item.get("headless_effort_args")
     if effort_templates is None:
         effort_templates = item.get("effort_args") or []
     args: List[str] = []
@@ -398,14 +382,11 @@ def catalog_for_client() -> List[Dict[str, Any]]:
             "settings_key": item["settings_key"],
             "aliases": list(item["aliases"]),
             "kind": item["kind"],
-            "pty_command": pty_metadata(item["name"])[0],
-            "resume_args": pty_metadata(item["name"])[1],
             "selectable": bool(item.get("selectable_in_settings")),
             "structured_chat": bool(item.get("structured_chat")),
             "structured_model_supported": bool(item.get("structured_model_supported", item.get("model_args"))),
             "models": models,
             "model_efforts": model_efforts,
-            "pty_model_supported": bool(item.get("pty_model_args", item.get("model_args"))),
             "default_model": str(item.get("default_model") or ""),
             "efforts": list(item.get("efforts") or []),
             "default_effort": str(item.get("default_effort") or ""),

@@ -50,8 +50,6 @@ export interface DispatchRecord {
 export interface DispatchStatus {
   state: string;
   warning?: string;
-  output?: string;
-  exit_code?: number | null;
   orca_launch?: { outcome?: { handle?: string }; receipt?: { detail?: string } };
 }
 
@@ -189,7 +187,7 @@ export type SourceConflict = { id: string; field: string; choice: "google" | "wo
   channel?: "drive" | "local_schedule"; confirm_notes?: boolean };
 
 export type DispatchScope = { project_id: string; project_name: string; category: string; workspace_dir: string;
-  agents: string[]; lead_agent: string; channel: "local_cli" | "direct_chat" | "orca"; objective: string;
+  agents: string[]; lead_agent: string; channel: "local_cli" | "orca"; objective: string;
   selected_node_ids: string[]; plan_mode: boolean };
 export type DispatchRequest = DispatchScope & { client_key: string; prompt: string; selected_node_texts: (string | undefined)[];
   selected_skills: string[]; generated_prompt: string };

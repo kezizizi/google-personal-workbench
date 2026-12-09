@@ -196,6 +196,8 @@ class OrcaDispatchTests(unittest.TestCase):
                 status, response = handler.send_json.call_args.args
                 self.assertEqual(status, 200)
                 self.assertEqual(response["model_used"], "mock" if online else "")
+                self.assertNotIn("固定格式回执模板", response["prompt"])
+                self.assertNotIn("[回执｜卡片ID", response["prompt"])
                 self.assertIn("$orchestration", response["prompt"])
                 self.assertIn("获用户批准后再启动执行助手", response["prompt"])
 

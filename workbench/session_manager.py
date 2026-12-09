@@ -7,7 +7,6 @@ import json
 import os
 import queue
 import re
-import shutil
 import signal
 import subprocess
 import threading
@@ -21,23 +20,15 @@ from pathlib import Path
 
 from agent_catalog import (
     CHAT_AGENTS,
-    agent_option_args,
     canonical_agent_name,
-    pty_metadata,
     resolve_agent_options,
 )
-from artifact_discovery import diff_workspace_artifacts, take_workspace_snapshot, validate_workspace
-from assistant_accounts import AssistantAccounts, MANAGED_FLAGS
+from execution_directory import validate_workspace
+from assistant_accounts import AssistantAccounts
 from endpoint_profiles import EndpointProfiles
-from config import DATA_DIR, LOGGER, PORT, TEST_MODE, workbench_now
-from dispatch_adapters import (
-    _resolve_cli_binary,
-    build_local_cli_command,
-    structured_chat_command,
-    parse_dispatch_receipt,
-    reconcile_dispatch_receipt,
-)
-from pty_backend import PtyProcess, process_identity, stop_recovered_process, terminate_windows_tree
+from config import DATA_DIR, LOGGER, TEST_MODE, workbench_now
+from dispatch_adapters import _resolve_cli_binary
+from session_process_identity import stop_recovered_process, terminate_windows_tree
 from storage import atomic_write_json, load_json
 from session_process import SessionProcess
 
@@ -64,19 +55,12 @@ _TUI_HINT = re.compile(
     r"|(?:enter|return|⏎|↵)[^\n]{0,20}(?:send|submit|newline)"
     r")"
 )
-_WAITING = re.compile(
-    r"(?:\[(?:y/n|yes/no)\]|\((?:y/n|yes/no)\)|press\s+enter\b[^\n]*"
-    r"|(?:waiting for input|input required|approval required)"
-    r"|(?:enter|type|provide)\b[^\n]*:)[\s?：:>]*\Z",
-    re.IGNORECASE,
-)
 _NATIVE_ID = re.compile(
     r"""(?mi)(?:^\s*(?:native[ _-])?session[ _-]?id\s*[:=]\s*["']?"""
     r"""|"(?:native_session_id|session_id|thread_id)"\s*:\s*")"""
     r"""([\w][\w.-]{0,127})(?=["'\s,}]|$)""",
     re.ASCII,
 )
-_RECEIPT = re.compile(r"(?m)^\s*\[回执[｜|][^\]\n]*\][^\n]*\n")
 _PLAN_REQUEST = "Stay in plan mode. Propose a plan and wait for approval before taking actions."
 _NPM_TARGET = re.compile(r'"%dp0%[\\/]?(node_modules[\\/][^"\r\n]+\.(?:exe|js|cjs|mjs))"\s+%\*', re.I)
 
@@ -184,7 +168,7 @@ def _load_dsh_credential_refs(env):
 
 
 def _clean_summary(output):
-    """Turn raw PTY bytes into a readable summary without TUI chrome noise.
+    """Turn raw process output into a readable summary without TUI chrome noise.
 
     ANSI is already removed by `_clean_output`; this pass additionally drops
     box-drawing frames, collapses repeated blank lines, removes a repeated
@@ -297,32 +281,26 @@ class DispatchSession:
     meta: dict
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     run: _Run | None = field(default=None, repr=False)
-    baseline: dict = field(default_factory=dict, repr=False)
     env: dict | None = field(default=None, repr=False)
     prompt: str = field(default="", repr=False)
-    last_output: float = field(default_factory=time.monotonic, repr=False)
 
     @property
     def log(self):
-        return self.directory / "pty.log"
+        legacy = self.directory / "pty.log"
+        return legacy if legacy.is_file() else self.directory / "process.log"
 
 
 @dataclass
 class _Run:
-    process: PtyProcess | subprocess.Popen
-    pty: bool
+    process: subprocess.Popen
     interrupted: bool = False
     finished: threading.Event = field(default_factory=threading.Event)
-    input_lock: threading.Lock = field(default_factory=threading.Lock)
-    terminal_inputs: queue.Queue | None = None
 
     def exit_code(self):
-        return self.process.exit_code() if self.pty else self.process.poll()
+        return self.process.poll()
 
     def stop(self):
-        if self.pty:
-            self.process.terminate()
-        elif os.name != "nt":
+        if os.name != "nt":
             try:
                 os.killpg(self.process.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -336,7 +314,7 @@ class _Run:
 
 
 def settled_outcome(session):
-    """Interpret one settled Dispatch Session state as a worker or Steward outcome.
+    """Interpret one settled Dispatch Session state as a worker outcome.
 
     Return None while the session is still active, so an advisory `idle`
     state can never pass for completion. Absolute artifact paths and the
@@ -353,13 +331,18 @@ def settled_outcome(session):
             item["absolute_path"] = str((workspace / item["path"]).resolve(strict=False))
         artifacts.append(item)
     isolated = bool(session.get("isolate_worktree"))
+    merge_status = "not_isolated"
+    if isolated and "artifacts" in session:
+        merge_status = "pending_merge" if artifacts else "no_changes"
+    elif isolated:
+        merge_status = "unknown"
     return {
         **{key: session[key] for key in ("session_id", "agent", "state", "last_summary",
-                                         "receipts", "error", "workspace_dir")},
+                                         "error", "workspace_dir")},
         "artifacts": artifacts,
         "source_workspace_dir": session.get("source_workspace_dir") or str(workspace),
         "worktree_dir": str(workspace) if isolated else None,
-        "merge_status": ("pending_merge" if artifacts else "no_changes") if isolated else "not_isolated",
+        "merge_status": merge_status,
     }
 
 
@@ -370,11 +353,8 @@ class SessionManager(SessionProcess):
     workspace and trusted executable configuration.
     """
 
-    def __init__(self, data_dir=None, *, idle_after=2.0, allow_test_processes=False):
-        if idle_after <= 0:
-            raise ValueError("idle_after must be positive")
+    def __init__(self, data_dir=None, *, allow_test_processes=False):
         self.root = Path(DATA_DIR if data_dir is None else data_dir) / "runtime" / "sessions"
-        self.idle_after = idle_after
         self._allow_test_processes = allow_test_processes
         self._lock = threading.Lock()
         self._closed = threading.Event()
@@ -435,7 +415,6 @@ class SessionManager(SessionProcess):
         affected = [[row["session_id"], row["turn_index"]]
                     for row in self.list_sessions()
                     if row["agent"] == agent and (row["state"] in _ACTIVE or row.get("orphaned"))]
-        affected.extend([key, 0] for key in self.accounts.direct_runs(agent))
         before = self.accounts.active(agent)
         slot = self.accounts.antigravity_slot() if agent == "Antigravity" else None
         # The confirmation is bound to the native slot too: a login that changed
@@ -454,11 +433,8 @@ class SessionManager(SessionProcess):
                 identity = status["identity"]
             else:
                 identity = ""
-            for session_id, turn in affected:
-                if turn == 0:
-                    self.accounts.stop_direct_run(session_id)
-                else:
-                    self.stop_session_for_retry(session_id)
+            for session_id, _ in affected:
+                self.stop_session_for_retry(session_id)
             if agent == "Codex":
                 self.accounts.activate(account, identity)
             else:
@@ -482,18 +458,14 @@ class SessionManager(SessionProcess):
         affected = [[row["session_id"], row["turn_index"]]
                     for row in self.list_sessions()
                     if row["agent"] == "DeepSeek" and (row["state"] in _ACTIVE or row.get("orphaned"))]
-        affected.extend([key, 0] for key in self.accounts.direct_runs("DeepSeek"))
         before = self.endpoints.active()
         preview = {"agent": "DeepSeek", "active": before, "account": profile,
                    "affected": affected, "slot_digest": "", "slot_source": ""}
         if confirmed != preview:
             return {"switched": False, **preview}
         if before != profile:
-            for session_id, turn in affected:
-                if turn == 0:
-                    self.accounts.stop_direct_run(session_id)
-                else:
-                    self.stop_session_for_retry(session_id)
+            for session_id, _ in affected:
+                self.stop_session_for_retry(session_id)
             self.endpoints.set_active(profile)
         return {"switched": True, **preview, "active": profile}
 
@@ -526,7 +498,7 @@ class SessionManager(SessionProcess):
                         )
                         self._save(session)
                     else:
-                        self._observe(session, artifacts=False)
+                        self._observe(session)
                         self._finish(session, "interrupted", error="Workbench restarted")
                 self._sessions[session_id] = session
             except Exception as exc:
@@ -574,7 +546,7 @@ class SessionManager(SessionProcess):
             return session.meta.get("scope_context")
 
     def get_settled_outcome(self, session_id):
-        """Return a terminal worker/Steward outcome, or None while it runs.
+        """Return a terminal worker outcome, or None while it runs.
 
         `idle` is advisory, so a caller waits for a settled state instead of
         reading raw Dispatch Session state.
@@ -586,7 +558,7 @@ class SessionManager(SessionProcess):
         """Describe a worker whose session never launched."""
         return {
             "session_id": None, "agent": agent, "state": "failed", "last_summary": "",
-            "artifacts": [], "receipts": {}, "error": error,
+            "artifacts": [], "error": error,
             "workspace_dir": workspace_dir, "source_workspace_dir": workspace_dir,
             "worktree_dir": None, "merge_status": "not_started",
         }
@@ -612,11 +584,7 @@ class SessionManager(SessionProcess):
 
     @contextmanager
     def subscribe_events(self, session_id=None, *, event_types=None):
-        """Yield a thread-safe event queue, optionally filtered to one session.
-
-        Subscribe before replaying output. Output events carry their starting
-        byte offset so clients can discard overlap with the replay.
-        """
+        """Yield a thread-safe event queue, optionally filtered to one session."""
         if session_id is not None:
             self._find(session_id)
         events = queue.Queue(maxsize=512)
@@ -658,7 +626,7 @@ class SessionManager(SessionProcess):
             return 0, b""
 
     def replay_log(self, session_id, max_bytes=65536):
-        """Return (starting byte offset, raw bytes) for a reconnecting client."""
+        """Return the log tail and its starting byte offset."""
         if max_bytes < 0:
             raise ValueError("max_bytes must be nonnegative")
         session = self._find(session_id)
@@ -673,7 +641,7 @@ class SessionManager(SessionProcess):
         with session.lock:
             turns = copy.deepcopy(session.meta.get("conversation", []))
             if turns and session.meta["state"] in _ACTIVE:
-                _, current = self._read_tail(session, 128 * 1024, session.meta.get("turn_log_offset", 0))
+                _, current = self._read_tail(session, _LOG_TAIL_SIZE, session.meta.get("turn_log_offset", 0))
                 turns[-1]["reply"], _, _, turns[-1]["updates"] = _chat_output(current, session.meta["agent"])
             return turns
 
@@ -685,7 +653,7 @@ class SessionManager(SessionProcess):
         if self._closed.is_set():
             raise RuntimeError("Dispatch is shutting down")
         if TEST_MODE and not self._allow_test_processes:
-            raise PermissionError("Test mode disables local CLI dispatch")
+            raise PermissionError("Test mode disables headless session launches")
 
     @staticmethod
     def _isolate(workspace, session_id):
@@ -698,12 +666,13 @@ class SessionManager(SessionProcess):
             subprocess.run(
                 ["git", "-C", str(workspace), "worktree", "add", "--detach", str(target), "HEAD"],
                 check=True, capture_output=True, timeout=60,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except subprocess.SubprocessError as exc:
             raise ValueError("无法建立独立 Git 工作树，请检查仓库和提交状态。") from exc
         return target.resolve(strict=True)
 
-    def start_session(self, agent, workspace_dir, prompt="", *, argv=None, mode="pty",
+    def start_session(self, agent, workspace_dir, prompt="", *, argv=None, mode="headless",
                       isolate_worktree=False, resume_argv=None, plan_mode=False,
                       plan_args=(), env=None, project_id=None, node_ids=(),
                       model=None, effort=None, conversation=False, coordination_id=None,
@@ -717,8 +686,8 @@ class SessionManager(SessionProcess):
         assistant configuration untouched.
         """
         self._check_launch_allowed()
-        if mode not in {"pty", "headless"}:
-            raise ValueError("mode must be pty or headless")
+        if mode != "headless":
+            raise ValueError("Only headless sessions are supported")
         for args in (argv, resume_argv, plan_args):
             if args is not None and (not isinstance(args, (list, tuple))
                                      or any(not isinstance(arg, str) for arg in args)):
@@ -735,32 +704,14 @@ class SessionManager(SessionProcess):
                                                   custom=argv is not None, cached=True)
             session_id = uuid.uuid4().hex
             session_dir = self.root / session_id
-            launch_args = []
             if argv is None:
-                command, resume_args = pty_metadata(agent)
-                executable = shutil.which(command[0]) if command and mode == "pty" else None
-                if not executable:
-                    _, executable = _resolve_cli_binary(agent, structured=conversation)
+                _, executable = _resolve_cli_binary(agent, structured=conversation)
                 if not executable:
                     if conversation:
                         raise ValueError(f"找不到 {agent} 的本地程序，请检查安装。")
                     raise FileNotFoundError(f"No executable for {agent}")
                 argv = [executable]
-                use_adapter = mode == "headless"
-                if mode == "pty":
-                    launch_args = agent_option_args(agent, model, effort, mode="pty")
-                    inserted_flags = False
-                    for arg in command[1:]:
-                        if arg == "{prompt}" and not inserted_flags:
-                            argv.extend(launch_args)
-                            inserted_flags = True
-                        if arg == "{prompt}" and not (prompt or plan_mode):
-                            continue
-                        argv.append(arg)
-                    if not inserted_flags:
-                        argv.extend(launch_args)
-                    if resume_args and resume_argv is None:
-                        resume_argv = [executable, *launch_args, *resume_args]
+                use_adapter = True
             else:
                 if not argv:
                     raise ValueError("argv must contain an executable")
@@ -772,9 +723,9 @@ class SessionManager(SessionProcess):
                 "project_id": project_id, "node_ids": list(node_ids),
                 "isolate_worktree": isolate_worktree, "state": "running",
                 "turn_index": 0, "created_at": _now(), "native_session_id": None,
-                "receipts": {}, "artifacts": [], "argv": list(argv),
+                "argv": list(argv),
                 "resume_argv": list(resume_argv or ()), "plan_args": list(plan_args),
-                "launch_args": list(launch_args), "model": model, "effort": effort,
+                "model": model, "effort": effort,
                 "assistant_account": account,
                 "closed": False, "use_adapter": use_adapter, "last_summary": "",
                 "turn_log_offset": 0,
@@ -801,16 +752,8 @@ class SessionManager(SessionProcess):
                 self._launch(session, resume=False)
                 return self._session_snapshot(session)
 
-
-    @staticmethod
-    def _live_pty(session):
-        run = session.run
-        if run is None or not run.pty or run.interrupted or run.finished.is_set() or run.exit_code() is not None:
-            raise RuntimeError("Dispatch session has no live terminal")
-        return run
-
     def close_session(self, session_id):
-        """Terminate a session's live PTY and hide it from the active board.
+        """Terminate a session's live process and hide it from the active board.
 
         The closed state is terminal and idempotent. A process that cannot be
         stopped keeps its saved PID/orphan marker so cancel can retry, but the
