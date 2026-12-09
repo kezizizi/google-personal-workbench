@@ -15,7 +15,7 @@ import urllib.parse
 from typing import Any, Dict, Optional
 
 from config import LOGGER
-from store import Actor, InvalidInput, Store, StoreError
+from store import Actor, InvalidInput, Store, StoreError, default_store
 
 _STORE_LOCK = threading.Lock()
 
@@ -27,7 +27,7 @@ def store_runtime(http_server) -> Store:
     """The one Store for this server; its ChangeFeed feeds the live event streams."""
     with _STORE_LOCK:
         if not hasattr(http_server, "store"):
-            http_server.store = Store()
+            http_server.store = default_store()
         return http_server.store
 
 

@@ -10,8 +10,6 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from config import (
-    PROJECTS_JSON,
-    STATE_LOCK,
     TEST_MODE,
     get_gdrive_bin,
     owner_name,
@@ -26,25 +24,20 @@ from google_sync import (
 from google_card_sync import stage_card_source_write
 from storage import (
     format_structured_notes,
-    get_categories,
-    load_json,
     map_source_to_category,
     parse_structured_notes,
-    record_project_deletion,
 )
 from action_graph import apply_card_graph_edit, create_card_graph, initialize_card_graph
 from google_oauth import linked as google_oauth_linked
-from import_sources import import_source_key, load_import_source_progress
+from import_sources import import_source_key
 from local_schedules import (
     _normalize_iso_datetime,
-    _write_project_state,
     detach_legacy_schedule,
-    load_local_schedules,
     normalize_local_schedule,
     schedule_notes,
-    write_schedule_and_projects,
 )
 from schedule_sources import _mark_calendar_binding_deleted, delete_google_source, remove_cached_google_source
+from store import Actor, default_store
 import workbench_runtime
 
 
@@ -62,16 +55,15 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
     sync_due_pending = False
     sync_time_pending = False
     sync_location_pending = False
-    saved_project_copy: Optional[Dict[str, Any]] = None
     deleted_id: Optional[str] = None
     deleted_remote = None
-    local_items = previous_local_items = None
-    updated_at = ""
-    with STATE_LOCK:
-        doc = load_json(PROJECTS_JSON)
-        categories = get_categories(doc)
-        doc["categories"] = categories
-        projects = doc.setdefault("projects", [])
+    if actor == "agent":
+        writer = Actor(kind="assistant", name="内置助手" if local_only else "未标识助手",
+                       source="assistant" if local_only else "projects/upsert")
+    else:
+        writer = Actor(source="projects/upsert")
+    with default_store().edit_card_workspace(writer) as edit:
+        projects = edit.cards
 
         if action == "create_from_source":
             if local_only:
@@ -101,7 +93,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                     "ok": True,
                     "id": existing["id"],
                     "already_exists": True,
-                    "project": json.loads(json.dumps(existing, ensure_ascii=False)),
+                    "project": existing,
                 })
 
             raw_notes = (body.get("notes") or "").strip()
@@ -112,7 +104,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
             location = (body.get("location") or "").strip()
             local = None
             if is_local:
-                local = next((item for item in load_local_schedules()
+                local = next((item for item in edit.calendar_entries()
                               if item.get("id") == item_id and item.get("kind") == kind
                               and item.get("status") not in {"done", "archived", "deprecated"}), None)
                 if local is None:
@@ -129,7 +121,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
             new_item = {
                 "id": pid,
                 "category": (body.get("category") or "").strip() or map_source_to_category(
-                    source_name, categories, container_id=container_id, kind=kind),
+                    source_name, edit.categories, container_id=container_id, kind=kind),
                 "name": summary,
                 "status": (body.get("status") or "in_progress"),
                 "background": str(body.get("background") or parsed["background"]),
@@ -156,7 +148,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                 "provenance": "本地日程" if is_local else f"{'Google 日历' if kind == 'event' else 'Google Tasks'}·{source_name}",
             }
             source_key = import_source_key(kind, item_id, container_id, is_local)
-            for operation, entry in load_import_source_progress().items():
+            for operation, entry in edit.source_progress().items():
                 if entry["source_id"] == source_key and (
                         entry.get("sync_state") != "remote_unknown" or entry.get("locally_applied")):
                     completed = new_item["completed"]
@@ -169,14 +161,11 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                 new_item["deadline_at"] = due_at
                 new_item["linked_source"]["deadline_at"] = due_at
             initialize_card_graph(new_item)
-            projects.insert(0, new_item)
-            saved_project_copy = json.loads(json.dumps(new_item, ensure_ascii=False))
+            edit.insert_card(new_item)
         elif action == "create":
-            existing = next((project for project in projects if project.get("id") == pid), None)
+            existing = edit.find_card(pid)
             if existing:
                 return (200, {"ok": True, "id": pid, "project": existing})
-            if isinstance(doc.get("deleted_projects"), dict):
-                doc["deleted_projects"].pop(pid, None)
             ws_dir = str(body.get("workspace_dir") or "").strip()
             lp_val = str(body.get("local_file_path") or ws_dir).strip()
             new_item = {
@@ -216,20 +205,15 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                 new_item["local_schedule"] = {
                     "kind": str(body.get("schedule_kind") or "event")[:20],
                     "start_at": start, "end_at": end, "location": ""}
-                previous_local_items = load_local_schedules()
-                local_items = [dict(item) for item in previous_local_items]
-                if not detach_legacy_schedule(new_item, local_items):
-                    local_items = None
+                detach_legacy_schedule(new_item, edit.calendar_entries())
             create_card_graph(new_item, body)
-            projects.insert(0, new_item)
-            saved_project_copy = json.loads(json.dumps(new_item, ensure_ascii=False))
+            edit.insert_card(new_item, clear_deletion=True)
         else:
-            target = next((p for p in projects if p.get("id") == pid), None)
+            target = edit.find_card(pid)
             if not target:
                 if action == "delete":
-                    record_project_deletion(doc, pid)
-                    doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-                    _write_project_state(doc)
+                    edit.remove_card(pid, remember_deletion=True)
+                    edit.commit(pid, deleted=True)
                     return (200, {"ok": True, "id": pid, "deleted_id": pid})
                 return (404, {"error": f"Project not found: {pid}"})
             before = json.loads(json.dumps(target))
@@ -263,10 +247,8 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                             if kind == "event":
                                 _mark_calendar_binding_deleted(projects, item_id, container_id)
                             deleted_remote = kind, item_id, container_id
-                projects[:] = [p for p in projects if p.get("id") != pid]
+                edit.remove_card(pid, remember_deletion=not target.get("local_card_only"))
                 deleted_id = pid
-                if not target.get("local_card_only"):
-                    record_project_deletion(doc, pid)
             else:
                 if "name" in body and body["name"]:
                     target["name"] = body["name"].strip()
@@ -375,14 +357,10 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                             sync_source_target["linked_source"]["sync_location_pending"] = True
                     if ls.get("local"):
                         sync_source_target = None
-                        local_items = load_local_schedules()
-                        local = next((item for item in local_items
+                        local = next((item for item in edit.calendar_entries()
                                       if item.get("id") == ls.get("item_id")
                                       and item.get("kind") == ls.get("kind")), None)
-                        if local is None:
-                            local_items = None
-                        else:
-                            previous_local_items = [dict(item) for item in local_items]
+                        if local is not None:
                             for key in ("name", "category", "background", "goal", "status"):
                                 if key in body:
                                     local[key] = target.get(key, "")
@@ -412,14 +390,9 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                                     start_at=local["start_at"], end_at=local["end_at"], location=ls["location"])
                             if ls["kind"] == "task":
                                 target["deadline_at"] = ls["deadline_at"] = local["deadline_at"]
-                saved_project_copy = json.loads(json.dumps(target, ensure_ascii=False))
 
-        updated_at = workbench_now().isoformat(timespec="seconds")
-        doc["updated_at"] = updated_at
-        if local_items is not None:
-            write_schedule_and_projects(local_items, previous_local_items, doc)
-        else:
-            _write_project_state(doc)
+        updated_at = edit.commit(pid, deleted=deleted_id is not None)
+        saved_project_copy = edit.find_card(pid)
 
     if deleted_remote:
         remove_cached_google_source(*deleted_remote)
