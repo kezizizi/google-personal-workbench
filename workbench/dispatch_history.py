@@ -6,12 +6,14 @@ import threading
 from typing import Any, Dict, List, Optional
 
 from config import DISPATCH_LOGS_DIR, workbench_now
+from dispatch_grants import redact_grant_tokens
 import workbench_runtime
 
 _DISPATCH_LOG_LOCK = threading.Lock()
 
 
 def record_dispatch_history(entry: Dict[str, Any]) -> Dict[str, Any]:
+    entry = redact_grant_tokens(entry)
     DISPATCH_LOGS_DIR.mkdir(parents=True, exist_ok=True)
     now = workbench_now()
     gen_p = str(entry.get("generated_prompt") or "")
@@ -45,6 +47,9 @@ def record_dispatch_history(entry: Dict[str, Any]) -> Dict[str, Any]:
     }
     if rec["channel"] == "orca":
         rec["orca"] = entry.get("orca") or {}
+        transport = entry.get("transport_prompt")
+        if transport and transport != fin_p:
+            rec["transport_prompt"] = transport
 
     with _DISPATCH_LOG_LOCK:
         destination = DISPATCH_LOGS_DIR
@@ -92,12 +97,12 @@ def draft_record(body):
     brief = brief if isinstance(brief, dict) else {}
     validation = body.get("validation")
     generated = body.get("generated_prompt")
-    return {
+    return redact_grant_tokens({
         "brief": brief,
         "validation": validation if isinstance(validation, dict) else {},
         "recommended_agents": brief.get("recommended_agents") or [],
         "generated_prompt": generated if isinstance(generated, str) else "",
-    }
+    })
 
 
 def dispatch_records(project_id, sessions, coordination=None):

@@ -1,4 +1,3 @@
-import { McpBindings } from "./McpBindings";
 import type { Report, SettingsResult } from "@/lib/apiTypes";
 import { useEffect, useState } from "react";
 import { CheckCircle2, CircleAlert, Plus, Trash2 } from "lucide-react";
@@ -239,8 +238,6 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
           <Button disabled={action.busy} onClick={() => void saveSetting(() => api.detectAgents(), undefined, true)}>检测本机助手</Button>
         </div>
         <SkillInstaller />
-        <Separator />
-        <McpBindings />
       </>}
       {tab === "time" && <>
         <Field label="时区"><Select value={timezone} onChange={event => setTimezone(event.target.value)}>

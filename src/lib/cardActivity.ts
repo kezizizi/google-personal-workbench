@@ -6,7 +6,7 @@ const fieldNames: Record<string, string> = {
   progress: "进展", due_at: "截止日期", next_actions: "下一步", blockers: "卡点",
 };
 const sourceNames: Record<string, string> = {
-  inbox: "收件箱", "projects/upsert": "行动卡页面", assistant: "内置助手", api: "接口", ui: "界面", mcp: "助手回写", "category-delete": "删除分类",
+  inbox: "收件箱", "projects/upsert": "行动卡页面", assistant: "内置助手", api: "接口", ui: "界面", mcp: "助手回写", tools: "助手工具", "category-delete": "删除分类",
 };
 const stepFieldNames: Record<string, string> = { text: "内容", status: "状态", blocker: "卡点", owner: "负责人" };
 
@@ -43,6 +43,10 @@ function what(entry: ActivityEntry): Pick<ActivityView, "what" | "reason"> {
   if (entity === "verification") {
     if (action === "proposed") return { what: `提交待核验：${entry.summary || "进展"}` };
     if (action === "returned") return { what: `退回待核验：${entry.summary || "进展"}`, reason: entry.reason ? `原因：${entry.reason}` : "未写原因" };
+  }
+  if (entity === "dispatch") {
+    if (action === "asked") return { what: `助手提问：${text(entry.question) || "（无内容）"}` };
+    if (action === "ended") return { what: `助手结束了派单${text(entry.summary) ? `：${text(entry.summary)}` : ""}` };
   }
   if (entity === "step") {
     const after = entry.changes.text?.after ?? entry.changes.text?.before;

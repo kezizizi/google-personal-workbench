@@ -56,9 +56,7 @@ from llm_protocol import (
 )
 from dispatch_prompt import (
     build_scoped_dispatch_context,
-    dispatch_mcp_installed,
     dispatch_skill_lines,
-    dispatch_writeback,
     prefilter_skills,
 )
 import workbench_runtime

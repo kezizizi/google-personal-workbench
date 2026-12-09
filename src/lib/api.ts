@@ -4,7 +4,7 @@ import type { DetectedAgent, InstallResult } from "./setup";
 import type {
   AiSettings, Analysis, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
   Coordination, DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
-  ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, McpBindingRow, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
+  ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
   ProjectUpdate, Report, Runs, ScheduleValues, SessionRequest,
   SettingsResult, Snapshot, SwitchPreview, SwitchResult, Turn,
   UpdateResult,
@@ -123,8 +123,6 @@ export const api = {
   installWechatCollector: (signal?: AbortSignal) => apiPost<InstallResult>("/api/setup/install-wechat-collector", undefined, signal),
   saveCredential: (body: { provider: string; key: string; builtin_model: string; custom_api: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/setup/credential", body, signal),
   checkUpdate: (body?: { stage?: boolean }, signal?: AbortSignal) => apiPost<UpdateResult>("/api/update", body, signal),
-  mcpBindings: (signal?: AbortSignal) => apiGet<{ server?: { name: string; command?: string }; bindings?: McpBindingRow[]; unsupported?: string[]; prompt?: string }>("/api/mcp/bindings", signal),
-  saveMcpBinding: (body: { agent: string; enabled: boolean }, signal?: AbortSignal) => apiPost<{ binding: McpBindingRow }>("/api/mcp/bindings", body, signal),
   legacyReport: (signal?: AbortSignal) => apiGet<Report>("/api/migration/legacy", signal),
   migrateLegacy: (body: { dry_run: boolean }, signal?: AbortSignal) => apiPost<Report>("/api/migration/legacy", body, signal),
   dispatchAdapters: (signal?: AbortSignal) => apiGet<Adapters>("/api/dispatch/adapters", signal),

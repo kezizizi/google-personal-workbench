@@ -52,7 +52,7 @@ from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK
 from local_schedules import CompoundStateWriteError, _write_state_steps, normalize_local_schedule
 from store_db import DB_NAME, Change, Database, StoreDataError, forget, get_database
 
-ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate", "verification")
+ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate", "verification", "dispatch")
 ACTOR_KINDS = ("user", "assistant", "candidate", "system")
 CARD_STATUSES = ("pending", "in_progress", "blocked", "needs_verification", "done", "archived", "deprecated")
 ENTRY_KINDS = {"event": "event", "todo": "task"}
@@ -1549,6 +1549,17 @@ class Store:
         return result
 
     # ------------------------------------------------------------ 卡片动态
+
+    def record_dispatch_event(self, card_id: str, dispatch_id: str, action: str, actor: Actor,
+                              extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """把派单里的一次事件（助手提问、结束派单等）记入卡片动态；不改任何业务数据。"""
+        with STATE_LOCK:
+            if self._db.load_card(card_id) is None:
+                raise NotFound("行动卡不存在")
+            entry = self._entry(entity="dispatch", record_id=dispatch_id, card_id=card_id, action=action,
+                                before=None, after=None, actor=actor, extra=extra)
+            self._apply(None, None, None, (), lambda changes: [entry], assign_revisions=False)
+        return entry
 
     def list_activity(self, *, card_id: Optional[str] = None, entity: Optional[str] = None,
                       entity_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:

@@ -5,11 +5,13 @@ import re
 
 import collect_deadline
 from agent_catalog import canonical_agent_name
-from config import AGENT_CAPABILITY_BRIEF
-from dispatch_prompt import dispatch_skill_lines, dispatch_writeback
+from config import AGENT_CAPABILITY_BRIEF, PORT
+from dispatch_grants import GRANT_PLACEHOLDER, grant_prompt_block
+from dispatch_prompt import dispatch_skill_lines
 from wechat_diagnostics import redact_error
 
 MODEL_BUDGET_SECONDS = 15
+TOOLS_HEADING = "四、执行目录、工具与回写、权限"
 _PATH = re.compile(
     r"(?:[a-z][a-z0-9+.-]*://|(?<!\w)[a-z]:[/\\]|(?<!\w)[~/\\]+|"
     r"(?<!\w)\.{1,2}[/\\]|[\w.-]+[/\\])[\w.~/\\:%@+?=&-]+"
@@ -75,7 +77,7 @@ def text_suggestion(value, context, *, limit=800):
 
 
 def build_brief(project, scope, agents, lead, objective, attachments, skills, channel, plan_mode,
-                installed, preferences, excerpts, history, enabled_agents):
+                preferences, excerpts, history, enabled_agents):
     nodes = scope["nodes"]
     owned = {agent: [node["text"] for node in nodes if node["owner"] == "agent"
                      and agent in {canonical_agent_name(name) for name in node.get("agents", [])}]
@@ -105,9 +107,8 @@ def build_brief(project, scope, agents, lead, objective, attachments, skills, ch
         "workspace_dir": project.get("workspace_dir") or "", "attachments": attachments,
         "permission": ("对外发送、付款、正式提交须先经用户确认。"
                        + (" 先做 Plan，人工审批通过后再正式执行。获批前仅做只读核查。" if plan_mode else "")),
-        "writeback": dispatch_writeback(channel, project["id"], lead, scope, installed)
-        or ("通过 Orca 派单原会话向用户回报结论、交付物和卡点。" if channel == "orca"
-            else "在当前会话回报结论、交付物和卡点，由用户核验。"),
+        "writeback": orca_writeback() if channel == "orca"
+        else "在当前会话回报结论、交付物和卡点，由用户核验。",
         "members": {agent: AGENT_CAPABILITY_BRIEF.get(agent, "") for agent in agents},
         "preferences": preferences,
         "fields": {"task_wording": objective, "selected_skills": skills, "assignments": assignments},
@@ -168,6 +169,10 @@ def refine_brief(brief, call_model, candidates, manual, outside_scope=()):
     return used, validation, notice
 
 
+def orca_writeback():
+    return grant_prompt_block(GRANT_PLACEHOLDER, PORT)
+
+
 def render_brief(brief, skill_catalog):
     fields, scope = brief["fields"], brief["scope"]
     steps = [
@@ -193,7 +198,7 @@ def render_brief(brief, skill_catalog):
         + "\n步骤间内部关系：" + (scope.get("relations_text") or "无")
         + "\n我负责的步骤（助手不得代做）：" + ("；".join(node["text"] for node in brief["user_steps"]) or "无")
         + ("\n补充交付要求：" + fields["task_wording"] if fields["task_wording"] else ""),
-        f"四、执行目录、工具与回写、权限\n- 执行目录：{brief['workspace_dir'] or '未设置'}"
+        f"{TOOLS_HEADING}\n- 执行目录：{brief['workspace_dir'] or '未设置'}"
         f"\n- 工具与回写：{brief['writeback']}\n- 权限：{brief['permission']}",
         "五、参考原件与附件路径\n" + ("\n".join(
             f"- {item['filename']} {item['local_path']} {item.get('chat', '')} {item.get('time', '')}".rstrip()

@@ -360,14 +360,8 @@ PACKAGED_INSTALL = APP_DIR.name.lower() == "app" and (APP_DIR / "VERSION").is_fi
 RUNTIME_PROFILE = "public"
 INSTALL_DIR = APP_DIR.parent if PACKAGED_INSTALL else APP_DIR
 INSTALL_DATA = INSTALL_DIR / "data"
-MCP_STDIO = "--mcp" in sys.argv or Path(sys.argv[0]).name == "workbench_mcp.py"
-MCP_DATA_DIR = os.environ.get("WORKBENCH_DATA_DIR", "").strip() if MCP_STDIO else ""
 TEST_DATA_ROOT = test_data_root(APP_DIR)
-mcp_test_dir = TEST_DATA_ROOT / os.environ.get("WORKBENCH_PORT", "")
-WORKBENCH_MODE = (
-    "test" if MCP_DATA_DIR and Path(MCP_DATA_DIR) == mcp_test_dir
-    else os.environ.get("WORKBENCH_MODE", "production")
-)
+WORKBENCH_MODE = os.environ.get("WORKBENCH_MODE", "production")
 if WORKBENCH_MODE not in {"production", "test"}:
     raise SystemExit("WORKBENCH_MODE must be production or test")
 TEST_MODE = WORKBENCH_MODE == "test"
@@ -495,10 +489,6 @@ def _resolve_port() -> Tuple[int, str]:
 
 PORT, PORT_SOURCE = _resolve_port()
 DATA_DIR = TEST_DATA_ROOT / str(PORT) if TEST_MODE else PRODUCTION_DATA_DIR
-if MCP_DATA_DIR and not TEST_MODE:
-    configured_path = Path(os.path.expandvars(os.path.expanduser(MCP_DATA_DIR)))
-    _reject_reparse_points(configured_path)
-    DATA_DIR = configured_path.resolve()
 _reject_reparse_points(DATA_DIR)
 if TEST_MODE:
     if DATA_DIR.resolve() != DATA_DIR:
@@ -592,7 +582,7 @@ def configured_path(value: str) -> Path:
 
 _RELOAD_MODULES = (
     "onboarding", "onboarding_preferences",
-    *SERVER_MODULES, "storage", "workbench_mcp",
+    *SERVER_MODULES, "storage",
 )
 
 

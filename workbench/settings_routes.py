@@ -1,4 +1,4 @@
-"""安装与设置、健康检查、迁移、MCP 绑定与系统对话框的 HTTP 处理。"""
+"""安装与设置、健康检查、迁移与系统对话框的 HTTP 处理。"""
 
 from __future__ import annotations
 
@@ -18,15 +18,6 @@ from config import (
     TEST_MODE,
     WORKBENCH_MODE,
     reload_runtime_configs,
-)
-from workbench_mcp import mcp_client_config
-from mcp_bindings import (
-    SERVER_NAME,
-    agent_prompt,
-    binding_status,
-    server_payload,
-    set_binding,
-    unsupported_agents,
 )
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog
 from config_migration import migrate_legacy
@@ -68,33 +59,6 @@ class SettingsRoutes:
                 report = migrate_legacy(DATA_DIR, APP_DIR, dry_run=False)
                 reload_runtime_configs()
             self.send_json(200, report)
-
-    def handle_mcp_config(self) -> None:
-        self.send_json(200, {"ok": True, **mcp_client_config()})
-
-    def handle_mcp_bindings(self) -> None:
-        try:
-            server = {"name": SERVER_NAME, **server_payload()}
-            bindings = binding_status()
-            unsupported = unsupported_agents()
-            prompt = agent_prompt()
-        except (OSError, ValueError) as exc:
-            self.send_json(400, {"error": str(exc)})
-            return
-        self.send_json(200, {"ok": True, "server": server, "bindings": bindings,
-                             "unsupported": unsupported, "prompt": prompt})
-
-    def handle_mcp_binding_update(self, body) -> None:
-        enabled = body.get("enabled")
-        if not isinstance(enabled, bool):
-            self.send_json(400, {"error": "enabled 必须是 true 或 false。"})
-            return
-        try:
-            binding = set_binding(str(body.get("agent") or ""), enabled)
-        except (OSError, ValueError) as exc:
-            self.send_json(400, {"error": str(exc)})
-            return
-        self.send_json(200, {"ok": True, "binding": binding})
 
     def handle_installation_request(self, path: str, body: Dict[str, Any]) -> None:
         try:

@@ -76,6 +76,7 @@ from assistant_routes import AssistantRoutes  # noqa: E402
 from card_dispatch_routes import CardDispatchRoutes  # noqa: E402
 from attachment_routes import AttachmentRoutes  # noqa: E402
 from settings_routes import SettingsRoutes  # noqa: E402
+from tool_routes import ToolRoutes  # noqa: E402
 import google_cutover  # noqa: E402
 from store import default_store  # noqa: E402
 from store_db import StoreDataError  # noqa: E402
@@ -155,6 +156,8 @@ class PostRoute(NamedTuple):
     test_allowed: Any = False
     # 状态写入路由：StateWriteError、读写失败与输入错误统一映射为 503/500/400。
     state_write: bool = False
+    # 认证方式：空 = 网页防伪令牌（CSRF）；"grant" = 派单授权令牌（Authorization: Bearer），用于助手的工具调用。
+    auth: str = ""
 
 
 def _dispatch_rest(h, parsed, body):
@@ -194,8 +197,6 @@ GET_ROUTES: Dict[str, Handler] = {
     "/api/dispatch/history": lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_history(h, parsed),
     "/api/dispatch/adapters": lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_adapters(h),
     "/api/dispatch/orca/options": lambda h, parsed, body: CardDispatchRoutes.handle_orca_options(h),
-    "/api/mcp/config": lambda h, parsed, body: SettingsRoutes.handle_mcp_config(h),
-    "/api/mcp/bindings": lambda h, parsed, body: SettingsRoutes.handle_mcp_bindings(h),
     "/api/dispatch/status": lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_status(h, parsed),
 }
 
@@ -229,7 +230,8 @@ POST_ROUTES: Dict[str, PostRoute] = {
     "/api/update": PostRoute(_installation, stage="installation"),
     "/api/settings/google-import": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_google_import(h),
                                             test_allowed=True, state_write=True),
-    "/api/mcp/bindings": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_mcp_binding_update(h, body)),
+    "/api/tools/call": PostRoute(lambda h, parsed, body: ToolRoutes.handle_tool_call(h, body),
+                                 test_allowed=True, state_write=True, auth="grant"),
     "/api/migration/legacy": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_migration(h, body), test_allowed=True),
     "/api/attachments/upload": PostRoute(lambda h, parsed, body: AttachmentRoutes.handle_attachment_upload(h, body),
                                          test_allowed=True, state_write=True),
@@ -300,7 +302,7 @@ def route_test_allowed(route: Optional[PostRoute], body: Dict[str, Any]) -> bool
 
 
 class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRoutes,
-                       CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, StoreRoutes, InboxRoutes,
+                       CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, StoreRoutes, InboxRoutes, ToolRoutes,
                        BaseHTTPRequestHandler):
     def handle_overview(self) -> None:
         try:
@@ -426,12 +428,18 @@ class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRo
         if self.headers.get_content_type() != "application/json":
             self.send_json(415, {"error": "Expected application/json."})
             return
-        token = self.headers.get("X-CSRF-Token", "")
-        if not secrets.compare_digest(token.encode("latin-1"), CSRF_TOKEN.encode("ascii")):
-            self.send_json(403, {"error": "Invalid CSRF token."})
-            return
         parsed = urllib.parse.urlparse(self.path)
         route = find_route(POST_ROUTES, POST_PREFIX_ROUTES, parsed.path)
+        if route is not None and route.auth == "grant":
+            # 助手的工具调用不带网页防伪令牌，改凭派单授权令牌；令牌在处理函数里校验。
+            if not self.headers.get("Authorization", "").lower().startswith("bearer "):
+                self.send_json(401, {"ok": False, "code": "invalid_grant", "error": "缺少派单授权令牌"})
+                return
+        else:
+            token = self.headers.get("X-CSRF-Token", "")
+            if not secrets.compare_digest(token.encode("latin-1"), CSRF_TOKEN.encode("ascii")):
+                self.send_json(403, {"error": "Invalid CSRF token."})
+                return
         installation_route = route is not None and route.stage == "installation"
         try:
             body = self.read_body_json(MAX_SETTINGS_BODY_BYTES if installation_route else MAX_JSON_BODY_BYTES)
@@ -527,6 +535,10 @@ def main() -> None:
         import workbench_mcp
 
         raise SystemExit(workbench_mcp.main())
+    if "--tool" in sys.argv:
+        import workbench_tool
+
+        raise SystemExit(workbench_tool.main(sys.argv[sys.argv.index("--tool") + 1:]))
     host = "127.0.0.1"
     try:
         store = default_store()  # 首次启动在这里迁移旧数据；失败则拒绝启动，旧文件原样保留

@@ -1,6 +1,7 @@
 """Orca dispatch contract tests with synthetic CLI responses and isolated history."""
 
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -18,6 +19,7 @@ from workspace_temp import temp_directory
 from split_patch import patch_server
 import store_fixtures
 import dispatch_adapters as dispatch
+import dispatch_grants
 import dispatch_history as history
 import orca_dispatch as orca
 
@@ -38,6 +40,7 @@ class OrcaDispatchTests(unittest.TestCase):
         stack.enter_context(patch.multiple(dispatch, TEST_MODE=False, DISPATCH_ENVELOPES_DIR=self.envelopes,
                                          _IDEMPOTENCY_CACHE={}))
         stack.enter_context(store_fixtures.isolated_store(directory / "store"))
+        stack.enter_context(patch.object(dispatch_grants, "RUNTIME_DIR", directory / "runtime"))
         stack.enter_context(patch.multiple(history, DISPATCH_LOGS_DIR=directory / "history"))
         self.cli = stack.enter_context(patch.object(orca.subprocess, "run", side_effect=self.cli_response))
 
@@ -76,13 +79,19 @@ class OrcaDispatchTests(unittest.TestCase):
         cmd = self.launch_command()
         self.assertEqual(cmd[cmd.index("--model"):cmd.index("--focus")], ["--model", "gpt-test", "--effort", "high"])
         self.assertNotIn("--surface", cmd)
-        self.assertEqual(cmd[cmd.index("--prompt") + 1], BODY["prompt"])
+        sent = cmd[cmd.index("--prompt") + 1]
+        self.assertTrue(sent.startswith(BODY["prompt"]))
+        token = re.search(r"pwg_[A-Za-z0-9_-]+", sent).group(0)
         rows = history.read_dispatch_history("TEST")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["orca"]["launch"], LAUNCH)
         self.assertEqual(rows[0]["generated_prompt"], "原生成稿")
-        self.assertEqual(rows[0]["final_prompt"], cmd[cmd.index("--prompt") + 1])
-        self.assertEqual(Path(first[1]["envelope_path"]).read_text(encoding="utf-8"), BODY["prompt"])
+        self.assertEqual(rows[0]["final_prompt"], sent.replace(token, dispatch_grants.GRANT_PLACEHOLDER))
+        self.assertEqual(Path(first[1]["envelope_path"]).read_text(encoding="utf-8"), rows[0]["final_prompt"])
+        grant = dispatch_grants.default_grants().lookup(token)
+        self.assertEqual((grant.card_id, grant.agent, grant.state(dispatch_grants.GrantStore._now())),
+                         ("TEST", "Codex", "active"))
+        self.assertNotIn(token, dispatch_grants.default_grants().path.read_text(encoding="utf-8"))
         self.assertEqual(dispatch.read_dispatch_status("TEST", rows[0]["id"])[1]["state"], "launched")
 
     def test_antigravity_slug_only(self):
@@ -167,14 +176,35 @@ class OrcaDispatchTests(unittest.TestCase):
         self.assertEqual(self.cli.call_count, 3)
         self.assertIn("待确认", history.read_dispatch_history("TEST")[0]["orca"]["error"])
 
+    def test_rejected_launch_revokes_grant_and_redacts_echoed_error(self):
+        def rejected(command, **kwargs):
+            if command[1:3] != ["agent", "launch"]:
+                return self.cli_response(command, **kwargs)
+            output = {"ok": False, "error": {"code": "invalid_argument", "message": command[command.index("--prompt") + 1]}}
+            return subprocess.CompletedProcess(command, 1, json.dumps(output), "")
+
+        self.cli.side_effect = rejected
+        status, response = dispatch.dispatch_unified(BODY)
+        self.assertEqual(status, 400)
+        cmd = self.launch_command()
+        token = re.search(r"pwg_[A-Za-z0-9_-]+", cmd[cmd.index("--prompt") + 1]).group(0)
+        grant = dispatch_grants.default_grants().lookup(token)
+        self.assertEqual(grant.state(dispatch_grants.GrantStore._now()), "ended")
+        self.assertNotIn(token, json.dumps(response))
+        self.assertNotIn(token, json.dumps(history.read_dispatch_history("TEST")))
+
     def test_long_prompt_delivered_by_envelope(self):
         prompt = "长任务" * 50000
         status, result = dispatch.dispatch_unified({**BODY, "prompt": prompt})
         self.assertEqual(status, 200)
         cmd = self.launch_command()
         self.assertIn(result["envelope_path"], cmd[cmd.index("--prompt") + 1])
-        self.assertEqual(history.read_dispatch_history("TEST")[0]["final_prompt"], cmd[cmd.index("--prompt") + 1])
-        self.assertEqual(Path(result["envelope_path"]).read_text(encoding="utf-8"), prompt)
+        sent = cmd[cmd.index("--prompt") + 1]
+        token = re.search(r"pwg_[A-Za-z0-9_-]+", sent).group(0)
+        row = history.read_dispatch_history("TEST")[0]
+        self.assertEqual(row["transport_prompt"], sent.replace(token, dispatch_grants.GRANT_PLACEHOLDER))
+        self.assertTrue(row["final_prompt"].startswith(prompt))
+        self.assertEqual(Path(result["envelope_path"]).read_text(encoding="utf-8"), row["final_prompt"])
 
     def test_test_mode_blocks_launch(self):
         with patch.object(dispatch, "TEST_MODE", True):
@@ -186,7 +216,8 @@ class OrcaDispatchTests(unittest.TestCase):
         from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
         store_fixtures.seed(projects={"projects": [{"id": "TEST", "name": "Card", "goal": "Goal",
-                                                   "completion_criteria": "Record findings"}]})
+                                                   "completion_criteria": "Record findings",
+                                                   "action_graph": {"nodes": [{"id": "N1", "text": "Check evidence"}]}}]})
         suggestions = {"task_wording": "Check the deliverables.", "selected_skills": [],
                        "assignments": {"Codex": "Verify the evidence.", "DeepSeek": "Prepare a checklist."}}
         with patch_server_multiple(load_local_skills=lambda: [], load_all_attachments=lambda: []), \
@@ -195,7 +226,7 @@ class OrcaDispatchTests(unittest.TestCase):
                 handler = Mock()
                 server.WorkbenchHandler.handle_generate_prompt(
                     handler, {"channel": "orca", "agents": ["Codex", "DeepSeek"], "online": online,
-                              "project_id": "TEST", "plan_mode": True},
+                              "project_id": "TEST", "plan_mode": True, "selected_node_ids": ["N1"]},
                 )
                 status, response = handler.send_json.call_args.args
                 self.assertEqual(status, 200)
@@ -206,6 +237,22 @@ class OrcaDispatchTests(unittest.TestCase):
                 self.assertIn("用户批准方案后才可启动分工", response["prompt"])
                 self.assertEqual(response["brief"]["template"], "lead")
                 self.assertIn("DeepSeek", response["prompt"])
+        self.assertEqual(response["prompt"].count("【工作台工具授权】"), 1)
+        self.assertIn(response["brief"]["writeback"], response["prompt"])
+        status, result = dispatch.dispatch_unified({
+            **BODY, "prompt": response["prompt"], "generated_prompt": response["prompt"],
+            "brief": response["brief"], "validation": response["validation"], "selected_node_ids": ["N1"],
+        })
+        self.assertEqual(status, 200, result)
+        cmd = self.launch_command()
+        sent = cmd[cmd.index("--prompt") + 1]
+        token = re.search(r"pwg_[A-Za-z0-9_-]+", sent).group(0)
+        self.assertEqual(sent.replace(token, dispatch_grants.GRANT_PLACEHOLDER), response["prompt"])
+        self.assertEqual(dispatch_grants.default_grants().lookup(token).step_ids, ("N1",))
+        row = history.read_dispatch_history("TEST")[0]
+        self.assertEqual(row["final_prompt"], response["prompt"])
+        self.assertEqual(row["brief"], response["brief"])
+        self.assertNotIn(token, json.dumps(row))
 
 
 if __name__ == "__main__":

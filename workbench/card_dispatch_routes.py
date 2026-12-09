@@ -14,7 +14,6 @@ from config import (
 from llm_service import (
     build_scoped_dispatch_context,
     call_llm_with_meta,
-    dispatch_mcp_installed,
     prefilter_skills,
 )
 from dispatch_adapters import dispatch_unified, get_adapters_snapshot, read_dispatch_status
@@ -184,11 +183,10 @@ class CardDispatchRoutes:
             dispatch_records(pid, sessions, getattr(server, "dispatch_coordination", None)),
             scope["node_ids"], store.list_verifications(card_id=pid),
         )
-        installed = channel == "local_cli" and dispatch_mcp_installed(lead_agent)
         enabled = {canonical_agent_name(name) for name in onboarding.settings().get("tools", [])}
         brief = build_brief({**project, "goal": card["goal"], "completion_criteria": card["completion_criteria"]},
                             scope, agents, lead_agent, objective, att_refs, fallback_names, channel, plan_mode,
-                            installed, preferences, excerpts, history, enabled)
+                            preferences, excerpts, history, enabled)
         model_used, validation, notice = "", {}, ""
         if body.get("local") is not True and body.get("online") is True:
             selected = set(scope["node_ids"])

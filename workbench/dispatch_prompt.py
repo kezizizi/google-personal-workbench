@@ -89,28 +89,8 @@ def build_scoped_dispatch_context(
     return scoped, meta, None
 
 
-def dispatch_mcp_installed(agent: str) -> bool:
-    import mcp_bindings
-
-    return any(row.get("agent") == agent and row.get("installed") is True
-               for row in mcp_bindings.binding_status(agent=agent))
-
-
 def dispatch_skill_lines(skills: List[Dict[str, str]]) -> str:
     return "\n".join(
         f"- {skill['name']}" + (f"：{skill['description'][:160]}" if skill.get("description") else "")
         for skill in skills
     ) or "- 暂无自动匹配，可通过 / 选择本地 Skill"
-
-
-def dispatch_writeback(channel: str, pid: str, lead_agent: str, scope_meta: Optional[Dict[str, Any]],
-                       mcp_installed: bool) -> str:
-    if channel == "local_cli":
-        if not mcp_installed:
-            return ""
-        text = (f"- 完成后通过工作台 MCP 回写卡片 {pid} 的进展、下一步与卡点，提交待核验。"
-                "完成或归档由用户确认。")
-        if scope_meta:
-            text += "\n- 仅更新本次选定步骤的状态与卡点：" + "、".join(scope_meta["node_ids"])
-        return text
-    return ""

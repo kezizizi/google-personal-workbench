@@ -1,0 +1,28 @@
+"""POST /api/tools/call：派单授权令牌认证的工具调用入口（ADR 0023）。"""
+
+from __future__ import annotations
+
+from typing import Any, Dict
+
+from dispatch_grants import default_grants
+from workbench_tools import CALL_ID_LIMIT, ToolError
+
+
+def bearer_token(headers) -> str:
+    value = headers.get("Authorization", "")
+    scheme, _, token = value.partition(" ")
+    return token.strip() if scheme.lower() == "bearer" else ""
+
+
+class ToolRoutes:
+    def handle_tool_call(self, body: Dict[str, Any]) -> None:
+        name, call_id = body.get("name"), body.get("call_id", "")
+        if not isinstance(name, str) or not isinstance(call_id, str) or len(call_id) > CALL_ID_LIMIT:
+            self.send_json(400, {"ok": False, "code": "invalid_arguments", "error": "请求需要 name 与文字形式的 call_id"})
+            return
+        try:
+            result = default_grants().execute(bearer_token(self.headers), name, body.get("arguments") or {}, call_id)
+        except ToolError as exc:
+            self.send_json(exc.status, {"ok": False, "code": exc.code, "error": str(exc)})
+            return
+        self.send_json(200, {"ok": True, "result": result})

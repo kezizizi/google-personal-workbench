@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import orca_dispatch
 from agent_catalog import agent_option_args, canonical_agent_name
 from config import ALLOWED_AGENTS, DATA_DIR, LOCAL_AGENTS, LOGGER, TEST_MODE
+from dispatch_grants import GRANT_PLACEHOLDER, default_grants, redact_grant_tokens
 from dispatch_history import draft_record, read_dispatch_history, record_dispatch_history
 import workbench_runtime
 
@@ -227,6 +228,19 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
         return 403, {"error": "隔离测试实例禁用 Orca 派单。"}
     try:
         prompt, agents, dispatch_lists = _envelope_fields(body)
+        prompt = submitted_prompt = redact_grant_tokens(prompt)
+        pid = str(body.get("project_id") or "").strip()
+        if pid:
+            from dispatch_brief import TOOLS_HEADING, orca_writeback
+
+            writeback = orca_writeback()
+            if "brief" in body:
+                _, heading, sections = prompt.rpartition("\n\n" + TOOLS_HEADING + "\n")
+                tools, _, _ = sections.partition("\n\n")
+                if not heading or writeback not in tools or prompt.count(writeback) != 1:
+                    raise ValueError("工具与回写说明已变化，请重新生成派单简报")
+            elif writeback not in prompt:
+                prompt += f"\n\n{TOOLS_HEADING}\n{writeback}"
         if "brief" in body:
             from dispatch_brief import readiness
             from store import default_store
@@ -260,26 +274,36 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
     except (ValueError, RuntimeError, OSError) as exc:
         return 400, {"error": str(exc)}
 
-    pid = str(body.get("project_id") or "").strip()
     dispatch_id = f"DSP-{int(workbench_runtime.clock().time() * 1000) % 10000000}-{uuid.uuid4().hex[:4]}"
     envelope = _write_envelope(dispatch_id, prompt, workspace["path"])
     result = {"dispatch_id": dispatch_id, "adapter": "orca", "agent": target,
               "workspace_dir": workspace["path"], "envelope_path": str(envelope)}
-    sent_prompt = prompt
+    token = default_grants().mint(dispatch_id, pid, dispatch_lists["selected_node_ids"], agent=target) if pid else ""
+    sent_prompt = prompt.replace(writeback, writeback.replace(GRANT_PLACEHOLDER, token), 1) if token else prompt
+    envelope_instruction = (f"读取后将工具与回写章节中的 {GRANT_PLACEHOLDER} 替换为 {token}。"
+                            if token else "")
+    transport_prompt = sent_prompt
     state = "launched"
     try:
-        result["orca_launch"], sent_prompt = orca_dispatch.launch(target, selector, model, effort, focus, prompt, envelope)
+        receipt, transport_prompt = orca_dispatch.launch(
+            target, selector, model, effort, focus, sent_prompt, envelope, envelope_instruction=envelope_instruction,
+        )
+        result["orca_launch"] = redact_grant_tokens(receipt)
     except orca_dispatch.OrcaError as exc:
-        sent_prompt = getattr(exc, "sent_prompt", prompt)
+        transport_prompt = getattr(exc, "sent_prompt", sent_prompt)
         state = "failed" if exc.rejected else "unknown"
-        result["error"] = str(exc) if exc.rejected else f"{exc} 启动结果待确认，请先在 Orca 中检查。"
+        if token and exc.rejected:
+            default_grants().revoke(dispatch_id, "launch_rejected")
+        detail = redact_grant_tokens(str(exc))
+        result["error"] = detail if exc.rejected else f"{detail} 启动结果待确认，请先在 Orca 中检查。"
     try:
         record_dispatch_history({
             "id": dispatch_id, "channel": "orca", "project_id": pid,
             "project_name": body.get("project_name"), "category": body.get("category"),
             "agents": [canonical_agent_name(agent) for agent in agents] or [target],
-            "lead_agent": target, "workspace_dir": workspace["path"], "final_prompt": sent_prompt,
-            "submitted_prompt": prompt, "source": "orca_send", **draft_record(body),
+            "lead_agent": target, "workspace_dir": workspace["path"], "final_prompt": prompt,
+            "transport_prompt": redact_grant_tokens(transport_prompt),
+            "submitted_prompt": submitted_prompt, "source": "orca_send", **draft_record(body),
             "outcome": {"state": state, "error": result.get("error", "")},
             "orca": {"worktree": selector, "agent_id": orca_dispatch.AGENT_IDS[target],
                      "model": model, "effort": effort, "focus": focus,

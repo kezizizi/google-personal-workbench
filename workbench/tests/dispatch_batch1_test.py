@@ -156,8 +156,7 @@ class Batch1Tests(unittest.TestCase):
         self.assertIn("HTTP 429", result["notice"])
         self.assertIn("Use template", result["prompt"])
 
-    def test_prompt_filters_preferences_and_only_probes_effective_target(self):
-        import mcp_bindings
+    def test_prompt_filters_preferences_and_uses_current_session_writeback(self):
         import onboarding
         import server
         from split_patch import patch_server, patch_server_multiple  # noqa: E402
@@ -184,14 +183,11 @@ class Batch1Tests(unittest.TestCase):
                                 load_local_skills=lambda: [{"name": "unrelated", "description": "oceanography"}],
                                 load_all_attachments=lambda: []), \
                  patch.object(onboarding, "ROUTING", routing), \
-                 patch.object(mcp_bindings, "binding_status", return_value=[
-                     {"agent": "Claude", "installed": True}
-                 ]) as probe, patch_server("call_llm_with_meta", return_value=(
+                 patch_server("call_llm_with_meta", return_value=(
                      True, json.dumps({"task_wording": "验收产出", "selected_skills": []}), "MockModel"
                  )) as model:
                 base = {"project_id": project["id"], "channel": "local_cli", "online": True}
                 server.WorkbenchHandler.handle_generate_prompt(handler, {**base, "agents": ["Codex"], "lead_agent": "Claude"})
-                probe.assert_called_once_with(agent="Codex")
                 prompt = model.call_args.args[0]
                 for secret in ("PROFILE_SENTINEL", "CURSOR_SENTINEL", "CLAUDE_SENTINEL", "DISABLED_SENTINEL"):
                     self.assertNotIn(secret, prompt)
@@ -202,16 +198,14 @@ class Batch1Tests(unittest.TestCase):
                 for obsolete in ("MCP", "回执", "使用中文表达"):
                     self.assertNotIn(obsolete, draft)
 
-                probe.reset_mock()
                 server.WorkbenchHandler.handle_generate_prompt(handler, {
                     **base, "agents": ["Codex", "Claude"], "lead_agent": "Claude", "selected_skills": ["manual-only"],
                 })
-                probe.assert_called_once_with(agent="Claude")
                 self.assertIn("CLAUDE_SENTINEL", model.call_args.args[0])
                 response = handler.send_json.call_args.args[1]
                 self.assertEqual(response["matched_skills"], ["manual-only"])
                 self.assertIn("- manual-only", response["prompt"])
-                self.assertIn("工作台 MCP 回写", response["prompt"])
+                self.assertIn("在当前会话回报", response["prompt"])
                 self.assertNotIn("回执｜", response["prompt"])
 
                 server.WorkbenchHandler.handle_generate_prompt(handler, {
@@ -252,7 +246,7 @@ class Batch1Tests(unittest.TestCase):
         prompt = f"{normalized_step}\n核对原件 D:/资料/notes.md"
         with patch("store.Store.get_card_workspace", return_value=project), \
              patch_server_multiple(load_local_skills=lambda: [],
-                            load_all_attachments=lambda: [attachment], dispatch_mcp_installed=lambda _: False), \
+                            load_all_attachments=lambda: [attachment]), \
              patch_server("call_llm_with_meta") as model:
             args = {"project_id": "P-PATH", "agents": ["Codex"], "online": True, "channel": "local_cli",
                     "selected_node_ids": ["N1"]}
@@ -322,14 +316,14 @@ class Batch1Tests(unittest.TestCase):
                 for index, deadline in enumerate((2, 2, 0.3)):
                     brief = build_brief(card, scope, ["Codex"], "Codex", "Keep the checklist.",
                                         [{"filename": "notes.md", "local_path": "C:/workspace/notes.md"}],
-                                        [], "local_cli", True, True, [], ["Source message"], prior, {"Codex"})
+                                        [], "local_cli", True, [], ["Source message"], prior, {"Codex"})
                     with patch("dispatch_brief.MODEL_BUDGET_SECONDS", deadline):
                         _, validation, notice = refine_brief(brief, model, candidates, [])
                     prompt = render_brief(brief, {"compare": candidates[0]})
                     for required in ("Review outputs", "Record differences", "2030-01-01", "Source message",
                                      "Comparison recorded", "Missing input", "Process interrupted",
                                      "Compare records → Approve publication", "助手不得代做", "Inputs collected",
-                                     "C:/workspace/notes.md", "工作台 MCP 回写", "先做 Plan"):
+                                     "C:/workspace/notes.md", "在当前会话回报", "先做 Plan"):
                         self.assertIn(required, prompt)
                     self.assertIn("Compare both outputs." if index == 0 else "Keep the checklist.", prompt)
                     if index < 2:

@@ -102,6 +102,7 @@
 | 附件 | `attachments.py` | 原路径零拷贝登记与挂卡台账 |
 | 一次性导入 | `google_cutover.py`、`google_import.py`、`google_oauth.py` | 首次启动：捕获旧绑定、清理遗留字段、后台只读导入日历和任务 |
 | 微信 | `wechat_collect_runtime.py`、`wechat_jobs.py`、`wechat_pipeline.py`、`wechat_archive.py`、`wechat_rules.py`、`wechat_collect_query.py`、`wechat_diagnostics.py`、`collect_deadline.py` | 采集轮次与阶段、任务回执、归档、分析、会话规则 |
+| 工具 | `workbench_tools.py`（工具注册表与参数校验）、`dispatch_tools.py`（派单与内置助手共用的工具定义）、`dispatch_grants.py`（派单授权令牌与调用幂等账本）、`tool_routes.py`（`POST /api/tools/call`，凭 Bearer 令牌）、`workbench_tool_client.py` / `workbench_mcp.py` / `workbench_tool.py`（回环客户端、MCP 服务器、内部工具命令；不导入存储，工作台未运行时报错） |
 | 派单 | `dispatch_routes.py`、`session_manager.py`、`session_process.py`、`session_process_identity.py`、`process_tree.py`、`execution_directory.py`、`dispatch_coordination.py`、`dispatch_history.py`、`dispatch_prompt.py`、`dispatch_adapters.py`、`orca_dispatch.py`、`ws_protocol.py`、`workbench_mcp.py` | 无界面会话、卡内编排、进程树、Orca 派单、MCP |
 | 助手 | `assistant_chat.py`、`llm_service.py`、`llm_protocol.py`、`assistant_accounts.py`、`endpoint_profiles.py`、`antigravity_credentials.py` | 内置助手会话与工具、LLM 统一入口、账号与端点档案 |
 | 设置/迁移 | `settings_routes.py`、`onboarding.py`、`onboarding_preferences.py`、`config_migration.py`、`migrate_private_model.py`、`agent_catalog.py` | 安装向导、偏好读写、旧配置迁移、助手目录 |
