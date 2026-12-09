@@ -5,8 +5,9 @@ import { shiftDate, type CalendarEntry, type CalendarWrite } from "@/lib/calenda
 import { scheduleDateTime, type Category } from "@/lib/model";
 import { Notice } from "./shared";
 
-export function CalendarEntryDialog({ entry, day, categories, zone, close, changed }: {
+export function CalendarEntryDialog({ entry, day, initial, categories, zone, close, changed }: {
   entry?: CalendarEntry;
+  initial?: { start: string; end: string };
   day: string;
   categories: Category[];
   zone?: string;
@@ -20,8 +21,8 @@ export function CalendarEntryDialog({ entry, day, categories, zone, close, chang
   const [title, setTitle] = useState(entry?.title ?? "");
   const [category, setCategory] = useState(entry?.category ?? "");
   const [allDay, setAllDay] = useState(entry?.all_day ?? false);
-  const [start, setStart] = useState(startLocal || day + "T09:00");
-  const [end, setEnd] = useState(entry?.all_day && endLocal > startLocal ? shiftDate(endLocal, -1) : endLocal);
+  const [start, setStart] = useState(startLocal || initial?.start || day + "T09:00");
+  const [end, setEnd] = useState(entry?.all_day && endLocal > startLocal ? shiftDate(endLocal, -1) : endLocal || initial?.end || "");
   const [due, setDue] = useState(entry ? dueLocal.slice(0, 10) : day);
   const [dueTime, setDueTime] = useState(dueLocal.slice(11));
   const [done, setDone] = useState(entry?.status === "done");
