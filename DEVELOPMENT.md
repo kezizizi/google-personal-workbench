@@ -52,7 +52,7 @@
 | :--- | :--- |
 | `config/` | `workbench.json`、`google.json`、`wechat.json`、`tools.json`、`memory.md`、可选 `.env` |
 | `00_profile/` | `USER_PROFILE.md`、`AGENT_ROUTING.md`（本机画像，不上传） |
-| `01_state/` | `ACTIVE_PROJECTS.json` / `.md`、`local_schedules.json`、`chat_history.json`、`manual_sync_receipts.json`、`.remote_cache.json`、`workbench.log` |
+| `01_state/` | `ACTIVE_PROJECTS.json` / `.md`、`local_schedules.json`、`import_candidates.json`、`card_activity.jsonl`（卡片动态，Store 追加）、`chat_history.json`、`manual_sync_receipts.json`、`.remote_cache.json`、`workbench.log` |
 | `02_inbox/wechat/` | 微信归档（`YYYY-MM-DD_HHMM_wechat_raw.md/json`、附件登记、仅归档子目录）与 `.collector.lock` |
 | `02_inbox/manual_uploads/` | 手工上传的附件原件 |
 | `03_daily_briefs/` | 每日简报 |
@@ -91,6 +91,7 @@
 | 运行时 | `workbench_runtime.py` | `Runtime`（时钟、后台调度器、事件总线）；`clock()`、`spawn()`、`every()`、`wait()`；测试用 `FakeClock`、`ManualScheduler`、`using()`。后台线程一律经 `spawn`/`every` 启动，业务代码取时间一律用 `clock()`（真实操作系统时间的比较要写 `# os-time:` 注释） |
 | 运行时环境 | `runtime_environment.py` | `setup_logging`、`ensure_proxy_env`、`run_cmd`、`test_data_root` |
 | 存储 | `storage.py` | `atomic_write_json`、`atomic_write_text`、`load_json`、`parse_structured_notes`、`render_projects_markdown` |
+| 统一数据模块 | `store.py`、`store_routes.py` | `Store`（卡片、步骤、步骤关系、分类、日程、候选卡的领域读写）、`Actor`、`RevisionConflict`、`ChangeFeed`、`store_runtime` |
 | 卡片 | `action_cards.py`、`action_graph.py` | 卡片增删改、`action_graph` 归一化与回填 `next_actions`/`blockers` |
 | 日程来源 | `local_schedules.py`、`schedule_sources.py`、`manual_sync.py`、`remote_refresh.py` | 本地日程 CRUD、统一来源视图、手动同步预览/确认、后台远端刷新 |
 | 总览/简报 | `overview.py`、`daily_brief.py` | `build_overview`、`overview_adapters`、`start_brief_schedule`、`start_drive_layout` |
@@ -111,7 +112,17 @@
 
 `workbench/config.py` 是唯一的配置加载入口：四个 JSON 加 `memory.md` 全部经 `load_config` / `save_config` 校验读写，`DEFAULTS` 定义空模板，`reload_runtime_configs()` 在迁移后把新值刷新到按值导入的模块。旧的 `config/google_config.json` 容器映射由 `config_migration.migrate_legacy` 一次性导入 `google.json`，迁移不会打开 Google、不上传旧数据。
 
-### 4.5 派单运行时
+### 4.5 统一数据模块（Store）
+
+ADR 0020 的扩展步骤：`store.py` 提供按领域设计的读写接口，调用方只看到领域字段、`id` 与 `revision`，不接触 JSON 文档形状；#39 换成 SQLite 时保持同一接口。
+
+- 每条记录带 `revision`，新建为 1；更新、删除必须带 `expected_revision`，不符抛 `RevisionConflict`（HTTP 409，`code=revision_conflict`，附当前记录）。
+- 每次写入在 `STATE_LOCK` 内同时写数据并向 `01_state/card_activity.jsonl` 追加一条卡片动态（`actor` 说明是谁、从哪来，`changes` 记录字段前后值）；动态写失败时回滚数据。候选卡先取 `IMPORT_CANDIDATE_LOCK` 再取 `STATE_LOCK`，与旧写法的锁顺序一致。
+- 写入成功后经 `ChangeFeed` 发布 `store_change` 事件，`/api/events/stream` 与 `/ws/events` 把它推给前端，`useWorkbench` 收到后刷新总览。
+- HTTP：`GET /api/store/{cards,steps,relations,categories,calendar-entries,candidates}`（`?id=` 取单条，步骤与关系需 `card_id`）、`GET /api/store/activity`，`POST /api/store/<集合>`（`op`、`id`、`card_id`、`expected_revision`、`fields`、`actor`）。
+- 旧的直接读写方式暂时保留，由 #36/#37/#38 分批迁到 Store。迁移完成前，旧写法不递增 revision（但会保留它）。
+
+### 4.6 派单运行时
 
 无界面会话通过 `/api/sessions` 由 `SessionManager` 管理，元数据与进程日志保存在 `runtime/sessions/<id>/`。`DispatchCoordination` 管理卡内多助手编排，Orca 派单走 `/api/dispatch/send`。详见 [派单 API](docs/api-dispatch-v2.md)。
 

@@ -20,6 +20,10 @@ _Avoid_: Step title
 The append-only history of an Action Card, recording each change with who made it (the user, an assistant in a named Dispatch, or a confirmed Import Candidate) and where it came from.
 _Avoid_: Log, changelog
 
+**Store** (数据模块):
+The one module through which every read and write of workbench records passes. Each record carries a revision; a write names the revision it expects and is refused on a mismatch, and every write appends Card Activity and publishes a change event.
+_Avoid_: Storage layer, repository, database helper
+
 **Completion Criteria** (完成标准):
 The user-confirmed conditions under which an Action Card or a Dispatch counts as done.
 _Avoid_: Acceptance notes, definition of done

@@ -52,15 +52,27 @@ export function useWorkbench() {
     let socket: WebSocket;
     let reconnect: ReturnType<typeof setTimeout>;
     let pending: ReturnType<typeof setTimeout> | undefined;
+    let pendingStore: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
     const read = () => {
       if (pending) return;
       pending = setTimeout(() => { pending = undefined; void refreshDispatch(); }, 250);
     };
+    // Store writes (cards, steps, categories, calendar entries, candidates) arrive as store_change.
+    const readStore = () => {
+      if (pendingStore) return;
+      pendingStore = setTimeout(() => { pendingStore = undefined; void refresh(); }, 250);
+    };
+    const receive = (message: MessageEvent) => {
+      let event: { type?: string; scope?: string } = {};
+      try { event = JSON.parse(String(message.data)) as typeof event; } catch { /* not JSON: treat as dispatch */ }
+      if (event.type === "store_change" || (event.type === "resync" && event.scope === "store")) readStore();
+      else read();
+    };
     const connect = () => {
       socket = api.eventsSocket();
       socket.onopen = () => { setLive(true); read(); };
-      socket.onmessage = read;
+      socket.onmessage = receive;
       socket.onclose = () => {
         if (stopped) return;
         setLive(false);
@@ -75,8 +87,9 @@ export function useWorkbench() {
       clearInterval(polling);
       clearTimeout(reconnect);
       clearTimeout(pending);
+      clearTimeout(pendingStore);
       socket?.close();
     };
-  }, [refreshDispatch]);
+  }, [refresh, refreshDispatch]);
   return { overview, setup, health, sessions, error, live, liveError, refresh, refreshDispatch };
 }

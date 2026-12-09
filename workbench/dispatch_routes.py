@@ -18,6 +18,7 @@ from agent_catalog import CHAT_AGENTS, canonical_agent_name
 from execution_directory import validate_workspace
 from session_manager import SessionManager
 from dispatch_coordination import DispatchCoordination
+from store_routes import store_runtime
 import onboarding
 import ws_protocol
 import workbench_runtime
@@ -469,7 +470,7 @@ class DispatchRoutes:
         self.close_connection = True
         self.connection.settimeout(3 * _DISPATCH_HEARTBEAT)
         try:
-            with sessions.subscribe_events() as session_events:
+            with sessions.subscribe_events() as session_events, store_runtime(self.server).changes.attach(session_events):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
@@ -508,7 +509,7 @@ class DispatchRoutes:
             self.send_json(404, {"error": "WebSocket route not found", "code": "not_found"})
             return
         sessions = _dispatch_runtime(self.server)
-        with sessions.subscribe_events() as events:
+        with sessions.subscribe_events() as events, store_runtime(self.server).changes.attach(events):
             conn = ws_protocol.accept_websocket(self)
             if conn is None:
                 return

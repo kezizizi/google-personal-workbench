@@ -1,0 +1,912 @@
+"""统一数据模块（Store）：行动卡、步骤、步骤关系、分类、日程、候选卡的领域读写。
+
+扩展-收缩重构的"扩展"一步（ADR 0020）：接口按领域记录设计，调用方只看到领域字段、
+`id` 与 `revision`，看不到底层 JSON 文档的形状；#39 把底层换成 SQLite 时保持同一接口。
+
+约定：
+- 每条记录带 `revision`（整数，新建为 1，旧数据缺省视为 0）。更新与删除必须带
+  `expected_revision`，不符时抛出 `RevisionConflict`，其中携带当前记录。
+- 每次写入在同一把状态锁内同时写数据与追加一条卡片动态（谁、来源、改了什么）；动态
+  写失败时回滚数据写入。写入成功后经 `ChangeFeed` 发布 `store_change` 事件，实时推送
+  通道（/api/events/stream 与 /ws/events）把它转给前端。
+- 底层暂时仍是 `01_state/` 下的现有 JSON 文件，与旧的直接读写方式共用同一把锁
+  （`STATE_LOCK`；候选卡先取 `IMPORT_CANDIDATE_LOCK`），因此两种写法可以并存。旧写法
+  不递增 revision，这是分批迁移期间的已知限制。
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import queue
+import threading
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+
+from action_graph import (
+    MAX_NODE_WIDTH,
+    MIN_NODE_WIDTH,
+    VALID_EDGE_STYLES,
+    VALID_NODE_STATUSES,
+    VALID_OWNERS,
+    normalize_action_graph,
+    read_card_graph,
+    store_card_graph,
+)
+from config import PROJECTS_JSON, STATE_LOCK, workbench_now
+from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK
+from local_schedules import _write_state_steps, normalize_local_schedule
+from storage import (
+    atomic_write_json,
+    atomic_write_text,
+    get_categories,
+    load_json,
+    read_state_text,
+    record_project_deletion,
+    render_projects_markdown,
+)
+
+ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate")
+ACTOR_KINDS = ("user", "assistant", "candidate", "system")
+CARD_STATUSES = ("pending", "in_progress", "blocked", "needs_verification", "done", "archived", "deprecated")
+ENTRY_KINDS = {"event": "event", "todo": "task"}
+ENTRY_STATUSES = ("open", "done", "archived")
+CANDIDATE_STATES = ("pending", "ignored", "applied", "historical")
+_TEXT_LIMIT = 20000
+_SHORT_LIMIT = 200
+
+
+# ---------------------------------------------------------------- 错误
+
+
+class StoreError(Exception):
+    status = 400
+    code = "invalid"
+
+    def payload(self) -> Dict[str, Any]:
+        return {"error": str(self), "code": self.code}
+
+
+class InvalidInput(StoreError, ValueError):
+    pass
+
+
+class NotFound(StoreError, LookupError):
+    status = 404
+    code = "not_found"
+
+
+class RevisionConflict(StoreError):
+    """期望 revision 与当前记录不符。`current` 是当前记录（已删除时为 None）。"""
+
+    status = 409
+    code = "revision_conflict"
+
+    def __init__(self, entity: str, record_id: str, expected: int, current: Optional[Dict[str, Any]]):
+        super().__init__("记录已被其他人修改，请刷新后重试")
+        self.entity, self.record_id, self.expected, self.current = entity, record_id, expected, current
+
+    def payload(self) -> Dict[str, Any]:
+        return {**super().payload(), "entity": self.entity, "id": self.record_id,
+                "expected_revision": self.expected,
+                "current_revision": self.current["revision"] if self.current else None,
+                "current": self.current}
+
+
+class InUse(StoreError):
+    status = 409
+    code = "in_use"
+
+
+# ---------------------------------------------------------------- 写入者
+
+
+@dataclass(frozen=True)
+class Actor:
+    """谁做的这次写入，以及从哪来。
+
+    kind：user（用户）、assistant（某次派单里的某个助手，需 name）、candidate（某条确认的
+    候选卡，需 candidate_id）、system（工作台自身）。source 是入口，例如 ui、mcp、api、inbox。
+    """
+
+    kind: str = "user"
+    name: str = ""
+    dispatch_id: str = ""
+    candidate_id: str = ""
+    source: str = "api"
+
+    def __post_init__(self) -> None:
+        if self.kind not in ACTOR_KINDS:
+            raise InvalidInput("未知的写入者类型")
+        if self.kind == "assistant" and not self.name:
+            raise InvalidInput("助手写入需要说明是哪个助手")
+        if self.kind == "candidate" and not self.candidate_id:
+            raise InvalidInput("候选卡写入需要候选卡编号")
+        for value in (self.name, self.dispatch_id, self.candidate_id, self.source):
+            if not isinstance(value, str) or len(value) > _SHORT_LIMIT:
+                raise InvalidInput("写入者信息格式不正确")
+
+    @classmethod
+    def from_payload(cls, raw: Any, *, source: str = "api") -> "Actor":
+        if raw is None:
+            return cls(source=source)
+        if not isinstance(raw, dict):
+            raise InvalidInput("写入者信息格式不正确")
+        values = {key: raw.get(key, "") for key in ("name", "dispatch_id", "candidate_id")}
+        if any(not isinstance(value, str) for value in values.values()):
+            raise InvalidInput("写入者信息格式不正确")
+        src = raw.get("source", source)
+        if not isinstance(src, str) or not src.strip():
+            raise InvalidInput("写入者来源格式不正确")
+        return cls(kind=str(raw.get("kind") or "user"), source=src.strip(),
+                   **{key: value.strip() for key, value in values.items()})
+
+    def as_dict(self) -> Dict[str, str]:
+        return {"kind": self.kind, "name": self.name, "dispatch_id": self.dispatch_id,
+                "candidate_id": self.candidate_id, "source": self.source}
+
+
+# ---------------------------------------------------------------- 变更事件
+
+
+class ChangeFeed:
+    """把写入事件扇出给实时推送连接的队列。队列满时清空并放一条 resync。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._queues: List[queue.Queue] = []
+
+    @contextmanager
+    def attach(self, events: queue.Queue) -> Iterator[queue.Queue]:
+        with self._lock:
+            self._queues.append(events)
+        try:
+            yield events
+        finally:
+            with self._lock:
+                self._queues.remove(events)
+
+    def publish(self, event: Dict[str, Any]) -> None:
+        with self._lock:
+            targets = list(self._queues)
+        for events in targets:
+            try:
+                events.put_nowait(copy.deepcopy(event))
+            except queue.Full:
+                while True:
+                    try:
+                        events.get_nowait()
+                    except queue.Empty:
+                        break
+                try:
+                    events.put_nowait({"type": "resync", "scope": "store"})
+                except queue.Full:
+                    pass
+
+
+# ---------------------------------------------------------------- 字段校验
+
+
+def _text(value: Any, label: str, *, limit: int = _TEXT_LIMIT) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise InvalidInput(f"{label}必须是文字")
+    value = value.strip()
+    if len(value) > limit:
+        raise InvalidInput(f"{label}过长")
+    return value
+
+
+def _choice(value: Any, choices, label: str) -> str:
+    if value not in choices:
+        raise InvalidInput(f"{label}取值无效")
+    return value
+
+
+def _text_list(value: Any, label: str) -> List[str]:
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise InvalidInput(f"{label}必须是文字列表")
+    return [item.strip() for item in value if item.strip()]
+
+
+def _fields(raw: Any, allowed) -> Dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise InvalidInput("fields 必须是对象")
+    unknown = sorted(set(raw) - set(allowed))
+    if unknown:
+        raise InvalidInput("不支持的字段：" + "、".join(unknown))
+    return dict(raw)
+
+
+def _revision(record: Optional[Dict[str, Any]]) -> int:
+    value = (record or {}).get("revision")
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _expect(entity: str, record_id: str, expected: Any, record: Optional[Dict[str, Any]],
+            view: Callable[[Dict[str, Any]], Dict[str, Any]]) -> None:
+    if not isinstance(expected, int) or isinstance(expected, bool):
+        raise InvalidInput("更新或删除需要 expected_revision")
+    if record is None:
+        raise NotFound("记录不存在")
+    if _revision(record) != expected:
+        raise RevisionConflict(entity, record_id, expected, view(record))
+
+
+def _changes(before: Optional[Dict[str, Any]], after: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    keys = [key for key in {**(before or {}), **(after or {})} if key not in {"id", "revision", "updated_at"}]
+    changed = {}
+    for key in keys:
+        old = None if before is None else before.get(key)
+        new = None if after is None else after.get(key)
+        if old != new:
+            changed[key] = {"before": old, "after": new}
+    return changed
+
+
+# ---------------------------------------------------------------- 领域视图
+
+
+_CARD_MAP = {"name": "name", "category": "category", "status": "status", "background": "background",
+             "goal": "goal", "completion_criteria": "completion_criteria", "progress": "completed",
+             "due_at": "deadline_at"}
+
+
+def _card_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+    view = {"id": raw["id"]}
+    for field, key in _CARD_MAP.items():
+        value = raw.get(key)
+        view[field] = (list(value) if isinstance(value, list) else []) if field == "progress" else str(value or "")
+    return {**view, "revision": _revision(raw), "updated_at": str(raw.get("updated_at") or "")}
+
+
+def _step_view(card_id: str, node: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": node["id"], "card_id": card_id, "text": node["text"], "owner": node["owner"],
+            "status": node["status"], "blocker": node.get("blocker", ""),
+            "assignees": list(node.get("agents") or []),
+            "layout": {"x": node["x"], "y": node["y"], "width": node["w"]},
+            "revision": _revision(node), "updated_at": str(node.get("updated_at") or "")}
+
+
+def _relation_view(card_id: str, edge: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": edge["id"], "card_id": card_id, "from": edge["from"], "to": edge["to"],
+            "style": edge["style"], "label": edge.get("label", ""), "revision": _revision(edge)}
+
+
+def _category_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": raw["id"], "name": str(raw.get("name") or ""), "color": str(raw.get("color") or ""),
+            "revision": _revision(raw)}
+
+
+def _entry_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+    kind = "todo" if raw.get("kind") == "task" else "event"
+    start = str(raw.get("start_at") or "")
+    status = str(raw.get("status") or "")
+    return {"id": raw["id"], "kind": kind, "title": str(raw.get("name") or ""),
+            "category": str(raw.get("category") or ""),
+            "start_at": start if kind == "event" else "",
+            "end_at": str(raw.get("end_at") or "") if kind == "event" else "",
+            "due_at": str(raw.get("due_at") or "") if kind == "todo" else "",
+            "all_day": kind == "event" and len(start) == 10,
+            "location": str(raw.get("location") or ""), "notes": str(raw.get("notes") or ""),
+            "status": status if status in ENTRY_STATUSES else "open",
+            "revision": _revision(raw), "updated_at": str(raw.get("updated_at") or "")}
+
+
+def _candidate_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": raw["id"], **{key: str(raw.get(key) or "") for key in IMPORT_CANDIDATE_FIELDS},
+            "state": str(raw.get("state") or "pending"), "source": str(raw.get("source") or ""),
+            "evidence": str(raw.get("evidence") or ""), "revision": _revision(raw)}
+
+
+# ---------------------------------------------------------------- Store
+
+
+class Store:
+    """唯一的数据模块。一个数据目录一个实例。"""
+
+    def __init__(self, state_dir: Optional[Path] = None, *, clock: Callable[[], Any] = workbench_now,
+                 changes: Optional[ChangeFeed] = None) -> None:
+        state_dir = Path(state_dir) if state_dir is not None else PROJECTS_JSON.parent
+        self.projects_path = state_dir / "ACTIVE_PROJECTS.json"
+        self.projects_md = state_dir / "ACTIVE_PROJECTS.md"
+        self.schedules_path = state_dir / "local_schedules.json"
+        self.candidates_path = state_dir / "import_candidates.json"
+        self.activity_path = state_dir / "card_activity.jsonl"
+        self.clock = clock
+        self.changes = changes or ChangeFeed()
+
+    # ------------------------------------------------------------ 底层文件
+
+    def _now(self) -> str:
+        return self.clock().isoformat(timespec="seconds")
+
+    def _load_projects(self) -> Dict[str, Any]:
+        doc = load_json(self.projects_path) if self.projects_path.is_file() else {"version": "2.0"}
+        if not isinstance(doc, dict):
+            raise OSError("Invalid projects file")
+        if not isinstance(doc.get("projects"), list):
+            doc["projects"] = []
+        return doc
+
+    def _load_schedules(self) -> List[Dict[str, Any]]:
+        if not self.schedules_path.is_file():
+            return []
+        items = load_json(self.schedules_path).get("items")
+        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+            raise OSError("Invalid local schedules file")
+        return items
+
+    def _load_candidates(self) -> Dict[str, Dict[str, Any]]:
+        rows = load_json(self.candidates_path) if self.candidates_path.is_file() else {}
+        if not isinstance(rows, dict):
+            raise OSError("Invalid candidates file")
+        return rows
+
+    def _projects_step(self, doc: Dict[str, Any], previous: Dict[str, Any]):
+        return ("projects", self.projects_path, lambda: atomic_write_json(self.projects_path, doc),
+                lambda: atomic_write_json(self.projects_path, previous))
+
+    def _schedules_step(self, items, previous):
+        return ("schedules", self.schedules_path,
+                lambda: atomic_write_json(self.schedules_path, {"version": "1.0", "items": items}),
+                lambda: atomic_write_json(self.schedules_path, {"version": "1.0", "items": previous}))
+
+    def _candidates_step(self, rows, previous):
+        return ("candidates", self.candidates_path, lambda: atomic_write_json(self.candidates_path, rows),
+                lambda: atomic_write_json(self.candidates_path, previous))
+
+    def _append_activity(self, entry: Dict[str, Any]) -> None:
+        self.activity_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.activity_path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+    def _commit(self, steps, *, entity: str, record_id: str, card_id: Optional[str], action: str,
+                before: Optional[Dict[str, Any]], after: Optional[Dict[str, Any]], actor: Actor,
+                export_doc: Optional[Dict[str, Any]] = None, extra: Optional[Dict[str, Any]] = None):
+        """写数据、追加动态（同一把锁内，调用方持锁），成功后发布变更事件。"""
+        entry = {"id": uuid.uuid4().hex, "at": self._now(), "card_id": card_id, "entity": entity,
+                 "entity_id": record_id, "action": action,
+                 "revision": (after or {}).get("revision"), "actor": actor.as_dict(),
+                 "changes": _changes(before, after), **(extra or {})}
+        export = None
+        if export_doc is not None:
+            markdown = render_projects_markdown(export_doc)
+            export = ("markdown", self.projects_md, lambda: atomic_write_text(self.projects_md, markdown), None)
+        _write_state_steps([*steps, ("activity", self.activity_path, lambda: self._append_activity(entry), None)],
+                           export=export)
+        self.changes.publish({"type": "store_change", "entity": entity, "id": record_id, "card_id": card_id,
+                              "action": action, "revision": entry["revision"], "activity_id": entry["id"],
+                              "at": entry["at"]})
+        return entry
+
+    @staticmethod
+    def _find_card(doc: Dict[str, Any], card_id: str) -> Optional[Dict[str, Any]]:
+        return next((card for card in doc["projects"] if isinstance(card, dict) and card.get("id") == card_id), None)
+
+    # ------------------------------------------------------------ 卡片
+
+    def list_cards(self) -> List[Dict[str, Any]]:
+        with STATE_LOCK:
+            doc = self._load_projects()
+        return [_card_view(card) for card in doc["projects"] if isinstance(card, dict) and card.get("id")]
+
+    def get_card(self, card_id: str) -> Dict[str, Any]:
+        with STATE_LOCK:
+            card = self._find_card(self._load_projects(), card_id)
+        if card is None:
+            raise NotFound("卡片不存在")
+        return _card_view(card)
+
+    def _clean_card_fields(self, raw: Any, categories: List[Dict[str, Any]]) -> Dict[str, Any]:
+        fields = _fields(raw, _CARD_MAP)
+        clean: Dict[str, Any] = {}
+        for field, value in fields.items():
+            if field == "progress":
+                clean[field] = _text_list(value, "进展")
+            elif field == "status":
+                clean[field] = _choice(value, CARD_STATUSES, "状态")
+            elif field == "category":
+                clean[field] = _choice(value, {cat.get("id") for cat in categories}, "分类")
+            elif field == "name":
+                clean[field] = _text(value, "名称", limit=_SHORT_LIMIT)
+                if not clean[field]:
+                    raise InvalidInput("卡片名称不能为空")
+            else:
+                clean[field] = _text(value, field)
+        return clean
+
+    def create_card(self, fields: Any, actor: Actor) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        with STATE_LOCK:
+            doc = self._load_projects()
+            previous = copy.deepcopy(doc)
+            categories = get_categories(doc)
+            clean = self._clean_card_fields(fields, categories)
+            if not clean.get("name"):
+                raise InvalidInput("卡片名称不能为空")
+            now = self._now()
+            card = {"id": f"CARD-{uuid.uuid4().hex[:10]}", "category": categories[0]["id"], "status": "in_progress",
+                    "background": "", "goal": "", "completed": [], "next_actions": [], "blockers": [],
+                    "created_at": now}
+            card.update({_CARD_MAP[field]: value for field, value in clean.items()})
+            store_card_graph(card, normalize_action_graph({"nodes": [], "edges": [], "updated_at": now},
+                                                          allow_empty_graph=True))
+            card.update(revision=1, updated_at=now)
+            doc["categories"] = categories
+            doc["projects"].append(card)
+            doc["updated_at"] = now
+            after = _card_view(card)
+            entry = self._commit([self._projects_step(doc, previous)], entity="card", record_id=card["id"],
+                                 card_id=card["id"], action="created", before=None, after=after, actor=actor,
+                                 export_doc=doc)
+        return after, entry
+
+    def update_card(self, card_id: str, fields: Any, expected_revision: Any, actor: Actor):
+        with STATE_LOCK:
+            doc = self._load_projects()
+            previous = copy.deepcopy(doc)
+            card = self._find_card(doc, card_id)
+            _expect("card", card_id, expected_revision, card, _card_view)
+            clean = self._clean_card_fields(fields, get_categories(doc))
+            before = _card_view(card)
+            now = self._now()
+            card.update({_CARD_MAP[field]: value for field, value in clean.items()})
+            card.update(revision=_revision(card) + 1, updated_at=now)
+            doc["updated_at"] = now
+            after = _card_view(card)
+            entry = self._commit([self._projects_step(doc, previous)], entity="card", record_id=card_id,
+                                 card_id=card_id, action="updated", before=before, after=after, actor=actor,
+                                 export_doc=doc)
+        return after, entry
+
+    def delete_card(self, card_id: str, expected_revision: Any, actor: Actor):
+        with STATE_LOCK:
+            doc = self._load_projects()
+            previous = copy.deepcopy(doc)
+            card = self._find_card(doc, card_id)
+            _expect("card", card_id, expected_revision, card, _card_view)
+            before = _card_view(card)
+            doc["projects"] = [item for item in doc["projects"] if item is not card]
+            record_project_deletion(doc, card_id)
+            doc["updated_at"] = self._now()
+            entry = self._commit([self._projects_step(doc, previous)], entity="card", record_id=card_id,
+                                 card_id=card_id, action="deleted", before=before, after=None, actor=actor,
+                                 export_doc=doc)
+        return None, entry
+
+    # ------------------------------------------------------------ 步骤与步骤关系
+
+    def _card_graph(self, doc: Dict[str, Any], card_id: str):
+        card = self._find_card(doc, card_id)
+        if card is None:
+            raise NotFound("卡片不存在")
+        return card, read_card_graph(card, allow_empty_graph=True)
+
+    def list_steps(self, card_id: str) -> List[Dict[str, Any]]:
+        with STATE_LOCK:
+            _, graph = self._card_graph(self._load_projects(), card_id)
+        return [_step_view(card_id, node) for node in graph["nodes"]]
+
+    def get_step(self, card_id: str, step_id: str) -> Dict[str, Any]:
+        step = next((item for item in self.list_steps(card_id) if item["id"] == step_id), None)
+        if step is None:
+            raise NotFound("步骤不存在")
+        return step
+
+    def list_relations(self, card_id: str) -> List[Dict[str, Any]]:
+        with STATE_LOCK:
+            _, graph = self._card_graph(self._load_projects(), card_id)
+        return [_relation_view(card_id, edge) for edge in graph["edges"]]
+
+    def get_relation(self, card_id: str, relation_id: str) -> Dict[str, Any]:
+        relation = next((item for item in self.list_relations(card_id) if item["id"] == relation_id), None)
+        if relation is None:
+            raise NotFound("步骤关系不存在")
+        return relation
+
+    @staticmethod
+    def _clean_step_fields(raw: Any) -> Dict[str, Any]:
+        fields = _fields(raw, ("text", "owner", "status", "blocker", "assignees", "layout"))
+        clean: Dict[str, Any] = {}
+        if "text" in fields:
+            clean["text"] = _text(fields["text"], "步骤内容", limit=_SHORT_LIMIT * 5)
+            if not clean["text"]:
+                raise InvalidInput("步骤内容不能为空")
+        if "owner" in fields:
+            clean["owner"] = _choice(fields["owner"], VALID_OWNERS, "负责人")
+        if "status" in fields:
+            clean["status"] = _choice(fields["status"], VALID_NODE_STATUSES, "步骤状态")
+        if "blocker" in fields:
+            clean["blocker"] = _text(fields["blocker"], "阻塞", limit=_SHORT_LIMIT * 5)
+        if "assignees" in fields:
+            clean["agents"] = _text_list(fields["assignees"], "执行助手")
+        if "layout" in fields:
+            layout = fields["layout"]
+            if not isinstance(layout, dict) or set(layout) - {"x", "y", "width"} or any(
+                    isinstance(v, bool) or not isinstance(v, (int, float)) for v in layout.values()):
+                raise InvalidInput("步骤位置格式不正确")
+            clean.update({"w" if key == "width" else key: value for key, value in layout.items()})
+            if "w" in clean and not MIN_NODE_WIDTH <= clean["w"] <= MAX_NODE_WIDTH:
+                raise InvalidInput("步骤宽度超出范围")
+        return clean
+
+    def _save_graph(self, card: Dict[str, Any], raw_graph: Dict[str, Any], now: str) -> Dict[str, Any]:
+        raw_graph["updated_at"] = now
+        graph = normalize_action_graph(raw_graph, allow_empty_graph=True)
+        store_card_graph(card, graph)
+        return graph
+
+    def create_step(self, card_id: str, fields: Any, actor: Actor):
+        clean = self._clean_step_fields(fields)
+        if not clean.get("text"):
+            raise InvalidInput("步骤内容不能为空")
+        with STATE_LOCK:
+            doc = self._load_projects()
+            previous = copy.deepcopy(doc)
+            card, graph = self._card_graph(doc, card_id)
+            now = self._now()
+            step_id = f"s_{uuid.uuid4().hex[:8]}"
+            count = len(graph["nodes"])
+            node = {"id": step_id, "x": 28 + (count % 3) * 256, "y": 28 + (count // 3) * 128,
+                    **clean, "revision": 1, "updated_at": now}
+            graph = self._save_graph(card, {**graph, "nodes": [*graph["nodes"], node]}, now)
+            after = _step_view(card_id, next(item for item in graph["nodes"] if item["id"] == step_id))
+            entry = self._commit([self._projects_step(doc, previous)], entity="step", record_id=step_id,
+                                 card_id=card_id, action="created", before=None, after=after, actor=actor,
+                                 export_doc=doc)
+        return after, entry
+
+    def update_step(self, card_id: str, step_id: str, fields: Any, expected_revision: Any, actor: Actor):
+        clean = self._clean_step_fields(fields)
+        with STATE_LOCK:
+            doc = self._load_projects()
+            previous = copy.deepcopy(doc)
+            card, graph = self._card_graph(doc, card_id)
+            node = next((item for item in graph["nodes"] if item["id"] == step_id), None)
+            _expect("step", step_id, expected_revision, node, lambda raw: _step_view(card_id, raw))
+            before = _step_view(card_id, node)
+            now = self._now()
+            node.update(clean, revision=_revision(node) + 1, updated_at=now)
+            graph = self._save_graph(card, graph, now)
+            after = _step_view(card_id, next(item for item in graph["nodes"] if item["id"] == step_id))
+            entry = self._commit([self._projects_step(doc, previous)], entity="step", record_id=step_id,
+                                 card_id=card_id, action="updated", before=before, after=after, actor=actor,
+                                 export_doc=doc)
+        return after, entry
+
+    def delete_step(self, card_id: str, step_id: str, expected_revision: Any, actor: Actor):
+        with STATE_LOCK:
+            doc = self._load_projects()
+            previous = copy.deepcopy(doc)
+            card, graph = self._card_graph(doc, card_id)
+            node = next((item for item in graph["nodes"] if item["id"] == step_id), None)
+            _expect("step", step_id, expected_revision, node, lambda raw: _step_view(card_id, raw))
+            before = _step_view(card_id, node)
+            removed = [edge["id"] for edge in graph["edges"] if step_id in (edge["from"], edge["to"])]
+            graph = {**graph, "nodes": [item for item in graph["nodes"] if item["id"] != step_id],
+                     "edges": [edge for edge in graph["edges"] if edge["id"] not in removed]}
+            self._save_graph(card, graph, self._now())
+            entry = self._commit([self._projects_step(doc, previous)], entity="step", record_id=step_id,
+                                 card_id=card_id, action="deleted", before=before, after=None, actor=actor,
+                                 export_doc=doc, extra={"removed_relations": removed})
+        return None, entry
+
+    @staticmethod
+    def _clean_relation_fields(raw: Any) -> Dict[str, Any]:
+        fields = _fields(raw, ("from", "to", "style", "label"))
+        clean: Dict[str, Any] = {}
+        for key in ("from", "to"):
+            if key in fields:
+                clean[key] = _text(fields[key], "关系端点", limit=_SHORT_LIMIT)
+        if "style" in fields:
+            clean["style"] = _choice(fields["style"], VALID_EDGE_STYLES, "关系样式")
+        if "label" in fields:
+            clean["label"] = _text(fields["label"], "关系标签", limit=32)
+        return clean
+
+    def _write_relation(self, card_id, relation_id, clean, expected_revision, actor, *, create):
+        with STATE_LOCK:
+            doc = self._load_projects()
+            previous = copy.deepcopy(doc)
+            card, graph = self._card_graph(doc, card_id)
+            now = self._now()
+            if create:
+                if not clean.get("from") or not clean.get("to"):
+                    raise InvalidInput("步骤关系需要起点和终点")
+                relation_id = f"r_{uuid.uuid4().hex[:8]}"
+                edge = {"id": relation_id, "style": "arrow", "label": "", **clean, "revision": 1}
+                graph["edges"].append(edge)
+                before = None
+            else:
+                edge = next((item for item in graph["edges"] if item["id"] == relation_id), None)
+                _expect("relation", relation_id, expected_revision, edge, lambda raw: _relation_view(card_id, raw))
+                before = _relation_view(card_id, edge)
+                edge.update(clean, revision=_revision(edge) + 1)
+            ids = {node["id"] for node in graph["nodes"]}
+            if edge["from"] not in ids or edge["to"] not in ids or edge["from"] == edge["to"]:
+                raise InvalidInput("步骤关系的端点无效")
+            if any(other is not edge and (other["from"], other["to"], other["style"]) ==
+                   (edge["from"], edge["to"], edge["style"]) for other in graph["edges"]):
+                raise InvalidInput("相同的步骤关系已存在")
+            graph = self._save_graph(card, graph, now)
+            after = _relation_view(card_id, next(item for item in graph["edges"] if item["id"] == relation_id))
+            entry = self._commit([self._projects_step(doc, previous)], entity="relation", record_id=relation_id,
+                                 card_id=card_id, action="created" if create else "updated", before=before,
+                                 after=after, actor=actor, export_doc=doc)
+        return after, entry
+
+    def create_relation(self, card_id: str, fields: Any, actor: Actor):
+        return self._write_relation(card_id, None, self._clean_relation_fields(fields), None, actor, create=True)
+
+    def update_relation(self, card_id: str, relation_id: str, fields: Any, expected_revision: Any, actor: Actor):
+        return self._write_relation(card_id, relation_id, self._clean_relation_fields(fields),
+                                    expected_revision, actor, create=False)
+
+    def delete_relation(self, card_id: str, relation_id: str, expected_revision: Any, actor: Actor):
+        with STATE_LOCK:
+            doc = self._load_projects()
+            previous = copy.deepcopy(doc)
+            card, graph = self._card_graph(doc, card_id)
+            edge = next((item for item in graph["edges"] if item["id"] == relation_id), None)
+            _expect("relation", relation_id, expected_revision, edge, lambda raw: _relation_view(card_id, raw))
+            before = _relation_view(card_id, edge)
+            graph = {**graph, "edges": [item for item in graph["edges"] if item["id"] != relation_id]}
+            self._save_graph(card, graph, self._now())
+            entry = self._commit([self._projects_step(doc, previous)], entity="relation", record_id=relation_id,
+                                 card_id=card_id, action="deleted", before=before, after=None, actor=actor,
+                                 export_doc=doc)
+        return None, entry
+
+    # ------------------------------------------------------------ 分类
+
+    def list_categories(self) -> List[Dict[str, Any]]:
+        with STATE_LOCK:
+            doc = self._load_projects()
+        return [_category_view(cat) for cat in get_categories(doc)]
+
+    def get_category(self, category_id: str) -> Dict[str, Any]:
+        found = next((cat for cat in self.list_categories() if cat["id"] == category_id), None)
+        if found is None:
+            raise NotFound("分类不存在")
+        return found
+
+    @staticmethod
+    def _clean_category_fields(raw: Any) -> Dict[str, Any]:
+        fields = _fields(raw, ("name", "color"))
+        clean: Dict[str, Any] = {}
+        if "name" in fields:
+            clean["name"] = _text(fields["name"], "分类名称", limit=64)
+            if not clean["name"]:
+                raise InvalidInput("分类名称不能为空")
+        if "color" in fields:
+            clean["color"] = _text(fields["color"], "分类颜色", limit=32)
+        return clean
+
+    def _write_category(self, category_id, fields, expected_revision, actor, *, op):
+        clean = self._clean_category_fields(fields) if op != "delete" else {}
+        with STATE_LOCK:
+            doc = self._load_projects()
+            previous = copy.deepcopy(doc)
+            categories = [dict(cat) for cat in get_categories(doc)]
+            if op == "create":
+                if not clean.get("name"):
+                    raise InvalidInput("分类名称不能为空")
+                category_id = f"cat_{uuid.uuid4().hex[:10]}"
+                target = {"id": category_id, "name": clean["name"], "color": clean.get("color") or "#475569",
+                          "revision": 1}
+                categories.append(target)
+                before = None
+            else:
+                target = next((cat for cat in categories if cat.get("id") == category_id), None)
+                _expect("category", category_id, expected_revision, target, _category_view)
+                before = _category_view(target)
+            if "name" in clean and any(cat is not target and cat.get("name") == clean["name"] for cat in categories):
+                raise InvalidInput("分类已存在")
+            if op == "update":
+                target.update(clean, revision=_revision(target) + 1)
+            if op == "delete":
+                if len(categories) <= 1:
+                    raise InUse("至少保留一个分类")
+                used = any(card.get("category") == category_id for card in doc["projects"] if isinstance(card, dict))
+                used = used or any(item.get("category") == category_id for item in self._load_schedules())
+                if used:
+                    raise InUse("分类仍被卡片或日程使用，请先改分类")
+                categories = [cat for cat in categories if cat is not target]
+            doc["categories"] = categories
+            doc["updated_at"] = self._now()
+            after = None if op == "delete" else _category_view(target)
+            entry = self._commit([self._projects_step(doc, previous)], entity="category", record_id=category_id,
+                                 card_id=None, action={"create": "created", "update": "updated",
+                                                       "delete": "deleted"}[op],
+                                 before=before, after=after, actor=actor, export_doc=doc)
+        return after, entry
+
+    def create_category(self, fields: Any, actor: Actor):
+        return self._write_category(None, fields, None, actor, op="create")
+
+    def update_category(self, category_id: str, fields: Any, expected_revision: Any, actor: Actor):
+        return self._write_category(category_id, fields, expected_revision, actor, op="update")
+
+    def delete_category(self, category_id: str, expected_revision: Any, actor: Actor):
+        return self._write_category(category_id, None, expected_revision, actor, op="delete")
+
+    # ------------------------------------------------------------ 日程
+
+    def list_calendar_entries(self) -> List[Dict[str, Any]]:
+        with STATE_LOCK:
+            items = self._load_schedules()
+        return [_entry_view(item) for item in items if item.get("id")]
+
+    def get_calendar_entry(self, entry_id: str) -> Dict[str, Any]:
+        found = next((item for item in self.list_calendar_entries() if item["id"] == entry_id), None)
+        if found is None:
+            raise NotFound("日程不存在")
+        return found
+
+    @staticmethod
+    def _linked_card(doc: Dict[str, Any], entry_id: str) -> Optional[str]:
+        for card in doc["projects"]:
+            source = card.get("linked_source") if isinstance(card, dict) else None
+            if isinstance(source, dict) and source.get("local") and source.get("item_id") == entry_id:
+                return card.get("id")
+        return None
+
+    def _apply_entry_fields(self, item: Dict[str, Any], raw: Any, categories) -> None:
+        fields = _fields(raw, ("kind", "title", "category", "start_at", "end_at", "due_at", "location",
+                               "notes", "status"))
+        if "kind" in fields:
+            item["kind"] = ENTRY_KINDS[_choice(fields["kind"], ENTRY_KINDS, "日程类型")]
+        if "title" in fields:
+            item["name"] = _text(fields["title"], "日程名称", limit=_SHORT_LIMIT)
+        if "category" in fields:
+            item["category"] = _choice(fields["category"], {cat.get("id") for cat in categories}, "分类")
+        for key in ("location", "notes"):
+            if key in fields:
+                item[key] = _text(fields[key], key)
+        if "status" in fields:
+            status = _choice(fields["status"], ENTRY_STATUSES, "日程状态")
+            item["status"] = "" if status == "open" else status
+        if item.get("kind") == "task":
+            if "due_at" in fields:
+                item["start_at"] = _text(fields["due_at"], "截止时间", limit=64)
+            elif "start_at" not in item:
+                item["start_at"] = item.get("due_at", "")
+        else:
+            for key in ("start_at", "end_at"):
+                if key in fields:
+                    item[key] = _text(fields[key], "时间", limit=64)
+        if not item.get("name"):
+            raise InvalidInput("请输入日程名称")
+        if item.get("kind") == "event" and not item.get("start_at"):
+            raise InvalidInput("活动需要开始时间")
+        try:
+            normalize_local_schedule(item)
+        except (TypeError, ValueError) as exc:
+            raise InvalidInput("请检查日期与时间") from exc
+
+    def _write_entry(self, entry_id, fields, expected_revision, actor, *, op):
+        with STATE_LOCK:
+            doc = self._load_projects()
+            items = self._load_schedules()
+            previous = copy.deepcopy(items)
+            now = self._now()
+            if op == "create":
+                entry_id = f"LS-{uuid.uuid4().hex[:10]}"
+                target = {"id": entry_id, "kind": "event", "created_at": now}
+                self._apply_entry_fields(target, fields, get_categories(doc))
+                target.update(revision=1, updated_at=now)
+                items.append(target)
+                before = None
+            else:
+                target = next((item for item in items if item.get("id") == entry_id), None)
+                _expect("calendar_entry", entry_id, expected_revision, target, _entry_view)
+                before = _entry_view(target)
+                if op == "update":
+                    self._apply_entry_fields(target, fields, get_categories(doc))
+                    target.update(revision=_revision(target) + 1, updated_at=now)
+                else:
+                    items = [item for item in items if item is not target]
+            after = None if op == "delete" else _entry_view(target)
+            entry = self._commit([self._schedules_step(items, previous)], entity="calendar_entry",
+                                 record_id=entry_id, card_id=self._linked_card(doc, entry_id),
+                                 action={"create": "created", "update": "updated", "delete": "deleted"}[op],
+                                 before=before, after=after, actor=actor)
+        return after, entry
+
+    def create_calendar_entry(self, fields: Any, actor: Actor):
+        return self._write_entry(None, fields, None, actor, op="create")
+
+    def update_calendar_entry(self, entry_id: str, fields: Any, expected_revision: Any, actor: Actor):
+        return self._write_entry(entry_id, fields, expected_revision, actor, op="update")
+
+    def delete_calendar_entry(self, entry_id: str, expected_revision: Any, actor: Actor):
+        return self._write_entry(entry_id, None, expected_revision, actor, op="delete")
+
+    # ------------------------------------------------------------ 候选卡
+
+    def list_candidates(self) -> List[Dict[str, Any]]:
+        with IMPORT_CANDIDATE_LOCK:
+            rows = self._load_candidates()
+        return [_candidate_view(row) for row in rows.values() if isinstance(row, dict) and row.get("id")]
+
+    def get_candidate(self, candidate_id: str) -> Dict[str, Any]:
+        found = next((row for row in self.list_candidates() if row["id"] == candidate_id), None)
+        if found is None:
+            raise NotFound("候选卡不存在")
+        return found
+
+    @staticmethod
+    def _clean_candidate_fields(raw: Any) -> Dict[str, Any]:
+        fields = _fields(raw, (*IMPORT_CANDIDATE_FIELDS, "state", "evidence"))
+        clean = {key: _text(value, key) for key, value in fields.items() if key != "state"}
+        if "state" in fields:
+            clean["state"] = _choice(fields["state"], CANDIDATE_STATES, "候选卡状态")
+        if "kind" in clean and clean["kind"] not in {"", "event", "task", "card"}:
+            raise InvalidInput("候选卡类型无效")
+        return clean
+
+    def _write_candidate(self, candidate_id, fields, expected_revision, actor, *, op):
+        clean = self._clean_candidate_fields(fields) if op != "delete" else {}
+        with IMPORT_CANDIDATE_LOCK, STATE_LOCK:
+            rows = self._load_candidates()
+            previous = copy.deepcopy(rows)
+            if op == "create":
+                if not clean.get("summary"):
+                    raise InvalidInput("候选卡需要摘要")
+                candidate_id = uuid.uuid4().hex
+                target = {**{key: "" for key in IMPORT_CANDIDATE_FIELDS}, "id": candidate_id,
+                          "source": actor.source, "evidence": "", "state": "pending", "revision": 0}
+                rows[candidate_id] = target
+                before = None
+            else:
+                target = rows.get(candidate_id) if isinstance(rows.get(candidate_id), dict) else None
+                _expect("candidate", candidate_id, expected_revision, target, _candidate_view)
+                before = _candidate_view(target)
+            if op == "delete":
+                del rows[candidate_id]
+                after = None
+            else:
+                target.update(clean, revision=_revision(target) + 1)
+                after = _candidate_view(target)
+            card_id = (after or before).get("target_project_id") or None
+            entry = self._commit([self._candidates_step(rows, previous)], entity="candidate",
+                                 record_id=candidate_id, card_id=card_id,
+                                 action={"create": "created", "update": "updated", "delete": "deleted"}[op],
+                                 before=before, after=after, actor=actor)
+        return after, entry
+
+    def create_candidate(self, fields: Any, actor: Actor):
+        return self._write_candidate(None, fields, None, actor, op="create")
+
+    def update_candidate(self, candidate_id: str, fields: Any, expected_revision: Any, actor: Actor):
+        return self._write_candidate(candidate_id, fields, expected_revision, actor, op="update")
+
+    def delete_candidate(self, candidate_id: str, expected_revision: Any, actor: Actor):
+        return self._write_candidate(candidate_id, None, expected_revision, actor, op="delete")
+
+    # ------------------------------------------------------------ 卡片动态
+
+    def list_activity(self, *, card_id: Optional[str] = None, entity: Optional[str] = None,
+                      entity_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+        """按时间倒序返回动态；可按卡片、实体类型或记录筛选。"""
+        with STATE_LOCK:
+            text = read_state_text(self.activity_path) if self.activity_path.is_file() else ""
+        entries = []
+        for line in reversed(text.splitlines()):
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if ((card_id is None or entry.get("card_id") == card_id)
+                    and (entity is None or entry.get("entity") == entity)
+                    and (entity_id is None or entry.get("entity_id") == entity_id)):
+                entries.append(entry)
+                if len(entries) >= limit:
+                    break
+        return entries
