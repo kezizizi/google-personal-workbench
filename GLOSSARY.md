@@ -29,8 +29,8 @@ The user-confirmed conditions under which an Action Card or a Dispatch counts as
 _Avoid_: Acceptance notes, definition of done
 
 **Calendar Entry** (日程):
-An Event with a time span or a whole day, or a To-do with an optional due date, owned by the workbench and shown on its calendar in the color of its category; categories are the calendars. It may repeat daily, weekly on chosen weekdays, or monthly on a day of the month, and it may be linked to Action Cards without sharing their fields.
-_Avoid_: Schedule Source, Google event, reminder
+An Event with a time span or a whole day, or a To-do with an optional due date, owned by the workbench and shown on its calendar in the color of its category; categories are the calendars. It may repeat daily, weekly on chosen weekdays, or monthly on a day of the month, it may be linked to Action Cards without sharing their fields, and it may carry attachments mounted when it was landed from an Import Candidate.
+_Avoid_: Schedule Source, pending schedule, Google event, reminder
 
 **Calendar Occurrence**:
 A dated instance of a repeating Calendar Entry, identified by the entry ID and the date in the series time zone. Each To-do occurrence has its own completion state.
@@ -40,8 +40,8 @@ One of the five fixed top-level places of the workbench: Board, Calendar, Inbox,
 _Avoid_: Tab, panel, dock item
 
 **Inbox** (收件箱):
-The single review queue for everything awaiting the user's confirmation: Import Candidates from every source (WeChat, pasted text, the Built-in Assistant, manual capture) and Suggestions.
-_Avoid_: Pending list, auto apply
+The single review queue for everything awaiting the user's confirmation, filterable by item type. Today it holds Import Candidates from every source (WeChat, pasted text, the Built-in Assistant, manual capture); Suggestions and the other item types join as their tickets land. Nothing in it appears on a card or the calendar until the user confirms it.
+_Avoid_: Pending list, pending schedule, auto apply
 
 **Identity Profile** (身份档案):
 The user's confirmed description of themselves: the names and titles others use for them, their roles and organizations, and their role in particular conversations. Analysis uses it to decide whether a message asks the user to act.
@@ -60,7 +60,12 @@ The rules deciding which WeChat conversations are collected and analysed, archiv
 _Avoid_: Blacklist, filters
 
 **Import Candidate** (候选卡):
-A reviewable proposal in the Inbox to create a Calendar Entry, create an Action Card, or append progress to an existing Action Card. Nothing is applied until the user confirms it.
+A reviewable proposal in the Inbox to create a Calendar Entry, create an Action Card, or append progress to an existing Action Card. Nothing is applied until the user confirms it, and it may carry attachments (local file paths) that travel with it.
+_Avoid_: Schedule Source, pending schedule, accepted candidate
+
+**Landing** (落地):
+Confirming an Import Candidate in one step as a Calendar Entry, a new Action Card, or progress appended to a chosen card. It is one Store transaction: it creates or changes the record, mounts the candidate's attachments on the resulting card or entry (the only place a candidate's files are attached), marks the candidate applied, appends Card Activity attributed to that candidate, and publishes the change events; if any part fails nothing is kept. The suggested landing and target card shown with its reason are only a pre-selection the user may change.
+_Avoid_: Accept, adopt, board promotion, auto apply
 
 **Profile**:
 The single `public` runtime shared by source checkouts and packaged installations. There are no capability tiers; user capabilities are selected by configuration in the Data Dir.

@@ -28,9 +28,9 @@
 | --- | --- |
 | `Action Card` | 一张带 `[背景]/[目标]/[进展]/[卡点]` 四段摘要、状态、分类、可选 `Action Graph` 的事务卡。 |
 | `Action Graph` | 附着在 `Action Card` 上的步骤有向图，步骤状态回写到卡片摘要。 |
-| `Schedule Source` | 14 天时间轴上可被 `Board Promotion` 的日程或待办来源，类型为本地、Google Calendar 或 Google Tasks。 |
-| `Board Promotion` | 用户明确确认后，把 `Schedule Source` 关联到 `Action Card`；关联不等于复制，也不改写源。 |
-| `Unlink Source` | 取消上版：卡片离开看板，源保留，并记录阻止其被后续合并重新上版。 |
+| `Schedule Source` | （v2 已废弃：候选在收件箱一步落地，见 ADR 0024） 14 天时间轴上可被 `Board Promotion` 的日程或待办来源，类型为本地、Google Calendar 或 Google Tasks。 |
+| `Board Promotion` | （v2 已废弃：候选在收件箱一步落地，见 ADR 0024） 用户明确确认后，把 `Schedule Source` 关联到 `Action Card`；关联不等于复制，也不改写源。 |
+| `Unlink Source` | （v2 已废弃：候选在收件箱一步落地，见 ADR 0024） 取消上版：卡片离开看板，源保留，并记录阻止其被后续合并重新上版。 |
 | `Tombstone` | 有时限的删除/取消上版标记，阻止已移除卡片通过远端合并回流。 |
 | `Google Sync Runtime` | Calendar、Tasks、Drive 共用的 Google 集成运行时；本规格要求它按服务独立开关，而不是整包开关。 |
 | `Data Dir` | 源码检出之外的安装隔离目录，保存运行状态、日志、凭据、配置与用户数据。 |

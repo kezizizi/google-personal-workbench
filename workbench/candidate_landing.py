@@ -8,7 +8,7 @@ ADR 0024：候选卡由用户一步确认，落地为日程（entry）、行动�
 from __future__ import annotations
 
 from difflib import SequenceMatcher
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List
 
 from storage import normalize_name
 
@@ -105,6 +105,3 @@ def suggest_landing(candidate: Dict[str, Any], cards: Iterable[Dict[str, Any]],
         result["reason"] += "；已有相似日程，请确认不是重复"
     return result
 
-
-def default_card(cards: Iterable[Dict[str, Any]], card_id: str) -> Optional[Dict[str, Any]]:
-    return next((card for card in cards if card.get("id") == card_id), None)
