@@ -29,3 +29,7 @@ Supersedes ADR-0007 (Waves and ConPTY sessions as a user surface), ADR-0012 and 
 ## v2.0 implementation sequence
 
 Issue #31 removes Waves, clipboard and deeplink dispatch, untracked local CLI dispatch, text receipt reconciliation, automatic artifact discovery, and the Workbench terminal view. Orca launches and current headless conversations remain available until the Built-in Runner work in v2.1. Historical session metadata and dispatch history stay readable.
+
+## v2.1 implementation notes (Claude Code and Codex)
+
+A **Run** is one launch. Agent Events and the Run record live in the Store (`agent_events`, `runs`) and are pushed on the existing event stream. Claude Code is launched with `-p --input-format stream-json --output-format stream-json`, so a follow-up sentence goes straight into the running process; Codex has no live input, so a follow-up is queued and delivered with `exec resume` once the turn ends. The MCP configuration is passed per launch (Claude: a file in the run directory, removed when the process exits; Codex: `-c mcp_servers.*`) and the Dispatch Grant token is minted per turn and revoked when that process exits; it is never stored in the Run record. On restart, Runs still marked running become interrupted and can be resumed.

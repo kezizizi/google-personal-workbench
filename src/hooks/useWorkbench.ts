@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import type { Overview, Session, Setup } from "@/lib/model";
+import { notifyRun, type RunNotice } from "@/lib/runNotice";
 
 export function useWorkbench() {
   const [overview, setOverview] = useState<Overview>();
@@ -65,6 +66,9 @@ export function useWorkbench() {
     const receive = (message: MessageEvent) => {
       let event: { type?: string; scope?: string; entity?: string } = {};
       try { event = JSON.parse(String(message.data)) as typeof event; } catch { /* not JSON: treat as dispatch */ }
+      // 内置执行器的事件由派单页自己的订阅处理；结束与提问在任何页面都弹浏览器通知。
+      if (event.type === "run_notice") { notifyRun(event as unknown as RunNotice); return; }
+      if (event.type === "run_state" || event.type === "agent_event") return;
       if (event.type === "store_change" || (event.type === "resync" && event.scope === "store")) {
         if (event.entity === "dispatch" || event.type === "resync") setDispatchRevision(value => value + 1);
         if (event.entity === "calendar_entry" || event.entity === "card" || event.entity === "verification" || event.type === "resync") setCalendarRevision(value => value + 1);

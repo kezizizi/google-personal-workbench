@@ -111,6 +111,16 @@ def _schema_statements() -> List[str]:
     return statements
 
 
+_RUN_STATEMENTS = [
+    "CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, card_id TEXT NOT NULL, state TEXT NOT NULL, "
+    "updated_at TEXT NOT NULL, body TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS runs_card ON runs(card_id, updated_at)",
+    "CREATE TABLE IF NOT EXISTS agent_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, "
+    "at TEXT NOT NULL, body TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS agent_events_run ON agent_events(run_id, seq)",
+]
+
+
 class Database:
     """一个数据库文件的独占连接。"""
 
@@ -417,6 +427,63 @@ class Database:
             rows = self.conn.execute(sql, args).fetchall()
         return [json.loads(row[0]) for row in rows]
 
+    # ------------------------------------------------------------ 内置执行器：运行与助手事件（ADR 0022）
+
+    def ensure_run_tables(self) -> None:
+        """运行记录与助手事件两张表；`IF NOT EXISTS`，所以已有 v2.0 数据库首次用到时才补建。"""
+        with self.lock:
+            if getattr(self, "_runs_ready_for", None) is self._conn:
+                return
+            with self.transaction() as conn:
+                for statement in _RUN_STATEMENTS:
+                    conn.execute(statement)
+            self._runs_ready_for = self._conn
+
+    def save_run(self, run: Dict[str, Any]) -> None:
+        self.ensure_run_tables()
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO runs(id, card_id, state, updated_at, body) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET card_id=excluded.card_id, state=excluded.state, "
+                "updated_at=excluded.updated_at, body=excluded.body",
+                (run["id"], str(run.get("card_id") or ""), str(run.get("state") or ""),
+                 str(run.get("updated_at") or ""), _dumps(run)))
+
+    def load_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+        self.ensure_run_tables()
+        with self.lock:
+            row = self.conn.execute("SELECT body FROM runs WHERE id=?", (run_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def list_runs(self, *, card_id: Optional[str] = None, states=None, limit: int = 200) -> List[Dict[str, Any]]:
+        self.ensure_run_tables()
+        clauses, args = [], []
+        if card_id is not None:
+            clauses.append("card_id=?")
+            args.append(card_id)
+        if states:
+            clauses.append(f"state IN ({', '.join('?' * len(states))})")
+            args.extend(states)
+        sql = "SELECT body FROM runs" + (" WHERE " + " AND ".join(clauses) if clauses else "")
+        with self.lock:
+            rows = self.conn.execute(sql + " ORDER BY updated_at DESC, id DESC LIMIT ?", (*args, limit)).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def append_agent_event(self, run_id: str, at: str, event: Dict[str, Any]) -> int:
+        self.ensure_run_tables()
+        with self.transaction() as conn:
+            cursor = conn.execute("INSERT INTO agent_events(run_id, at, body) VALUES (?, ?, ?)",
+                                  (run_id, at, _dumps(event)))
+            return int(cursor.lastrowid)
+
+    def list_agent_events(self, run_id: str, *, after: int = 0, limit: int = 1000) -> List[Dict[str, Any]]:
+        self.ensure_run_tables()
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT seq, at, body FROM agent_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?",
+                (run_id, after, limit)).fetchall()
+        return [{**json.loads(body), "seq": seq, "at": at} for seq, at, body in rows]
+
     # ------------------------------------------------------------ 备份与恢复
 
     def backup_to(self, target: Path) -> None:
@@ -444,6 +511,8 @@ class Database:
         finally:
             origin.close()
         self.create_schema()  # 旧备份可能还没有后来新增的表
+        self._runs_ready_for = None
+        self.ensure_run_tables()
 
 
 def holds_data(path: Path) -> bool:

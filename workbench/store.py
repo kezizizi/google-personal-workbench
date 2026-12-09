@@ -403,6 +403,16 @@ def _verification_view(raw: Dict[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------- Store
 
 
+_RUN_PRIVATE = {"pending"}
+
+
+def run_view(run: Dict[str, Any]) -> Dict[str, Any]:
+    """推送与接口里的运行视图：不含内部排队字段，只给出排队条数。"""
+    view = {key: value for key, value in run.items() if key not in _RUN_PRIVATE}
+    view["pending_count"] = len(run.get("pending") or [])
+    return view
+
+
 class Store:
     """唯一的数据模块。一个数据目录一个实例（同一个数据库文件在进程内共用一个连接）。"""
 
@@ -1668,6 +1678,35 @@ class Store:
                       entity_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
         """按时间倒序返回动态；可按卡片、实体类型或记录筛选。"""
         return self._db.list_activity(card_id=card_id, entity=entity, entity_id=entity_id, limit=limit)
+
+    # ------------------------------------------------------------ 内置执行器的运行与助手事件
+
+    def save_run(self, run: Dict[str, Any]) -> None:
+        self._db.save_run(run)
+        self.changes.publish({"type": "run_state", "run": run_view(run)})
+
+    def get_run(self, run_id: str) -> Dict[str, Any]:
+        run = self._db.load_run(run_id)
+        if run is None:
+            raise NotFound("运行不存在")
+        return run
+
+    def list_runs(self, *, card_id: Optional[str] = None, states=None) -> List[Dict[str, Any]]:
+        return self._db.list_runs(card_id=card_id, states=states)
+
+    def append_agent_event(self, run_id: str, event: Dict[str, Any]) -> Dict[str, Any]:
+        at = self._now()
+        seq = self._db.append_agent_event(run_id, at, event)
+        stored = {**event, "seq": seq, "at": at}
+        self.changes.publish({"type": "agent_event", "run_id": run_id, "event": stored})
+        return stored
+
+    def list_agent_events(self, run_id: str, *, after: int = 0) -> List[Dict[str, Any]]:
+        return self._db.list_agent_events(run_id, after=after)
+
+    def publish_run_notice(self, run: Dict[str, Any], notice: str) -> None:
+        """浏览器通知的触发点：派单结束或助手提问（notice = finished / question）。"""
+        self.changes.publish({"type": "run_notice", "notice": notice, "run": run_view(run)})
 
     # ------------------------------------------------------------ 卡片上下文与附件绑定
 

@@ -14,6 +14,8 @@ GET /api/llm/chat/history
 GET /api/memory
 GET /api/migration/legacy
 GET /api/overview
+GET /api/runs
+GET /api/runs/events
 GET /api/sessions
 GET /api/sessions/{session_id}
 GET /api/sessions/{session_id}/conversation
@@ -57,6 +59,7 @@ POST /api/local-schedules/upsert
 POST /api/memory
 POST /api/migration/legacy
 POST /api/projects/upsert
+POST /api/runs
 POST /api/schedules/create
 POST /api/sessions
 POST /api/sessions/{session_id}/cancel

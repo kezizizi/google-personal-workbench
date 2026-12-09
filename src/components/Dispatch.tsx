@@ -4,6 +4,7 @@ import { Send, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Adapters, Agent, Graph, LocalSkill, Project, Session } from "@/lib/model";
 import { Badge, Button, Checkbox, Input, Select, Switch, Textarea, Tooltip, useToast } from "@/components/ui";
+import { requestNoticePermission } from "@/lib/runNotice";
 import { Notice, useAction } from "./shared";
 import { DispatchSkillField } from "./DispatchSkillField";
 import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
@@ -16,10 +17,11 @@ const orcaPath = (path: string) => {
   return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
 };
 
-export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSession, reload, initialAdapters, modelConfigured, localSkills = [] }: {
+export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSession, openRun, reload, initialAdapters, modelConfigured, localSkills = [] }: {
   card: Project; graph: Graph; selected: string[]; agents: Agent[]; initialAdapters?: Adapters;
   modelConfigured?: boolean; localSkills?: LocalSkill[];
-  beforeDispatch: () => Promise<void>; openSession: (session: Session) => void; reload: () => Promise<void>;
+  beforeDispatch: () => Promise<void>; openSession: (session: Session) => void; openRun: (runId: string) => void;
+  reload: () => Promise<void>;
 }) {
   const draft = useDispatchDraft(card.id);
   const { recipients, options, channel, objective, prompt, promptScope, promptMeta, manualSkills,
@@ -149,6 +151,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
 
   function send() {
     const session = !orca;
+    const builtinRun = session && !coordinating && ["Claude", "Codex"].includes(leadAgent);
     if (!prompt.trim() || !draft.evidence || promptScope !== scopeKey) return generate();
     if (draft.error) updateDispatchDraft(card.id, { error: undefined });
     setNotice("");
@@ -166,7 +169,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
         setNotice("请先为卡片设置工作区目录。");
         return;
       }
-      const unavailable = targets.find(target => !target.structured_chat || available(target.name, true) !== "available");
+      const unavailable = builtinRun ? undefined : targets.find(target => !target.structured_chat || available(target.name, true) !== "available");
       if (unavailable) {
         setNotice(unavailable.structured_chat
           ? `${unavailable.name} 当前${availability[available(unavailable.name, true)] || "不可用"}，请选择可用的助手。`
@@ -179,6 +182,18 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
       const finalPrompt = prompt;
       const evidence = draft.evidence;
       const selected_skills = [...new Set([...manualSkills, ...draft.matchedSkills])];
+      if (builtinRun) {
+        // 发给内置执行器的就是简报渲染好的发出稿；授权说明已在简报里，执行器只在启动时换入令牌。
+        requestNoticePermission();
+        const { model, effort } = launchOptions(targets[0]) as { model?: string; effort?: string };
+        const { run } = await api.startRun({ agent: leadAgent, card_id: card.id, workspace_dir: card.workspace_dir || "",
+          prompt: finalPrompt, step_ids: selected, plan_mode: plan, model, effort });
+        clearDispatchDraft(card.id);
+        toast("已交给内置执行器");
+        await reload();
+        openRun(run.id);
+        return;
+      }
       if (session) {
         const request = { project_id: card.id, workspace_dir: card.workspace_dir, agent: leadAgent,
           node_ids: selected, prompt: finalPrompt, selected_skills, ...evidence };

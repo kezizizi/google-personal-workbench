@@ -217,3 +217,20 @@ export type AiSettings = ReturnType<typeof aiSetupPayload>;
 export type MessageSettings = { wechat?: boolean; schedule_mode?: string; interval_hours?: number;
   fixed_times?: string[]; rules?: WechatRule[]; sources?: { groups: boolean; private: boolean };
   session_rules?: Record<string, string> };
+
+/** 内置执行器的一次运行与它的助手事件（ADR 0022）。 */
+export type RunState = "running" | "done" | "failed" | "interrupted";
+export type AgentRun = {
+  id: string; agent: string; card_id: string; step_ids: string[]; workspace_dir: string; plan_mode: boolean;
+  state: RunState; native_session_id: string; turn_index: number; pending_count: number; awaiting_answer: boolean;
+  error: string; model: string; effort: string; prompt: string; created_at: string; updated_at: string; finished_at: string | null;
+};
+export type AgentEventKind = "user_message" | "session" | "turn_started" | "thinking" | "message" | "tool_call"
+  | "tool_result" | "file_change" | "test" | "question" | "turn_ended" | "error";
+export type AgentEvent = {
+  seq: number; at: string; kind: AgentEventKind; turn?: number; text?: string; tool?: string; summary?: string;
+  paths?: string[]; action?: string; command?: string; ok?: boolean; interrupted?: boolean; prompt?: boolean;
+  queued?: boolean; call_id?: string; run_id?: string;
+};
+export type RunStart = { agent: string; card_id: string; workspace_dir: string; prompt: string; step_ids: string[];
+  plan_mode: boolean; model?: string; effort?: string };

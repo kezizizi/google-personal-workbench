@@ -2,6 +2,7 @@ import type { CalendarEntry, CalendarWrite } from "./calendarWeek";
 import type { Adapters, GoogleImportReport, Overview, Session, Setup, WechatSessionRow } from "./model";
 import type { DetectedAgent, InstallResult } from "./setup";
 import type {
+  AgentEvent, AgentRun, RunStart,
   AiSettings, Analysis, PaletteContext, AssistantProposal, ProposalAction, ProposalResult, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
   Coordination, DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
   ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
@@ -182,5 +183,12 @@ export const api = {
   coordination: (id: string) => apiGet<Coordination>(sessionPath(id, "coordination")),
   handoffSession: (id: string, body: { agent: string; summary: string }) =>
     apiPost<Session>(sessionPath(id, "handoff"), body),
+  runs: (signal?: AbortSignal) => apiGet<{ runs: AgentRun[] }>("/api/runs", signal),
+  runEvents: (runId: string, after = 0, signal?: AbortSignal) =>
+    apiGet<{ events: AgentEvent[] }>(`/api/runs/events?run_id=${encodeURIComponent(runId)}&after=${after}`, signal),
+  startRun: (body: RunStart) => apiPost<{ run: AgentRun }>("/api/runs", { action: "start", ...body }),
+  interruptRun: (runId: string) => apiPost<{ run: AgentRun }>("/api/runs", { action: "interrupt", run_id: runId }),
+  messageRun: (runId: string, text: string) => apiPost<{ run: AgentRun }>("/api/runs", { action: "message", run_id: runId, text }),
+  resumeRun: (runId: string, text = "") => apiPost<{ run: AgentRun }>("/api/runs", { action: "resume", run_id: runId, text }),
   eventsSocket: () => openSocket("/ws/events"),
 };

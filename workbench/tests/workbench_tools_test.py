@@ -361,7 +361,10 @@ class ToolSurfaceTests(unittest.TestCase):
         offenders = []
         for path in sorted(WORKBENCH.glob("*.py")):
             text = path.read_text(encoding="utf-8")
-            offenders += [f"{path.name}: {pattern}" for pattern in forbidden if re.search(pattern, text)]
+            # 内置执行器只为本次启动写一个临时 MCP 配置（用完即删），不触碰助手自己的配置文件。
+            skipped = (r"mcpServers", r"mcp_servers") if path.name == "builtin_runner.py" else ()
+            offenders += [f"{path.name}: {pattern}" for pattern in forbidden
+                          if pattern not in skipped and re.search(pattern, text)]
         self.assertEqual(offenders, [])
         self.assertFalse((WORKBENCH / "mcp_bindings.py").exists())
 
