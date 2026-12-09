@@ -144,7 +144,7 @@ _Avoid_: Original Dispatch Prompt, task package
 The step before generating a Dispatch Prompt that asks the user for what the brief cannot do without, at minimum a goal and Completion Criteria.
 
 **Built-in Runner** (内置执行器):
-The Dispatch mode that needs nothing installed besides the assistants themselves: the workbench starts them headless and follows their Agent Events. Planned for v2.1; v2.0 keeps Orca Dispatch and card-level headless conversations.
+The Dispatch mode that needs nothing installed besides the assistants themselves: the workbench starts them headless and follows their Agent Events. Claude Code and Codex run in it from v2.1 (one **Run** per launch, with its Agent Events stored in the Store and shown as a timeline that supports interrupt, a follow-up sentence and resumption through the assistant's native session); Antigravity and DeepSeek Harness follow, and the older card-level headless conversations remain until they are retired.
 _Avoid_: Local CLI channel, terminal session
 
 **Agent Event**:

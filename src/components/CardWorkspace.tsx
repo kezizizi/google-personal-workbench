@@ -217,7 +217,7 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
     </div>
     <Dispatch card={{ ...card, workspace_dir: values.workspace_dir }} graph={graph} selected={selected} agents={selectedAssistants}
       initialAdapters={overview.dispatch_adapters} modelConfigured={overview.model_configured} localSkills={overview.skills}
-      beforeDispatch={beforeDispatch} openSession={session => openDesk(card.id, session.session_id)} reload={reloadDispatch} />
+      beforeDispatch={beforeDispatch} openSession={session => openDesk(card.id, session.session_id)} openRun={runId => openDesk(card.id, runId)} reload={reloadDispatch} />
     <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => openDesk(card.id)}>打开派单工作台</Button>
     <DispatchHistory projectId={card.id} />
       </div>}

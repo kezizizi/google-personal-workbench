@@ -2,6 +2,8 @@
 
 ## 未发布（整改）
 
+- 内置执行器（v2.1，#53）：派单可在后台以结构化输出启动 Claude Code 与 Codex（不显示窗口，启动时临时带 MCP 配置，不改写助手配置），逐行事件写入 Store 并推送，派单页显示可读时间线，支持中断、追加一句话、恢复、先出方案（原生只读/计划参数），结束或提问时发浏览器通知。新增 `GET/POST /api/runs`、`GET /api/runs/events`。
+
 - 前端只保留 React（Vite + Tailwind + Radix，源码 `src/`），构建产物输出到 `workbench/static/dist`。旧原生 HTML/CSS/ESM 前端已删除；构建缺失时 `/` 返回中文构建提示页，不再回退到另一套界面。
 - 后端 `server.py` 拆为显式路由表 + 领域模块，HTTP/WS 的路径、方法、请求与响应保持不变。路由清单由 `workbench/tests/api_routes.snapshot` 冻结。
 - 配置收敛到 `workbench/config.py` 单一入口，运行时只有 `public` 档位；`WORKBENCH_PROFILE` 等档位变量只在一次性迁移读取处出现。

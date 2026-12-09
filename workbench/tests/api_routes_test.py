@@ -84,7 +84,7 @@ class ApiRoutes(unittest.TestCase):
             "/api/attachments/upload", "/api/attachments/link-local",
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
             "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
-            "/api/migration/legacy", "/api/tools/call",
+            "/api/migration/legacy", "/api/tools/call", "/api/runs",
             "/api/llm/chat", "/api/wechat/analyze/start", "/api/inbox/candidates", "/api/inbox/verifications",
             "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
             *STORE_WRITES,

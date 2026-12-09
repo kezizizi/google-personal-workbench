@@ -77,6 +77,7 @@ from card_dispatch_routes import CardDispatchRoutes  # noqa: E402
 from attachment_routes import AttachmentRoutes  # noqa: E402
 from settings_routes import SettingsRoutes  # noqa: E402
 from tool_routes import ToolRoutes  # noqa: E402
+from run_routes import RUNNER_LOCK, RunRoutes, builtin_runner  # noqa: E402
 import google_cutover  # noqa: E402
 from store import default_store  # noqa: E402
 from store_db import StoreDataError  # noqa: E402
@@ -178,6 +179,8 @@ STREAM_PREFIX_ROUTES = (
 
 GET_ROUTES: Dict[str, Handler] = {
     "/api/sessions": lambda h, parsed, body: DispatchRoutes.handle_dispatch_rest(h, parsed.path),
+    "/api/runs": lambda h, parsed, body: RunRoutes.handle_runs(h, parsed),
+    "/api/runs/events": lambda h, parsed, body: RunRoutes.handle_runs(h, parsed),
     "/api/assistant-accounts": lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h),
     "/api/endpoint-profiles": lambda h, parsed, body: DispatchRoutes.handle_endpoint_profiles(h),
     "/api/setup": lambda h, parsed, body: SettingsRoutes.handle_setup_status(h),
@@ -225,6 +228,7 @@ GET_PREFIX_ROUTES = (
 
 POST_ROUTES: Dict[str, PostRoute] = {
     "/api/sessions": PostRoute(_dispatch_rest, stage="early"),
+    "/api/runs": PostRoute(lambda h, parsed, body: RunRoutes.handle_runs(h, parsed, body), test_allowed=True),
     "/api/assistant-accounts": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h, body), stage="early"),
     "/api/endpoint-profiles": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_endpoint_profiles(h, body), stage="early"),
     "/api/update": PostRoute(_installation, stage="installation"),
@@ -302,7 +306,7 @@ def route_test_allowed(route: Optional[PostRoute], body: Dict[str, Any]) -> bool
 
 
 class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRoutes,
-                       CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, StoreRoutes, InboxRoutes, ToolRoutes,
+                       CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, StoreRoutes, InboxRoutes, ToolRoutes, RunRoutes,
                        BaseHTTPRequestHandler):
     def handle_overview(self) -> None:
         try:
@@ -518,6 +522,10 @@ class WorkbenchServer(ThreadingHTTPServer):
                 runtime = getattr(self, "dispatch_runtime", None)
             if runtime is not None:
                 runtime.shutdown()
+            with RUNNER_LOCK:
+                runner = getattr(self, "builtin_runner", None)
+            if runner is not None:
+                runner.shutdown()
 
     def shutdown(self):
         super().shutdown()
@@ -577,6 +585,10 @@ def main() -> None:
         except (OSError, StoreDataError):
             LOGGER.exception("Could not migrate legacy local schedules")
         store.start_daily_backups()
+        try:
+            builtin_runner(server)  # 启动时就把上次遗留的“运行中”标为已中断，并结束残留的助手进程
+        except Exception:  # noqa: BLE001 - 内置执行器不可用不应阻止工作台启动
+            LOGGER.exception("Built-in Runner could not start")
         google_cutover.start_pending_import(store, DATA_DIR)  # 后台一次性只读导入；失败只记录，不影响启动
         proxy_used = None if TEST_MODE else ensure_proxy_env()
         msg = (
