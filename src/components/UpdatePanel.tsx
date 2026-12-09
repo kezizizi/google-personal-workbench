@@ -3,7 +3,7 @@ import type { UpdateResult } from "@/lib/apiTypes";
 
 import { useState } from "react";
 import { api } from "@/lib/api";
-import { Button } from "./ui/controls";
+import { Button } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 import buildVersion from "../../VERSION?raw";
 

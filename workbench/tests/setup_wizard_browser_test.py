@@ -130,9 +130,9 @@ def check_viewport(playwright, name, size, shots):
         expect(wizard.get_by_role("radio", name="Google 日程", exact=False)).to_be_disabled()
         snap("4-schedule")
         wizard.get_by_role("button", name="前往 Google 授权").click()
-        settings = page.get_by_role("dialog", name="设置")
+        settings = page.get_by_role("region", name="设置")
         expect(settings.get_by_role("tab", name="Google 与同步")).to_have_attribute("data-state", "active")
-        settings.get_by_role("button", name="关闭").click()
+        page.get_by_role("button", name="继续设置向导").click()
         expect(wizard.locator("[aria-current=step]")).to_have_text("日程方式")
         with page.expect_request(lambda r: r.url.endswith("/api/setup/schedule")) as schedule_request:
             wizard.get_by_role("button", name="下一步", exact=True).click()
@@ -146,7 +146,7 @@ def check_viewport(playwright, name, size, shots):
         assert [item[0] for item in installs] == ["install-wechat-collector", "install-skill", "install-skill"], installs
         assert [item[1] for item in installs] == [{}, {}, {"overwrite": True}], installs
 
-        page.get_by_role("button", name="智能导入").click()
+        page.get_by_role("navigation", name="工作台区域").get_by_role("link", name="收件箱").click()
         page.get_by_role("tab", name="微信采集").click()
         notice = page.get_by_role("region", name="微信采集前置条件")
         expect(notice).to_contain_text("当前为手动模式，且尚未安装微信采集工具")
@@ -154,10 +154,9 @@ def check_viewport(playwright, name, size, shots):
         layout = page.evaluate(OVERFLOW_JS)
         assert layout["page"] <= 0, layout
         page.screenshot(path=str(shots / f"{name}-6-import-prerequisite.png"), full_page=True)
-        page.keyboard.press("Escape")
 
-        page.get_by_role("button", name="设置").click()
-        settings = page.get_by_role("dialog", name="设置")
+        page.get_by_role("navigation", name="工作台区域").get_by_role("link", name="设置").click()
+        settings = page.get_by_role("region", name="设置")
         expect(settings.get_by_text("未安装微信采集工具")).to_be_visible()
         settings.get_by_role("tab", name="AI 与分工").click()
         expect(settings.get_by_role("button", name="检测本机助手")).to_be_visible()

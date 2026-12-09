@@ -34,7 +34,12 @@ def no_overflow(page):
 def check(page, url, width, shots):
     page.goto(url, wait_until="networkidle")
     # Home: the React root rendered the focus stream, not a build hint or a legacy page.
-    expect(page.get_by_role("button", name="个人工作台")).to_be_visible()
+    if width >= 768:  # the brand lives in the sidebar; narrow screens show the tab bar only
+        expect(page.get_by_role("link", name="个人工作台")).to_be_visible()
+    # Five fixed regions, one navigation, the board is current.
+    regions = page.get_by_role("navigation", name="工作台区域").get_by_role("link")
+    expect(regions).to_have_text(["看板", "日历", "收件箱", "派单", "设置"])
+    expect(regions.first).to_have_attribute("aria-current", "page")
     assert page.locator("#root").count() == 1
     assert page.get_by_text("React 前端尚未构建").count() == 0
     no_overflow(page)
@@ -53,19 +58,24 @@ def check(page, url, width, shots):
     expect(workspace.get_by_role("heading", name="冒烟验收卡")).to_be_visible()
     no_overflow(page)
     page.screenshot(path=str(shots / f"card-{width}.png"), full_page=True)
-    page.get_by_role("banner").get_by_role("button", name="返回聚焦流").click()
+    page.get_by_role("banner").get_by_role("link", name="返回看板").click()
     expect(workspace).to_have_count(0)
 
-    # Settings: the dialog opens on its first tab (not the assistant accounts panel, see #26).
-    page.get_by_role("button", name="设置", exact=True).click()
-    dialog = page.get_by_role("dialog")
-    expect(dialog).to_be_visible()
-    expect(dialog.get_by_role("tab", name="消息来源")).to_be_visible()
-    dialog.evaluate("e => Promise.all(e.getAnimations({subtree: true}).map(a => a.finished))")
+    # Calendar, Inbox and Dispatch are pages of their own, not dialogs.
+    for label in ("日历", "收件箱", "派单"):
+        regions.get_by_text(label, exact=True).click()
+        expect(page.get_by_role("heading", level=1, name=label)).to_be_visible()
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        no_overflow(page)
+        page.screenshot(path=str(shots / f"{label}-{width}.png"))
+
+    # Settings: a page that opens on its first tab (not the assistant accounts panel, see #26).
+    regions.get_by_text("设置", exact=True).click()
+    expect(page.get_by_role("heading", level=1, name="设置")).to_be_visible()
+    expect(page.get_by_role("tab", name="消息来源")).to_be_visible()
+    expect(page.get_by_role("dialog")).to_have_count(0)
     no_overflow(page)
     page.screenshot(path=str(shots / f"settings-{width}.png"))
-    page.keyboard.press("Escape")
-    expect(dialog).to_have_count(0)
 
 
 def main():

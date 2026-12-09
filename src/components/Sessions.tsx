@@ -4,8 +4,7 @@ import { ChevronDown, Square } from "lucide-react";
 import { api } from "@/lib/api";
 import { sessionStates, type Agent, type Project, type Session } from "@/lib/model";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Input } from "./ui/controls";
-import { useToast } from "./ui/toast";
+import { Badge, Button, Input, useToast } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 
 function cleanSummary(raw?: string) {
@@ -28,12 +27,12 @@ export function SessionBoard({ sessions, projects, agents, live, open, openSessi
   const primary = visible.filter((row, index) => row.state === "running" || index === 0);
   const rest = visible.filter(row => !primary.includes(row));
   const shown = showAll ? visible.slice(0, 8) : primary;
-  return <section className="paper-panel grid gap-4">
+  return <section className="surface-panel grid gap-4">
     <header className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="section-title">助手实时看台</h2>
-      <Badge tone={live ? "sage" : "amber"}>{live ? `${active} 个运行中 · ${feedback} 个待反馈` : "连接恢复中"}</Badge>
+      <Badge tone={live ? "success" : "attention"}>{live ? `${active} 个运行中 · ${feedback} 个待反馈` : "连接恢复中"}</Badge>
     </header>
-    {!visible.length && <div className="rounded-node bg-secondary p-4 text-sm text-slate">还没有活跃助手会话。打开行动卡即可选择步骤派单。</div>}
+    {!visible.length && <div className="rounded-md bg-secondary p-4 text-sm text-ink-secondary">还没有活跃助手会话。打开行动卡即可选择步骤派单。</div>}
     {shown.map(session => <SessionTile key={session.session_id} session={session}
       project={projects.find(p => p.id === session.project_id)} agent={agents.find(item => item.name === session.agent || item.id === session.agent)}
       open={open} openSession={() => openSession(session)} reload={reload} />)}
@@ -54,11 +53,11 @@ function SessionTile({ session, project, agent, open, openSession, reload }: {
   const canClose = ["running", "idle", "waiting_input"].includes(session.state);
   const resumable = !session.structured_chat && !session.orphaned && session.mode === "headless"
     && !canClose && Boolean(session.native_session_id && (agent?.name === "Codex" || agent?.name === "Claude"));
-  return <article className="grid gap-3 rounded-node border border-[var(--border-hairline)] bg-secondary p-4">
+  return <article className="grid gap-3 rounded-md border border-hairline bg-secondary p-4">
     <div className="flex flex-wrap items-center gap-2">
-      <span className="text-[15px] font-semibold">{session.agent}</span>
-      <Badge tone={session.state === "running" ? "sage" : session.state === "failed" ? "clay" : "neutral"}>{sessionStates[session.state] || session.state}</Badge>
-      <span className="text-xs tabular-nums text-slate">第 {session.turn_index} 轮</span>
+      <span className="text-base font-semibold">{session.agent}</span>
+      <Badge tone={session.state === "running" ? "success" : session.state === "failed" ? "danger" : "neutral"}>{sessionStates[session.state] || session.state}</Badge>
+      <span className="text-xs tabular-nums text-ink-secondary">第 {session.turn_index} 轮</span>
       {canClose && <Button variant="ghost" size="sm" className="ml-auto h-7 px-2 text-xs" disabled={action.busy} onClick={() => void action.run(async () => {
         try { await api.closeSession(session.session_id); }
         catch { await api.cancelSession(session.session_id); }
@@ -67,7 +66,7 @@ function SessionTile({ session, project, agent, open, openSession, reload }: {
       })}><Square className="size-3" />结束</Button>}
     </div>
     {project && <Button className="w-fit justify-start whitespace-normal text-left" variant="ghost" size="sm" onClick={() => open(project.id)}>{project.name}</Button>}
-    {summary && <p className="line-clamp-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate">{summary}</p>}
+    {summary && <p className="line-clamp-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-ink-secondary">{summary}</p>}
     {action.error && <Notice error>{action.error}</Notice>}
     {resumable && <form className="flex gap-2" onSubmit={event => {
       event.preventDefault();

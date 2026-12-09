@@ -47,14 +47,14 @@ const fallbackByCategory = (idOrName?: string): LucideIcon => {
 };
 
 export const CATEGORY_COLORS = [
-  { id: "sage", label: "鼠尾草", varName: "--cat-sage-rgb" },
-  { id: "moss", label: "青苔绿", varName: "--cat-moss-rgb" },
-  { id: "mist", label: "晨雾蓝", varName: "--cat-mist-rgb" },
-  { id: "amber", label: "暖杏黄", varName: "--cat-amber-rgb" },
-  { id: "sand", label: "暖沙米", varName: "--cat-sand-rgb" },
-  { id: "clay", label: "陶土橙", varName: "--cat-clay-rgb" },
-  { id: "lavender", label: "淡丁香", varName: "--cat-lavender-rgb" },
-  { id: "rose", label: "浅蔷薇", varName: "--cat-rose-rgb" },
+  { id: "sage", label: "青绿", varName: "--cat-sage-rgb" },
+  { id: "moss", label: "绿", varName: "--cat-moss-rgb" },
+  { id: "mist", label: "天蓝", varName: "--cat-mist-rgb" },
+  { id: "amber", label: "深橙", varName: "--cat-amber-rgb" },
+  { id: "sand", label: "棕", varName: "--cat-sand-rgb" },
+  { id: "clay", label: "橙", varName: "--cat-clay-rgb" },
+  { id: "lavender", label: "紫", varName: "--cat-lavender-rgb" },
+  { id: "rose", label: "粉", varName: "--cat-rose-rgb" },
 ] as const;
 
 const colorVarMap = new Map<string, string>(CATEGORY_COLORS.map(item => [item.id, item.varName]));

@@ -4,7 +4,7 @@ import { api } from "@/lib/api";
 import type { Setup } from "@/lib/model";
 import { aiSetupPayload, type ModelDraft, type RoutingRule } from "@/lib/setup";
 import { cn } from "@/lib/utils";
-import { Button, Select } from "./ui/controls";
+import { Button, Select } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, ModelConnection,
   RoutingEditor, SkillInstaller } from "./SetupControls";
@@ -27,16 +27,16 @@ function wechatSchedules(setup?: Setup): Record<string, { label: string; body: o
 function Choice({ name, value, current, title, detail, disabled, onSelect }: {
   name: string; value: string; current: string; title: string; detail: string; disabled?: boolean; onSelect: (value: string) => void;
 }) {
-  return <label className={cn("flex min-w-0 cursor-pointer gap-3 rounded-node border border-[var(--border-hairline)] bg-card p-3.5 shadow-paper transition-colors",
+  return <label className={cn("flex min-w-0 cursor-pointer gap-3 rounded-md border border-hairline bg-card p-3.5 transition-colors",
     current === value && "border-primary bg-accent/60", disabled && "cursor-not-allowed opacity-60")}>
     <input type="radio" name={name} value={value} checked={current === value} disabled={disabled} onChange={() => onSelect(value)}
-      className="mt-1 size-4 shrink-0 accent-[var(--primary)]" />
-    <span className="grid min-w-0 gap-0.5"><span className="text-sm font-semibold">{title}</span><span className="text-xs leading-relaxed text-slate">{detail}</span></span>
+      className="mt-1 size-4 shrink-0 accent-primary" />
+    <span className="grid min-w-0 gap-0.5"><span className="text-sm font-semibold">{title}</span><span className="text-xs leading-relaxed text-ink-secondary">{detail}</span></span>
   </label>;
 }
 
 function Section({ title, detail, children }: { title: string; detail?: string; children: ReactNode }) {
-  return <section className="grid gap-3 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-4">
+  return <section className="grid gap-3 rounded-md border border-hairline bg-secondary/70 p-4">
     <div className="grid gap-0.5"><h3 className="text-sm font-semibold">{title}</h3>{detail && <p className="text-xs text-muted-foreground">{detail}</p>}</div>
     {children}
   </section>;
@@ -78,8 +78,8 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
   const body = [
     <div key="welcome" className="grid gap-3">
       <p className="text-base font-semibold">把散落的消息理成秩序，让 AI 替你跑完第一步</p>
-      <ul className="grid gap-2">{benefits.map(([title, detail]) => <li key={title} className="grid gap-0.5 rounded-node bg-secondary px-4 py-3">
-        <span className="text-sm font-semibold">{title}</span><span className="text-xs text-slate">{detail}</span></li>)}</ul>
+      <ul className="grid gap-2">{benefits.map(([title, detail]) => <li key={title} className="grid gap-0.5 rounded-md bg-secondary px-4 py-3">
+        <span className="text-sm font-semibold">{title}</span><span className="text-xs text-ink-secondary">{detail}</span></li>)}</ul>
       <p className="text-xs text-muted-foreground">约 2 分钟完成本机配置，每一步之后都能在设置里修改。</p>
     </div>,
     <div key="messages" className="grid gap-3">
@@ -91,7 +91,7 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
       </div>
       <Section title="微信采集工具" detail={source === "manual" ? "手动模式不需要采集工具；之后想采集微信消息时，需先安装。" : "微信采集需要本机安装微信采集工具。"}>
         <CollectorInstaller setup={setup} refresh={refresh} />
-        {source === "wechat" && <label className="grid gap-1.5 text-xs font-semibold text-slate">采集频率
+        {source === "wechat" && <label className="grid gap-1.5 text-xs font-semibold text-ink-secondary">采集频率
           <Select aria-label="采集频率" value={wechatSchedule} onChange={event => setWechatSchedule(event.target.value)}>
             {Object.entries(schedules).map(([value, row]) => <option key={value} value={value}>{row.label}</option>)}
           </Select></label>}
@@ -100,7 +100,7 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
     <div key="ai" className="grid gap-3">
       <Section title="常用 AI 助手" detail="检测本机已安装的命令行助手，或直接勾选你常用的助手。">
         <AssistantPicker setup={setup} selected={assistants} onChange={setAssistants} />
-        {assistants.length === 1 && <p className="text-xs text-slate">只用一个助手时，派单会统一交给它，并生成结构化派单提示词。</p>}
+        {assistants.length === 1 && <p className="text-xs text-ink-secondary">只用一个助手时，派单会统一交给它，并生成结构化派单提示词。</p>}
       </Section>
       <Section title="任务分工" detail="为常见任务指定助手，派单时自动推荐。">
         <RoutingEditor rules={rules} agents={assistants} labels={assistantOptions(setup)} onChange={editRule} />
@@ -117,7 +117,7 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
         <Choice name="setup-schedule" value="google" current={scheduleMode} onSelect={setScheduleMode} disabled={!googleReady}
           title="Google 日程" detail={googleReady ? "与 Google 日历和 Tasks 同步" : "需先在设置中上传凭据并授权 Google"} />
       </div>
-      {!googleReady && <div className="flex flex-wrap items-center gap-2 text-xs text-slate">
+      {!googleReady && <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
         <span>想用 Google 日程？先在设置中完成授权，关闭设置后会回到这一步。</span>
         <Button size="sm" variant="secondary" onClick={() => openSettings("google", 3)}>前往 Google 授权</Button>
       </div>}
@@ -128,7 +128,7 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
           ["常用助手", assistants.length ? assistants.map(key => assistantOptions(setup)[key] || key).join("、") : "未选择"],
           ["内置模型", setup?.model_label || "未配置"],
           ["日程方式", setup?.settings.schedule_mode === "google" ? "Google 日程" : "本地日程"]].map(([label, value]) =>
-          <li key={label} className="flex flex-wrap justify-between gap-2 rounded-input bg-secondary px-3 py-2"><span className="text-slate">{label}</span><span className="font-medium">{value}</span></li>)}
+          <li key={label} className="flex flex-wrap justify-between gap-2 rounded-md bg-secondary px-3 py-2"><span className="text-ink-secondary">{label}</span><span className="font-medium">{value}</span></li>)}
       </ul>
       <p className="text-xs text-muted-foreground">用行动卡记录要推进的事，用日程记录活动和待办。</p>
     </div>,
@@ -143,8 +143,8 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
   return <div className="grid gap-4">
     <ol aria-label="配置步骤" className="flex flex-wrap gap-1.5">
       {steps.map((name, index) => <li key={name} aria-current={index === step ? "step" : undefined}
-        className={cn("inline-flex items-center gap-1 rounded-pill px-2.5 py-1 text-xs", index === step ? "bg-primary text-primary-foreground" :
-          index < step ? "bg-accent text-accent-foreground" : "bg-secondary text-slate")}>
+        className={cn("inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs", index === step ? "bg-primary text-primary-foreground" :
+          index < step ? "bg-accent text-accent-foreground" : "bg-secondary text-ink-secondary")}>
         {index < step && <Check aria-hidden="true" className="size-3" />}{name}
         {index < step && <span className="sr-only">（已完成）</span>}
       </li>)}
@@ -152,7 +152,7 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
     {notice && <Notice>{notice}</Notice>}
     {action.error && <Notice error>{action.error}</Notice>}
     {body[step]}
-    <footer className="flex flex-wrap justify-end gap-2 border-t border-[var(--border-hairline)] pt-3">
+    <footer className="flex flex-wrap justify-end gap-2 border-t border-hairline pt-3">
       {step === 0 && <>
         <Button variant="ghost" disabled={action.busy} onClick={() => finish()}>跳过，直接使用</Button>
         <Button onClick={() => go(1)}>开始配置</Button>

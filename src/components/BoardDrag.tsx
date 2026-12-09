@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { createPortal } from "react-dom";
 import { ArrowRight, CalendarDays, GripVertical, Pin, Sparkles } from "lucide-react";
 import { dateLabel, type Project, type Source } from "@/lib/model";
-import { Badge } from "./ui/controls";
+import { Badge } from "@/components/ui";
 import { Status } from "./shared";
 
 export type SectionKind = "pins" | "schedule" | "ongoing";
@@ -150,14 +150,14 @@ export function DragOverlay({ active, timeZone }: { active?: ActiveDrag; timeZon
   return createPortal(
     <div
       aria-hidden="true"
-      className="pointer-events-none fixed left-0 top-0 z-[80]"
+      className="pointer-events-none fixed left-0 top-0 z-drag"
       style={{
         width,
         transform: `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0) scale(1.02) rotate(0.6deg)`,
       }}
     >
       {payload.type === "card" ? (
-        <article className="rounded-card border border-primary/40 bg-card p-4 shadow-dock sm:p-5">
+        <article className="rounded-lg border border-primary/40 bg-card p-4 shadow-overlay sm:p-5">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-primary">
               <GripVertical className="size-3.5" />
@@ -165,17 +165,17 @@ export function DragOverlay({ active, timeZone }: { active?: ActiveDrag; timeZon
             </span>
             <Status value={payload.card.status} />
           </div>
-          <h3 className="text-[15px] font-semibold leading-snug text-foreground">{payload.card.name}</h3>
+          <h3 className="text-base font-semibold leading-snug text-foreground">{payload.card.name}</h3>
           {(payload.card.next_actions?.[0] || payload.card.goal) && (
-            <p className="mt-1.5 line-clamp-2 text-xs text-slate">
+            <p className="mt-1.5 line-clamp-2 text-xs text-ink-secondary">
               {payload.card.next_actions?.[0] || payload.card.goal}
             </p>
           )}
         </article>
       ) : (
-        <article className="rounded-card border border-primary/45 bg-card p-3.5 shadow-dock">
+        <article className="rounded-lg border border-primary/45 bg-card p-3.5 shadow-overlay">
           <div className="mb-1.5 flex items-center justify-between gap-2">
-            <Badge tone="sage">
+            <Badge tone="success">
               {overZone === "pins" ? <><Pin className="size-3" />松手置顶上板</> : <><Sparkles className="size-3" />松手立即上板</>}
             </Badge>
             <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
@@ -184,7 +184,7 @@ export function DragOverlay({ active, timeZone }: { active?: ActiveDrag; timeZon
             </span>
           </div>
           <p className="text-sm font-semibold leading-snug text-foreground">{payload.source.summary}</p>
-          <p className="mt-1 flex items-center gap-1 text-xs text-slate">
+          <p className="mt-1 flex items-center gap-1 text-xs text-ink-secondary">
             {payload.source.local ? "本地日程" : payload.source.cal_name || payload.source.list_title || "Google 日程"}
             <ArrowRight className="ml-auto size-3.5 text-primary" />
           </p>

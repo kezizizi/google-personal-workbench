@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { dateLabel, sessionStates } from "@/lib/model";
 import { Notice, useAction } from "./shared";
-import { Button } from "./ui/controls";
+import { Button } from "@/components/ui";
 
 const channelNames: Record<string, string> = {
   orca: "Orca", local_cli: "本机 CLI", pachat: "Pachat", direct_chat: "直接对话",
@@ -15,7 +15,7 @@ const dispatchStates: Record<string, string> = {
 };
 
 function LogText({ label, children }: { label: string; children: ReactNode }) {
-  return <div className="min-w-0 rounded-input bg-secondary p-3">
+  return <div className="min-w-0 rounded-md bg-secondary p-3">
     <pre tabIndex={0} aria-label={label}
       className="max-h-[19.5em] overflow-auto whitespace-pre-wrap text-xs leading-relaxed [overflow-wrap:anywhere]">{children}</pre>
   </div>;
@@ -34,7 +34,7 @@ function DispatchLog({ projectId, item }: { projectId: string; item: DispatchRec
 
   useEffect(refresh, [projectId, item.id]);
 
-  return <div className="grid min-w-0 gap-2 border-t border-[var(--border-hairline)] pt-2">
+  return <div className="grid min-w-0 gap-2 border-t border-hairline pt-2">
     <div className="flex flex-wrap items-center gap-2 text-sm">
       <span className="text-muted-foreground">派单状态</span>
       <span role="status">{action.busy ? "读取中…" : status ? dispatchStates[status.state] || status.state : "未读取"}</span>
@@ -74,12 +74,12 @@ function HistoryList({ projectId }: { projectId: string }) {
 
   useEffect(refresh, [projectId]);
 
-  return <div className="grid min-w-0 gap-2 rounded-node border border-[var(--border-hairline)] p-3.5 [overflow-wrap:anywhere]">
+  return <div className="grid min-w-0 gap-2 rounded-md border border-hairline p-3.5 [overflow-wrap:anywhere]">
     <Button size="sm" variant="ghost" className="justify-self-start" disabled={action.busy} onClick={refresh}>刷新历史</Button>
     {action.error && <Notice error>{`读取历史失败：${action.error}`}</Notice>}
     {action.busy && <Notice>正在读取派单历史…</Notice>}
     {!action.busy && items?.length === 0 && <Notice>暂无派单记录</Notice>}
-    {items?.map(item => <article key={item.id} className="grid min-w-0 gap-2 rounded-input bg-secondary/50 p-3">
+    {items?.map(item => <article key={item.id} className="grid min-w-0 gap-2 rounded-md bg-secondary/50 p-3">
       <div className="flex flex-wrap items-center gap-3">
         <div className="min-w-0 break-words text-sm">
           <span className="font-medium">{channelNames[item.channel] || item.channel || "未知渠道"}</span>

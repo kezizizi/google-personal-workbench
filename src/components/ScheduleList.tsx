@@ -5,11 +5,10 @@ import { dateRangeLabel, type Source } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import type { BoardProps } from "./Board";
 import { calendarParts, isPastSource } from "@/lib/boardSchedule";
-import { Badge, Button } from "./ui/controls";
-import { useToast } from "./ui/toast";
+import { Badge, Button, useToast } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 
-export function Inbox({ overview, open, createSchedule, editSource, refresh, activeDrag, beginDrag, wasJustDragged, locatedSource }:
+export function ScheduleList({ overview, open, createSchedule, editSource, refresh, activeDrag, beginDrag, wasJustDragged, locatedSource }:
   Pick<BoardProps, "overview" | "open" | "createSchedule" | "editSource" | "activeDrag" | "beginDrag"> & { refresh: () => Promise<void>; wasJustDragged: () => boolean; locatedSource?: string }) {
   const [archivedOpen, setArchivedOpen] = useState(false);
   const action = useAction();
@@ -56,22 +55,22 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
     await refresh();
   });
 
-  return <section className="paper-panel grid gap-4">
+  return <section className="surface-panel grid gap-4">
     <header className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex items-center gap-2">
-        <span className="flex size-7 items-center justify-center rounded-input bg-accent text-accent-foreground"><CalendarDays className="size-4" /></span>
+        <span className="flex size-7 items-center justify-center rounded-md bg-accent text-accent-foreground"><CalendarDays className="size-4" /></span>
         <h2 className="section-title">待处理日程与待办</h2>
       </div>
       <div className="flex items-center gap-1.5">
-        <Badge tone="clay">{pending.length} 项待处理</Badge>
+        <Badge tone="danger">{pending.length} 项待处理</Badge>
         <Button variant="secondary" size="sm" onClick={createSchedule}><Plus className="size-3.5" />日程</Button>
       </div>
     </header>
-    {pending.length > 0 && <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+    {pending.length > 0 && <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
       <div className="flex items-center gap-2">
-        <span className="inline-flex items-center gap-1"><i className="size-2 rounded-pill bg-primary" />活动</span>
-        <span className="inline-flex items-center gap-1"><i className="size-2 rounded-pill bg-[var(--accent-amber-dot)]" />待办</span>
-        <span className="inline-flex items-center gap-1"><i className="size-2 rounded-pill bg-destructive" />逾期</span>
+        <span className="inline-flex items-center gap-1"><i className="size-2 rounded-full bg-primary" />活动</span>
+        <span className="inline-flex items-center gap-1"><i className="size-2 rounded-full bg-attention-dot" />待办</span>
+        <span className="inline-flex items-center gap-1"><i className="size-2 rounded-full bg-destructive" />逾期</span>
       </div>
       <span>拖动卡片至看板即可上板</span>
     </div>}
@@ -89,22 +88,22 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
         return <article key={`${source.kind}:${source.id}`} data-source-id={source.id} tabIndex={-1}
           onPointerDown={event => beginDrag({ type: "source", source }, event)}
           className={cn(
-            "group flex cursor-grab items-center gap-3 rounded-node border p-3 transition-all duration-200 hover:-translate-y-0.5 hover:bg-card hover:shadow-paper active:cursor-grabbing",
-            overdue ? "border-destructive/35 bg-clay-soft/45" : isTask ? "border-[var(--border-hairline)] bg-amber-soft/35" : "border-[var(--border-hairline)] bg-secondary/75",
+            "group flex cursor-grab items-center gap-3 rounded-md border p-3 transition-all duration-200 hover:-translate-y-0.5 hover:bg-card active:cursor-grabbing",
+            overdue ? "border-danger-dot/40 bg-card" : "border-hairline bg-card",
             isDragging && "border-dashed border-primary/45 opacity-35 shadow-none",
           )}>
-          <div className="flex w-12 shrink-0 flex-col items-center justify-center overflow-hidden rounded-input border border-[var(--border-hairline)] bg-card text-center shadow-paper">
+          <div className="flex w-12 shrink-0 flex-col items-center justify-center overflow-hidden rounded-md border border-hairline bg-card text-center">
             {day ? <>
-              <span className={cn("w-full py-0.5 text-[10px] font-semibold leading-none",
-                overdue ? "bg-clay-soft text-clay" : isTask ? "bg-amber-soft text-amber" : "bg-accent/70 text-accent-foreground")}>{month}</span>
+              <span className={cn("w-full py-0.5 text-xs font-semibold leading-none",
+                overdue ? "bg-danger-soft text-danger" : isTask ? "bg-attention-soft text-attention" : "bg-accent/70 text-accent-foreground")}>{month}</span>
               <span className="py-1 text-base font-bold leading-none tabular-nums text-foreground">{day}</span>
-            </> : <span className="py-2.5"><CalendarClock className={cn("size-4", overdue ? "text-clay" : isTask ? "text-amber" : "text-primary")} /></span>}
+            </> : <span className="py-2.5"><CalendarClock className={cn("size-4", overdue ? "text-danger" : isTask ? "text-attention" : "text-primary")} /></span>}
           </div>
           <div className="min-w-0 flex-1">
             <button type="button" className="grid w-full gap-1 text-left focus-visible:outline-none" onClick={() => { if (!wasJustDragged()) editSource(source); }}>
               <span className="line-clamp-2 text-sm font-semibold leading-snug text-foreground group-hover:text-primary">{source.summary}</span>
-              <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate">
-                <Badge tone={overdue ? "clay" : isTask ? "amber" : "sage"} className="px-1.5 py-0 text-[10px]">
+              <span className="flex flex-wrap items-center gap-1.5 text-xs text-ink-secondary">
+                <Badge tone={overdue ? "danger" : isTask ? "attention" : "success"} className="px-1.5 py-0 text-xs">
                   {overdue ? "已逾期" : isTask ? "待办" : "活动"}
                 </Badge>
                 <span className="text-muted-foreground">
@@ -129,7 +128,7 @@ export function Inbox({ overview, open, createSchedule, editSource, refresh, act
       </Button>
       {archivedOpen && <div className="grid gap-1.5">
         {archivedEvents.map(source => <button key={`${source.kind}:${source.id}`} data-source-id={source.id} type="button" onClick={() => editSource(source)}
-          className="flex items-center justify-between gap-2 rounded-input bg-secondary/60 px-3 py-2 text-left text-xs text-slate transition-colors hover:bg-secondary">
+          className="flex items-center justify-between gap-2 rounded-md bg-secondary/60 px-3 py-2 text-left text-xs text-ink-secondary transition-colors hover:bg-secondary">
           <span className="truncate font-medium">{source.summary}</span>
           <span className="shrink-0 tabular-nums text-muted-foreground">{dateRangeLabel(source.raw_start || source.sort_ts || source.date, source.raw_end || source.end_at, overview.time_zone)}</span>
         </button>)}

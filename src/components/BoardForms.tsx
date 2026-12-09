@@ -4,10 +4,7 @@ import { api } from "@/lib/api";
 import { CATEGORY_COLORS, CATEGORY_ICONS } from "@/lib/icons";
 import { cardStates, scheduleDateTime, type Category, type Source } from "@/lib/model";
 import { cn } from "@/lib/utils";
-import { Button, Input, Select, Textarea } from "./ui/controls";
-import { DatePicker, TimePicker } from "./ui/datetime";
-import { Tabs } from "./ui/overlays";
-import { useToast } from "./ui/toast";
+import { Button, Input, Select, Textarea, DatePicker, TimePicker, Tabs, useToast } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 
 export function DateTimeField({ label, value, dateOnly, optionalTime, timeZone, onChange }: {
@@ -118,27 +115,27 @@ export function CategoryForm({ categories, done }: { categories: Category[]; don
     </Select></Field>
     <Field label="分类名称"><Input autoFocus required value={name} placeholder="输入分类名称" onChange={event => setName(event.target.value)} /></Field>
     <Field label="选择图标">
-      <div className="grid grid-cols-5 gap-1.5 rounded-node bg-secondary p-2">
+      <div className="grid grid-cols-5 gap-1.5 rounded-md bg-secondary p-2">
         {CATEGORY_ICONS.map(item => {
           const Icon = item.icon;
           const active = icon === item.id;
           return <button key={item.id} type="button" onClick={() => setIcon(item.id)} aria-pressed={active} aria-label={item.label} title={item.label}
             className={cn(
-              "flex h-10 items-center justify-center rounded-input transition-all active:scale-95",
-              active ? "bg-primary text-primary-foreground shadow-paper" : "bg-card text-slate hover:bg-accent hover:text-accent-foreground",
+              "flex h-10 items-center justify-center rounded-md transition-all active:scale-95",
+              active ? "bg-primary text-primary-foreground" : "bg-card text-ink-secondary hover:bg-accent hover:text-accent-foreground",
             )}>
             <Icon className="size-4" />
           </button>;
         })}
       </div>
     </Field>
-    <Field label="卡片色调">
-      <div className="flex flex-wrap items-center gap-2 rounded-node bg-secondary p-2.5">
+    <Field label="分类颜色">
+      <div className="flex flex-wrap items-center gap-2 rounded-md bg-secondary p-2.5">
         {CATEGORY_COLORS.map(item => {
           const active = color === item.id;
           return <button key={item.id} type="button" onClick={() => setColor(item.id)} aria-pressed={active} aria-label={item.label} title={item.label}
             className={cn(
-              "size-7 rounded-pill border border-[var(--border-subtle)] transition-all active:scale-95",
+              "size-7 rounded-full border border-strong transition-all active:scale-95",
               active && "scale-110 ring-2 ring-primary ring-offset-2 ring-offset-secondary",
             )}
             style={{ backgroundColor: `rgb(var(${item.varName}))` }} />;
@@ -255,7 +252,7 @@ export function ScheduleForm({ source, categories, googleAllowed, timeZone, done
       <ul className="list-disc break-words pl-5">{source.import_progress.map((line, index) => <li key={index}>{line}</li>)}</ul>
     </section>}
     {action.error && <Notice error>{action.error}</Notice>}
-    {source?.remote_conflict?.fields && <section className="grid gap-2 rounded-node border p-3 text-sm">
+    {source?.remote_conflict?.fields && <section className="grid gap-2 rounded-md border p-3 text-sm">
       <strong>本地日程和 Google 有未合并的修改</strong>
       <pre className="max-h-40 overflow-auto whitespace-pre-wrap">{JSON.stringify(source.remote_conflict.fields, null, 2)}</pre>
       <div className="flex flex-wrap gap-2">

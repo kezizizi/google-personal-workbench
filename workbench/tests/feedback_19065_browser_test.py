@@ -102,7 +102,7 @@ def check_browser(port, artifacts):
             assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, box
             no_horizontal_overflow(page, width)
             page.screenshot(path=str(artifacts / f"bound-calendar-warning-{name}.png"), full_page=True)
-            page.get_by_role("banner").get_by_role("button", name="返回聚焦流").click()
+            page.get_by_role("banner").get_by_role("link", name="返回看板").click()
             expect(workspace).to_have_count(0)
 
         old_prompt = (
@@ -124,7 +124,7 @@ def check_browser(port, artifacts):
         page.keyboard.press("Escape")
         expect(page.get_by_role("button", name="打开派单工作台")).to_be_visible()
         expect(page.get_by_text("展开终端", exact=True)).to_have_count(0)
-        page.get_by_role("banner").get_by_role("button", name="返回聚焦流").click()
+        page.get_by_role("banner").get_by_role("link", name="返回看板").click()
 
         # The daily brief shows exactly the five structured sections and no detail tab.
         for width, height, name in ((1440, 960, "desktop"), (390, 844, "mobile")):

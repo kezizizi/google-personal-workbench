@@ -49,7 +49,7 @@ def no_overflow(page):
 
 def updates(page, url, artifacts):
     page.goto(url)
-    page.get_by_role("button", name="设置", exact=True).click()
+    page.get_by_role("link", name="设置", exact=True).click()
     page.get_by_role("tab", name="时区与更新").click()
     check = page.get_by_role("button", name="检查更新", exact=True)
     check.scroll_into_view_if_needed()
@@ -117,7 +117,7 @@ def history(page, url, artifacts):
 
 def update_failure(page, url):
     page.goto(url)
-    page.get_by_role("button", name="设置", exact=True).click()
+    page.get_by_role("link", name="设置", exact=True).click()
     page.get_by_role("tab", name="时区与更新").click()
     page.route("**/api/update", lambda route: route.fulfill(
         status=400, json={"error": "No update source is reachable: fixture"},
