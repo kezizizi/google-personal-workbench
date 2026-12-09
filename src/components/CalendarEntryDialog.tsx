@@ -7,9 +7,10 @@ import { Notice } from "./shared";
 
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
-export function CalendarEntryDialog({ entry, occurrence, day, categories, cards, zone, openCard, close, changed }: {
+export function CalendarEntryDialog({ entry, occurrence, initial, day, categories, cards, zone, openCard, close, changed }: {
   entry?: CalendarEntry;
   occurrence?: CalendarEntry;
+  initial?: { start: string; end: string };
   day: string;
   categories: Category[];
   cards?: Project[];
@@ -26,8 +27,8 @@ export function CalendarEntryDialog({ entry, occurrence, day, categories, cards,
   const [category, setCategory] = useState(entry?.category ?? "");
   const [cardId, setCardId] = useState(entry?.card_id ?? "");
   const [allDay, setAllDay] = useState(entry?.all_day ?? false);
-  const [start, setStart] = useState(startLocal || day + "T09:00");
-  const [end, setEnd] = useState(entry?.all_day && endLocal > startLocal ? shiftDate(endLocal, -1) : endLocal);
+  const [start, setStart] = useState(startLocal || initial?.start || day + "T09:00");
+  const [end, setEnd] = useState(entry?.all_day && endLocal > startLocal ? shiftDate(endLocal, -1) : endLocal || initial?.end || "");
   const [due, setDue] = useState(entry ? dueLocal.slice(0, 10) : day);
   const [dueTime, setDueTime] = useState(dueLocal.slice(11));
   const [done, setDone] = useState(entry?.status === "done");

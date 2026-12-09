@@ -37,7 +37,7 @@ module.exports = {
       maxHeight: { scroll: "var(--scroll-height)", canvas: "var(--canvas-height)", dialog: "var(--dialog-height)" },
       maxWidth: { page: "var(--page-max)", narrow: "var(--page-narrow)" },
       width: { sidebar: "var(--sidebar-width)" },
-      gridTemplateColumns: { desk: "var(--desk-list-width) minmax(0, 1fr)", aside: "minmax(0, 1fr) var(--aside-width)", shell: "var(--sidebar-width) minmax(0, 1fr)" },
+      gridTemplateColumns: { desk: "var(--desk-list-width) minmax(0, 1fr)", aside: "minmax(0, 1fr) var(--aside-width)", calendar: "var(--calendar-side-width) minmax(0, 1fr)", shell: "var(--sidebar-width) minmax(0, 1fr)" },
       spacing: { tabbar: "var(--tabbar-height)" },
     },
   },
