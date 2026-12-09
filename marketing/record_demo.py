@@ -285,12 +285,12 @@ def record(base, data, temp, channel):
         page.locator("#detail-completed").scroll_into_view_if_needed()
         page.screenshot(path=temp / SCREENS[2])
         until(66)
-        snapshot = json.loads((data / "01_state" / "ACTIVE_PROJECTS.json").read_text(encoding="utf-8"))
+        snapshot = json_at(base, "/api/store/cards")
         recorded = (data / "05_dispatch_logs" / "dispatch_history.jsonl").read_text(encoding="utf-8")
         if RESULT not in json.dumps(snapshot, ensure_ascii=False) or "demo-session" not in recorded:
             raise RuntimeError("Expected real card writeback and dispatch history in the isolated store")
         slate(page, "卡片和派单日志保存在本机", """
-          <section><article><strong>01_state/</strong>事务卡片与 Markdown 快照</article>
+          <section><article><strong>workbench.db</strong>事务卡片、日程与卡片动态（单个数据库）</article>
           <article><strong>05_dispatch_logs/</strong>派单记录和提示词终稿</article>
           <article><strong>可选同步</strong>Google 日历、Tasks、Drive</article></section>
           <p>本次演示关闭 Google 同步</p>""")

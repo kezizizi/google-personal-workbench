@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import tempfile
@@ -28,6 +29,8 @@ import local_schedules  # noqa: E402
 import onboarding  # noqa: E402
 from overview import build_overview  # noqa: E402
 import server  # noqa: E402
+import store_fixtures  # noqa: E402
+from store import Store  # noqa: E402
 import wechat_pipeline  # noqa: E402
 from split_patch import patch_server  # noqa: E402
 
@@ -78,16 +81,14 @@ class NoAutoApplyTests(unittest.TestCase):
         self._reset_state()
 
     def _reset_state(self):
-        write_json(config.PROJECTS_JSON, {"projects": []})
-        local_schedules.LOCAL_SCHEDULES_JSON.unlink(missing_ok=True)
-        import_sources.import_candidate_path().unlink(missing_ok=True)
+        store_fixtures.reset()
         (config.WECHAT_DIR / ".wechat_auto_apply_ledger.json").unlink(missing_ok=True)
         for path in config.WECHAT_DIR.glob("*_auto_apply.json"):
             path.unlink(missing_ok=True)
 
     def test_follow_up_registers_pending_candidates_without_modifying_cards_or_schedules(self):
         existing_card = {"id": "CARD-1", "name": "已有卡片", "status": "in_progress", "completed": []}
-        write_json(config.PROJECTS_JSON, {"projects": [existing_card]})
+        store_fixtures.seed(projects={"projects": [existing_card]})
         analyzed = {
             "ok": True,
             "status": "success",
@@ -105,7 +106,7 @@ class NoAutoApplyTests(unittest.TestCase):
         self.assertTrue(outcome["analyzed"])
         self.assertEqual(outcome["status"], "success")
         self.assertEqual(outcome["pending_count"], 2)
-        cards = server.load_json(config.PROJECTS_JSON)["projects"]
+        cards = store_fixtures.cards()
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0]["completed"], [])
         self.assertEqual(local_schedules.load_local_schedules(), [])
@@ -137,16 +138,14 @@ class NoAutoApplyTests(unittest.TestCase):
         self.assertNotIn("wechat_auto_apply", overview)
 
     def test_attachment_binding_always_pending_until_confirmed(self):
-        with tempfile.TemporaryDirectory(prefix="wb_no_autobind_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="wb_no_autobind_") as tmp,                 contextlib.closing(Store(data_dir=Path(tmp) / "store")) as store:
             root = Path(tmp)
-            proj_json = root / "ACTIVE_PROJECTS.json"
-            proj_md = root / "ACTIVE_PROJECTS.md"
             ledger_path = root / "_bindings.json"
             doc_file = root / "report.pdf"
             doc_file.write_text("pdf", encoding="utf-8")
-            write_json(proj_json, {"version": "2.0", "projects": [
+            store_fixtures.seed(projects={"version": "2.0", "projects": [
                 {"id": "CARD-A", "name": "汇报材料", "status": "in_progress", "attachments": []},
-            ]})
+            ]}, store=store)
             sha = "a" * 64
             records = [{
                 "chat": "群", "time": "2030-01-05 09:00", "sender": "张三",
@@ -159,22 +158,22 @@ class NoAutoApplyTests(unittest.TestCase):
             }]}, ensure_ascii=False)
             summary = ab.run_binding(
                 records, [],
-                projects_json=proj_json, projects_md=proj_md, ledger_path=ledger_path,
+                data_dir=root / "store", ledger_path=ledger_path,
                 llm_call=lambda _p: (True, llm_reply), run_id="R1",
             )
             self.assertEqual(summary["auto_bound"], 0)
             self.assertEqual(summary["changed_cards"], 0)
             self.assertEqual(summary["pending"], 1)
-            self.assertEqual(server.load_json(proj_json)["projects"][0]["attachments"], [])
+            self.assertEqual(store_fixtures.cards(store)[0]["attachments"], [])
             ledger = ab.load_ledger(ledger_path)
             self.assertEqual(ledger["files"][sha]["status"], "pending")
 
             confirmed = ab.apply_manual_binding(
                 "CARD-A", sha256=sha,
-                projects_json=proj_json, projects_md=proj_md, ledger_path=ledger_path,
+                data_dir=root / "store", ledger_path=ledger_path,
             )
             self.assertTrue(confirmed["ok"])
-            self.assertEqual(server.load_json(proj_json)["projects"][0]["attachments"], [str(doc_file)])
+            self.assertEqual(store_fixtures.cards(store)[0]["attachments"], [str(doc_file)])
 
 
 if __name__ == "__main__":

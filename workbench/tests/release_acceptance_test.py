@@ -217,8 +217,8 @@ def check_optional_integrations(root, google, onboarding):
         raise AssertionError("A nonexistent DST time was accepted")
 
     handler = Mock(spec=server.WorkbenchHandler)
-    paths = [server.PROJECTS_JSON, local_schedules.LOCAL_SCHEDULES_JSON]
-    original = {path: path.read_bytes() for path in paths}
+    import store_fixtures
+    original = (store_fixtures.projects(), store_fixtures.schedules())
     common = {"name": "Calendar fixture", "background": "Context", "goal": "Result"}
     containers = {
         "calendars": [{"id": "batch-calendar", "name": "Personal Workbench", "color": "#0284C7"}],
@@ -256,7 +256,7 @@ def check_optional_integrations(root, google, onboarding):
         assert task_cmd[task_cmd.index("--due") + 1] == "2030-07-03"
         assert task_cmd[task_cmd.index("--notes") + 1] == "[背景] Context\n[目标] Result"
         assert task_cmd[-1] == "--existing-list"
-    assert all(path.read_bytes() == content for path, content in original.items())
+    assert (store_fixtures.projects(), store_fixtures.schedules()) == original
     events, tasks, _, _ = google_sync.get_cached_google_data()
     assert any(e["id"] == "created-event" and e["time_label"] == "09:00" for e in events)
     assert any(t["id"] == "created-task" and t["list_id"] == "preferred-list" for t in tasks["items"])
@@ -687,7 +687,7 @@ def run(artifact):
         history.parent.mkdir(parents=True, exist_ok=True)
         history.write_text(json.dumps({"id": "DSP-FIXTURE", "project_id": "ONBOARDING-SAMPLE",
                                        "channel": "orca", "final_prompt": "Fixture prompt"}) + "\n", encoding="utf-8")
-        protected = ["01_state/ACTIVE_PROJECTS.json", "config/onboarding.json",
+        protected = ["workbench.db", "config/onboarding.json",
                      "config/agent_routing.json", "05_dispatch_logs/dispatch_history.jsonl", ".env"]
         if (root / "data/config/credentials.dpapi.json").is_file():
             protected.append("config/credentials.dpapi.json")

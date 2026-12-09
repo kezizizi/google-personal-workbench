@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
 import json
+import sqlite3
 import mimetypes
 import secrets
 import socket
@@ -550,7 +551,7 @@ def main() -> None:
     host = "127.0.0.1"
     try:
         store = default_store()  # 首次启动在这里迁移旧数据；失败则拒绝启动，旧文件原样保留
-    except StoreDataError as exc:
+    except (StoreDataError, sqlite3.Error, OSError) as exc:
         raise SystemExit("工作台无法启动：数据迁移或数据库检查失败。\n"
                          f"原因：{exc}\n"
                          "原有数据文件未被修改。请先处理上述问题后再启动。") from exc

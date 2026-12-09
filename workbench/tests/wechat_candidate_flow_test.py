@@ -12,6 +12,7 @@ import import_candidates  # noqa: E402
 import import_sources  # noqa: E402
 import local_schedules  # noqa: E402
 import schedule_sources  # noqa: E402
+import store_fixtures  # noqa: E402
 from split_patch import patch_server, patch_server_multiple  # noqa: E402
 import llm_service
 from google_sync import GoogleScheduleWriteResult
@@ -24,11 +25,12 @@ class CandidateFlowTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
         self.addCleanup(patch.stopall)
-        patch_server_multiple(PROJECTS_JSON=root / "projects.json", PROJECTS_MD=root / "projects.md",
-                       LOCAL_SCHEDULES_JSON=root / "local.json", SCHEDULE_REQUESTS_JSON=root / "requests.json",
-                       TEST_MODE=True).start()
+        patch_server_multiple(SCHEDULE_REQUESTS_JSON=root / "requests.json", TEST_MODE=True).start()
+        isolated = store_fixtures.isolated_store(root / "store")
+        isolated.__enter__()
+        self.addCleanup(isolated.__exit__, None, None, None)
         self.category = get_categories({})[0]["id"]
-        server.atomic_write_json(server.PROJECTS_JSON, {"projects": []})
+        store_fixtures.reset()
 
     def proposal(self, **overrides):
         proposal = {"kind": "task", "mode": "create", "summary": "提交方案", "due_at": "2030-01-08",
@@ -46,7 +48,7 @@ class CandidateFlowTest(unittest.TestCase):
             results = [self.change(candidate, "accept", {}) for _ in range(2)]
             self.assertEqual(results[0]["result"], results[1]["result"])
             self.assertEqual(len(server.load_local_schedules()), 1)
-            self.assertEqual(server.load_json(server.PROJECTS_JSON)["projects"], [])
+            self.assertEqual(store_fixtures.cards(), [])
             reverted = self.change(candidate, "withdraw", {"confirmed": True})
             self.assertEqual(reverted["state"], "pending")
             self.assertEqual(server.load_local_schedules(), [])
@@ -73,7 +75,7 @@ class CandidateFlowTest(unittest.TestCase):
             result = self.change(candidate, "append")["result"]
             self.assertEqual(result["id"], task_id)
             self.assertEqual(self.change(candidate, "append")["result"], result)
-            self.assertEqual(server.load_json(server.PROJECTS_JSON)["projects"], [])
+            self.assertEqual(store_fixtures.cards(), [])
             status, promoted = action_cards._upsert_project({
                 "action": "create_from_source", "kind": "task", "item_id": task_id,
                 "summary": "提交方案", "local": True,
@@ -81,7 +83,7 @@ class CandidateFlowTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(promoted["project"]["completed"], [result["line"]])
             self.assertEqual(self.change(candidate, "withdraw", {"confirmed": True})["state"], "pending")
-            self.assertEqual(server.load_json(server.PROJECTS_JSON)["projects"][0]["completed"], [])
+            self.assertEqual(store_fixtures.cards()[0]["completed"], [])
 
     def test_google_progress_writes_and_withdraws_only_its_entry_for_both_services(self):
         for kind, service, container_field, field in (
@@ -165,7 +167,7 @@ class CandidateFlowTest(unittest.TestCase):
         self.assertEqual(result["id"], "remote-task")
         self.assertEqual(result["sync_state"], "synced")
         self.assertEqual(server.load_local_schedules(), [])
-        self.assertEqual(server.load_json(server.PROJECTS_JSON)["projects"], [])
+        self.assertEqual(store_fixtures.cards(), [])
 
     def test_activity_uses_the_selected_google_calendar(self):
         candidate = self.proposal(kind="event", due_at="", start_at="2030-01-08", end_at="2030-01-09",
@@ -225,21 +227,21 @@ class CandidateFlowTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.change(candidate, "accept", {}, automatic=True)
         result = self.change(candidate, "ongoing", {})["result"]
-        card, = server.load_json(server.PROJECTS_JSON)["projects"]
+        card, = store_fixtures.cards()
         self.assertEqual(card["id"], result["id"])
         self.assertTrue(card["local_card_only"])
         self.assertEqual(server.load_local_schedules(), [])
 
     def test_progress_is_applied_once_and_withdrawal_preserves_other_lines(self):
-        server.atomic_write_json(server.PROJECTS_JSON, {"projects": [{"id": "CARD-A", "status": "in_progress",
+        store_fixtures.seed(projects={"projects": [{"id": "CARD-A", "status": "in_progress",
                                  "name": "Existing", "category": self.category, "completed": ["old"]}]})
         candidate = self.proposal(mode="append", target_project_id="CARD-A", goal="new progress")
         for _ in range(2):
             self.change(candidate, "append", {})
-        card, = server.load_json(server.PROJECTS_JSON)["projects"]
+        card, = store_fixtures.cards()
         self.assertEqual(len(card["completed"]), 2)
         self.change(candidate, "withdraw", {})
-        self.assertEqual(server.load_json(server.PROJECTS_JSON)["projects"][0]["completed"], ["old"])
+        self.assertEqual(store_fixtures.cards()[0]["completed"], ["old"])
 
 
 if __name__ == "__main__":

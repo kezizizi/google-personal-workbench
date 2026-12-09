@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from action_graph import read_card_graph, store_card_graph
-from store_db import Database, StoreDataError, utc_stamp
+from store_db import Database, StoreDataError, file_stamp
 
 LOGGER = logging.getLogger("workbench.store")
 
@@ -37,6 +37,11 @@ MARKDOWN_FILE = "ACTIVE_PROJECTS.md"
 DATA_FILES = (PROJECTS_FILE, SCHEDULES_FILE, CANDIDATES_FILE, ACTIVITY_FILE)
 ARCHIVED_FILES = (*DATA_FILES, MARKDOWN_FILE)
 _REQUIRED_ACTIVITY = ("id", "at", "entity", "entity_id")
+FIRST_RUN_CATEGORIES = [
+    {"id": "study", "name": "学习", "color": "#1F7A53"},
+    {"id": "work", "name": "工作", "color": "#C83E2B"},
+    {"id": "life", "name": "个人生活", "color": "#B45309"},
+]
 
 
 def _read_json(path: Path) -> Any:
@@ -79,7 +84,10 @@ def parse_legacy(state_dir: Path) -> Dict[str, Any]:
         for card in projects.get("projects", []):
             if "next_actions" in card or "blockers" in card:
                 # #40：下一步与卡点只存在步骤图里，旧的两个列表字段在迁移时并入步骤图。
-                store_card_graph(card, read_card_graph(card))
+                try:
+                    store_card_graph(card, read_card_graph(card))
+                except (TypeError, ValueError, KeyError, AttributeError) as exc:
+                    raise StoreDataError(f"{PROJECTS_FILE} 里卡片 {card['id']} 的步骤数据无法转换：{exc}") from exc
         if "categories" in projects and projects["categories"] is not None:
             _records(projects["categories"], f"{PROJECTS_FILE} 的分类")
         projects.setdefault("projects", [])
@@ -145,7 +153,7 @@ def prepare(database: Database, state_dir: Path, backup_root: Path, moment: dt.d
     """让数据库可用：必要时建表并迁移旧数据。失败抛 StoreDataError（此时库文件不留痕迹）。"""
     state_dir, backup_root = Path(state_dir), Path(backup_root)
     present = [name for name in DATA_FILES if (state_dir / name).is_file()]
-    stamp = utc_stamp(moment)
+    stamp = file_stamp(moment)
     if database.initialized():
         if not present:
             return
@@ -159,14 +167,19 @@ def prepare(database: Database, state_dir: Path, backup_root: Path, moment: dt.d
                     "请确认后把这些旧文件移走或删除。")
             _finish_archive(database, state_dir, backup_root, stamp)
             return
-        if any(database.counts().values()):
+        counts = database.counts()
+        if any(counts[table] for table in ("cards", "schedules", "candidates", "activity")):
             raise StoreDataError(
                 "数据库里已有数据，数据目录里又发现旧数据文件（" + "、".join(present) + "）。"
                 "工作台拒绝启动，以免覆盖任何一边；请确认后移走旧文件或数据库。")
     legacy = parse_legacy(state_dir) if present else None
     with database.transaction():
+        fresh = not database.initialized()
         database.create_schema()
         if legacy is None:
+            if fresh:  # 全新安装：和旧版首次启动一样，带三个起步分类
+                database.save_documents(projects={"version": "2.0", "categories": FIRST_RUN_CATEGORIES, "projects": []},
+                                        assign_revisions=False)
             return
         _write_legacy(database, legacy, moment)
     _finish_archive(database, state_dir, backup_root, stamp)

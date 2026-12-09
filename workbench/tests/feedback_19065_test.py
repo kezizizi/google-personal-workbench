@@ -54,14 +54,14 @@ def main():
     import overview  # noqa: E402
     import schedule_sources  # noqa: E402
     from split_patch import patch_server  # noqa: E402
+    import store_fixtures  # noqa: E402
 
     assert config.TEST_MODE and config.RUNTIME_PROFILE == "public"
     assert config.DATA_DIR == config.TEST_DATA_ROOT / str(config.PORT)
-    config.PROJECTS_JSON.parent.mkdir(parents=True, exist_ok=True)
-    write_json(config.PROJECTS_JSON, {"projects": []})
-    write_json(local_schedules.LOCAL_SCHEDULES_JSON, {"version": "1.0", "items": [
+    store_fixtures.seed(projects={"projects": []})
+    store_fixtures.seed(schedules=[
         {"id": "fixture-local", "kind": "event", "name": "synthetic local", "start_at": "2031-01-01"},
-    ]})
+    ])
 
     # Local deletion succeeds; a bound local source is rejected without mutation.
     handler = Mock(spec=server.WorkbenchHandler)
@@ -74,10 +74,10 @@ def main():
 
     assert call_delete({"kind": "event", "item_id": "fixture-local", "local": True})[0] == 200
     assert not any(row["id"] == "fixture-local" for row in server.load_local_schedules())
-    write_json(local_schedules.LOCAL_SCHEDULES_JSON, {"items": [
+    store_fixtures.seed(schedules=[
         {"id": "fixture-bound-local", "kind": "event", "name": "synthetic bound"},
-    ]})
-    write_json(config.PROJECTS_JSON, {"projects": [{"id": "CARD-L", "status": "active", "linked_source": {
+    ])
+    store_fixtures.seed(projects={"projects": [{"id": "CARD-L", "status": "active", "linked_source": {
         "local": True, "kind": "event", "item_id": "fixture-bound-local",
     }}]})
     code, rejected = call_delete({"kind": "event", "item_id": "fixture-bound-local", "local": True})
@@ -85,7 +85,7 @@ def main():
     assert server.load_local_schedules()[0]["id"] == "fixture-bound-local"
 
     # Mocked Google CLI/API: Calendar and Tasks success, rejection, and bound card.
-    write_json(config.PROJECTS_JSON, {"projects": []})
+    store_fixtures.seed(projects={"projects": []})
     with patch_server("TEST_MODE", False), patch_server("google_sync_config_error", return_value=""), \
             patch_server("get_gcalendar_bin", return_value="synthetic-gcalendar"), \
             patch_server("google_tasks_available", return_value=True), \
@@ -114,34 +114,34 @@ def main():
         bound_event = {"kind": "event", "item_id": "bound-cal", "container_id": "cal-1",
                        "source_name": "Synthetic calendar", "due_at": "2031-04-05T10:00:00+08:00",
                        "local": False}
-        write_json(config.PROJECTS_JSON, {"projects": [{"id": "CARD-CAL", "name": "Synthetic card",
+        store_fixtures.seed(projects={"projects": [{"id": "CARD-CAL", "name": "Synthetic card",
             "status": "in_progress", "linked_source": dict(bound_event)}]})
         with schedule_sources.CACHE_LOCK:
             schedule_sources.GOOGLE_CACHE["calendar_events"] = [{"id": "bound-cal", "cal_id": "cal-1"}]
         with patch_server("run_cmd", return_value=(0, "", "")) as cli:
             assert call_delete({"kind": "event", "item_id": "bound-cal", "container_id": "cal-1"})[0] == 200
             cli.assert_called_once()
-        saved_card = server.load_json(config.PROJECTS_JSON)["projects"][0]
+        saved_card = store_fixtures.cards()[0]
         assert saved_card["status"] == "in_progress"
         assert saved_card["linked_source"]["item_id"] == "bound-cal"
         assert saved_card["linked_source"]["calendar_event_deleted"] is True
         assert not any(row["id"] == "bound-cal" for row in schedule_sources.GOOGLE_CACHE["calendar_events"])
 
         # A failed remote delete must preserve both the cache row and the card relation/marker.
-        write_json(config.PROJECTS_JSON, {"projects": [{"id": "CARD-CAL-FAIL", "name": "Synthetic card",
+        store_fixtures.seed(projects={"projects": [{"id": "CARD-CAL-FAIL", "name": "Synthetic card",
             "status": "in_progress", "linked_source": dict(bound_event)}]})
         with schedule_sources.CACHE_LOCK:
             schedule_sources.GOOGLE_CACHE["calendar_events"] = [{"id": "bound-cal", "cal_id": "cal-1"}]
         with patch_server("run_cmd", return_value=(1, "synthetic permission failure", "")):
             code, failure = call_delete({"kind": "event", "item_id": "bound-cal", "container_id": "cal-1"})
         assert code == 502 and "均已保留" in failure["error"]
-        failed_card = server.load_json(config.PROJECTS_JSON)["projects"][0]
+        failed_card = store_fixtures.cards()[0]
         assert failed_card["linked_source"].get("calendar_event_deleted") is None
         assert any(row["id"] == "bound-cal" for row in schedule_sources.GOOGLE_CACHE["calendar_events"])
         with patch_server("run_cmd", side_effect=OSError("synthetic process start failure")):
             code, failure = call_delete({"kind": "event", "item_id": "bound-cal", "container_id": "cal-1"})
         assert code == 502 and "均已保留" in failure["error"]
-        failed_card = server.load_json(config.PROJECTS_JSON)["projects"][0]
+        failed_card = store_fixtures.cards()[0]
         assert failed_card["linked_source"].get("calendar_event_deleted") is None
         assert any(row["id"] == "bound-cal" for row in schedule_sources.GOOGLE_CACHE["calendar_events"])
 
@@ -171,10 +171,10 @@ def main():
                 with patch.object(google_sync, "run_cmd", return_value=result):
                     events, _tasks, warnings = google_sync.fetch_google_data(force=True)
                 assert events and warnings and schedule_sources.GOOGLE_CACHE["calendar_fetch_status"]["cal-1"] is False
-                write_json(config.PROJECTS_JSON, {"projects": [tracked_card]})
+                store_fixtures.seed(projects={"projects": [tracked_card]})
                 with patch_server("google_available", return_value=True):
                     overview.build_overview(local_only=True)
-                failed_card = server.load_json(config.PROJECTS_JSON)["projects"][0]
+                failed_card = store_fixtures.cards()[0]
                 assert not failed_card["linked_source"].get("calendar_event_deleted")
 
         with patch.object(google_sync, "GOOGLE_ENABLED", True), \
@@ -191,17 +191,17 @@ def main():
             events, _tasks, warnings = google_sync.fetch_google_data(force=True)
             assert events == [] and not warnings
             assert schedule_sources.GOOGLE_CACHE["calendar_fetch_status"]["cal-1"] is True
-            write_json(config.PROJECTS_JSON, {"projects": [tracked_card]})
+            store_fixtures.seed(projects={"projects": [tracked_card]})
             with patch_server("google_available", return_value=True):
                 view = overview.build_overview(local_only=True)
                 assert view["reconciliation_pending"]
                 assert view["projects"][0]["linked_source"]["calendar_event_deleted"] is True
-                assert not server.load_json(config.PROJECTS_JSON)["projects"][0]["linked_source"].get("calendar_event_deleted")
+                assert not store_fixtures.cards()[0]["linked_source"].get("calendar_event_deleted")
                 overview.build_overview(local_only=True, persist_reconciliation=True)
-            external_card = server.load_json(config.PROJECTS_JSON)["projects"][0]
+            external_card = store_fixtures.cards()[0]
             assert external_card["linked_source"]["calendar_event_deleted"] is True
 
-        write_json(config.PROJECTS_JSON, {"projects": [{"id": "CARD-G", "status": "active", "linked_source": {
+        store_fixtures.seed(projects={"projects": [{"id": "CARD-G", "status": "active", "linked_source": {
             "kind": "task", "container_id": "list-1", "item_id": "bound-task",
         }}]})
         with patch_server("run_cmd") as cli:

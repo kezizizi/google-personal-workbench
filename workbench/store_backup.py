@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from store_db import Database, StoreDataError, utc_stamp, validate_backup
+from store_db import Database, StoreDataError, file_stamp, validate_backup
 
 LOGGER = logging.getLogger("workbench.store")
 
@@ -35,11 +35,11 @@ def create_backup(database: Database, backup_root: Path, moment: dt.datetime, *,
     if kind not in KINDS:
         raise ValueError("未知的备份类型")
     directory = backup_dir(backup_root)
-    target = directory / f"{kind}-{utc_stamp(moment)}.db"
+    target = directory / f"{kind}-{file_stamp(moment)}.db"
     suffix = 1
     while target.exists():  # 同一秒内的第二份
         suffix += 1
-        target = directory / f"{kind}-{utc_stamp(moment + dt.timedelta(seconds=suffix - 1))}.db"
+        target = directory / f"{kind}-{file_stamp(moment + dt.timedelta(seconds=suffix - 1))}.db"
     database.backup_to(target)
     return target
 

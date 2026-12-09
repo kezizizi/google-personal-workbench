@@ -39,6 +39,8 @@ import llm_protocol  # noqa: E402
 import llm_service  # noqa: E402
 import onboarding  # noqa: E402
 import server  # noqa: E402
+import store_fixtures  # noqa: E402
+from store import Store  # noqa: E402
 import import_sources  # noqa: E402
 import local_schedules  # noqa: E402
 import wechat_archive  # noqa: E402
@@ -150,16 +152,14 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self._reset_state()
 
     def _reset_state(self):
-        write_json(config.PROJECTS_JSON, {"projects": []})
-        local_schedules.LOCAL_SCHEDULES_JSON.unlink(missing_ok=True)
-        import_sources.import_candidate_path().unlink(missing_ok=True)
+        store_fixtures.reset()
         if config.WECHAT_DIR.exists():
             for pattern in ("*_auto_apply.json", f"{RUN_STAMP}_wechat_raw*"):
                 for path in config.WECHAT_DIR.glob(pattern):
                     path.unlink(missing_ok=True)
 
     def _cards(self):
-        return server.load_json(config.PROJECTS_JSON).get("projects", [])
+        return store_fixtures.cards()
 
     # --- 1~3. 手动采集接链 ------------------------------------------------
     def test_manual_collect_runs_the_full_chain(self):

@@ -28,11 +28,21 @@ def seed(*, projects=None, schedules=None, candidates=None, store=None):
     database = store._db
     with database.transaction():
         if projects is not None:
+            from action_graph import read_card_graph, store_card_graph
+
             projects = {**projects, "projects": projects.get("projects", [])}
             projects.setdefault("categories", [])
+            for card in projects["projects"]:  # #40: legacy lists are folded into the step graph, as the migration does
+                if "next_actions" in card or "blockers" in card:
+                    store_card_graph(card, read_card_graph(card))
         database.save_documents(projects=projects, schedules=schedules, candidates=candidates,
                                 assign_revisions=False)
     return store
+
+
+def reset(store=None):
+    """Empty cards, schedules and candidates (what tests used to do by rewriting/unlinking the files)."""
+    return seed(projects={"projects": []}, schedules=[], candidates={}, store=store)
 
 
 def projects(store=None):
@@ -52,8 +62,8 @@ def candidates(store=None):
 
 
 @contextmanager
-def isolated_store(root, **extra):
-    """A fresh Store under `root` for the duration of the block (extra names are patched too)."""
+def isolated_store(root, *, projects=None, schedules=None, candidates=None, **extra):
+    """A fresh Store under `root` for the duration of the block, optionally seeded (extra names are patched too)."""
     from store import default_store as get, forget_default_store
 
     root = Path(root)
@@ -62,6 +72,8 @@ def isolated_store(root, **extra):
     with patch_server_multiple(STORE_DB=root / "workbench.db", STATE_DIR=root / "01_state",
                                BACKUPS_DIR=root / "backups", **extra):
         store = get()
+        if projects is not None or schedules is not None or candidates is not None:
+            seed(projects=projects, schedules=schedules, candidates=candidates, store=store)
         try:
             yield store
         finally:

@@ -22,7 +22,8 @@ def seed_synthetic_preview(port, data_dir):
     assert config.TEST_MODE and config.RUNTIME_PROFILE == "public" and config.PORT == port
     assert config.DATA_DIR.resolve() == data_dir
     onboarding.save_step("complete", {})
-    doc = server.load_json(config.PROJECTS_JSON)
+    import store_fixtures
+    doc = store_fixtures.projects()
     projects = doc.setdefault("projects", [])
     fixture_id = "CARD-UI-19065-CALENDAR-DELETED"
     projects[:] = [project for project in projects if project.get("id") != fixture_id]
@@ -43,10 +44,8 @@ def seed_synthetic_preview(port, data_dir):
             "local": False, "calendar_event_deleted": True,
         },
     })
-    server.atomic_write_json(config.PROJECTS_JSON, doc)
-    schedules = (server.load_json(local_schedules.LOCAL_SCHEDULES_JSON) if local_schedules.LOCAL_SCHEDULES_JSON.exists()
-                 else {"items": []})
-    items = schedules.setdefault("items", [])
+    store_fixtures.seed(projects=doc)
+    items = store_fixtures.schedules()
     items[:] = [item for item in items if item.get("id") != "LS-UI-FIXTURE"]
     now = local_schedules.workbench_now()
     date = (now.date() + dt.timedelta(days=1)).isoformat()
@@ -56,7 +55,8 @@ def seed_synthetic_preview(port, data_dir):
         "end_at": (now.date() + dt.timedelta(days=2)).isoformat(),
         "due_at": date, "created_at": now.isoformat(),
     })
-    server.atomic_write_json(local_schedules.LOCAL_SCHEDULES_JSON, schedules)
+    store_fixtures.seed(schedules=items)
+    store_fixtures.default_store().close()
     config.BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
     titles = (
         "① 今日与 48h 日程速览", "② 今日行动建议", "③ 需你拍板 / 回复",

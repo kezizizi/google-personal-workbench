@@ -250,7 +250,7 @@ class PromptTests(unittest.TestCase):
         for tool in ("list_action_cards", "get_dispatch_context", "patch_action_step", "append_card_progress"):
             self.assertIn(tool, prompt)
         self.assertIn("personal-workbench", prompt)
-        self.assertIn("ACTIVE_PROJECTS.json", prompt)
+        self.assertIn("workbench.db", prompt)
 
     def test_prompt_targets_any_agent_not_only_dsh(self):
         prompt = mcp_bindings.agent_prompt()
@@ -273,7 +273,7 @@ class PromptTests(unittest.TestCase):
 
     def test_prompt_has_no_unexpanded_placeholders(self):
         prompt = mcp_bindings.agent_prompt()
-        for token in ("{command}", "{args}", "{env_lines}", "{env_inline}", "{reference}", "{PROJECTS_JSON}"):
+        for token in ("{command}", "{args}", "{env_lines}", "{env_inline}", "{reference}", "{STORE_DB}"):
             self.assertNotIn(token, prompt)
 
 

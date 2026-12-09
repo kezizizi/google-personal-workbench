@@ -48,6 +48,7 @@ from google_sync_support import (
     PROJECTS_REMOTE_NAME,
     SCHEDULES_REMOTE_NAME,
     _bytes_sha256,
+    _file_sha256,
     _is_retryable_output,
     _iso_timestamp,
     card_state_snapshot,

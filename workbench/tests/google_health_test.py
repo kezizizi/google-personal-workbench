@@ -383,7 +383,7 @@ class CleanupTests(unittest.TestCase):
             old_recovery.touch()
             import os
             os.utime(old_recovery, (stale, stale))
-            with patch.object(config, "PROJECTS_JSON", state_dir / "STATE.json"):
+            with patch.object(config, "STATE_DIR", state_dir):
                 removed = config.cleanup_stale_tmp_files()
             self.assertEqual(removed, 2)
             self.assertFalse(fresh_tmp.exists())

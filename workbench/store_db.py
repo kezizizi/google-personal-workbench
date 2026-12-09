@@ -394,7 +394,7 @@ class Database:
 
     def restore_from(self, source: Path) -> None:
         """用备份文件整体替换当前内容（单个事务内完成的覆盖）。调用方应已校验过备份。"""
-        origin = sqlite3.connect(f"file:{Path(source).as_posix()}?mode=ro", uri=True)
+        origin = sqlite3.connect(_readonly_uri(source), uri=True)
         try:
             with self.lock:
                 if self._depth:
@@ -404,13 +404,17 @@ class Database:
             origin.close()
 
 
+def _readonly_uri(path: Path) -> str:
+    return Path(path).resolve().as_uri() + "?mode=ro"
+
+
 def validate_backup(path: Path) -> Dict[str, int]:
     """打开备份做完整性与结构检查；有问题抛 StoreDataError，否则返回各表条数。"""
     path = Path(path)
     if not path.is_file():
         raise StoreDataError("备份文件不存在")
     try:
-        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        conn = sqlite3.connect(_readonly_uri(path), uri=True)
     except sqlite3.Error as exc:
         raise StoreDataError(f"备份无法打开：{exc}") from exc
     try:
@@ -477,5 +481,6 @@ def forget(path: Path) -> None:
         database.close()
 
 
-def utc_stamp(moment: dt.datetime) -> str:
+def file_stamp(moment: dt.datetime) -> str:
+    """备份与迁移目录名里的时间戳（本地时间）。"""
     return moment.strftime("%Y%m%d-%H%M%S")

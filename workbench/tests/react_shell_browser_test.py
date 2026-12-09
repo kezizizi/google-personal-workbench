@@ -15,16 +15,18 @@ CARD = "SMOKE-CARD"
 
 def seed(data_dir):
     sys.path.insert(0, str(ROOT / "workbench"))
-    from config import DATA_DIR, PROJECTS_JSON
+    from config import DATA_DIR
     from onboarding import update_settings
-    from storage import atomic_write_json
+    sys.path.insert(0, str(ROOT / "workbench" / "tests"))
+    import store_fixtures
 
     assert DATA_DIR == data_dir
     update_settings(complete=True)
-    atomic_write_json(PROJECTS_JSON, {"projects": [
+    store_fixtures.seed(projects={"projects": [
         {"id": CARD, "name": "冒烟验收卡", "category": "workbench", "status": "in_progress",
          "next_actions": ["核对发行包"], "action_graph": {"version": 1, "nodes": [], "edges": []}},
     ]})
+    store_fixtures.default_store().close()
 
 
 def no_overflow(page):

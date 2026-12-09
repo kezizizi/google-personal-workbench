@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import queue
+import sqlite3
 import threading
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -43,7 +44,7 @@ from action_graph import (
 from collect_deadline import bounded_lock
 from config import BACKUPS_DIR, STATE_DIR, STATE_LOCK, STORE_DB, workbench_now
 from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK, load_import_source_progress
-from local_schedules import _write_state_steps, normalize_local_schedule
+from local_schedules import CompoundStateWriteError, _write_state_steps, normalize_local_schedule
 from storage import get_categories, record_project_deletion
 from store_db import DB_NAME, Change, Database, StoreDataError, forget, get_database
 
@@ -74,6 +75,16 @@ def default_store() -> Store:
         if _default_store is None or _default_store.paths != _store_paths(None):
             _default_store = Store()
         return _default_store
+
+
+_FEEDS: Dict[str, "ChangeFeed"] = {}
+_FEEDS_LOCK = threading.Lock()
+
+
+def _feed_for(db_path: Path) -> "ChangeFeed":
+    """同一个数据库的所有 Store 实例共用一条变更事件流，这样哪个实例写入，界面都能收到。"""
+    with _FEEDS_LOCK:
+        return _FEEDS.setdefault(str(Path(db_path).resolve()), ChangeFeed())
 
 
 def forget_default_store() -> None:
@@ -348,7 +359,7 @@ class Store:
                  changes: Optional[ChangeFeed] = None) -> None:
         self.db_path, self.state_dir, self.backup_root = self.paths = _store_paths(data_dir)
         self.clock = clock
-        self.changes = changes or ChangeFeed()
+        self.changes = changes or _feed_for(self.db_path)
         self._db  # 第一次打开时建表、迁移旧数据；失败抛 StoreDataError，调用方据此拒绝启动
 
     # ------------------------------------------------------------ 底层数据库
@@ -434,15 +445,35 @@ class Store:
 
     def _apply(self, projects, schedules, candidates, ledger_steps, build_entries, *, assign_revisions=True) -> None:
         database = self._db
-        with database.transaction():
-            changes = database.save_documents(projects=projects, schedules=schedules, candidates=candidates,
-                                              assign_revisions=assign_revisions)
-            self._stamp(database, changes)
-            entries = build_entries(changes)
-            for entry in entries:
-                database.append_activity(entry)
-            if ledger_steps:
-                _write_state_steps(list(ledger_steps))
+        ledger_done = False
+        try:
+            with database.transaction():
+                changes = database.save_documents(projects=projects, schedules=schedules, candidates=candidates,
+                                                  assign_revisions=assign_revisions)
+                self._stamp(database, changes)
+                entries = build_entries(changes)
+                for entry in entries:
+                    database.append_activity(entry)
+                if ledger_steps:
+                    _write_state_steps(list(ledger_steps))  # 失败时它自己补偿已写的账本，并让事务回滚
+                    ledger_done = True
+        except sqlite3.Error as exc:
+            # 数据库写入或提交失败：事务已回滚；提交阶段才失败时，账本文件也要还原。
+            undone = {}
+            for name, _path, _write, undo in reversed(list(ledger_steps) if ledger_done else []):
+                if undo is not None:
+                    try:
+                        undo()
+                        undone[name] = {"ok": True}
+                    except OSError as undo_error:
+                        undone[name] = {"ok": False, "error": str(undo_error)}
+            raise CompoundStateWriteError(self.db_path, OSError(str(exc)), {
+                "failed_step": "database", "succeeded_steps": [],
+                "rollback": {"attempted": bool(undone), "ok": all(row["ok"] for row in undone.values()),
+                             "steps": undone},
+                "persisted": {"database": "previous",
+                              **{name: "previous" if undone.get(name, {}).get("ok", True) else "new"
+                                 for name, *_ in (ledger_steps if ledger_done else ())}}}) from exc
         for entry in entries:
             self.changes.publish({"type": "store_change", "entity": entry["entity"], "id": entry["entity_id"],
                                   "card_id": entry["card_id"], "action": entry["action"],
