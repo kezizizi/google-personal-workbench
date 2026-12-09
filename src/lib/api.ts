@@ -77,6 +77,10 @@ const sessionPath = (id: string, action: string) => `/api/sessions/${encodeURICo
 
 export const api = {
   calendarEntries: (signal?: AbortSignal) => apiGet<{ items: CalendarEntry[] }>("/api/store/calendar-entries", signal),
+  calendarOccurrences: (start: string, end: string, signal?: AbortSignal) =>
+    apiGet<{ items: CalendarEntry[] }>(`/api/store/calendar-entries?${new URLSearchParams({ start, end })}`, signal),
+  calendarEntry: (id: string, signal?: AbortSignal) =>
+    apiGet<{ item: CalendarEntry }>(`/api/store/calendar-entries?${new URLSearchParams({ id })}`, signal),
   writeCalendarEntry: (body: CalendarWrite) =>
     apiPost<{ item: CalendarEntry | null }>("/api/store/calendar-entries", { ...body, actor: { kind: "user", source: "ui" } }),
   overview: (signal?: AbortSignal) => apiGet<Overview>("/api/overview", signal),

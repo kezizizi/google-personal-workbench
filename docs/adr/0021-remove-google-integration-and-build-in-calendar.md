@@ -10,6 +10,9 @@ The Google Calendar, Tasks and Drive integration is deleted: OAuth, background r
 
 - A Calendar Entry is either an Event (start/end or all-day) or a To-do (optional due date, done/not done). It is stored as structured fields, never as text encoded into a notes field.
 - Recurrence supports exactly three rules: daily, weekly on chosen weekdays, monthly on a day of the month, with an optional end date and per-occurrence completion for to-dos. Anything richer is out of scope.
+- The entry's start or due date is the earliest possible occurrence. The selected weekdays or monthly day determine which dates occur, and months without the selected day are skipped. The recurrence end date is inclusive.
+- A repeating entry uses the workbench time zone at the time recurrence is enabled. Timed occurrences follow its local clock across offset changes. A nonexistent local time moves forward by the offset change. An occurrence keeps the same ID and To-do completion when viewed in another time zone.
+- Calendar range queries use an inclusive start and exclusive end in the display time zone and include events that overlap the range. Editing and deleting a repeating entry applies to the series. A completion update applies only to its named occurrence date. Turning recurrence off clears the series' occurrence completion history.
 - Categories are the calendars: each category has a color and a visibility toggle in the calendar, and the same categories organise the board. There is no separate calendar object.
 - An Action Card may link to Calendar Entries. Linking never copies the card's fields into the entry, and an Action Card with a deadline appears on the calendar without becoming an entry.
 - Board Promotion, Unlink Source and Tombstone are retired as concepts; they only existed to protect cards from a remote merge.

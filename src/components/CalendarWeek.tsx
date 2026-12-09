@@ -56,6 +56,8 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [editing, setEditing] = useState<CalendarEntry>();
+  const [occurrence, setOccurrence] = useState<CalendarEntry>();
+  const editRequest = useRef<AbortController | undefined>(undefined);
   const [hidden, setHidden] = useState<string[]>(() => {
     try {
       const stored: unknown = JSON.parse(localStorage.getItem("workbench.calendar.hidden") || "[]");
@@ -79,7 +81,7 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    api.calendarEntries(controller.signal).then(result => {
+    api.calendarOccurrences(monday, shiftDate(monday, 7), controller.signal).then(result => {
       if (controller.signal.aborted) return;
       setEntries(result.items);
       setError("");
@@ -87,20 +89,44 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
     });
     return () => controller.abort();
-  }, [revision, reload]);
+  }, [monday, zone, revision, reload]);
   useEffect(() => {
     try { localStorage.setItem("workbench.calendar.hidden", JSON.stringify(hidden)); } catch { /* Storage can be disabled. */ }
   }, [hidden]);
-  useEffect(() => {
-    if (!locate || !entries) return;
-    const entry = entries.find(item => item.id === locate);
-    if (entry) {
-      const date = scheduleDateTime(entry.kind === "event" ? entry.start_at : entry.due_at, zone).slice(0, 10);
-      if (date) setSelected(weekStart(date));
-      setEditing(entry);
+  const openSeries = useCallback(async (id: string, instance?: CalendarEntry) => {
+    editRequest.current?.abort();
+    const controller = new AbortController();
+    editRequest.current = controller;
+    try {
+      const { item } = await api.calendarEntry(id, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!instance) {
+        const date = scheduleDateTime(item.kind === "event" ? item.start_at : item.due_at, zone).slice(0, 10);
+        if (date) setSelected(weekStart(date));
+      }
+      setOccurrence(instance);
+      setEditing(item);
+      setError("");
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
     }
+  }, [zone]);
+  useEffect(() => {
+    if (!locate) return;
+    void openSeries(locate);
     clearLocation();
-  }, [locate, entries, zone, clearLocation]);
+  }, [locate, openSeries, clearLocation]);
+  useEffect(() => () => editRequest.current?.abort(), []);
+
+  function openEntry(entry: CalendarEntry) {
+    if (entry.occurrence_id) {
+      void openSeries(entry.id, entry);
+      return;
+    }
+    editRequest.current?.abort();
+    setOccurrence(undefined);
+    setEditing(entry);
+  }
   const positionWeek = useCallback(() => {
     const grid = scroller.current;
     if (!timeline.current || !grid) return;
@@ -113,6 +139,7 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
   useLayoutEffect(positionWeek, [positionWeek]);
 
   function close() {
+    setOccurrence(undefined);
     setEditing(undefined);
     closeCreate();
   }
@@ -150,7 +177,7 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
                 day === today && "bg-primary text-primary-foreground")}>{Number(day.slice(8))}</time>
           </div>
           <div className="grid max-h-28 min-h-9 content-start gap-0.5 overflow-auto p-1">
-            {allDay.map(entry => <EntryButton key={entry.id} entry={entry} tint={tints.get(entry.category)} open={setEditing} />)}
+            {allDay.map(entry => <EntryButton key={entry.occurrence_id || entry.id} entry={entry} tint={tints.get(entry.category)} open={openEntry} />)}
           </div>
         </div>)}
       </div>
@@ -161,7 +188,7 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
         {week.map(({ day, timed }) => <div key={day} className={cn("relative min-w-0 border-l border-hairline", day === today && "bg-primary-soft/50")}>
           {HOURS.map(hour => <div aria-hidden="true" key={hour} className="calendar-hour border-b border-hairline" />)}
           {timedLayout(timed).map(({ entry, top, bottom, label, lane, lanes }) => <EntryButton
-            key={entry.id} entry={entry} tint={tints.get(entry.category)} open={setEditing} time={label}
+            key={entry.occurrence_id || entry.id} entry={entry} tint={tints.get(entry.category)} open={openEntry} time={label}
             style={{ top: percentOfDay(top), height: percentOfDay(bottom - top), left: `${lane / lanes * 100}%`, width: `${100 / lanes}%` }} />)}
           {day === today && <div role="img" aria-label={`当前时间 ${now.slice(11)}`}
             className="calendar-now pointer-events-none absolute inset-x-0 z-10 border-t"
@@ -171,9 +198,10 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
     </div>
     {!!undated.length && <div className="surface-panel grid gap-1" aria-label="无截止日期的待办">
       <h3 className="text-sm font-semibold">无截止日期的待办</h3>
-      {undated.map(entry => <EntryButton key={entry.id} entry={entry} tint={tints.get(entry.category)} open={setEditing} />)}
+      {undated.map(entry => <EntryButton key={entry.id} entry={entry} tint={tints.get(entry.category)} open={openEntry} />)}
     </div>}
-    {(creating || editing) && <CalendarEntryDialog key={editing?.id || "new"} entry={editing} day={days.includes(today) ? today : monday}
+    {(creating || editing) && <CalendarEntryDialog key={occurrence?.occurrence_id || editing?.id || "new"} entry={editing}
+      occurrence={occurrence} day={days.includes(today) ? today : monday}
       categories={categories} zone={zone} close={close} changed={() => { setReload(value => value + 1); close(); }} />}
   </section>;
 }
