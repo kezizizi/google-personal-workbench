@@ -280,5 +280,27 @@ class ActionGraphWidthTests(unittest.TestCase):
         self.assertEqual(graph["nodes"][1]["text"], "这是一个很长的行动步骤标题" * 6)
 
 
+class LegacyAssistantStepTests(unittest.TestCase):
+    """v2 keeps only four assistants (#32); old steps must still show who they were assigned to."""
+
+    def test_removed_assistant_names_survive_normalization(self):
+        from action_graph import normalize_action_graph
+
+        graph = normalize_action_graph({
+            "version": 1,
+            "nodes": [
+                {"id": "n1", "text": "让 Gemini 整理资料", "owner": "agent", "agents": ["Gemini"]},
+                {"id": "n2", "text": "让 Codex 实现", "owner": "agent", "agents": ["codex"]},
+                {"id": "n3", "text": "归我做", "owner": "human", "agents": ["Cursor"]},
+                {"id": "n4", "text": "脏名字", "owner": "agent", "agents": ["  ", "bad\nname", "x" * 80]},
+            ],
+            "edges": [],
+        })
+        self.assertEqual(graph["nodes"][0]["agents"], ["Gemini"])  # 原文保留，不报错
+        self.assertEqual(graph["nodes"][1]["agents"], ["Codex"])   # 目录内仍归一成规范名
+        self.assertEqual(graph["nodes"][2]["agents"], [])          # 归人负责时不记助手
+        self.assertEqual(graph["nodes"][3]["agents"], [])          # 空名、控制字符与超长名丢弃
+
+
 if __name__ == "__main__":
     unittest.main()

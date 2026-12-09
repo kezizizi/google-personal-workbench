@@ -7,14 +7,14 @@ import { Badge, Button, Checkbox, Input, Textarea } from "./ui/controls";
 import { useToast } from "./ui/toast";
 import { Field, Notice, useAction } from "./shared";
 
-/** Selectable assistant keys with display names; saved keys outside the catalog stay visible so saving never drops them. */
+/**
+ * Selectable assistant keys with display names, straight from the Agent Catalog.
+ * v2 keeps exactly four execution assistants; a saved key outside the catalog is
+ * dropped instead of being resurrected as an option, so no removed assistant can
+ * reappear in the picker.
+ */
 export function assistantOptions(setup?: Setup): Record<string, string> {
-  const catalog = setup?.assistants_catalog || {};
-  const options = { ...catalog };
-  for (const tool of setup?.settings.tools || []) {
-    if (!assistantKeys([tool], catalog, setup?.agent_aliases).length && setup?.catalog?.[tool] !== undefined) options[tool] = tool;
-  }
-  return options;
+  return { ...(setup?.assistants_catalog || {}) };
 }
 export function initialAssistants(setup?: Setup): string[] {
   const options = assistantOptions(setup);

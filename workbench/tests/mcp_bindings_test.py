@@ -118,7 +118,7 @@ class JsonBindingTests(unittest.TestCase):
         path = self.root / "settings.json"
         path.write_text(json.dumps({"model": "x", "hooks": {"a": 1}}), encoding="utf-8")
         with patch.object(mcp_bindings, "server_payload", return_value=PAYLOAD):
-            row = set_binding("Gemini", True, {"Gemini": {"format": "json", "path": path}})
+            row = set_binding("Claude", True, {"Claude": {"format": "json", "path": path}})
         doc = json.loads(path.read_text(encoding="utf-8"))
         self.assertTrue(row["installed"])
         self.assertEqual(doc["model"], "x")
@@ -128,7 +128,7 @@ class JsonBindingTests(unittest.TestCase):
     def test_install_creates_missing_file_inside_existing_directory(self):
         path = self.root / "mcp.json"
         with patch.object(mcp_bindings, "server_payload", return_value=PAYLOAD):
-            row = set_binding("Cursor", True, {"Cursor": {"format": "json", "path": path}})
+            row = set_binding("Claude", True, {"Claude": {"format": "json", "path": path}})
         self.assertTrue(path.is_file())
         self.assertTrue(row["installed"])
 
@@ -136,7 +136,7 @@ class JsonBindingTests(unittest.TestCase):
         path = self.root / "settings.json"
         path.write_text(json.dumps({"mcpServers": {SERVER_NAME: PAYLOAD}, "model": "x"}), encoding="utf-8")
         with patch.object(mcp_bindings, "server_payload", return_value=PAYLOAD):
-            set_binding("Gemini", False, {"Gemini": {"format": "json", "path": path}})
+            set_binding("Claude", False, {"Claude": {"format": "json", "path": path}})
         doc = json.loads(path.read_text(encoding="utf-8"))
         self.assertNotIn("mcpServers", doc)
         self.assertEqual(doc["model"], "x")
@@ -146,7 +146,7 @@ class JsonBindingTests(unittest.TestCase):
         path.write_text("{oops", encoding="utf-8")
         with patch.object(mcp_bindings, "server_payload", return_value=PAYLOAD):
             with self.assertRaises(ValueError):
-                set_binding("Gemini", True, {"Gemini": {"format": "json", "path": path}})
+                set_binding("Claude", True, {"Claude": {"format": "json", "path": path}})
         self.assertEqual(path.read_text(encoding="utf-8"), "{oops")
 
 
@@ -169,7 +169,7 @@ class AgentSelectionTests(unittest.TestCase):
         with ExitStack() as stack:
             root = stack.enter_context(temp_directory())
             with self.assertRaises(ValueError) as caught:
-                set_binding("Cursor", True, {"Cursor": {"format": "json", "path": root / "missing" / "mcp.json"}})
+                set_binding("Claude", True, {"Claude": {"format": "json", "path": root / "missing" / "mcp.json"}})
         self.assertIn("配置目录", str(caught.exception))
 
     def test_status_reports_availability_and_install_state(self):
@@ -179,13 +179,13 @@ class AgentSelectionTests(unittest.TestCase):
             toml.write_text(f"[mcp_servers.{SERVER_NAME}]\ncommand = 'py'\n", encoding="utf-8")
             with patch.object(mcp_bindings, "_config_targets", return_value={
                 "Codex": {"format": "toml", "path": toml},
-                "Cursor": {"format": "json", "path": root / "missing" / "mcp.json"},
+                "Claude": {"format": "json", "path": root / "missing" / "mcp.json"},
             }):
                 rows = {row["agent"]: row for row in binding_status()}
         self.assertTrue(rows["Codex"]["installed"])
         self.assertTrue(rows["Codex"]["available"])
-        self.assertFalse(rows["Cursor"]["available"])
-        self.assertIn("配置目录", rows["Cursor"]["note"])
+        self.assertFalse(rows["Claude"]["available"])
+        self.assertIn("配置目录", rows["Claude"]["note"])
 
     def test_home_directory_is_not_evidence_of_installation(self):
         # Claude 的配置文件直接躺在用户主目录下，home 永远存在，不能算"已安装"。
@@ -255,7 +255,7 @@ class PromptTests(unittest.TestCase):
     def test_prompt_targets_any_agent_not_only_dsh(self):
         prompt = mcp_bindings.agent_prompt()
         self.assertIn("按你是谁这样加", prompt)
-        for agent in ("Codex", "Claude", "Gemini", "Cursor", "DSH"):
+        for agent in ("Codex", "Claude", "Antigravity", "DeepSeek"):
             self.assertIn(agent, prompt)
         self.assertNotIn("给当前这个 DSH 会话", prompt)
         self.assertIn("install_bundle", prompt)

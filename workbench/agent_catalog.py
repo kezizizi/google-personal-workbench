@@ -12,6 +12,12 @@ from typing import Any, Dict, List, Set
 # Launch options are declared beside each assistant so the HTTP layer, session
 # manager and frontend read one SSOT instead of guessing flags per CLI.
 #
+# v2 (ADR-0022): the catalog is exactly four execution assistants -- Antigravity
+# (agy), DeepSeek Harness (dsh), Codex and Claude Code. Old cards, steps and
+# sessions that still name a removed assistant keep showing that raw text; the
+# catalog simply no longer classifies it. Settings, onboarding, dispatch, accounts
+# and step assignment only ever offer these four.
+#
 # An empty `default_model` / `default_effort` means: do not pass the flag and
 # let the local CLI configuration decide. In particular, Codex must never be
 # forced onto an API-only model such as `gpt-6.2-sol`, which a ChatGPT account
@@ -44,7 +50,7 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "claude",
         "name": "Claude",
-        "order": 6,
+        "order": 3,
         "settings_key": "Claude",
         "aliases": ["Claude Code", "claude"],
         "kind": "local_cli",
@@ -60,25 +66,6 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "model_args": ["--model", "{model}"],
         "effort_args": ["--effort", "{effort}"],
         "capability_brief": "Anthropic Claude（含 Claude Code）：适合长文写作、代码审阅、架构设计第二意见与本地工程协作。",
-    },
-    {
-        "id": "gemini",
-        "name": "Gemini",
-        "order": 9,
-        "settings_key": "Gemini CLI",
-        "aliases": ["Gemini CLI", "gemini"],
-        "kind": "local_cli",
-        "default_public": True,
-        "selectable_in_settings": True,
-        "cli_commands": ["gemini"],
-        "models": ["gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-3-pro-preview",
-                   "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],
-        "default_model": "",
-        "efforts": [],
-        "default_effort": "",
-        "model_args": ["--model", "{model}"],
-        "effort_args": [],
-        "capability_brief": "Google Gemini CLI：适合长上下文检索、多模态资料整理、方案推演与代码辅助。",
     },
     {
         "id": "antigravity",
@@ -106,7 +93,7 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "deepseek",
         "name": "DeepSeek",
-        "order": 5,
+        "order": 2,
         "settings_key": "DeepSeek",
         "aliases": ["dsh", "dsh-tui", "deepseek"],
         "kind": "local_cli",
@@ -124,86 +111,6 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "pty_model_args": [],
         "effort_args": [],
         "capability_brief": "DeepSeek Harness / CLI：适合中文整理、脚本编写、数据分析与高性价比批处理任务。",
-    },
-    {
-        "id": "cursor",
-        "name": "Cursor",
-        "order": 8,
-        "settings_key": "Cursor",
-        "aliases": ["cursor", "cursor-agent"],
-        "kind": "ide",
-        "default_public": False,
-        "selectable_in_settings": True,
-        "cli_commands": ["cursor-agent", "cursor"],
-        "models": [],
-        "default_model": "",
-        "efforts": [],
-        "default_effort": "",
-        "capability_brief": "Cursor IDE / Agent：适合在工作区内进行多文件代码编辑、重构与交互式调试。",
-    },
-    {
-        "id": "kimi",
-        "name": "Kimi",
-        "order": 7,
-        "settings_key": "Kimi",
-        "aliases": ["kimi", "kimi-code"],
-        "kind": "local_cli",
-        "default_public": False,
-        "selectable_in_settings": True,
-        "cli_commands": ["kimi", "kimi-code"],
-        "models": [],
-        "default_model": "",
-        "efforts": [],
-        "default_effort": "",
-        "capability_brief": "Kimi CLI：适合长文档阅读、中文资料整理与代码辅助。",
-    },
-    {
-        "id": "workbuddy",
-        "name": "WorkBuddy",
-        "order": 4,
-        "settings_key": "",
-        "aliases": ["workbuddy"],
-        "kind": "ide",
-        "default_public": False,
-        "selectable_in_settings": False,
-        "cli_commands": [],
-        "models": [],
-        "default_model": "",
-        "efforts": [],
-        "default_effort": "",
-        "capability_brief": "本机只读取证与规则化文档/表格执行：可直接读取本机绝对路径文件、调用已安装 Skill 做台账核对与产出。",
-    },
-    {
-        "id": "chatgpt",
-        "name": "ChatGPT",
-        "order": 2,
-        "settings_key": "",
-        "aliases": ["chatgpt"],
-        "kind": "web",
-        "default_public": False,
-        "selectable_in_settings": False,
-        "cli_commands": [],
-        "models": [],
-        "default_model": "",
-        "efforts": [],
-        "default_effort": "",
-        "capability_brief": "网页端对话助手：适合开放式方案讨论、文案润色与手动上传附件分析。",
-    },
-    {
-        "id": "muse",
-        "name": "Muse",
-        "order": 3,
-        "settings_key": "",
-        "aliases": ["muse"],
-        "kind": "web",
-        "default_public": False,
-        "selectable_in_settings": False,
-        "cli_commands": [],
-        "models": [],
-        "default_model": "",
-        "efforts": [],
-        "default_effort": "",
-        "capability_brief": "网页端辅助分析：适合灵感发散与结构化文案草拟。",
     },
 ]
 

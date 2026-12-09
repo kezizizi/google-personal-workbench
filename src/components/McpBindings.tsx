@@ -61,7 +61,7 @@ export function McpBindings() {
       <Button size="sm" variant="ghost" disabled={!prompt} onClick={() => setShowPrompt(value => !value)}>
         {showPrompt ? "收起提示词" : "看看这段提示词"}
       </Button>
-      <span className="text-xs text-muted-foreground">粘给任意支持 MCP 的助手（Codex / Claude / Gemini / Cursor / DSH…），它就能自己接上同样的工具（路径已按本机写好）。</span>
+      <span className="text-xs text-muted-foreground">粘给任意支持 MCP 的助手（Codex / Claude / Antigravity / DeepSeek），它就能自己接上同样的工具（路径已按本机写好）。</span>
     </div>
     {showPrompt && <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-input bg-card p-3 text-xs leading-relaxed text-slate">{prompt}</pre>}
     {error && <Notice error>{error}</Notice>}

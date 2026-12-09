@@ -25,14 +25,16 @@ _SECTION = re.compile(r"^\[\[?\s*mcp_servers\." + re.escape(SERVER_NAME) + r"(?:
 
 
 def _config_targets() -> Dict[str, Dict[str, Any]]:
-    """每个助手读取 MCP 服务器的配置文件位置与格式。"""
+    """每个助手读取 MCP 服务器的配置文件位置与格式。
+
+    v2 目录只有四个助手；这里只列有稳定 MCP 配置文件约定的 Codex 与 Claude，
+    Antigravity 与 DeepSeek 在 ``unsupported_agents`` 里按"用提示词自己接"展示。
+    """
     home = Path.home()
     codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     return {
         "Codex": {"format": "toml", "path": codex_home / "config.toml"},
         "Claude": {"format": "json", "path": home / ".claude.json"},
-        "Gemini": {"format": "json", "path": home / ".gemini" / "settings.json"},
-        "Cursor": {"format": "json", "path": home / ".cursor" / "mcp.json"},
     }
 
 
@@ -147,6 +149,7 @@ def agent_prompt() -> str:
 
 【按你是谁这样加】
 {_agent_lines(_config_targets())}
+- Antigravity（agy）：在 agy 自己的 MCP 配置里加一条 stdio 服务器，字段用上面的 command / args / env。
 - DeepSeek Harness / DSH：先加载 dsh-doc 技能读 references/mcp-bundle.md，做一个配置型 bundle
   （package.json + cordis.patch.yml，patch 里 insert @deepseek-ai/dsh-mcp-client，
   serverName: personal-workbench，transport: stdio，command: {command}，

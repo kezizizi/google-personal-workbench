@@ -12,7 +12,7 @@ from agent_catalog import resolve_agent_options
 
 AGENT_IDS = {
     "Antigravity": "antigravity", "Codex": "codex", "Claude": "claude",
-    "DeepSeek": "dsh", "Cursor": "cursor", "Kimi": "kimi",
+    "DeepSeek": "dsh",
 }
 
 

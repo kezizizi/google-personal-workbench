@@ -90,10 +90,9 @@ class Batch2Tests(unittest.TestCase):
         self.assertEqual(result["available"], ["Codex"])
         self.assertEqual(result["agents"]["Codex"]["path"], binary)
         self.assertEqual(result["agents"]["Claude"]["state"], "not_installed")
-        unsupported = set(adapters.ALLOWED_AGENTS) - set(adapters.LOCAL_AGENTS)
-        self.assertTrue(unsupported)
-        for name in unsupported:
-            self.assertEqual(result["agents"][name]["state"], "unsupported")
+        # v2 catalog: every remaining assistant is local, so none is reported as a web assistant.
+        self.assertEqual(set(adapters.ALLOWED_AGENTS) - set(adapters.LOCAL_AGENTS), set())
+        self.assertEqual(set(result["agents"]), set(adapters.ALLOWED_AGENTS))
 
     def test_antigravity_structured_chat_uses_catalog_command_without_changing_generic_cli(self):
         binaries = {"antigravity": "C:/bin/antigravity.exe", "agy": "C:/bin/agy.exe"}

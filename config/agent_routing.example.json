@@ -1,7 +1,7 @@
 {
   "code": {"agent": "Codex CLI", "model": ""},
   "writing": {"agent": "Claude", "model": ""},
-  "research": {"agent": "Gemini", "model": ""},
+  "research": {"agent": "Antigravity", "model": ""},
   "organize": {"agent": "DeepSeek", "model": ""},
-  "review": {"agent": "ChatGPT", "model": ""}
+  "review": {"agent": "Claude", "model": ""}
 }

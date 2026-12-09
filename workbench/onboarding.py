@@ -85,12 +85,13 @@ AI = {
     "Grok": ("https://api.x.ai/v1/models", "Authorization"),
     "Ollama": ("http://127.0.0.1:11434/api/tags", ""),
     "LM Studio": ("http://127.0.0.1:1234/v1/models", "Authorization"),
-    **dict.fromkeys(("Codex CLI", "Claude Code", "Antigravity", "Gemini CLI", "Cursor",
-                     "Windsurf", "Trae", "OpenCode", "Cline/Roo"), ("", "")),
 }
+# 本机执行助手的凭据条目与 Agent Catalog 同源：它们不用 API 密钥，只标记本机客户端。
+# Claude/DeepSeek 同时也是模型服务，已有条目保留其接口地址。
+AI.update({key: AI.get(key, ("", "")) for key in SELECTABLE_ASSISTANTS})
 ROLES = {"code": "工程实现", "writing": "文案与统筹", "research": "检索与取证",
          "organize": "整理与批处理", "review": "审校与第二意见"}
-PRESET = dict(zip(ROLES, ("Codex CLI", "Claude", "Gemini", "DeepSeek", "ChatGPT")))
+PRESET = dict(zip(ROLES, ("Codex CLI", "Claude", "Antigravity", "DeepSeek", "Claude")))
 CHAT_ENDPOINTS = {
     "ChatGPT": "https://api.openai.com/v1/chat/completions",
     "OpenAI 兼容": "https://api.openai.com/v1/chat/completions",
