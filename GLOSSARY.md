@@ -5,7 +5,7 @@ Single-context personal productivity workbench that turns scattered messages and
 ## Language
 
 **Action Card**:
-A tracked unit of work with a four-part summary (background, goal, progress, blocker) and an optional step graph.
+A tracked unit of work with a background, a goal, Completion Criteria, its progress, and an Action Graph of steps.
 _Avoid_: Ticket, project card, issue
 
 **Action Graph**:

@@ -1,10 +1,10 @@
 ---
-status: accepted (v2, not yet implemented)
+status: proposed (v2; accepted once the v2 spec is approved)
 ---
 
 # 23. One Workbench Tool surface for the Built-in Assistant and MCP
 
-The Built-in Assistant and external assistants used two different tool sets (five in-process tools versus four MCP tools) with separate rules, and the MCP server wrote by scraping the page's CSRF token or, when the server was down, by writing files directly. v2 defines each Workbench Tool once, with one schema and one permission check, and exposes the same set in-process to the Built-in Assistant and over a stdio MCP server to dispatched assistants.
+The Built-in Assistant and external assistants used two different tool sets (the Built-in Assistant's in-process tools versus four MCP tools) with separate rules, and the MCP server wrote by scraping the page's CSRF token or, when the server was down, by writing files directly. v2 defines each Workbench Tool once, with one schema and one permission check, and exposes the same set in-process to the Built-in Assistant and over a stdio MCP server to dispatched assistants.
 
 ## Decision
 
@@ -14,4 +14,4 @@ The Built-in Assistant and external assistants used two different tool sets (fiv
 
 ## Consequences
 
-Supersedes ADR-0010 (MCP Bindings) and the In-Process Tool definitions of ADR-0005. Orca-dispatched assistants receive the same MCP server through the launch configuration Orca passes through.
+Supersedes ADR-0010 (MCP Bindings) and the In-Process Tool definitions of ADR-0005. Orca's launch command takes no per-launch MCP configuration, so how an Orca-launched assistant reaches Workbench Tools is decided in the v2 spec (see the open question there); the Dispatch Grant rule applies either way.

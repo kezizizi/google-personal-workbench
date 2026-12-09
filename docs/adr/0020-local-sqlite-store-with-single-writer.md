@@ -1,10 +1,10 @@
 ---
-status: accepted (v2, not yet implemented)
+status: proposed (v2; accepted once the v2 spec is approved)
 ---
 
 # 20. Local SQLite store with a single writer; no cloud backend, no desktop shell
 
-Runtime state moves from a family of whole-file JSON documents (one `ACTIVE_PROJECTS.json` rewritten by fifteen modules under one global lock, plus `local_schedules.json`, candidate stores, ledgers and caches) into one SQLite database in the Data Dir. Exactly one module, the Store, opens it for writing; every other module, the Built-in Assistant and the MCP server read and write through it. Every record carries a revision, every write is a transaction that also appends an Activity entry and emits a change event to the UI stream. We chose SQLite because it ships with Python (no new dependency), is a single file a user can back up, and gives per-record revisions and transactions that the JSON files never had.
+Runtime state moves from a family of whole-file JSON documents (one `ACTIVE_PROJECTS.json` read or rewritten by about thirty modules under one global lock, plus `local_schedules.json`, candidate stores, ledgers and caches) into one SQLite database in the Data Dir. Exactly one module, the Store, opens it for writing; every other module, the Built-in Assistant and the MCP server read and write through it. Every record carries a revision, every write is a transaction that also appends an Activity entry and emits a change event to the UI stream. We chose SQLite because it ships with Python (no new dependency), is a single file a user can back up, and gives per-record revisions and transactions that the JSON files never had.
 
 ## Considered Options
 

@@ -1,5 +1,5 @@
 ---
-status: accepted (v2, not yet implemented)
+status: proposed (v2; accepted once the v2 spec is approved)
 ---
 
 # 22. Exactly two dispatch modes, structured agent events, no terminal view
@@ -17,7 +17,7 @@ Both modes write back only through workbench tools over MCP.
 - A multi-assistant Dispatch names one Lead Assistant. In the Built-in Runner the Lead starts the other assistants itself through a workbench tool (`start_assignment`) and collects their results; in Orca it uses Orca's own orchestration. Waves are deleted; the former workbench-owned coordination protocol is replaced by this Lead-driven flow.
 - Dispatches run in the Execution Directory by default; a git worktree is optional. A Directory Lease is held by a whole Dispatch (Lead and the assignments it starts); a second Dispatch for the same directory waits in a queue.
 - Assistants get full permissions by default. Plan-first uses each assistant's native read-only or plan mode rather than a text instruction.
-- The Agent Catalog shrinks to the four assistants above.
+- The Agent Catalog shrinks to the four assistants above. Claude Code and Codex already offer the needed structured output, per-launch MCP configuration and plan/read-only modes; Antigravity and DeepSeek Harness are verified in a spike before the runner is built on them.
 
 ## Consequences
 

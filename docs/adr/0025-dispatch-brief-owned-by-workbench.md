@@ -1,10 +1,10 @@
 ---
-status: accepted (v2, not yet implemented)
+status: proposed (v2; accepted once the v2 spec is approved)
 ---
 
 # 25. The Dispatch Brief is assembled by the workbench; the model only fills named fields
 
-Generating the prompt for each Action Card is the core of the product. Today a template is built and then optionally rewritten wholesale by the user's model, with nothing checking that scope limits, step ownership, paths or write-back instructions survive the rewrite, and with no time limit on the call. v2 builds every Dispatch Prompt from a Dispatch Brief: fixed sections the workbench always renders itself (scope, steps owned by the user, execution directory, tools and write-back, permission limits, the Lead's delegation duties) plus a few named fields the model may propose (task wording, Completion Criteria, suggested Skills, assignment wording). The model returns those fields as JSON; the workbench validates and assembles them, so a model can improve wording but can never drop a constraint.
+Generating the prompt for each Action Card is the core of the product. Today a template is built and then optionally rewritten wholesale by the user's model. The workbench re-appends Skills, permissions and write-back itself and checks that headings, selected step texts and paths survive, but not the step-ownership constraints or the scope-boundary statement; any failed check discards the whole model output; and the call runs without an overall deadline. v2 builds every Dispatch Prompt from a Dispatch Brief: fixed sections the workbench always renders itself (scope, steps owned by the user, execution directory, tools and write-back, permission limits, the Lead's delegation duties) plus a few named fields the model may propose (task wording, Completion Criteria, suggested Skills, assignment wording). The model returns those fields as JSON; the workbench validates and assembles them, so a model can improve wording but can never drop a constraint.
 
 ## Decision
 

@@ -1,10 +1,10 @@
 ---
-status: accepted (v2, not yet implemented)
+status: proposed (v2; accepted once the v2 spec is approved)
 ---
 
 # 21. Remove the Google integration entirely and build a local calendar
 
-The Google Calendar, Tasks and Drive integration is deleted: OAuth, background refresh, field-level reconciliation, tombstones, remote caches, manual sync, the Drive card mirror, the Drive dispatch-log mirror and the collector's Drive upload. Around a fifth of the commit history went into keeping that two-way sync correct, and the user needs none of what only Google provides (native mobile app, reminders, invitations, ICS subscriptions). In its place the workbench owns Calendar Entries and shows them in a Google-Calendar-like day/week/month view with lunar dates, colored calendars per category, an all-day row for to-dos, and drag to create, move and resize.
+The Google Calendar, Tasks and Drive integration is deleted: OAuth, background refresh, field-level reconciliation, tombstones, remote caches, manual sync, the Drive card mirror, the Drive dispatch-log mirror and the collector's Drive upload. It accounts for roughly 15,000 lines across the backend and a steady stream of sync fixes, and the user needs none of what only Google provides (native mobile app, reminders, invitations, ICS subscriptions). In its place the workbench owns Calendar Entries and shows them in a Google-Calendar-like day/week/month view with lunar dates, colored calendars per category, an all-day row for to-dos, and drag to create, move and resize.
 
 ## Decision
 
@@ -16,4 +16,4 @@ The Google Calendar, Tasks and Drive integration is deleted: OAuth, background r
 
 ## Consequences
 
-Supersedes ADR-0006 and ADR-0016 and the Google parts of ADR-0008 and ADR-0004. Existing Google-linked items are migrated as local Calendar Entries carrying their last known values; nothing is written back to Google during migration.
+Supersedes ADR-0006 and ADR-0016 and the Google parts of ADR-0008 and ADR-0004. Before the integration is removed, a one-time read-only import copies the user's Google calendars and task lists into Calendar Entries (one workbench calendar per Google calendar, recurring items mapped when they fit the three rules and otherwise expanded); nothing is written to Google.

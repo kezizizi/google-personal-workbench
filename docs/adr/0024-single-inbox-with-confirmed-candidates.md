@@ -1,5 +1,5 @@
 ---
-status: accepted (v2, not yet implemented)
+status: proposed (v2; accepted once the v2 spec is approved)
 ---
 
 # 24. One Inbox; every candidate needs the user's confirmation
