@@ -2,6 +2,7 @@
 
 from typing import Dict
 
+import inbox
 import onboarding
 import workbench_runtime
 from agent_catalog import assistant_to_agent_map, catalog_for_client
@@ -61,7 +62,7 @@ def build_overview():
         "updated_at": workbench_now().strftime("%Y-%m-%d %H:%M:%S"),
         "projects_updated_at": projects_updated_at,
         "categories": categories,
-        "candidate_count": sum(row["state"] == "pending" for row in store.list_candidates()),
+        "candidate_count": inbox.pending_count(store),
         "projects": projects,
         "assistant_agents": assistant_agents,
         "calendar_events": events,

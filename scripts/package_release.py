@@ -15,7 +15,7 @@ BOOTSTRAP = ("launcher.py", "updater.py", "初始化配置.bat", "检查更新.b
 TEMPLATES = ("config/agent_routing.example.json", "config/dispatch_prompt.md",
              "config/workbench.example.json",
              "config/wechat.example.json", "config/tools.example.json")
-MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistant_accounts", "attachment_binder",
+MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistant_accounts",
            "google_oauth", "collect_deadline", "config", "config_migration", "runtime_environment", "dispatch_adapters",
            "dispatch_history", "dispatch_coordination", "execution_directory", "endpoint_profiles",
            "google_import", "orca_dispatch",
@@ -26,7 +26,7 @@ MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistan
            "wechat_jobs", "wechat_rules", "workbench_mcp", "workbench_runtime",
            # Domain and route modules split out of server.py.
            "local_schedules", "import_sources", "overview",
-           "wechat_archive", "attachments", "daily_brief", "action_cards", "inbox", "inbox_routes", "candidate_landing",
+           "wechat_archive", "attachments", "daily_brief", "action_cards", "inbox", "inbox_routes", "candidate_landing", "card_verification",
            "wechat_pipeline", "assistant_chat", "dispatch_routes", "schedule_routes",
            "wechat_routes", "assistant_routes", "card_dispatch_routes", "attachment_routes", "settings_routes",
            "store", "store_backup", "store_db", "store_migration", "store_routes", "calendar_recurrence",

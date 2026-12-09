@@ -99,7 +99,7 @@
 | 总览/简报 | `overview.py`、`daily_brief.py` | `build_overview`、`overview_adapters`、`start_brief_schedule` |
 | 导入 | `import_sources.py` | 候选卡登记与重复合并（粘贴/微信分析共用） |
 | 收件箱 | `inbox.py`、`inbox_routes.py`、`candidate_landing.py` | 条目类型登记与队列（`ITEM_TYPES`，本期只有候选卡）、批量确认/忽略、落地默认值与预选建议；落地本身是 `Store.confirm_candidate` |
-| 附件 | `attachments.py`、`attachment_binder.py` | 原路径零拷贝登记与挂卡台账 |
+| 附件 | `attachments.py` | 原路径零拷贝登记与挂卡台账 |
 | 一次性导入 | `google_import.py`、`google_oauth.py` | 读取升级前保存的凭据，以只读方式导入日历和任务 |
 | 微信 | `wechat_collect_runtime.py`、`wechat_jobs.py`、`wechat_pipeline.py`、`wechat_archive.py`、`wechat_rules.py`、`wechat_collect_query.py`、`wechat_diagnostics.py`、`collect_deadline.py` | 采集轮次与阶段、任务回执、归档、分析、会话规则 |
 | 派单 | `dispatch_routes.py`、`session_manager.py`、`session_process.py`、`session_process_identity.py`、`process_tree.py`、`execution_directory.py`、`dispatch_coordination.py`、`dispatch_history.py`、`dispatch_prompt.py`、`dispatch_adapters.py`、`orca_dispatch.py`、`ws_protocol.py`、`workbench_mcp.py` | 无界面会话、卡内编排、进程树、Orca 派单、MCP |

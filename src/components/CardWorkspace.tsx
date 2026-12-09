@@ -1,10 +1,11 @@
 import { useCardGraph } from "@/hooks/useCardGraph";
 import type { AttachmentCandidate } from "@/lib/apiTypes";
 import { useEffect, useRef, useState } from "react";
-import { Activity, Check, ClipboardCheck, FileText, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type } from "lucide-react";
+import { Activity, Check, ClipboardCheck, FileText, ListTree, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type } from "lucide-react";
 import { api } from "@/lib/api";
 import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Overview, type Project } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
+import { CardActivity } from "./CardActivity";
 import { CardLinkedSchedules } from "./CalendarCardLinks";
 import { Dispatch } from "./Dispatch";
 import { DispatchHistory } from "./DispatchHistory";
@@ -70,6 +71,7 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
   const [pickerQuery, setPickerQuery] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
   const [localPath, setLocalPath] = useState("");
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [saveNotice, setSaveNotice] = useState("");
@@ -227,6 +229,9 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
       <Button variant="secondary" size="sm" aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(!attachmentsOpen)}>
         <Paperclip className="size-4" />参考原件 {card.attachments?.length || 0} 份
       </Button>
+      <Button variant="secondary" size="sm" aria-expanded={activityOpen} onClick={() => setActivityOpen(!activityOpen)}>
+        <ListTree className="size-4" />动态
+      </Button>
       <Switch checked={pinned} disabled={!pinned && pinDisabled} onCheckedChange={onPin} label="置顶焦点" />
       {!pinned && pinDisabled && <span className="text-xs text-muted-foreground">最多置顶 3 张</span>}
     </div>
@@ -243,6 +248,7 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
           </li>)}
         </ol>}
     </div>}
+    {activityOpen && <CardActivity cardId={card.id} revision={(calendarRevision ?? 0) + (card.completed?.length ?? 0)} />}
     {attachmentsOpen && <div className="grid gap-3 rounded-md bg-secondary p-4">
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => fileInput.current?.click()}><Plus className="size-4" />上传附件</Button>

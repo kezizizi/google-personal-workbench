@@ -17,7 +17,38 @@ from local_schedules import (
     detach_legacy_schedule,
     normalize_local_schedule,
 )
-from store import Actor, Store, default_store
+from dispatch_history import read_dispatch_history
+from store import Actor, Store, StoreError, default_store
+
+
+_AGENT_UPDATE_KEYS = {"id", "action", "actor", "add_progress", "verify_progress", "status", "node_updates",
+                      "attachments", "agent", "dispatch_id", "session_id"}
+
+
+def _submit_agent_update(pid: str, body: Dict[str, Any]) -> tuple[int, Dict[str, Any]]:
+    """外部助手经回写通道报告的进度、状态、卡点：不改卡，登记为收件箱里的待核验条目（ADR 0024）。"""
+    unknown = sorted(set(body) - _AGENT_UPDATE_KEYS)
+    if unknown:
+        return (400, {"error": "助手回写只能提交进展、状态、步骤更新和附件，不支持：" + "、".join(unknown)})
+    dispatch_id = str(body.get("dispatch_id") or "").strip()
+    agent = str(body.get("agent") or "").strip()
+    if dispatch_id:
+        record = next((row for row in read_dispatch_history(limit=None) if row.get("id") == dispatch_id), None)
+        if record is not None:
+            if record.get("project_id") != pid:
+                return (400, {"error": "该派单属于另一张行动卡"})
+            agent = agent or str(record.get("lead_agent") or "").strip() or ", ".join(record.get("agents") or [])
+    changes = {"progress": body.get("add_progress"), "status": body.get("status"),
+               "steps": body.get("node_updates"), "attachments": body.get("attachments")}
+    try:
+        verification, _ = default_store().create_verification(
+            pid, {key: value for key, value in changes.items() if value not in (None, "", [])},
+            Actor(kind="assistant", name=agent or "未标识助手", dispatch_id=dispatch_id, source="projects/upsert"),
+            session_id=str(body.get("session_id") or ""))
+    except StoreError as exc:
+        return (exc.status, exc.payload())
+    return (200, {"ok": True, "id": pid, "pending_verification": True, "verification": verification,
+                  "notice": "已提交待核验，用户在收件箱确认后才会改动卡片；退回的原因可通过派单上下文读取"})
 
 
 def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[int, Dict[str, Any]]:
@@ -31,6 +62,8 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
     else:
         pid = (body.get("id") or "").strip()
     actor = (body.get("actor") or "user").strip().lower()
+    if actor == "agent" and action == "update" and not local_only:
+        return _submit_agent_update(pid, body)
     coerced_to_verify = False
     deleted_id: Optional[str] = None
     if actor == "agent":

@@ -87,6 +87,8 @@ _DOC_TABLES: Dict[str, Tuple[str, Dict[str, str], Callable[[Dict[str, Any]], Dic
     "schedules": ("calendar_entry", {"kind": "TEXT", "start_day": "TEXT", "end_day": "TEXT", "recurring": "INTEGER"},
                   _schedule_columns),
     "candidates": ("candidate", {"state": "TEXT"}, _candidate_columns),
+    "verifications": ("verification", {"state": "TEXT", "card_id": "TEXT"},
+                      lambda record: {"state": str(record.get("state") or ""), "card_id": str(record.get("card_id") or "")}),
 }
 
 
@@ -252,6 +254,9 @@ class Database:
     def load_candidates(self) -> Dict[str, Dict[str, Any]]:
         return {str(row.get("id")): row for row in self._load_rows("candidates")}
 
+    def load_verifications(self) -> Dict[str, Dict[str, Any]]:
+        return {str(row.get("id")): row for row in self._load_rows("verifications")}
+
     def card_exists(self, card_id: str) -> bool:
         with self.lock:
             return self.conn.execute("SELECT 1 FROM cards WHERE id=?", (card_id,)).fetchone() is not None
@@ -278,6 +283,7 @@ class Database:
                        schedules: Optional[List[Dict[str, Any]]] = None,
                        candidates: Optional[Dict[str, Dict[str, Any]]] = None,
                        categories: Optional[List[Dict[str, Any]]] = None,
+                       verifications: Optional[Dict[str, Dict[str, Any]]] = None,
                        assign_revisions: bool = True) -> List[Change]:
         """把给出的文档与库里现状比较并落库，返回变化的记录。必须在 `transaction()` 内调用。
 
@@ -312,6 +318,14 @@ class Database:
                 row.setdefault("id", key)
                 rows.append(row)
             changes += self._save_table("candidates", rows, assign_revisions)
+        if verifications is not None:
+            rows = []
+            for key, row in verifications.items():
+                if not isinstance(row, dict):
+                    raise StoreDataError("待核验记录格式不正确")
+                row.setdefault("id", key)
+                rows.append(row)
+            changes += self._save_table("verifications", rows, assign_revisions)
         return changes
 
     def _save_table(self, table: str, records: List[Dict[str, Any]], assign_revisions: bool = True) -> List[Change]:
@@ -411,6 +425,7 @@ class Database:
                 origin.backup(self.conn)
         finally:
             origin.close()
+        self.create_schema()  # 旧备份可能还没有后来新增的表
 
 
 def holds_data(path: Path) -> bool:
@@ -458,7 +473,8 @@ def validate_backup(path: Path) -> Dict[str, int]:
                 raise StoreDataError("备份缺少版本信息")
             if int(row[0]) > SCHEMA_VERSION:
                 raise StoreDataError("备份来自更新版本的工作台，当前版本无法恢复")
-            return {table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            have = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            return {table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] if table in have else 0
                     for table in (*_DOC_TABLES, "activity")}
         except sqlite3.Error as exc:
             raise StoreDataError(f"备份内容不完整：{exc}") from exc

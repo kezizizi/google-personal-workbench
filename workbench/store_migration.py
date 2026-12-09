@@ -155,6 +155,7 @@ def prepare(database: Database, state_dir: Path, backup_root: Path, moment: dt.d
     present = [name for name in DATA_FILES if (state_dir / name).is_file()]
     stamp = file_stamp(moment)
     if database.initialized():
+        database.create_schema()  # 升级后新增的表（IF NOT EXISTS），老数据目录第一次启动时补上
         if not present:
             return
         marker = database.meta("legacy_migration")

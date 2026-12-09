@@ -1,7 +1,7 @@
 """收件箱：所有“等我处理”条目的队列（无 HTTP 依赖，ADR 0024）。
 
-队列由若干条目类型组成，每种类型提供自己的列表与确认动作。本票只实现候选卡（candidate）；
-建议、待核验进展、新会话待决等类型随各自的工单加入 `ITEM_TYPES`，筛选框架不用改。
+队列由若干条目类型组成，每种类型提供自己的列表与确认动作。已有候选卡（candidate）与助手回写的
+待核验进展（verification）；建议、新会话待决等类型随各自的工单加入 `ITEM_TYPES`，筛选框架不用改。
 
 候选卡的确认一步落地：建为日程（entry）、建为行动卡（card）或追加到某张卡（append），
 由 `Store.confirm_candidate` 在一个事务里完成。系统给出的落地建议只作预选，附理由，
@@ -20,7 +20,9 @@ HANDLED_STATES = ("applied", "ignored", "historical")
 CANDIDATE_ACTIONS = ("confirm", "ignore", "restore")
 
 # 条目类型：(id, 中文名)。新增类型时在这里登记并在 `_items_of` 里补一个分支。
-ITEM_TYPES = (("candidate", "候选卡"),)
+ITEM_TYPES = (("candidate", "候选卡"), ("verification", "待核验"))
+VERIFICATION_ACTIONS = ("confirm", "return")
+VERIFICATION_HANDLED = ("confirmed", "returned")
 
 
 def _candidate_items(store: Store, state: str) -> List[Dict[str, Any]]:
@@ -36,9 +38,24 @@ def _candidate_items(store: Store, state: str) -> List[Dict[str, Any]]:
     return items
 
 
+def _verification_items(store: Store, state: str) -> List[Dict[str, Any]]:
+    wanted = (lambda row: row["state"] == "pending") if state == "pending" else (lambda row: row["state"] in VERIFICATION_HANDLED)
+    rows = [row for row in store.list_verifications() if wanted(row)]
+    cards = {card["id"]: card for card in store.list_cards()}
+    items = []
+    for row in sorted(rows, key=lambda row: row["created_at"], reverse=True):  # 新到旧
+        card = cards.get(row["card_id"])
+        items.append({"type": "verification", "id": row["id"], "state": row["state"], "title": row["summary"],
+                      "source": row["agent"], "verification": row,
+                      "card": {"id": card["id"], "name": card["name"], "status": card["status"]} if card else None})
+    return items
+
+
 def _items_of(store: Store, item_type: str, state: str) -> List[Dict[str, Any]]:
     if item_type == "candidate":
         return _candidate_items(store, state)
+    if item_type == "verification":
+        return _verification_items(store, state)
     return []
 
 
@@ -54,9 +71,17 @@ def build_queue(store: Store, *, item_type: str = "", state: str = "pending") ->
             "items": [item for name in types for item in _items_of(store, name, state)]}
 
 
+def _pending_of(store: Store, item_type: str) -> int:
+    """待处理数量；只数，不算落地建议。"""
+    if item_type == "candidate":
+        return sum(row["state"] == "pending" for row in store.list_candidates())
+    if item_type == "verification":
+        return len(store.list_verifications(state="pending"))
+    return 0
+
+
 def _type_counts(store: Store) -> List[Dict[str, Any]]:
-    return [{"type": name, "label": label, "count": len(_items_of(store, name, "pending"))}
-            for name, label in ITEM_TYPES]
+    return [{"type": name, "label": label, "count": _pending_of(store, name)} for name, label in ITEM_TYPES]
 
 
 def pending_count(store: Store) -> int:
@@ -100,4 +125,30 @@ def apply_candidates(store: Store, action: str, items: Any) -> List[Dict[str, An
                 results.append({"id": candidate_id, "ok": True, "candidate": candidate})
         except StoreError as exc:
             results.append({"id": candidate_id, "ok": False, "error": str(exc), "code": exc.code})
+    return results
+
+
+def apply_verifications(store: Store, action: str, items: Any) -> List[Dict[str, Any]]:
+    """对一批待核验条目确认或退回；每条一个事务，逐条返回 ok 或错误。退回可带原因。"""
+    if action not in VERIFICATION_ACTIONS:
+        raise InvalidInput("操作必须是 confirm 或 return")
+    if not isinstance(items, list) or not items or len(items) > MAX_BATCH:
+        raise InvalidInput(f"items 必须是 1 到 {MAX_BATCH} 条")
+    results: List[Dict[str, Any]] = []
+    seen = set()
+    for item in items:
+        verification_id = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(verification_id, str) or not verification_id or verification_id in seen:
+            raise InvalidInput("每条都需要不重复的待核验 id")
+        seen.add(verification_id)
+        expected = item.get("expected_revision")
+        try:
+            if action == "confirm":
+                verification, card, _ = store.confirm_verification(verification_id, expected)
+                results.append({"id": verification_id, "ok": True, "verification": verification, "card": card})
+            else:
+                verification, _ = store.return_verification(verification_id, expected, item.get("reason", ""))
+                results.append({"id": verification_id, "ok": True, "verification": verification})
+        except StoreError as exc:
+            results.append({"id": verification_id, "ok": False, "error": str(exc), "code": exc.code})
     return results

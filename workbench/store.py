@@ -27,6 +27,7 @@ from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+import card_verification
 import store_backup
 import store_migration
 import workbench_runtime
@@ -51,7 +52,7 @@ from local_schedules import CompoundStateWriteError, _write_state_steps, normali
 from storage import get_categories
 from store_db import DB_NAME, Change, Database, StoreDataError, forget, get_database
 
-ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate")
+ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate", "verification")
 ACTOR_KINDS = ("user", "assistant", "candidate", "system")
 CARD_STATUSES = ("pending", "in_progress", "blocked", "needs_verification", "done", "archived", "deprecated")
 ENTRY_KINDS = {"event": "event", "todo": "task"}
@@ -374,6 +375,15 @@ def _candidate_view(raw: Dict[str, Any]) -> Dict[str, Any]:
     return view
 
 
+def _verification_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": raw["id"], "card_id": str(raw.get("card_id") or ""), "state": str(raw.get("state") or "pending"),
+            "agent": str(raw.get("agent") or ""), "dispatch_id": str(raw.get("dispatch_id") or ""),
+            "session_id": str(raw.get("session_id") or ""), "summary": str(raw.get("summary") or ""),
+            "changes": copy.deepcopy(raw.get("changes") if isinstance(raw.get("changes"), dict) else {}),
+            "created_at": str(raw.get("created_at") or ""), "handled_at": str(raw.get("handled_at") or ""),
+            "return_reason": str(raw.get("return_reason") or ""), "revision": _revision(raw)}
+
+
 # ---------------------------------------------------------------- Store
 
 
@@ -468,13 +478,14 @@ class Store:
     def schedules_modified_at(self) -> float:
         return float(self._db.meta("schedules_modified_at", 0.0))
 
-    def _apply(self, projects, schedules, candidates, ledger_steps, build_entries, *, assign_revisions=True) -> None:
+    def _apply(self, projects, schedules, candidates, ledger_steps, build_entries, *, assign_revisions=True,
+               verifications=None) -> None:
         database = self._db
         ledger_done = False
         try:
             with database.transaction():
                 changes = database.save_documents(projects=projects, schedules=schedules, candidates=candidates,
-                                                  assign_revisions=assign_revisions)
+                                                  verifications=verifications, assign_revisions=assign_revisions)
                 self._stamp(database, changes)
                 entries = build_entries(changes)
                 for entry in entries:
@@ -1222,6 +1233,128 @@ class Store:
                                        actor=actor, extra={"landing": action}))
             self._apply(projects, schedules, rows, (), lambda changes: entries, assign_revisions=False)
         return _candidate_view(target), result, entries
+
+    # ------------------------------------------------------------ 待核验（助手回写，ADR 0024）
+    #
+    # 助手报告的进度、完成、卡点不直接改卡：先成为一条待核验记录（带卡片、助手、来源会话、拟变更内容），
+    # 用户在收件箱确认才应用到卡片，或退回并写明原因（助手能读到）。
+
+    def list_verifications(self, *, state: Optional[str] = None, card_id: Optional[str] = None,
+                           dispatch_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        rows = [_verification_view(row) for row in self._db.load_verifications().values() if row.get("id")]
+        return [row for row in rows if (state is None or row["state"] == state)
+                and (card_id is None or row["card_id"] == card_id)
+                and (dispatch_id is None or row["dispatch_id"] == dispatch_id)]
+
+    def get_verification(self, verification_id: str) -> Dict[str, Any]:
+        found = self._db.load_verifications().get(verification_id)
+        if found is None:
+            raise NotFound("待核验条目不存在")
+        return _verification_view(found)
+
+    def create_verification(self, card_id: str, changes: Any, actor: Actor, *, session_id: str = ""):
+        """助手提交一条待核验：不改卡，只登记；先在卡片副本上试算，步骤不存在等问题当场报给助手。"""
+        if actor.kind != "assistant":
+            raise InvalidInput("只有助手可以提交待核验")
+        try:
+            clean = card_verification.clean_changes(changes)
+        except ValueError as exc:
+            raise InvalidInput(str(exc)) from exc
+        session_id = _text(session_id, "来源会话", limit=_SHORT_LIMIT)
+        with STATE_LOCK:
+            card = self._db.load_card(card_id)
+            if card is None:
+                raise NotFound("行动卡不存在")
+            self._trial_apply(card, clean, actor.name)
+            texts = {node["id"]: node.get("text", "") for node in read_card_graph(card)["nodes"]}
+            for step in clean.get("steps", []):  # 收件箱里按步骤内容显示，而不是 id
+                step["text"] = texts.get(step["id"], "")
+            verifications = self._db.load_verifications()
+            verification_id = uuid.uuid4().hex
+            record = {"id": verification_id, "card_id": card_id, "state": "pending", "revision": 1,
+                      "agent": actor.name, "dispatch_id": actor.dispatch_id, "session_id": session_id,
+                      "summary": card_verification.summarize(clean), "changes": clean,
+                      "created_at": self._now(), "handled_at": "", "return_reason": ""}
+            verifications[verification_id] = record
+            entry = self._entry(entity="verification", record_id=verification_id, card_id=card_id,
+                                action="proposed", before=None, after=_verification_view(record), actor=actor,
+                                extra={"session_id": session_id, "summary": record["summary"]})
+            self._apply(None, None, None, (), lambda changes: [entry], assign_revisions=False,
+                        verifications=verifications)
+        return _verification_view(record), entry
+
+    def _trial_apply(self, card: Dict[str, Any], changes: Dict[str, Any], agent: str) -> Dict[str, Any]:
+        """在卡片副本上应用变更，返回应用后的副本；失败抛 InvalidInput。"""
+        if card.get("status") in {"archived", "deprecated"}:
+            raise InvalidInput("行动卡已归档或停用，不能再提交或确认进展")
+        trial = copy.deepcopy(card)
+        try:
+            card_verification.apply_changes(trial, changes, agent=agent or "助手",
+                                            stamp=f"{self.clock():%m-%d %H:%M}")
+        except ValueError as exc:
+            raise InvalidInput(str(exc)) from exc
+        return trial
+
+    def confirm_verification(self, verification_id: str, expected_revision: Any):
+        """确认待核验：把助手提议的变更应用到卡片，是一个原子事务。
+
+        一个事务里完成：改卡（进展、状态、步骤、附件）、条目标为已确认、卡片动态（写入者是提出的助手，
+        记着由用户确认、来源会话）和 store_change 事件。卡片或步骤已不允许时整体不变，条目仍待处理。
+        返回 (条目, 卡片视图, 动态)。
+        """
+        with STATE_LOCK:
+            verifications = self._db.load_verifications()
+            target = verifications.get(verification_id) if isinstance(verifications.get(verification_id), dict) else None
+            _expect("verification", verification_id, expected_revision, target, _verification_view)
+            if target.get("state") != "pending":
+                raise InvalidInput("待核验条目已处理")
+            doc = self._db.load_projects_doc()
+            card = self._find_card(doc, str(target.get("card_id") or ""))
+            if card is None:
+                raise NotFound("行动卡已不存在，请退回该条目")
+            before_view = _card_view(card)
+            agent = str(target.get("agent") or "助手")
+            applied = self._trial_apply(card, target["changes"], agent)
+            now = self._now()
+            card.clear()
+            card.update(applied)
+            card.update(revision=_revision(card) + 1, updated_at=now)
+            doc["updated_at"] = now
+            target.update(state="confirmed", handled_at=now, revision=_revision(target) + 1)
+            actor = Actor(kind="assistant", name=agent, dispatch_id=str(target.get("dispatch_id") or ""),
+                          source="inbox")
+            entry = self._entry(entity="card", record_id=card["id"], card_id=card["id"], action="updated",
+                                before=before_view, after=_card_view(card), actor=actor,
+                                extra={"verification_id": verification_id, "confirmed_by": "user",
+                                       "session_id": str(target.get("session_id") or ""),
+                                       "summary": str(target.get("summary") or "")})
+            self._apply(doc, None, None, (), lambda changes: [entry], assign_revisions=False,
+                        verifications=verifications)
+            view = _verification_view(target)
+        return view, _card_view(card), [entry]
+
+    def return_verification(self, verification_id: str, expected_revision: Any, reason: Any = ""):
+        """退回待核验：不改卡，原因记下来给助手看，并进卡片动态。"""
+        reason = _text(reason, "退回原因", limit=_SHORT_LIMIT * 4)
+        with STATE_LOCK:
+            verifications = self._db.load_verifications()
+            target = verifications.get(verification_id) if isinstance(verifications.get(verification_id), dict) else None
+            _expect("verification", verification_id, expected_revision, target, _verification_view)
+            if target.get("state") != "pending":
+                raise InvalidInput("待核验条目已处理")
+            before = _verification_view(target)
+            target.update(state="returned", handled_at=self._now(), return_reason=reason,
+                          revision=_revision(target) + 1)
+            after = _verification_view(target)
+            card_id = str(target.get("card_id") or "") or None
+            entry = self._entry(entity="verification", record_id=verification_id, card_id=card_id,
+                                action="returned", before=before, after=after,
+                                actor=Actor(source="inbox"),
+                                extra={"reason": reason, "agent": after["agent"], "session_id": after["session_id"],
+                                       "summary": after["summary"]})
+            self._apply(None, None, None, (), lambda changes: [entry], assign_revisions=False,
+                        verifications=verifications)
+        return after, entry
 
     # ------------------------------------------------------------ 迁移期模块的文档访问
     #

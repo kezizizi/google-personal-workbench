@@ -1,6 +1,5 @@
 GET /
 GET /api/assistant-accounts
-GET /api/attachments/bindings
 GET /api/attachments/candidates
 GET /api/calendar/lunar
 GET /api/dispatch/adapters
@@ -41,8 +40,6 @@ GET /api/wechat/sessions
 GET /index.html
 GET /{static-file}
 POST /api/assistant-accounts
-POST /api/attachments/bindings/apply
-POST /api/attachments/bindings/rollback
 POST /api/attachments/link-local
 POST /api/attachments/upload
 POST /api/brief/refresh
@@ -51,6 +48,7 @@ POST /api/collect/wechat
 POST /api/dispatch/send
 POST /api/endpoint-profiles
 POST /api/inbox/candidates
+POST /api/inbox/verifications
 POST /api/llm/chat
 POST /api/llm/chat/clear
 POST /api/llm/generate-prompt

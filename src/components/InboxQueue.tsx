@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ImportCandidate, InboxAction, InboxItem, InboxResult, InboxTypeCount, Landing, LandingAction } from "@/lib/apiTypes";
+import type { CandidateItem, ImportCandidate, InboxAction, InboxItem, InboxResult, InboxTypeCount, Landing, LandingAction, VerificationItem, VerificationResult } from "@/lib/apiTypes";
 import { api } from "@/lib/api";
-import { scheduleDateTime, type Overview } from "@/lib/model";
+import { cardStates, scheduleDateTime, type Overview } from "@/lib/model";
 import { DateTimeField } from "./BoardForms";
 import { Badge, Button, Checkbox, Input, Select, Tabs, Textarea } from "@/components/ui";
-import { Field, Notice, useAction } from "./shared";
+import { Field, Notice, Status, useAction } from "./shared";
 
 const landingNames: Record<LandingAction, string> = { entry: "建为日程", card: "建为行动卡", append: "追加到某张卡" };
 const resultNames: Record<LandingAction, string> = { entry: "已建为日程", card: "已建为行动卡", append: "已追加到行动卡" };
@@ -14,12 +14,12 @@ const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || 
 /** 用户在卡片上的选择：落地方式、目标卡、改过的字段、保留哪些附件。没改的字段由服务端用候选自己的内容。 */
 type Draft = { action: LandingAction | ""; cardId: string; fields: Record<string, string>; progress?: string; dropped: string[] };
 
-function initialDraft(item: InboxItem): Draft {
+function initialDraft(item: CandidateItem): Draft {
   const suggestion = item.suggestion;
   return { action: suggestion?.action || "", cardId: suggestion?.card_id || "", fields: {}, dropped: [] };
 }
 
-function landingOf(item: InboxItem, draft: Draft): Landing | undefined {
+function landingOf(item: CandidateItem, draft: Draft): Landing | undefined {
   if (!draft.action) return undefined;
   const landing: Landing = { action: draft.action };
   if (Object.keys(draft.fields).length) landing.fields = draft.fields;
@@ -42,6 +42,8 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [selected, setSelected] = useState<string[]>([]);
   const [editing, setEditing] = useState("");
+  const [returning, setReturning] = useState("");
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [receipt, setReceipt] = useState(message || "");
   const load = useAction();
@@ -64,12 +66,32 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
   const categories = overview?.categories || [];
   const cards = useMemo(() => (overview?.projects || []).filter(card => openStatuses.includes(card.status)), [overview?.projects]);
   const timeZone = overview?.time_zone;
-  const draftOf = (item: InboxItem) => drafts[item.id] || initialDraft(item);
-  const change = (item: InboxItem, patch: Partial<Draft>) => setDrafts(current => ({ ...current, [item.id]: { ...draftOf(item), ...patch } }));
-  const setField = (item: InboxItem, key: string, value: string) =>
+  const draftOf = (item: CandidateItem) => drafts[item.id] || initialDraft(item);
+  const change = (item: CandidateItem, patch: Partial<Draft>) => setDrafts(current => ({ ...current, [item.id]: { ...draftOf(item), ...patch } }));
+  const setField = (item: CandidateItem, key: string, value: string) =>
     change(item, { fields: { ...draftOf(item).fields, [key]: value } });
 
-  async function submit(command: "confirm" | "ignore" | "restore", targets: InboxItem[]) {
+  async function submitVerification(command: "confirm" | "return", item: VerificationItem) {
+    await action.run(async () => {
+      const reason = (reasons[item.id] || "").trim();
+      const { results } = await api.inboxVerifications({ action: command, items: [
+        { id: item.id, expected_revision: item.verification.revision, ...(command === "return" ? { reason } : {}) }] });
+      const result: VerificationResult = results[0];
+      setErrors(current => {
+        const next = { ...current };
+        if (result.ok) delete next[item.id]; else next[item.id] = result.error || "处理失败";
+        return next;
+      });
+      if (result.ok) {
+        setReturning("");
+        setReceipt(command === "confirm" ? `已确认「${item.title}」，已应用到行动卡` : `已退回「${item.title}」，行动卡保持不变`);
+      }
+      await reload();
+      await refresh();
+    });
+  }
+
+  async function submit(command: "confirm" | "ignore" | "restore", targets: CandidateItem[]) {
     const body: InboxAction[] = targets.map(item => ({
       id: item.id, expected_revision: item.candidate.revision,
       ...(command === "confirm" ? { landing: landingOf(item, draftOf(item)) } : {}),
@@ -89,7 +111,7 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
     });
   }
 
-  const pickable = (items || []).filter(item => item.state === "pending");
+  const pickable = (items || []).filter((item): item is CandidateItem => item.type === "candidate" && item.state === "pending");
   const picked = pickable.filter(item => selected.includes(item.id));
   const queue = <div className="grid gap-3">
     {!!types.length && <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="条目类型">
@@ -114,14 +136,19 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
     {(load.error || action.error) && <Notice error>{load.error || action.error}</Notice>}
     {items && !items.length && <Notice>{state === "pending" ? "收件箱里没有待处理的条目。" : "暂无处理记录。"}</Notice>}
     {!items && !load.error && <Notice>正在读取收件箱…</Notice>}
-    {items?.map(item => <article key={item.id} aria-label={item.title || "未命名候选"} className="grid gap-2 rounded-md border border-hairline bg-secondary/55 p-3">
-      <Candidate item={item} state={state} draft={draftOf(item)} cards={cards} categories={categories} timeZone={timeZone}
+    {items?.map(item => <article key={item.id} aria-label={item.title || "未命名条目"} className="grid gap-2 rounded-md border border-hairline bg-secondary/55 p-3">
+      {item.type === "verification" ? <Verifying item={item} cards={overview?.projects || []} busy={action.busy} error={errors[item.id]}
+        returning={returning === item.id} reason={reasons[item.id] || ""}
+        setReason={value => setReasons(current => ({ ...current, [item.id]: value }))}
+        toggleReturning={() => setReturning(current => current === item.id ? "" : item.id)}
+        confirm={() => void submitVerification("confirm", item)} giveBack={() => void submitVerification("return", item)}
+        openCard={openCard} /> : <Candidate item={item} state={state} draft={draftOf(item)} cards={cards} categories={categories} timeZone={timeZone}
         busy={action.busy} error={errors[item.id]} editing={editing === item.id} selected={selected.includes(item.id)}
         toggleSelected={checked => setSelected(current => checked ? [...current, item.id] : current.filter(id => id !== item.id))}
         toggleEditing={() => setEditing(current => current === item.id ? "" : item.id)}
         change={patch => change(item, patch)} setField={(key, value) => setField(item, key, value)}
         confirm={() => void submit("confirm", [item])} ignore={() => void submit("ignore", [item])}
-        restore={() => void submit("restore", [item])} openCard={openCard} openEntry={openEntry} />
+        restore={() => void submit("restore", [item])} openCard={openCard} openEntry={openEntry} />}
     </article>)}
   </div>;
 
@@ -131,7 +158,7 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
 
 function Candidate({ item, state, draft, cards, categories, timeZone, busy, error, editing, selected, toggleSelected, toggleEditing,
   change, setField, confirm, ignore, restore, openCard, openEntry }: {
-  item: InboxItem; state: string; draft: Draft; cards: Overview["projects"]; categories: Overview["categories"]; timeZone?: string;
+  item: CandidateItem; state: string; draft: Draft; cards: Overview["projects"]; categories: Overview["categories"]; timeZone?: string;
   busy: boolean; error?: string; editing: boolean; selected: boolean; toggleSelected: (checked: boolean) => void; toggleEditing: () => void;
   change: (patch: Partial<Draft>) => void; setField: (key: string, value: string) => void;
   confirm: () => void; ignore: () => void; restore: () => void; openCard: (id: string) => void; openEntry: (id: string) => void;
@@ -240,5 +267,55 @@ function Candidate({ item, state, draft, cards, categories, timeZone, busy, erro
         else openCard(result.id);
       }}>查看结果</Button>}
     </div>
+  </>;
+}
+
+const stepStateNames: Record<string, string> = { todo: "待办", in_progress: "进行中", done: "完成" };
+
+/** 助手回写的待核验条目：看清拟变更、来源后确认（应用到卡片）或退回（写原因，助手可见）。 */
+function Verifying({ item, cards, busy, error, returning, reason, setReason, toggleReturning, confirm, giveBack, openCard }: {
+  item: VerificationItem; cards: Overview["projects"]; busy: boolean; error?: string; returning: boolean; reason: string;
+  setReason: (value: string) => void; toggleReturning: () => void; confirm: () => void; giveBack: () => void; openCard: (id: string) => void;
+}) {
+  const row = item.verification;
+  const pending = row.state === "pending";
+  const changes = row.changes;
+  const stepText = (step: { id: string; text?: string }) => step.text || step.id;
+  return <>
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="min-w-0 break-words font-semibold">{row.summary || "助手的回写"}</div>
+      <div className="flex flex-wrap gap-1">
+        <Badge tone="info">{row.agent || "未标识助手"}</Badge>
+        {!pending && <Badge tone={row.state === "confirmed" ? "success" : "neutral"}>{row.state === "confirmed" ? "已确认" : "已退回"}</Badge>}
+      </div>
+    </div>
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <span className="text-ink-muted">行动卡</span>
+      {item.card ? <>
+        <Button size="sm" variant="ghost" onClick={() => openCard(item.card!.id)}>{item.card.name}</Button>
+        <Status value={item.card.status} />
+      </> : <span className="text-ink-secondary">已删除</span>}
+    </div>
+    <ul className="grid gap-1 rounded-md bg-card p-2 text-sm" aria-label="拟变更内容">
+      {changes.progress && <li className="break-words">追加进展：{changes.progress}</li>}
+      {changes.status && <li>卡片状态改为：{cardStates[changes.status] || changes.status}{item.card && item.card.status !== changes.status ? `（现为${cardStates[item.card.status] || item.card.status}）` : ""}</li>}
+      {changes.steps?.map(step => <li key={step.id} className="break-words">
+        步骤「{stepText(step)}」{step.status ? `改为${stepStateNames[step.status] || step.status}` : ""}{step.blocker !== undefined ? `，卡点：${step.blocker || "已清除"}` : ""}
+      </li>)}
+      {changes.attachments?.map(path => <li key={path} className="break-all">随确认挂上附件：{path}</li>)}
+    </ul>
+    <p className="text-xs text-ink-muted">
+      {[row.dispatch_id && `派单 ${row.dispatch_id}`, row.session_id && `来源会话 ${row.session_id}`, row.created_at && row.created_at.slice(0, 16).replace("T", " ")].filter(Boolean).join(" · ")}
+    </p>
+    {row.state === "returned" && <p className="text-xs text-ink-secondary">退回原因：{row.return_reason || "未写原因"}（助手可读取）</p>}
+    {error && <Notice error>{error}</Notice>}
+    {pending && returning && <Field label="退回原因（助手能看到）">
+      <Textarea rows={2} aria-label="退回原因" value={reason} placeholder="例如：证据不足，请补充测试结果" onChange={event => setReason(event.target.value)} />
+    </Field>}
+    {pending && <div className="flex flex-wrap gap-2">
+      {returning && <Button size="sm" variant="secondary" disabled={busy} onClick={giveBack}>确认退回</Button>}
+      <Button size="sm" variant="ghost" disabled={busy} onClick={toggleReturning}>{returning ? "取消退回" : "退回"}</Button>
+      <Button size="sm" disabled={busy} onClick={confirm}>确认：应用到行动卡</Button>
+    </div>}
   </>;
 }

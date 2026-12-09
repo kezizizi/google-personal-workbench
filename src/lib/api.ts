@@ -4,7 +4,7 @@ import type { DetectedAgent, InstallResult } from "./setup";
 import type {
   AiSettings, Analysis, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
   Coordination, DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
-  InboxAction, InboxItem, InboxResult, InboxTypeCount, Job, LocalFile, Log, McpBindingRow, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
+  ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, McpBindingRow, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
   ProjectUpdate, Report, Runs, ScheduleValues, SessionRequest,
   SettingsResult, Snapshot, SwitchPreview, SwitchResult, Turn,
   UpdateResult,
@@ -110,6 +110,10 @@ export const api = {
     `/api/inbox?state=${state}${type ? `&type=${encodeURIComponent(type)}` : ""}`, signal),
   inboxCandidates: (body: { action: "confirm" | "ignore" | "restore"; items: InboxAction[] }, signal?: AbortSignal) =>
     apiPost<{ results: InboxResult[] }>("/api/inbox/candidates", body, signal),
+  inboxVerifications: (body: { action: "confirm" | "return"; items: VerificationAction[] }, signal?: AbortSignal) =>
+    apiPost<{ results: VerificationResult[] }>("/api/inbox/verifications", body, signal),
+  cardActivity: (cardId: string, signal?: AbortSignal) =>
+    apiGet<{ items: ActivityEntry[] }>(`/api/store/activity?${new URLSearchParams({ card_id: cardId, limit: "100" })}`, signal),
   saveMessages: (body: MessageSettings, signal?: AbortSignal) => apiPost<SettingsResult>("/api/setup/messages", body, signal),
   wechatSessions: (signal?: AbortSignal) => apiGet<{ sessions: WechatSessionRow[]; counts: Record<string, number> }>("/api/wechat/sessions", signal),
   endpointProfiles: (signal?: AbortSignal) => apiGet<Snapshot>(endpointProfiles, signal),

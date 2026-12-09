@@ -82,11 +82,10 @@ class ApiRoutes(unittest.TestCase):
             "/api/settings/google-import",
             "/api/projects/upsert", "/api/categories/upsert",
             "/api/attachments/upload", "/api/attachments/link-local",
-            "/api/attachments/bindings/apply", "/api/attachments/bindings/rollback",
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
             "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
             "/api/migration/legacy",
-            "/api/llm/chat", "/api/wechat/analyze/start", "/api/inbox/candidates",
+            "/api/llm/chat", "/api/wechat/analyze/start", "/api/inbox/candidates", "/api/inbox/verifications",
             "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
             *STORE_WRITES,
         }
@@ -95,7 +94,7 @@ class ApiRoutes(unittest.TestCase):
             "/api/attachments/upload",
             "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
             "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete",
-            "/api/inbox/candidates", *STORE_WRITES,
+            "/api/inbox/candidates", "/api/inbox/verifications", *STORE_WRITES,
         }
         routes = server.POST_ROUTES
         self.assertEqual({path for path, route in routes.items() if route.test_allowed is True}, test_allowed)

@@ -65,7 +65,7 @@ export function useWorkbench() {
       let event: { type?: string; scope?: string; entity?: string } = {};
       try { event = JSON.parse(String(message.data)) as typeof event; } catch { /* not JSON: treat as dispatch */ }
       if (event.type === "store_change" || (event.type === "resync" && event.scope === "store")) {
-        if (event.entity === "calendar_entry" || event.entity === "card" || event.type === "resync") setCalendarRevision(value => value + 1);
+        if (event.entity === "calendar_entry" || event.entity === "card" || event.entity === "verification" || event.type === "resync") setCalendarRevision(value => value + 1);
         readStore();
       }
       else read();

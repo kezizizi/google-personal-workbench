@@ -7,6 +7,10 @@ POST /api/inbox/candidates
     {"action": "confirm"|"ignore"|"restore", "items": [{"id", "expected_revision",
      "landing": {"action": "entry"|"card"|"append", "fields", "card_id", "progress", "attachments"}}]}
     每条候选各自一个事务，返回 {"results": [{"id", "ok", "candidate", "result" | "error", "code"}]}。
+POST /api/inbox/verifications
+    {"action": "confirm"|"return", "items": [{"id", "expected_revision", "reason"}]}
+    待核验条目（助手回写的进展）：确认才应用到卡片，退回只记原因；每条各自一个事务，
+    返回 {"results": [{"id", "ok", "verification", "card" | "error", "code"}]}。
 """
 
 from __future__ import annotations
@@ -33,6 +37,14 @@ class InboxRoutes:
     def handle_inbox_candidates(self, body: Dict[str, Any]) -> None:
         try:
             results = inbox.apply_candidates(store_runtime(self.server), body.get("action"), body.get("items"))
+        except StoreError as exc:
+            self.send_json(exc.status, exc.payload())
+            return
+        self.send_json(200, {"ok": True, "results": results})
+
+    def handle_inbox_verifications(self, body: Dict[str, Any]) -> None:
+        try:
+            results = inbox.apply_verifications(store_runtime(self.server), body.get("action"), body.get("items"))
         except StoreError as exc:
             self.send_json(exc.status, exc.payload())
             return

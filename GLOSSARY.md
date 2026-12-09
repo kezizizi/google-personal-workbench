@@ -43,7 +43,7 @@ One of the five fixed top-level places of the workbench: Board, Calendar, Inbox,
 _Avoid_: Tab, panel, dock item
 
 **Inbox** (收件箱):
-The single review queue for everything awaiting the user's confirmation, filterable by item type. Today it holds Import Candidates from every source (WeChat, pasted text, the Built-in Assistant, manual capture); Suggestions and the other item types join as their tickets land. Nothing in it appears on a card or the calendar until the user confirms it.
+The single review queue for everything awaiting the user's confirmation, filterable by item type. Today it holds Verification Items and Import Candidates from every source (WeChat, pasted text, the Built-in Assistant, manual capture); Suggestions and the other item types join as their tickets land. Nothing in it appears on a card or the calendar until the user confirms it.
 _Avoid_: Pending list, pending schedule, auto apply
 
 **Identity Profile** (身份档案):
@@ -65,6 +65,10 @@ _Avoid_: Blacklist, filters
 **Import Candidate** (候选卡):
 A reviewable proposal in the Inbox to create a Calendar Entry, create an Action Card, or append progress to an existing Action Card. Nothing is applied until the user confirms it, and it may carry attachments (local file paths) that travel with it.
 _Avoid_: Schedule Source, pending schedule, accepted candidate
+
+**Verification Item** (待核验):
+An Inbox item holding progress, completion or a blocker that a dispatched assistant reported through the write-back channel (MCP or `/api/projects/upsert`). It names the card, the assistant, the Dispatch and source session, and the proposed change. The card is not touched until the user confirms: confirming applies the change in one Store transaction and appends Card Activity attributed to the assistant (noting the user confirmed it); returning leaves the card unchanged and records a reason the assistant can read.
+_Avoid_: Agent write-back, pending progress
 
 **Landing** (落地):
 Confirming an Import Candidate in one step as a Calendar Entry, a new Action Card, or progress appended to a chosen card. It is one Store transaction: it creates or changes the record, mounts the candidate's attachments on the resulting card or entry (the only place a candidate's files are attached), marks the candidate applied, appends Card Activity attributed to that candidate, and publishes the change events; if any part fails nothing is kept. The suggested landing and target card shown with its reason are only a pre-selection the user may change.

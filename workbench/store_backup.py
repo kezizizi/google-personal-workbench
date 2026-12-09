@@ -114,7 +114,8 @@ def export_all(database: Database, moment: dt.datetime) -> Dict[str, Any]:
         return {"format": EXPORT_FORMAT, "version": 1, "exported_at": moment.isoformat(timespec="seconds"),
                 "schema_version": database.schema_version(),
                 "projects": database.load_projects_doc(), "schedules": database.load_schedules(),
-                "candidates": database.load_candidates(), "activity": activity,
+                "candidates": database.load_candidates(), "verifications": database.load_verifications(),
+                "activity": activity,
                 "legacy_migration": database.meta("legacy_migration")}
 
 

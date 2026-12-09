@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from config import LOGGER, MANUAL_UPLOADS_DIR, owner_name, workbench_now
-from attachment_binder import apply_manual_binding, list_binding_entries, rollback_run
 from storage import StateWriteError, atomic_write_json, compute_att_id, load_json
 from attachments import wechat_attachment_candidates
 from local_schedules import _write_state_steps
@@ -37,41 +36,6 @@ class AttachmentRoutes:
             self.send_json(400, {"ok": False, "error": "limit must be an integer"})
             return
         self.send_json(200, wechat_attachment_candidates(query.get("q", [""])[0], max(1, min(limit, 1000))))
-
-    def handle_attachment_bindings(self, parsed) -> None:
-        qs = urllib.parse.parse_qs(parsed.query)
-        raw_status = (qs.get("status", [""])[0] or "").strip()
-        statuses = [s for s in re.split(r"[,\s]+", raw_status) if s]
-        try:
-            limit = int(qs.get("limit", ["200"])[0] or 200)
-        except ValueError:
-            limit = 200
-        payload = list_binding_entries(statuses=statuses or None, limit=limit)
-        payload["ok"] = True
-        self.send_json(200, payload)
-
-    def handle_attachment_binding_rollback(self, body: Dict[str, Any]) -> None:
-        run_id = (body.get("run_id") or "").strip()
-        preview = body.get("preview") is True
-        res = rollback_run(
-            run_id=run_id,
-            preview=preview,
-        )
-        self.send_json(200 if res.get("ok") else 400, res)
-
-    def handle_attachment_binding_apply(self, body: Dict[str, Any]) -> None:
-        pid = (body.get("project_id") or "").strip()
-        sha = (body.get("sha256") or "").strip()
-        local_path = (body.get("local_path") or "").strip()
-        if not pid or not (sha or local_path):
-            self.send_json(400, {"error": "project_id 与 sha256/local_path 至少各填一项"})
-            return
-        res = apply_manual_binding(
-            project_id=pid,
-            sha256=sha,
-            local_path=local_path,
-        )
-        self.send_json(200 if res.get("ok") else 400, res)
 
     def handle_attachment_link_local(self, body: Dict[str, Any]) -> None:
         pid = (body.get("project_id") or "COMMON").strip()

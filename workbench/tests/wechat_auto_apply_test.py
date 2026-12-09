@@ -22,7 +22,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "workbench"))
 sys.path.insert(0, str(ROOT))
 
-import attachment_binder as ab  # noqa: E402
 import config  # noqa: E402
 import import_sources  # noqa: E402
 import local_schedules  # noqa: E402
@@ -133,44 +132,6 @@ class NoAutoApplyTests(unittest.TestCase):
     def test_overview_omits_wechat_auto_apply_receipt(self):
         overview = build_overview()
         self.assertNotIn("wechat_auto_apply", overview)
-
-    def test_attachment_binding_always_pending_until_confirmed(self):
-        with tempfile.TemporaryDirectory(prefix="wb_no_autobind_") as tmp,                 contextlib.closing(Store(data_dir=Path(tmp) / "store")) as store:
-            root = Path(tmp)
-            ledger_path = root / "_bindings.json"
-            doc_file = root / "report.pdf"
-            doc_file.write_text("pdf", encoding="utf-8")
-            store_fixtures.seed(projects={"version": "2.0", "projects": [
-                {"id": "CARD-A", "name": "汇报材料", "status": "in_progress", "attachments": []},
-            ]}, store=store)
-            sha = "a" * 64
-            records = [{
-                "chat": "群", "time": "2030-01-05 09:00", "sender": "张三",
-                "filename": "report.pdf", "local_path": str(doc_file),
-                "eligible": True, "sha256": sha, "preview": "材料",
-            }]
-            llm_reply = json.dumps({"bindings": [{
-                "file_ref": "F1",
-                "candidates": [{"project_id": "CARD-A", "confidence": 0.98, "reason": "高度匹配"}],
-            }]}, ensure_ascii=False)
-            summary = ab.run_binding(
-                records, [],
-                data_dir=root / "store", ledger_path=ledger_path,
-                llm_call=lambda _p: (True, llm_reply), run_id="R1",
-            )
-            self.assertEqual(summary["auto_bound"], 0)
-            self.assertEqual(summary["changed_cards"], 0)
-            self.assertEqual(summary["pending"], 1)
-            self.assertEqual(store_fixtures.cards(store)[0]["attachments"], [])
-            ledger = ab.load_ledger(ledger_path)
-            self.assertEqual(ledger["files"][sha]["status"], "pending")
-
-            confirmed = ab.apply_manual_binding(
-                "CARD-A", sha256=sha,
-                data_dir=root / "store", ledger_path=ledger_path,
-            )
-            self.assertTrue(confirmed["ok"])
-            self.assertEqual(store_fixtures.cards(store)[0]["attachments"], [str(doc_file)])
 
 
 if __name__ == "__main__":

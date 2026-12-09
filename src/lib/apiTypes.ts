@@ -79,8 +79,27 @@ export type ImportCandidate = {
 export type LandingAction = "entry" | "card" | "append";
 export type Suggestion = { action: LandingAction | ""; card_id: string; reason: string;
   similar_entries: { id: string; title: string; when: string }[] };
-export type InboxItem = { type: string; id: string; state: string; title: string; source: string;
+export type CandidateItem = { type: "candidate"; id: string; state: string; title: string; source: string;
   candidate: ImportCandidate; suggestion: Suggestion | null };
+/** 助手回写的进展：确认才应用到卡片，退回只记原因（ADR 0024）。 */
+export type Verification = {
+  id: string; card_id: string; state: "pending" | "confirmed" | "returned"; agent: string; dispatch_id: string; session_id: string;
+  summary: string; created_at: string; handled_at: string; return_reason: string; revision: number;
+  changes: { progress?: string; status?: string; steps?: { id: string; text?: string; status?: string; blocker?: string }[]; attachments?: string[] };
+};
+export type VerificationItem = { type: "verification"; id: string; state: string; title: string; source: string;
+  verification: Verification; card: { id: string; name: string; status: string } | null };
+export type InboxItem = CandidateItem | VerificationItem;
+export type VerificationAction = { id: string; expected_revision: number; reason?: string };
+export type VerificationResult = { id: string; ok: boolean; error?: string; verification?: Verification };
+/** 卡片动态：一次变更是谁、因为什么、从哪来。额外字段（候选、待核验、会话）随条目带回。 */
+export type ActivityEntry = {
+  id: string; at: string; card_id: string | null; entity: string; entity_id: string; action: string; revision: number | null;
+  actor: { kind: "user" | "assistant" | "candidate" | "system"; name: string; dispatch_id: string; candidate_id: string; source: string };
+  changes: Record<string, { before: unknown; after: unknown }>;
+  summary?: string; reason?: string; agent?: string; session_id?: string; verification_id?: string; confirmed_by?: string;
+  candidate_id?: string; candidate_source?: string; landing?: string;
+};
 export type InboxTypeCount = { type: string; label: string; count: number };
 export type Landing = { action: LandingAction; card_id?: string; progress?: string; attachments?: string[];
   fields?: Record<string, string> };

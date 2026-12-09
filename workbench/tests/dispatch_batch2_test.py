@@ -105,18 +105,26 @@ class Batch2Tests(unittest.TestCase):
         with self._mcp_service():
             for node_id, status, message in (
                 ("N2", "done", "Unknown action node"),
-                ("N1", [], "Invalid action node status"),
+                ("N1", [], "步骤状态无效"),
             ):
                 with self.assertRaisesRegex(ValueError, message):
                     mcp._tool_patch_action_step({"project_id": "P1", "node_id": node_id, "status": status})
-            self.assertTrue(mcp._tool_patch_action_step({
-                "project_id": "P1", "node_id": "N1", "status": "done",
-            })["ok"])
-            result = mcp._tool_append_card_progress({"project_id": "P1", "progress": "Checked"})
-            self.assertEqual(result["status"], "needs_verification")
+            reported = mcp._tool_patch_action_step({"project_id": "P1", "node_id": "N1", "status": "done"})
+            self.assertTrue(reported["ok"] and reported["pending_verification"] and reported["verification_id"])
+            result = mcp._tool_append_card_progress({"project_id": "P1", "progress": "Checked", "agent": "Codex"})
+            self.assertTrue(result["pending_verification"])
+        # 回写只登记待核验，卡片本身不变，直到用户确认
+        card = store_fixtures.cards()[0]
+        self.assertEqual(card["status"], "in_progress")
+        self.assertNotIn("done", [node.get("status") for node in card["action_graph"]["nodes"]])
+        self.assertFalse(card.get("completed"))
+        store = store_fixtures.default_store()
+        self.assertEqual(len(store.list_verifications(state="pending")), 2)
+        for row in store.list_verifications(state="pending"):
+            store.confirm_verification(row["id"], row["revision"])
         card = store_fixtures.cards()[0]
         self.assertEqual(card["action_graph"]["nodes"][0]["status"], "done")
-        self.assertTrue(card["completed"][0].endswith("[Agent] Checked"))
+        self.assertTrue(card["completed"][0].endswith("[Codex] Checked"))
 
     def test_mcp_rpc_card_tools(self):
         first = {"id": "N1", "text": "Inspect", "owner": "agent", "status": "todo", "blocker": ""}
@@ -158,14 +166,23 @@ class Batch2Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside the dispatch scope"):
             mcp._tool_patch_action_step({"project_id": "P1", "node_id": "N2", "dispatch_id": record["id"]})
         with self._mcp_service():
-            self.assertTrue(call("patch_action_step", project_id="P1", node_id="N1",
-                                 status="done", dispatch_id=record["id"])["ok"])
-            progress = call("append_card_progress", project_id="P1", progress="Inspected", agent="Codex")
-        self.assertEqual(progress["status"], "needs_verification")
-        card = call("get_dispatch_context", dispatch_id=record["id"])["card"]
-        self.assertEqual(card["status"], "needs_verification")
-        self.assertTrue(card["completed"][0].endswith("[Codex] Inspected"))
-        self.assertEqual(card["selected_steps"][0]["status"], "done")
+            step = call("patch_action_step", project_id="P1", node_id="N1", status="done", dispatch_id=record["id"])
+            progress = call("append_card_progress", project_id="P1", progress="Inspected", agent="Codex",
+                            dispatch_id=record["id"], session_id="sess-1")
+        self.assertTrue(step["pending_verification"] and progress["pending_verification"])
+        context = call("get_dispatch_context", dispatch_id=record["id"])
+        self.assertEqual(context["card"]["status"], "in_progress")  # 回写不直接改卡
+        self.assertEqual(context["card"]["selected_steps"][0]["status"], "todo")
+        self.assertEqual({row["state"] for row in context["verifications"]}, {"pending"})
+        by_summary = {row["summary"]: row for row in context["verifications"]}
+        self.assertEqual(by_summary["Inspected"]["session_id"], "sess-1")
+        # 退回的原因助手读得到
+        store = store_fixtures.default_store()
+        store.return_verification(by_summary["Inspected"]["id"], by_summary["Inspected"]["revision"], "证据不足")
+        returned = call("get_dispatch_context", dispatch_id=record["id"])["verifications"]
+        self.assertIn(("returned", "证据不足"), {(row["state"], row["return_reason"]) for row in returned})
+        step_row = next(row for row in returned if row["state"] == "pending")
+        store.confirm_verification(step_row["id"], step_row["revision"])
         saved = store_fixtures.cards()[0]
         nodes = {node["id"]: node for node in saved["action_graph"]["nodes"]}
         self.assertEqual(nodes["N1"]["status"], "done")
