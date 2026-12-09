@@ -29,7 +29,7 @@ An Event with a time span or a whole day, or a To-do with an optional due date, 
 _Avoid_: Schedule Source, Google event, reminder
 
 **Inbox** (收件箱):
-The single review queue of Import Candidates from every source: WeChat, pasted text, the Built-in Assistant and manual capture.
+The single review queue for everything awaiting the user's confirmation: Import Candidates from every source (WeChat, pasted text, the Built-in Assistant, manual capture) and Suggestions.
 _Avoid_: Pending list, auto apply
 
 **Identity Profile** (身份档案):
