@@ -9,7 +9,6 @@ from typing import Any, Dict
 
 from config import (
     ALLOWED_AGENTS,
-    PROJECTS_JSON,
     TEST_MODE,
     channel_blocked_skills,
 )
@@ -26,13 +25,14 @@ from dispatch_adapters import dispatch_unified, get_adapters_snapshot, read_disp
 from dispatch_history import read_dispatch_history
 from storage import (
     load_all_attachments,
-    load_json,
     load_local_skills,
     resolve_selected_attachments,
 )
 from agent_catalog import canonical_agent_name
 import onboarding
 from dispatch_routes import _dispatch_runtime
+from store import NotFound
+from store_routes import store_runtime
 
 
 def normalize_dispatch_channel(value: Any) -> str:
@@ -90,9 +90,9 @@ class CardDispatchRoutes:
         objective = body.get("objective") or ""
         blocked_skill_names = {n.lower() for n in channel_blocked_skills(channel)}
 
-        doc = load_json(PROJECTS_JSON)
-        project = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
-        if not project:
+        try:
+            project = store_runtime(getattr(self, "server", None)).get_card_context(str(pid or ""))
+        except NotFound:
             self.send_json(404, {"error": f"Project not found: {pid}"})
             return
 

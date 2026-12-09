@@ -190,8 +190,9 @@ class ProposalTests(unittest.TestCase):
 
     def test_analysis_sees_goal_and_background_for_append(self):
         with (
-            patch.object(llm, "load_json", return_value={"projects": [
-                {"id": "fixture", "name": "提交材料", "status": "active", "goal": "核对名单", "background": "学院通知"}]}),
+            patch.object(llm.Store, "list_cards", return_value=[
+                {"id": "fixture", "name": "提交材料", "status": "active", "goal": "核对名单", "background": "学院通知"}]),
+            patch.object(llm.Store, "list_categories", return_value=[]),
             patch.object(llm, "fetch_google_data", return_value=([], {}, [])),
             patch.object(llm, "call_llm_with_meta", return_value=(True, '{"proposals":[]}', "fixture")) as call,
         ):

@@ -6,16 +6,21 @@ import base64
 import os
 import re
 import shutil
+import threading
 import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List
 
-from config import LOGGER, MANUAL_UPLOADS_DIR, PROJECTS_JSON, STATE_LOCK, owner_name, workbench_now
+from config import LOGGER, MANUAL_UPLOADS_DIR, owner_name, workbench_now
 from attachment_binder import apply_manual_binding, list_binding_entries, rollback_run
-from storage import StateWriteError, compute_att_id, load_json
+from storage import StateWriteError, atomic_write_json, compute_att_id, load_json
 from attachments import wechat_attachment_candidates
-from local_schedules import _write_attachment_and_projects
+from local_schedules import _write_state_steps
+from store import Actor, NotFound
+from store_routes import store_runtime
+
+_UPLOAD_INDEX_LOCK = threading.Lock()
 
 
 MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
@@ -48,11 +53,10 @@ class AttachmentRoutes:
     def handle_attachment_binding_rollback(self, body: Dict[str, Any]) -> None:
         run_id = (body.get("run_id") or "").strip()
         preview = body.get("preview") is True
-        with STATE_LOCK:
-            res = rollback_run(
-                run_id=run_id,
-                preview=preview,
-            )
+        res = rollback_run(
+            run_id=run_id,
+            preview=preview,
+        )
         self.send_json(200 if res.get("ok") else 400, res)
 
     def handle_attachment_binding_apply(self, body: Dict[str, Any]) -> None:
@@ -62,12 +66,11 @@ class AttachmentRoutes:
         if not pid or not (sha or local_path):
             self.send_json(400, {"error": "project_id 与 sha256/local_path 至少各填一项"})
             return
-        with STATE_LOCK:
-            res = apply_manual_binding(
-                project_id=pid,
-                sha256=sha,
-                local_path=local_path,
-            )
+        res = apply_manual_binding(
+            project_id=pid,
+            sha256=sha,
+            local_path=local_path,
+        )
         self.send_json(200 if res.get("ok") else 400, res)
 
     def handle_attachment_link_local(self, body: Dict[str, Any]) -> None:
@@ -82,7 +85,7 @@ class AttachmentRoutes:
         added: List[Dict[str, Any]] = []
         suggested_workspace = ""
 
-        with STATE_LOCK:
+        with _UPLOAD_INDEX_LOCK:
             previous_index = load_json(idx_path) if idx_path.exists() else None
             items = list((previous_index or {}).get("items") or [])
             for fobj in files:
@@ -114,25 +117,30 @@ class AttachmentRoutes:
                 self.send_json(400, {"error": "没有有效存在的本地文件"})
                 return
 
-            doc = None
-            if pid and pid != "COMMON":
-                candidate = load_json(PROJECTS_JSON)
-                target = next((p for p in candidate.get("projects", []) if p.get("id") == pid), None)
-                if target:
-                    atts = target.setdefault("attachments", [])
-                    for entry in added:
-                        lp = entry["local_path"]
-                        if lp not in atts and entry["att_id"] not in atts:
-                            atts.append(lp)
-                    if not (target.get("workspace_dir") or "").strip() and suggested_workspace:
-                        target["workspace_dir"] = suggested_workspace
-                        if not (target.get("local_file_path") or "").strip():
-                            target["local_file_path"] = suggested_workspace
-                    else:
-                        suggested_workspace = ""
-                    doc = candidate
-                    doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-            _write_attachment_and_projects(idx_path, previous_index, items, doc)
+            index_step = (
+                "attachment_index",
+                idx_path,
+                lambda: atomic_write_json(idx_path, {"version": "1.0", "items": items}),
+                (lambda: atomic_write_json(idx_path, previous_index))
+                if previous_index is not None else (lambda: idx_path.unlink(missing_ok=True)),
+            )
+
+        if pid and pid != "COMMON":
+            try:
+                _, _, suggested_workspace = store_runtime(self.server).bind_card_attachments(
+                    pid,
+                    [entry["local_path"] for entry in added],
+                    actor=Actor(kind="user", source="api"),
+                    workspace_dir=suggested_workspace,
+                    dedupe_keys={entry["local_path"]: entry["att_id"] for entry in added},
+                    extra_steps=[index_step],
+                )
+            except NotFound:
+                suggested_workspace = ""
+                _write_state_steps([index_step])
+        else:
+            suggested_workspace = ""
+            _write_state_steps([index_step])
 
         self.send_json(200, {"ok": True, "added": added, "suggested_workspace_dir": suggested_workspace})
 
@@ -203,7 +211,7 @@ class AttachmentRoutes:
         try:
             with staged.open("xb") as stream:
                 stream.write(raw_bytes)
-            with STATE_LOCK:
+            with _UPLOAD_INDEX_LOCK:
                 idx_path = MANUAL_UPLOADS_DIR / "_index.json"
                 previous_index = load_json(idx_path) if idx_path.exists() else None
                 items = [
@@ -212,24 +220,31 @@ class AttachmentRoutes:
                 ]
                 items.insert(0, entry)
 
-                doc = None
-                if pid and pid != "COMMON":
-                    candidate = load_json(PROJECTS_JSON)
-                    target = next((p for p in candidate.get("projects", []) if p.get("id") == pid), None)
-                    if target:
-                        atts = target.setdefault("attachments", [])
-                        if str(dest_path) not in atts and safe_name not in atts:
-                            atts.append(str(dest_path))
-                            doc = candidate
-                            doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
+                index_step = (
+                    "attachment_index",
+                    idx_path,
+                    lambda: atomic_write_json(idx_path, {"version": "1.0", "items": items}),
+                    (lambda: atomic_write_json(idx_path, previous_index))
+                    if previous_index is not None else (lambda: idx_path.unlink(missing_ok=True)),
+                )
+                steps = [("attachment_file", dest_path, replace_upload, restore_upload), index_step]
 
                 created_dir = not dest_dir.exists()
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 try:
-                    _write_attachment_and_projects(
-                        idx_path, previous_index, items, doc,
-                        upload=("attachment_file", dest_path, replace_upload, restore_upload),
-                    )
+                    if pid and pid != "COMMON":
+                        try:
+                            store_runtime(self.server).bind_card_attachments(
+                                pid,
+                                [str(dest_path)],
+                                actor=Actor(kind="user", source="api"),
+                                dedupe_keys={str(dest_path): safe_name},
+                                extra_steps=steps,
+                            )
+                        except NotFound:
+                            _write_state_steps(steps)
+                    else:
+                        _write_state_steps(steps)
                 except OSError:
                     if created_dir:
                         try:

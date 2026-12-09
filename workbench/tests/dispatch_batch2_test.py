@@ -77,7 +77,6 @@ class Batch2Tests(unittest.TestCase):
             PROJECTS_JSON=self.projects, PROJECTS_MD=self.root / "projects.md",
             get_gdrive_bin=Mock(return_value=None),
         ))
-        stack.enter_context(patch.object(mcp, "PROJECTS_JSON", self.projects))
 
     def test_probe_local_cli_agents(self):
         binary = str(self.root / "codex.exe")

@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "workbench"))
 os.environ.setdefault("WORKBENCH_MODE", "test")
 
 from workspace_temp import temp_directory
+from split_patch import patch_server
 import dispatch_adapters as dispatch
 import dispatch_history as history
 import orca_dispatch as orca
@@ -35,8 +36,8 @@ class OrcaDispatchTests(unittest.TestCase):
         stack.enter_context(patch.object(orca.shutil, "which", return_value="orca.exe"))
         stack.enter_context(patch.multiple(dispatch, TEST_MODE=False, DISPATCH_ENVELOPES_DIR=self.envelopes,
                                          _IDEMPOTENCY_CACHE={}))
+        stack.enter_context(patch_server("PROJECTS_JSON", directory / "projects.json"))
         stack.enter_context(patch.multiple(history, DISPATCH_LOGS_DIR=directory / "history",
-                                         PROJECTS_JSON=directory / "projects.json",
                                          sync_dispatch_logs_to_drive_async=Mock()))
         self.cli = stack.enter_context(patch.object(orca.subprocess, "run", side_effect=self.cli_response))
 

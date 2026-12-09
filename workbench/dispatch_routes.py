@@ -11,13 +11,13 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from config import DATA_DIR, LOCAL_AGENTS, LOGGER, PROJECTS_JSON, TEST_MODE
+from config import DATA_DIR, LOCAL_AGENTS, LOGGER, TEST_MODE
 from llm_service import build_scoped_dispatch_context
-from storage import load_json
 from agent_catalog import CHAT_AGENTS, canonical_agent_name
 from execution_directory import validate_workspace
 from session_manager import SessionManager
 from dispatch_coordination import DispatchCoordination
+from store import NotFound, Store
 from store_routes import store_runtime
 import onboarding
 import ws_protocol
@@ -81,11 +81,12 @@ def _dispatch_agent(body, key, *, structured=False):
 
 
 def _dispatch_project(project_id):
-    doc = load_json(PROJECTS_JSON) if PROJECTS_JSON.exists() else {}
-    project = next((p for p in doc.get("projects", []) if p.get("id") == project_id), None)
-    if project is None:
+    if not project_id:
         raise KeyError("Action Card not found")
-    return project
+    try:
+        return Store().get_card_context(project_id)
+    except NotFound as exc:
+        raise KeyError("Action Card not found") from exc
 
 
 def _dispatch_workspace(body):
