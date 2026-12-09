@@ -10,12 +10,12 @@ change instead of three.
 """
 
 import logging
-import time
 from pathlib import Path
 from typing import Dict, Optional
 
 import config
 import google_oauth
+import workbench_runtime
 
 LOGGER = logging.getLogger(__name__)
 
@@ -204,7 +204,7 @@ def push_tree(source, *, folder_id: Optional[str] = None, progress=None) -> Dict
             except Exception as exc:  # noqa: BLE001 - 只在这里决定要不要重试
                 last = exc
                 if index + 1 < attempts:
-                    time.sleep(delay * (index + 1))
+                    workbench_runtime.clock().sleep(delay * (index + 1))
         raise last
 
     def walk(local_dir: Path, remote_id: str) -> None:

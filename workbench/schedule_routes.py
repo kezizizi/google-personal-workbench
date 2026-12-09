@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 import uuid
 from typing import Any, Dict, List
 
@@ -52,6 +51,7 @@ from schedule_sources import (
     delete_google_source,
     remove_cached_google_source,
 )
+import workbench_runtime
 
 
 class ScheduleRoutes:
@@ -326,7 +326,7 @@ class ScheduleRoutes:
                     ls["reopen_remote_pending"] = False
                     (ls.get("pending_fields") or {}).pop("status", None)
                     (ls.get("write_conflicts") or {}).pop("status", None)
-                    ls["last_synced_at"] = time.time()
+                    ls["last_synced_at"] = workbench_runtime.clock().time()
                     msg = f"{stamp} 已恢复 Google 待办" if reopen else f"{stamp} 已在左栏勾选完成 Google Task"
                     if msg not in p.setdefault("completed", []):
                         p["completed"].append(msg)

@@ -5,7 +5,6 @@ import hashlib
 import json
 import secrets
 import threading
-import time
 import urllib.error
 import urllib.parse as url
 import urllib.request
@@ -18,6 +17,7 @@ from pathlib import Path
 from config import (GOOGLE_ENABLED, GOOGLE_KERNEL_CONFIG, GTASKS_CLI, LOGGER,
                     PORT, TEST_MODE, google_service_enabled, update_google_flags, workbench_now)
 from onboarding import credential, credential_names, save_credential, settings, update_settings, NoRedirect
+import workbench_runtime
 
 SCOPES = {
     "calendar": "https://www.googleapis.com/auth/calendar",
@@ -150,13 +150,13 @@ def container_rows(service, read, *, refresh=False, cached_only=False):
     with LOCK:
         generation = AUTH_GENERATION
         expires, rows = CONTAINERS.get(service, (0, []))
-        if cached_only or (not refresh and expires > time.monotonic()):
+        if cached_only or (not refresh and expires > workbench_runtime.clock().monotonic()):
             return [dict(row) for row in rows]
     rows = read()
     with LOCK:
         if generation != AUTH_GENERATION:
             raise ValueError("Google authorization changed.")
-        CONTAINERS[service] = (time.monotonic() + 60, rows)
+        CONTAINERS[service] = (workbench_runtime.clock().monotonic() + 60, rows)
     return [dict(row) for row in rows]
 
 
@@ -244,7 +244,7 @@ def begin(body):
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     with LOCK:
         services = _requested_services(body)
-        now = time.monotonic()
+        now = workbench_runtime.clock().monotonic()
         AUTH_GENERATION += 1
         PENDING.clear()
         PENDING[state] = {"expires": now + 600, "generation": AUTH_GENERATION, "client_id": client_id,
@@ -263,7 +263,7 @@ def finish(query):
     global AUTH_GENERATION
     with LOCK:
         attempt = PENDING.pop(query.get("state", [""])[0], None)
-    if not attempt or attempt["expires"] <= time.monotonic() or not query.get("code"):
+    if not attempt or attempt["expires"] <= workbench_runtime.clock().monotonic() or not query.get("code"):
         return False
     requested = attempt["services"]
     creds = {key: attempt[key] for key in ("client_id", "client_secret")}
@@ -301,7 +301,7 @@ def finish(query):
                 CALLBACK_AUTH.reset(callback)
             if not all(choices.get(name) for name in active):
                 return False
-            expires = time.monotonic() + int(response.get("expires_in", 3600)) - 60
+            expires = workbench_runtime.clock().monotonic() + int(response.get("expires_in", 3600)) - 60
             creds["authorized_at"] = workbench_now().astimezone(dt.timezone.utc).isoformat(timespec="seconds")
             save_credential("google:bundle", json.dumps(creds))
             update_settings(google=choices, schedule_mode="google")
@@ -327,7 +327,7 @@ def access_token(service):
         if not available(service):
             raise ValueError("Google service is disabled.")
         current = TOKENS.get(service)
-        if current and current[1] > time.monotonic():
+        if current and current[1] > workbench_runtime.clock().monotonic():
             return current[0]
         creds = json.loads(credential("google:bundle"))
         response = form(dict(
@@ -335,7 +335,7 @@ def access_token(service):
             grant_type="refresh_token",
         ))
         token = response["access_token"]
-        TOKENS[service] = token, time.monotonic() + int(response.get("expires_in", 3600)) - 60
+        TOKENS[service] = token, workbench_runtime.clock().monotonic() + int(response.get("expires_in", 3600)) - 60
         return token
 
 

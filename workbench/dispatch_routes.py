@@ -20,6 +20,7 @@ from session_manager import SessionManager
 from dispatch_coordination import DispatchCoordination
 import onboarding
 import ws_protocol
+import workbench_runtime
 
 
 _DISPATCH_RESOURCE = re.compile(r"/api/sessions(?:/([A-Za-z0-9_-]+)(?:/(.+))?)?\Z")
@@ -513,9 +514,9 @@ class DispatchRoutes:
                 return
             stop = threading.Event()
             self.connection.settimeout(3 * _DISPATCH_HEARTBEAT)
-            reader = threading.Thread(target=self.read_dispatch_websocket, args=(conn, stop), daemon=True)
+            reader = None
             try:
-                reader.start()
+                reader = workbench_runtime.spawn("dispatch-ws-reader", self.read_dispatch_websocket, conn, stop)
                 closing = getattr(self.server, "dispatch_closing", None)
                 for event in _next_dispatch_events(events, stop, closing):
                     if event is None:
@@ -527,5 +528,5 @@ class DispatchRoutes:
             finally:
                 stop.set()
                 ws_protocol.close_ws(conn)
-                if reader.ident is not None:
+                if reader is not None:
                     reader.join(timeout=1)

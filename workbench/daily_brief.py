@@ -35,6 +35,7 @@ from action_graph import format_graph_summary, read_card_graph
 from onboarding import settings as onboarding_settings
 from local_schedules import inject_local_schedules
 from wechat_archive import _latest_wechat_excerpt
+import workbench_runtime
 
 
 BRIEF_SECTION_TITLES = (
@@ -322,8 +323,7 @@ def _brief_schedule_loop():
         run_daily_brief_schedule(workbench_now(), startup=True)
     except Exception as exc:
         LOGGER.warning("Daily brief startup generation failed: %s", type(exc).__name__)
-    while True:
-        time.sleep(10)
+    while not workbench_runtime.wait(10):
         try:
             run_daily_brief_schedule(workbench_now())
         except Exception as exc:
@@ -343,12 +343,12 @@ def start_drive_layout() -> None:
         except Exception as exc:  # noqa: BLE001 - 启动时目录没建好不影响本地使用
             LOGGER.warning("Drive layout startup check failed: %s", exc)
 
-    threading.Thread(target=run, name="drive-layout", daemon=True).start()
+    workbench_runtime.spawn("drive-layout", run)
 
 
 def start_brief_schedule():
     if not TEST_MODE:
-        threading.Thread(target=_brief_schedule_loop, name="daily-brief-schedule", daemon=True).start()
+        workbench_runtime.spawn("daily-brief-schedule", _brief_schedule_loop)
 
 
 def maybe_generate_brief_from_collection(collection):

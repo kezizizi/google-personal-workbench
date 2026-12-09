@@ -15,6 +15,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, TextIO
+import workbench_runtime
 
 _NORMALIZE_RE = re.compile(r"[\s\u3000,，.。、;；:：!！?？\-—_/\\()（）\[\]【】\"'“”‘’]+")
 
@@ -489,7 +490,7 @@ def _tombstone_timestamp(value: Any) -> float:
 
 def prune_deleted_projects(tombstones: Any, *, now: Optional[dt.datetime] = None) -> Dict[str, str]:
     """Keep deletion tombstones for 90 days so Drive sync cannot resurrect cards."""
-    cutoff = (now or dt.datetime.now(dt.timezone.utc)).timestamp() - DELETED_PROJECT_TTL_DAYS * 86400
+    cutoff = (now or workbench_runtime.clock().now(dt.timezone.utc)).timestamp() - DELETED_PROJECT_TTL_DAYS * 86400
     out: Dict[str, str] = {}
     if not isinstance(tombstones, dict):
         return out
@@ -504,7 +505,7 @@ def prune_deleted_projects(tombstones: Any, *, now: Optional[dt.datetime] = None
 def record_project_deletion(doc: Dict[str, Any], project_id: str,
                             *, now: Optional[dt.datetime] = None) -> Dict[str, str]:
     """Record a locally removed/unlinked card as a tombstone in the projects doc."""
-    current = now or dt.datetime.now(dt.timezone.utc)
+    current = now or workbench_runtime.clock().now(dt.timezone.utc)
     tombstones = prune_deleted_projects(doc.get("deleted_projects"), now=current)
     if isinstance(project_id, str) and project_id:
         tombstones[project_id] = current.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
@@ -794,7 +795,7 @@ _SKILLS_CACHE: Dict[str, Any] = {"loaded_at": 0.0, "items": []}
 
 
 def load_local_skills(force: bool = False) -> List[Dict[str, str]]:
-    now = time.time()
+    now = workbench_runtime.clock().time()
     with _SKILLS_CACHE_LOCK:
         cached = _SKILLS_CACHE.get("items") or []
         if not force and cached and (now - float(_SKILLS_CACHE.get("loaded_at") or 0.0)) < 30.0:
@@ -836,6 +837,6 @@ def load_local_skills(force: bool = False) -> List[Dict[str, str]]:
         except Exception:
             continue
     with _SKILLS_CACHE_LOCK:
-        _SKILLS_CACHE["loaded_at"] = time.time()
+        _SKILLS_CACHE["loaded_at"] = workbench_runtime.clock().time()
         _SKILLS_CACHE["items"] = [dict(s) for s in skills]
     return skills

@@ -7,7 +7,6 @@ import hashlib
 import json
 import tempfile
 import threading
-import time
 from urllib.parse import quote
 from pathlib import Path
 from typing import (
@@ -46,6 +45,7 @@ from storage import (
     render_projects_markdown,
 )
 from google_sync_support import LOCAL_SCHEDULES_JSON, _file_sha256, _is_retryable_output, _iso_timestamp
+import workbench_runtime
 
 
 _DRIVE_DEBOUNCE_LOCK = threading.Lock()
@@ -354,7 +354,7 @@ def _update_drive_file_with_retry(gdrive_bin: str, file_id: str, local_path: Pat
         last_rc, last_out, last_err = rc, out, err
         if attempt < retries and _is_retryable_output(out, err):
             refresh_proxy_env_if_needed(force=True)
-            time.sleep(3 * (attempt + 1))
+            workbench_runtime.clock().sleep(3 * (attempt + 1))
             continue
         break
     return last_rc, last_out, last_err
@@ -539,7 +539,7 @@ def sync_card_attachments_to_drive_async(project: Dict[str, Any]) -> bool:
             return
         sync_projects_to_drive_async()
 
-    threading.Thread(target=_worker, daemon=True).start()
+    workbench_runtime.spawn("drive-card-sync", _worker)
     return True
 
 
@@ -558,7 +558,7 @@ def sync_projects_to_drive_async(debounce_sec: float = 2.5) -> None:
         global _DRIVE_SYNC_PENDING
         try:
             while True:
-                time.sleep(debounce_sec)
+                workbench_runtime.clock().sleep(debounce_sec)
                 with _DRIVE_DEBOUNCE_LOCK:
                     cur_gen = _DRIVE_SYNC_GEN
                 with DRIVE_SYNC_LOCK:
@@ -586,7 +586,7 @@ def sync_projects_to_drive_async(debounce_sec: float = 2.5) -> None:
                     if not need_json and not need_md and not need_local:
                         DRIVE_SYNC_STATUS.update({
                             "state": "synced",
-                            "last_sync_at": dt.datetime.now().strftime("%H:%M:%S"),
+                            "last_sync_at": workbench_runtime.clock().now().strftime("%H:%M:%S"),
                             "last_message": "已原位同步至 Drive",
                         })
                         with CACHE_LOCK:
@@ -618,7 +618,7 @@ def sync_projects_to_drive_async(debounce_sec: float = 2.5) -> None:
                         if rc1 == 0 and rc2 == 0 and rc3 == 0:
                             DRIVE_SYNC_STATUS.update({
                                 "state": "synced",
-                                "last_sync_at": dt.datetime.now().strftime("%H:%M:%S"),
+                                "last_sync_at": workbench_runtime.clock().now().strftime("%H:%M:%S"),
                                 "last_message": "已原位同步至 Drive",
                             })
                             with CACHE_LOCK:
@@ -653,4 +653,4 @@ def sync_projects_to_drive_async(debounce_sec: float = 2.5) -> None:
             with _DRIVE_DEBOUNCE_LOCK:
                 _DRIVE_SYNC_PENDING = False
 
-    threading.Thread(target=_worker, daemon=True).start()
+    workbench_runtime.spawn("drive-card-sync", _worker)

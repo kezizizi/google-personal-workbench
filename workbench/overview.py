@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-import threading
-import time
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -81,6 +79,7 @@ from schedule_sources import (
     project_source_categories,
 )
 from wechat_archive import wechat_collection_start
+import workbench_runtime
 
 
 _OVERVIEW_ADAPTERS = None
@@ -88,8 +87,8 @@ _OVERVIEW_ADAPTERS = None
 
 def overview_adapters():
     global _OVERVIEW_ADAPTERS
-    if _OVERVIEW_ADAPTERS is None or time.monotonic() - _OVERVIEW_ADAPTERS[0] >= 120:
-        _OVERVIEW_ADAPTERS = (time.monotonic(), get_adapters_snapshot())
+    if _OVERVIEW_ADAPTERS is None or workbench_runtime.clock().monotonic() - _OVERVIEW_ADAPTERS[0] >= 120:
+        _OVERVIEW_ADAPTERS = (workbench_runtime.clock().monotonic(), get_adapters_snapshot())
     return _OVERVIEW_ADAPTERS[1]
 
 
@@ -98,19 +97,17 @@ def start_google_source_sync():
         return
 
     def run():
-        while True:
-            if uses_google_oauth() and (get_gcalendar_bin() or google_tasks_available()):
-                try:
-                    retry_pending_card_sources()
-                    build_overview(force_refresh=True, persist_reconciliation=True)
-                    sync_bound_local_schedules()
-                except (OSError, ValueError, KeyError):
-                    LOGGER.exception("Google Calendar/Tasks reconciliation failed")
-            if drive_card_sync_enabled() and uses_google_oauth() and get_gdrive_bin():
-                run_drive_card_sync()
-            time.sleep(120)
+        if uses_google_oauth() and (get_gcalendar_bin() or google_tasks_available()):
+            try:
+                retry_pending_card_sources()
+                build_overview(force_refresh=True, persist_reconciliation=True)
+                sync_bound_local_schedules()
+            except (OSError, ValueError, KeyError):
+                LOGGER.exception("Google Calendar/Tasks reconciliation failed")
+        if drive_card_sync_enabled() and uses_google_oauth() and get_gdrive_bin():
+            run_drive_card_sync()
 
-    threading.Thread(target=run, name="google-source-sync", daemon=True).start()
+    workbench_runtime.every("google-source-sync", 120, run)
 
 
 def _google_updated_ts(value: Any) -> float:
@@ -241,7 +238,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
         dirty = (persist_reconciliation and not TEST_MODE and uses_google_oauth()
                  and refresh_local_schedule_mirrors(typed_remote, deleted_tasks, deleted_bound_events, projects))
         if not TEST_MODE and (
-            not has_google or not get_gcalendar_bin() or google_ts <= 0.0 or time.time() - google_ts >= 180.0
+            not has_google or not get_gcalendar_bin() or google_ts <= 0.0 or workbench_runtime.clock().time() - google_ts >= 180.0
         ):
             calendar_fetch_status = {}
         stamp = workbench_now().strftime("%m-%d %H:%M")
@@ -347,7 +344,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                     p["status"] = "in_progress"
                 dirty = True
 
-            if (time.time() - last_synced) < 20.0:
+            if (workbench_runtime.clock().time() - last_synced) < 20.0:
                 continue
             if remote_notes != ls.get("last_remote_notes", ""):
                 parsed = parse_structured_notes(remote_notes)
@@ -525,7 +522,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
         "time_zone": getattr(effective_time_zone(), "key", None),
         "sync_meta": {
             "google_synced_at": google_ts,
-            "google_stale": has_google and ((time.time() - google_ts) >= 180.0),
+            "google_stale": has_google and ((workbench_runtime.clock().time() - google_ts) >= 180.0),
             "remote_refreshing": has_google and not TEST_MODE and bool(REMOTE_REFRESH_STATE.get("refreshing")),
             "has_remote_cache": bool(google_ts > 0.0),
             "revision": int(REMOTE_REFRESH_STATE.get("revision") or 0),

@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
-import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -40,6 +39,7 @@ from local_schedules import (
     load_local_schedules,
     write_schedule_and_projects,
 )
+import workbench_runtime
 
 
 def apply_wechat_proposals(items: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -333,7 +333,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]]) -> Dict[str, Any]:
                             local_file_path=eff_lp,
                             always_include_local_path=bool(eff_lp),
                         )
-                        ls["last_synced_at"] = time.time()
+                        ls["last_synced_at"] = workbench_runtime.clock().time()
                         sync_targets.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
                 updated_cards_objs.append(json.loads(json.dumps(tcard, ensure_ascii=False)))
             doc["updated_at"] = workbench_now().isoformat(timespec="seconds")

@@ -13,7 +13,6 @@ import re
 import socket
 import ssl
 import threading
-import time
 import urllib.request
 from pathlib import Path
 from typing import (
@@ -66,6 +65,7 @@ from dispatch_prompt import (
     orca_coordination_prompt,
     prefilter_skills,
 )
+import workbench_runtime
 
 
 _TIMEOUT_HINTS = ("超时", "timeout", "timed out")
@@ -164,7 +164,7 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
                                  messages=None, tools=None, single_attempt=False,
                                  endpoint="https://generativelanguage.googleapis.com/v1beta") -> Tuple[bool, str, str]:
     key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
-    if _GEMINI_COOLDOWN["key_hash"] == key_hash and time.time() < _GEMINI_COOLDOWN["until"]:
+    if _GEMINI_COOLDOWN["key_hash"] == key_hash and workbench_runtime.clock().time() < _GEMINI_COOLDOWN["until"]:
         return False, _GEMINI_COOLDOWN["reason"], ""
 
     preferred = model_name or os.environ.get("WORKBENCH_GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
@@ -207,7 +207,7 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
                     return False, tool_rejection(), ""
                 last_err = error
                 if exc.code == 403 and "free tier is not available" in body.lower():
-                    _GEMINI_COOLDOWN.update({"key_hash": key_hash, "until": time.time() + 600, "reason": last_err})
+                    _GEMINI_COOLDOWN.update({"key_hash": key_hash, "until": workbench_runtime.clock().time() + 600, "reason": last_err})
                     return False, last_err, ""
                 if not tools and exc.code in (404, 429, 500, 502, 503, 504):
                     break
@@ -217,7 +217,7 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
                 if tools:
                     return False, last_err, ""
                 if not single_attempt and attempt == 0 and not isinstance(exc, (TimeoutError, socket.timeout)):
-                    time.sleep(0.5)
+                    workbench_runtime.clock().sleep(0.5)
                     continue
                 break
             except Exception as exc:
@@ -377,7 +377,7 @@ def call_llm_with_meta(
 ) -> Tuple[bool, str, str]:
     """Call the configured model. Tool turns and capability errors use ModelReply."""
     global _last_llm_status
-    started = time.monotonic()
+    started = workbench_runtime.clock().monotonic()
     target = {"provider": "", "model": ""}
     options = {}
     if messages is not None:
@@ -395,7 +395,7 @@ def call_llm_with_meta(
     if label:
         target["model"] = label.split(" · ", 1)[-1]
     status = {**target, "ok": ok, "error": "" if ok else redact_error(output),
-              "duration_ms": round((time.monotonic() - started) * 1000),
+              "duration_ms": round((workbench_runtime.clock().monotonic() - started) * 1000),
               "at": workbench_now().isoformat(timespec="seconds")}
     with _LLM_STATUS_LOCK:
         _last_llm_status = status
@@ -657,7 +657,7 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
       "location": "地点（无则空字符串）",
       "background": "一句话说明背景或来源",
       "goal": "本次要达成的具体动作或交付物（若 mode=append 则填要追加的进展摘要）",
-      "progress": ["{dt.datetime.now().strftime('%m-%d %H:%M')} {source_label}自动识别"],
+      "progress": ["{workbench_runtime.clock().now().strftime('%m-%d %H:%M')} {source_label}自动识别"],
       "blockers": [],
       "local_file_path": ""
     }}
@@ -784,7 +784,7 @@ def _analyze_chunk(prompt: str, *, offset: int = 0) -> Tuple[bool, List[Dict[str
             reason = str(output or reason)
         if attempt >= attempts or not _is_retryable(reason):
             break
-        time.sleep(remaining(ANALYSIS_RETRY_BASE_SECONDS * (2 ** (attempt - 1))))
+        workbench_runtime.clock().sleep(remaining(ANALYSIS_RETRY_BASE_SECONDS * (2 ** (attempt - 1))))
         checkpoint()
     return False, [], reason, ""
 

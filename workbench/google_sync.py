@@ -8,7 +8,6 @@ import datetime as dt
 import json
 import re
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -104,6 +103,7 @@ from google_source_write import (
     retry_pending_card_sources,
     sync_source_back_async,
 )
+import workbench_runtime
 
 
 _GOOGLE_FETCH_LOCK = threading.Lock()
@@ -111,7 +111,7 @@ _GOOGLE_FETCH_EVENT: Optional[threading.Event] = None
 
 
 def _utc_now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return workbench_runtime.clock().now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def load_remote_cache_from_disk() -> None:
@@ -166,7 +166,7 @@ def save_remote_cache_to_disk() -> None:
     with CACHE_LOCK:
         snap = {
             "version": 1,
-            "saved_at": time.time(),
+            "saved_at": workbench_runtime.clock().time(),
             "google": {
                 "fetched_at": float(GOOGLE_CACHE.get("fetched_at") or 0.0),
                 "calendar_events": [dict(e) for e in (GOOGLE_CACHE.get("calendar_events") or [])],
@@ -359,7 +359,7 @@ def patch_google_cache_item_add(kind: str, item: Dict[str, Any], *, update: bool
     if TEST_MODE or kind not in {"event", "task"} or not isinstance(item, dict) or not item.get("id"):
         return
     with CACHE_LOCK:
-        row = dict(item, _added_at=time.time())
+        row = dict(item, _added_at=workbench_runtime.clock().time())
         if kind == "event":
             items = GOOGLE_CACHE.setdefault("calendar_events", [])
             container_field = "cal_id"
@@ -562,7 +562,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
     global _GOOGLE_FETCH_EVENT
     if not GOOGLE_ENABLED or not (get_gcalendar_bin() or google_tasks_available()):
         return [], {"items": [], "lists": []}, ([error] if (error := google_sync_config_error()) else [])
-    now = time.time()
+    now = workbench_runtime.clock().time()
     with CACHE_LOCK:
         prev_events = [dict(e) for e in GOOGLE_CACHE["calendar_events"]]
         prev_tasks = {
@@ -648,7 +648,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
             for attempt in range(3):
                 if attempt > 0:
                     refresh_proxy_env_if_needed(force=True)
-                    time.sleep(0.5 * attempt)
+                    workbench_runtime.clock().sleep(0.5 * attempt)
                 cmd = [gcal_bin, "readonly", "events", "--cal", cal["id"]]
                 if oauth:
                     if token:
@@ -721,7 +721,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
             for attempt in range(2):
                 if attempt > 0:
                     refresh_proxy_env_if_needed(force=True)
-                    time.sleep(0.5)
+                    workbench_runtime.clock().sleep(0.5)
                 cmd = [PYTHON_EXE, str(GTASKS_CLI), "upcoming", "--days", "14", "--include-no-due", "--json"]
                 if oauth:
                     cmd.append("--show-completed")
@@ -840,7 +840,7 @@ def fetch_google_data(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[s
                          if t.get("_added_at", 0) >= now and t["id"] not in task_ids)
             tasks_data["counts"] = _recompute_task_counts(tasks)
             tasks_data["items"] = _normalize_task_items(tasks)
-            GOOGLE_CACHE["fetched_at"] = time.time()
+            GOOGLE_CACHE["fetched_at"] = workbench_runtime.clock().time()
             GOOGLE_CACHE["calendar_events"] = events
             GOOGLE_CACHE["calendar_fetch_status"] = calendar_fetch_status
             GOOGLE_CACHE["tasks_data"] = tasks_data

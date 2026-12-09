@@ -2,8 +2,6 @@
 
 import sys
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
@@ -11,6 +9,7 @@ from unittest.mock import Mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from dispatch_coordination import DispatchCoordination
 from session_manager import _chat_output
+from workbench_runtime import FakeClock, Runtime
 
 
 class ChatOutputTest(unittest.TestCase):
@@ -44,7 +43,11 @@ class DispatchCoordinationTest(unittest.TestCase):
         }
         self.sessions.get_session.side_effect = lambda key: {"session_id": key, "state": "done"}
         self.sessions.get_settled_outcome.return_value = {"state": "done", "last_summary": "worker result"}
-        self.coordination = DispatchCoordination(self.sessions, self.root)
+        # Fake clock + manual scheduler: coordination phases run only in settled(), in this
+        # thread, so no state is read half-way and nothing writes after tearDown (#27).
+        self.runtime = Runtime(FakeClock(), manual=True)
+        self.addCleanup(self.runtime.stop)
+        self.coordination = DispatchCoordination(self.sessions, self.root, self.runtime)
 
     def start(self, *, plan_mode=False, scope_context="", prompt="goal"):
         return self.coordination.start(self.root, "card", ["chosen"], "Codex",
@@ -53,13 +56,11 @@ class DispatchCoordinationTest(unittest.TestCase):
                                        scope_context=scope_context, plan_mode=plan_mode)
 
     def settled(self):
-        end = time.monotonic() + 3
-        while time.monotonic() < end:
-            job = self.coordination.get(self.request_id)
-            if job["state"] in {"awaiting_review", "awaiting_plan", "blocked", "interrupted"}:
-                return job
-            time.sleep(.02)
-        self.fail("Coordination did not settle")
+        self.runtime.scheduler.run_pending()
+        self.assertEqual([], self.runtime.scheduler.pending())
+        job = self.coordination.get(self.request_id)
+        self.assertIn(job["state"], {"awaiting_review", "awaiting_plan", "blocked", "interrupted"})
+        return job
 
     def test_starts_coordinator_first_and_returns_worker_results(self):
         self.sessions.get_conversation.side_effect = [
@@ -194,25 +195,40 @@ class DispatchCoordinationTest(unittest.TestCase):
         self.assertNotIn("coordinated_by", sessions[4])
 
     def test_finished_worker_is_visible_while_its_peer_is_still_running(self):
-        release = threading.Event()
-        self.sessions.get_settled_outcome.side_effect = lambda key: (
-            None if key == "session-2" and not release.is_set() else {"state": "done"}
-        )
+        seen, polls = [], []
+
+        def outcome(key):
+            if key == "session-2":  # worker 1 is still running on its first two polls
+                polls.append(key)
+                if len(polls) == 2:  # worker 2 settled during the first poll round
+                    seen.append([task["state"] for task in self.coordination.get(self.request_id)["tasks"]])
+                if len(polls) <= 2:
+                    return None
+            return {"state": "done"}
+
+        self.sessions.get_settled_outcome.side_effect = outcome
         self.sessions.get_conversation.side_effect = [
             [{"reply": '{"start":[{"number":1,"instruction":"a"},{"number":2,"instruction":"b"}]}'}],
             [{"reply": '{"summary":"ready"}'}],
         ]
+        before = self.runtime.clock.monotonic()
         self.start()
-        try:
-            deadline = time.monotonic() + 2
-            job = self.coordination.get(self.request_id)
-            while job["tasks"][1]["state"] != "done" and time.monotonic() < deadline:
-                time.sleep(.02)
-                job = self.coordination.get(self.request_id)
-            self.assertEqual(["running", "done"], [task["state"] for task in job["tasks"]])
-        finally:
-            release.set()
-            self.settled()
+        self.assertEqual("awaiting_review", self.settled()["state"])
+        self.assertEqual([["running", "done"]], seen)
+        # The poll interval elapsed on the fake clock, not in real time.
+        self.assertGreater(self.runtime.clock.monotonic(), before)
+
+    def test_plan_first_job_is_not_awaiting_plan_before_the_plan_exists(self):
+        self.sessions.get_conversation.return_value = [{"reply": '{"plan":[{"number":1}],"summary":"s"}'}]
+        self.start(plan_mode=True)
+        self.assertEqual("coordinating", self.coordination.get(self.request_id)["state"])
+        self.assertEqual("blocked", self.settled()["state"])
+
+    def test_stopped_runtime_interrupts_instead_of_starting_work(self):
+        self.runtime.stop()
+        self.sessions.get_conversation.return_value = [{"reply": '{"summary":"s"}'}]
+        self.start()
+        self.assertEqual("interrupted", self.coordination.get(self.request_id)["state"])
 
     def test_retry_one_failed_task_does_not_start_its_failed_peer(self):
         self.sessions.get_session.side_effect = lambda key: {

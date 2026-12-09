@@ -7,7 +7,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from config import (
@@ -72,6 +71,7 @@ from local_schedules import (
     write_schedule_and_projects,
 )
 from remote_refresh import trigger_remote_refresh_async
+import workbench_runtime
 
 
 def delete_google_source(kind: str, item_id: str, container_id: str) -> Tuple[int, str]:
@@ -334,7 +334,7 @@ def finish_schedule_fallback(record: Dict[str, Any]) -> None:
                 source.update(local=False, item_id=record["item_id"], container_id=record["container_id"],
                               source_name=record["container_name"], due_at=record["due_at"],
                               end_at=record["end_at"], location=record["location"],
-                              last_remote_notes=record["notes"], last_synced_at=time.time())
+                              last_remote_notes=record["notes"], last_synced_at=workbench_runtime.clock().time())
                 project.pop("local_schedule", None)
                 bound = True
         if bound:
@@ -599,7 +599,7 @@ def apply_source_update(responder, body: Dict[str, Any]) -> None:
                     ls["end_at"] = _normalize_iso_datetime(end_at)
                 if location is not None:
                     ls["location"] = str(location)
-                ls["last_synced_at"] = time.time()
+                ls["last_synced_at"] = workbench_runtime.clock().time()
                 updated_cards.append(p["id"])
                 updated_projects.append(json.loads(json.dumps(p, ensure_ascii=False)))
         if updated_cards:

@@ -88,6 +88,7 @@
 | 领域 | 模块 | 关键符号 |
 | :--- | :--- | :--- |
 | 配置 | `config.py` | `load_config`、`save_config`、`DEFAULTS`、`DATA_DIR`、`STATE_LOCK`、`_resolve_port`、`reload_runtime_configs` |
+| 运行时 | `workbench_runtime.py` | `Runtime`（时钟、后台调度器、事件总线）；`clock()`、`spawn()`、`every()`、`wait()`；测试用 `FakeClock`、`ManualScheduler`、`using()`。后台线程一律经 `spawn`/`every` 启动，业务代码取时间一律用 `clock()`（真实操作系统时间的比较要写 `# os-time:` 注释） |
 | 运行时环境 | `runtime_environment.py` | `setup_logging`、`ensure_proxy_env`、`run_cmd`、`test_data_root` |
 | 存储 | `storage.py` | `atomic_write_json`、`atomic_write_text`、`load_json`、`parse_structured_notes`、`render_projects_markdown` |
 | 卡片 | `action_cards.py`、`action_graph.py` | 卡片增删改、`action_graph` 归一化与回填 `next_actions`/`blockers` |

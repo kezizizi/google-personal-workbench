@@ -6,7 +6,6 @@ import datetime as dt
 import json
 import os
 import subprocess
-import time
 from typing import (
     Any,
     Dict,
@@ -18,6 +17,7 @@ from wechat_rules import resolve_action
 from collect_deadline import remaining
 from process_tree import run_process_tree
 from wechat_diagnostics import redact_error
+import workbench_runtime
 
 
 CLI_TIMEOUT_SECONDS = 120
@@ -62,7 +62,7 @@ def run_wechat_cli(cli_path: str, args: List[str]) -> Tuple[int, str, str]:
         except OSError as exc:
             last_err = f"wechat-cli 启动失败：{redact_error(exc)}"
             if attempt == 0:
-                time.sleep(remaining(1.0))
+                workbench_runtime.clock().sleep(remaining(1.0))
                 continue
             return -1, "", last_err
         except Exception as exc:  # noqa: BLE001 - 采集链路不允许被 CLI 意外异常打断

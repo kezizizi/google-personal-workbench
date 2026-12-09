@@ -7,7 +7,6 @@ import hashlib
 import json
 import re
 import threading
-import time
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -31,6 +30,7 @@ from storage import (
     parse_structured_notes,
     render_projects_markdown,
 )
+import workbench_runtime
 
 
 LOCAL_SCHEDULES_JSON = PROJECTS_JSON.parent / "local_schedules.json"
@@ -435,7 +435,7 @@ def _upsert_local_schedule(body: Dict[str, Any]) -> tuple[int, Dict[str, Any]]:
             source = bound["linked_source"]
             source.update(due_at=target["due_at"], end_at=target["end_at"],
                           location=target.get("location", ""), last_remote_notes=schedule_notes(target),
-                          last_synced_at=time.time())
+                          last_synced_at=workbench_runtime.clock().time())
             if target["kind"] == "task":
                 bound["deadline_at"] = source["deadline_at"] = target["deadline_at"]
             if isinstance(bound.get("local_schedule"), dict):

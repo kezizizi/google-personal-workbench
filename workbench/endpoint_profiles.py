@@ -22,7 +22,6 @@ import os
 import shutil
 import subprocess
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +31,7 @@ from pathlib import Path
 
 from config import LOGGER
 from storage import atomic_write_json, load_json
+import workbench_runtime
 
 # `key_env` is the variable the DeepSeek adapter reads for that route, and
 # `executable` says whether the adapter has a provider for it at all.
@@ -54,7 +54,7 @@ def _hidden():
 
 
 def _now():
-    return datetime.now(timezone.utc).isoformat()
+    return workbench_runtime.clock().now(timezone.utc).isoformat()
 
 
 def _money(value):
@@ -249,11 +249,11 @@ class EndpointProfiles:
                 raise KeyError(profile)
             entry = dict(entry)
         cached = self.cache.get(profile)
-        if cached and not refresh and time.monotonic() - cached[0] < _BALANCE_TTL:
+        if cached and not refresh and workbench_runtime.clock().monotonic() - cached[0] < _BALANCE_TTL:
             return cached[1]
         with self.readings:
             cached = self.cache.get(profile)
-            if cached and not refresh and time.monotonic() - cached[0] < _BALANCE_TTL:
+            if cached and not refresh and workbench_runtime.clock().monotonic() - cached[0] < _BALANCE_TTL:
                 return cached[1]
             platform = PLATFORMS.get(entry.get("platform", ""))
             reader = _READERS.get((platform or {}).get("balance", "")) if platform else None
@@ -270,7 +270,7 @@ class EndpointProfiles:
                     LOGGER.warning("Cannot read balance for endpoint %s", profile, exc_info=True)
                     reading = _Reading(False, error=f"读取失败（{type(exc).__name__}）")
             payload = reading.payload()
-            self.cache[profile] = time.monotonic(), payload
+            self.cache[profile] = workbench_runtime.clock().monotonic(), payload
             return payload
 
     def snapshot(self, *, refresh=False):

@@ -12,7 +12,6 @@ import stat
 import sys
 import tempfile
 import threading
-import time
 from functools import lru_cache
 from zipfile import ZipFile
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -23,6 +22,7 @@ from runtime_environment import (
     LOGGER, cleanup_stale_tmp_files, ensure_proxy_env, refresh_proxy_env_if_needed, run_cmd, setup_logging,
     test_data_root,
 )
+import workbench_runtime
 
 
 DEFAULTS: Dict[str, Dict[str, Any]] = {
@@ -430,11 +430,11 @@ def effective_time_zone(preferences=None):
             return named_time_zone(name)
         except (ValueError, KeyError, OSError):
             pass
-    return dt.datetime.now().astimezone().tzinfo
+    return workbench_runtime.clock().now().astimezone().tzinfo
 
 
 def workbench_now():
-    return dt.datetime.now(effective_time_zone())
+    return workbench_runtime.clock().now(effective_time_zone())
 
 
 def normalize_schedule_time(value: str) -> str:

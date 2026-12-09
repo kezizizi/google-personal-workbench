@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import shutil
 import threading
-import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -16,6 +15,7 @@ import orca_dispatch
 from agent_catalog import agent_option_args, canonical_agent_name
 from config import ALLOWED_AGENTS, DATA_DIR, LOCAL_AGENTS, LOGGER, TEST_MODE
 from dispatch_history import is_local_only_dispatch, read_dispatch_history, record_dispatch_history
+import workbench_runtime
 
 DISPATCH_ENVELOPES_DIR = DATA_DIR / "runtime" / "dispatches"
 _CACHE_LOCK = threading.Lock()
@@ -74,7 +74,7 @@ def structured_chat_command(agent, executable, native_id, flags, *, plan_mode, s
 
 
 def _prune_idempotency(now=None):
-    now = time.monotonic() if now is None else now
+    now = workbench_runtime.clock().monotonic() if now is None else now
     for key, (expires_at, _) in list(_IDEMPOTENCY_CACHE.items()):
         if expires_at <= now:
             _IDEMPOTENCY_CACHE.pop(key, None)
@@ -98,7 +98,7 @@ def _cache_dispatch(cache_key, payload):
     with _CACHE_LOCK:
         _prune_idempotency()
         _IDEMPOTENCY_CACHE[cache_key] = (
-            time.monotonic() + _IDEMPOTENCY_TTL, dict(payload),
+            workbench_runtime.clock().monotonic() + _IDEMPOTENCY_TTL, dict(payload),
         )
 
 
@@ -256,7 +256,7 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
         return 400, {"error": str(exc)}
 
     pid = str(body.get("project_id") or "").strip()
-    dispatch_id = f"DSP-{int(time.time() * 1000) % 10000000}-{uuid.uuid4().hex[:4]}"
+    dispatch_id = f"DSP-{int(workbench_runtime.clock().time() * 1000) % 10000000}-{uuid.uuid4().hex[:4]}"
     envelope = _write_envelope(dispatch_id, prompt, workspace["path"], project_id=pid)
     result = {"dispatch_id": dispatch_id, "adapter": "orca", "agent": target,
               "workspace_dir": workspace["path"], "envelope_path": str(envelope)}

@@ -54,6 +54,7 @@ from onboarding_preferences import (
     routing_for,
     save_step,
 )
+import workbench_runtime
 
 CONFIG = DATA_DIR / "config"
 SETTINGS = CONFIG / "onboarding.json"
@@ -923,17 +924,14 @@ def _report_scheduled_wechat(now, slot, result):
 def start_wechat_schedule(follow_up):
     def run():
         from config import LOGGER
-        sleep = threading.Event().wait
-        while True:
-            try:
-                code = run_scheduled_wechat(dt.datetime.now(), follow_up)
-                if code is not None:
-                    LOGGER.info("Scheduled WeChat collection completed with status %s", code)
-            except Exception as exc:
-                LOGGER.warning("Scheduled WeChat pipeline failed: %s", type(exc).__name__)
-            # Fixed-time slots are minute-precise; a 120-second poll can skip
-            # the whole minute, so check three times per minute instead.
-            sleep(20)
+        try:
+            code = run_scheduled_wechat(workbench_runtime.clock().now(), follow_up)
+            if code is not None:
+                LOGGER.info("Scheduled WeChat collection completed with status %s", code)
+        except Exception as exc:
+            LOGGER.warning("Scheduled WeChat pipeline failed: %s", type(exc).__name__)
 
     if not TEST_MODE:
-        threading.Thread(target=run, name="wechat-schedule", daemon=True).start()
+        # Fixed-time slots are minute-precise; a 120-second poll can skip
+        # the whole minute, so check three times per minute instead.
+        workbench_runtime.every("wechat-schedule", 20, run)

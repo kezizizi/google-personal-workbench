@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -46,6 +45,7 @@ from local_schedules import (
     write_schedule_and_projects,
 )
 from schedule_sources import _mark_calendar_binding_deleted, delete_google_source, remove_cached_google_source
+import workbench_runtime
 
 
 def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[int, Dict[str, Any]]:
@@ -355,7 +355,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                             local_file_path=eff_lp,
                             always_include_local_path=bool(eff_lp or "local_file_path" in target or "workspace_dir" in target),
                         )
-                        ls["last_synced_at"] = time.time()
+                        ls["last_synced_at"] = workbench_runtime.clock().time()
                         complete_pending = (
                             ls.get("kind") == "task"
                             and target.get("status") in {"done", "archived"}

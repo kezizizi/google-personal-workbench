@@ -31,6 +31,7 @@ import config  # noqa: E402
 import google_health  # noqa: E402
 import google_oauth  # noqa: E402
 import storage  # noqa: E402
+import workbench_runtime  # noqa: E402
 
 
 class OAuthTests(unittest.TestCase):
@@ -340,7 +341,7 @@ class FetchIntegrationTests(unittest.TestCase):
              patch.object(self.gs, "get_gcalendar_bin", return_value=None), \
              patch.object(self.gs, "google_tasks_available", return_value=True), \
              patch.object(self.gs, "refresh_proxy_env_if_needed", return_value=None), \
-             patch.object(self.gs.time, "sleep", return_value=None):
+             patch.object(workbench_runtime.clock(), "sleep", return_value=None):
             return self.gs.fetch_google_data(force=True)
 
     def test_revoked_token_yields_reauth_warning(self):
