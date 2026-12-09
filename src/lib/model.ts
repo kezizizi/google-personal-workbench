@@ -63,7 +63,7 @@ export interface Setup {
   google_containers?: { calendars: { id: string; name: string }[]; tasklists: { id: string; title: string }[] };
   google_source_category_map?: Record<string, string>;
   settings: {
-    complete?: boolean; step?: number; wechat?: boolean; wechat_automation?: boolean; frequency?: string;
+    complete?: boolean; step?: number; wechat?: boolean; frequency?: string;
     google_enabled?: boolean; drive_enabled?: boolean; drive_card_sync?: boolean; schedule_mode?: string; time_zone?: string;
     brief_mode?: string; brief_time?: string; assistants?: string[];
     tools?: string[]; custom_mode?: string; custom_hours?: number; custom_times?: number[];

@@ -42,8 +42,6 @@ import server  # noqa: E402
 import import_sources  # noqa: E402
 import local_schedules  # noqa: E402
 import wechat_archive  # noqa: E402
-import wechat_auto_apply  # noqa: E402
-import wechat_landing  # noqa: E402
 import wechat_pipeline  # noqa: E402
 from split_patch import patch_server  # noqa: E402
 import wechat_collect_runtime as collect_runtime  # noqa: E402
@@ -155,7 +153,6 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         write_json(config.PROJECTS_JSON, {"projects": []})
         local_schedules.LOCAL_SCHEDULES_JSON.unlink(missing_ok=True)
         import_sources.import_candidate_path().unlink(missing_ok=True)
-        wechat_auto_apply.ledger_path().unlink(missing_ok=True)
         if config.WECHAT_DIR.exists():
             for pattern in ("*_auto_apply.json", f"{RUN_STAMP}_wechat_raw*"):
                 for path in config.WECHAT_DIR.glob(pattern):
@@ -163,9 +160,6 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
 
     def _cards(self):
         return server.load_json(config.PROJECTS_JSON).get("projects", [])
-
-    def _execute(self, analyzed):
-        return wechat_auto_apply.execute(analyzed, self.log, wechat_landing._auto_apply_items, now=NOW)
 
     # --- 1~3. 手动采集接链 ------------------------------------------------
     def test_manual_collect_runs_the_full_chain(self):
@@ -175,7 +169,6 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
                     "chunks": {"total": 1, "succeeded": 1, "failed": 0}, "chunk_failures": []}
         with (patch_server("run_cmd", return_value=(0, json.dumps(collected), "")),
               patch_server("analyze_wechat_log", return_value=analyzed) as analyzed_call,
-              patch_server("onboarding_settings", return_value={"wechat_automation": True}),
               patch_server("maybe_generate_brief_from_collection") as brief):
             server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
 
@@ -184,27 +177,28 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         status, body = handler.send_json.call_args.args
         self.assertEqual(status, 200)
         self.assertEqual(body["total_messages"], 68)
-        applied = body["wechat_auto_apply"]
-        self.assertTrue(applied["automation"])
-        self.assertEqual(applied["status"], "success")
-        self.assertEqual(applied["new_count"], 1)
-        self.assertEqual(applied["updated_count"], 0)
-        self.assertEqual(applied["created"], ["提交学年材料"])
-        self.assertEqual(applied["failures"], [])
+        self.assertNotIn("wechat_auto_apply", body)
+        analysis = body["analysis"]
+        self.assertTrue(analysis["analyzed"])
+        self.assertEqual(analysis["status"], "success")
+        self.assertEqual(analysis["pending_count"], 1)
+        self.assertEqual(analysis["failures"], [])
         self.assertEqual(self._cards(), [])
-        self.assertEqual([item["name"] for item in server.load_local_schedules()], ["提交学年材料"])
-        receipt = server.load_json(wechat_auto_apply.receipt_path(self.log))
-        self.assertEqual(receipt["new_count"], 1)
-        self.assertEqual(receipt["status"], "success")
+        self.assertEqual(server.load_local_schedules(), [])
+        candidates = list(import_sources.load_import_candidates().values())
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["state"], "pending")
+        self.assertEqual(candidates[0]["summary"], "提交学年材料")
+        self.assertFalse((config.WECHAT_DIR / f"{RUN_STAMP}_wechat_raw_auto_apply.json").exists())
 
-    def test_manual_collect_analyzes_and_registers_candidates_when_automation_off(self):
+    def test_manual_collect_ignores_legacy_wechat_automation_setting(self):
         handler = Mock(spec=server.WorkbenchHandler)
         collected = {"ok": True, "total_messages": 68, "md_path": str(self.log)}
         with (patch_server("run_cmd", return_value=(0, json.dumps(collected), "")),
               patch_server("analyze_wechat_log", return_value={
                   "ok": True, "status": "success", "proposals": [create_proposal(evidence="合成消息")],
               }) as analyzed_call,
-              patch_server("onboarding_settings", return_value={"wechat_automation": False}),
+              patch_server("onboarding_settings", return_value={"wechat_automation": True}),
               patch_server("maybe_generate_brief_from_collection") as brief):
             server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
 
@@ -212,9 +206,9 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         brief.assert_called_once()
         status, body = handler.send_json.call_args.args
         self.assertEqual(status, 200)
-        self.assertEqual(body["wechat_auto_apply"]["new_count"], 0)
-        self.assertEqual(body["wechat_auto_apply"]["skipped_count"], 1)
+        self.assertEqual(body["analysis"]["pending_count"], 1)
         self.assertEqual(self._cards(), [])
+        self.assertEqual(server.load_local_schedules(), [])
 
     def test_failed_collect_does_not_run_the_chain(self):
         handler = Mock(spec=server.WorkbenchHandler)
@@ -233,16 +227,14 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
                                         "kind": "timeout"}]}
         with (patch_server("run_cmd", return_value=(0, json.dumps(collected), "")),
               patch_server("analyze_wechat_log", return_value=analyzed),
-              patch_server("onboarding_settings", return_value={"wechat_automation": True}),
               patch_server("maybe_generate_brief_from_collection")):
             server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
 
-        applied = handler.send_json.call_args.args[1]["wechat_auto_apply"]
-        self.assertEqual(applied["status"], "partial")
-        self.assertEqual(applied["new_count"], 0)
-        self.assertEqual(applied["skipped_count"], 1)
-        self.assertEqual(applied["chunks"], {"total": 2, "succeeded": 1, "failed": 1})
-        self.assertEqual(applied["failures"][0]["kind"], "timeout")
+        analysis = handler.send_json.call_args.args[1]["analysis"]
+        self.assertEqual(analysis["status"], "partial")
+        self.assertEqual(analysis["pending_count"], 1)
+        self.assertEqual(analysis["chunks"], {"total": 2, "succeeded": 1, "failed": 1})
+        self.assertEqual(analysis["failures"][0]["kind"], "timeout")
 
     # --- 4. 分片规则 -------------------------------------------------------
     def test_split_respects_limits_and_keeps_every_message(self):
@@ -301,21 +293,14 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
             with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
                 analyzed = wechat_pipeline.analyze_wechat_log(big_log)
             self.assertEqual(len(analyzed["proposals"]), 1)
-            receipt = wechat_auto_apply.execute(analyzed, big_log, wechat_landing._auto_apply_items, now=NOW)
-            self.assertEqual(receipt["new_count"], 1)
-            self.assertEqual(len(self._cards()), 1)
+            rows = wechat_pipeline.register_wechat_analysis(analyzed, big_log)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["state"], "pending")
+            self.assertEqual(self._cards(), [])
         finally:
             for pattern in ("fixture_chunked_wechat_raw*", "fixture_chunked_wechat_raw_auto_apply.json"):
                 for path in config.WECHAT_DIR.glob(pattern):
                     path.unlink(missing_ok=True)
-
-    def test_plan_level_dedupes_same_candidate_from_different_chunks(self):
-        first = create_proposal(index=0, source_key=f"{LOG_NAME}:0")
-        second = create_proposal(index=7, source_key=f"{LOG_NAME}:7")
-        receipt = self._execute({"ok": True, "status": "success", "proposals": [first, second]})
-        self.assertEqual(receipt["new_count"], 1)
-        self.assertEqual(len(self._cards()), 1)
-        self.assertIn("跨片重复", " ".join(row["reason"] for row in receipt["skipped"]))
 
     # --- 6. 单片重试 -------------------------------------------------------
     def test_failed_chunk_is_retried_with_backoff(self):
@@ -376,7 +361,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertEqual(result["failure_kind"], "other")
 
     # --- 7. 部分成功 -------------------------------------------------------
-    def test_partial_success_lands_good_chunks_and_marks_bad_one(self):
+    def test_partial_success_keeps_good_chunks_and_marks_bad_one(self):
         text, _ = build_log()
         chunks = len(llm_service.split_log_chunks(text))
         self.assertGreaterEqual(chunks, 2)
@@ -403,14 +388,10 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertEqual(result["chunk_failures"][0]["kind"], "timeout")
         self.assertEqual(len(result["proposals"]), chunks - 1)
 
-        receipt = self._execute(result)
-        self.assertEqual(receipt["status"], "partial")
-        self.assertEqual(receipt["model_ok"], True)
-        self.assertEqual(receipt["new_count"], chunks - 1)
-        self.assertEqual(receipt["failures"][0]["kind"], "timeout")
-        self.assertIn("超时", receipt["failures"][0]["reason"])
-        self.assertEqual(receipt["chunks"], {"total": chunks, "succeeded": chunks - 1, "failed": 1})
-        self.assertEqual(len(self._cards()), chunks - 1)
+        rows = wechat_pipeline.register_wechat_analysis(result, self.log)
+        self.assertEqual(len(rows), chunks - 1)
+        self.assertTrue(all(row["state"] == "pending" for row in rows))
+        self.assertEqual(self._cards(), [])
 
     def test_other_error_kind_is_recorded_separately(self):
         analyzed = {"ok": True, "status": "partial", "proposals": [],
@@ -418,9 +399,11 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
                     "chunk_failures": [{"chunk": 2,
                                         "reason": "模型服务限流或额度不足，请稍后重试或检查账户额度。",
                                         "kind": "other"}]}
-        receipt = self._execute(analyzed)
-        self.assertEqual(receipt["status"], "partial")
-        self.assertEqual(receipt["failures"][0]["kind"], "other")
+        with (patch_server("analyze_wechat_log", return_value=analyzed),
+              patch_server("maybe_generate_brief_from_collection", return_value={"ok": True})):
+            outcome = wechat_pipeline.run_wechat_follow_up({"total_messages": 1, "md_path": str(self.log)})
+        self.assertEqual(outcome["status"], "partial")
+        self.assertEqual(outcome["failures"][0]["kind"], "other")
 
     # --- 8. 全部失败 -------------------------------------------------------
     def test_all_chunks_failed_creates_nothing_but_records_status(self):
@@ -433,20 +416,19 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
                                        {"chunk": 3, "reason": "连接主力模型超时，请检查网络后重试。",
                                         "kind": "timeout"}],
                     "error": "连接主力模型超时，请检查网络后重试。", "failure_kind": "timeout"}
-        receipt = self._execute(analyzed)
-        self.assertFalse(receipt["model_ok"])
-        self.assertEqual(receipt["status"], "failed")
-        self.assertEqual(receipt["new_count"], 0)
+        with (patch_server("analyze_wechat_log", return_value=analyzed),
+              patch_server("maybe_generate_brief_from_collection", return_value={"ok": True})):
+            outcome = wechat_pipeline.run_wechat_follow_up({"total_messages": 1, "md_path": str(self.log)})
+        self.assertFalse(outcome["analyzed"])
+        self.assertEqual(outcome["status"], "failed")
+        self.assertEqual(outcome["pending_count"], 0)
         self.assertEqual(self._cards(), [])
-        self.assertEqual(receipt["chunks"], {"total": 3, "succeeded": 0, "failed": 3})
-        self.assertTrue(all(row["kind"] == "timeout" for row in receipt["failures"]))
+        self.assertEqual(outcome["chunks"], {"total": 3, "succeeded": 0, "failed": 3})
+        self.assertTrue(all(row["kind"] == "timeout" for row in outcome["failures"]))
 
-    def test_record_failure_classifies_reason(self):
-        timed_out = wechat_auto_apply.record_failure(self.log, "本轮分析或落地未能完成：TimeoutError")
-        self.assertEqual(timed_out["status"], "failed")
-        self.assertEqual(timed_out["failures"][0]["kind"], "timeout")
-        other = wechat_auto_apply.record_failure(self.log, "本轮分析或落地未能完成：ValueError")
-        self.assertEqual(other["failures"][0]["kind"], "other")
+    def test_failure_kind_classifies_reason(self):
+        self.assertEqual(llm_service.failure_kind("本轮分析未能完成：TimeoutError"), "timeout")
+        self.assertEqual(llm_service.failure_kind("本轮分析未能完成：ValueError"), "other")
 
     # --- 10. 时间预算按分片数给，而不是所有归档共用一个上限 ----------------
     def test_analysis_budget_grows_with_chunk_count(self):
@@ -519,10 +501,11 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertEqual(result["chunk_failures"][0]["kind"], "timeout")
         self.assertIn(f"第 3–{chunks} 个分片", result["chunk_failures"][-1]["reason"])
 
-        # 已完成的那一片照常落地。
-        receipt = self._execute(result)
-        self.assertEqual(receipt["status"], "partial")
-        self.assertEqual(receipt["new_count"], 1)
+        # 已完成的那一片注册为待审候选，不自动落地。
+        rows = wechat_pipeline.register_wechat_analysis(result, self.log)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["state"], "pending")
+        self.assertEqual(self._cards(), [])
 
     def test_sustained_model_timeouts_stop_before_grinding_through_every_chunk(self):
         text, _ = build_log(chats=(("班群", 60), ("课题组群", 60)))

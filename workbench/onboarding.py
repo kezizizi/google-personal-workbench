@@ -147,6 +147,7 @@ def settings(*, include_env=True):
         result["google_enabled"] = GOOGLE_ENABLED
         result["drive_enabled"] = DRIVE_ENABLED
         result.pop("orca", None)  # Retire the setting when reading older profiles.
+        result.pop("wechat_automation", None)  # Retire auto-apply setting (ADR-0024).
         configured_owner = os.environ.get("WORKBENCH_OWNER", "").strip() if include_env else ""
         saved_owner = result["owner_name"]
         result["owner_name"] = configured_owner or (

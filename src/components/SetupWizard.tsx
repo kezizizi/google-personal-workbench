@@ -86,10 +86,10 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
       <div className="grid gap-2 sm:grid-cols-2">
         <Choice name="setup-source" value="manual" current={source} onSelect={setSource} title="先用手动建卡与粘贴"
           detail="不连微信，在「智能导入」粘贴聊天或纪要让 AI 提取待办" />
-        <Choice name="setup-source" value="wechat" current={source} onSelect={setSource} title="自动整理微信待办"
+        <Choice name="setup-source" value="wechat" current={source} onSelect={setSource} title="采集微信消息生成候选"
           detail="按计划采集微信消息，生成候选卡与日报" />
       </div>
-      <Section title="微信采集工具" detail={source === "manual" ? "手动模式不需要采集工具；之后想采集微信消息时，需先安装。" : "自动整理需要本机安装微信采集工具。"}>
+      <Section title="微信采集工具" detail={source === "manual" ? "手动模式不需要采集工具；之后想采集微信消息时，需先安装。" : "微信采集需要本机安装微信采集工具。"}>
         <CollectorInstaller setup={setup} refresh={refresh} />
         {source === "wechat" && <label className="grid gap-1.5 text-xs font-semibold text-slate">采集频率
           <Select aria-label="采集频率" value={wechatSchedule} onChange={event => setWechatSchedule(event.target.value)}>
@@ -160,8 +160,8 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
       {step > 0 && step < 4 && <Button variant="ghost" disabled={action.busy} onClick={() => { setNotice(""); setStep(step - 1); }}>上一步</Button>}
       {step === 1 && <Button disabled={action.busy || !setup} onClick={() => go(2, async () => {
         const result = await api.saveMessages(source === "wechat"
-          ? { wechat: true, automation: true, ...schedules[wechatSchedule].body }
-          : { wechat: false, automation: false, ...savedSchedule }); // keep the saved cadence for when WeChat is turned back on
+          ? { wechat: true, ...schedules[wechatSchedule].body }
+          : { wechat: false, ...savedSchedule }); // keep the saved cadence for when WeChat is turned back on
         return result.warning;
       })}>下一步，连接 AI</Button>}
       {step === 2 && <Button disabled={action.busy || !setup || Object.values(rules).some(rule => !rule.name.trim())}

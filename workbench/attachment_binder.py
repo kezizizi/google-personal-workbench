@@ -344,18 +344,20 @@ def decide(
     min_confidence: float = MIN_CONFIDENCE,
     max_cards: int = MAX_CARDS_PER_FILE,
 ) -> Dict[str, Any]:
+    """按置信度排序并切分推荐候选；按 ADR-0024 一律进入待审，不再自动挂卡。"""
     ordered = sorted(candidates or [], key=lambda c: c.get("confidence", 0.0), reverse=True)
     qualifying = [c for c in ordered if c.get("confidence", 0.0) >= min_confidence]
-    accepted = qualifying[:max_cards]
+    recommended = qualifying[:max_cards]
     overflow = qualifying[max_cards:]
     below = [c for c in ordered if c.get("confidence", 0.0) < min_confidence]
-    if accepted:
-        status = "auto"
-    elif ordered:
-        status = "pending"
-    else:
-        status = "unmatched"
-    return {"status": status, "accepted": accepted, "overflow": overflow, "below": below}
+    status = "pending" if ordered else "unmatched"
+    return {
+        "status": status,
+        "accepted": [],
+        "recommended": recommended,
+        "overflow": overflow,
+        "below": below,
+    }
 
 
 def apply_bindings(doc: Dict[str, Any], local_path: str, project_ids: Sequence[str]) -> List[str]:
@@ -541,40 +543,20 @@ def run_binding(
             decisions[item["sha256"]] = parsed.get(item["sha256"], [])
     summary["llm_ok"] = llm_ok_any
 
-    changed_cards: set = set()
     for item in to_judge:
         candidates = decisions.get(item["sha256"])
         if candidates is None:
             continue  # 该批失败，留待下次重试，不写台账
         outcome = decide(candidates, min_confidence=min_confidence, max_cards=max_cards)
-        if outcome["status"] == "auto":
-            if not dry_run:
-                applied = apply_bindings(doc, item["local_path"], [c["project_id"] for c in outcome["accepted"]])
-                changed_cards.update(applied)
-            summary["auto_bound"] += 1
-        elif outcome["status"] == "pending":
+        if outcome["status"] == "pending":
             summary["pending"] += 1
         else:
             summary["unmatched"] += 1
         _record_entry(known, item, candidates, outcome, summary["run_id"])
 
-    summary["changed_cards"] = len(changed_cards)
+    summary["changed_cards"] = 0
     if not dry_run:
         ledger["files"] = known
-        if changed_cards:
-            doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-            try:
-                atomic_write_json(target_json, doc)
-                atomic_write_text(target_md, render_projects_markdown(doc))
-            except Exception as exc:
-                LOGGER.warning("绑定后写回 ACTIVE_PROJECTS 失败：%s", exc)
-                summary["errors"].append(f"写回 ACTIVE_PROJECTS 失败: {exc}")
-            if sync_callback is not None:
-                try:
-                    sync_callback()
-                except Exception as exc:  # noqa: BLE001
-                    LOGGER.warning("绑定后 Drive 同步失败：%s", exc)
-                    summary["errors"].append(f"Drive 同步失败: {exc}")
         _append_run(ledger, summary)
         save_ledger(target_ledger, ledger)
 
@@ -607,11 +589,11 @@ def _record_entry(
                 "applied_at": now,
                 "run_id": run_id,
             })
-    accepted_ids = {str(c["project_id"]) for c in outcome.get("accepted") or []}
+    recommended_ids = {str(c["project_id"]) for c in outcome.get("recommended") or []}
     overflow_ids = {str(c["project_id"]) for c in outcome.get("overflow") or []}
     for cand in candidates:
-        if str(cand.get("project_id")) in accepted_ids:
-            cand["decision"] = "auto"
+        if str(cand.get("project_id")) in recommended_ids:
+            cand["decision"] = "recommended"
         elif str(cand.get("project_id")) in overflow_ids:
             cand["decision"] = "overflow"
         else:

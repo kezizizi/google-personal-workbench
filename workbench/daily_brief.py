@@ -33,7 +33,6 @@ from collect_deadline import bounded_lock, checkpoint, remaining
 from storage import atomic_write_text, load_json
 from action_graph import format_graph_summary, read_card_graph
 from onboarding import settings as onboarding_settings
-import wechat_auto_apply
 from local_schedules import inject_local_schedules
 from wechat_archive import _latest_wechat_excerpt
 
@@ -182,58 +181,6 @@ def _brief_context(now):
     return active_cards, events, tasks_data, cal_snip, task_snip, _latest_wechat_excerpt()
 
 
-def _receipt_brief_lines(receipt) -> List[str]:
-    """把一轮自动落地回执写成确定性文字；没有可写内容时返回空列表。
-
-    这一段完全由数据生成，不让模型经手：新增几张、逐条列名、更新几张、
-    哪几项没落地和原因，都与回执文件一字不差。
-    """
-    if not isinstance(receipt, dict):
-        return []
-    created = receipt.get("created") if isinstance(receipt.get("created"), list) else []
-    updated = receipt.get("updated") if isinstance(receipt.get("updated"), list) else []
-    failures = receipt.get("failures") if isinstance(receipt.get("failures"), list) else []
-    pending = int(receipt.get("pending_count", len(receipt.get("skipped") or []))) if receipt.get("candidate_workflow") else 0
-    if not created and not updated and not failures and not pending:
-        return []
-    lines = [f"- 本轮自动接纳 {len(created)} 项日程与待办" if receipt.get("candidate_workflow")
-             else f"- 本轮自动新增 {len(created)} 张待办"]
-    lines.extend(f"  - {str(row.get('name') or '').strip() or '未命名待办'}" for row in created)
-    if updated:
-        lines.append(f"- 本轮自动追加 {len(updated)} 条进展" if receipt.get("candidate_workflow")
-                     else f"- 本轮自动更新 {len(updated)} 张卡片")
-        lines.extend(f"  - {str(row.get('name') or '').strip() or '未命名卡片'}" for row in updated)
-    if failures:
-        lines.append(f"- {len(failures)} 项未能自动落地")
-        for row in failures:
-            name = str(row.get("summary") or "").strip()
-            reason = str(row.get("reason") or "原因未记录").strip()
-            lines.append(f"  - {name}：{reason}" if name else f"  - {reason}")
-    if pending:
-        lines.append(f"- {pending} 条候选待审")
-    return lines
-
-
-def _apply_receipt_section(text: str) -> str:
-    """把最近一轮回执替换进「自动执行回执」区块，保持其余四节不动。"""
-    lines = _receipt_brief_lines(wechat_auto_apply.latest_receipt())
-    if not lines:
-        return text
-    title = BRIEF_SECTION_TITLES[4]
-    match = re.search(r"^##\s+" + re.escape(title) + r"\s*$", text, flags=re.MULTILINE)
-    if not match:
-        return text
-    head_end = match.end()
-    following = re.search(r"^##\s+", text[head_end:], flags=re.MULTILINE)
-    end = head_end + following.start() if following else len(text)
-    tail = text[end:]
-    prefix = text[:head_end].rstrip("\n")
-    body = "\n".join(lines)
-    if not tail.strip():
-        return prefix + "\n\n" + body + "\n"
-    return prefix + "\n\n" + body + "\n\n" + tail.lstrip("\n")
-
-
 _BRIEF_GENERATION_META: Dict[str, Any] = {}
 
 
@@ -274,7 +221,7 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
     ok, llm_out, model_used = call_llm_with_meta(prompt, timeout=75)
     if ok and llm_out.strip():
         _BRIEF_GENERATION_META = {"model_used": model_used, "error": ""}
-        return _apply_receipt_section(_normalize_brief_sections(llm_out)), "llm"
+        return _normalize_brief_sections(llm_out), "llm"
 
     today = now.date().isoformat()
     last = (now.date() + dt.timedelta(days=2)).isoformat()
@@ -300,9 +247,9 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
         "model_used": model_used,
         "error": str(llm_out) if not ok else "模型没有返回正文",
     }
-    return _apply_receipt_section(_normalize_brief_sections("\n\n".join(
+    return _normalize_brief_sections("\n\n".join(
         f"## {title}\n{body}" for title, body in zip(BRIEF_SECTION_TITLES, sections)
-    ))), "local_fallback"
+    )), "local_fallback"
 
 
 def _push_to_drive(local_path, key: str) -> None:

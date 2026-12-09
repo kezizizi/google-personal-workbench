@@ -77,7 +77,7 @@ def check_viewport(playwright, name, size, shots):
         expect(wizard.get_by_text("未安装微信采集工具")).to_be_visible()
         wizard.get_by_role("button", name="一键安装采集工具").click()
         expect(wizard.get_by_role("alert").filter(has_text="本机自动安装仅在 Windows 上可用")).to_be_visible()
-        wizard.get_by_text("自动整理微信待办").click()
+        wizard.get_by_text("采集微信消息生成候选").click()
         expect(wizard.get_by_role("combobox", name="采集频率")).to_be_visible()
         snap("2-messages")
         wizard.get_by_text("先用手动建卡与粘贴").click()

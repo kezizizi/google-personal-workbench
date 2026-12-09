@@ -62,7 +62,6 @@ from onboarding import google_containers, settings as onboarding_settings
 from google_oauth import linked as google_oauth_linked
 import google_health
 import onboarding
-import wechat_auto_apply
 from import_sources import import_source_key, load_import_candidates, load_import_source_progress
 from local_schedules import (
     _apply_remote_schedule,
@@ -492,7 +491,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                              and human_brief["filename"] == f"{preferences.get('brief_last_success_date')}_human.md"
                              else None),
         "messages_mode": "auto" if (
-            preferences.get("wechat") and preferences.get("wechat_automation")
+            preferences.get("wechat")
             and preferences.get("frequency") != "manual"
         ) else "manual",
         "wechat_has_collected": bool(collection_start),
@@ -534,8 +533,5 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                                                 SOURCE_SYNC_STATUS, enabled=GOOGLE_ENABLED),
         },
         "google_health": google_health.snapshot(),
-        # 最近一轮微信采集的自动落地回执：日报抽屉据此渲染「本次自动新增」清单，
-        # 与简报第五节用的是同一份数据，两者不会互相矛盾。
-        "wechat_auto_apply": wechat_auto_apply.latest_receipt(),
         "warnings": warnings,
     }

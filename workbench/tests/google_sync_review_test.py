@@ -53,7 +53,6 @@ import local_schedules  # noqa: E402
 import overview  # noqa: E402
 import schedule_sources  # noqa: E402
 import storage  # noqa: E402
-import wechat_auto_apply  # noqa: E402
 from split_patch import patch_google_sync, patch_google_sync_multiple, patch_server, patch_server_multiple  # noqa: E402
 from scripts import gtasks_cli  # noqa: E402
 
@@ -919,8 +918,7 @@ class OverviewSyncTests(unittest.TestCase):
                 "skip_delete_remote_confirm": False, "drive_upload_attachments": False,
                 "drive_attachment_max_mb": 10,
             },
-        ), patch.object(google_health, "snapshot", return_value={}), \
-                patch.object(wechat_auto_apply, "latest_receipt", return_value=None):
+        ), patch.object(google_health, "snapshot", return_value={}):
             if reconcile:
                 responses = []
                 handler = types.SimpleNamespace(send_json=lambda status, payload: responses.append((status, payload)))

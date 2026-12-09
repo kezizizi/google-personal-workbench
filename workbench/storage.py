@@ -16,6 +16,13 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, TextIO
 
+_NORMALIZE_RE = re.compile(r"[\s\u3000,，.。、;；:：!！?？\-—_/\\()（）\[\]【】\"'“”‘’]+")
+
+
+def normalize_name(text: Any) -> str:
+    """标题归一：去掉空白、常见标点与大小写差异，用于同名任务判定。"""
+    return _NORMALIZE_RE.sub("", str(text or "")).lower()
+
 from action_graph import (
     format_graph_summary,
     merge_card_action_graph,

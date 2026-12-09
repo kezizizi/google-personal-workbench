@@ -45,7 +45,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
       const loaded = await api.wechatArchive(path, AbortSignal.timeout(10000));
       setDetail(loaded);
       setLogs(current => current ? current.map(row => row.md_path === path
-        ? { ...row, analyzed: loaded.archive.analyzed, landed: loaded.archive.landed } : row) : current);
+        ? { ...row, analyzed: loaded.archive.analyzed } : row) : current);
       requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: "nearest" }));
     }, path);
   }
@@ -119,14 +119,12 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
           const upload = uploadStatus === "success" ? " · 已上传 Drive" :
             uploadStatus?.startsWith("skipped:") ? ` · ${uploadStatus.slice("skipped:".length).trim()}` :
               uploadStatus?.startsWith("failed:") ? " · Drive 上传失败，可在近期归档补传" : "";
-          const applied = result?.wechat_auto_apply;
-          const chain = applied ? [
-            applied.analyzed ? `分析 ${applied.chunks?.succeeded ?? 0}/${applied.chunks?.total ?? 0} 个分片` : "",
-            applied.status === "failed" ? "分析或整理失败" : applied.status === "partial" ? "本轮结果待确认" : "",
-            applied.new_count ? `自动接纳 ${applied.new_count} 项日程与待办` : "",
-            applied.updated_count ? `追加 ${applied.updated_count} 条进展` : "",
-            applied.skipped_count ? `${applied.skipped_count} 条候选待审` : "",
-            applied.failures?.length ? `${applied.failures.length} 项失败` : "",
+          const analysisResult = result?.analysis;
+          const chain = analysisResult ? [
+            analysisResult.analyzed ? `分析 ${analysisResult.chunks?.succeeded ?? 0}/${analysisResult.chunks?.total ?? 0} 个分片` : "",
+            analysisResult.status === "failed" ? "分析失败" : analysisResult.status === "partial" ? "本轮结果待确认" : "",
+            analysisResult.pending_count ? `${analysisResult.pending_count} 条候选待审` : "",
+            analysisResult.failures?.length ? `${analysisResult.failures.length} 项失败` : "",
           ].filter(Boolean).join(" · ") : "";
           setMessage([typeof count === "number" ? `已归档 ${count} 条消息${watermark}${upload}` : "", chain, result?.error || result?.message].filter(Boolean).join("。") || "采集已结束，请查看采集记录。");
           if (result?.md_path) openDetail(result.md_path);
@@ -274,7 +272,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
             <span className="text-xs text-slate">{log.mtime} 写入归档</span>
           </div>
           <p className="text-xs text-slate">{windowText(log.window)}{log.messages ? ` · ${log.messages} 条消息` : ""}{log.chats_count ? ` · ${log.chats_count} 个会话` : ""}</p>
-          <p className="text-xs text-slate">{log.analyzed ? "已分析" : "未分析"}{log.landed?.new_count ? ` · 接纳 ${log.landed.new_count} 项` : ""}{log.landed?.updated_count ? ` · 追加 ${log.landed.updated_count} 条进展` : ""}{log.landed?.pending_count ? ` · ${log.landed.pending_count} 项待审` : ""}</p>
+          <p className="text-xs text-slate">{log.analyzed ? "已分析" : "未分析"}</p>
           <p className="break-all text-xs text-slate" title={log.filename}>{log.filename}</p>
           <div className="flex flex-wrap items-center gap-1">
             <Button size="sm" variant="ghost" disabled={detailLoad.busy} onClick={() => openDetail(log.md_path)}>{detailLoad.operation === log.md_path ? "读取中…" : "查看分析结果"}</Button>

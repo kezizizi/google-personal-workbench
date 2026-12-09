@@ -42,13 +42,11 @@ from local_schedules import (
 )
 
 
-def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback: bool = False) -> Dict[str, Any]:
+def apply_wechat_proposals(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     """把候选卡片落成工作台卡片：新建（落 Google 或本地）或向已有卡片追加进展。
 
-    这是界面「纳管选中卡片」与采集后自动落地共用的唯一写盘入口。
-    - allow_local_fallback：即使有可用的 Google 目标也强制落成本地卡片（采集自动落地使用）。
-      没有可用 Google 目标时一律落本地：空 Google 配置是合法默认状态。
-    返回里多带一份按 idx 对齐的 `results`，供自动落地逐条核对结果与失败原因。
+    这是界面「纳管选中卡片」的写盘入口。没有可用 Google 目标时一律落本地：
+    空 Google 配置是合法默认状态。
     """
     gcal_bin = get_gcalendar_bin()
     cal_by_name = {c["name"]: c["id"] for c in CALENDARS}
@@ -66,10 +64,6 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
         prog = item.get("progress") if isinstance(item.get("progress"), list) else []
         blks = item.get("blockers") if isinstance(item.get("blockers"), list) else []
         local_file_path = str(item.get("local_file_path") or "").strip()
-        auto_meta = item.get("_auto_apply") if isinstance(item.get("_auto_apply"), dict) else None
-        if auto_meta and not local_file_path:
-            # 自动落地的卡片把本轮来源日志记成本地文件路径，卡片与备注都能溯源。
-            local_file_path = str(auto_meta.get("log_path") or "").strip()
 
         if mode_val == "append" and target_pid:
             progress_line = goal or (str(prog[0]).strip() if prog else summary)
@@ -82,8 +76,6 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
                     "progress_line": progress_line,
                     "blockers": [str(x).strip() for x in blks if str(x).strip()],
                     "local_file_path": local_file_path,
-                    "auto_meta": auto_meta,
-                    "apply_key": str(item.get("_apply_key") or ""),
                 },
                 "adopted": {"id": target_pid, "summary": summary or target_pid, "kind": "append"},
             }
@@ -112,7 +104,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
         due_for_card: Optional[str] = None
         cache_item: Optional[Dict[str, Any]] = None
         remote_available = bool(gcal_bin and cal_by_name) if kind == "event" else google_tasks_available()
-        local = bool(item.get("local_only")) or not remote_available or allow_local_fallback
+        local = bool(item.get("local_only")) or not remote_available
         if google_sync_config_error() and not local:
             return {"idx": idx, "error": google_sync_config_error()}
 
@@ -222,19 +214,6 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
             "owners": [owner_name(), "Antigravity"],
             "provenance": provenance,
         }
-        if auto_meta:
-            # 「微信自动」来源标注 + 本轮标识 + 来源日志路径。
-            card["provenance"] = f"微信自动·{provenance}"
-            apply_key = str(item.get("_apply_key") or "")
-            card["wechat_auto"] = {
-                "run_id": str(auto_meta.get("run_id") or ""),
-                "source_log": str(auto_meta.get("source_log") or ""),
-                "log_path": str(auto_meta.get("log_path") or ""),
-                "source_ref": str(auto_meta.get("source_ref") or ""),
-                "applied_at": str(auto_meta.get("applied_at") or ""),
-                # 卡片自带的幂等清单：账本丢失时仍能拦住重复落地。
-                "applied_keys": [apply_key] if apply_key else [],
-            }
         if local:
             card["deadline_at"] = (due_for_card or "")[:10]
             card["local_schedule"] = {"kind": kind, "start_at": due_for_card, "end_at": end_at, "location": location}
@@ -335,22 +314,6 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
                 before = json.loads(json.dumps(tcard))
                 tcard.setdefault("completed", []).append(f"{stamp} {app['progress_line']}")
                 appended_progress.append({"target_pid": app["target_pid"], "progress_line": app["progress_line"]})
-                if app.get("auto_meta"):
-                    tcard["last_wechat_auto"] = {
-                        "run_id": str(app["auto_meta"].get("run_id") or ""),
-                        "log_path": str(app["auto_meta"].get("log_path") or ""),
-                        "applied_at": str(app["auto_meta"].get("applied_at") or ""),
-                        "progress_line": app["progress_line"],
-                    }
-                    auto = tcard.setdefault("wechat_auto", {})
-                    if isinstance(auto, dict):
-                        auto.setdefault("run_id", str(app["auto_meta"].get("run_id") or ""))
-                        auto.setdefault("log_path", str(app["auto_meta"].get("log_path") or ""))
-                        auto["applied_at"] = str(app["auto_meta"].get("applied_at") or "")
-                        keys = auto.get("applied_keys") if isinstance(auto.get("applied_keys"), list) else []
-                        if app.get("apply_key") and app["apply_key"] not in keys:
-                            keys.append(app["apply_key"])
-                        auto["applied_keys"] = keys
                 if app["blockers"]:
                     update_card_blockers(tcard, app["blockers"], merge=True)
                 if app.get("local_file_path") and not tcard.get("local_file_path"):
@@ -408,28 +371,3 @@ def apply_wechat_proposals(items: List[Dict[str, Any]], *, allow_local_fallback:
         "errors": errors,
         "results": normalized_results,
     }
-
-
-def _auto_apply_api_summary(outcome: Dict[str, Any]) -> Dict[str, Any]:
-    """回执里的自动落地结果，压成界面用的小结（新增 / 更新 / 是否失败）。"""
-    receipt = outcome.get("receipt") if isinstance(outcome.get("receipt"), dict) else {}
-    return {
-        "automation": bool(outcome.get("automation")),
-        "analyzed": bool(outcome.get("analyzed")),
-        "status": str(receipt.get("status") or outcome.get("status") or ""),
-        "new_count": int(receipt.get("new_count") or 0),
-        "updated_count": int(receipt.get("updated_count") or 0),
-        "created": [str(row.get("name") or "") for row in (receipt.get("created") or []) if isinstance(row, dict)],
-        "updated": [str(row.get("name") or "") for row in (receipt.get("updated") or []) if isinstance(row, dict)],
-        "failures": [{"reason": str(row.get("reason") or ""),
-                      "kind": str(row.get("kind") or "other")}
-                     for row in (receipt.get("failures") or []) if isinstance(row, dict)],
-        "skipped_count": int(receipt.get("pending_count", len(receipt.get("skipped") or []))),
-        "pending_ids": receipt.get("pending_ids") or [],
-        "chunks": receipt.get("chunks") or {},
-    }
-
-
-def _auto_apply_items(items: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """采集后自动落地的写盘回调：允许 Google 不可用时落成本地卡片。"""
-    return apply_wechat_proposals(items, allow_local_fallback=True)

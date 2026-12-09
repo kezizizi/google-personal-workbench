@@ -110,8 +110,7 @@ export type Run = { run_id: string; state: string; stage: string; stages: Stage[
 export type Runs = { active_runs: Run[]; recent_runs: Run[]; watermark?: { end: string | null; source: "file" | "legacy_archive" | "unset"; undo_run_id?: string } };
 
 export type Log = { filename: string; md_path: string; mtime: string; drive_uploaded?: boolean;
-  window?: ArchiveWindow | null; messages?: number; chats_count?: number; analyzed?: boolean;
-  landed?: { new_count: number; updated_count: number; pending_count?: number } | null };
+  window?: ArchiveWindow | null; messages?: number; chats_count?: number; analyzed?: boolean };
 
 export type ArchiveWindow = { start: string; end: string; hours?: number | null; backfilled?: boolean; nominal_start?: string };
 
@@ -126,27 +125,17 @@ export type ArchiveAnalysis = {
     due_at: string; start_at: string; goal: string }[];
 };
 
-export type Landed = {
-  status: string; model_ok: boolean; generated_at: string; new_count: number; updated_count: number; pending_count: number;
-  created: { name: string; card_id: string; kind: string; category: string; due_at: string }[];
-  updated: { name: string; card_id: string; progress_line: string }[];
-  skipped: { summary: string; reason: string }[];
-  failures: { summary: string; reason: string; kind: string }[];
-};
-
 export type ArchiveDetail = {
   archive: { filename: string; md_path: string; window: ArchiveWindow | null; messages: number;
     chats: { chat: string; count: number }[]; chats_count: number; attachments: boolean;
-    analyzed: boolean; landed: { new_count: number; updated_count: number; pending_count?: number } | null };
+    analyzed: boolean };
   analysis: ArchiveAnalysis | null;
-  landed: Landed | null;
 };
 
 export type Analysis = { ok: boolean; proposals?: Proposal[]; error?: string; status?: string; chunks?: { total: number; failed: number } };
 
 export type Collection = { md_path?: string; total_messages?: number; watermark_advanced?: boolean; upload_status?: string; error?: string; message?: string;
-  wechat_auto_apply?: { analyzed: boolean; status: string; new_count: number; updated_count: number;
-    created: string[]; updated: string[]; skipped_count: number;
+  analysis?: { analyzed: boolean; status: string; pending_count: number;
     failures: { reason: string; kind: string }[]; chunks?: { total?: number; succeeded?: number; failed?: number } } };
 
 export type Job<T> = { job_id: string; state: "running" | "finished"; archive?: string; elapsed_seconds: number; progress?: Progress; result?: T };
@@ -210,7 +199,7 @@ export type SessionRequest = { project_id: string; workspace_dir?: string; agent
 
 export type SettingsResult = Report & ApiResult & { warning?: string; message?: string };
 export type AiSettings = ReturnType<typeof aiSetupPayload>;
-export type MessageSettings = { wechat?: boolean; automation?: boolean; schedule_mode?: string; interval_hours?: number;
+export type MessageSettings = { wechat?: boolean; schedule_mode?: string; interval_hours?: number;
   fixed_times?: string[]; drive_archive_enabled?: boolean; rules?: WechatRule[]; sources?: { groups: boolean; private: boolean };
   session_rules?: Record<string, string> };
 export type GooglePreferences = { google_enabled?: boolean; drive_enabled?: boolean; drive_card_sync?: boolean;

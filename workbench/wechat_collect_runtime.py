@@ -35,7 +35,6 @@ STAGES = {
     "binding": ("Attachment binding failed", 900),
     "watermark": ("Watermark write failed", 120),
     "analysis": ("Automatic analysis failed", 900),
-    "apply": ("Automatic application failed", 900),
     "brief": ("Brief generation failed", 900),
 }
 RUN_TIMEOUT_SECONDS = 1800
@@ -468,7 +467,7 @@ def _artifact_paths(record):
         return []
     allowed = re.compile(
         r"\d{4}-\d{2}-\d{2}_\d{4}(?:-\d+)?"
-        r"(?:_wechat_raw\.(?:md|json)|_attachments\.md|_wechat_raw_(?:proposals|auto_apply)\.json)"
+        r"(?:_wechat_raw\.(?:md|json)|_attachments\.md|_wechat_raw_proposals\.json)"
     )
     return list(dict.fromkeys(
         path for path in paths if isinstance(path, str) and allowed.fullmatch(path)

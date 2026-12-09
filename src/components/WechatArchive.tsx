@@ -5,7 +5,7 @@ import { Badge } from "./ui/controls";
 import { Notice } from "./shared";
 
 export const stageNames = { prepare: "准备", discover: "发现会话", history: "读取历史", archive: "写入归档", attachments: "处理附件",
-  isolated: "隔离归档", upload: "上传", binding: "绑定附件", watermark: "推进水位线", analysis: "分析提案", apply: "自动落地", brief: "生成简报" };
+  isolated: "隔离归档", upload: "上传", binding: "绑定附件", watermark: "推进水位线", analysis: "分析提案", brief: "生成简报" };
 export const runStates: Record<string, string> = { running: "运行中", stalled: "进展停滞", success: "成功", partial: "部分完成", failed: "失败", interrupted: "已中断", skipped: "跳过" };
 export const watermarkStates: Record<string, string> = { success: "已推进", skipped: "未推进", running: "正在写入", failed: "写入失败", interrupted: "写入中断" };
 const incompleteReasons: Record<string, string> = {
@@ -28,15 +28,8 @@ function coverageText(analysis: ArchiveAnalysis) {
   if (analysis.generated_at) parts.push(analysis.generated_at);
   return parts.join(" · ");
 }
-function landedRow(key: string, name: string, detail: string, card?: string) {
-  return <li key={key} className="rounded-input bg-card p-2 text-xs">
-    <span className="font-medium">{uiText(name)}</span>
-    <span className="block text-slate">{uiText(detail)}{card ? ` · 卡片 ${card}` : ""}</span>
-  </li>;
-}
 export function ArchiveDetailView({ detail, overview }: { detail: ArchiveDetail; overview?: Overview }) {
-  const { archive, analysis, landed } = detail;
-  const applied = landed ? landed.created.length + landed.updated.length + (landed.pending_count || 0) + landed.failures.length : 0;
+  const { archive, analysis } = detail;
   return <article className="grid gap-3 rounded-node bg-secondary p-4">
     <section className="grid gap-1">
       <h3 className="text-xs font-medium text-slate">这份归档是什么</h3>
@@ -63,19 +56,6 @@ export function ArchiveDetailView({ detail, overview }: { detail: ArchiveDetail;
           {!!proposal.goal && <span className="block text-slate">{uiText(proposal.goal)}</span>}
         </li>)}</ul> : <p className="text-xs text-slate">这一轮没有提出候选卡片。</p>}
       </> : <p className="text-xs text-slate">这份归档还没有分析结果。</p>}
-    </section>
-    <section className="grid gap-1">
-      <h3 className="text-xs font-medium text-slate">整理结果</h3>
-      {landed ? applied ? <>
-        <p className="text-xs text-slate">接纳 {landed.new_count} 项 · 追加 {landed.updated_count} 条进展 · 待审 {landed.pending_count} 项{landed.failures.length ? ` · 失败 ${landed.failures.length} 项` : ""}{landed.generated_at ? ` · ${landed.generated_at}` : ""}</p>
-        <ul className="grid gap-1">
-          {landed.created.map((row, index) => landedRow(`created-${index}`, row.name || "未命名卡片", `新建${row.kind === "event" ? "日程" : "待办"}${row.due_at ? ` · 截止 ${row.due_at}` : ""}`, row.card_id))}
-          {landed.updated.map((row, index) => landedRow(`updated-${index}`, row.name || row.card_id, `追加进展：${row.progress_line}`, row.card_id))}
-          {landed.skipped.map((row, index) => landedRow(`skipped-${index}`, row.summary || "未命名候选", `跳过：${row.reason}`))}
-          {landed.failures.map((row, index) => landedRow(`failed-${index}`, row.summary || `失败项 ${index + 1}`, `失败：${row.reason}`))}
-        </ul>
-      </> : <p className="text-xs text-slate">这一轮没有自动处理候选。</p>
-        : <p className="text-xs text-slate">没有自动处理记录。可以在「候选卡」弹窗中审阅识别结果。</p>}
     </section>
   </article>;
 }

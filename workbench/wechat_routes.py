@@ -59,7 +59,6 @@ class WechatRoutes:
                 "messages": record["messages"],
                 "chats_count": record["chats_count"],
                 "analyzed": record["analyzed"],
-                "landed": record["landed"],
             })
         self.send_json(200, {"ok": True, "logs": logs})
 
