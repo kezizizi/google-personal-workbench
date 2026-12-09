@@ -1,0 +1,39 @@
+"""收件箱的 HTTP 接口（WorkbenchHandler 的 mixin，ADR 0024）。
+
+GET  /api/inbox?type=&state=pending|handled
+    {"types": [{"type", "label", "count"}], "items": [{"type", "id", "state", "title", "source",
+     "candidate", "suggestion": {"action", "card_id", "reason", "similar_entries"}}]}
+POST /api/inbox/candidates
+    {"action": "confirm"|"ignore"|"restore", "items": [{"id", "expected_revision",
+     "landing": {"action": "entry"|"card"|"append", "fields", "card_id", "progress", "attachments"}}]}
+    每条候选各自一个事务，返回 {"results": [{"id", "ok", "candidate", "result" | "error", "code"}]}。
+"""
+
+from __future__ import annotations
+
+import urllib.parse
+from typing import Any, Dict
+
+import inbox
+from store import StoreError
+from store_routes import store_runtime
+
+
+class InboxRoutes:
+    def handle_inbox(self, parsed: urllib.parse.ParseResult) -> None:
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        try:
+            payload = inbox.build_queue(store_runtime(self.server), item_type=(query.get("type", [""])[0] or "").strip(),
+                                        state=(query.get("state", ["pending"])[0] or "pending").strip())
+        except StoreError as exc:
+            self.send_json(exc.status, exc.payload())
+            return
+        self.send_json(200, {"ok": True, **payload})
+
+    def handle_inbox_candidates(self, body: Dict[str, Any]) -> None:
+        try:
+            results = inbox.apply_candidates(store_runtime(self.server), body.get("action"), body.get("items"))
+        except StoreError as exc:
+            self.send_json(exc.status, exc.payload())
+            return
+        self.send_json(200, {"ok": True, "results": results})

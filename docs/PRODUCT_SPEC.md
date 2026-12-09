@@ -25,9 +25,9 @@
 | --- | --- |
 | `Action Card` | 一张带 `[背景]/[目标]/[进展]/[卡点]` 四段摘要、状态、分类、可选 `Action Graph` 的事务卡。 |
 | `Action Graph` | 附着在 `Action Card` 上的步骤有向图，步骤状态回写到卡片摘要。 |
-| `Schedule Source` | 14 天时间轴上可被 `Board Promotion` 的日程或待办来源。 |
-| `Board Promotion` | 用户明确确认后，把 `Schedule Source` 关联到 `Action Card`；关联不等于复制，也不改写源。 |
-| `Unlink Source` | 取消上版：卡片离开看板，源保留，并记录阻止其被后续合并重新上版。 |
+| `Schedule Source` | （v2 已废弃：候选在收件箱一步落地，见 ADR 0024） 14 天时间轴上可被 `Board Promotion` 的日程或待办来源。 |
+| `Board Promotion` | （v2 已废弃：候选在收件箱一步落地，见 ADR 0024） 用户明确确认后，把 `Schedule Source` 关联到 `Action Card`；关联不等于复制，也不改写源。 |
+| `Unlink Source` | （v2 已废弃：候选在收件箱一步落地，见 ADR 0024） 取消上版：卡片离开看板，源保留，并记录阻止其被后续合并重新上版。 |
 | `Data Dir` | 源码检出之外的安装隔离目录，保存运行状态、日志、凭据、配置与用户数据。 |
 | `Trusted Local` | 仅回环地址、预期 Host、同源校验，REST 写操作另需每进程 CSRF 令牌。 |
 | `Dispatch` | 把卡片的限定上下文与提示词交给已配置助手或外部运行时，并记录结果。 |

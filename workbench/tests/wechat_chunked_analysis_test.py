@@ -181,7 +181,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertEqual(analysis["failures"], [])
         self.assertEqual(self._cards(), [])
         self.assertEqual(server.load_local_schedules(), [])
-        candidates = list(import_sources.load_import_candidates().values())
+        candidates = list(store_fixtures.candidates().values())
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0]["state"], "pending")
         self.assertEqual(candidates[0]["summary"], "提交学年材料")

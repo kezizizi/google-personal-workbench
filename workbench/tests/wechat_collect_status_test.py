@@ -735,7 +735,7 @@ class CollectionStatusTests(unittest.TestCase):
         began = threading.Event()
         proceed = threading.Event()
 
-        def analyze(_text, _label, *, progress, progress_sources):
+        def analyze(_text, _label, *, progress):
             progress(1, 2, 0)
             began.set()
             self.assertTrue(proceed.wait(3))

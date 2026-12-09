@@ -252,40 +252,10 @@ def verify_local_schedules(port):
         assert {e["id"] for e in events} <= {e["id"] for e in state["calendar_events"]}
         assert state["calendar_events"][0]["description"] == "[\u80cc\u666f] Fixture background\n[\u76ee\u6807] Persist the goal"
 
-        def bind(event, kind="event"):
-            return post(projects, action="create_from_source", kind=kind,
-                        item_id=event["id"], local=True, summary=event["name"])["project"]
-
-        duplicates = list(pool.map(bind, [events[0]] * 8))
-        assert len({card["id"] for card in duplicates}) == 1
-        other = list(pool.map(bind, events[1:]))
-        assert len({card["id"] for card in [duplicates[0], *other]}) == len(events)
-    card = duplicates[0]
-    assert card["goal"] == "Persist the goal" and card["category"] == "study"
-    saved = post(projects, id=card["id"], start_at=day + "T11:00", end_at=day + "T12:00",
-                 location="Updated location", add_progress="Fixture progress")
-    try:
-        post(projects, id=card["id"], start_at=day + "T13:00", end_at=day + "T12:00",
-             location="Invalid change")
-    except urllib.error.HTTPError as exc:
-        assert exc.code == 400
-    else:
-        raise AssertionError("An end time before the start was accepted")
-    event = next(e for e in overview()["calendar_events"] if e["id"] == events[0]["id"])
-    assert event["time_label"] == "11:00" and "T12:00" in event["end_at"] and event["location"] == "Updated location"
-    post(projects, action="delete", id=card["id"])
-    event = next(e for e in overview()["calendar_events"] if e["id"] == events[0]["id"])
-    assert event["bound_project_id"] is None and event["location"] == "Updated location"
     task = post(schedules, kind="task", name="Independent task", deadline_at=day, background="Task context", goal="Task goal")["item"]
     assert next(t for t in overview()["tasks"]["items"] if t["id"] == task["id"])["notes"] == "[\u80cc\u666f] Task context\n[\u76ee\u6807] Task goal"
-    card = bind(task, "task")
-    assert card["deadline_at"] == day
-    changed = post(projects, id=card["id"], due_at=tomorrow)["project"]
-    assert changed["linked_source"]["due_at"] == changed["deadline_at"] == tomorrow
-    assert next(t for t in overview()["tasks"]["items"] if t["id"] == task["id"])["due_date"] == tomorrow
     completed = post("tasks/complete", list_id="local", task_id=task["id"])
-    assert completed["updated_projects"][0]["status"] == "done"
-    assert not post("tasks/complete", list_id="local", task_id=task["id"])["updated_projects"]
+    assert not completed["updated_projects"], completed
     assert not any(t["id"] == task["id"] for t in overview()["tasks"]["items"])
     ongoing = post(projects, action="create", name="Ongoing")["project"]
     assert ongoing["linked_source"] is None
@@ -450,17 +420,8 @@ def run(artifact):
             assert assistants == ["DeepSeek", "Codex"], assistants
             request(selected, "/api/projects/upsert", {"action": "update", "id": "ONBOARDING-SAMPLE",
                     "status": "done", "completed": ["Fixture output"]})
-            adopted = request(selected, "/api/wechat/adopt-proposals", {"proposals": [
-                {"summary": "Offline event", "kind": "event", "mode": "create",
-                 "start_at": "2030-01-02T09:00:00+08:00", "end_at": "2030-01-02T10:00:00+08:00",
-                 "source_key": "fixture:1", "candidate_revision": 0},
-            ]})
-            assert adopted["ok"] and len(adopted["adopted"]) == 1, adopted
-            source, = adopted["adopted"]
-            assert source["local"] and not adopted["created_projects"], adopted
-            overview = request(selected, "/api/overview?local_only=1")
-            assert any(event["id"] == source["id"] and event["raw_start"][:10] == "2030-01-02"
-                       for event in overview["calendar_events"]), overview["calendar_events"]
+            queue = request(selected, "/api/inbox")
+            assert queue["types"][0]["type"] == "candidate" and queue["items"] == [], queue
             request(selected, "/api/setup/complete", {})
         finally:
             stop(process, selected, root)

@@ -1,0 +1,103 @@
+"""收件箱：所有“等我处理”条目的队列（无 HTTP 依赖，ADR 0024）。
+
+队列由若干条目类型组成，每种类型提供自己的列表与确认动作。本票只实现候选卡（candidate）；
+建议、待核验进展、新会话待决等类型随各自的工单加入 `ITEM_TYPES`，筛选框架不用改。
+
+候选卡的确认一步落地：建为日程（entry）、建为行动卡（card）或追加到某张卡（append），
+由 `Store.confirm_candidate` 在一个事务里完成。系统给出的落地建议只作预选，附理由，
+用户可以改；批量确认或忽略时每条各自一个事务，逐条回报结果。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+from candidate_landing import suggest_landing
+from store import Actor, InvalidInput, Store, StoreError
+
+MAX_BATCH = 100
+HANDLED_STATES = ("applied", "ignored", "historical")
+CANDIDATE_ACTIONS = ("confirm", "ignore", "restore")
+
+# 条目类型：(id, 中文名)。新增类型时在这里登记并在 `_items_of` 里补一个分支。
+ITEM_TYPES = (("candidate", "候选卡"),)
+
+
+def _candidate_items(store: Store, state: str) -> List[Dict[str, Any]]:
+    wanted = (lambda row: row["state"] == "pending") if state == "pending" else (lambda row: row["state"] in HANDLED_STATES)
+    rows = [row for row in store.list_candidates() if wanted(row)]
+    cards = store.list_cards()
+    entries = store.list_calendar_entries() if state == "pending" else []
+    items = []
+    for row in reversed(rows):  # 新到旧
+        suggestion = suggest_landing(row, cards, entries) if state == "pending" else None
+        items.append({"type": "candidate", "id": row["id"], "state": row["state"], "title": row["summary"],
+                      "source": row["source"], "candidate": row, "suggestion": suggestion})
+    return items
+
+
+def _items_of(store: Store, item_type: str, state: str) -> List[Dict[str, Any]]:
+    if item_type == "candidate":
+        return _candidate_items(store, state)
+    return []
+
+
+def build_queue(store: Store, *, item_type: str = "", state: str = "pending") -> Dict[str, Any]:
+    """收件箱列表：每种类型的待处理数量，以及（可按类型筛选的）条目。"""
+    if state not in {"pending", "handled"}:
+        raise InvalidInput("state 必须是 pending 或 handled")
+    known = {name for name, _ in ITEM_TYPES}
+    if item_type and item_type not in known:
+        return {"types": _type_counts(store), "items": []}
+    types = [item_type] if item_type else [name for name, _ in ITEM_TYPES]
+    return {"types": _type_counts(store),
+            "items": [item for name in types for item in _items_of(store, name, state)]}
+
+
+def _type_counts(store: Store) -> List[Dict[str, Any]]:
+    return [{"type": name, "label": label, "count": len(_items_of(store, name, "pending"))}
+            for name, label in ITEM_TYPES]
+
+
+def pending_count(store: Store) -> int:
+    return sum(row["count"] for row in _type_counts(store))
+
+
+def _default_landing(store: Store, candidate_id: str) -> Dict[str, Any]:
+    """没带落地方式时采用系统建议；没有把握的条目不能批量确认。"""
+    row = store.get_candidate(candidate_id)
+    suggestion = suggest_landing(row, store.list_cards(), store.list_calendar_entries())
+    if not suggestion["action"]:
+        raise InvalidInput(suggestion["reason"] or "请先选择落地方式")
+    landing = {"action": suggestion["action"]}
+    if suggestion["action"] == "append":
+        landing["card_id"] = suggestion["card_id"]
+    return landing
+
+
+def apply_candidates(store: Store, action: str, items: Any) -> List[Dict[str, Any]]:
+    """对一批候选卡确认、忽略或恢复；每条一个事务，逐条返回 ok 或错误。"""
+    if action not in CANDIDATE_ACTIONS:
+        raise InvalidInput("操作必须是 confirm、ignore 或 restore")
+    if not isinstance(items, list) or not items or len(items) > MAX_BATCH:
+        raise InvalidInput(f"items 必须是 1 到 {MAX_BATCH} 条")
+    results: List[Dict[str, Any]] = []
+    seen = set()
+    for item in items:
+        candidate_id = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(candidate_id, str) or not candidate_id or candidate_id in seen:
+            raise InvalidInput("每条都需要不重复的候选卡 id")
+        seen.add(candidate_id)
+        expected = item.get("expected_revision")
+        try:
+            if action == "confirm":
+                landing = item.get("landing") or _default_landing(store, candidate_id)
+                candidate, result, _ = store.confirm_candidate(candidate_id, expected, landing)
+                results.append({"id": candidate_id, "ok": True, "candidate": candidate, "result": result})
+            else:
+                method = store.ignore_candidate if action == "ignore" else store.restore_candidate
+                candidate, _ = method(candidate_id, expected, Actor(source="inbox"))
+                results.append({"id": candidate_id, "ok": True, "candidate": candidate})
+        except StoreError as exc:
+            results.append({"id": candidate_id, "ok": False, "error": str(exc), "code": exc.code})
+    return results

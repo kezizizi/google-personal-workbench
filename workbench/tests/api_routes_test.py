@@ -86,8 +86,8 @@ class ApiRoutes(unittest.TestCase):
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
             "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
             "/api/migration/legacy",
-            "/api/llm/chat", "/api/wechat/analyze/start", "/api/wechat/candidates",
-            "/api/wechat/adopt-proposals", "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
+            "/api/llm/chat", "/api/wechat/analyze/start", "/api/inbox/candidates",
+            "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
             *STORE_WRITES,
         }
         state_handlers = {
@@ -95,7 +95,7 @@ class ApiRoutes(unittest.TestCase):
             "/api/attachments/upload",
             "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
             "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete",
-            "/api/wechat/adopt-proposals", "/api/wechat/candidates", *STORE_WRITES,
+            "/api/inbox/candidates", *STORE_WRITES,
         }
         routes = server.POST_ROUTES
         self.assertEqual({path for path, route in routes.items() if route.test_allowed is True}, test_allowed)

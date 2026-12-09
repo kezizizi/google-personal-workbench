@@ -45,7 +45,8 @@ from action_graph import (
 from calendar_recurrence import anchor_date, calendar_date, expand_occurrences, normalize_recurrence, occurs_on
 from collect_deadline import bounded_lock
 from config import BACKUPS_DIR, STATE_DIR, STATE_LOCK, STORE_DB, effective_time_zone, named_time_zone, workbench_now
-from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK, load_import_source_progress
+from candidate_landing import LANDING_ACTIONS, landing_defaults
+from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK
 from local_schedules import CompoundStateWriteError, _write_state_steps, normalize_local_schedule
 from storage import get_categories
 from store_db import DB_NAME, Change, Database, StoreDataError, forget, get_database
@@ -346,7 +347,8 @@ def _entry_view(raw: Dict[str, Any]) -> Dict[str, Any]:
             "card_deleted": bool(raw.get("card_deleted")),
             "revision": _revision(raw), "updated_at": str(raw.get("updated_at") or ""),
             "recurrence": raw.get("recurrence"), "recurrence_zone": raw.get("recurrence_zone"),
-            "completed_occurrence_dates": list(raw.get("completed_occurrence_dates") or [])}
+            "completed_occurrence_dates": list(raw.get("completed_occurrence_dates") or []),
+            "attachments": list(raw.get("attachments") or [])}
 
 
 def _entry_anchor(entry):
@@ -361,9 +363,15 @@ def _recurrence_zone(entry, display_zone):
 
 
 def _candidate_view(raw: Dict[str, Any]) -> Dict[str, Any]:
-    return {"id": raw["id"], **{key: str(raw.get(key) or "") for key in IMPORT_CANDIDATE_FIELDS},
+    view = {"id": raw["id"], **{key: str(raw.get(key) or "") for key in IMPORT_CANDIDATE_FIELDS},
             "state": str(raw.get("state") or "pending"), "source": str(raw.get("source") or ""),
-            "evidence": str(raw.get("evidence") or ""), "revision": _revision(raw)}
+            "evidence": str(raw.get("evidence") or ""),
+            "source_day": str(raw.get("source_day") or ""), "review_reason": str(raw.get("review_reason") or ""),
+            "attachments": [str(path) for path in raw.get("attachments") or [] if isinstance(path, str)],
+            "revision": _revision(raw)}
+    if isinstance(raw.get("result"), dict):
+        view["result"] = copy.deepcopy(raw["result"])
+    return view
 
 
 # ---------------------------------------------------------------- Store
@@ -529,24 +537,28 @@ class Store:
                 clean[field] = _text(value, field)
         return clean
 
+    def _new_card(self, doc: Dict[str, Any], clean: Dict[str, Any], now: str) -> Dict[str, Any]:
+        """按已校验的字段造一张新卡并放进 `doc`（不提交）；只能在持有 STATE_LOCK 时调用。"""
+        categories = get_categories(doc)
+        card = {"id": f"CARD-{uuid.uuid4().hex[:10]}", "category": categories[0]["id"], "status": "in_progress",
+                "background": "", "goal": "", "completed": [],
+                "created_at": now}
+        card.update({_CARD_MAP[field]: value for field, value in clean.items()})
+        store_card_graph(card, normalize_action_graph({"nodes": [], "edges": [], "updated_at": now},
+                                                      allow_empty_graph=True))
+        card.update(revision=1, updated_at=now)
+        doc["categories"] = categories
+        doc["projects"].append(card)
+        doc["updated_at"] = now
+        return card
+
     def create_card(self, fields: Any, actor: Actor) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         with STATE_LOCK:
             doc = self._db.load_projects_doc()
-            categories = get_categories(doc)
-            clean = self._clean_card_fields(fields, categories)
+            clean = self._clean_card_fields(fields, get_categories(doc))
             if not clean.get("name"):
                 raise InvalidInput("卡片名称不能为空")
-            now = self._now()
-            card = {"id": f"CARD-{uuid.uuid4().hex[:10]}", "category": categories[0]["id"], "status": "in_progress",
-                    "background": "", "goal": "", "completed": [],
-                    "created_at": now}
-            card.update({_CARD_MAP[field]: value for field, value in clean.items()})
-            store_card_graph(card, normalize_action_graph({"nodes": [], "edges": [], "updated_at": now},
-                                                          allow_empty_graph=True))
-            card.update(revision=1, updated_at=now)
-            doc["categories"] = categories
-            doc["projects"].append(card)
-            doc["updated_at"] = now
+            card = self._new_card(doc, clean, self._now())
             after = _card_view(card)
             entry = self._commit(projects=doc, entity="card", record_id=card["id"],
                                  card_id=card["id"], action="created", before=None, after=after, actor=actor,
@@ -996,16 +1008,21 @@ class Store:
             completed.discard(day.isoformat())
         item["completed_occurrence_dates"] = sorted(completed)
 
+    def _new_entry(self, fields: Any, categories, now: str) -> Dict[str, Any]:
+        """按字段造一条新日程（校验，不提交）；只能在持有 STATE_LOCK 时调用。"""
+        target = {"id": f"LS-{uuid.uuid4().hex[:10]}", "kind": "event", "created_at": now}
+        self._apply_entry_fields(target, fields, categories, self._db.card_exists)
+        target.update(revision=1, updated_at=now)
+        return target
+
     def _write_entry(self, entry_id, fields, expected_revision, actor, *, op):
         with STATE_LOCK:
             categories = self._categories()
             items = self._db.load_schedules()
             now = self._now()
             if op == "create":
-                entry_id = f"LS-{uuid.uuid4().hex[:10]}"
-                target = {"id": entry_id, "kind": "event", "created_at": now}
-                self._apply_entry_fields(target, fields, categories, self._db.card_exists)
-                target.update(revision=1, updated_at=now)
+                target = self._new_entry(fields, categories, now)
+                entry_id = target["id"]
                 items.append(target)
                 before = None
             else:
@@ -1048,10 +1065,10 @@ class Store:
 
     @staticmethod
     def _clean_candidate_fields(raw: Any) -> Dict[str, Any]:
-        fields = _fields(raw, (*IMPORT_CANDIDATE_FIELDS, "state", "evidence"))
-        clean = {key: _text(value, key) for key, value in fields.items() if key != "state"}
-        if "state" in fields:
-            clean["state"] = _choice(fields["state"], CANDIDATE_STATES, "候选卡状态")
+        fields = _fields(raw, (*IMPORT_CANDIDATE_FIELDS, "evidence", "attachments"))
+        clean = {key: _text(value, key) for key, value in fields.items() if key != "attachments"}
+        if "attachments" in fields:
+            clean["attachments"] = list(dict.fromkeys(_text_list(fields["attachments"], "附件")))
         if "kind" in clean and clean["kind"] not in {"", "event", "task", "card"}:
             raise InvalidInput("候选卡类型无效")
         return clean
@@ -1071,6 +1088,8 @@ class Store:
             else:
                 target = rows.get(candidate_id) if isinstance(rows.get(candidate_id), dict) else None
                 _expect("candidate", candidate_id, expected_revision, target, _candidate_view)
+                if op == "update" and target.get("state", "pending") != "pending":
+                    raise InvalidInput("候选卡已处理，不能再编辑")
                 before = _candidate_view(target)
             if op == "delete":
                 del rows[candidate_id]
@@ -1093,6 +1112,116 @@ class Store:
 
     def delete_candidate(self, candidate_id: str, expected_revision: Any, actor: Actor):
         return self._write_candidate(candidate_id, None, expected_revision, actor, op="delete")
+
+    # 状态只能经由确认、忽略、恢复改变（通用的 update 不接受 state）。
+
+    def _candidate_transition(self, candidate_id, expected_revision, actor, *, to_state, from_states, action):
+        with IMPORT_CANDIDATE_LOCK, STATE_LOCK:
+            rows = self._db.load_candidates()
+            target = rows.get(candidate_id) if isinstance(rows.get(candidate_id), dict) else None
+            _expect("candidate", candidate_id, expected_revision, target, _candidate_view)
+            if target.get("state", "pending") not in from_states:
+                raise InvalidInput("候选卡当前状态不支持该操作")
+            before = _candidate_view(target)
+            target.update(state=to_state, revision=_revision(target) + 1)
+            after = _candidate_view(target)
+            entry = self._commit(candidates=rows, entity="candidate", record_id=candidate_id,
+                                 card_id=target.get("target_project_id") or None, action=action,
+                                 before=before, after=after, actor=actor)
+        return after, entry
+
+    def ignore_candidate(self, candidate_id: str, expected_revision: Any, actor: Actor):
+        return self._candidate_transition(candidate_id, expected_revision, actor, to_state="ignored",
+                                          from_states=("pending",), action="ignored")
+
+    def restore_candidate(self, candidate_id: str, expected_revision: Any, actor: Actor):
+        return self._candidate_transition(candidate_id, expected_revision, actor, to_state="pending",
+                                          from_states=("ignored",), action="restored")
+
+    def confirm_candidate(self, candidate_id: str, expected_revision: Any, landing: Any):
+        """一步确认候选卡：建为日程、建为行动卡或追加到某张卡，是一个原子事务。
+
+        一个事务里完成：建卡/建日程/追加进展、候选附件挂到落地的卡或日程、候选改为已处理、
+        卡片动态（写入者是这条候选）和 store_change 事件。先校验后写，任一步失败整体回滚。
+        `landing` 是 {"action": "entry"|"card"|"append", "fields": {...}, "card_id": ..., "progress": ...}：
+        没写的字段用候选卡自己的内容。返回 (候选卡, 落地结果, 动态列表)。
+        """
+        raw = _fields(landing, ("action", "fields", "card_id", "progress", "attachments"))
+        action = _choice(raw.get("action"), LANDING_ACTIONS, "落地方式")
+        overrides = raw.get("fields")
+        if overrides is not None and not isinstance(overrides, dict):
+            raise InvalidInput("fields 必须是对象")
+        with IMPORT_CANDIDATE_LOCK, STATE_LOCK:
+            rows = self._db.load_candidates()
+            target = rows.get(candidate_id) if isinstance(rows.get(candidate_id), dict) else None
+            _expect("candidate", candidate_id, expected_revision, target, _candidate_view)
+            if target.get("state", "pending") != "pending":
+                raise InvalidInput("候选卡已处理")
+            doc = self._db.load_projects_doc()
+            categories = get_categories(doc)
+            category_ids = [category["id"] for category in categories]
+            defaults = landing_defaults(target, action, category_ids)
+            attachments = list(dict.fromkeys(
+                _text_list(raw["attachments"], "附件") if "attachments" in raw else
+                [path for path in target.get("attachments") or [] if isinstance(path, str)]))
+            now = self._now()
+            actor = Actor(kind="candidate", candidate_id=candidate_id, source="inbox",
+                          name=_text(target.get("summary"), "摘要", limit=_SHORT_LIMIT))
+            origin = {"candidate_id": candidate_id, "candidate_source": str(target.get("source") or ""),
+                      "evidence": str(target.get("evidence") or "")[:2000]}
+            projects = schedules = None
+            entries: List[Dict[str, Any]] = []
+            if action == "card":
+                clean = self._clean_card_fields({**defaults, **(overrides or {})}, categories)
+                if not clean.get("name"):
+                    raise InvalidInput("卡片名称不能为空")
+                card = self._new_card(doc, clean, now)
+                if attachments:
+                    card["attachments"] = list(attachments)
+                projects, card_id = doc, card["id"]
+                result = {"kind": "card", "id": card_id, "card_id": card_id}
+                entries.append(self._entry(entity="card", record_id=card_id, card_id=card_id, action="created",
+                                           before=None, after=_card_view(card), actor=actor, extra=origin))
+            elif action == "append":
+                card_id = _text(raw.get("card_id"), "目标行动卡", limit=_SHORT_LIMIT)
+                card = self._find_card(doc, card_id) if card_id else None
+                if card is None:
+                    raise InvalidInput("请选择要追加到的行动卡")
+                if card.get("status") in {"done", "archived", "deprecated"}:
+                    raise InvalidInput("目标行动卡已结束，不能追加进展")
+                progress = _text(raw.get("progress", defaults["progress"]), "进展")
+                if not progress:
+                    raise InvalidInput("请填写要追加的进展")
+                before_view = _card_view(card)
+                card.setdefault("completed", []).append(f"{self.clock():%m-%d %H:%M} {progress}")
+                known = card.setdefault("attachments", [])
+                known.extend(path for path in attachments if path not in known)
+                card.update(revision=_revision(card) + 1, updated_at=now)
+                doc["updated_at"] = now
+                projects = doc
+                result = {"kind": "append", "id": card_id, "card_id": card_id}
+                entries.append(self._entry(entity="card", record_id=card_id, card_id=card_id, action="updated",
+                                           before=before_view, after=_card_view(card), actor=actor, extra=origin))
+            else:
+                schedules = self._db.load_schedules()
+                entry_fields = {**defaults, **(overrides or {})}
+                created = self._new_entry(entry_fields, categories, now)
+                if attachments:
+                    created["attachments"] = list(attachments)
+                schedules.append(created)
+                card_id = created.get("card_id") or None
+                result = {"kind": "entry", "id": created["id"], "card_id": card_id or ""}
+                entries.append(self._entry(entity="calendar_entry", record_id=created["id"], card_id=card_id,
+                                           action="created", before=None, after=_entry_view(created),
+                                           actor=actor, extra=origin))
+            before_candidate = _candidate_view(target)
+            target.update(state="applied", result=result, revision=_revision(target) + 1)
+            target.setdefault("history", []).append({"action": action, "id": result["id"], "at": now})
+            entries.append(self._entry(entity="candidate", record_id=candidate_id, card_id=card_id or None,
+                                       action="confirmed", before=before_candidate, after=_candidate_view(target),
+                                       actor=actor, extra={"landing": action}))
+            self._apply(projects, schedules, rows, (), lambda changes: entries, assign_revisions=False)
+        return _candidate_view(target), result, entries
 
     # ------------------------------------------------------------ 迁移期模块的文档访问
     #
@@ -1371,9 +1500,6 @@ class CardWorkspaceEdit:
             self._calendar_entries = self._store._db.load_schedules()
             self._previous_entries = copy.deepcopy(self._calendar_entries)
         return self._calendar_entries
-
-    def source_progress(self):
-        return load_import_source_progress()
 
     def insert_card(self, card: Dict[str, Any]) -> None:
         self.cards.insert(0, card)

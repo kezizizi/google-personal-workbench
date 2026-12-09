@@ -72,27 +72,21 @@ export type ImportCandidate = {
   id: string; state: string; revision: number; summary: string; source: string; evidence: string;
   kind: string; mode: string; category: string; target_project_id: string; background: string;
   goal: string; start_at: string; end_at: string; due_at: string; location: string;
-  target_source_id?: string;
-  source_day?: string;
-  review_reason?: string;
-  date_type?: "all" | "timed";
-  date_from_message?: boolean;
-  needs_due_confirmation?: boolean;
-  applying?: boolean;
-  applying_action?: string;
-  legacy_review?: boolean;
-  withdraw_pending?: boolean;
-  matches?: Match[];
-  result?: { id: string; kind: string; source_kind?: string; local?: boolean; existing?: string };
+  source_day?: string; review_reason?: string; attachments: string[];
+  result?: { kind: LandingAction; id: string; card_id: string };
 };
 
-export type ProgressSource = { key: string; id: string; summary: string; kind: string; date: string };
-
-export type Match = { id: string; summary: string; start_at: string; end_at: string; due_at: string; location: string };
-
-
-
-export type Outcome = { id: string; candidate?: ImportCandidate; error?: string; matches?: Match[]; withdraw_pending?: boolean };
+export type LandingAction = "entry" | "card" | "append";
+export type Suggestion = { action: LandingAction | ""; card_id: string; reason: string;
+  similar_entries: { id: string; title: string; when: string }[] };
+export type InboxItem = { type: string; id: string; state: string; title: string; source: string;
+  candidate: ImportCandidate; suggestion: Suggestion | null };
+export type InboxTypeCount = { type: string; label: string; count: number };
+export type Landing = { action: LandingAction; card_id?: string; progress?: string; attachments?: string[];
+  fields?: Record<string, string> };
+export type InboxAction = { id: string; expected_revision: number; landing?: Landing };
+export type InboxResult = { id: string; ok: boolean; error?: string; candidate?: ImportCandidate;
+  result?: { kind: LandingAction; id: string; card_id: string } };
 
 export type Proposal = { summary?: string; name?: string; title?: string; goal?: string; kind?: string; project_id?: string };
 
@@ -166,7 +160,7 @@ type EditableProject = Pick<Project, "name" | "category" | "status" | "backgroun
 export type ProjectUpdate =
   | { action: "create"; id: string; name: string; category: string; status: string; goal: string }
   | ({ action: "update"; id: string } & Partial<EditableProject>)
-  | { action: "delete"; id: string }
+  | { action: "delete"; id: string };
 
 export type ScheduleValues = { kind: "event" | "task"; name: string; category: string; location: string;
   start_at: string; end_at: string; deadline_at: string; background: string };

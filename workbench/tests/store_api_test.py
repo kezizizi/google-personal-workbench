@@ -470,11 +470,14 @@ class StoreApiTests(unittest.TestCase):
         self.assertEqual(status, 200, created)
         candidate = created["item"]
         self.assertEqual((candidate["state"], candidate["source"], candidate["revision"]), ("pending", "manual", 1))
-        status, ignored = write("candidates", op="update", id=candidate["id"], expected_revision=1,
-                                fields={"state": "ignored"})
-        self.assertEqual(status, 200, ignored)
+        status, refused = write("candidates", op="update", id=candidate["id"], expected_revision=1,
+                                fields={"state": "applied"})  # 状态只能经确认、忽略、恢复改变
+        self.assertEqual(status, 400, refused)
+        status, edited = write("candidates", op="update", id=candidate["id"], expected_revision=1,
+                               fields={"summary": "下周交季度报告"})
+        self.assertEqual(status, 200, edited)
         status, stale = write("candidates", op="update", id=candidate["id"], expected_revision=1,
-                              fields={"state": "pending"})
+                              fields={"summary": "过期的修改"})
         self.assert_conflict(status, stale, 2)
         status, deleted = write("candidates", op="delete", id=candidate["id"], expected_revision=2)
         self.assertEqual(status, 200, deleted)

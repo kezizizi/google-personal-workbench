@@ -107,7 +107,7 @@ class NoAutoApplyTests(unittest.TestCase):
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0]["completed"], [])
         self.assertEqual(local_schedules.load_local_schedules(), [])
-        candidates = list(import_sources.load_import_candidates().values())
+        candidates = list(store_fixtures.candidates().values())
         self.assertEqual(len(candidates), 2)
         self.assertTrue(all(row["state"] == "pending" for row in candidates))
         self.assertFalse((config.WECHAT_DIR / f"{RUN_STAMP}_wechat_raw_auto_apply.json").exists())

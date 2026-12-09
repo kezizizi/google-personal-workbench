@@ -7,7 +7,6 @@ import workbench_runtime
 from agent_catalog import assistant_to_agent_map, catalog_for_client
 from config import ALLOWED_AGENTS, BRIEFS_DIR, TEST_MODE, WECHAT_DIR, effective_time_zone, workbench_now
 from dispatch_adapters import get_adapters_snapshot
-from import_sources import import_source_key, load_import_source_progress
 from llm_service import effective_model_label
 from local_schedules import inject_local_schedules
 from onboarding import settings as onboarding_settings
@@ -43,16 +42,9 @@ def build_overview():
             bound_map[(source["kind"], source["item_id"])] = card["id"]
 
     preferences = onboarding_settings()
-    source_progress = {}
-    for entry in load_import_source_progress().values():
-        if entry.get("locally_applied") or not entry.get("sync_state"):
-            source_progress.setdefault(entry["source_id"], []).append(entry["line"])
     for kind, items in (("event", events), ("task", tasks_data.get("items", []))):
         for item in items:
             item["bound_project_id"] = bound_map.get((kind, item["id"]))
-            key = import_source_key(kind, item["id"])
-            if key in source_progress and not item["bound_project_id"]:
-                item["import_progress"] = source_progress[key]
 
     assistant_map = assistant_to_agent_map()
     assistant_agents = list(dict.fromkeys(
