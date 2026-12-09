@@ -1,5 +1,5 @@
 ---
-status: proposed (v2; accepted once the v2 spec is approved)
+status: accepted
 ---
 
 # 23. One Workbench Tool surface for the Built-in Assistant and MCP

@@ -60,7 +60,6 @@
 !/marketing/
 /marketing/*
 !/marketing/README.md
-!/marketing/record_demo.py
 !/marketing/landing/
 /marketing/landing/*
 !/marketing/landing/index.html

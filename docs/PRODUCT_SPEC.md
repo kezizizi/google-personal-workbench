@@ -1,6 +1,6 @@
 # PRODUCT_SPEC：单一 Public 内核与本地离线闭环
 
-- **状态**：已拍板（Phase 1 规格落盘）
+- **状态**：已拍板（Phase 1 规格落盘）。v2.0 的变化（本地 SQLite 存储、移除 Google 同步、内置日历、单一收件箱、一次性导入）以 ADR 0020–0029 与第 4 节为准；本文其余部分与之冲突处，以 ADR 为准。
 - **适用对象**：Phase 2 后端与前端实现会话
 - **基线**：`main`（本文落盘时的提交）
 - **Supersedes**：`Profile` 的 `private` / `portable` 双档定义；本规格生效后，`Profile` 仅保留单一 `public` 语义。
@@ -25,9 +25,11 @@
 | --- | --- |
 | `Action Card` | 一张带 `[背景]/[目标]/[进展]/[卡点]` 四段摘要、状态、分类、可选 `Action Graph` 的事务卡。 |
 | `Action Graph` | 附着在 `Action Card` 上的步骤有向图，步骤状态回写到卡片摘要。 |
-| `Schedule Source` | （v2 已废弃：候选在收件箱一步落地，见 ADR 0024） 14 天时间轴上可被 `Board Promotion` 的日程或待办来源。 |
-| `Board Promotion` | （v2 已废弃：候选在收件箱一步落地，见 ADR 0024） 用户明确确认后，把 `Schedule Source` 关联到 `Action Card`；关联不等于复制，也不改写源。 |
-| `Unlink Source` | （v2 已废弃：候选在收件箱一步落地，见 ADR 0024） 取消上版：卡片离开看板，源保留，并记录阻止其被后续合并重新上版。 |
+| `Calendar Entry` | 内置日历里的日程：有起止时间或全天的活动，或带可选截止日的待办；分类即日历（ADR 0021）。 |
+| `Inbox` | 唯一的待确认队列；候选在这里一步确认为日程、行动卡或追加到已有卡（ADR 0024）。 |
+| `Store` | 唯一的数据模块，底层是 `Data Dir` 里的 SQLite 数据库（ADR 0020）。 |
+| `One-time Google Import` | 首次启动 v2 时，用升级前保存的授权只读复制 Google 日历与任务；不写 Google，下个版本删除。 |
+| `Schedule Source` / `Board Promotion` / `Unlink Source` | 已废弃：v1 的 Google 合并与上版概念，随 Google 同步一并删除（ADR 0021、0024）。 |
 | `Data Dir` | 源码检出之外的安装隔离目录，保存运行状态、日志、凭据、配置与用户数据。 |
 | `Trusted Local` | 仅回环地址、预期 Host、同源校验，REST 写操作另需每进程 CSRF 令牌。 |
 | `Dispatch` | 把卡片的限定上下文与提示词交给已配置助手或外部运行时，并记录结果。 |
@@ -76,7 +78,7 @@
 ### 3.2 功能由配置启用
 
 - **微信采集**：仅当 `wechat.enabled=true` 且 `cli_path` 可执行时才出现在 UI、定时任务与 API 中；否则所有入口显示“未启用”，不探测、不启动子进程。
-- **个人日程**：本地日程永远可用，不依赖 Google。
+- **个人日程**：内置日历永远可用，不依赖 Google。
 - **本机工具链**：终端、Agent CLI、技能目录从 `tools.json` + `Agent Catalog` 解析；未配置时给出可操作的空状态，不猜测开发者机器路径。
 - **模型**：`Built-in Assistant` 与简报生成使用配置的模型；未配置时走 `Context Fallback` 或确定性本地模板，不静默使用环境中的私人密钥。
 
@@ -94,11 +96,19 @@
 
 ---
 
-## 4. 本地日程与一次性导入
+## 4. 本地存储、内置日历与一次性导入
 
-当前工作台在本机读写活动、待办、行动卡、简报、归档和附件。概览读取本地状态。
+v2.0 把卡片、步骤图、分类、日程、候选卡和卡片动态存进 `Data Dir` 里的单个 SQLite 数据库 `workbench.db`（ADR 0020）；简报、归档、附件登记和配置仍是文件。没有 Google 同步：日程、待办由内置日历拥有，分类就是日历，重复规则只支持每天、每周指定星期、每月指定日（ADR 0021）。待确认的东西只有一个收件箱（ADR 0024）。
 
-升级前保存了 Google 凭据时，可以一次性读取 Calendar 和 Tasks，将数据导入本地日程。设置的「旧数据迁移」保留重试入口及最近一次报告。导入器发起的日历和任务请求均为 GET。详见 [ADR-0021](adr/0021-remove-google-integration-and-build-in-calendar.md)。
+**首次启动 v2** 依次执行：
+
+1. 旧 `01_state/` 里的 JSON 文件整体校验后在单个事务里迁入数据库，原文件移入 `backups/legacy-<时间戳>/`；任何一份损坏则拒绝启动，原文件不动。
+2. 同一步里，先把旧 Google 绑定（日程的远端标识、卡片 `linked_source` 的来源标识）记入数据库，再清除 Google 同步遗留字段（卡片的 `drive_conflicts`、`attachment_bindings`、`deleted_projects` 墓碑；`linked_source` 下的待推送、冲突、同步时间等；日程的 `remote_primary`、`pending_push`、`remote_conflict`、`google_write`、`google_retryable`）。`linked_source` 的来源标识与本地关联保留。
+3. 启动完成后，如果升级前保存过 Google 授权，在后台只读导入一次日历和任务（每个 Google 日历或任务列表一个分类），已有旧绑定的条目不重复导入。没有授权则跳过并记录；导入失败不阻止启动。自动导入只发生一次，之后只能在设置的「旧数据迁移」里手动重新导入并查看最近一次报告。
+
+导入器发起的日历和任务请求均为 GET，不向 Google 写入任何内容；它是 v2 里仅存的 Google 代码，下个版本删除。详见 [ADR-0021](adr/0021-remove-google-integration-and-build-in-calendar.md)。
+
+派单在 v2.0 保留 Orca 派单与卡内无界面会话；ADR 0022 的内置执行器（Built-in Runner）属于 v2.1，不在 v2.0 内。
 
 ## 5. 核心工作流
 
@@ -238,8 +248,9 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 
 ### C. 本地日程与导入
 
-- 本地日程可创建、编辑、删除和完成。简报读取本地日程与待办。
-- 设置和全局导航仅保留一次性导入的 Google 入口。重试使用升级前保存的凭据并更新报告。
+- 日历条目可创建、编辑、删除和完成。简报读取本地日程与待办。
+- 首次启动迁移旧 JSON 后自动执行一次后台 Google 只读导入；之后只有设置的「旧数据迁移」保留一次性导入的 Google 入口（重试并更新报告），全局导航没有任何 Google 入口。
+- 重复启动不会再次迁移、清理或自动导入；旧绑定的条目不会被重复导入。
 
 ### F. 核心工作流
 
@@ -269,7 +280,7 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 ## 10. Phase 2 实施顺序（供新 worktree 会话）
 
 1. **配置内核**：新增统一配置加载与 schema；空模板；移除运行期档位分支；迁移器。
-2. **本地日程闭环**：`local_schedules.json` CRUD、卡片绑定、简报与一次性导入。
+2. **本地日程闭环**：日程 CRUD、卡片关联、简报与一次性导入（v2 起存于 SQLite，见第 4 节）。
 3. **隐私清理**：个人串替换为配置；`00_profile/` 与真实配置迁出源码树；打包 allowlist 与测试夹具清理。
 4. **回归**：按第 6.2 / 6.3 节补齐并跑通；更新 `README.md`、`GLOSSARY.md` 中已过时的 `Profile` 定义。
 

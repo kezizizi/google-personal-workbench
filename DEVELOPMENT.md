@@ -100,7 +100,7 @@
 | 导入 | `import_sources.py` | 候选卡登记与重复合并（粘贴/微信分析共用） |
 | 收件箱 | `inbox.py`、`inbox_routes.py`、`candidate_landing.py` | 条目类型登记与队列（`ITEM_TYPES`，本期只有候选卡）、批量确认/忽略、落地默认值与预选建议；落地本身是 `Store.confirm_candidate` |
 | 附件 | `attachments.py` | 原路径零拷贝登记与挂卡台账 |
-| 一次性导入 | `google_import.py`、`google_oauth.py` | 读取升级前保存的凭据，以只读方式导入日历和任务 |
+| 一次性导入 | `google_cutover.py`、`google_import.py`、`google_oauth.py` | 首次启动：捕获旧绑定、清理遗留字段、后台只读导入日历和任务 |
 | 微信 | `wechat_collect_runtime.py`、`wechat_jobs.py`、`wechat_pipeline.py`、`wechat_archive.py`、`wechat_rules.py`、`wechat_collect_query.py`、`wechat_diagnostics.py`、`collect_deadline.py` | 采集轮次与阶段、任务回执、归档、分析、会话规则 |
 | 派单 | `dispatch_routes.py`、`session_manager.py`、`session_process.py`、`session_process_identity.py`、`process_tree.py`、`execution_directory.py`、`dispatch_coordination.py`、`dispatch_history.py`、`dispatch_prompt.py`、`dispatch_adapters.py`、`orca_dispatch.py`、`ws_protocol.py`、`workbench_mcp.py` | 无界面会话、卡内编排、进程树、Orca 派单、MCP |
 | 助手 | `assistant_chat.py`、`llm_service.py`、`llm_protocol.py`、`assistant_accounts.py`、`endpoint_profiles.py`、`antigravity_credentials.py` | 内置助手会话与工具、LLM 统一入口、账号与端点档案 |
@@ -242,9 +242,18 @@ python workbench\tests\release_acceptance_test.py .\dist\source.zip
 
 编译包用 `build_compiled_release.ps1 -Packager PyInstaller|Nuitka`。安装、升级、回滚、更新的用户侧说明见 [RELEASE_README.md](RELEASE_README.md)。
 
-## v2 Google 一次性导入接入（#51）
+## v2 首次启动的 Google 切换（#51）
 
-在 v1 绑定字段仍可读取时调用 `legacy_google_bindings(legacy_store)`。核心数据迁移完成、新 Store 可写后，在启动的数据迁移流程中调用 `run_saved_google_import(store, data_dir, progress=callback, legacy_bindings=bindings)`。这会读取已保存的授权，并把旧绑定及上次报告写入 Data Dir，供设置页重试。若新版 Store 移除了旧版读取方法，设置重试传 `legacy_bindings=()` 即可使用已保存的旧绑定。Google 授权及读取错误在报告的 `errors` 中。迁移调用方还应单独处理导入状态文件读写失败，并继续启动。
+接线在 `google_cutover.py`，状态在数据库 `meta` 的 `google_cutover`（`state`：`pending` 待自动导入 / `imported` / `failed` / `skipped` 无授权 / `not_applicable` 全新安装；`bindings` 旧绑定）。顺序固定：
+
+1. `Store` 打开数据库时先跑 `store_migration.prepare`（旧 JSON 迁入）。
+2. 紧接着 `google_cutover.prepare(database, now)`，在**同一个事务**里：用 `legacy_google_bindings` 从迁移后的记录捕获旧绑定（日程 `remote`、卡片 `linked_source` 的 `kind/container_id/item_id`）写进 meta，再清除遗留字段。meta 记号存在后不再执行，所以重复启动幂等；任何一步失败整体回滚，下次启动重来。已有 `legacy_migration` 记号而没有 `google_cutover` 的库（迁移后、切换前就退出）同样按此处理。
+3. `server.main` 在备份调度之后调用 `google_cutover.start_pending_import(store, DATA_DIR)`，经 Runtime 起后台线程执行 `run_pending_import`：只在 `state=pending` 时执行；没有已保存的授权（或测试实例）记为 `skipped` 并写日志；否则调用 `run_saved_google_import(..., legacy_bindings=<meta 里的绑定>)`，结果记为 `imported`（无错误）或 `failed`。任何异常都只记录，不抛到启动流程。自动导入只尝试一次，`failed` 与 `skipped` 都不会在下次启动自动重来。
+4. 设置页 `POST /api/settings/google-import` 随时可手动重试，传入 meta 里的绑定，去重依据不丢；`GET /api/setup`、`GET /api/settings` 返回上次报告（`google_import.json`）。
+
+**清理的字段**（清理前确认全仓库没有任何代码读取；不递增 `revision`、不写动态）：卡片 `drive_conflicts`、`attachment_bindings`；看板级 `deleted_projects`（存在 `meta.board` 里，没有单独的表）；`linked_source` 下的 `pending_fields`、`write_conflicts`、`write_error`、`last_synced_at`、`remote_completed`、`reopen_remote_pending`、`calendar_event_deleted`、`source_deleted`、`attachment_bindings`；日程的 `remote_primary`、`pending_push`、`remote_conflict`、`google_write`、`google_retryable`。`linked_source` 的身份与本地关联、日程的 `remote` 标识保留，去重用。
+
+测试：`workbench/tests/google_cutover_test.py`，夹具 `fixtures/legacy_google_data_dir`，用假的 Google 客户端，不连接 Google。
 
 独立入口为 `import_google(store, client, progress=None, *, legacy_bindings=None)`。客户端提供 `list_items(service, path, params=None)`，回调收到每个来源处理后的报告。导入使用 Store 的分类、日程与动态接口。重试从创建动态中的来源标识识别已导入的记录。OAuth 刷新向令牌端点提交授权请求，Calendar 和 Tasks 数据请求全部为 GET。
 

@@ -1,5 +1,5 @@
 ---
-status: proposed (v2; accepted once the v2 spec is approved)
+status: accepted
 ---
 
 # 20. Local SQLite store with a single writer; no cloud backend, no desktop shell

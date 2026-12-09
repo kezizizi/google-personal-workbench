@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import card_verification
 import store_backup
+import google_cutover
 import store_migration
 import workbench_runtime
 from action_graph import (
@@ -409,6 +410,14 @@ class Store:
 
     def _bootstrap(self, database: Database) -> None:
         store_migration.prepare(database, self.state_dir, self.backup_root, self.clock())
+        google_cutover.prepare(database, self.clock())
+
+    def google_cutover(self) -> Optional[Dict[str, Any]]:
+        """v2 首次启动的 Google 切换状态（见 google_cutover.py）。"""
+        return self._db.meta(google_cutover.META_KEY)
+
+    def set_google_cutover(self, state: Dict[str, Any]) -> None:
+        self._db.set_meta(google_cutover.META_KEY, state)
 
     def _now(self) -> str:
         return self.clock().isoformat(timespec="seconds")

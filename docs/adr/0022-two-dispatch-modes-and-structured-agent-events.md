@@ -1,5 +1,5 @@
 ---
-status: proposed (v2; accepted once the v2 spec is approved)
+status: accepted
 ---
 
 # 22. Exactly two dispatch modes, structured agent events, no terminal view

@@ -1,5 +1,5 @@
 ---
-status: proposed (v2; accepted once the v2 spec is approved)
+status: accepted
 ---
 
 # 25. The Dispatch Brief is assembled by the workbench; the model only fills named fields

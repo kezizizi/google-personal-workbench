@@ -4,9 +4,9 @@
 
 ## 一次性导入
 
-v2 的一次性导入使用升级前保存的凭据，从 Google Calendar 和 Google Tasks 读取日历、活动与任务。导入内容和最近一次报告保存在本机。凭据用于向 Google 换取访问令牌，日历和任务请求均为只读。你可以在 Google 账号的第三方应用权限页面撤销授权。
+v2 没有 Google 同步，数据保存在本机的 SQLite 数据库和文件里。首次启动 v2 时，如果升级前保存过 Google 授权，工作台会在后台自动执行一次一次性导入，使用升级前保存的凭据，从 Google Calendar 和 Google Tasks 读取日历、活动与任务；没有授权就不会连接 Google。之后只有你在设置里手动点击才会再次导入。导入内容和最近一次报告保存在本机。凭据用于向 Google 换取访问令牌，日历和任务请求均为只读。你可以在 Google 账号的第三方应用权限页面撤销授权。
 
-旧版本已保存的云盘文件由你的 Google 账号管理。
+工作台不向 Google 写入任何内容，也不再读写云盘；旧版本已保存的云盘文件由你的 Google 账号管理。导入器在 v2.0 之后的版本中删除。
 
 ## 模型请求
 
@@ -19,6 +19,6 @@ v2 的一次性导入使用升级前保存的凭据，从 Google Calendar 和 Go
 ## English summary
 
 
-Personal Workbench runs on your computer and stores its data, configuration and WeChat archives locally. The one-time Google import reads Calendar and Tasks using credentials saved before the upgrade. Imported records and the latest report are stored locally. You can revoke access in your Google Account settings.
+Personal Workbench runs on your computer and stores its data, configuration and WeChat archives locally. v2 has no Google sync. On its first start, and only if credentials were saved before the upgrade, it runs a one-time, read-only import of Calendar and Tasks in the background using those credentials; without them it never contacts Google, and afterwards it imports again only when you click the button in Settings. Imported records and the latest report are stored locally. You can revoke access in your Google Account settings.
 
 When you use model features, the information required for the request is sent to your configured model provider. This includes eligible WeChat conversation content when analysis is enabled. Archive-only conversations stay on your computer. [Contact the project](https://github.com/kezizizi/google-personal-workbench/issues)

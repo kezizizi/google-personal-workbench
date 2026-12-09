@@ -1,5 +1,5 @@
 ---
-status: proposed (v2; accepted once the v2 spec is approved)
+status: accepted
 ---
 
 # 28. Local Antigravity, Codex and Claude Code subscriptions can power the workbench's own model work

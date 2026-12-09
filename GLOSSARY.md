@@ -33,7 +33,7 @@ An Event with a time span or a whole day, or a To-do with an optional due date, 
 _Avoid_: Schedule Source, pending schedule, reminder
 
 **One-time Google Import**:
-A read-only copy of Google calendars and task lists into Calendar Entries using authorization saved before the upgrade. The import report records what was copied, skipped or could not be read.
+A read-only copy of Google calendars and task lists into Calendar Entries using authorization saved before the upgrade. It runs automatically once, in the background, on the first start of v2 after the data migration (skipped without a saved authorization, never blocking startup), skips items already bound in v1, and can be re-run from Settings. The import report records what was copied, skipped or could not be read.
 
 **Calendar Occurrence**:
 A dated instance of a repeating Calendar Entry, identified by the entry ID and the date in the series time zone. Each To-do occurrence has its own completion state.
@@ -136,7 +136,7 @@ _Avoid_: Original Dispatch Prompt, task package
 The step before generating a Dispatch Prompt that asks the user for what the brief cannot do without, at minimum a goal and Completion Criteria.
 
 **Built-in Runner** (内置执行器):
-The Dispatch mode that needs nothing installed besides the assistants themselves: the workbench starts them headless and follows their Agent Events.
+The Dispatch mode that needs nothing installed besides the assistants themselves: the workbench starts them headless and follows their Agent Events. Planned for v2.1; v2.0 keeps Orca Dispatch and card-level headless conversations.
 _Avoid_: Local CLI channel, terminal session
 
 **Agent Event**:

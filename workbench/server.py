@@ -76,6 +76,7 @@ from assistant_routes import AssistantRoutes  # noqa: E402
 from card_dispatch_routes import CardDispatchRoutes  # noqa: E402
 from attachment_routes import AttachmentRoutes  # noqa: E402
 from settings_routes import SettingsRoutes  # noqa: E402
+import google_cutover  # noqa: E402
 from store import default_store  # noqa: E402
 from store_db import StoreDataError  # noqa: E402
 from store_routes import COLLECTIONS as STORE_COLLECTIONS, StoreRoutes  # noqa: E402
@@ -564,6 +565,7 @@ def main() -> None:
         except (OSError, StoreDataError):
             LOGGER.exception("Could not migrate legacy local schedules")
         store.start_daily_backups()
+        google_cutover.start_pending_import(store, DATA_DIR)  # 后台一次性只读导入；失败只记录，不影响启动
         proxy_used = None if TEST_MODE else ensure_proxy_env()
         msg = (
             f"Personal Workbench running at http://{host}:{PORT}/ "

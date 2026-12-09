@@ -1,5 +1,5 @@
 ---
-status: proposed (v2; accepted once the v2 spec is approved)
+status: accepted
 ---
 
 # 27. The Built-in Assistant proposes; what it learns is visible, editable rules
