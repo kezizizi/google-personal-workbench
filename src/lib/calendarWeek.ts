@@ -19,6 +19,8 @@ export interface CalendarEntry {
   location: string;
   notes: string;
   status: "open" | "done" | "archived";
+  card_id?: string;
+  card_deleted?: boolean;
   recurrence?: Recurrence | null;
   occurrence_id?: string;
   occurrence_date?: string;
@@ -26,7 +28,7 @@ export interface CalendarEntry {
 }
 
 type CalendarFields = Partial<Pick<CalendarEntry,
-  "kind" | "title" | "category" | "start_at" | "end_at" | "due_at" | "location" | "notes" | "status" | "recurrence">>
+  "kind" | "title" | "category" | "start_at" | "end_at" | "due_at" | "location" | "notes" | "status" | "recurrence" | "card_id">>
   & { occurrence_completion?: { date: string; done: boolean } };
 type Revision = { id: string; expected_revision: number };
 export type CalendarWrite =

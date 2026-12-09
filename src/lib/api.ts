@@ -77,6 +77,8 @@ const sessionPath = (id: string, action: string) => `/api/sessions/${encodeURICo
 
 export const api = {
   calendarEntries: (signal?: AbortSignal) => apiGet<{ items: CalendarEntry[] }>("/api/store/calendar-entries", signal),
+  cardCalendarEntries: (cardId: string, signal?: AbortSignal) =>
+    apiGet<{ items: CalendarEntry[] }>(`/api/store/calendar-entries?${new URLSearchParams({ card_id: cardId })}`, signal),
   calendarOccurrences: (start: string, end: string, signal?: AbortSignal) =>
     apiGet<{ items: CalendarEntry[] }>(`/api/store/calendar-entries?${new URLSearchParams({ start, end })}`, signal),
   calendarEntry: (id: string, signal?: AbortSignal) =>

@@ -172,6 +172,8 @@ export function App() {
     if (!overview) return null;
     if (cardId) return card ? <CardWorkspace key={card.id} card={card} overview={overview} sessions={sessions} openDesk={openDesk}
       selectedAssistantKeys={setup?.settings.tools} dispatchFirst={route.region === "board" && route.dispatch}
+      calendarRevision={data.calendarRevision}
+      openCalendarEntry={entryId => { setLocatedSource(entryId); go(routeHash({ region: "calendar" })); }}
       refresh={refresh} refreshDispatch={refreshDispatch} close={() => go("#/")} pinned={pins.includes(card.id)}
       pinDisabled={pins.length >= 3 || closedStates.includes(card.status)}
       onPin={checked => setPins(checked ? [...pins, card.id] : pins.filter(id => id !== card.id))} />
@@ -195,9 +197,9 @@ export function App() {
           pin={pinCard} unpin={unpinCard} complete={card => void completeCard(card)}
           newCard={() => openCreate("card")} activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} />
       </div>;
-      case "calendar": return <CalendarWeek categories={overview.categories} zone={overview.time_zone}
+      case "calendar": return <CalendarWeek categories={overview.categories} cards={overview.projects} zone={overview.time_zone}
         revision={data.calendarRevision} creating={creatingEntry} closeCreate={() => setCreatingEntry(false)}
-        locate={locatedSource} clearLocation={() => setLocatedSource("")} />;
+        locate={locatedSource} clearLocation={() => setLocatedSource("")} openCard={id => openCard(id)} />;
       case "inbox": return <div className="grid items-start gap-5 lg:grid-cols-aside">
         <section className="surface-panel grid min-w-0 gap-4" aria-label="候选卡" id="inbox-candidates">
           <h2 className="section-title">待确认候选{overview.candidate_count ? ` · ${overview.candidate_count}` : ""}</h2>
