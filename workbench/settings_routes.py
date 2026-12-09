@@ -40,14 +40,19 @@ from onboarding import (
     status as onboarding_status,
 )
 from google_oauth import begin as begin_google, finish as finish_google
+from google_import import last_google_import, run_saved_google_import
 from remote_refresh import drive_status_row, google_status_row
+from store import default_store
 
 
 class SettingsRoutes:
     """WorkbenchHandler 的路由处理方法：只做参数解析与响应。"""
 
     def handle_setup_status(self) -> None:
-        self.send_json(200, onboarding_status())
+        self.send_json(200, {**onboarding_status(), "google_import": last_google_import(DATA_DIR)})
+
+    def handle_google_import(self) -> None:
+        self.send_json(200, run_saved_google_import(default_store(), DATA_DIR))
 
     def handle_google_callback(self, parsed) -> None:
         connected = finish_google(urllib.parse.parse_qs(parsed.query))
