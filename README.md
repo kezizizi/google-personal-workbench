@@ -15,15 +15,13 @@ The interface is a single React app (`src/`), built into `workbench/static/dist`
 
 ## Configuration
 
-Create configuration under `<Data Dir>/config/`: `workbench.json`, `google.json`, `wechat.json`, `tools.json`, and `memory.md`. The repository provides neutral templates:
+Create configuration under `<Data Dir>/config/`: `workbench.json`, `wechat.json`, `tools.json`, and `memory.md`. The repository provides neutral templates:
 
 - `workbench.example.json`
-- `google.example.json`
 - `wechat.example.json`
 - `tools.example.json`
-- `google_config.example.json` for importing legacy Google container mappings
 
-Google and Drive are off by default. Local schedules, cards, and briefs remain available offline. Turning Google back on does not upload or pull existing data; use the manual sync preview and confirmation flow.
+Schedules, cards, and briefs are stored locally. When upgrading, Settings → Legacy Migration can retry a one-time, read-only import of Google Calendar and Tasks using previously saved authorization.
 
 ## Docs
 

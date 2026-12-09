@@ -1,4 +1,4 @@
-import type { ImportCandidate, ProgressSource, RemoteTargets } from "@/lib/apiTypes";
+import type { ImportCandidate, ProgressSource } from "@/lib/apiTypes";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { scheduleDateTime, type Overview } from "@/lib/model";
@@ -11,10 +11,6 @@ const typeNames: Record<string, string> = {
 };
 const resultNames: Record<string, string> = {
   event: "已接纳到日程", task: "已接纳到待办", append: "已追加进展", ongoing: "已创建持续推进卡",
-};
-const syncNames: Record<string, string> = {
-  local: "已保存到本地", synced: "Google 已同步", remote_unknown: "Google 结果待核对",
-  pending_remote: "Google 写入失败", target_required: "Google 目标待确认",
 };
 const candidateType = (row: ImportCandidate) => row.mode === "append" ? "append" : row.mode === "ongoing" ? "ongoing" : row.kind;
 const draftKey = (id: string) => `workbench-import-draft-${id}`;
@@ -31,7 +27,7 @@ const batchable = (row: ImportCandidate) => selectable(row) && !row.review_reaso
 
 export function ImportCandidates({ overview, message, refresh, openCard, locateSource }: {
   overview?: Overview; message?: string; refresh: () => Promise<void>;
-  openCard: (id: string) => void; locateSource: (id: string, kind?: string) => void;
+  openCard: (id: string) => void; locateSource: (id: string) => void;
 }) {
   const [rows, setRows] = useState<ImportCandidate[]>();
   const [tab, setTab] = useState("pending");
@@ -43,9 +39,7 @@ export function ImportCandidates({ overview, message, refresh, openCard, locateS
   const [editing, setEditing] = useState("");
   const [withdraw, setWithdraw] = useState("");
   const [matches, setMatches] = useState<Record<string, string>>({});
-  const [remoteTargets, setRemoteTargets] = useState<RemoteTargets>({});
   const [progressSources, setProgressSources] = useState<ProgressSource[]>([]);
-  const [retryTargets, setRetryTargets] = useState<Record<string, string>>({});
 
   useEffect(() => {
     const controller = new AbortController();
@@ -53,7 +47,6 @@ export function ImportCandidates({ overview, message, refresh, openCard, locateS
       const response = await api.candidates(controller.signal);
       const ordered = response.candidates.reverse();
       setRows(ordered.map(row => ({ ...row, ...candidateDraft(row) })));
-      setRemoteTargets(response.remote_targets || {});
       setProgressSources(response.progress_sources || []);
       setEditing(ordered.find(row => Object.keys(candidateDraft(row)).length)?.id || "");
     });
@@ -61,13 +54,8 @@ export function ImportCandidates({ overview, message, refresh, openCard, locateS
   }, []);
 
   async function run(command: string, ids: string[], edits?: object, revision?: number | Record<string, number>) {
-    const needsConfirmation = (command === "append" || command === "reconcile_sync") && ids.some(id => {
-      const row = rows?.find(candidate => candidate.id === id);
-      return (!!row?.target_source_id?.startsWith('["event",') && !row.target_source_id.endsWith(',"local"]'));
-    });
-    if (needsConfirmation && !window.confirm("Google 活动的参与者可能看到进展。确认写入这条进展？")) return;
     await action.run(async () => {
-      const { results } = await api.editCandidates({ ids, action: command, edits: needsConfirmation ? { ...edits, confirm_notes: true } : edits, revision });
+      const { results } = await api.editCandidates({ ids, action: command, edits, revision });
       const updates = new Map(results.map(result => [result.id, result]));
       for (const result of results) {
         if (result.candidate) localStorage.removeItem(draftKey(result.id));
@@ -154,8 +142,7 @@ export function ImportCandidates({ overview, message, refresh, openCard, locateS
                 : row.needs_due_confirmation ? "截止日期待确认" : "无截止日期"}
           </p>}
           {row.evidence && <details className="text-xs text-ink-secondary"><summary className="cursor-pointer">来源消息{row.source_day && ` · ${row.source_day}`}</summary><p className="mt-1 whitespace-pre-wrap break-words">{row.evidence}</p></details>}
-          {row.result && <p className="text-sm">{resultNames[row.result.kind]}{row.result.sync_state ? ` · ${syncNames[row.result.sync_state] || ""}` : ""}</p>}
-          {row.withdraw_pending && <Notice error>撤回待核对。请先检查原来的 Google 事项，再确认是否继续撤回。</Notice>}
+          {row.result && <p className="text-sm">{resultNames[row.result.kind]}</p>}
           {row.state === "historical" && <p className="text-sm">已有历史处理记录</p>}
           {row.state === "pending" && row.legacy_review && <p className="text-xs text-ink-secondary">旧归档缺少逐条处理记录，请先核对是否已接纳。</p>}
           {errors[row.id] && <Notice error>{errors[row.id]}</Notice>}
@@ -241,30 +228,16 @@ export function ImportCandidates({ overview, message, refresh, openCard, locateS
                   const bound = overview?.projects.find(project => project.linked_source?.kind === result.source_kind &&
                     project.linked_source?.item_id === result.id && !["archived", "deprecated"].includes(project.status));
                   if (bound) openCard(bound.id);
-                  else locateSource(result.id, result.source_kind);
+                  else locateSource(result.id);
                 }
                 else if (result.kind === "append" || result.kind === "ongoing") openCard(result.id);
                 else locateSource(result.id);
               }}>查看结果</Button>
-              {row.result.sync_state === "target_required" && <>
-                <label className="grid min-w-48 gap-1 text-sm">Google 目标<Select value={retryTargets[row.id] || ""}
-                  onChange={event => setRetryTargets(current => ({ ...current, [row.id]: event.target.value }))}>
-                  <option value="">选择可写目标</option>
-                  {(remoteTargets[row.kind as "event" | "task"] || []).filter(target => target.writable !== false).map(target =>
-                    <option key={target.id} value={target.id}>{target.name || target.title || target.id}</option>)}
-                </Select></label>
-                <Button size="sm" variant="secondary" disabled={action.busy || !retryTargets[row.id]}
-                  onClick={() => void run("retry_sync", [row.id], { container_id: retryTargets[row.id] }, row.revision)}>选择目标并重试</Button>
-              </>}
-              {row.result.sync_state === "pending_remote" &&
-                <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void run("retry_sync", [row.id], {}, row.revision)}>重试 Google 同步</Button>}
-              {row.result.sync_state === "remote_unknown" &&
-                <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void run("reconcile_sync", [row.id], {}, row.revision)}>核对 Google 结果</Button>}
               <Button size="sm" variant="ghost" onClick={() => setWithdraw(row.id)}>撤回</Button>
             </>}
           </div>
           {withdraw === row.id && <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span>{row.result?.kind === "ongoing" ? "将移除本次创建的卡片，包括卡片上的修改。" : row.result?.kind === "append" ? "将移除本次追加的进展。" : row.result?.existing ? "将撤回本次关联或更新，保留已有事项。" : "将移除本次创建的日程或待办，包含已同步的 Google 事项。"}</span>
+            <span>{row.result?.kind === "ongoing" ? "将移除本次创建的卡片，包括卡片上的修改。" : row.result?.kind === "append" ? "将移除本次追加的进展。" : row.result?.existing ? "将撤回本次关联或更新，保留已有事项。" : "将移除本次创建的日程或待办。"}</span>
             <Button size="sm" disabled={action.busy} onClick={() => void run("withdraw", [row.id], { confirmed: true }, row.revision)}>确认撤回</Button>
             <Button size="sm" variant="ghost" onClick={() => setWithdraw("")}>保留</Button>
           </div>}

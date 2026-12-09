@@ -17,7 +17,6 @@ import wechat_jobs
 from import_candidates import change_import_candidate
 from import_sources import (
     import_progress_targets,
-    import_remote_options,
     import_source_inventory,
     import_source_matches,
     load_import_candidates,
@@ -32,7 +31,6 @@ from wechat_archive import (
 )
 from wechat_pipeline import (
     _collect_wechat,
-    _retry_wechat_upload,
     analyze_wechat_log,
     register_wechat_analysis,
 )
@@ -42,7 +40,6 @@ class WechatRoutes:
     """WorkbenchHandler 的路由处理方法：只做参数解析与响应。"""
 
     def handle_wechat_recent_logs(self) -> None:
-        import wechat_drive
 
         logs: List[Dict[str, Any]] = []
         for f in recent_wechat_files(WECHAT_DIR, "*_wechat_raw.md")[:5]:
@@ -54,7 +51,6 @@ class WechatRoutes:
                 "size_bytes": st.st_size,
                 "mtime": dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
                 "proposals_ready": wechat_proposals_path(f).is_file(),
-                "drive_uploaded": wechat_drive.uploaded(f),
                 "window": record["window"],
                 "messages": record["messages"],
                 "chats_count": record["chats_count"],
@@ -86,10 +82,7 @@ class WechatRoutes:
                        if row.get("operation") in source_progress and row["state"] == "applied" else {}),
              "matches": import_source_matches(row, inventory) if row["state"] == "pending" else []}
             for row in load_import_candidates().values()
-        ], "progress_sources": import_progress_targets(inventory), "remote_targets": {
-            "event": import_remote_options("event"),
-            "task": import_remote_options("task"),
-        }})
+        ], "progress_sources": import_progress_targets(inventory)})
 
     def handle_wechat_sessions(self) -> None:
         if TEST_MODE:
@@ -152,17 +145,6 @@ class WechatRoutes:
 
     def handle_wechat_collect_start(self, body) -> None:
         self.send_json(*wechat_jobs.start("collect", lambda job_id: _collect_wechat(body, run_id=job_id)))
-
-    def handle_wechat_drive_folder(self, body) -> None:
-        try:
-            self.send_json(200, {"folder": onboarding.configure_wechat_drive(body)})
-        except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
-        except (OSError, KeyError):
-            self.send_json(502, {"error": "Drive 无法确认此目录，请检查授权或目录权限。"})
-
-    def handle_wechat_drive_retry(self, body) -> None:
-        self.send_json(*_retry_wechat_upload(body))
 
     def handle_wechat_undo_watermark(self, body) -> None:
         from scripts.wechat_collector import undo_watermark

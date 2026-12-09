@@ -4,38 +4,22 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import threading
-import urllib.parse
 from difflib import SequenceMatcher
 
 from config import (
-    GTASKS_CLI,
     STATE_DIR,
-    PYTHON_EXE,
     STATE_LOCK,
-    get_gcalendar_bin,
-    google_tasks_available,
-    run_cmd,
-    uses_google_oauth,
     workbench_now,
 )
-from google_sync import (
-    fetch_google_data,
-    get_cached_google_data,
-    patch_google_cache_item_update,
-    save_remote_cache_to_disk,
-)
-from google_card_sync import shared_event_notes
 from storage import atomic_write_json, load_json, normalize_name, parse_structured_notes
-from onboarding import google_containers, settings as onboarding_settings
-from local_schedules import inject_local_schedules, load_local_schedules, load_schedule_requests, workspace_store
+from local_schedules import inject_local_schedules, workspace_store
 
 
 IMPORT_CANDIDATE_LOCK = threading.RLock()
 
 
-IMPORT_CANDIDATE_FIELDS = ("summary", "kind", "mode", "category", "container_id",
+IMPORT_CANDIDATE_FIELDS = ("summary", "kind", "mode", "category",
                            "target_project_id", "target_source_id", "due_at", "start_at", "end_at", "date_type",
                            "location", "background", "goal")
 
@@ -76,8 +60,6 @@ def register_import_candidates(items, source, batch, applied_keys=()):
             fields = {key: str(item.get(key) or "").strip() for key in IMPORT_CANDIDATE_FIELDS}
             row = rows.setdefault(candidate_id, {
                 **fields, "id": candidate_id, "source": source, "evidence": evidence,
-                "event_container_id": str(item.get("event_container_id") or ""),
-                "task_container_id": str(item.get("task_container_id") or ""),
                 "date_from_message": bool(item.get("date_from_message")),
                 "source_day": item.get("source_day", ""),
                 "source_session": session, "evidence_refs": references, "action_key": action_key,
@@ -91,25 +73,14 @@ def register_import_candidates(items, source, batch, applied_keys=()):
         return registered
 
 
-def import_remote_options(kind):
-    containers = google_containers(onboarding_settings())
-    if kind == "event":
-        return [entry for entry in containers.get("calendars", []) if entry.get("writable", True)]
-    return [entry for entry in containers.get("tasklists", []) if entry.get("writable", True)]
-
-
 def import_source_inventory():
-    events, tasks, _, _ = get_cached_google_data()
-    if not get_gcalendar_bin():
-        events = []
-    if not google_tasks_available():
-        tasks = {"items": []}
+    events, tasks = [], {"items": []}
     inject_local_schedules(events, tasks)
     return {"event": events, "task": tasks.get("items", [])}
 
 
-def import_source_key(kind, item_id, container_id, local):
-    return json.dumps([kind, item_id, "local" if local else container_id], ensure_ascii=False, separators=(",", ":"))
+def import_source_key(kind, item_id):
+    return json.dumps([kind, item_id, "local"], ensure_ascii=False, separators=(",", ":"))
 
 
 def import_progress_targets(inventory=None, projects=None):
@@ -119,7 +90,7 @@ def import_progress_targets(inventory=None, projects=None):
              for card in projects if card.get("status") not in {"archived", "deprecated"}
              if (ref := card.get("linked_source"))}
     return [{
-        "key": import_source_key(kind, item["id"], item.get("cal_id") or item.get("list_id"), item.get("local")),
+        "key": import_source_key(kind, item["id"]),
         "id": item["id"], "kind": kind, "summary": item["summary"],
         "date": item.get("raw_start") or item.get("due_date") or item.get("date") or "",
     } for kind, items in inventory.items() for item in items
@@ -132,105 +103,12 @@ def import_source_progress_path():
     return STATE_DIR / "import_source_progress.json"
 
 
-class GoogleProgressSyncError(ValueError):
-    """Keep the original operation available for Google readback and retry."""
-
-
-def sync_import_progress_notes(entry, *, remove=False, confirm_notes=False):
-    kind, item_id, container = json.loads(entry["source_id"])
-    field = "description" if kind == "event" else "notes"
-    service = "calendar" if kind == "event" else "tasks"
-    block = f"[进展]\n- {entry['line']}"
-    native = uses_google_oauth()
-    try:
-        if native:
-            from google_oauth import call
-            parent, children = ("calendars", "events") if kind == "event" else ("lists", "tasks")
-            path = f"/{parent}/{urllib.parse.quote(container, safe='')}/{children}/{urllib.parse.quote(item_id, safe='')}"
-            source = call(service, "GET", path)
-        else:
-            events, tasks, warnings = fetch_google_data(force=True)
-            if warnings:
-                raise GoogleProgressSyncError("无法确认 Google 最新备注，请稍后重试")
-            container_field = "cal_id" if kind == "event" else "list_id"
-            source = next((item for item in (events if kind == "event" else tasks.get("items", []))
-                           if item.get("id") == item_id and item.get(container_field) == container), {})
-        if source.get("id") != item_id or source.get("deleted") or source.get("status") == "cancelled":
-            raise GoogleProgressSyncError("Google 事项已不可用，请核对原事项")
-        notes = source.get(field) or ""
-        marker = f"- {entry['line']}"
-        pattern = re.compile(r"(?m)^" + re.escape(marker) + r"(?=\r?$)")
-        matches = list(pattern.finditer(notes)) if entry["line"] in parse_structured_notes(notes)["progress"] else []
-        if remove and len(matches) > 1:
-            raise GoogleProgressSyncError("Google 备注含有多条相同进展，请先核对")
-        if remove and matches:
-            start, end = matches[0].span()
-            header = "[进展]\n"
-            following = notes[end:].lstrip("\r\n")
-            if notes[:start].endswith(header) and (not following or following.startswith("[")):
-                start -= len(header)
-                start -= 2 if notes[:start].endswith("\n\n") else 0
-            elif notes[end:].startswith("\n"):
-                end += 1
-            updated = notes[:start] + notes[end:]
-        elif not remove and not matches:
-            if source.get("status") in {"done", "completed"}:
-                raise GoogleProgressSyncError("Google 待办已完成，请核对进展目标")
-            updated = notes + ("\n\n" if notes else "") + block
-        else:
-            updated = notes
-        if updated != notes and kind == "event" and not confirm_notes and (
-                shared_event_notes(source) or source.get("shared_notes")):
-            raise GoogleProgressSyncError("此 Google 活动含参与者，确认后才能写入进展")
-        if updated != notes and native:
-            if not source.get("etag"):
-                raise GoogleProgressSyncError("Google 未返回备注版本，请稍后重试")
-            response = call(service, "PATCH", path, payload={field: updated}, if_match=source["etag"])
-            if response.get("id") != item_id or (response.get(field) or "") != updated:
-                raise GoogleProgressSyncError("Google 尚未确认进展变动，请查询原操作")
-        elif updated != notes:
-            if kind == "event":
-                calendar = get_gcalendar_bin()
-                if not calendar:
-                    raise GoogleProgressSyncError("Google 日历未连接")
-                command = [calendar, "mutate", "update", item_id, "--cal", container, "--description", updated]
-            else:
-                if not google_tasks_available():
-                    raise GoogleProgressSyncError("Google Tasks 未连接")
-                command = [PYTHON_EXE, str(GTASKS_CLI), "update", "--list", container, "--task-id", item_id, "--notes", updated]
-            code, _, _ = run_cmd(command, timeout=25)
-            if code != 0:
-                raise GoogleProgressSyncError("Google 尚未确认进展变动，请查询原操作")
-        patch_google_cache_item_update(kind, item_id, notes=updated, container_id=container)
-        save_remote_cache_to_disk()
-        return updated
-    except GoogleProgressSyncError:
-        raise
-    except (OSError, ValueError) as exc:
-        raise GoogleProgressSyncError("无法确认 Google 进展同步，请查询或继续原操作") from exc
-
-
-def load_import_source_progress(*, calendar_entries=None):
+def load_import_source_progress():
     path = import_source_progress_path()
-    entries = load_json(path) if path.is_file() else {}
-    if not entries:
-        return entries
-    local_ids = {item.get("id") for item in (calendar_entries or load_local_schedules)()}
-    redirects = {
-        import_source_key(record["kind"], record["local_id"], "", True):
-        {"id": record["item_id"], "source_id": import_source_key(
-            record["kind"], record["item_id"], record["container_id"], False),
-         "sync_state": "remote_unknown", "locally_applied": True}
-        for record in load_schedule_requests().values()
-        if record.get("sync_state") == "synced" and record.get("kind") in {"task", "event"}
-        and record.get("local_id") and record["local_id"] not in local_ids
-        and record.get("item_id") and record.get("container_id")
-    }
-    return {operation: {**entry, **redirects.get(entry["source_id"], {})}
-            for operation, entry in entries.items()}
+    return load_json(path) if path.is_file() else {}
 
 
-def apply_import_source_progress(row, operation, *, confirm_notes=False):
+def apply_import_source_progress(row, operation):
     with STATE_LOCK:
         path = import_source_progress_path()
         entries = load_import_source_progress()
@@ -247,13 +125,7 @@ def apply_import_source_progress(row, operation, *, confirm_notes=False):
                 number += 1
             result = {"kind": "append", "source_kind": target["kind"], "source_id": target["key"],
                       "id": target["id"], "line": line}
-            if json.loads(result["source_id"])[2] != "local":
-                result["sync_state"] = "remote_unknown"
             entries[operation] = result
-            atomic_write_json(path, entries)
-        if result.get("sync_state") == "remote_unknown":
-            sync_import_progress_notes(result, confirm_notes=confirm_notes)
-            result["sync_state"] = "synced"
             atomic_write_json(path, entries)
         return result
 

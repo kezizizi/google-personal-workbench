@@ -22,6 +22,6 @@ test("formats routes back to hashes", () => {
   assert.equal(routeHash({ region: "board", cardId: "A/B", dispatch: true }), "#/card/A%2FB?dispatch");
   assert.equal(routeHash({ region: "dispatch", cardId: "C1", sessionId: "S1" }), "#/dispatch/C1/S1");
   assert.equal(routeHash({ region: "dispatch" }), "#/dispatch");
-  assert.equal(routeHash({ region: "settings", tab: "google" }), "#/settings/google");
+  assert.equal(routeHash({ region: "settings", tab: "legacy" }), "#/settings/legacy");
   assert.equal(routeHash({ region: "inbox" }), "#/inbox");
 });

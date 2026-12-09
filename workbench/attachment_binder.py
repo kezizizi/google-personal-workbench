@@ -393,7 +393,7 @@ def apply_bindings(doc: Dict[str, Any], local_path: str, project_ids: Sequence[s
 
 
 def _default_llm(prompt: str, timeout: int = 90) -> Tuple[bool, str]:
-    from llm_service import call_gemini_cli  # 延迟导入：避免采集脚本启动时加载 Google 依赖
+    from llm_service import call_gemini_cli
 
     return call_gemini_cli(prompt, timeout=timeout)
 
@@ -425,7 +425,6 @@ def run_binding(
     max_cards: int = MAX_CARDS_PER_FILE,
     excluded_chats: Optional[Sequence[str]] = None,
     llm_call: Optional[Callable[[str], Tuple[bool, str]]] = None,
-    sync_callback: Optional[Callable[[], Any]] = None,
     dry_run: bool = False,
 ) -> Dict[str, Any]:
     summary: Dict[str, Any] = {
@@ -647,7 +646,6 @@ def rollback_run(
     inbox_dir: Optional[Path] = None,
     data_dir: Optional[Path] = None,
     ledger_path: Optional[Path] = None,
-    sync_callback: Optional[Callable[[], Any]] = None,
     preview: bool = False,
 ) -> Dict[str, Any]:
     """回退某一次采集自动写入的附件绑定。
@@ -738,11 +736,6 @@ def rollback_run(
             actor=Actor(kind="system", source="attachment_binder"),
             norm_fn=_norm_path,
         )
-        if sync_callback is not None:
-            try:
-                sync_callback()
-            except Exception as exc:  # noqa: BLE001
-                LOGGER.warning("回退绑定后 Drive 同步失败：%s", exc)
 
     target["rolled_back_at"] = now
     target["rollback"] = {"files": len(entries), "bindings": bindings_removed, "cards": len(changed_cards)}
@@ -800,7 +793,6 @@ def apply_manual_binding(
     inbox_dir: Optional[Path] = None,
     data_dir: Optional[Path] = None,
     ledger_path: Optional[Path] = None,
-    sync_callback: Optional[Callable[[], Any]] = None,
 ) -> Dict[str, Any]:
     pid = (project_id or "").strip()
     if not pid:
@@ -836,11 +828,6 @@ def apply_manual_binding(
         pid, [local], actor=Actor(kind="user", source="attachment_binder")
     )
     applied = [pid] if changed else []
-    if applied and sync_callback is not None:
-        try:
-            sync_callback()
-        except Exception as exc:  # noqa: BLE001
-            LOGGER.warning("人工绑定后 Drive 同步失败：%s", exc)
 
     bindings = list(entry.get("bindings") or [])
     if not any(str(b.get("project_id")) == pid and b.get("source") == "manual" for b in bindings):
@@ -860,8 +847,3 @@ def apply_manual_binding(
     ledger["files"] = files
     save_ledger(target_ledger, ledger)
     return {"ok": True, "sha256": key, "project_id": pid, "applied": applied, "file": entry}
-
-
-def default_sync_callback() -> Any:
-    """供采集脚本使用：本地写完立即触发一次 Drive 同步（失败仅记日志）。"""
-    return None

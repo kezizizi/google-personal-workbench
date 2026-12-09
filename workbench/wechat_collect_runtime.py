@@ -31,7 +31,6 @@ STAGES = {
     "archive": ("Archive write failed", 300),
     "attachments": ("Attachment collection failed", 300),
     "isolated": ("Isolated collection failed", 300),
-    "upload": ("Drive upload failed or timed out", 300),
     "binding": ("Attachment binding failed", 900),
     "watermark": ("Watermark write failed", 120),
     "analysis": ("Automatic analysis failed", 900),

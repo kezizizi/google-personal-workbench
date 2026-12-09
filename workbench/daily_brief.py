@@ -16,8 +16,6 @@ from typing import Any, Dict, List
 from config import (
     BRIEFS_DIR,
     DATA_DIR,
-    GOOGLE_ENABLED,
-    GOOGLE_KERNEL_CONFIG,
     LOGGER,
     TEST_MODE,
     WECHAT_DIR,
@@ -26,7 +24,6 @@ from config import (
     owner_name,
     workbench_now,
 )
-from google_sync import fetch_google_data
 from llm_service import call_llm_with_meta
 from collect_deadline import bounded_lock, checkpoint, remaining
 from storage import atomic_write_text
@@ -171,9 +168,7 @@ def _brief_context(now):
         })
         if len(active_cards) == 25:
             break
-    events, tasks_data, _ = fetch_google_data(force=True)
-    events = list(events)
-    tasks_data = {**tasks_data, "items": list(tasks_data.get("items", []))}
+    events, tasks_data = [], {"items": []}
     inject_local_schedules(events, tasks_data, today=now.date())
     events = _brief_events(events, now.date())
     cal_snip = [f"{e.get('date')} {e.get('time_label')} [{e.get('cal_name')}] {e.get('summary')}" for e in events[:20]]
@@ -218,7 +213,7 @@ def _build_brief_content(now):
 
 当前在推卡片：{json.dumps(active_cards, ensure_ascii=False)}
 今日与未来 48 小时日程：{json.dumps(cal_snip, ensure_ascii=False)}
-Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
+本地待办：{json.dumps(task_snip, ensure_ascii=False)}
 最新微信记录片段：{latest_wx_snip or '暂无'}"""
 
     ok, llm_out, model_used = call_llm_with_meta(prompt, timeout=75)
@@ -255,20 +250,6 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
     )), "local_fallback"
 
 
-def _push_to_drive(local_path, key: str) -> None:
-    """Best-effort upload into the standard Drive layout; never breaks the action."""
-    try:
-        from config import GOOGLE_ENABLED
-        if not GOOGLE_ENABLED:
-            return
-        import drive_layout
-        if not drive_layout.google_oauth.available("drive"):
-            return
-        drive_layout.upload(local_path, key)
-    except Exception as exc:  # noqa: BLE001 - Drive is a mirror, not the source of truth
-        LOGGER.warning("Drive push failed (%s): %s", key, exc)
-
-
 def generate_daily_brief(mode: str, now=None):
     from onboarding import update_settings
 
@@ -298,7 +279,6 @@ def generate_daily_brief(mode: str, now=None):
             return {"ok": False, "skipped": "mode_changed"}
         atomic_write_text(out_path, content)
         generation["generated_at"] = workbench_now().isoformat(timespec="seconds")
-        _push_to_drive(out_path, "briefs")
         update_settings(brief_last_success_date=today_str, brief_last_success_mode=mode,
                         brief_generation=generation)
         return {"ok": True, "mode": generation["mode"], "brief_generation": generation, "human_brief": {
@@ -330,22 +310,6 @@ def _brief_schedule_loop():
             run_daily_brief_schedule(workbench_now())
         except Exception as exc:
             LOGGER.warning("Daily brief generation failed: %s", type(exc).__name__)
-
-
-def start_drive_layout() -> None:
-    """Keep the Drive tree in place for installations that connected Drive earlier."""
-    if not GOOGLE_ENABLED or not (GOOGLE_KERNEL_CONFIG.get("drive") or {}).get("enabled"):
-        return
-
-    def run() -> None:
-        try:
-            import drive_layout
-            result = drive_layout.ensure_layout()
-            LOGGER.info("Drive layout ready: %s", "ok" if result.get("ok") else result.get("reason"))
-        except Exception as exc:  # noqa: BLE001 - 启动时目录没建好不影响本地使用
-            LOGGER.warning("Drive layout startup check failed: %s", exc)
-
-    workbench_runtime.spawn("drive-layout", run)
 
 
 def start_brief_schedule():

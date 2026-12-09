@@ -8,26 +8,19 @@ import json
 import re
 import threading
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from config import (
-    LOGGER,
-    STATE_DIR,
     effective_time_zone,
-    get_gcalendar_bin,
-    google_tasks_available,
+    LOGGER,
     normalize_schedule_time,
-    uses_google_oauth,
     workbench_now,
 )
-from google_sync import _compute_event_time_fields
 from storage import (
     StateWriteError,
     atomic_write_json,
-    load_json,
     parse_structured_notes,
 )
-import workbench_runtime
 
 
 def workspace_store():
@@ -39,11 +32,6 @@ def workspace_store():
 
 def load_local_schedules() -> List[Dict[str, Any]]:
     return workspace_store().read_schedule_items()
-
-
-def save_local_schedules(items: List[Dict[str, Any]]) -> None:
-    """调用方已持有状态锁。"""
-    workspace_store().save_schedule_items(items)
 
 
 def normalize_local_schedule(item: Dict[str, Any]) -> None:
@@ -140,11 +128,6 @@ def _write_state_steps(steps, *, export=None):
             LOGGER.warning("Project Markdown export failed after state commit: %s", type(exc).__name__)
 
 
-def _write_project_state(doc):
-    """调用方已持有状态锁。"""
-    workspace_store().write_project_state(doc)
-
-
 def write_schedule_and_projects(items: List[Dict[str, Any]], doc: Dict[str, Any]) -> None:
     """调用方已持有状态锁。"""
     workspace_store().write_schedule_and_projects(items, doc)
@@ -171,7 +154,6 @@ def detach_legacy_schedule(card: Dict[str, Any], items: List[Dict[str, Any]]) ->
     return True
 
 
-SCHEDULE_REQUESTS_JSON = STATE_DIR / "schedule_requests.json"
 
 
 SCHEDULE_CREATE_LOCK = threading.Lock()
@@ -181,64 +163,24 @@ def schedule_local_id(client_key: str) -> str:
     return "LS-" + hashlib.sha256(client_key.encode()).hexdigest()[:24]
 
 
-def load_schedule_requests() -> Dict[str, Any]:
+def _compute_event_time_fields(raw_start: str, zone) -> Tuple[str, str, str]:
+    s = (raw_start or "").strip()
+    if not s:
+        return "", "全天", ""
+    if len(s) == 10:
+        return s, "全天", s
+    date_key = s[:10]
+    local_time_label = "全天"
+    sort_ts = date_key
     try:
-        doc = load_json(SCHEDULE_REQUESTS_JSON)
-    except FileNotFoundError:
-        return {}
-    entries = doc.get("entries") if isinstance(doc, dict) else None
-    return entries if isinstance(entries, dict) else {}
-
-
-def save_schedule_requests(entries: Dict[str, Any]) -> None:
-    atomic_write_json(SCHEDULE_REQUESTS_JSON, {"version": "1.0", "entries": entries})
-
-
-def schedule_write_request(row: Dict[str, Any], container_id: str, container_name: str) -> Dict[str, Any]:
-    return {"kind": row["kind"], "name": str(row["name"]).strip(), "category": row.get("category") or "",
-            "notes": schedule_notes(row), "due_at": row["due_at"], "end_at": row["end_at"],
-            "location": row.get("location") or "", "container_id": container_id, "container_name": container_name}
-
-
-def schedule_source_fields(row, request):
-    fields = {"title": request["name"], "notes": request["notes"]}
-    if request["kind"] == "task":
-        fields.update(due_at=request["due_at"][:10],
-                      status="completed" if row.get("status") in {"done", "archived"} else "needsAction")
-    else:
-        fields.update(start_at=request["due_at"], end_at=request["end_at"], location=request["location"])
-    return fields
-
-
-def _apply_remote_schedule(row: Dict[str, Any], other: Dict[str, Any]) -> None:
-    kind = str(row.get("kind") or "event")
-    if other.get("summary"):
-        row["name"] = str(other["summary"])
-    if kind == "event":
-        start = str(other.get("raw_start") or other.get("start_at") or "")
-        end = str(other.get("raw_end") or other.get("end_at") or "")
-        if start:
-            row["start_at"] = normalize_schedule_time(start)
-        if end:
-            row["end_at"] = normalize_schedule_time(end)
-        if "location" in other:
-            row["location"] = str(other.get("location") or "")
-        if other.get("description") is not None:
-            row["notes"] = str(other.get("description") or "")
-            parsed = parse_structured_notes(row["notes"])
-            row["background"] = parsed["background"]
-            row["goal"] = parsed["goal"]
-    else:
-        due = str(other.get("due_date") or "")
-        row["deadline_at"] = due
-        row["start_at"] = due
-        row["status"] = "done" if other.get("status") == "completed" else "pending"
-        if other.get("notes") is not None:
-            row["notes"] = str(other.get("notes") or "")
-    try:
-        normalize_local_schedule(row)
-    except (ValueError, KeyError):
+        parsed = dt.datetime.fromisoformat(normalize_schedule_time(s))
+        local_dt = parsed.astimezone(zone)
+        date_key = local_dt.strftime("%Y-%m-%d")
+        local_time_label = local_dt.strftime("%H:%M")
+        sort_ts = local_dt.isoformat()
+    except (ValueError, OverflowError):
         pass
+    return date_key, local_time_label, sort_ts
 
 
 def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, Any], *,
@@ -248,13 +190,10 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
     zone = effective_time_zone()
     local_events: List[Dict[str, Any]] = []
     local_tasks: List[Dict[str, Any]] = []
-    connected = {"event": bool(get_gcalendar_bin()), "task": google_tasks_available()} if uses_google_oauth() else {}
     for schedule in load_local_schedules():
         if schedule.get("remote_deleted") or str(schedule.get("status") or "") in {"done", "archived", "deprecated"}:
             continue
         kind = str(schedule.get("kind") or "event")
-        if connected.get(kind) and schedule.get("remote_primary") and not schedule.get("pending_push"):
-            continue
         start_at = str(schedule.get("start_at") or "")
         end_at = str(schedule.get("end_at") or "")
         date = start_at[:10] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_at[:10]) else str(schedule.get("deadline_at") or "")[:10]
@@ -290,8 +229,6 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
                 "goal": str(schedule.get("goal") or ""),
                 "category": str(schedule.get("category") or ""), "status": str(schedule.get("status") or ""),
                 "bound_project_id": None,
-                "remote_conflict": schedule.get("remote_conflict"),
-                "google_retryable": bool(schedule.get("google_retryable")),
             })
         else:
             date, time_label, sort_ts = _compute_event_time_fields(start_at or date, zone)
@@ -304,8 +241,6 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
                 "description": schedule_notes(schedule), "end_at": end_at,
                 "goal": str(schedule.get("goal") or ""),
                 "local": True, "source": "local", "bound_project_id": None,
-                "remote_conflict": schedule.get("remote_conflict"),
-                "google_retryable": bool(schedule.get("google_retryable")),
                 "category": str(schedule.get("category") or ""), "status": str(schedule.get("status") or ""),
             })
     events.extend(local_events)
@@ -341,12 +276,7 @@ def _upsert_local_schedule(body: Dict[str, Any]) -> tuple[int, Dict[str, Any]]:
         if action == "delete":
             if not sid:
                 return (400, {"error": "缺少日程编号"})
-            removed = next((item for item in items if item.get("id") == sid), None)
-            if removed and removed.get("remote_primary") and not removed.get("remote_deleted"):
-                removed["pending_delete"] = True
-                removed["status"] = "archived"
-            else:
-                items = ws.schedules = [x for x in items if x.get("id") != sid]
+            items = ws.schedules = [x for x in items if x.get("id") != sid]
             ws.save_schedules()
             return (200, {"ok": True, "id": sid, "items": items})
 
@@ -393,16 +323,13 @@ def _upsert_local_schedule(body: Dict[str, Any]) -> tuple[int, Dict[str, Any]]:
         except ValueError:
             return (400, {"error": "请检查日期与时间"})
         target["updated_at"] = now
-        if target.get("remote_primary"):
-            target["pending_push"] = True
         if bound:
             for field in ("name", "category", "background", "goal"):
                 if field in target:
                     bound[field] = target[field]
             source = bound["linked_source"]
             source.update(due_at=target["due_at"], end_at=target["end_at"],
-                          location=target.get("location", ""), last_remote_notes=schedule_notes(target),
-                          last_synced_at=workbench_runtime.clock().time())
+                          location=target.get("location", ""))
             if target["kind"] == "task":
                 bound["deadline_at"] = source["deadline_at"] = target["deadline_at"]
             if isinstance(bound.get("local_schedule"), dict):
@@ -427,18 +354,15 @@ def _complete_local_schedule_task(task_id: str) -> tuple[int, Dict[str, Any]]:
         already_done = target.get("status") == "done"
         if not already_done:
             target.update(status="done", completed_at=now, updated_at=now)
-            if target.get("remote_primary"):
-                target["pending_push"] = True
         doc = ws.projects
         for p in doc.get("projects", []):
             if p.get("status") in {"archived", "deprecated"}:
                 continue
             ls = p.get("linked_source")
             if isinstance(ls, dict) and ls.get("local") and ls.get("kind") == "task" and ls.get("item_id") == task_id:
-                if p.get("status") == "done" and ls.get("remote_completed"):
+                if p.get("status") == "done":
                     continue
                 p["status"] = "done"
-                ls["remote_completed"] = True
                 msg = f"{stamp} 已在左栏勾选完成本地日程"
                 if msg not in p.setdefault("completed", []):
                     p["completed"].append(msg)

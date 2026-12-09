@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui";
 import { Notice } from "./shared";
 
 export const stageNames = { prepare: "准备", discover: "发现会话", history: "读取历史", archive: "写入归档", attachments: "处理附件",
-  isolated: "隔离归档", upload: "上传", binding: "绑定附件", watermark: "推进水位线", analysis: "分析提案", brief: "生成简报" };
+  isolated: "隔离归档", binding: "绑定附件", watermark: "推进水位线", analysis: "分析提案", brief: "生成简报" };
 export const runStates: Record<string, string> = { running: "运行中", stalled: "进展停滞", success: "成功", partial: "部分完成", failed: "失败", interrupted: "已中断", skipped: "跳过" };
 export const watermarkStates: Record<string, string> = { success: "已推进", skipped: "未推进", running: "正在写入", failed: "写入失败", interrupted: "写入中断" };
 const incompleteReasons: Record<string, string> = {

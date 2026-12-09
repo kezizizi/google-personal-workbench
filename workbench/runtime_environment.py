@@ -181,14 +181,8 @@ def refresh_proxy_env_if_needed(force: bool = False) -> Optional[str]:
 
 
 def run_cmd(cmd: List[str], timeout: int = 45, stdin_text: Optional[str] = None) -> Tuple[int, str, str]:
-    from config import GTASKS_CLI, PYTHON_EXE, WECHAT_COLLECTOR, uses_google_oauth
+    from config import PYTHON_EXE, WECHAT_COLLECTOR
 
-    is_tasks = cmd[:2] == [PYTHON_EXE, str(GTASKS_CLI)]
-    if cmd[0] in {"workbench-drive", "workbench-calendar"} or (is_tasks and uses_google_oauth()):
-        from google_oauth import run_adapter
-        return run_adapter(cmd)
-    if is_tasks:
-        return 1, "", "Google Tasks 未连接"
     if cmd[:2] == [PYTHON_EXE, str(WECHAT_COLLECTOR)]:
         from onboarding import collect_wechat
         hours = float(cmd[cmd.index("--hours") + 1]) if "--hours" in cmd else None

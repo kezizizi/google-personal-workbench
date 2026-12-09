@@ -61,7 +61,6 @@ def main():
                     {"name": "窗口外活动", "kind": "event", "start_at": "2031-04-07"},
                     {"name": "逾期待办示例", "kind": "task", "start_at": "2031-04-03"}])
     with patch_server_multiple(load_local_schedules=lambda: schedules,
-                        fetch_google_data=lambda **kwargs: ([], {"items": []}, []),
                         _latest_wechat_excerpt=lambda: wx, call_llm_with_meta=lambda *a, **kw: (False, "限流", "")):
         brief, mode = daily_brief._build_brief_content(now)
     assert mode == "local_fallback", mode
@@ -110,7 +109,7 @@ def main():
     assert generation_mode == "local_fallback"
     assert_five_sections(fallback_content, daily_brief.BRIEF_SECTION_TITLES)
     assert all(f"## {title}\n\n暂无" in fallback_content for title in daily_brief.BRIEF_SECTION_TITLES)
-    assert "agent_brief" not in overview.build_overview(local_only=True)
+    assert "agent_brief" not in overview.build_overview()
 
     # Startup catch-up is due after 09:00, happens once, and respects the user's timezone.
     generated = []

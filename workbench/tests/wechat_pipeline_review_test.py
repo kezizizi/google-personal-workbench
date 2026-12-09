@@ -3,7 +3,6 @@
 
 覆盖：
 1. onboarding.collect_wechat 统一使用 WECHAT_DIR / wechat_config_path()，
-   并按档案决定 no_upload。
 2. server.handle_collect_wechat 在 run_cmd 未被替换时走进程内入口；
    被测试替换时仍保留原来的子进程分支。
 3. probe_wechat_runtime 区分未安装 / 已安装未就绪 / 真正就绪。
@@ -81,8 +80,6 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertEqual(namespace.hours, 6)
         self.assertFalse(namespace.since_last)
         self.assertTrue(namespace.no_advance)
-        expected_no_upload = not config.DRIVE_ENABLED
-        self.assertEqual(namespace.no_upload, expected_no_upload)
 
         # 显式布尔值覆盖设置默认值。
         with patch.object(collector, "_run_collection", side_effect=fake_run):
@@ -139,36 +136,6 @@ class WechatPipelineReviewTests(unittest.TestCase):
         self.assertEqual(result.error, "")
         self.assertNotIn("No module named", result.output + result.error)
         self.assertNotIn("scripts", result.output + result.error)
-
-    def test_collect_wechat_disables_upload_when_drive_is_off(self):
-        captured = {}
-
-        def fake_run(namespace):
-            captured["namespace"] = namespace
-            collector.print("{}")
-            return 0
-
-        onboarding.update_settings(wechat=True)
-        with patch.object(collector, "_run_collection", side_effect=fake_run), \
-                patch.object(onboarding, "GOOGLE_ENABLED", True), \
-                patch.object(onboarding, "DRIVE_ENABLED", False):
-            onboarding.collect_wechat(allow_in_test=True)
-        self.assertTrue(captured["namespace"].no_upload)
-
-    def test_collect_wechat_allows_upload_only_when_drive_is_on(self):
-        captured = {}
-
-        def fake_run(namespace):
-            captured["namespace"] = namespace
-            collector.print("{}")
-            return 0
-
-        onboarding.update_settings(wechat=True)
-        with patch.object(collector, "_run_collection", side_effect=fake_run), \
-                patch.object(onboarding, "GOOGLE_ENABLED", True), \
-                patch.object(onboarding, "DRIVE_ENABLED", True):
-            onboarding.collect_wechat(allow_in_test=True)
-        self.assertFalse(captured["namespace"].no_upload)
 
     # --- 2. server.handle_collect_wechat 统一入口 ------------------------------
     def test_handle_collect_wechat_uses_in_process_collector(self):

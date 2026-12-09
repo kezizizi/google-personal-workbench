@@ -9,11 +9,11 @@ test("resolves the registered drawer and dialog presentations", () => {
 });
 
 test("pages are not overlays", () => {
-  for (const id of ["settings", "candidates", "import", "sync"]) assert.equal(overlayDefinition(id, { overview: true }), undefined);
+  for (const id of ["settings", "candidates", "import", "sync", "schedule"]) assert.equal(overlayDefinition(id, { overview: true }), undefined);
 });
 
 test("only resolves an overlay when its required data is available", () => {
-  for (const id of ["create", "category", "schedule"]) {
+  for (const id of ["create", "category"]) {
     assert.equal(overlayDefinition(id, {}), undefined);
     assert.equal(overlayDefinition(id, { overview: true }).kind, "dialog");
   }

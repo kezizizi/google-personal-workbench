@@ -41,7 +41,6 @@ class StoreDocumentsTest(unittest.TestCase):
         self.assertEqual(self.store.read_projects_doc()["projects"], [])
         self.assertEqual(self.store.read_schedule_items(), [])
         self.assertEqual(self.store.read_candidate_rows(), {})
-        self.assertEqual(self.store.projects_stamp(), 0)
         self.assertTrue(self.store.read_categories())  # 内置默认分类
         store_fixtures.seed(projects={"projects": [], "categories": [{"id": "a", "name": "甲"}]}, store=self.store)
         self.assertEqual(self.store.read_categories(), [{"id": "a", "name": "甲"}])

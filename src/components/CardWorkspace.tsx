@@ -3,7 +3,7 @@ import type { AttachmentCandidate } from "@/lib/apiTypes";
 import { useEffect, useRef, useState } from "react";
 import { Activity, Check, ClipboardCheck, FileText, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type } from "lucide-react";
 import { api } from "@/lib/api";
-import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Overview, type Project, type Session } from "@/lib/model";
+import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Overview, type Project } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
 import { CardLinkedSchedules } from "./CalendarCardLinks";
 import { Dispatch } from "./Dispatch";
@@ -42,14 +42,14 @@ const summary = [
 ] as const;
 
 interface CardWorkspaceProps {
-  card: Project; overview: Overview; sessions: Session[];
+  card: Project; overview: Overview;
   selectedAssistantKeys?: string[];
   openDesk: (id: string, sessionId?: string) => void;
   dispatchFirst?: boolean; pinned: boolean; pinDisabled: boolean;
   calendarRevision?: number; openCalendarEntry?: (entryId: string) => void;
   onPin: (checked: boolean) => void; refresh: () => Promise<void>; refreshDispatch: () => Promise<void>; close: () => void;
 }
-export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys, openDesk, dispatchFirst, pinned, pinDisabled,
+export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk, dispatchFirst, pinned, pinDisabled,
   calendarRevision, openCalendarEntry, onPin, refresh, refreshDispatch, close }: CardWorkspaceProps) {
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [workspaceError, setWorkspaceError] = useState("");
@@ -75,11 +75,7 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
   const [saveNotice, setSaveNotice] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const values = { ...draft, ...edited };
-  const source = card.linked_source;
-  const google = overview.google_capabilities;
-  const deleteRemote = !!source && !source.local && !!google?.enabled && !!google.available &&
-    (source.kind === "task" ? google.tasks : source.kind === "event" && google.calendar);
-  const set = (key: keyof Draft, value: string) => setEdited(current => ({ ...current, [key]: value }));
+  const source = card.linked_source?.local ? card.linked_source : undefined;
   const reloadDispatch = async () => { await Promise.all([refresh(), refreshDispatch()]); };
 
   useEffect(() => { setDraft(draftFrom(card)); }, [card]);
@@ -116,24 +112,15 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
     return !needle || `${row.filename} ${row.chat} ${row.sender}`.toLowerCase().includes(needle);
   });
 
-  const sourceFields: Record<string, string> = {
-    title: "标题", summary: "标题", background: "背景", goal: "目标", progress: "进展",
-    blockers: "卡点", due: "计划日期", start: "开始时间", end: "结束时间", location: "地点", status: "完成状态",
-  };
-  const sourceValue = (value: string | string[], field: string) => {
-    if (field === "status" && typeof value === "string") {
-      return ({ needsAction: "未完成", completed: "已完成", ...cardStates })[value] || "未知状态";
-    }
-    return (Array.isArray(value) ? value.join(" / ") : value) || "空";
-  };
-  const conflicts = Object.entries(card.linked_source?.write_conflicts || {});
+
+  const set = (key: keyof Draft, value: string) => setEdited(current => ({ ...current, [key]: value }));
 
   return <article className="surface-panel grid gap-5 sm:p-8" aria-label="行动卡编排">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h1 className="break-words text-2xl font-bold">{card.name}</h1>
         <Status value={card.status} />
-        {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), card.linked_source?.end_at, overview.time_zone)}{card.linked_source?.location && ` · ${card.linked_source.location}`}</Badge>}
+        {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), source?.end_at, overview.time_zone)}{source?.location && ` · ${source.location}`}</Badge>}
         {pinned && <Badge tone="success"><Pin className="size-3" />置顶聚焦</Badge>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -164,10 +151,10 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
       </Select></Field>
     </div>
     <div className="grid gap-3 sm:grid-cols-3">
-      {source?.kind !== "task" || !source.local
+      {source?.kind !== "task"
         ? <DateTimeField label="行动卡截止日期" value={values.deadline_at} dateOnly onChange={value => set("deadline_at", value)} />
         : null}
-      {source?.kind === "task" && <DateTimeField label={source.local ? "待办日期" : "Google 计划日期"}
+      {source?.kind === "task" && <DateTimeField label="待办日期"
         value={values.due_at} dateOnly onChange={value => set("due_at", value)} />}
       {source?.kind === "event" && <>
         <DateTimeField label="活动开始" value={scheduleDateTime(values.start_at, overview.time_zone)}
@@ -238,7 +225,7 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
         <History className="size-4" />进展记录 {card.completed?.length || 0} 条
       </Button>
       <Button variant="secondary" size="sm" aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(!attachmentsOpen)}>
-        <Paperclip className="size-4" />参考原件 {Math.max(card.attachments?.length || 0, card.attachment_bindings?.length || 0)} 份
+        <Paperclip className="size-4" />参考原件 {card.attachments?.length || 0} 份
       </Button>
       <Switch checked={pinned} disabled={!pinned && pinDisabled} onCheckedChange={onPin} label="置顶焦点" />
       {!pinned && pinDisabled && <span className="text-xs text-muted-foreground">最多置顶 3 张</span>}
@@ -285,50 +272,9 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
       {card.attachments?.map(path => <Button key={path} size="sm" variant="ghost" className="h-auto justify-start whitespace-normal break-all text-left" onClick={() => void action.run(async () => {
         await api.openPath({ path });
       })}>{path}</Button>)}
-      {!!card.attachment_bindings?.length && <ul className="grid gap-1 text-sm">
-        {card.attachment_bindings.map(file => <li key={file.file_id}>
-          <a className="font-medium text-primary underline" target="_blank" rel="noreferrer"
-            href={`https://drive.google.com/open?id=${encodeURIComponent(file.file_id)}`}>{file.name}</a>
-        </li>)}
-      </ul>}
     </div>}
-    {(card.linked_source?.source_deleted || card.linked_source?.calendar_event_deleted) && <Notice>Google 来源已删除，行动卡已保留。</Notice>}
-    {card.linked_source?.write_error && <Notice error>Google 写入失败 · {card.linked_source.write_error}</Notice>}
-    {!!Object.keys(card.linked_source?.pending_fields || {}).length && !conflicts.length && !card.linked_source?.write_error &&
-      <Notice>改动已保存到工作台，等待 Google 确认。</Notice>}
-    {conflicts.map(([field, conflict]) => <section className="grid gap-2 rounded-md border p-3 text-sm" key={field}>
-      <strong>{conflict.reason === "shared_notes" ? "共享活动的参与者可能看到这段内容" : `${sourceFields[field] || field}存在同步冲突`}</strong>
-      <div>工作台 · {sourceValue(conflict.workbench, field)}</div>
-      <div>Google · {sourceValue(conflict.google, field)}</div>
-      <div className="flex flex-wrap gap-2">
-        {(["google", "workbench"] as const).map(choice => <Button type="button" size="sm" variant="secondary"
-          disabled={action.busy} key={choice} onClick={() => void action.run(async () => {
-            await api.resolveSourceConflict({ id: card.id, field, conflict, choice });
-            await refresh();
-          }, "conflict")}>{action.operation === "conflict" ? "正在处理…" : choice === "google" ? "保留 Google" : conflict.reason === "shared_notes" ? "确认写入共享活动" : "保留工作台"}</Button>)}
-      </div>
-    </section>)}
-    {Object.entries(card.drive_conflicts || {}).map(([field, conflict]) => <section className="grid gap-2 rounded-md border p-3 text-sm" key={field}>
-      <strong>Drive 同步冲突 · {sourceFields[field] || field}</strong>
-      <pre className="max-h-40 overflow-auto whitespace-pre-wrap">{JSON.stringify({
-        工作台: field === "status" && typeof conflict.workbench === "string" ? sourceValue(conflict.workbench, field) : conflict.workbench,
-        Drive: field === "status" && typeof conflict.google === "string" ? sourceValue(conflict.google, field) : conflict.google,
-      }, null, 2)}</pre>
-      <div className="flex flex-wrap gap-2">
-        {(["google", "workbench"] as const).map(choice => <Button type="button" size="sm" variant="secondary"
-          disabled={action.busy} key={choice} onClick={() => void action.run(async () => {
-            await api.resolveSourceConflict({ id: card.id, field, conflict, choice, channel: "drive" });
-            await refresh();
-          }, "conflict")}>{action.operation === "conflict" ? "正在处理…" : choice === "google" ? "保留 Drive" : "保留工作台"}</Button>)}
-      </div>
-    </section>)}
     {(action.error || saveNotice) && <Notice error={!!action.error}>{action.error || saveNotice}</Notice>}
     <footer className="flex flex-wrap items-center justify-end gap-2">
-      {card.linked_source && <Button variant="ghost" disabled={action.busy} onClick={() => void action.run(async () => {
-        await api.saveProject({ action: "unlink_source", id: card.id });
-        await refresh();
-        close();
-      })}>取消上板</Button>}
       <Button variant="ghost" disabled={action.busy} onClick={() => setDeleteConfirm(true)}>删除行动卡</Button>
       <Button variant="secondary" disabled={action.busy || !Object.keys(edited).length} onClick={() => void action.run(() => save(), "save")}>
         {action.operation === "save" ? "保存中…" : "保存修改"}
@@ -338,13 +284,11 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
       </Button>
     </footer>
     {deleteConfirm && <Dialog title="删除行动卡" onClose={() => setDeleteConfirm(false)}>
-      <p className="mb-4 text-sm text-ink-secondary">确认删除「{card.name}」？{deleteRemote && "对应的 Google 日程或待办也会删除。"}</p>
+      <p className="mb-4 text-sm text-ink-secondary">确认删除「{card.name}」？</p>
       {action.error && <Notice error>{action.error}</Notice>}
       <div className="mt-3 flex justify-end gap-2"><Button variant="ghost" onClick={() => setDeleteConfirm(false)}>取消</Button>
         <Button disabled={action.busy} onClick={() => void action.run(async () => {
-          await api.saveProject({ action: "delete", id: card.id, ...(deleteRemote && source ? {
-            delete_google_source: true, google_source: [source.kind, source.item_id, source.container_id],
-          } : { force_local_only: true }) });
+          await api.saveProject({ action: "delete", id: card.id });
           await refresh();
           close();
         }, "delete")}>{action.operation === "delete" ? "删除中…" : "确认删除"}</Button></div>

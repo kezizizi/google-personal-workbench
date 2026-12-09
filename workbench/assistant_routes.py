@@ -16,7 +16,7 @@ from assistant_chat import (
     _read_memory_file,
     _run_chat_turn,
 )
-from daily_brief import _push_to_drive, generate_daily_brief
+from daily_brief import generate_daily_brief
 
 
 class AssistantRoutes:
@@ -68,7 +68,6 @@ class AssistantRoutes:
             return
         with _MEMORY_LOCK:
             atomic_write_text(MEMORY_MD, content)
-        _push_to_drive(MEMORY_MD, "profile")
         self.send_json(200, {"ok": True, "content": content})
 
     def handle_brief_refresh(self, body: Dict[str, Any]) -> None:
