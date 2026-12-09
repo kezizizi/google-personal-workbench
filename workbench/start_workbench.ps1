@@ -58,8 +58,11 @@ if ($listeners.Count -gt 0) {
         throw "Port $port is occupied by a different process. Set WORKBENCH_PORT to a free port."
     }
     if ($Restart) {
+        # Keep the running interpreter only when it still meets the version floor; an older one
+        # (for example after a Python upgrade) must not carry over into the restarted server.
         if ($owner.ExecutablePath -and (Test-Path -LiteralPath $owner.ExecutablePath -PathType Leaf)) {
-            $python = $owner.ExecutablePath
+            & $owner.ExecutablePath -c 'import sys; sys.exit(0 if sys.version_info >= (3, 15) else 1)'
+            if ($LASTEXITCODE -eq 0) { $python = $owner.ExecutablePath }
         }
         Stop-Process -Id $owner.ProcessId -ErrorAction Stop
         Wait-Process -Id $owner.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
