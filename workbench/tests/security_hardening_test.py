@@ -251,25 +251,6 @@ class SecurityHardeningTest(unittest.TestCase):
         self.assertEqual(details["persisted"], {"database": "previous"})
         self.assertEqual((store_fixtures.projects(), store_fixtures.schedules()), before)
 
-    def test_mcp_write_tools_require_http_even_when_workbench_is_offline(self):
-        import unittest.mock
-        from urllib.error import URLError
-        import workbench_mcp as mcp
-        store_fixtures.seed(projects={"projects": [{"id": "CARD-1", "completed": [],
-            "action_graph": {"nodes": [{"id": "N1", "text": "Fixture"}]}}]})
-        before = store_fixtures.projects()
-        for error in (ConnectionRefusedError(), URLError(ConnectionRefusedError())):
-            opener = unittest.mock.Mock()
-            opener.open.side_effect = error
-            with patch.multiple(mcp, build_opener=lambda *args: opener):
-                for name, args in (("patch_action_step", {"node_id": "N1", "status": "done"}),
-                                   ("append_card_progress", {"progress": "fixture"})):
-                    with self.subTest(name=name, error=type(error).__name__):
-                        response = mcp.handle_rpc({"id": 1, "method": "tools/call",
-                            "params": {"name": name, "arguments": {"project_id": "CARD-1", **args}}})
-                        self.assertIn("CSRF", json.dumps(response, ensure_ascii=False))
-                        self.assertEqual(store_fixtures.projects(), before)
-
     def test_security_headers_on_json_and_static_responses(self):
         script = "/dist/assets/index-fixture.js"
         for path, expected in (("/", 200), ("/index.html", 200), (script, 200),

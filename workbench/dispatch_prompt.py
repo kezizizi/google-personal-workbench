@@ -101,13 +101,6 @@ def build_scoped_dispatch_context(
     return scoped, meta, None
 
 
-def dispatch_mcp_installed(agent: str) -> bool:
-    import mcp_bindings
-
-    return any(row.get("agent") == agent and row.get("installed") is True
-               for row in mcp_bindings.binding_status(agent=agent))
-
-
 def dispatch_skill_lines(skills: List[Dict[str, str]]) -> str:
     return "\n".join(
         f"- {skill['name']}" + (f"：{skill['description'][:160]}" if skill.get("description") else "")
@@ -163,8 +156,6 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
     skill_lines = dispatch_skill_lines(skills)
     att_lines = "\n".join("- %s\uff08%s \u00b7 %s\uff09%s" % (x.get("filename", ""), x.get("chat", ""), x.get("time", ""), "\n  \u672c\u673a\u539f\u4ef6\u8def\u5f84\uff1a"+x.get("local_path", "") if x.get("local_path") else "") for x in matched_atts) or "- \u672c\u6b21\u672a\u52fe\u9009\u53c2\u8003\u9644\u4ef6"
     local = channel == "local_cli"
-    if local and mcp_installed is None:
-        mcp_installed = dispatch_mcp_installed(lead_agent if len(agents) > 1 else agents[0])
     writeback = dispatch_writeback(channel, pid, lead_agent, scope_meta, bool(mcp_installed))
     role_lines = "\n".join(f"- **{a}**：{AGENT_CAPABILITY_BRIEF.get(a, '')}" for a in agents)
     collaboration = ""

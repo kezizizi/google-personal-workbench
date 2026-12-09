@@ -11,7 +11,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import orca_dispatch
 from agent_catalog import agent_option_args, canonical_agent_name
-from config import ALLOWED_AGENTS, DATA_DIR, LOCAL_AGENTS, LOGGER, TEST_MODE
+from config import ALLOWED_AGENTS, DATA_DIR, LOCAL_AGENTS, LOGGER, PORT, TEST_MODE
+from dispatch_grants import default_grants, grant_prompt_block
 from dispatch_history import read_dispatch_history, record_dispatch_history
 import workbench_runtime
 
@@ -249,13 +250,19 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
 
     pid = str(body.get("project_id") or "").strip()
     dispatch_id = f"DSP-{int(workbench_runtime.clock().time() * 1000) % 10000000}-{uuid.uuid4().hex[:4]}"
-    envelope = _write_envelope(dispatch_id, prompt, workspace["path"])
+    # 派单授权（ADR 0023）：令牌范围是这张卡与选定步骤；只放进发给助手的文字，历史记录里保存的仍是原提示词。
+    sent_prompt = prompt
+    if pid:
+        token = default_grants().mint(dispatch_id, pid, dispatch_lists["selected_node_ids"], agent=target)
+        sent_prompt = prompt.rstrip() + "\n\n" + grant_prompt_block(token, PORT)
+    envelope = _write_envelope(dispatch_id, sent_prompt, workspace["path"])
     result = {"dispatch_id": dispatch_id, "adapter": "orca", "agent": target,
               "workspace_dir": workspace["path"], "envelope_path": str(envelope)}
     try:
-        result["orca_launch"] = orca_dispatch.launch(target, selector, model, effort, focus, prompt, envelope)
+        result["orca_launch"] = orca_dispatch.launch(target, selector, model, effort, focus, sent_prompt, envelope)
     except orca_dispatch.OrcaError as exc:
         if exc.rejected:
+            default_grants().revoke(dispatch_id, "launch_rejected")
             return 400, {"error": str(exc)}
         result["error"] = f"{exc} 启动结果待确认，请先在 Orca 中检查。"
     try:

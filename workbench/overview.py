@@ -14,7 +14,6 @@ from onboarding import settings as onboarding_settings
 from storage import load_all_attachments, load_local_skills, read_latest_matching
 from store import default_store
 from wechat_archive import wechat_collection_start
-from workbench_mcp import mcp_client_config
 
 
 _OVERVIEW_ADAPTERS = None
@@ -87,7 +86,6 @@ def build_overview():
         "model_configured": bool(effective_model_label()),
         # 运行时兼容矩阵：可用 / 不可用 / 无法确认 / 未接入，UI 与验收报告共用。
         "dispatch_adapters": overview_adapters(),
-        "mcp_config": mcp_client_config(),
         "test_mode": TEST_MODE,
         "time_zone": getattr(effective_time_zone(), "key", None),
     }

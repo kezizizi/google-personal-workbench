@@ -97,6 +97,7 @@ export type ActivityEntry = {
   id: string; at: string; card_id: string | null; entity: string; entity_id: string; action: string; revision: number | null;
   actor: { kind: "user" | "assistant" | "candidate" | "system"; name: string; dispatch_id: string; candidate_id: string; source: string };
   changes: Record<string, { before: unknown; after: unknown }>;
+  question?: string;
   summary?: string; reason?: string; agent?: string; session_id?: string; verification_id?: string; confirmed_by?: string;
   candidate_id?: string; candidate_source?: string; landing?: string; category_name?: string; entries_deleted?: number; moved?: boolean;
 };
@@ -158,7 +159,6 @@ export type Coordination = { state: string; summary?: string; error?: string; pl
 
 export type Report = Record<string, unknown>;
 
-export type McpBindingRow = { agent: string; format: string; path: string; available: boolean; installed: boolean; note?: string; changed?: boolean };
 
 
 

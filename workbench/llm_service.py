@@ -57,7 +57,6 @@ from llm_protocol import (
 from dispatch_prompt import (
     build_fallback_dispatch_prompt,
     build_scoped_dispatch_context,
-    dispatch_mcp_installed,
     dispatch_skill_lines,
     dispatch_writeback,
     orca_coordination_prompt,

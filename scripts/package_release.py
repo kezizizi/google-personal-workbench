@@ -19,11 +19,12 @@ MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistan
            "google_oauth", "collect_deadline", "config", "config_migration", "runtime_environment", "dispatch_adapters",
            "dispatch_history", "dispatch_coordination", "execution_directory", "endpoint_profiles",
            "google_import", "google_cutover", "orca_dispatch",
-           "llm_protocol", "llm_service", "mcp_bindings", "onboarding", "process_tree", "session_process_identity",
+           "llm_protocol", "llm_service", "onboarding", "process_tree", "session_process_identity",
            "dispatch_prompt", "onboarding_preferences", "session_process", "wechat_collect_query",
            "session_manager", "ws_protocol", "server", "storage",
            "system_picker", "wechat_collect_runtime", "wechat_diagnostics",
            "wechat_jobs", "wechat_rules", "workbench_mcp", "workbench_runtime",
+           "workbench_tools", "workbench_tool", "workbench_tool_client", "dispatch_tools", "dispatch_grants", "tool_routes",
            # Domain and route modules split out of server.py.
            "local_schedules", "import_sources", "overview",
            "wechat_archive", "attachments", "daily_brief", "action_cards", "inbox", "inbox_routes", "candidate_landing", "card_verification",

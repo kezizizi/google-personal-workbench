@@ -16,7 +16,6 @@ from llm_service import (
     build_fallback_dispatch_prompt,
     build_scoped_dispatch_context,
     call_llm_with_meta,
-    dispatch_mcp_installed,
     dispatch_skill_lines,
     dispatch_writeback,
     prefilter_skills,
@@ -134,7 +133,7 @@ class CardDispatchRoutes:
                     for attachment in matched_atts]
 
         local = channel == "local_cli"
-        installed = local and dispatch_mcp_installed(lead_agent)
+        installed = False  # 工具授权随派单签发，不再检测助手配置里的 MCP（ADR 0023）
         fallback = build_fallback_dispatch_prompt(
             project, agents, lead_agent, objective, att_refs, skill_objects(fallback_names), channel,
             scope_meta=scope_meta, plan_mode=plan_mode, mcp_installed=installed,

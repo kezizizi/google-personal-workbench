@@ -84,7 +84,7 @@ class ApiRoutes(unittest.TestCase):
             "/api/attachments/upload", "/api/attachments/link-local",
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
             "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
-            "/api/migration/legacy",
+            "/api/migration/legacy", "/api/tools/call",
             "/api/llm/chat", "/api/wechat/analyze/start", "/api/inbox/candidates", "/api/inbox/verifications",
             "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
             *STORE_WRITES,
@@ -94,13 +94,15 @@ class ApiRoutes(unittest.TestCase):
             "/api/attachments/upload",
             "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
             "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete",
-            "/api/inbox/candidates", "/api/inbox/verifications", *STORE_WRITES,
+            "/api/inbox/candidates", "/api/inbox/verifications", "/api/tools/call", *STORE_WRITES,
         }
         routes = server.POST_ROUTES
         self.assertEqual({path for path, route in routes.items() if route.test_allowed is True}, test_allowed)
         self.assertEqual({path for path, route in routes.items() if route.state_write}, state_handlers)
         conditional = {path: route.test_allowed for path, route in routes.items() if callable(route.test_allowed)}
         self.assertFalse(conditional)
+        # 只有工具调用凭派单授权令牌认证，其余 POST 都用网页防伪令牌（ADR 0023）。
+        self.assertEqual({path for path, route in routes.items() if route.auth}, {"/api/tools/call"})
         early = {path for path, route in routes.items() if route.stage == "early"}
         self.assertEqual(early, {"/api/sessions", "/api/assistant-accounts", "/api/endpoint-profiles"})
         installation = {path for path, route in routes.items() if route.stage == "installation"}
