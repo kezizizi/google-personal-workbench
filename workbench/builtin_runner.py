@@ -1,7 +1,7 @@
-"""内置执行器（Built-in Runner，ADR 0022）：在后台以结构化输出模式启动 Claude Code 与 Codex。
+"""内置执行器（Built-in Runner，ADR 0022）：在后台以结构化输出模式启动助手。
 
 - 不显示窗口：Windows 上带 CREATE_NO_WINDOW；助手状态只来自结构化事件，不解析终端文字。
-- 启动命令临时带上 MCP 配置（Claude 用 --mcp-config 文件 + --strict-mcp-config，Codex 用 -c mcp_servers.*），
+- 每次启动临时注入 MCP 配置，
   绝不改写助手自己的配置文件；授权令牌随每一轮签发、该轮进程退出即撤销，也不写进运行记录。
 - 逐行事件经 agent_events 转成统一事件，写入 Store 并经变更推送送到浏览器。
 - 支持中断、追加一句话、恢复。追加：Claude 进程还在时直接写入输入流；其余情况排队，进程退出后用
@@ -31,15 +31,15 @@ import time
 
 import workbench_runtime
 from agent_catalog import agent_option_args, canonical_agent_name
-from agent_events import EventParser
+from agent_events import EventParser, SUPPORTED_AGENTS
+from agy_acp import AgyTurn
 from config import LOGGER, TEST_MODE
-from dispatch_grants import GRANT_PLACEHOLDER, default_grants
+from dispatch_grants import GRANT_PLACEHOLDER, default_grants, redact_grant_tokens
 from workbench_tools import DISPATCH_SCOPES, SCOPE_LEAD, SCOPE_READ, SCOPE_WRITE
 from execution_directory import validate_workspace
 from session_process_identity import process_identity, stop_recovered_process, terminate_windows_tree
 import workbench_tool_client as tool_client
 
-SUPPORTED_AGENTS = ("Claude", "Codex")
 PROMPT_LIMIT = 200_000
 MESSAGE_LIMIT = 8_000
 RESUME_PROMPT = "请从中断的地方继续。"
@@ -98,6 +98,26 @@ def codex_command(executable: Sequence[str], *, mcp_spec: Dict[str, Any], plan_m
                *codex_mcp_overrides(mcp_spec)]
     command += ["-c", 'sandbox_mode="read-only"'] if plan_mode else _CODEX_FULL_ACCESS
     return [*command, *([resume_id] if resume_id else []), "-"]
+
+
+def agy_command(executable, *, plan_mode):
+    access = ["--sandbox"] if plan_mode else ["--dangerously-skip-permissions"]
+    return [*executable, "acp", "--stdio", *access]
+
+
+def dsh_mcp_patch(spec):
+    # JSON flow syntax is valid YAML and preserves backslashes in Windows paths.
+    return json.dumps([{"insert": [{
+        "id": "workbench-mcp", "name": "@deepseek-ai/dsh-mcp-client",
+        "config": {"serverName": "workbench", "transport": "stdio", **spec},
+    }]}])
+
+
+def dsh_command(executable, *, mcp_file, plan_mode, resume_id):
+    mode = "read-only" if plan_mode else "danger-full-access"
+    resume = ["--session-id", resume_id] if resume_id else []
+    return [*executable, "--profile", "headless", "--patch", str(mcp_file), "--json",
+            "--permission-mode", mode, "--approval-policy", "never", *resume, "--", "-"]
 
 
 def hidden_window_options() -> Dict[str, Any]:
@@ -174,6 +194,7 @@ class _Live:
     parser: EventParser
     stderr_path: Path
     mcp_file: Optional[Path] = None
+    acp: Optional[AgyTurn] = None
     interrupted: bool = False
     stdin_open: bool = True
     turn_ok: Optional[bool] = None
@@ -248,6 +269,8 @@ class BuiltinRunner:
             raise RunError(f"执行目录不可用：{exc}") from exc
         self.store.get_card(card_id)  # 行动卡不存在时抛 NotFound
         model, effort = str(model or "").strip(), str(effort or "").strip()
+        if agent == "DeepSeek" and (model or effort):
+            raise RunError("DeepSeek 内置执行器使用 headless profile 的模型设置")
         run = self._new_run(agent, card_id, str(workspace), prompt, step_ids, plan_mode, model, effort)
         run.update(role=role, team=members, dispatch_id=run["id"])
         with self.lock:
@@ -415,6 +438,8 @@ class BuiltinRunner:
     def _begin_turn(self, run: Dict[str, Any], text: str, *, resume: bool) -> None:
         """启动一轮（调用方持有 self.lock）。失败抛 RunError，运行状态由调用方决定。"""
         agent, run_id = run["agent"], run["id"]
+        mcp_file = None
+        acp = None
         try:
             if resume and not run.get("native_session_id"):
                 raise RunError("助手没有报告会话编号，无法恢复这次运行")
@@ -428,7 +453,6 @@ class BuiltinRunner:
             # 简报已渲染好授权说明（令牌占位符）；这里只在送进进程的文本里换入本轮令牌，记录里仍是占位符。
             sent = text.replace(GRANT_PLACEHOLDER, token)
             directory = self._run_dir(run_id)
-            mcp_file = None
             if agent == "Claude":
                 mcp_file = directory / "mcp.json"
                 mcp_file.write_text(json.dumps(claude_mcp_config(spec)), encoding="utf-8")
@@ -436,9 +460,20 @@ class BuiltinRunner:
                                          resume_id=native_id, flags=flags)
                 first = json.dumps({"type": "user", "message": {"role": "user", "content": [
                     {"type": "text", "text": sent}]}}, ensure_ascii=False) + "\n"
-            else:
+            elif agent == "Codex":
                 command = codex_command(executable, mcp_spec=spec, plan_mode=run["plan_mode"],
                                         resume_id=native_id, flags=flags)
+                first = sent
+            elif agent == "Antigravity":
+                acp = AgyTurn(run["workspace_dir"], spec, native_id, sent, plan_mode=run["plan_mode"],
+                              model=run.get("model") or "")
+                command = agy_command(executable, plan_mode=run["plan_mode"])
+                first = acp.initialize()
+            else:
+                mcp_file = directory / "mcp.yml"
+                mcp_file.write_text(dsh_mcp_patch(spec), encoding="utf-8")
+                command = dsh_command(executable, mcp_file=mcp_file, plan_mode=run["plan_mode"],
+                                      resume_id=native_id)
                 first = sent
             env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
             stderr_path = directory / "stderr.log"
@@ -450,8 +485,9 @@ class BuiltinRunner:
             raise
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             self._revoke(run)
+            self._remove_mcp_file(mcp_file)
             raise RunError(f"无法启动助手：{exc}") from exc
-        live = _Live(process, EventParser(agent), stderr_path, mcp_file)
+        live = _Live(process, EventParser(agent), stderr_path, mcp_file, acp)
         self._live[run_id] = live
         run["turn_index"] += 1
         run.update(state="running", pid=process.pid, error="", exit_code=None, finished_at=None,
@@ -460,7 +496,7 @@ class BuiltinRunner:
         self.store.save_run(run)
         self._record(run, {"kind": "user_message", "text": text[:20000], "prompt": run["turn_index"] == 1,
                            "resumed": resume})
-        close_after = agent == "Codex"
+        close_after = agent in {"Codex", "DeepSeek"}
         workbench_runtime.spawn(f"run-stdin-{run_id}", self._write_stdin, live, first, close_after)
         workbench_runtime.spawn(f"run-reader-{run_id}", self._pump, run_id, live)
 
@@ -512,12 +548,27 @@ class BuiltinRunner:
     def _pump(self, run_id: str, live: _Live) -> None:
         try:
             for raw in iter(live.process.stdout.readline, b""):
-                for event in live.parser.feed(raw.decode("utf-8", errors="replace")):
+                line = raw.decode("utf-8", errors="replace")
+                if live.acp:
+                    reply, events = live.acp.receive(line, live.parser)
+                else:
+                    reply, events = "", live.parser.feed(line)
+                for event in events:
                     self._on_event(run_id, live, event)
+                if reply and not live.interrupted:
+                    self._write_stdin(live, reply, False)
+                if live.acp and live.acp.finished:
+                    self._close_stdin(live)
+                    break
         except (OSError, ValueError):
             LOGGER.debug("Run %s output closed", run_id)
         finally:
-            code = live.process.wait()
+            try:
+                code = live.process.wait(timeout=5 if live.acp else None)
+            except subprocess.TimeoutExpired:
+                # ACP has completed (or lost stdout). Reap servers that stay alive after EOF.
+                _stop_process(live.process)
+                code = live.process.wait()
             live.process.stdout.close()
             self._close_stdin(live)
             self._after_exit(run_id, live, code)
@@ -572,11 +623,18 @@ class BuiltinRunner:
         except OSError:
             LOGGER.exception("Cannot revoke grant of run %s", run["id"])
 
+    @staticmethod
+    def _remove_mcp_file(path: Optional[Path]) -> None:
+        if path is not None:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                LOGGER.exception("Cannot remove temporary MCP configuration")
+
     def _after_exit(self, run_id: str, live: _Live, code: Optional[int]) -> None:
         with self.lock:
             self._live.pop(run_id, None)
-            if live.mcp_file is not None:
-                live.mcp_file.unlink(missing_ok=True)
+            self._remove_mcp_file(live.mcp_file)
             try:
                 run = self.store.get_run(run_id)
             except LookupError:
@@ -613,7 +671,7 @@ class BuiltinRunner:
             data = live.stderr_path.read_bytes()[-_STDERR_TAIL:]
         except OSError:
             return ""
-        return data.decode("utf-8", errors="replace").strip()
+        return redact_grant_tokens(data.decode("utf-8", errors="replace").strip())
 
     def _finish(self, run: Dict[str, Any], state: str, *, code: Optional[int] = None, error: str = "") -> None:
         run.update(state=state, exit_code=code, error=error, pid=None, process_identity=None,
@@ -653,7 +711,6 @@ class BuiltinRunner:
             if live is None or run["state"] != "running":
                 raise RunError("这次运行没有在进行")
             live.interrupted = True
-            self._close_stdin(live)
         try:
             _stop_process(live.process)
         except (OSError, subprocess.SubprocessError) as exc:
@@ -661,7 +718,7 @@ class BuiltinRunner:
         return self.get(run_id)
 
     def send(self, run_id: str, text: str) -> Dict[str, Any]:
-        """追加一句话：运行中则立即（Claude）或本轮结束后（Codex）送达；已结束则接着恢复。"""
+        """追加一句话：Claude 可立即接收，其他助手排到本轮结束；已结束则接着恢复。"""
         if not isinstance(text, str) or not text.strip():
             raise RunError("请输入要追加的话")
         text = text.strip()
@@ -721,7 +778,6 @@ class BuiltinRunner:
             live = list(self._live.values())
             for item in live:
                 item.interrupted = True
-                self._close_stdin(item)
         for item in live:
             try:
                 _stop_process(item.process)

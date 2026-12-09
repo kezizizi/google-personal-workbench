@@ -358,11 +358,12 @@ class ToolSurfaceTests(unittest.TestCase):
     def test_workbench_writes_no_assistant_config_files(self):
         # 助手自己的 MCP 配置只能经启动命令临时传入，工作台代码里不能再出现写这些配置的痕迹。
         forbidden = (r"mcp_bindings", r"mcpServers", r"mcp_servers", r"\.claude\.json", r"\.mcp\.json")
+        transport_keys = {"builtin_runner.py": (r"mcpServers", r"mcp_servers"), "agy_acp.py": (r"mcpServers",)}
         offenders = []
         for path in sorted(WORKBENCH.glob("*.py")):
             text = path.read_text(encoding="utf-8")
-            # 内置执行器只为本次启动写一个临时 MCP 配置（用完即删），不触碰助手自己的配置文件。
-            skipped = (r"mcpServers", r"mcp_servers") if path.name == "builtin_runner.py" else ()
+            # 内置执行器经 CLI 参数或 ACP 请求注入 MCP，使用原生传输字段。
+            skipped = transport_keys.get(path.name, ())
             offenders += [f"{path.name}: {pattern}" for pattern in forbidden
                           if pattern not in skipped and re.search(pattern, text)]
         self.assertEqual(offenders, [])
