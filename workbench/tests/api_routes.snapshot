@@ -43,6 +43,7 @@ POST /api/attachments/upload
 POST /api/brief/refresh
 POST /api/categories/upsert
 POST /api/collect/wechat
+POST /api/dispatch/orca/end
 POST /api/dispatch/send
 POST /api/endpoint-profiles
 POST /api/inbox/candidates

@@ -163,7 +163,7 @@ A user-accepted rule about how Dispatches should be written or staffed, scoped g
 _Avoid_: Task Routing Preference, learned style, prompt memory
 
 **Orca Dispatch**:
-The Dispatch mode used when Orca is installed: the Lead Assistant runs in an Orca Workspace and Orca manages delegated work, while results come back through Workbench Tools.
+The Dispatch mode used when Orca is installed. Orca manages the workspace and assistant sessions. The Lead Assistant uses its Dispatch Grant with the internal tool command to report results. The Lead Assistant or the user can end the Dispatch. Its grant expires after 24 hours if it remains open.
 
 **Orca Workspace**:
 A workspace registered in Orca. A Dispatch can use a selected workspace or register its execution directory with Orca.

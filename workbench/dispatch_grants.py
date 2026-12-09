@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets
+import shlex
 import threading
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
@@ -147,7 +149,7 @@ class GrantStore:
             raise ToolError("invalid_grant", "缺少或无效的派单授权令牌", 401)
         return self._grant_of(row)
 
-    def _dispatch_lock(self, dispatch_id: str) -> threading.Lock:
+    def dispatch_lock(self, dispatch_id: str) -> threading.Lock:
         with self._lock:
             return self._dispatch_locks.setdefault(dispatch_id, threading.Lock())
 
@@ -161,8 +163,11 @@ class GrantStore:
         arguments, inline_id = split_call_id(arguments)
         call_id = (call_id or inline_id).strip()
         digest = _args_digest(name, arguments)
-        ctx = ToolContext(scopes=frozenset(grant.scopes), grant=grant)
-        with self._dispatch_lock(grant.dispatch_id):
+        with self.dispatch_lock(grant.dispatch_id):
+            grant = self.lookup(token)
+            now = self._now()
+            if now >= grant.expires_at:
+                raise ToolError("grant_expired", "派单授权已到期", 401)
             if call_id:
                 with self._lock:
                     cached = self._load()["calls"].get(grant.dispatch_id, {}).get(call_id)
@@ -170,11 +175,9 @@ class GrantStore:
                     if cached["digest"] != digest:
                         raise ToolError("call_id_conflict", "这个调用编号已用于另一个不同的调用", 409)
                     return cached["result"]
-            state = grant.state(self._now())
-            if state == "ended":
+            if grant.ended_at:
                 raise ToolError("grant_ended", "派单已结束，授权已失效", 401)
-            if state == "expired":
-                raise ToolError("grant_expired", "派单授权已到期", 401)
+            ctx = ToolContext(scopes=frozenset(grant.scopes), grant=grant)
             result = call(name, arguments, ctx)
             if call_id and self._is_write(name):
                 self._remember(grant.dispatch_id, call_id, digest, result)
@@ -215,12 +218,19 @@ def grant_prompt_block(token: str, port: int) -> str:
     import workbench_tool_client as tool_client
 
     spec = tool_client.tool_command(token, port)
-    command = " ".join(f'"{part}"' for part in (spec["command"], *spec["args"])) + f" --token {token} --port {port}"
+    parts = [spec["command"], *spec["args"], "--token", token, "--port", str(port)]
+    command = ("& " + " ".join("'" + part.replace("'", "''") + "'" for part in parts)
+               if os.name == "nt" else shlex.join(parts))
+    shell_label = "（PowerShell）" if os.name == "nt" else ""
+    windows_quote_hint = (r""" Windows PowerShell 5.1 中请将 JSON 的双引号写成 \"，如 '{\"summary\":\"已完成\"}'。"""
+                          if os.name == "nt" else "")
     return "\n".join([
         "【工作台工具授权】",
         f"- 本次派单的授权令牌 {token}：只能操作这张卡与选定步骤，派单结束或 24 小时后失效，请勿外传。",
-        f"- 列出工具：{command} list",
-        f"- 调用工具：{command} call <工具名> --args '<JSON 对象>' --call-id <本次调用的唯一编号>（重试同一调用时沿用同一编号，只会生效一次）",
-        "- 回写进展、步骤状态、卡点和产物都登记为待核验，由用户确认；全部做完后调用 end_dispatch 结束派单。",
+        f"- 列出工具{shell_label}：{command} list",
+        f"- 调用工具：{command} call <工具名> --args '<JSON 对象>' --call-id <本次调用的唯一编号>"
+        f"（重试同一调用时沿用同一编号，只会生效一次）。{windows_quote_hint}",
+        "- 由主导助手使用本次令牌，不要把它交给分工助手。进展、步骤状态、卡点和产物都登记为待核验。"
+        "收齐结果后，主导助手用 end_dispatch 的 summary 提交结论并结束派单。",
         "- 工作台没有运行时命令会报错并退出，不会直接写文件。",
     ])

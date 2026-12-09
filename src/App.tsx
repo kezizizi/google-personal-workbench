@@ -161,6 +161,7 @@ export function App() {
     if (cardId) return card ? <CardWorkspace key={card.id} card={card} overview={overview} openDesk={openDesk}
       selectedAssistantKeys={setup?.settings.tools} dispatchFirst={route.region === "board" && route.dispatch}
       calendarRevision={data.calendarRevision}
+      dispatchRevision={data.dispatchRevision}
       openCalendarEntry={entryId => { setLocatedSource(entryId); go(routeHash({ region: "calendar" })); }}
       refresh={refresh} refreshDispatch={refreshDispatch} close={() => go("#/")} pinned={pins.includes(card.id)}
       pinDisabled={pins.length >= 3 || closedStates.includes(card.status)}

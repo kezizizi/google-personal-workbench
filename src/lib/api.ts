@@ -149,6 +149,8 @@ export const api = {
     apiGet<{ items: DispatchRecord[] }>(`/api/dispatch/history?${new URLSearchParams(filters)}`, signal),
   dispatchStatus: (filters: { project_id: string; dispatch_id: string }) =>
     apiGet<DispatchStatus>(`/api/dispatch/status?${new URLSearchParams(filters)}`),
+  endOrcaDispatch: (body: { project_id: string; dispatch_id: string }) =>
+    apiPost<{ state: string }>("/api/dispatch/orca/end", body),
   assistantStatus: (query: string) => apiGet<Record<string, AssistantStatus>>(`${assistantAccounts}?${query}`),
   loginAssistantAccount: (body: { action: "login"; agent: string; account: string; label: string }) => apiPost(assistantAccounts, body),
   saveAssistantAccount: (body: { action: "save"; agent: string; label: string }) => apiPost(assistantAccounts, body),
