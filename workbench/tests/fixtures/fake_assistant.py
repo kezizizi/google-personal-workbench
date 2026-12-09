@@ -39,9 +39,15 @@ def emit(obj):
 
 
 record = {"kind": kind, "argv": args, "cwd": os.getcwd()}
+if "--tools=" in args or "--ignore-user-config" in args:
+    record["empty_cwd"] = not os.listdir()
 if "--mcp-config" in args:
-    with open(args[args.index("--mcp-config") + 1], encoding="utf-8") as handle:
-        record["mcp_config"] = json.load(handle)
+    config = args[args.index("--mcp-config") + 1]
+    if config.startswith("{"):
+        record["mcp_config"] = json.loads(config)
+    else:
+        with open(config, encoding="utf-8") as handle:
+            record["mcp_config"] = json.load(handle)
 
 
 def save_record(**details):
@@ -93,6 +99,9 @@ def nest_turn(session):
 
 
 def claude_turn(prompt, session):
+    if "--tools=" in args:
+        emit({"type": "result", "is_error": False, "result": "claude fixture", "session_id": session})
+        return
     pick(prompt)
     if scenario == "lead":
         return lead_turn(prompt, session)
@@ -152,6 +161,10 @@ def codex():
     pick(prompt)
     emit({"type": "thread.started", "thread_id": thread})
     emit({"type": "turn.started"})
+    if "--ignore-user-config" in args:
+        emit({"type": "item.completed", "item": {"type": "agent_message", "text": "codex fixture"}})
+        emit({"type": "turn.completed"})
+        return
     if scenario == "slow":
         time.sleep(60)
     if scenario == "fail":

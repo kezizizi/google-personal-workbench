@@ -103,7 +103,7 @@ v2.0 把卡片、步骤图、分类、日程、候选卡和卡片动态存进 `D
 
 1. 旧 `01_state/` 里的 JSON 文件整体校验后在单个事务里迁入数据库，原文件移入 `backups/legacy-<时间戳>/`；任何一份损坏则拒绝启动，原文件不动。
 
-v2.0 曾一次性导入 Google 日历与任务；v2.1 起工作台不再含任何 Google 代码。升级前保存的 Google 授权凭据条目（`google:bundle`）留在凭据库里，已不再被使用，可在凭据管理里移除。详见 [ADR-0021](adr/0021-remove-google-integration-and-build-in-calendar.md)。
+v2.0 曾一次性导入 Google 日历与任务；v2.1 起工作台不再含任何 Google 代码。升级前保存的 Google 授权凭据条目（`google:bundle`）留在凭据库里，已不再被使用，可在设置「旧数据迁移」页点击“移除已保存的 Google 授权”（需二次确认，只删除这一条凭据）。详见 [ADR-0021](adr/0021-remove-google-integration-and-build-in-calendar.md)。
 
 派单在 v2.0 保留 Orca 派单与卡内无界面会话；ADR 0022 的内置执行器（Built-in Runner）属于 v2.1，不在 v2.0 内。
 

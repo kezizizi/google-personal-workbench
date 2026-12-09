@@ -42,6 +42,8 @@ export interface Overview {
   skills?: LocalSkill[];
 }
 export type LocalSkill = { name: string; description: string };
+export type ModelSource = "api" | "claude" | "codex";
+
 export interface Setup {
   settings: {
     complete?: boolean; step?: number; wechat?: boolean; frequency?: string;
@@ -49,8 +51,11 @@ export interface Setup {
     brief_mode?: string; brief_time?: string; assistants?: string[];
     tools?: string[]; custom_mode?: string; custom_hours?: number; custom_times?: number[];
     interval_hours?: number; fixed_times?: string[]; wechat_schedule_mode?: string;
-    builtin_model?: string; custom_api?: string;
+    builtin_model?: string; builtin_provider?: string; provider?: string; custom_api?: string;
+    conversation_model_source?: ModelSource;
+    background_model_source?: ModelSource | "follow";
   };
+  keys?: string[];
   catalog?: Record<string, boolean>;
   roles?: Record<string, string>;
   routing?: Record<string, unknown>;

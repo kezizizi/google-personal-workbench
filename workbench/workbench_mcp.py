@@ -18,12 +18,20 @@ if str(WORKBENCH_DIR) not in sys.path:
     sys.path.insert(0, str(WORKBENCH_DIR))
 
 from workbench_tool_client import ClientError, call_tool  # noqa: E402
-from workbench_tools import DISPATCH_SCOPES, mcp_tool_list, split_call_id  # noqa: E402
+from workbench_tools import DISPATCH_SCOPES, SCOPE_ASSISTANT, mcp_tool_list, split_call_id  # noqa: E402
 
 
 def _scopes():
     configured = [item for item in os.environ.get("WORKBENCH_TOOL_SCOPES", "").split(",") if item]
     return configured or DISPATCH_SCOPES
+
+
+def _tools():
+    scopes = _scopes()
+    if scopes == [SCOPE_ASSISTANT]:
+        # The parent registers the assistant tools. Keep this stdio process a loopback client.
+        return json.loads(os.environ.get("WORKBENCH_MCP_TOOLS", "[]"))
+    return mcp_tool_list(scopes)
 
 
 def _error(msg_id, code: int, message: str) -> Dict[str, Any]:
@@ -41,10 +49,10 @@ def handle_rpc(msg: Dict[str, Any], *, port=None, token=None) -> Dict[str, Any] 
             "protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
             "serverInfo": {"name": "personal-workbench", "version": "0.4.0"}}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": mcp_tool_list(_scopes())}}
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": _tools()}}
     if method == "tools/call":
         name = params.get("name")
-        known = {tool["name"] for tool in mcp_tool_list(_scopes())}
+        known = {tool["name"] for tool in _tools()}
         if name not in known:
             return _error(msg_id, -32601, f"Unknown tool: {name}")
         try:

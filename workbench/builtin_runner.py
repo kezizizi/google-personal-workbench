@@ -106,11 +106,14 @@ def claude_mcp_config(spec: Dict[str, Any]) -> Dict[str, Any]:
                                          "env": dict(spec["env"])}}}
 
 
-def claude_command(executable: Sequence[str], *, mcp_config: Path, plan_mode: bool, resume_id: str = "",
-                   flags: Sequence[str] = ()) -> List[str]:
+def claude_command(executable: Sequence[str], *, mcp_config: Path | str, plan_mode: bool, resume_id: str = "",
+                   flags: Sequence[str] = (), permission_mode: str = "") -> List[str]:
     command = [*executable, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--mcp-config", str(mcp_config), "--strict-mcp-config"]
-    command += ["--permission-mode", "plan"] if plan_mode else ["--dangerously-skip-permissions"]
+    if permission_mode or plan_mode:
+        command += ["--permission-mode", permission_mode or "plan"]
+    else:
+        command += ["--dangerously-skip-permissions"]
     if resume_id:
         command += ["--resume", resume_id]
     return [*command, *flags]
@@ -119,7 +122,7 @@ def claude_command(executable: Sequence[str], *, mcp_config: Path, plan_mode: bo
 def codex_command(executable: Sequence[str], *, mcp_spec: Dict[str, Any], plan_mode: bool, resume_id: str = "",
                   flags: Sequence[str] = ()) -> List[str]:
     command = [*executable, "exec", *(["resume"] if resume_id else []), "--skip-git-repo-check", "--json", *flags,
-               *codex_mcp_overrides(mcp_spec)]
+               *(codex_mcp_overrides(mcp_spec) if mcp_spec else [])]
     command += ["-c", 'sandbox_mode="read-only"'] if plan_mode else _CODEX_FULL_ACCESS
     return [*command, *([resume_id] if resume_id else []), "-"]
 
@@ -170,6 +173,31 @@ def default_resolver(agent: str) -> List[str]:
         return _native_argv([path])
     except (OSError, ValueError) as exc:
         raise RunError(str(exc)) from exc
+
+
+def launch_model_process(agent, cwd, env, mcp_spec, *, conversation=False, resume_id="", account=""):
+    """Launch a model-only session through the structured runner's CLI adapters."""
+    executable = default_resolver(agent)
+    if agent == "Claude":
+        config = json.dumps(claude_mcp_config(mcp_spec) if mcp_spec else {"mcpServers": {}})
+        flags = ["--tools=", "--setting-sources=", "--no-session-persistence"]
+        if mcp_spec:
+            flags.extend(("--allowedTools", "mcp__workbench__*"))
+        command = claude_command(executable, mcp_config=config, plan_mode=not mcp_spec,
+                                 permission_mode="dontAsk" if mcp_spec else "", flags=flags)
+    elif agent == "Codex":
+        from assistant_accounts import MANAGED_FLAGS
+        flags = ["--ignore-user-config", "--ignore-rules", "-c", 'web_search="disabled"',
+                 "-c", "mcp_servers={}", *(MANAGED_FLAGS if account else ["-c", 'model_provider="openai"'])]
+        for feature in ("shell_tool", "apps", "browser_use", "computer_use"):
+            flags.extend(("--disable", feature))
+        if not conversation:
+            flags.append("--ephemeral")
+        command = codex_command(executable, mcp_spec=mcp_spec, plan_mode=True, resume_id=resume_id, flags=flags)
+    else:
+        raise RunError(f"{agent} 暂未提供能禁用自带工具的模型来源")
+    return subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, **hidden_window_options())
 
 
 _ACTIVE: Optional["BuiltinRunner"] = None

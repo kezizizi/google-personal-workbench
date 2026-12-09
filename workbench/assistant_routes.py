@@ -60,6 +60,8 @@ class AssistantRoutes:
         })
 
     def handle_chat_clear(self, body: Dict[str, Any]) -> None:
+        from model_sources import clear_conversation
+        clear_conversation()
         with _CHAT_LOCK:
             atomic_write_json(CHAT_HISTORY_JSON, {"messages": []})
         self.send_json(200, {"ok": True, "messages": []})

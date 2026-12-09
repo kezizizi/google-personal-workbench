@@ -140,10 +140,10 @@ export function ModelConnection({ setup, refresh, onDraft }: {
   return <section className="grid gap-3 rounded-md border border-hairline bg-secondary/70 p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="grid gap-0.5">
-        <h3 className="text-sm font-semibold text-foreground">内置工作台模型</h3>
-        <p className="text-xs text-muted-foreground">驱动内置 AI 助手、每日简报与智能整理，支持任意 OpenAI 兼容接口</p>
+        <h3 className="text-sm font-semibold text-foreground">API 服务</h3>
+        <p className="text-xs text-muted-foreground">支持 OpenAI 兼容接口</p>
       </div>
-      <Badge tone={setup?.model_label ? "success" : "neutral"}>{setup?.model_label || "未配置"}</Badge>
+      <Badge tone={setup?.settings.builtin_model ? "success" : "neutral"}>{setup?.settings.builtin_model || "未配置"}</Badge>
     </div>
     <Field label="接口地址 Base URL"><Input value={customApi} placeholder="https://api.siliconflow.cn/v1" onChange={event => setCustomApi(event.target.value)} /></Field>
     <div className="flex flex-wrap items-center gap-1.5">

@@ -252,6 +252,6 @@ python workbench\tests\release_acceptance_test.py .\dist\source.zip
 
 ## 已移除的 Google 一次性导入（#63）
 
-v2.0 曾一次性导入 Google 日历与任务；v2.1 起工作台不再含任何 Google 代码。升级前保存的 Google 授权凭据条目（`google:bundle`）留在凭据库里，已不再被使用，可在凭据管理里移除。
+v2.0 曾一次性导入 Google 日历与任务；v2.1 起工作台不再含任何 Google 代码。升级前保存的 Google 授权凭据条目（`google:bundle`）留在凭据库里，已不再被使用，可在设置「旧数据迁移」页点击“移除已保存的 Google 授权”（需二次确认，只删除这一条凭据）。
 
 数据库 `meta.google_cutover` 与数据目录里的 `google_import.json` 是 v2.0 遗留标记：新代码不再读写，也不删除，它们存在不影响启动（`legacy_google_markers_test.py` 覆盖）。按 ADR-0021，导入器、设置页入口与 `POST /api/settings/google-import` 已在 v2.1 删除。

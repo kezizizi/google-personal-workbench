@@ -117,6 +117,10 @@ def effective_model_label() -> str:
     from onboarding import credential_names, model_key_optional, settings
 
     preferences = settings()
+    from model_sources import selected, SUBSCRIPTIONS
+    source = selected(preferences, conversation=True)
+    if source != "api":
+        return SUBSCRIPTIONS[source][1] if source in SUBSCRIPTIONS else ""
     provider = str(preferences.get("builtin_provider") or preferences.get("provider") or "").strip()
     model = str(preferences.get("builtin_model") or "").strip()
     if provider and model and (TEST_MODE or provider in credential_names()
@@ -368,6 +372,8 @@ def call_llm_with_meta(
     tools=None,
     single_attempt=False,
     no_reasoning=False,
+    source=None,
+    callback=None,
 ) -> Tuple[bool, str, str]:
     """Call the configured model. Tool turns and capability errors use ModelReply."""
     global _last_llm_status
@@ -381,8 +387,15 @@ def call_llm_with_meta(
     if no_reasoning:
         options["no_reasoning"] = True
     try:
-        ok, output, label = _route_llm(prompt_text, timeout, prefer_model, target,
-                                      single_attempt=single_attempt, **options)
+        from model_sources import selected, subscription_reply
+        from onboarding import settings
+        source = selected(settings()) if source is None else source
+        if source == "api":
+            ok, output, label = _route_llm(prompt_text, timeout, prefer_model, target,
+                                          single_attempt=single_attempt, **options)
+        else:
+            target["provider"] = source
+            ok, output, label = subscription_reply(source, prompt_text, timeout, messages=messages, callback=callback)
     except (OSError, ValueError):
         ok, output, label = False, "无法读取模型配置或凭据，请检查设置", ""
     checkpoint()

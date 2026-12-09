@@ -222,7 +222,7 @@ An Inbox item proposing a change to Dispatch Preferences, the Identity Profile, 
 _Avoid_: Learned setting, recommendation
 
 **Model Source** (模型来源):
-Where the workbench's own model work runs: an API endpoint, or a locally installed Antigravity, Codex or Claude Code login. Conversation and background work each have one.
+Where the workbench's own model work runs: an API endpoint, or a locally installed Antigravity, Codex or Claude Code login. Conversation and background work can use different sources. Background work follows conversation until the user chooses a separate source.
 _Avoid_: Provider, LLM setting
 
 **Workbench Tool**:
