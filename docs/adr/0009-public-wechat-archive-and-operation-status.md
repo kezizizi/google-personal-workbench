@@ -1,6 +1,6 @@
 # 9. Public WeChat archive destinations and operation status
 
-> v2 (2026-12): Auto apply superseded by ADR-0024.
+> v2 (2026-12): Auto apply superseded by ADR-0024; proposal analysis superseded by ADR-0026.
 
 Status: accepted
 

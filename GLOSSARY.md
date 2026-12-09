@@ -32,6 +32,22 @@ _Avoid_: Schedule Source, Google event, reminder
 The single review queue of Import Candidates from every source: WeChat, pasted text, the Built-in Assistant and manual capture.
 _Avoid_: Pending list, auto apply
 
+**Identity Profile** (身份档案):
+The user's confirmed description of themselves: the names and titles others use for them, their roles and organizations, and their role in particular conversations. Analysis uses it to decide whether a message asks the user to act.
+_Avoid_: User profile, persona
+
+**Matter** (事项):
+A real-world thing to do or follow that may be mentioned in several conversations over time. Analysis yields at most one Import Candidate per Matter.
+_Avoid_: Topic, thread, item
+
+**Clue** (线索):
+One mention of a Matter in one conversation, with its evidence lines and the user's relation to it: must act, assigned it to others, or only informed.
+_Avoid_: Proposal, snippet
+
+**Collection Scope** (采集范围):
+The rules deciding which WeChat conversations are collected and analysed, archived only, or ignored, set by categories of conversations rather than one by one.
+_Avoid_: Blacklist, filters
+
 **Import Candidate** (候选卡):
 A reviewable proposal in the Inbox to create a Calendar Entry, create an Action Card, or append progress to an existing Action Card. Nothing is applied until the user confirms it.
 
