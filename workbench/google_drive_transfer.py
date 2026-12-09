@@ -19,9 +19,7 @@ from config import (
     DRIVE_SYNC_LOCK,
     DRIVE_SYNC_STATUS,
     LOGGER,
-    PROJECTS_JSON,
     PROJECTS_SAMPLE_JSON,
-    PROJECTS_MD,
     STATE_LOCK,
     TEST_MODE,
     get_gdrive_bin,
@@ -30,10 +28,8 @@ from config import (
 )
 from storage import (
     atomic_write_json,
-    atomic_write_text,
     load_json,
     merge_projects_docs,
-    render_projects_markdown,
 )
 from google_drive_cards import (
     _DRIVE_DEBOUNCE_LOCK,
@@ -45,9 +41,17 @@ from google_drive_cards import (
     _shareable_card,
     _upload_card_attachments,
     _upload_shareable_state,
+    _upload_state_content,
     drive_context,
 )
-from google_sync_support import LOCAL_SCHEDULES_JSON, _iso_timestamp
+from google_sync_support import (
+    PROJECTS_MD_REMOTE_NAME,
+    PROJECTS_REMOTE_NAME,
+    SCHEDULES_REMOTE_NAME,
+    _iso_timestamp,
+    card_state_snapshot,
+    workspace_store,
+)
 import google_drive_cards
 import workbench_runtime
 
@@ -85,20 +89,23 @@ def push_card_state_to_drive(*, skip_card_json=False) -> List[Dict[str, Any]]:
         return [{"id": "workbench-drive", "name": "Google Drive",
                  "state": "failed", "error": "Drive 未启用或未连接"}]
     outcomes: List[Dict[str, Any]] = []
-    for path in (PROJECTS_JSON, PROJECTS_MD, LOCAL_SCHEDULES_JSON):
-        if skip_card_json and path == PROJECTS_JSON:
+    snapshot = card_state_snapshot()
+    for name in (PROJECTS_REMOTE_NAME, PROJECTS_MD_REMOTE_NAME, SCHEDULES_REMOTE_NAME):
+        if skip_card_json and name == PROJECTS_REMOTE_NAME:
             continue
-        if not path.is_file():
-            outcomes.append({"id": path.name, "name": path.name, "state": "skipped",
-                             "error": "本地文件不存在"})
+        if name not in snapshot:
+            outcomes.append({"id": name, "name": name, "state": "skipped", "error": "本地没有这份数据"})
             continue
         try:
-            rc, out, err = _upload_shareable_state(gdrive_bin, path)
+            if name == SCHEDULES_REMOTE_NAME:
+                rc, out, err = _upload_state_content(gdrive_bin, name, snapshot[name])
+            else:
+                rc, out, err = _upload_shareable_state(gdrive_bin, name)
         except (RuntimeError, ValueError, KeyError, OSError) as exc:
-            outcomes.append({"id": path.name, "name": path.name, "state": "failed",
+            outcomes.append({"id": name, "name": name, "state": "failed",
                              "error": str(exc)[:160]})
             continue
-        outcomes.append({"id": path.name, "name": path.name,
+        outcomes.append({"id": name, "name": name,
                          "state": "uploaded" if rc == 0 else "failed",
                          "error": "" if rc == 0 else (err or out).strip()[:160]})
 
@@ -108,7 +115,7 @@ def push_card_state_to_drive(*, skip_card_json=False) -> List[Dict[str, Any]]:
 
     limit = float(settings().get("drive_attachment_max_mb") or 0) * 1024 * 1024
     try:
-        projects = [p for p in (load_json(PROJECTS_JSON).get("projects") or []) if isinstance(p, dict)]
+        projects = [p for p in (workspace_store().read_projects_doc().get("projects") or []) if isinstance(p, dict)]
     except (OSError, ValueError):
         projects = []
     for project in projects:
@@ -148,11 +155,11 @@ def drive_card_state_revision() -> List[Dict[str, str]]:
         raise ValueError("Drive 未连接")
     revision = []
     with DRIVE_SYNC_LOCK:
-        for path in (PROJECTS_JSON, LOCAL_SCHEDULES_JSON):
-            file_id = _drive_project_id(gdrive_bin, path.name)
+        for name in (PROJECTS_REMOTE_NAME, SCHEDULES_REMOTE_NAME):
+            file_id = _drive_project_id(gdrive_bin, name)
             if file_id:
                 info = _drive_json(gdrive_bin, "readonly", "info", file_id)
-                revision.append({"name": path.name, "id": file_id, "modified": info.get("modifiedTime") or ""})
+                revision.append({"name": name, "id": file_id, "modified": info.get("modifiedTime") or ""})
     return revision
 
 
@@ -212,12 +219,12 @@ def _pull_projects_file_from_drive_if_newer() -> Optional[str]:
         if google_drive_cards._DRIVE_SYNC_PENDING:
             return None
     gdrive_bin = get_gdrive_bin()
-    if not gdrive_bin or not PROJECTS_JSON.exists():
+    if not gdrive_bin:
         return None
 
     try:
         with DRIVE_SYNC_LOCK:
-            file_id = _drive_project_id(gdrive_bin, PROJECTS_JSON.name)
+            file_id = _drive_project_id(gdrive_bin, PROJECTS_REMOTE_NAME)
     except (RuntimeError, ValueError, KeyError, OSError) as exc:
         return f"Drive 文件发现失败: {exc}"
     if not file_id:
@@ -242,8 +249,8 @@ def _pull_projects_file_from_drive_if_newer() -> Optional[str]:
         if not remote_mod:
             return None
         remote_ts = dt.datetime.fromisoformat(remote_mod.replace("Z", "+00:00")).timestamp()
-        local_ts = PROJECTS_JSON.stat().st_mtime
-        is_sample = PROJECTS_SAMPLE_JSON.is_file() and load_json(PROJECTS_JSON) == load_json(PROJECTS_SAMPLE_JSON)
+        local_ts = workspace_store().projects_modified_at()
+        is_sample = PROJECTS_SAMPLE_JSON.is_file() and workspace_store().read_projects_doc() == load_json(PROJECTS_SAMPLE_JSON)
         if not is_sample and remote_ts <= local_ts + 5.0:
             return None
         with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
@@ -273,13 +280,12 @@ def _pull_projects_file_from_drive_if_newer() -> Optional[str]:
                 if google_drive_cards._DRIVE_SYNC_PENDING:
                     return None
             with STATE_LOCK:
-                local_doc = load_json(PROJECTS_JSON)
+                local_doc = workspace_store().read_projects_doc()
                 if is_sample and local_doc == load_json(PROJECTS_SAMPLE_JSON):
                     merged_doc = remote_doc
                 else:
                     merged_doc = merge_projects_docs(local_doc, remote_doc, remote_ts, local_ts)
-                atomic_write_json(PROJECTS_JSON, merged_doc)
-                atomic_write_text(PROJECTS_MD, render_projects_markdown(merged_doc))
+                workspace_store().write_project_state(merged_doc)
             DRIVE_SYNC_STATUS.update({
                 "state": "synced",
                 "last_sync_at": workbench_runtime.clock().now().strftime("%H:%M:%S"),
@@ -333,7 +339,7 @@ def _pull_local_schedules_from_drive() -> Optional[str]:
         return None
     try:
         with DRIVE_SYNC_LOCK:
-            file_id = _drive_project_id(gdrive_bin, LOCAL_SCHEDULES_JSON.name)
+            file_id = _drive_project_id(gdrive_bin, SCHEDULES_REMOTE_NAME)
     except (RuntimeError, ValueError, KeyError, OSError):
         return None
     if not file_id:
@@ -354,7 +360,7 @@ def _pull_local_schedules_from_drive() -> Optional[str]:
         if not remote_mod:
             return None
         remote_ts = dt.datetime.fromisoformat(remote_mod.replace("Z", "+00:00")).timestamp()
-        local_ts = LOCAL_SCHEDULES_JSON.stat().st_mtime if LOCAL_SCHEDULES_JSON.is_file() else 0.0
+        local_ts = workspace_store().schedules_modified_at()
         if remote_ts <= local_ts + 5.0:
             return None
         with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
@@ -380,10 +386,10 @@ def _pull_local_schedules_from_drive() -> Optional[str]:
                 if google_drive_cards._DRIVE_SYNC_PENDING:
                     return None
             with STATE_LOCK:
-                local_doc = load_json(LOCAL_SCHEDULES_JSON) if LOCAL_SCHEDULES_JSON.is_file() else {}
+                local_doc = {"items": workspace_store().read_schedule_items()}
                 merged = _merge_schedule_docs(local_doc, remote_doc, remote_ts)
-                atomic_write_json(LOCAL_SCHEDULES_JSON, merged)
-            _LAST_UPLOADED_HASHES.pop((drive_context(gdrive_bin)[0], LOCAL_SCHEDULES_JSON.name), None)
+                workspace_store().save_schedule_items(merged["items"])
+            _LAST_UPLOADED_HASHES.pop((drive_context(gdrive_bin)[0], SCHEDULES_REMOTE_NAME), None)
         finally:
             if tmp_path.exists():
                 tmp_path.unlink(missing_ok=True)

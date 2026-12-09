@@ -18,7 +18,6 @@ from config import (
     GOOGLE_ENABLED,
     LIST_COLORS,
     LOGGER,
-    PROJECTS_JSON,
     REMOTE_REFRESH_STATE,
     SOURCE_SYNC_STATUS,
     STATE_LOCK,
@@ -233,7 +232,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                 if record.get("kind") == "task" and len(due_at) >= 16 and due_at[:10] == str(remote.get("due_date") or "")[:10]:
                     remote["raw_start"] = due_at
         if persist_reconciliation:
-            proj_doc = load_json(PROJECTS_JSON)
+            proj_doc = store.read_projects_doc()
             categories = get_categories(proj_doc)
             projects = proj_doc.get("projects", [])
             projects_updated_at = proj_doc.get("updated_at")

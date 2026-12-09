@@ -1,7 +1,11 @@
 """Store 的 HTTP 接口（WorkbenchHandler 的 mixin）。
 
 读：GET /api/store/<collection>[?id=…]，步骤与步骤关系另需 card_id；
+    GET /api/store/calendar-entries?from=YYYY-MM-DD&to=YYYY-MM-DD 只返回日期跨度与区间相交的日程；
     GET /api/store/activity?card_id=&entity=&entity_id=&limit= 返回卡片动态（新到旧）。
+导出与备份（#39）：GET /api/store/export 全量 JSON 下载；GET /api/store/export-card?id= 单卡 Markdown；
+    GET /api/store/backups 备份列表；POST /api/store/backups 立即备份；
+    POST /api/store/restore {"name": …} 从某一份备份恢复（恢复前自动留快照）。
 写：POST /api/store/<collection>，请求体
     {"op": "create"|"update"|"delete", "id": …, "card_id": …,
      "expected_revision": n, "fields": {…}, "actor": {"kind", "name", "dispatch_id", "candidate_id", "source"}}
@@ -10,12 +14,15 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import json
 import threading
 import urllib.parse
 from typing import Any, Dict, Optional
 
 from config import LOGGER
 from store import Actor, InvalidInput, Store, StoreError, default_store
+from store_db import StoreDataError
 
 _STORE_LOCK = threading.Lock()
 
@@ -54,6 +61,15 @@ def _read(store: Store, collection: str, query: Dict[str, Any]) -> Dict[str, Any
         "candidates": (store.list_candidates, store.get_candidate),
     }
     list_all, get_one = getters[collection]
+    if collection == "calendar-entries" and not record_id and (_one(query, "from") or _one(query, "to")):
+        first, last = _one(query, "from"), _one(query, "to")
+        try:
+            for day in (first, last):
+                if day:
+                    dt.date.fromisoformat(day)
+        except ValueError as exc:
+            raise InvalidInput("from 和 to 必须是 YYYY-MM-DD") from exc
+        return {"items": store.list_calendar_entries(first or None, last or None)}
     return {"item": get_one(record_id)} if record_id else {"items": list_all()}
 
 
@@ -110,3 +126,55 @@ class StoreRoutes:
             self.send_json(exc.status, exc.payload())
             return
         self.send_json(200, {"ok": True, "item": item, "activity": activity})
+
+    # ---------------------------------------------------------------- 导出与备份
+
+    def _send_download(self, body: bytes, content_type: str, filename: str) -> None:
+        quoted = urllib.parse.quote(filename)
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quoted}")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def handle_store_export(self) -> None:
+        store = store_runtime(self.server)
+        document = store.export_json()
+        stamp = document["exported_at"].replace(":", "").replace("-", "")[:15]
+        self._send_download(json.dumps(document, ensure_ascii=False, indent=2).encode("utf-8"),
+                            "application/json; charset=utf-8", f"personal-workbench-export-{stamp}.json")
+
+    def handle_store_export_card(self, parsed: urllib.parse.ParseResult) -> None:
+        card_id = _one(urllib.parse.parse_qs(parsed.query), "id")
+        try:
+            if not card_id:
+                raise InvalidInput("缺少卡片 id")
+            markdown = store_runtime(self.server).export_card_markdown(card_id)
+        except StoreError as exc:
+            self.send_json(exc.status, exc.payload())
+            return
+        self._send_download(markdown.encode("utf-8"), "text/markdown; charset=utf-8", f"{card_id}.md")
+
+    def handle_store_backups(self) -> None:
+        self.send_json(200, {"ok": True, "items": store_runtime(self.server).list_backups()})
+
+    def handle_store_backup_create(self, body: Dict[str, Any]) -> None:
+        try:
+            created = store_runtime(self.server).create_backup()
+        except (StoreDataError, OSError) as exc:
+            self.send_json(500, {"error": f"备份失败：{exc}", "code": "backup_failed"})
+            return
+        self.send_json(200, {"ok": True, "backup": created})
+
+    def handle_store_restore(self, body: Dict[str, Any]) -> None:
+        try:
+            result = store_runtime(self.server).restore_backup(body.get("name"))
+        except StoreError as exc:
+            self.send_json(exc.status, exc.payload())
+            return
+        except (StoreDataError, OSError) as exc:
+            self.send_json(500, {"error": f"恢复失败：{exc}", "code": "restore_failed"})
+            return
+        self.send_json(200, {"ok": True, **result})

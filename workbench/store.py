@@ -1,23 +1,22 @@
 """统一数据模块（Store）：行动卡、步骤、步骤关系、分类、日程、候选卡的领域读写。
 
-扩展-收缩重构的"扩展"一步（ADR 0020）：接口按领域记录设计，调用方只看到领域字段、
-`id` 与 `revision`，看不到底层 JSON 文档的形状；#39 把底层换成 SQLite 时保持同一接口。
+底层是 Data Dir 里的单个 SQLite 数据库（ADR 0020，#39，持久层见 `store_db.py`）。调用方
+只看到领域字段、`id` 与 `revision`，看不到底层存储的形状。
 
 约定：
-- 每条记录带 `revision`（整数，新建为 1，旧数据缺省视为 0）。更新与删除必须带
+- 每条记录带 `revision`（整数，新建为 1，迁移来的旧数据缺省视为 0）。更新与删除必须带
   `expected_revision`，不符时抛出 `RevisionConflict`，其中携带当前记录。
-- 每次写入在同一把状态锁内同时写数据与追加一条卡片动态（谁、来源、改了什么）；动态
-  写失败时回滚数据写入。写入成功后经 `ChangeFeed` 发布 `store_change` 事件，实时推送
-  通道（/api/events/stream 与 /ws/events）把它转给前端。
-- 底层暂时仍是 `01_state/` 下的现有 JSON 文件，与旧的直接读写方式共用同一把锁
-  （`STATE_LOCK`；候选卡先取 `IMPORT_CANDIDATE_LOCK`），因此两种写法可以并存。旧写法
-  不递增 revision，这是分批迁移期间的已知限制。
+- 所有写入走同一条路径：一个 SQLite 事务里写数据、递增 revision、追加卡片动态（谁、
+  来源、改了什么），任一步失败整体回滚；提交后经 `ChangeFeed` 发布 `store_change` 事件，
+  实时推送通道（/api/events/stream 与 /ws/events）把它转给前端。日程、导入候选、微信落地
+  这批迁移期模块经 `Store.edit()` 工作副本写入时也走这条路径。
+- 进程内的写者仍先取 `STATE_LOCK`（候选卡先取 `IMPORT_CANDIDATE_LOCK`），再进入数据库
+  事务；读不需要锁。不再每次写入生成 Markdown 副本，导出是显式操作（`store_backup.py`）。
 """
 
 from __future__ import annotations
 
 import copy
-import json
 import queue
 import threading
 import uuid
@@ -26,6 +25,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+import store_backup
+import store_migration
+import workbench_runtime
 from action_graph import (
     MAX_NODE_WIDTH,
     MIN_NODE_WIDTH,
@@ -37,18 +39,11 @@ from action_graph import (
     store_card_graph,
 )
 from collect_deadline import bounded_lock
-from config import PROJECTS_JSON, PROJECTS_MD, STATE_LOCK, workbench_now
+from config import BACKUPS_DIR, STATE_DIR, STATE_LOCK, STORE_DB, workbench_now
 from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK, load_import_source_progress
-from local_schedules import LOCAL_SCHEDULES_JSON, _write_state_steps, normalize_local_schedule
-from storage import (
-    atomic_write_json,
-    atomic_write_text,
-    get_categories,
-    load_json,
-    read_state_text,
-    record_project_deletion,
-    render_projects_markdown,
-)
+from local_schedules import _write_state_steps, normalize_local_schedule
+from storage import get_categories, record_project_deletion
+from store_db import DB_NAME, Change, Database, StoreDataError, forget, get_database
 
 ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate")
 ACTOR_KINDS = ("user", "assistant", "candidate", "system")
@@ -62,20 +57,19 @@ _DEFAULT_STORE_LOCK = threading.Lock()
 _default_store = None
 
 
-def _store_paths(state_dir: Optional[Path]) -> Tuple[Path, Path, Path]:
-    if state_dir is None:
-        return PROJECTS_JSON, PROJECTS_MD, LOCAL_SCHEDULES_JSON
-    state_dir = Path(state_dir)
-    return state_dir / "ACTIVE_PROJECTS.json", state_dir / "ACTIVE_PROJECTS.md", state_dir / "local_schedules.json"
+def _store_paths(data_dir: Optional[Path]) -> Tuple[Path, Path, Path]:
+    """(数据库文件, 旧版状态目录, 备份根目录)。无参数时取配置里此刻可见的路径（测试可替换）。"""
+    if data_dir is None:
+        return Path(STORE_DB), Path(STATE_DIR), Path(BACKUPS_DIR)
+    data_dir = Path(data_dir)
+    return data_dir / DB_NAME, data_dir / "01_state", data_dir / "backups"
 
 
 def default_store() -> Store:
     """Share the configured Store between HTTP and in-process card commands."""
     global _default_store
     with _DEFAULT_STORE_LOCK:
-        if _default_store is None or (
-            _default_store.projects_path, _default_store.projects_md, _default_store.schedules_path
-        ) != _store_paths(None):
+        if _default_store is None or _default_store.paths != _store_paths(None):
             _default_store = Store()
         return _default_store
 
@@ -333,92 +327,108 @@ def _candidate_view(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class Store:
-    """唯一的数据模块。一个数据目录一个实例。"""
+    """唯一的数据模块。一个数据目录一个实例（同一个数据库文件在进程内共用一个连接）。"""
 
-    def __init__(self, state_dir: Optional[Path] = None, *, clock: Callable[[], Any] = workbench_now,
-                 changes: Optional[ChangeFeed] = None, projects_path: Optional[Path] = None,
-                 projects_md: Optional[Path] = None, schedules_path: Optional[Path] = None,
-                 candidates_path: Optional[Path] = None) -> None:
-        paths = _store_paths(state_dir)
-        self.projects_path, self.projects_md, self.schedules_path = paths
-        state_dir = self.projects_path.parent
-        self.candidates_path = state_dir / "import_candidates.json"
-        # 单文件路径覆盖只给迁移期的 workspace_store() 用：测试会把各文件分别指到临时位置。
-        if projects_path:
-            self.projects_path = Path(projects_path)
-        if projects_md:
-            self.projects_md = Path(projects_md)
-        if schedules_path:
-            self.schedules_path = Path(schedules_path)
-        if candidates_path:
-            self.candidates_path = Path(candidates_path)
-        self.activity_path = state_dir / "card_activity.jsonl"
+    def __init__(self, data_dir: Optional[Path] = None, *, clock: Callable[[], Any] = workbench_now,
+                 changes: Optional[ChangeFeed] = None) -> None:
+        self.db_path, self.state_dir, self.backup_root = self.paths = _store_paths(data_dir)
         self.clock = clock
         self.changes = changes or ChangeFeed()
+        self._db  # 第一次打开时建表、迁移旧数据；失败抛 StoreDataError，调用方据此拒绝启动
 
-    # ------------------------------------------------------------ 底层文件
+    # ------------------------------------------------------------ 底层数据库
+
+    def close(self) -> None:
+        """关闭这个数据库文件的连接（测试清理临时目录用）；之后再用同一个 Store 会重新打开。"""
+        forget(self.db_path)
+
+    @property
+    def _db(self) -> Database:
+        return get_database(self.db_path, self._bootstrap)
+
+    def _bootstrap(self, database: Database) -> None:
+        store_migration.prepare(database, self.state_dir, self.backup_root, self.clock())
 
     def _now(self) -> str:
         return self.clock().isoformat(timespec="seconds")
 
-    def _load_projects(self) -> Dict[str, Any]:
-        doc = load_json(self.projects_path) if self.projects_path.is_file() else {"version": "2.0"}
-        if not isinstance(doc, dict):
-            raise OSError("Invalid projects file")
-        if not isinstance(doc.get("projects"), list):
-            doc["projects"] = []
-        return doc
+    def _entry(self, *, entity: str, record_id: str, card_id: Optional[str], action: str,
+               before: Optional[Dict[str, Any]], after: Optional[Dict[str, Any]], actor: Actor,
+               extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        return {"id": uuid.uuid4().hex, "at": self._now(), "card_id": card_id, "entity": entity,
+                "entity_id": record_id, "action": action,
+                "revision": (after or {}).get("revision"), "actor": actor.as_dict(),
+                "changes": _changes(before, after), **(extra or {})}
 
-    def _load_schedules(self) -> List[Dict[str, Any]]:
-        if not self.schedules_path.is_file():
-            return []
-        items = load_json(self.schedules_path).get("items")
-        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
-            raise OSError("Invalid local schedules file")
-        return items
+    def _commit(self, *, projects: Optional[Dict[str, Any]] = None, schedules: Optional[List[Dict[str, Any]]] = None,
+                candidates: Optional[Dict[str, Dict[str, Any]]] = None, ledger_steps=(), entity: str,
+                record_id: str, card_id: Optional[str], action: str, before: Optional[Dict[str, Any]],
+                after: Optional[Dict[str, Any]], actor: Actor, extra: Optional[Dict[str, Any]] = None):
+        """一个事务里写数据、追加这次写入的动态；调用方持有状态锁。成功后发布变更事件。
 
-    def _load_candidates(self) -> Dict[str, Dict[str, Any]]:
-        rows = load_json(self.candidates_path) if self.candidates_path.is_file() else {}
-        if not isinstance(rows, dict):
-            raise OSError("Invalid candidates file")
-        return rows
-
-    def _projects_step(self, doc: Dict[str, Any], previous: Dict[str, Any]):
-        return ("projects", self.projects_path, lambda: atomic_write_json(self.projects_path, doc),
-                lambda: atomic_write_json(self.projects_path, previous))
-
-    def _schedules_step(self, items, previous):
-        return ("schedules", self.schedules_path,
-                lambda: atomic_write_json(self.schedules_path, {"version": "1.0", "items": items}),
-                lambda: atomic_write_json(self.schedules_path, {"version": "1.0", "items": previous}))
-
-    def _candidates_step(self, rows, previous):
-        return ("candidates", self.candidates_path, lambda: atomic_write_json(self.candidates_path, rows),
-                lambda: atomic_write_json(self.candidates_path, previous))
-
-    def _append_activity(self, entry: Dict[str, Any]) -> None:
-        self.activity_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.activity_path.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
-
-    def _commit(self, steps, *, entity: str, record_id: str, card_id: Optional[str], action: str,
-                before: Optional[Dict[str, Any]], after: Optional[Dict[str, Any]], actor: Actor,
-                export_doc: Optional[Dict[str, Any]] = None, extra: Optional[Dict[str, Any]] = None):
-        """写数据、追加动态（同一把锁内，调用方持锁），成功后发布变更事件。"""
-        entry = {"id": uuid.uuid4().hex, "at": self._now(), "card_id": card_id, "entity": entity,
-                 "entity_id": record_id, "action": action,
-                 "revision": (after or {}).get("revision"), "actor": actor.as_dict(),
-                 "changes": _changes(before, after), **(extra or {})}
-        export = None
-        if export_doc is not None:
-            markdown = render_projects_markdown(export_doc)
-            export = ("markdown", self.projects_md, lambda: atomic_write_text(self.projects_md, markdown), None)
-        _write_state_steps([*steps, ("activity", self.activity_path, lambda: self._append_activity(entry), None)],
-                           export=export)
-        self.changes.publish({"type": "store_change", "entity": entity, "id": record_id, "card_id": card_id,
-                              "action": action, "revision": entry["revision"], "activity_id": entry["id"],
-                              "at": entry["at"]})
+        `ledger_steps` 是同一次提交里要一并写的账本类文件（日程请求账本、附件索引）：它们在
+        数据写入之后、事务提交之前执行，失败则数据库回滚、已写的文件按各步的撤销函数还原。
+        """
+        entry = self._entry(entity=entity, record_id=record_id, card_id=card_id, action=action,
+                            before=before, after=after, actor=actor, extra=extra)
+        self._apply(projects, schedules, candidates, ledger_steps, lambda changes: [entry])
         return entry
+
+    def commit_documents(self, *, projects: Optional[Dict[str, Any]] = None,
+                         schedules: Optional[List[Dict[str, Any]]] = None,
+                         candidates: Optional[Dict[str, Dict[str, Any]]] = None, ledger_steps=(),
+                         actor: Optional[Actor] = None) -> List[Dict[str, Any]]:
+        """迁移期模块的写入口：整份文档与库里现状比较，变化的记录各记一条动态、递增 revision。"""
+        actor = actor or Actor(kind="system", source="workbench")
+        entries: List[Dict[str, Any]] = []
+
+        def build(changes: List[Change]) -> List[Dict[str, Any]]:
+            for change in changes:
+                after, before = change.after, change.before
+                record = after or before or {}
+                card_id = None
+                if change.entity == "card":
+                    card_id = change.record_id
+                elif change.entity == "calendar_entry":
+                    card_id = self._db.card_for_linked_item(change.record_id)
+                elif change.entity == "candidate":
+                    card_id = record.get("target_project_id") or None
+                entries.append(self._entry(entity=change.entity, record_id=change.record_id, card_id=card_id,
+                                           action=change.action, before=before, after=after, actor=actor))
+            return entries
+
+        self._apply(projects, schedules, candidates, ledger_steps, build)
+        return entries
+
+    def _stamp(self, database: Database, changes: List[Change]) -> None:
+        """记下卡片、日程最近一次变化的时间（Drive 同步比较本地与远端新旧时用）。"""
+        entities = {change.entity for change in changes}
+        stamp = self.clock().timestamp()
+        if entities & {"card", "category"}:
+            database.set_meta("projects_modified_at", stamp)
+        if "calendar_entry" in entities:
+            database.set_meta("schedules_modified_at", stamp)
+
+    def projects_modified_at(self) -> float:
+        return float(self._db.meta("projects_modified_at", 0.0))
+
+    def schedules_modified_at(self) -> float:
+        return float(self._db.meta("schedules_modified_at", 0.0))
+
+    def _apply(self, projects, schedules, candidates, ledger_steps, build_entries) -> None:
+        database = self._db
+        with database.transaction():
+            changes = database.save_documents(projects=projects, schedules=schedules, candidates=candidates)
+            self._stamp(database, changes)
+            entries = build_entries(changes)
+            for entry in entries:
+                database.append_activity(entry)
+            if ledger_steps:
+                _write_state_steps(list(ledger_steps))
+        for entry in entries:
+            self.changes.publish({"type": "store_change", "entity": entry["entity"], "id": entry["entity_id"],
+                                  "card_id": entry["card_id"], "action": entry["action"],
+                                  "revision": entry["revision"], "activity_id": entry["id"], "at": entry["at"]})
 
     @staticmethod
     def _find_card(doc: Dict[str, Any], card_id: str) -> Optional[Dict[str, Any]]:
@@ -427,13 +437,10 @@ class Store:
     # ------------------------------------------------------------ 卡片
 
     def list_cards(self) -> List[Dict[str, Any]]:
-        with STATE_LOCK:
-            doc = self._load_projects()
-        return [_card_view(card) for card in doc["projects"] if isinstance(card, dict) and card.get("id")]
+        return [_card_view(card) for card in self._db.load_cards() if card.get("id")]
 
     def get_card(self, card_id: str) -> Dict[str, Any]:
-        with STATE_LOCK:
-            card = self._find_card(self._load_projects(), card_id)
+        card = self._db.load_card(card_id)
         if card is None:
             raise NotFound("卡片不存在")
         return _card_view(card)
@@ -458,8 +465,7 @@ class Store:
 
     def create_card(self, fields: Any, actor: Actor) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         with STATE_LOCK:
-            doc = self._load_projects()
-            previous = copy.deepcopy(doc)
+            doc = self._db.load_projects_doc()
             categories = get_categories(doc)
             clean = self._clean_card_fields(fields, categories)
             if not clean.get("name"):
@@ -476,15 +482,14 @@ class Store:
             doc["projects"].append(card)
             doc["updated_at"] = now
             after = _card_view(card)
-            entry = self._commit([self._projects_step(doc, previous)], entity="card", record_id=card["id"],
+            entry = self._commit(projects=doc, entity="card", record_id=card["id"],
                                  card_id=card["id"], action="created", before=None, after=after, actor=actor,
-                                 export_doc=doc)
+                                 )
         return after, entry
 
     def update_card(self, card_id: str, fields: Any, expected_revision: Any, actor: Actor):
         with STATE_LOCK:
-            doc = self._load_projects()
-            previous = copy.deepcopy(doc)
+            doc = self._db.load_projects_doc()
             card = self._find_card(doc, card_id)
             _expect("card", card_id, expected_revision, card, _card_view)
             clean = self._clean_card_fields(fields, get_categories(doc))
@@ -494,24 +499,23 @@ class Store:
             card.update(revision=_revision(card) + 1, updated_at=now)
             doc["updated_at"] = now
             after = _card_view(card)
-            entry = self._commit([self._projects_step(doc, previous)], entity="card", record_id=card_id,
+            entry = self._commit(projects=doc, entity="card", record_id=card_id,
                                  card_id=card_id, action="updated", before=before, after=after, actor=actor,
-                                 export_doc=doc)
+                                 )
         return after, entry
 
     def delete_card(self, card_id: str, expected_revision: Any, actor: Actor):
         with STATE_LOCK:
-            doc = self._load_projects()
-            previous = copy.deepcopy(doc)
+            doc = self._db.load_projects_doc()
             card = self._find_card(doc, card_id)
             _expect("card", card_id, expected_revision, card, _card_view)
             before = _card_view(card)
             doc["projects"] = [item for item in doc["projects"] if item is not card]
             record_project_deletion(doc, card_id)
             doc["updated_at"] = self._now()
-            entry = self._commit([self._projects_step(doc, previous)], entity="card", record_id=card_id,
+            entry = self._commit(projects=doc, entity="card", record_id=card_id,
                                  card_id=card_id, action="deleted", before=before, after=None, actor=actor,
-                                 export_doc=doc)
+                                 )
         return None, entry
 
     # ------------------------------------------------------------ 步骤与步骤关系
@@ -522,9 +526,14 @@ class Store:
             raise NotFound("卡片不存在")
         return card, read_card_graph(card, allow_empty_graph=True)
 
+    def _stored_graph(self, card_id: str):
+        card = self._db.load_card(card_id)
+        if card is None:
+            raise NotFound("卡片不存在")
+        return read_card_graph(card, allow_empty_graph=True)
+
     def list_steps(self, card_id: str) -> List[Dict[str, Any]]:
-        with STATE_LOCK:
-            _, graph = self._card_graph(self._load_projects(), card_id)
+        graph = self._stored_graph(card_id)
         return [_step_view(card_id, node) for node in graph["nodes"]]
 
     def get_step(self, card_id: str, step_id: str) -> Dict[str, Any]:
@@ -534,8 +543,7 @@ class Store:
         return step
 
     def list_relations(self, card_id: str) -> List[Dict[str, Any]]:
-        with STATE_LOCK:
-            _, graph = self._card_graph(self._load_projects(), card_id)
+        graph = self._stored_graph(card_id)
         return [_relation_view(card_id, edge) for edge in graph["edges"]]
 
     def get_relation(self, card_id: str, relation_id: str) -> Dict[str, Any]:
@@ -581,8 +589,7 @@ class Store:
         if not clean.get("text"):
             raise InvalidInput("步骤内容不能为空")
         with STATE_LOCK:
-            doc = self._load_projects()
-            previous = copy.deepcopy(doc)
+            doc = self._db.load_projects_doc()
             card, graph = self._card_graph(doc, card_id)
             now = self._now()
             step_id = f"s_{uuid.uuid4().hex[:8]}"
@@ -591,16 +598,15 @@ class Store:
                     **clean, "revision": 1, "updated_at": now}
             graph = self._save_graph(card, {**graph, "nodes": [*graph["nodes"], node]}, now)
             after = _step_view(card_id, next(item for item in graph["nodes"] if item["id"] == step_id))
-            entry = self._commit([self._projects_step(doc, previous)], entity="step", record_id=step_id,
+            entry = self._commit(projects=doc, entity="step", record_id=step_id,
                                  card_id=card_id, action="created", before=None, after=after, actor=actor,
-                                 export_doc=doc)
+                                 )
         return after, entry
 
     def update_step(self, card_id: str, step_id: str, fields: Any, expected_revision: Any, actor: Actor):
         clean = self._clean_step_fields(fields)
         with STATE_LOCK:
-            doc = self._load_projects()
-            previous = copy.deepcopy(doc)
+            doc = self._db.load_projects_doc()
             card, graph = self._card_graph(doc, card_id)
             node = next((item for item in graph["nodes"] if item["id"] == step_id), None)
             _expect("step", step_id, expected_revision, node, lambda raw: _step_view(card_id, raw))
@@ -609,15 +615,14 @@ class Store:
             node.update(clean, revision=_revision(node) + 1, updated_at=now)
             graph = self._save_graph(card, graph, now)
             after = _step_view(card_id, next(item for item in graph["nodes"] if item["id"] == step_id))
-            entry = self._commit([self._projects_step(doc, previous)], entity="step", record_id=step_id,
+            entry = self._commit(projects=doc, entity="step", record_id=step_id,
                                  card_id=card_id, action="updated", before=before, after=after, actor=actor,
-                                 export_doc=doc)
+                                 )
         return after, entry
 
     def delete_step(self, card_id: str, step_id: str, expected_revision: Any, actor: Actor):
         with STATE_LOCK:
-            doc = self._load_projects()
-            previous = copy.deepcopy(doc)
+            doc = self._db.load_projects_doc()
             card, graph = self._card_graph(doc, card_id)
             node = next((item for item in graph["nodes"] if item["id"] == step_id), None)
             _expect("step", step_id, expected_revision, node, lambda raw: _step_view(card_id, raw))
@@ -626,7 +631,7 @@ class Store:
             graph = {**graph, "nodes": [item for item in graph["nodes"] if item["id"] != step_id],
                      "edges": [edge for edge in graph["edges"] if edge["id"] not in removed]}
             self._save_graph(card, graph, self._now())
-            entry = self._commit([self._projects_step(doc, previous)], entity="step", record_id=step_id,
+            entry = self._commit(projects=doc, entity="step", record_id=step_id,
                                  card_id=card_id, action="deleted", before=before, after=None, actor=actor,
                                  export_doc=doc, extra={"removed_relations": removed})
         return None, entry
@@ -646,8 +651,7 @@ class Store:
 
     def _write_relation(self, card_id, relation_id, clean, expected_revision, actor, *, create):
         with STATE_LOCK:
-            doc = self._load_projects()
-            previous = copy.deepcopy(doc)
+            doc = self._db.load_projects_doc()
             card, graph = self._card_graph(doc, card_id)
             now = self._now()
             if create:
@@ -670,7 +674,7 @@ class Store:
                 raise InvalidInput("相同的步骤关系已存在")
             graph = self._save_graph(card, graph, now)
             after = _relation_view(card_id, next(item for item in graph["edges"] if item["id"] == relation_id))
-            entry = self._commit([self._projects_step(doc, previous)], entity="relation", record_id=relation_id,
+            entry = self._commit(projects=doc, entity="relation", record_id=relation_id,
                                  card_id=card_id, action="created" if create else "updated", before=before,
                                  after=after, actor=actor, export_doc=doc)
         return after, entry
@@ -684,25 +688,25 @@ class Store:
 
     def delete_relation(self, card_id: str, relation_id: str, expected_revision: Any, actor: Actor):
         with STATE_LOCK:
-            doc = self._load_projects()
-            previous = copy.deepcopy(doc)
+            doc = self._db.load_projects_doc()
             card, graph = self._card_graph(doc, card_id)
             edge = next((item for item in graph["edges"] if item["id"] == relation_id), None)
             _expect("relation", relation_id, expected_revision, edge, lambda raw: _relation_view(card_id, raw))
             before = _relation_view(card_id, edge)
             graph = {**graph, "edges": [item for item in graph["edges"] if item["id"] != relation_id]}
             self._save_graph(card, graph, self._now())
-            entry = self._commit([self._projects_step(doc, previous)], entity="relation", record_id=relation_id,
+            entry = self._commit(projects=doc, entity="relation", record_id=relation_id,
                                  card_id=card_id, action="deleted", before=before, after=None, actor=actor,
-                                 export_doc=doc)
+                                 )
         return None, entry
 
     # ------------------------------------------------------------ 分类
 
     def list_categories(self) -> List[Dict[str, Any]]:
-        with STATE_LOCK:
-            doc = self._load_projects()
-        return [_category_view(cat) for cat in get_categories(doc)]
+        return [_category_view(cat) for cat in self._categories()]
+
+    def _categories(self) -> List[Dict[str, Any]]:
+        return get_categories({"categories": self._db.load_categories()})
 
     def get_category(self, category_id: str) -> Dict[str, Any]:
         found = next((cat for cat in self.list_categories() if cat["id"] == category_id), None)
@@ -725,8 +729,7 @@ class Store:
     def _write_category(self, category_id, fields, expected_revision, actor, *, op):
         clean = self._clean_category_fields(fields) if op != "delete" else {}
         with STATE_LOCK:
-            doc = self._load_projects()
-            previous = copy.deepcopy(doc)
+            doc = self._db.load_projects_doc()
             categories = [dict(cat) for cat in get_categories(doc)]
             if op == "create":
                 if not clean.get("name"):
@@ -748,14 +751,14 @@ class Store:
                 if len(categories) <= 1:
                     raise InUse("至少保留一个分类")
                 used = any(card.get("category") == category_id for card in doc["projects"] if isinstance(card, dict))
-                used = used or any(item.get("category") == category_id for item in self._load_schedules())
+                used = used or any(item.get("category") == category_id for item in self._db.load_schedules())
                 if used:
                     raise InUse("分类仍被卡片或日程使用，请先改分类")
                 categories = [cat for cat in categories if cat is not target]
             doc["categories"] = categories
             doc["updated_at"] = self._now()
             after = None if op == "delete" else _category_view(target)
-            entry = self._commit([self._projects_step(doc, previous)], entity="category", record_id=category_id,
+            entry = self._commit(projects=doc, entity="category", record_id=category_id,
                                  card_id=None, action={"create": "created", "update": "updated",
                                                        "delete": "deleted"}[op],
                                  before=before, after=after, actor=actor, export_doc=doc)
@@ -772,24 +775,20 @@ class Store:
 
     # ------------------------------------------------------------ 日程
 
-    def list_calendar_entries(self) -> List[Dict[str, Any]]:
-        with STATE_LOCK:
-            items = self._load_schedules()
+    def list_calendar_entries(self, first_day: Optional[str] = None, last_day: Optional[str] = None
+                              ) -> List[Dict[str, Any]]:
+        """全部日程；给出 first_day/last_day（YYYY-MM-DD，含）时只取日期跨度与该区间相交的。"""
+        if first_day is None and last_day is None:
+            items = self._db.load_schedules()
+        else:
+            items = self._db.load_schedules_between(first_day or "0000-01-01", last_day or "9999-12-31")
         return [_entry_view(item) for item in items if item.get("id")]
 
     def get_calendar_entry(self, entry_id: str) -> Dict[str, Any]:
-        found = next((item for item in self.list_calendar_entries() if item["id"] == entry_id), None)
+        found = self._db.load_schedule(entry_id)
         if found is None:
             raise NotFound("日程不存在")
-        return found
-
-    @staticmethod
-    def _linked_card(doc: Dict[str, Any], entry_id: str) -> Optional[str]:
-        for card in doc["projects"]:
-            source = card.get("linked_source") if isinstance(card, dict) else None
-            if isinstance(source, dict) and source.get("local") and source.get("item_id") == entry_id:
-                return card.get("id")
-        return None
+        return _entry_view(found)
 
     def _apply_entry_fields(self, item: Dict[str, Any], raw: Any, categories) -> None:
         fields = _fields(raw, ("kind", "title", "category", "start_at", "end_at", "due_at", "location",
@@ -826,14 +825,13 @@ class Store:
 
     def _write_entry(self, entry_id, fields, expected_revision, actor, *, op):
         with STATE_LOCK:
-            doc = self._load_projects()
-            items = self._load_schedules()
-            previous = copy.deepcopy(items)
+            categories = self._categories()
+            items = self._db.load_schedules()
             now = self._now()
             if op == "create":
                 entry_id = f"LS-{uuid.uuid4().hex[:10]}"
                 target = {"id": entry_id, "kind": "event", "created_at": now}
-                self._apply_entry_fields(target, fields, get_categories(doc))
+                self._apply_entry_fields(target, fields, categories)
                 target.update(revision=1, updated_at=now)
                 items.append(target)
                 before = None
@@ -842,13 +840,13 @@ class Store:
                 _expect("calendar_entry", entry_id, expected_revision, target, _entry_view)
                 before = _entry_view(target)
                 if op == "update":
-                    self._apply_entry_fields(target, fields, get_categories(doc))
+                    self._apply_entry_fields(target, fields, categories)
                     target.update(revision=_revision(target) + 1, updated_at=now)
                 else:
                     items = [item for item in items if item is not target]
             after = None if op == "delete" else _entry_view(target)
-            entry = self._commit([self._schedules_step(items, previous)], entity="calendar_entry",
-                                 record_id=entry_id, card_id=self._linked_card(doc, entry_id),
+            entry = self._commit(schedules=items, entity="calendar_entry",
+                                 record_id=entry_id, card_id=self._db.card_for_linked_item(entry_id),
                                  action={"create": "created", "update": "updated", "delete": "deleted"}[op],
                                  before=before, after=after, actor=actor)
         return after, entry
@@ -865,15 +863,14 @@ class Store:
     # ------------------------------------------------------------ 候选卡
 
     def list_candidates(self) -> List[Dict[str, Any]]:
-        with IMPORT_CANDIDATE_LOCK:
-            rows = self._load_candidates()
-        return [_candidate_view(row) for row in rows.values() if isinstance(row, dict) and row.get("id")]
+        rows = self._db.load_candidates()
+        return [_candidate_view(row) for row in rows.values() if row.get("id")]
 
     def get_candidate(self, candidate_id: str) -> Dict[str, Any]:
-        found = next((row for row in self.list_candidates() if row["id"] == candidate_id), None)
+        found = self._db.load_candidates().get(candidate_id)
         if found is None:
             raise NotFound("候选卡不存在")
-        return found
+        return _candidate_view(found)
 
     @staticmethod
     def _clean_candidate_fields(raw: Any) -> Dict[str, Any]:
@@ -888,8 +885,7 @@ class Store:
     def _write_candidate(self, candidate_id, fields, expected_revision, actor, *, op):
         clean = self._clean_candidate_fields(fields) if op != "delete" else {}
         with IMPORT_CANDIDATE_LOCK, STATE_LOCK:
-            rows = self._load_candidates()
-            previous = copy.deepcopy(rows)
+            rows = self._db.load_candidates()
             if op == "create":
                 if not clean.get("summary"):
                     raise InvalidInput("候选卡需要摘要")
@@ -909,7 +905,7 @@ class Store:
                 target.update(clean, revision=_revision(target) + 1)
                 after = _candidate_view(target)
             card_id = (after or before).get("target_project_id") or None
-            entry = self._commit([self._candidates_step(rows, previous)], entity="candidate",
+            entry = self._commit(candidates=rows, entity="candidate",
                                  record_id=candidate_id, card_id=card_id,
                                  action={"create": "created", "update": "updated", "delete": "deleted"}[op],
                                  before=before, after=after, actor=actor)
@@ -924,83 +920,51 @@ class Store:
     def delete_candidate(self, candidate_id: str, expected_revision: Any, actor: Actor):
         return self._write_candidate(candidate_id, None, expected_revision, actor, op="delete")
 
-    # ------------------------------------------------------------ 迁移期文档访问（#37，#39 换底层前）
+    # ------------------------------------------------------------ 迁移期模块的文档访问
     #
     # 日程、导入、微信落地、手动同步这批模块的逻辑依赖旧文档里 Google 同步遗留字段
     # （remote_primary、pending_push、linked_source 等），这些字段不在上面的领域视图里，
-    # 而且整批代码随 ADR 0021 去 Google 一并删除，所以这里只提供一个窄的、过渡性的文档
-    # 访问面：它不递增 revision，也不追加卡片动态。#39 把底层换成 SQLite 时重新实现这一
-    # 节，调用方无需改动；Google 相关调用方删除后这一节随之收缩。
+    # 而且整批代码随 ADR 0021 去 Google 一并删除，所以这里仍提供一个窄的、按文档形状读写
+    # 的访问面。它读写的是同一个 SQLite 数据库：写入经 `commit_documents`，与领域方法走同
+    # 一条路径（事务内写 + 递增 revision + 卡片动态 + store_change 事件）。Google 相关调用
+    # 方删除后这一节随之收缩。
     #
-    # 读取不加锁（文件整体原子替换，读到的总是完整文档），与旧 load_* 行为一致。
-    # `write_*` / `save_*` 假定调用方已持有状态锁（可能是另一批模块的旧代码）；需要锁的
-    # 读-改-写一律走 `edit()`。
+    # 读取不加锁（数据库读总是已提交的完整状态）。`commit_documents` / `Workspace.save_*`
+    # 假定调用方已持有状态锁；需要锁的读-改-写一律走 `edit()`。
 
     def read_projects_doc(self) -> Dict[str, Any]:
-        """整份卡片文档（含 categories）。文件缺失时抛 FileNotFoundError，与旧行为一致。"""
-        return load_json(self.projects_path)
+        """整份卡片文档（含 categories、看板级字段）。"""
+        return self._db.load_projects_doc()
 
     def read_schedule_items(self) -> List[Dict[str, Any]]:
-        try:
-            doc = load_json(self.schedules_path)
-        except FileNotFoundError:
-            return []
-        items = doc.get("items") if isinstance(doc, dict) else None
-        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
-            raise OSError("Invalid local schedules file")
-        return items
+        return self._db.load_schedules()
 
     def read_candidate_rows(self) -> Dict[str, Dict[str, Any]]:
-        return load_json(self.candidates_path) if self.candidates_path.is_file() else {}
+        return self._db.load_candidates()
 
     def read_categories(self) -> List[Dict[str, Any]]:
         """分类原始记录（含 icon 等）；没有自定义分类时是内置默认分类。"""
-        return get_categories(self.read_projects_doc())
+        return self._categories()
 
     def projects_stamp(self) -> int:
-        """卡片数据最近一次变化的戳（纳秒）。只用于“拉取前后卡片是否被改过”的比较。"""
-        try:
-            return self.projects_path.stat().st_mtime_ns
-        except FileNotFoundError:
-            return 0
+        """卡片数据最近一次变化的戳（单调递增整数）。只用于“拉取前后卡片是否被改过”的比较。"""
+        return self._db.data_version()
 
-    def projects_write_step(self, doc: Dict[str, Any]):
-        return ("projects", self.projects_path, lambda: atomic_write_json(self.projects_path, doc), None)
+    def write_project_state(self, doc: Dict[str, Any], *, actor: Optional[Actor] = None) -> None:
+        self.commit_documents(projects=doc, actor=actor)
 
-    def schedules_write_step(self, items: List[Dict[str, Any]], previous: List[Dict[str, Any]]):
-        return self._schedules_step(items, previous)
+    def write_schedule_and_projects(self, items, doc, *, actor: Optional[Actor] = None) -> None:
+        self.commit_documents(projects=doc, schedules=items, actor=actor)
 
-    def candidates_write_step(self, rows: Dict[str, Any], previous: Dict[str, Any]):
-        return self._candidates_step(rows, previous)
+    def save_schedule_items(self, items: List[Dict[str, Any]], *, actor: Optional[Actor] = None) -> None:
+        self.commit_documents(schedules=items, actor=actor)
 
-    def write_steps(self, steps, *, export_projects: Optional[Dict[str, Any]] = None) -> None:
-        """按顺序提交一组写入，后面失败时补偿前面已成功的步骤（CompoundStateWriteError）。
-
-        `steps` 可以夹带本批之外的账本文件（日程请求账本、附件索引）；`export_projects`
-        给出卡片文档时，提交后顺带尽力刷新 Markdown 导出。
-        """
-        export = None
-        if export_projects is not None:
-            markdown = render_projects_markdown(export_projects)
-            export = ("markdown", self.projects_md, lambda: atomic_write_text(self.projects_md, markdown), None)
-        _write_state_steps(list(steps), export=export)
-
-    def write_project_state(self, doc: Dict[str, Any]) -> None:
-        self.write_steps([self.projects_write_step(doc)], export_projects=doc)
-
-    def write_schedule_and_projects(self, items, previous_items, doc) -> None:
-        self.write_steps([self.schedules_write_step(items, previous_items), self.projects_write_step(doc)],
-                         export_projects=doc)
-
-    def save_schedule_items(self, items: List[Dict[str, Any]]) -> None:
-        atomic_write_json(self.schedules_path, {"version": "1.0", "items": items})
-
-    def save_candidate_rows(self, rows: Dict[str, Any]) -> None:
-        atomic_write_json(self.candidates_path, rows)
+    def save_candidate_rows(self, rows: Dict[str, Any], *, actor: Optional[Actor] = None) -> None:
+        self.commit_documents(candidates=rows, actor=actor)
 
     @contextmanager
     def edit(self, *, projects: bool = False, schedules: bool = False, candidates: bool = False,
-             bounded: bool = False) -> Iterator["Workspace"]:
+             bounded: bool = False, actor: Optional[Actor] = None) -> Iterator["Workspace"]:
         """持锁读-改-写：声明要改的文档并持锁，调用方修改工作副本后用 workspace.save_* 提交。
 
         锁顺序固定为候选锁、再状态锁。只选 candidates 时不取状态锁，因为候选流程会在
@@ -1013,28 +977,53 @@ class Store:
                 stack.enter_context(IMPORT_CANDIDATE_LOCK)
             if projects or schedules:
                 stack.enter_context(bounded_lock(STATE_LOCK) if bounded else STATE_LOCK)
-            yield Workspace(self, projects, schedules, candidates)
+            yield Workspace(self, projects, schedules, candidates, actor)
+
+    # ------------------------------------------------------------ 导出、备份与恢复
+
+    def export_json(self) -> Dict[str, Any]:
+        """全部数据的 JSON 导出（用户的显式操作）。"""
+        return store_backup.export_all(self._db, self.clock())
+
+    def export_card_markdown(self, card_id: str) -> str:
+        card = self._db.load_card(card_id)
+        if card is None:
+            raise NotFound("卡片不存在")
+        return store_backup.export_card_markdown(
+            card, self._categories(), self._db.list_activity(card_id=card_id, limit=50))
+
+    def list_backups(self) -> List[Dict[str, Any]]:
+        return store_backup.list_backups(self.backup_root)
+
+    def create_backup(self) -> Dict[str, Any]:
+        path = store_backup.create_backup(self._db, self.backup_root, self.clock(), kind="manual")
+        return {"name": path.name, "size": path.stat().st_size}
+
+    def ensure_daily_backup(self) -> Optional[str]:
+        path = store_backup.ensure_daily_backup(self._db, self.backup_root, self.clock())
+        return path.name if path else None
+
+    def start_daily_backups(self, interval: float = 3600.0):
+        """经 Runtime 调度器启动每日备份检查（启动时立即检查一次）。"""
+        return store_backup.start_daily_backups(workbench_runtime.every, self._db, self.backup_root,
+                                                self.clock, interval)
+
+    def restore_backup(self, name: str) -> Dict[str, Any]:
+        """用某一份备份整体替换当前数据；恢复前自动留一份快照，写者在恢复期间被挡住。"""
+        with IMPORT_CANDIDATE_LOCK, STATE_LOCK:
+            try:
+                result = store_backup.restore_backup(self._db, self.backup_root, name, self.clock())
+            except StoreDataError as exc:
+                raise InvalidInput(str(exc)) from exc
+        self.changes.publish({"type": "resync", "scope": "store"})
+        return result
 
     # ------------------------------------------------------------ 卡片动态
 
     def list_activity(self, *, card_id: Optional[str] = None, entity: Optional[str] = None,
                       entity_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
         """按时间倒序返回动态；可按卡片、实体类型或记录筛选。"""
-        with STATE_LOCK:
-            text = read_state_text(self.activity_path) if self.activity_path.is_file() else ""
-        entries = []
-        for line in reversed(text.splitlines()):
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if ((card_id is None or entry.get("card_id") == card_id)
-                    and (entity is None or entry.get("entity") == entity)
-                    and (entity_id is None or entry.get("entity_id") == entity_id)):
-                entries.append(entry)
-                if len(entries) >= limit:
-                    break
-        return entries
+        return self._db.list_activity(card_id=card_id, entity=entity, entity_id=entity_id, limit=limit)
 
     # ------------------------------------------------------------ 卡片上下文与附件绑定
 
@@ -1068,26 +1057,21 @@ class Store:
 
     def list_card_contexts(self) -> List[Dict[str, Any]]:
         """返回所有卡片的完整领域上下文（含步骤、附件、工作区、关联源）。"""
-        with STATE_LOCK:
-            doc = self._load_projects()
-        return [self._card_context_view(card) for card in doc["projects"]
-                if isinstance(card, dict) and card.get("id")]
+        return [self._card_context_view(card) for card in self._db.load_cards() if card.get("id")]
 
     def get_card_context(self, card_id: str) -> Dict[str, Any]:
         """按 ID 返回单张卡片的完整领域上下文；不存在时抛出 NotFound。"""
-        with STATE_LOCK:
-            card = self._find_card(self._load_projects(), card_id)
+        card = self._db.load_card(card_id)
         if card is None:
             raise NotFound("卡片不存在")
         return self._card_context_view(card)
 
     def get_board_meta(self) -> Dict[str, Any]:
         """返回看板级元信息（更新时间与已删除卡片记录）。"""
-        with STATE_LOCK:
-            doc = self._load_projects()
+        board = self._db.board_meta()
         return {
-            "updated_at": doc.get("updated_at"),
-            "deleted_projects": copy.deepcopy(doc.get("deleted_projects") or {}),
+            "updated_at": board.get("updated_at"),
+            "deleted_projects": copy.deepcopy(board.get("deleted_projects") or {}),
         }
 
     def bind_card_attachments(
@@ -1102,8 +1086,7 @@ class Store:
     ) -> Tuple[bool, Optional[Dict[str, Any]], str]:
         """将附件路径绑定到指定卡片，并在工作区为空时补充建议工作区目录。"""
         with STATE_LOCK:
-            doc = self._load_projects()
-            previous = copy.deepcopy(doc)
+            doc = self._db.load_projects_doc()
             card = self._find_card(doc, card_id)
             if card is None:
                 raise NotFound("卡片不存在")
@@ -1135,7 +1118,8 @@ class Store:
             doc["updated_at"] = now
             after = _card_view(card)
             entry = self._commit(
-                [*(extra_steps or []), self._projects_step(doc, previous)],
+                projects=doc,
+                ledger_steps=extra_steps or (),
                 entity="card",
                 record_id=card_id,
                 card_id=card_id,
@@ -1143,7 +1127,6 @@ class Store:
                 before=before,
                 after=after,
                 actor=actor,
-                export_doc=doc,
                 extra={"attachments_bound": [p for p in atts if p not in before_atts]},
             )
         return True, entry, applied_workspace
@@ -1158,8 +1141,7 @@ class Store:
         """从多张卡片批量解绑指定路径的附件，返回实际发生变更的卡片 ID 列表。"""
         normalize = norm_fn or (lambda p: str(p or "").strip().lower())
         with STATE_LOCK:
-            doc = self._load_projects()
-            previous = copy.deepcopy(doc)
+            doc = self._db.load_projects_doc()
             changed_cards: List[str] = []
             now = self._now()
             for pid, raw_paths in removals.items():
@@ -1178,7 +1160,7 @@ class Store:
             record_id = changed_cards[0] if len(changed_cards) == 1 else "batch"
             card_id = changed_cards[0] if len(changed_cards) == 1 else None
             self._commit(
-                [self._projects_step(doc, previous)],
+                projects=doc,
                 entity="card",
                 record_id=record_id,
                 card_id=card_id,
@@ -1186,7 +1168,6 @@ class Store:
                 before=None,
                 after=None,
                 actor=actor,
-                export_doc=doc,
                 extra={"attachments_unbound_cards": list(changed_cards)},
             )
             return changed_cards
@@ -1195,14 +1176,13 @@ class Store:
 
     def get_card_workspace(self, card_id: str) -> Optional[Dict[str, Any]]:
         """Read the card with its graph, dispatch metadata and source link."""
-        with STATE_LOCK:
-            return self._find_card(self._load_projects(), card_id)
+        return self._db.load_card(card_id)
 
     @contextmanager
     def edit_card_workspace(self, actor: Actor) -> Iterator[CardWorkspaceEdit]:
         """Keep card, graph and linked calendar edits in a single commit."""
         with STATE_LOCK:
-            yield CardWorkspaceEdit(self, actor, self._load_projects())
+            yield CardWorkspaceEdit(self, actor, self._db.load_projects_doc())
 
 
 class CardWorkspaceEdit:
@@ -1223,7 +1203,7 @@ class CardWorkspaceEdit:
 
     def calendar_entries(self) -> List[Dict[str, Any]]:
         if self._calendar_entries is None:
-            self._calendar_entries = self._store._load_schedules()
+            self._calendar_entries = self._store._db.load_schedules()
             self._previous_entries = copy.deepcopy(self._calendar_entries)
         return self._calendar_entries
 
@@ -1246,17 +1226,16 @@ class CardWorkspaceEdit:
         before = self._store._find_card(self._previous_doc, card_id)
         after = self.find_card(card_id)
         card_changes = self._revise_cards(card_id, now)
-        steps = []
+        schedules = None
         if self._calendar_entries is not None and self._calendar_entries != self._previous_entries:
             entry_changes = self._revise_records(self._previous_entries, self._calendar_entries, now)
-            steps.append(self._store._schedules_step(self._calendar_entries, self._previous_entries))
+            schedules = self._calendar_entries
         else:
             entry_changes = {}
-        steps.append(self._store._projects_step(self._doc, self._previous_doc))
         self._store._commit(
-            steps, entity="card", card_id=card_id, record_id=card_id,
+            projects=self._doc, schedules=schedules, entity="card", card_id=card_id, record_id=card_id,
             action="deleted" if deleted else ("created" if before is None else "updated"),
-            before=before, after=after, actor=self._actor, export_doc=self._doc,
+            before=before, after=after, actor=self._actor,
             extra={"related_changes": {"cards": card_changes, "calendar_entries": entry_changes}},
         )
         return now
@@ -1306,26 +1285,24 @@ class CardWorkspaceEdit:
         return changes
 
 class Workspace:
-    """`Store.edit()` 给出的工作副本（迁移期，见 Store 的“迁移期文档访问”一节）。
+    """`Store.edit()` 给出的工作副本（迁移期，见 Store 的“迁移期模块的文档访问”一节）。
 
-    三份文档在第一次访问时才读取，所以没碰到的文档缺失或损坏不会让整个流程失败，
-    与旧代码按需 `load_json` 的行为一致。`save_*` 把当前内存状态写盘；日程与候选在
-    读取时留了一份“落盘前”副本，用来在复合写入失败时回滚。
+    三份文档在第一次访问时才读取，所以没碰到的文档不会被读出来。`save_*` 把当前内存状态与
+    库里现状比较后一并提交：变化的记录递增 revision、各记一条卡片动态并发出 store_change。
     """
 
-    def __init__(self, store: Store, projects: bool, schedules: bool, candidates: bool) -> None:
+    def __init__(self, store: Store, projects: bool, schedules: bool, candidates: bool,
+                 actor: Optional[Actor] = None) -> None:
         self.store = store
+        self.actor = actor
         self._allowed = {"projects": projects, "schedules": schedules, "candidates": candidates}
         self._docs: Dict[str, Any] = {}
-        self._previous: Dict[str, Any] = {}
 
-    def _get(self, name: str, read: Callable[[], Any], *, keep_previous: bool = False):
+    def _get(self, name: str, read: Callable[[], Any]):
         if not self._allowed[name]:
             raise RuntimeError(f"edit() 没有声明 {name}")
         if name not in self._docs:
             self._docs[name] = read()
-            if keep_previous:
-                self._previous[name] = copy.deepcopy(self._docs[name])
         return self._docs[name]
 
     @property
@@ -1334,37 +1311,36 @@ class Workspace:
 
     @property
     def schedules(self) -> List[Dict[str, Any]]:
-        return self._get("schedules", self.store.read_schedule_items, keep_previous=True)
+        return self._get("schedules", self.store.read_schedule_items)
 
     @schedules.setter
     def schedules(self, items: List[Dict[str, Any]]) -> None:
-        self.schedules  # 先读一次，留下落盘前副本
+        self.schedules  # 先声明检查
         self._docs["schedules"] = items
 
     @property
     def candidates(self) -> Dict[str, Dict[str, Any]]:
-        return self._get("candidates", self.store.read_candidate_rows, keep_previous=True)
+        return self._get("candidates", self.store.read_candidate_rows)
 
-    @property
-    def previous_schedules(self) -> List[Dict[str, Any]]:
-        self.schedules
-        return self._previous["schedules"]
+    def _save(self, *, projects: bool = False, schedules: bool = False, candidates: bool = False,
+              ledger_steps=()) -> None:
+        self.store.commit_documents(
+            projects=self.projects if projects else None, schedules=self.schedules if schedules else None,
+            candidates=self.candidates if candidates else None, ledger_steps=ledger_steps, actor=self.actor)
 
     def save_schedules(self) -> None:
-        self.store.save_schedule_items(self.schedules)
+        self._save(schedules=True)
 
     def save_candidates(self) -> None:
-        self.store.save_candidate_rows(self.candidates)
+        self._save(candidates=True)
 
     def save_projects(self, *extra_steps) -> None:
-        """写卡片并刷新 Markdown 导出；`extra_steps` 排在卡片之前一并提交。"""
-        self.store.write_steps([*extra_steps, self.store.projects_write_step(self.projects)],
-                               export_projects=self.projects)
+        """写卡片；`extra_steps`（账本类文件步骤）与卡片写入同一次提交。"""
+        self._save(projects=True, ledger_steps=extra_steps)
 
     def save_schedules_and_projects(self) -> None:
-        self.store.write_schedule_and_projects(self.schedules, self.previous_schedules, self.projects)
+        self._save(projects=True, schedules=True)
 
     def save_schedules_with(self, *extra_steps) -> None:
-        """日程与账本类文件（例如日程请求账本）一并按顺序提交。"""
-        self.store.write_steps([self.store.schedules_write_step(self.schedules, self.previous_schedules),
-                                *extra_steps])
+        """日程与账本类文件（例如日程请求账本）一并提交。"""
+        self._save(schedules=True, ledger_steps=extra_steps)

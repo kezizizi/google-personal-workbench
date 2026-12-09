@@ -11,7 +11,7 @@ from difflib import SequenceMatcher
 
 from config import (
     GTASKS_CLI,
-    PROJECTS_JSON,
+    STATE_DIR,
     PYTHON_EXE,
     STATE_LOCK,
     get_gcalendar_bin,
@@ -38,10 +38,6 @@ IMPORT_CANDIDATE_LOCK = threading.RLock()
 IMPORT_CANDIDATE_FIELDS = ("summary", "kind", "mode", "category", "container_id",
                            "target_project_id", "target_source_id", "due_at", "start_at", "end_at", "date_type",
                            "location", "background", "goal")
-
-
-def import_candidate_path():
-    return PROJECTS_JSON.parent / "import_candidates.json"
 
 
 def load_import_candidates():
@@ -133,7 +129,7 @@ def import_progress_targets(inventory=None, projects=None):
 
 
 def import_source_progress_path():
-    return PROJECTS_JSON.parent / "import_source_progress.json"
+    return STATE_DIR / "import_source_progress.json"
 
 
 class GoogleProgressSyncError(ValueError):

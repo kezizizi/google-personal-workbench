@@ -12,8 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from config import (
     LOGGER,
-    PROJECTS_JSON,
-    PROJECTS_MD,
+    STATE_DIR,
     get_gcalendar_bin,
     google_tasks_available,
     normalize_schedule_time,
@@ -30,15 +29,11 @@ from storage import (
 import workbench_runtime
 
 
-LOCAL_SCHEDULES_JSON = PROJECTS_JSON.parent / "local_schedules.json"
-
-
 def workspace_store():
-    """本批模块使用的 Store，路径取自此刻本模块可见的（测试可替换的）路径常量。"""
-    from store import Store
+    """本批模块使用的 Store：整个进程共用的默认 Store（同一个数据库连接）。"""
+    from store import default_store
 
-    return Store(projects_path=PROJECTS_JSON, projects_md=PROJECTS_MD, schedules_path=LOCAL_SCHEDULES_JSON,
-                 candidates_path=PROJECTS_JSON.parent / "import_candidates.json")
+    return default_store()
 
 
 def load_local_schedules() -> List[Dict[str, Any]]:
@@ -149,28 +144,9 @@ def _write_project_state(doc):
     workspace_store().write_project_state(doc)
 
 
-def write_schedule_and_projects(
-    items: List[Dict[str, Any]], previous_items: List[Dict[str, Any]], doc: Dict[str, Any],
-) -> None:
+def write_schedule_and_projects(items: List[Dict[str, Any]], doc: Dict[str, Any]) -> None:
     """调用方已持有状态锁。"""
-    workspace_store().write_schedule_and_projects(items, previous_items, doc)
-
-
-def _write_attachment_and_projects(idx_path, previous_index, items, doc, *, upload=None):
-    store = workspace_store()
-    index = {**(previous_index or {}), "items": items}
-
-    def restore_index():
-        if previous_index is None:
-            idx_path.unlink(missing_ok=True)
-        else:
-            atomic_write_json(idx_path, previous_index)
-
-    steps = [upload] if upload else []
-    steps.append(("attachment_index", idx_path, lambda: atomic_write_json(idx_path, index), restore_index))
-    if doc is not None:
-        steps.append(store.projects_write_step(doc))
-    store.write_steps(steps, export_projects=doc)
+    workspace_store().write_schedule_and_projects(items, doc)
 
 
 def detach_legacy_schedule(card: Dict[str, Any], items: List[Dict[str, Any]]) -> bool:
@@ -194,7 +170,7 @@ def detach_legacy_schedule(card: Dict[str, Any], items: List[Dict[str, Any]]) ->
     return True
 
 
-SCHEDULE_REQUESTS_JSON = PROJECTS_JSON.parent / "schedule_requests.json"
+SCHEDULE_REQUESTS_JSON = STATE_DIR / "schedule_requests.json"
 
 
 SCHEDULE_CREATE_LOCK = threading.Lock()

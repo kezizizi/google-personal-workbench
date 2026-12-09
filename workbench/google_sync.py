@@ -35,7 +35,6 @@ from config import (
     GTASKS_CLI,
     LIST_COLORS,
     LOGGER,
-    PROJECTS_JSON,
     PYTHON_EXE,
     REMOTE_CACHE_JSON,
     STATE_LOCK,
@@ -78,11 +77,11 @@ from google_drive_cards import (
     sync_projects_to_drive_async,
 )
 from google_sync_support import (
-    LOCAL_SCHEDULES_JSON,
     _RETRYABLE_PATTERNS,
     _file_sha256,
     _is_retryable_output,
     _iso_timestamp,
+    workspace_store,
 )
 from google_drive_transfer import (
     _merge_schedule_docs,
@@ -498,7 +497,7 @@ def fetch_missing_bound_sources(local_sources=()):
     if TEST_MODE or not uses_google_oauth():
         return
     with STATE_LOCK:
-        sources = [card["linked_source"] for card in load_json(PROJECTS_JSON).get("projects", [])
+        sources = [card["linked_source"] for card in workspace_store().read_projects_doc().get("projects", [])
                    if card.get("linked_source") and card.get("status") != "deprecated"]
     sources.extend(local_sources)
     events, task_data, _, _ = get_cached_google_data()

@@ -39,8 +39,6 @@ from config import (  # noqa: E402
     LOGGER,
     PORT,
     PORT_SOURCE,
-    PROJECTS_JSON,
-    PROJECTS_MD,
     SOURCE_SYNC_STATUS,
     STATE_LOCK,
     STATIC_DIR,
@@ -86,6 +84,8 @@ from assistant_routes import AssistantRoutes  # noqa: E402
 from card_dispatch_routes import CardDispatchRoutes  # noqa: E402
 from attachment_routes import AttachmentRoutes  # noqa: E402
 from settings_routes import SettingsRoutes  # noqa: E402
+from store import default_store  # noqa: E402
+from store_db import StoreDataError  # noqa: E402
 from store_routes import COLLECTIONS as STORE_COLLECTIONS, StoreRoutes  # noqa: E402
 
 sys.path.insert(0, str(INSTALL_DIR))
@@ -223,6 +223,11 @@ def _store_write(collection):
 # 统一数据模块（Store）的领域读写；写入带期望 revision，冲突返回 409。
 GET_ROUTES.update({f"/api/store/{name}": _store_read(name) for name in STORE_COLLECTIONS})
 GET_ROUTES["/api/store/activity"] = _store_read(None)
+GET_ROUTES.update({
+    "/api/store/export": lambda h, parsed, body: StoreRoutes.handle_store_export(h),
+    "/api/store/export-card": lambda h, parsed, body: StoreRoutes.handle_store_export_card(h, parsed),
+    "/api/store/backups": lambda h, parsed, body: StoreRoutes.handle_store_backups(h),
+})
 GET_PREFIX_ROUTES = (
     ("/api/sessions/", lambda h, parsed, body: DispatchRoutes.handle_dispatch_rest(h, parsed.path)),
     ("/api/wechat/jobs/", lambda h, parsed, body: WechatRoutes.handle_wechat_job(h, parsed)),
@@ -293,6 +298,12 @@ POST_ROUTES: Dict[str, PostRoute] = {
         lambda h, parsed, body: WechatRoutes.handle_wechat_analyze_proposals(h, body, background=True), test_allowed=True),
 }
 POST_ROUTES.update({f"/api/store/{name}": _store_write(name) for name in STORE_COLLECTIONS})
+POST_ROUTES.update({
+    "/api/store/backups": PostRoute(lambda h, parsed, body: StoreRoutes.handle_store_backup_create(h, body),
+                                    test_allowed=True, state_write=True),
+    "/api/store/restore": PostRoute(lambda h, parsed, body: StoreRoutes.handle_store_restore(h, body),
+                                    test_allowed=True, state_write=True),
+})
 POST_PREFIX_ROUTES = (
     ("/api/sessions/", PostRoute(_dispatch_rest, stage="early")),
     # 同时覆盖 /api/setup/google-preferences；安装分发器按路径最后一段选择动作。
@@ -538,6 +549,12 @@ def main() -> None:
         raise SystemExit(workbench_mcp.main())
     host = "127.0.0.1"
     try:
+        store = default_store()  # 首次启动在这里迁移旧数据；失败则拒绝启动，旧文件原样保留
+    except StoreDataError as exc:
+        raise SystemExit("工作台无法启动：数据迁移或数据库检查失败。\n"
+                         f"原因：{exc}\n"
+                         "原有数据文件未被修改。请先处理上述问题后再启动。") from exc
+    try:
         server = WorkbenchServer((host, PORT), WorkbenchHandler)
     except OSError as exc:
         reason = "port already in use" if exc.errno in {48, 98, 10048} else (exc.strerror or str(exc))
@@ -555,27 +572,19 @@ def main() -> None:
         if google_sync_config_error():
             LOGGER.error("%s", google_sync_config_error())
         cleanup_stale_tmp_files()
-        if not PROJECTS_JSON.exists():
-            initial_state = {"version": "2.0", "categories": [
-                {"id": "study", "name": "学习", "color": "#1F7A53"},
-                {"id": "work", "name": "工作", "color": "#C83E2B"},
-                {"id": "life", "name": "个人生活", "color": "#B45309"},
-            ], "projects": []}
-            atomic_write_json(PROJECTS_JSON, initial_state)
-            atomic_write_text(PROJECTS_MD, render_projects_markdown(initial_state))
         try:
             with STATE_LOCK:
-                doc = load_json(PROJECTS_JSON)
-                previous_items = load_local_schedules()
-                items = [dict(item) for item in previous_items]
+                doc = store.read_projects_doc()
+                items = [dict(item) for item in load_local_schedules()]
                 migrated = False
                 for card in doc.get("projects", []):
                     if detach_legacy_schedule(card, items):
                         migrated = True
                 if migrated:
-                    write_schedule_and_projects(items, previous_items, doc)
-        except (OSError, json.JSONDecodeError):
+                    write_schedule_and_projects(items, doc)
+        except (OSError, StoreDataError):
             LOGGER.exception("Could not migrate legacy local schedules")
+        store.start_daily_backups()
         proxy_used = None if TEST_MODE else ensure_proxy_env()
         if not TEST_MODE:
             if google_available():

@@ -399,7 +399,8 @@ class StoreApiTests(unittest.TestCase):
         from store import Actor, NotFound, Store
 
         with tempfile.TemporaryDirectory() as tmp:
-            store = Store(state_dir=Path(tmp))
+            store = Store(data_dir=Path(tmp))
+            self.addCleanup(store.close)
             card, _ = store.create_card({"name": "上下文卡", "goal": "测试上下文"}, Actor())
             step, _ = store.create_step(card["id"], {"text": "第一步"}, Actor())
 

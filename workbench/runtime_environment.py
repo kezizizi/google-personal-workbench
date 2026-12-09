@@ -42,9 +42,9 @@ def cleanup_stale_tmp_files(recovery_max_age_days: float = 7.0) -> int:
     *.tmp 是写入中途的临时件，启动时一律清掉；
     *.recovery.json 是最终落盘失败时另存的内容，保留给人工核对，超过保留期才删。
     """
-    from config import PROJECTS_JSON
+    from config import STATE_DIR
 
-    state_dir = PROJECTS_JSON.parent
+    state_dir = STATE_DIR
     if not state_dir.exists():
         return 0
     removed = 0
