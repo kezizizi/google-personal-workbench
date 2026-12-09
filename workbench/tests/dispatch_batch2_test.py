@@ -22,6 +22,7 @@ import workbench_mcp as mcp
 import onboarding
 import server
 from split_patch import patch_server, patch_server_multiple  # noqa: E402
+import store_fixtures  # noqa: E402
 
 
 class Batch2Tests(unittest.TestCase):
@@ -63,7 +64,7 @@ class Batch2Tests(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         self.root = Path(stack.enter_context(temp_directory()))
-        self.projects = self.root / "projects.json"
+        stack.enter_context(store_fixtures.isolated_store(self.root / "store"))
         stack.enter_context(patch.multiple(
             adapters,
             DISPATCH_ENVELOPES_DIR=self.root / "envelopes",
@@ -74,7 +75,6 @@ class Batch2Tests(unittest.TestCase):
             sync_dispatch_logs_to_drive_async=Mock(),
         ))
         stack.enter_context(patch_server_multiple(
-            PROJECTS_JSON=self.projects, PROJECTS_MD=self.root / "projects.md",
             get_gdrive_bin=Mock(return_value=None),
         ))
 
@@ -136,10 +136,10 @@ class Batch2Tests(unittest.TestCase):
                 worker.join()
 
     def test_mcp_live_writeback(self):
-        self.projects.write_text(json.dumps({"projects": [{
+        store_fixtures.seed(projects={"projects": [{
             "id": "P1", "name": "Card", "status": "in_progress",
             "action_graph": {"nodes": [{"id": "N1", "text": "Inspect"}], "edges": []},
-        }]}), encoding="utf-8")
+        }]})
         with self._mcp_service():
             for node_id, status, message in (
                 ("N2", "done", "Unknown action node"),
@@ -152,7 +152,7 @@ class Batch2Tests(unittest.TestCase):
             })["ok"])
             result = mcp._tool_append_card_progress({"project_id": "P1", "progress": "Checked"})
             self.assertEqual(result["status"], "needs_verification")
-        card = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        card = store_fixtures.cards()[0]
         self.assertEqual(card["action_graph"]["nodes"][0]["status"], "done")
         self.assertTrue(card["completed"][0].endswith("[Agent] Checked"))
 
@@ -163,10 +163,10 @@ class Batch2Tests(unittest.TestCase):
             "agents": [], "x": 284, "y": 28, "w": 216, "updated_at": "2026-12-01T09:00:00+08:00",
         }
         graph = {"version": 1, "nodes": [first, other], "edges": []}
-        self.projects.write_text(json.dumps({"projects": [
+        store_fixtures.seed(projects={"projects": [
             {"id": "P1", "name": "Card", "goal": "Private card goal", "status": "in_progress", "action_graph": graph},
             {"id": "P2", "name": "Closed", "status": "done"},
-        ]}), encoding="utf-8")
+        ]})
         record = dispatch_history.record_dispatch_history({
             "project_id": "P1", "selected_node_ids": ["N1"], "final_prompt": "Inspect",
         }, sync_drive=False)
@@ -204,7 +204,7 @@ class Batch2Tests(unittest.TestCase):
         self.assertEqual(card["status"], "needs_verification")
         self.assertTrue(card["completed"][0].endswith("[Codex] Inspected"))
         self.assertEqual(card["selected_steps"][0]["status"], "done")
-        saved = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        saved = store_fixtures.cards()[0]
         nodes = {node["id"]: node for node in saved["action_graph"]["nodes"]}
         self.assertEqual(nodes["N1"]["status"], "done")
         self.assertEqual(nodes["N2"], other)

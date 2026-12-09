@@ -27,8 +27,7 @@ from config import (
     DRIVE_SYNC_STATUS,
     uses_google_oauth,
     LOGGER,
-    PROJECTS_JSON,
-    PROJECTS_MD,
+    STATE_DIR,
     STATE_LOCK,
     SYNC_ERRORS,
     TEST_MODE,
@@ -38,14 +37,23 @@ from config import (
 )
 from storage import (
     atomic_write_json,
-    atomic_write_text,
     load_json,
     load_all_attachments,
     prune_deleted_projects,
     reconcile_drive_card_fields,
     render_projects_markdown,
 )
-from google_sync_support import LOCAL_SCHEDULES_JSON, _file_sha256, _is_retryable_output, _iso_timestamp
+from google_sync_support import (
+    PROJECTS_MD_REMOTE_NAME,
+    PROJECTS_REMOTE_NAME,
+    SCHEDULES_REMOTE_NAME,
+    _bytes_sha256,
+    _file_sha256,
+    _is_retryable_output,
+    _iso_timestamp,
+    card_state_snapshot,
+    workspace_store,
+)
 import workbench_runtime
 
 
@@ -147,18 +155,22 @@ def _upload_project_file(gdrive_bin: str, local_path: Path) -> Tuple[int, str, s
     return 0, "", ""
 
 
-def _upload_shareable_state(gdrive_bin: str, path: Path) -> Tuple[int, str, str]:
-    if path not in (PROJECTS_JSON, PROJECTS_MD):
-        return _upload_project_file(gdrive_bin, path)
+def _upload_state_content(gdrive_bin: str, name: str, content: bytes) -> Tuple[int, str, str]:
+    """把渲染好的内容写成同名临时文件再上传（Drive 上沿用原文件名）。"""
+    with tempfile.TemporaryDirectory(dir=STATE_DIR) as directory:
+        export = Path(directory) / name
+        export.write_bytes(content)
+        return _upload_project_file(gdrive_bin, export)
+
+
+def _upload_shareable_state(gdrive_bin: str, name: str) -> Tuple[int, str, str]:
     with STATE_LOCK:
-        doc = load_json(PROJECTS_JSON)
+        doc = workspace_store().read_projects_doc()
         projects = doc.get("projects") or []
         doc["projects"] = [_shareable_card(card) for card in projects if not card.get("local_card_only")]
-        content = render_projects_markdown(doc) if path == PROJECTS_MD else json.dumps(doc, ensure_ascii=False, indent=2)
-    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
-        export = Path(directory) / path.name
-        export.write_text(content, encoding="utf-8")
-        return _upload_project_file(gdrive_bin, export)
+        content = (render_projects_markdown(doc) if name == PROJECTS_MD_REMOTE_NAME
+                   else json.dumps(doc, ensure_ascii=False, indent=2))
+    return _upload_state_content(gdrive_bin, name, content.encode("utf-8"))
 
 
 def _shareable_card(card):
@@ -207,23 +219,22 @@ def reconcile_drive_cards(*, upload):
     if TEST_MODE or not gdrive_bin or not uses_google_oauth():
         return {"state": "failed", "error": "卡片同步需要 Google Drive OAuth"}
     with DRIVE_SYNC_LOCK:
-        file_id = _drive_project_id(gdrive_bin, PROJECTS_JSON.name)
+        file_id = _drive_project_id(gdrive_bin, PROJECTS_REMOTE_NAME)
         if not file_id:
             return {"state": "skipped", "error": "请先在手动同步中推送一次卡片状态"}
         path = "/files/" + quote(file_id, safe="")
         baseline_name = "drive-cards-" + hashlib.sha256(file_id.encode()).hexdigest()[:16] + ".json"
-        baseline_path = PROJECTS_JSON.parent / baseline_name
+        baseline_path = STATE_DIR / baseline_name
         body, etag = google_oauth.call("drive", "GET", path, {"alt": "media"}, with_etag=True)
         remote = json.loads(body)
         if not isinstance(remote, dict) or not isinstance(remote.get("projects"), list):
             raise ValueError("Drive 卡片文件格式无效")
         old = load_json(baseline_path) if baseline_path.exists() else {}
         with STATE_LOCK:
-            doc = load_json(PROJECTS_JSON)
+            doc = workspace_store().read_projects_doc()
             merged, count = _merge_drive_card_snapshot(doc, remote, old)
             if merged != doc:
-                atomic_write_json(PROJECTS_JSON, merged)
-                atomic_write_text(PROJECTS_MD, render_projects_markdown(merged))
+                workspace_store().write_project_state(merged)
             if count:
                 return {"state": "conflict", "error": f"{count} 个卡片字段需要确认"}
             shared = {key: merged.get(key, default) for key, default in
@@ -232,8 +243,8 @@ def reconcile_drive_cards(*, upload):
         if upload and shared != _drive_shareable_snapshot(remote):
             if not etag:
                 return {"state": "failed", "error": "Drive 未返回文件版本，为保留远端修改已暂停推送"}
-            with tempfile.TemporaryDirectory(dir=PROJECTS_JSON.parent) as directory:
-                media = Path(directory) / PROJECTS_JSON.name
+            with tempfile.TemporaryDirectory(dir=STATE_DIR) as directory:
+                media = Path(directory) / PROJECTS_REMOTE_NAME
                 media.write_text(json.dumps(shared, ensure_ascii=False, indent=2), encoding="utf-8")
                 reply = google_oauth.call("drive", "PATCH", path, {"uploadType": "multipart"}, {},
                                           media=media, if_match=etag)
@@ -337,7 +348,7 @@ def run_drive_card_sync(*, upload=True):
     try:
         if upload and drive_card_sync_enabled():
             with STATE_LOCK:
-                cards = load_json(PROJECTS_JSON).get("projects", [])
+                cards = workspace_store().read_projects_doc().get("projects", [])
             for card in cards:
                 sync_card_attachments_to_drive_async(card)
         result = reconcile_drive_cards(upload=upload)
@@ -371,7 +382,7 @@ def sync_card_attachments(gdrive_bin: str) -> None:
     if not preferences["drive_upload_attachments"]:
         return
     limit = preferences["drive_attachment_max_mb"] * 1024 * 1024
-    projects = load_json(PROJECTS_JSON).get("projects", [])
+    projects = workspace_store().read_projects_doc().get("projects", [])
     refs = {ref for project in projects if not project.get("local_card_only")
             for ref in (project.get("attachments") or []) if isinstance(ref, str)}
     if not refs:
@@ -397,7 +408,7 @@ def sync_card_attachments(gdrive_bin: str) -> None:
             folder = _drive_subfolder(gdrive_bin, "attachments_folder", "Attachments")
         if _drive_child(gdrive_bin, folder, name, folder=False):
             continue
-        with tempfile.TemporaryDirectory(dir=PROJECTS_JSON.parent) as temp:
+        with tempfile.TemporaryDirectory(dir=STATE_DIR) as temp:
             copy = Path(temp) / name
             with path.open("rb") as source, copy.open("wb") as target:
                 remaining = int(limit) + 1
@@ -493,7 +504,7 @@ def _record_drive_attachments(card_id: str, uploaded: List[Dict[str, str]]) -> N
     if not uploaded:
         return
     with STATE_LOCK:
-        doc = load_json(PROJECTS_JSON)
+        doc = workspace_store().read_projects_doc()
         target = next((p for p in (doc.get("projects") or []) if p.get("id") == card_id), None)
         if target is None:
             return
@@ -506,7 +517,7 @@ def _record_drive_attachments(card_id: str, uploaded: List[Dict[str, str]]) -> N
             merged[item["sha256"]] = item
         target["drive_attachments"] = list(merged.values())
         doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-        atomic_write_json(PROJECTS_JSON, doc)
+        workspace_store().write_project_state(doc)
 
 
 def sync_card_attachments_to_drive_async(project: Dict[str, Any]) -> bool:
@@ -575,17 +586,15 @@ def sync_projects_to_drive_async(debounce_sec: float = 2.5) -> None:
                         return
 
                     context, _ = drive_context(gdrive_bin)
-                    json_key, md_key = (context, 'ACTIVE_PROJECTS.json'), (context, 'ACTIVE_PROJECTS.md')
-                    local_key = (context, 'local_schedules.json')
-                    json_hash = _file_sha256(PROJECTS_JSON)
-                    md_hash = _file_sha256(PROJECTS_MD)
-                    local_hash = _file_sha256(LOCAL_SCHEDULES_JSON)
+                    json_key, md_key = (context, PROJECTS_REMOTE_NAME), (context, PROJECTS_MD_REMOTE_NAME)
+                    local_key = (context, SCHEDULES_REMOTE_NAME)
+                    snapshot = card_state_snapshot()
+                    json_hash = _bytes_sha256(snapshot[PROJECTS_REMOTE_NAME])
+                    md_hash = _bytes_sha256(snapshot[PROJECTS_MD_REMOTE_NAME])
+                    local_hash = _bytes_sha256(snapshot[SCHEDULES_REMOTE_NAME]) if SCHEDULES_REMOTE_NAME in snapshot else ""
                     need_json = bool(json_hash and _LAST_UPLOADED_HASHES.get(json_key) != json_hash)
                     need_md = bool(md_hash and _LAST_UPLOADED_HASHES.get(md_key) != md_hash)
-                    need_local = bool(
-                        local_hash and LOCAL_SCHEDULES_JSON.is_file()
-                        and _LAST_UPLOADED_HASHES.get(local_key) != local_hash
-                    )
+                    need_local = bool(local_hash and _LAST_UPLOADED_HASHES.get(local_key) != local_hash)
 
                     if not need_json and not need_md and not need_local:
                         DRIVE_SYNC_STATUS.update({
@@ -602,19 +611,19 @@ def sync_projects_to_drive_async(debounce_sec: float = 2.5) -> None:
                         rc3, out3, err3 = (0, "", "")
                         if need_json:
                             rc1, out1, err1 = _upload_shareable_state(
-                                gdrive_bin, PROJECTS_JSON
+                                gdrive_bin, PROJECTS_REMOTE_NAME
                             )
                             if rc1 == 0:
                                 _LAST_UPLOADED_HASHES[json_key] = json_hash
                         if need_md:
                             rc2, out2, err2 = _upload_shareable_state(
-                                gdrive_bin, PROJECTS_MD
+                                gdrive_bin, PROJECTS_MD_REMOTE_NAME
                             )
                             if rc2 == 0:
                                 _LAST_UPLOADED_HASHES[md_key] = md_hash
                         if need_local:
-                            rc3, out3, err3 = _upload_project_file(
-                                gdrive_bin, LOCAL_SCHEDULES_JSON
+                            rc3, out3, err3 = _upload_state_content(
+                                gdrive_bin, SCHEDULES_REMOTE_NAME, snapshot[SCHEDULES_REMOTE_NAME]
                             )
                             if rc3 == 0:
                                 _LAST_UPLOADED_HASHES[local_key] = local_hash

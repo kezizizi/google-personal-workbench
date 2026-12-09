@@ -12,6 +12,7 @@ import google_oauth
 import google_sync
 import server
 from split_patch import patch_server  # noqa: E402
+import store_fixtures  # noqa: E402
 
 
 class GoogleOffTest(unittest.TestCase):
@@ -38,15 +39,12 @@ class GoogleOffTest(unittest.TestCase):
 
     def test_google_adapter_short_circuits_and_local_schedule_crud_remains(self):
         with tempfile.TemporaryDirectory() as temporary:
-            schedule_file = Path(temporary) / "local_schedules.json"
-            project_file = Path(temporary) / "ACTIVE_PROJECTS.json"
-            project_file.write_text('{"projects":[]}', encoding="utf-8")
-            with (patch.object(google_sync, "GOOGLE_ENABLED", False),
+            with (store_fixtures.isolated_store(Path(temporary) / "store"),
+                  patch.object(google_sync, "GOOGLE_ENABLED", False),
                   patch.object(google_sync, "get_gcalendar_bin") as calendar,
                   patch.object(google_sync, "google_tasks_available") as tasks,
-                  patch.object(google_oauth, "form") as oauth,
-                  patch_server("LOCAL_SCHEDULES_JSON", schedule_file),
-                  patch_server("PROJECTS_JSON", project_file)):
+                  patch.object(google_oauth, "form") as oauth):
+                store_fixtures.seed(projects={"projects": []})
                 events, task_data, warnings = google_sync.fetch_google_data(force=True)
                 self.assertEqual((events, task_data["items"], warnings), ([], [], []))
                 calendar.assert_not_called()

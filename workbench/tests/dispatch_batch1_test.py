@@ -22,6 +22,8 @@ sys.path.insert(0, str(ROOT / "workbench"))
 sys.path.insert(0, str(ROOT))
 
 os.environ.setdefault("WORKBENCH_MODE", "test")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import store_fixtures  # noqa: E402
 
 
 class Batch1Tests(unittest.TestCase):
@@ -80,10 +82,9 @@ class Batch1Tests(unittest.TestCase):
 
         handler = Mock(spec=server.WorkbenchHandler)
         with temp_directory() as tmp:
-            pjson = Path(tmp) / "ACTIVE_PROJECTS.json"
-            pjson.write_text(json.dumps({"projects": [proj]}), encoding="utf-8")
-            with patch_server_multiple(
-                PROJECTS_JSON=pjson,
+            with store_fixtures.isolated_store(Path(tmp) / "store"):
+                store_fixtures.seed(projects={"projects": [proj]})
+            with store_fixtures.isolated_store(Path(tmp) / "store"), patch_server_multiple(
                 load_local_skills=lambda: [], load_all_attachments=lambda: [],
             ), patch_server("call_llm_with_meta", return_value=(
                 True, json.dumps({"selected_skills": [], "prompt": (
@@ -139,10 +140,10 @@ class Batch1Tests(unittest.TestCase):
         request_error = urllib.error.HTTPError("http://127.0.0.1", 429, "quota", {}, Mock())
         opener.open.side_effect = request_error
         with temp_directory() as tmp:
-            path = Path(tmp) / "projects.json"
-            path.write_text(json.dumps({"projects": [{"id": "P-FAIL", "name": "Fixture", "goal": "Use template"}]}),
-                            encoding="utf-8")
-            with patch_server_multiple(PROJECTS_JSON=path, load_local_skills=lambda: [], load_all_attachments=lambda: []), \
+            with store_fixtures.isolated_store(Path(tmp) / "store"):
+                store_fixtures.seed(projects={"projects": [{"id": "P-FAIL", "name": "Fixture", "goal": "Use template"}]})
+            with store_fixtures.isolated_store(Path(tmp) / "store"), \
+                    patch_server_multiple(load_local_skills=lambda: [], load_all_attachments=lambda: []), \
                     patch.object(llm_service, "TEST_MODE", False), patch.multiple(
                         onboarding, TEST_MODE=False, credential_names=lambda: ["Gemini"],
                         credential=lambda _: "fixture", provider_opener=Mock(return_value=opener),
@@ -173,8 +174,8 @@ class Batch1Tests(unittest.TestCase):
             path = Path(tmp)
             profile = path / "USER_PROFILE.md"
             profile.write_text("PROFILE_SENTINEL", encoding="utf-8")
-            projects = path / "ACTIVE_PROJECTS.json"
-            projects.write_text(json.dumps({"projects": [project]}), encoding="utf-8")
+            with store_fixtures.isolated_store(path / "store"):
+                store_fixtures.seed(projects={"projects": [project]})
             routing = path / "routing.json"
             routing.write_text(json.dumps({"_roles": {"mixed": "混合规则", "ignored": "无关规则",
                                                      "single": "单助手规则", "disabled": "禁用规则"},
@@ -184,7 +185,8 @@ class Batch1Tests(unittest.TestCase):
                                            "ignored": {"agent": "Cursor", "instruction": "CURSOR_SENTINEL"},
                                            "disabled": {"agent": "Codex", "instruction": "DISABLED_SENTINEL"}}),
                                encoding="utf-8")
-            with patch_server_multiple(USER_PROFILE_MD=profile, PROJECTS_JSON=projects,
+            with store_fixtures.isolated_store(path / "store"), \
+                 patch_server_multiple(USER_PROFILE_MD=profile,
                                 load_local_skills=lambda: [{"name": "unrelated", "description": "oceanography"}],
                                 load_all_attachments=lambda: []), \
                  patch.object(onboarding, "ROUTING", routing), \

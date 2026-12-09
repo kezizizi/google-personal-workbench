@@ -14,7 +14,7 @@ from config import (
     GOOGLE_CACHE,
     GTASKS_CLI,
     LOGGER,
-    PROJECTS_JSON,
+    STATE_DIR,
     PYTHON_EXE,
     SOURCE_CATEGORY_MAP,
     STATE_LOCK,
@@ -193,7 +193,7 @@ def project_confirmed_notes(card, previous, updated):
 
 
 def source_category_path():
-    return PROJECTS_JSON.parent / "source_categories.json"
+    return STATE_DIR / "source_categories.json"
 
 
 def project_source_categories(events, tasks, projects, categories, mapping):

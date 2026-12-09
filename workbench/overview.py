@@ -202,9 +202,10 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
         tasks_data = {"items": [], "counts": {}}
     if not has_google:
         warnings, google_ts = [], 0.0
+    zone = effective_time_zone() if events else None
     for event in events:
         if event.get("raw_start"):
-            event["date"], event["time_label"], event["sort_ts"] = _compute_event_time_fields(event["raw_start"])
+            event["date"], event["time_label"], event["sort_ts"] = _compute_event_time_fields(event["raw_start"], zone)
 
     store = Store()
     with (store.edit(projects=True) if persist_reconciliation else nullcontext()) as workspace:

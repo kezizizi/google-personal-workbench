@@ -35,7 +35,6 @@ from config import (
     GTASKS_CLI,
     LIST_COLORS,
     LOGGER,
-    PROJECTS_JSON,
     PYTHON_EXE,
     REMOTE_CACHE_JSON,
     STATE_LOCK,
@@ -78,11 +77,11 @@ from google_drive_cards import (
     sync_projects_to_drive_async,
 )
 from google_sync_support import (
-    LOCAL_SCHEDULES_JSON,
     _RETRYABLE_PATTERNS,
     _file_sha256,
     _is_retryable_output,
     _iso_timestamp,
+    workspace_store,
 )
 from google_drive_transfer import (
     _merge_schedule_docs,
@@ -259,7 +258,8 @@ def _bucket_for_due_date(due_str: Optional[str]) -> Tuple[str, Optional[str]]:
     return "within_14d", date_part
 
 
-def _compute_event_time_fields(raw_start: str) -> Tuple[str, str, str]:
+def _compute_event_time_fields(raw_start: str, zone=None) -> Tuple[str, str, str]:
+    """`zone` 让批量调用方只读一次时区设置。"""
     s = (raw_start or "").strip()
     if not s:
         return "", "全天", ""
@@ -270,7 +270,7 @@ def _compute_event_time_fields(raw_start: str) -> Tuple[str, str, str]:
     sort_ts = date_key
     try:
         parsed = dt.datetime.fromisoformat(normalize_schedule_time(s))
-        local_dt = parsed.astimezone(effective_time_zone())
+        local_dt = parsed.astimezone(zone or effective_time_zone())
         date_key = local_dt.strftime("%Y-%m-%d")
         local_time_label = local_dt.strftime("%H:%M")
         sort_ts = local_dt.isoformat()
@@ -498,7 +498,7 @@ def fetch_missing_bound_sources(local_sources=()):
     if TEST_MODE or not uses_google_oauth():
         return
     with STATE_LOCK:
-        sources = [card["linked_source"] for card in load_json(PROJECTS_JSON).get("projects", [])
+        sources = [card["linked_source"] for card in workspace_store().read_projects_doc().get("projects", [])
                    if card.get("linked_source") and card.get("status") != "deprecated"]
     sources.extend(local_sources)
     events, task_data, _, _ = get_cached_google_data()

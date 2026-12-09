@@ -19,7 +19,6 @@ from config import (
     uses_google_oauth,
     GTASKS_CLI,
     LOGGER,
-    PROJECTS_JSON,
     PYTHON_EXE,
     SOURCE_SYNC_LOCK,
     SOURCE_SYNC_STATUS,
@@ -31,9 +30,9 @@ from config import (
     refresh_proxy_env_if_needed,
     run_cmd,
 )
-from storage import atomic_write_json, format_structured_notes, load_json
+from storage import format_structured_notes
 from action_graph import card_step_fields
-from google_sync_support import _is_retryable_output
+from google_sync_support import _is_retryable_output, workspace_store
 import workbench_runtime
 
 
@@ -62,7 +61,7 @@ def _clear_reopen_remote_pending(project_id: str) -> None:
         return
     try:
         with STATE_LOCK:
-            doc = load_json(PROJECTS_JSON)
+            doc = workspace_store().read_projects_doc()
             target = next(
                 (p for p in (doc.get("projects") or []) if p.get("id") == project_id),
                 None,
@@ -72,7 +71,7 @@ def _clear_reopen_remote_pending(project_id: str) -> None:
                 return
             ls["reopen_remote_pending"] = False
             doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-            atomic_write_json(PROJECTS_JSON, doc)
+            workspace_store().write_project_state(doc)
     except (OSError, ValueError, KeyError) as exc:
         LOGGER.warning("清除待办恢复标记失败: %s", str(exc)[:120])
         return
@@ -252,7 +251,7 @@ def _queue_card_source_write(card_id: str) -> bool:
         try:
             with SOURCE_SYNC_LOCK:
                 with STATE_LOCK:
-                    doc = load_json(PROJECTS_JSON)
+                    doc = workspace_store().read_projects_doc()
                     card = next((card for card in doc.get("projects", []) if card.get("id") == card_id), None)
                     source = (card or {}).get("linked_source") or {}
                     pending = source.get("pending_fields") or {}
@@ -266,7 +265,7 @@ def _queue_card_source_write(card_id: str) -> bool:
                 else:
                     failure = ""
                 with STATE_LOCK:
-                    doc = load_json(PROJECTS_JSON)
+                    doc = workspace_store().read_projects_doc()
                     card = next((card for card in doc.get("projects", []) if card.get("id") == card_id), None)
                     current = (card or {}).get("linked_source") or {}
                     if not all(current.get(k) == source.get(k) for k in ("kind", "item_id", "container_id")):
@@ -292,7 +291,7 @@ def _queue_card_source_write(card_id: str) -> bool:
                         if task and "status" in acknowledged:
                             current["remote_completed"] = remote.get("status") == "completed"
                             current["reopen_remote_pending"] = False
-                    atomic_write_json(PROJECTS_JSON, doc)
+                    workspace_store().write_project_state(doc)
                 if remote is not None:
                     task = source["kind"] == "task"
                     def event_date(field):
@@ -321,7 +320,7 @@ def _queue_card_source_write(card_id: str) -> bool:
 
 def retry_pending_card_sources():
     with STATE_LOCK:
-        cards = load_json(PROJECTS_JSON).get("projects", [])
+        cards = workspace_store().read_projects_doc().get("projects", [])
     for card in cards:
         source = card.get("linked_source") or {}
         pending = source.get("pending_fields") or {}

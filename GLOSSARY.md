@@ -21,7 +21,7 @@ The append-only history of an Action Card, recording each change with who made i
 _Avoid_: Log, changelog
 
 **Store** (数据模块):
-The one module through which every read and write of workbench records passes. Each record carries a revision; a write names the revision it expects and is refused on a mismatch, and every write appends Card Activity and publishes a change event.
+The one module through which every read and write of workbench records passes. Each record carries a revision; a write names the revision it expects and is refused on a mismatch, and every write appends Card Activity and publishes a change event. It is the only module that opens the workbench's single SQLite database in the Data Dir; a write is one transaction (data, revision, Card Activity), and it also owns the daily backup, restore from backup, and the explicit JSON and Markdown exports.
 _Avoid_: Storage layer, repository, database helper
 
 **Completion Criteria** (完成标准):

@@ -18,6 +18,7 @@ Covered:
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import io
@@ -53,6 +54,7 @@ import local_schedules  # noqa: E402
 import overview  # noqa: E402
 import schedule_sources  # noqa: E402
 import storage  # noqa: E402
+import store_fixtures  # noqa: E402
 from split_patch import patch_google_sync, patch_google_sync_multiple, patch_server, patch_server_multiple  # noqa: E402
 from scripts import gtasks_cli  # noqa: E402
 
@@ -148,9 +150,9 @@ class DriveFieldSyncTests(unittest.TestCase):
 
     def test_missing_drive_version_never_submits_an_update(self):
         with temp_directory() as root:
-            path = _write_json(root / "ACTIVE_PROJECTS.json", {"projects": [{"id": "P", "name": "Local"}]})
             with (
-                patch_google_sync_multiple(TEST_MODE=False, PROJECTS_JSON=path, PROJECTS_MD=root / "cards.md",
+                store_fixtures.isolated_store(root / "store", projects={"projects": [{"id": "P", "name": "Local"}]}),
+                patch_google_sync_multiple(TEST_MODE=False,
                                get_gdrive_bin=lambda: "drive", uses_google_oauth=lambda: True),
                 patch_google_sync("_drive_project_id", return_value="file"),
                 patch.object(google_oauth, "call", return_value=(b'{"projects":[]}', "")) as api,
@@ -656,7 +658,7 @@ class AttachmentDriveTests(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         self.root = stack.enter_context(temp_directory())
-        self.projects = _write_json(self.root / "ACTIVE_PROJECTS.json", {"projects": []})
+        stack.enter_context(store_fixtures.isolated_store(self.root / "store"))
 
     def _cleanup(self):
         for patcher in reversed(self.stack):
@@ -675,10 +677,9 @@ class AttachmentDriveTests(unittest.TestCase):
             "drive_upload_attachments": upload, "drive_attachment_max_mb": max_mb})
 
     def _prepare(self, project, upload=True, max_mb=10):
-        _write_json(self.projects, {"projects": [project]})
+        store_fixtures.seed(projects={"projects": [project]})
         self._patch(google_sync, "TEST_MODE", False)
         self._patch(google_sync, "DRIVE_ENABLED", True)
-        self._patch(google_sync, "PROJECTS_JSON", self.projects)
         self._patch(google_sync, "get_gdrive_bin", return_value="workbench-drive")
         self._patch(google_sync, "load_all_attachments", return_value=[])
         self._patch(google_sync, "sync_projects_to_drive_async", return_value=None)
@@ -726,7 +727,7 @@ class AttachmentDriveTests(unittest.TestCase):
 
         self.assertEqual(drive.call_args.args,
                          ("workbench-drive", "mutate", "upload-attachment", "CARD-9", str(path)))
-        doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        doc = store_fixtures.projects()
         rows = doc["projects"][0]["drive_attachments"]
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["sha256"], digest)
@@ -764,7 +765,7 @@ class AttachmentDriveTests(unittest.TestCase):
         self.assertEqual(len(set(names)), 2)
         for name in names:
             self.assertRegex(name, r"^report_[0-9a-f]{8}\.txt$")
-        doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        doc = store_fixtures.projects()
         rows = doc["projects"][0]["drive_attachments"]
         self.assertEqual({row["sha256"] for row in rows}, digests)
         self.assertEqual(len({row["name"] for row in rows}), 2)
@@ -789,18 +790,15 @@ class LocalSchedulesMergeTests(unittest.TestCase):
         self.assertEqual(merged["version"], "1.0")
 
     def test_drive_pull_merges_remote_and_local_schedules(self):
-        with temp_directory() as tmp:
-            local_path = Path(tmp) / "local_schedules.json"
+        with temp_directory() as tmp, store_fixtures.isolated_store(Path(tmp) / "store") as store:
             now = dt.datetime.now(UTC)
             remote_ts = now - dt.timedelta(hours=1)
             os_style_ts = (now - dt.timedelta(hours=2)).timestamp()
-            _write_json(local_path, {"version": "1.0", "items": [
+            store_fixtures.seed(schedules=[
                 {"id": "LS-1", "name": "本地被覆盖", "updated_at": (now - dt.timedelta(hours=3)).isoformat()},
                 {"id": "LS-LOCAL", "name": "本地刚改", "updated_at": (now - dt.timedelta(minutes=10)).isoformat()},
-            ]})
-            local_path.touch()
-            import os
-            os.utime(local_path, (os_style_ts, os_style_ts))
+            ], store=store)
+            store._db.set_meta("schedules_modified_at", os_style_ts)
             remote = {"version": "1.0", "items": [
                 {"id": "LS-1", "name": "Drive 版本", "updated_at": (now - dt.timedelta(hours=2)).isoformat()},
                 {"id": "LS-REMOTE", "name": "Drive 新增", "updated_at": (now - dt.timedelta(hours=2)).isoformat()},
@@ -814,7 +812,6 @@ class LocalSchedulesMergeTests(unittest.TestCase):
                 return 0, "", ""
 
             with patch_google_sync("TEST_MODE", False), \
-                    patch_google_sync("LOCAL_SCHEDULES_JSON", local_path), \
                     patch_google_sync("get_gdrive_bin", return_value="workbench-drive"), \
                     patch_google_sync("_drive_project_id", return_value="FILE-ID"), \
                     patch_google_sync("drive_context", return_value=(("oauth", "root"), {})), \
@@ -822,8 +819,7 @@ class LocalSchedulesMergeTests(unittest.TestCase):
                 error = google_sync._pull_local_schedules_from_drive()
 
             self.assertIsNone(error)
-            merged = json.loads(local_path.read_text(encoding="utf-8"))
-            by_id = {item["id"]: item for item in merged["items"]}
+            by_id = {item["id"]: item for item in store_fixtures.schedules()}
             self.assertEqual(by_id["LS-1"]["name"], "Drive 版本")
             self.assertIn("LS-REMOTE", by_id)
             self.assertEqual(by_id["LS-LOCAL"]["name"], "本地刚改")
@@ -835,8 +831,7 @@ class OverviewSyncTests(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         self.root = stack.enter_context(temp_directory())
-        self.projects = self.root / "ACTIVE_PROJECTS.json"
-        self.markdown = self.root / "ACTIVE_PROJECTS.md"
+        stack.enter_context(store_fixtures.isolated_store(self.root / "store"))
         self.google_ts = time.time()
 
     def _card(self, **overrides):
@@ -861,7 +856,7 @@ class OverviewSyncTests(unittest.TestCase):
             {"id": "unmapped", "cal_id": "other", "cal_name": "Other Calendar"},
         ]
         tasks = [{"id": "local", "local": True, "category": "work"}]
-        with patch_server("PROJECTS_JSON", self.projects):
+        with contextlib.nullcontext():
             _write_json(schedule_sources.source_category_path(), {
                 import_sources.import_source_key("event", "same", "first", False): "study",
             })
@@ -871,8 +866,7 @@ class OverviewSyncTests(unittest.TestCase):
         self.assertIsNone(events[1]["category_override"])
 
     def test_pending_legacy_schedule_builds_a_baseline_without_losing_its_edit(self):
-        path = self.root / "local_schedules.json"
-        with patch_server("LOCAL_SCHEDULES_JSON", path):
+        with contextlib.nullcontext():
             local_schedules.save_local_schedules([{
                 "id": "local-1", "kind": "task", "name": "Pending local edit",
                 "updated_at": "2031-04-05T00:00:00Z", "pending_push": True,
@@ -888,15 +882,13 @@ class OverviewSyncTests(unittest.TestCase):
         self.assertEqual(row["remote"]["fields"]["title"], "Old title")
 
     def _run(self, card, event, task=None, *, reconcile=True):
-        _write_json(self.projects, {"version": "2.0", "categories": [
+        store_fixtures.seed(projects={"version": "2.0", "categories": [
             {"id": "work", "name": "工作", "color": "#2563EB"}], "projects": [card]})
         cache = {"calendar_fetch_status": {"cal1": True}}
         tasks = {"counts": {}, "items": [task] if task is not None else []}
         events = [] if event is None else [event]
         with patch_server_multiple(
             TEST_MODE=False,
-            PROJECTS_JSON=self.projects,
-            PROJECTS_MD=self.markdown,
             GOOGLE_CACHE=cache,
             run_remote_refresh=lambda **kwargs: self.fail("read-only overview refreshed remote state"),
             get_cached_google_data=lambda: (events, tasks, [], self.google_ts),
@@ -932,8 +924,8 @@ class OverviewSyncTests(unittest.TestCase):
                  "raw_start": "2031-04-04T09:00:00+08:00", "updated": "2031-04-04T00:00:00Z"}
         view = self._run(self._card(), event, reconcile=False)
         self.assertEqual(view["projects"][0]["name"], "远端更新")
-        self.assertEqual(json.loads(self.projects.read_bytes())["projects"][0]["name"], "本地旧标题")
-        self.assertFalse(self.markdown.exists())
+        self.assertEqual(store_fixtures.projects()["projects"][0]["name"], "本地旧标题")
+        self.assertEqual(list(self.root.rglob("*.md")), [])
         self.assertTrue(view["reconciliation_pending"])
 
     def test_event_updates_name_end_time_and_preserves_local_conflict(self):
@@ -945,7 +937,7 @@ class OverviewSyncTests(unittest.TestCase):
             "updated": "2026-12-01T02:00:00Z",
         }
         result = self._run(self._card(), event)
-        card = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        card = store_fixtures.projects()["projects"][0]
 
         self.assertEqual(card["name"], "远端新标题")
         self.assertEqual(card["linked_source"]["end_at"], "2026-12-01T10:30:00+08:00")
@@ -965,7 +957,7 @@ class OverviewSyncTests(unittest.TestCase):
         card_in = self._card()
         card_in["linked_source"]["last_synced_at"] = time.time() - 3600.0
         self._run(card_in, event)
-        card = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        card = store_fixtures.projects()["projects"][0]
 
         self.assertEqual(card["name"], "本地旧标题")
         self.assertEqual(card["background"], "本地背景")
@@ -1001,7 +993,7 @@ class OverviewSyncTests(unittest.TestCase):
             "notes": "", "completed_at": "2026-12-04T00:00:00Z",
         }
         self._run(card, None, task=task)
-        saved = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        saved = store_fixtures.projects()["projects"][0]
 
         self.assertEqual(saved["name"], "远端任务标题")
         self.assertEqual(saved["deadline_at"], "2026-12-05")
@@ -1015,14 +1007,11 @@ class HandlerHarness(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         self.root = stack.enter_context(temp_directory())
-        self.projects = self.root / "ACTIVE_PROJECTS.json"
-        self.markdown = self.root / "ACTIVE_PROJECTS.md"
+        stack.enter_context(store_fixtures.isolated_store(self.root / "store"))
 
         self.stack = []
         for patcher in (
             patch_server("TEST_MODE", True),
-            patch_server("PROJECTS_JSON", self.projects),
-            patch_server("PROJECTS_MD", self.markdown),
             patch_server("load_local_schedules", return_value=[]),
             patch_server("sync_source_back_async", return_value=False),
             patch_server("remove_cached_google_source", return_value=None),
@@ -1041,7 +1030,7 @@ class HandlerHarness(unittest.TestCase):
             patcher.__exit__(None, None, None)
 
     def _doc(self, *cards):
-        _write_json(self.projects, {
+        store_fixtures.seed(projects={
             "version": "2.0",
             "categories": [{"id": "work", "name": "工作", "color": "#2563EB"}],
             "projects": list(cards),
@@ -1217,7 +1206,7 @@ class CardDeleteAndUnlinkTests(HandlerHarness):
         self.assertEqual(status, 200)
         self.assertEqual(payload["deleted_id"], "CARD-1")
         remote_delete.assert_not_called()
-        doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        doc = store_fixtures.projects()
         self.assertEqual(doc["projects"], [])
         self.assertIn("CARD-1", doc["deleted_projects"])
 
@@ -1236,7 +1225,7 @@ class CardDeleteAndUnlinkTests(HandlerHarness):
         self.assertTrue(payload["remote_delete_failed"])
         self.assertEqual(payload["error"], error)
         remote_delete.assert_called_once_with("event", "e1", "cal1")
-        doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        doc = store_fixtures.projects()
         self.assertEqual([row["id"] for row in doc["projects"]], ["CARD-1"])
         self.assertNotIn("CARD-1", doc.get("deleted_projects") or {})
 
@@ -1254,7 +1243,7 @@ class CardDeleteAndUnlinkTests(HandlerHarness):
         self.assertEqual(status, 200)
         self.assertEqual(payload["deleted_id"], "CARD-1")
         remote_delete.assert_called_once()
-        doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        doc = store_fixtures.projects()
         self.assertEqual(doc["projects"], [])
         self.assertIn("CARD-1", doc["deleted_projects"])
 
@@ -1270,7 +1259,7 @@ class CardDeleteAndUnlinkTests(HandlerHarness):
         status, _ = responses[-1]
         self.assertEqual(status, 200)
         remote_delete.assert_called_once_with("event", "e1", "cal1")
-        doc = json.loads(self.projects.read_text(encoding="utf-8"))
+        doc = store_fixtures.projects()
         self.assertEqual(doc["projects"], [])
         self.assertIn("CARD-1", doc["deleted_projects"])
 
@@ -1328,7 +1317,7 @@ class TaskReopenTests(HandlerHarness):
 
         status, payload = responses[-1]
         self.assertEqual(status, 200)
-        saved = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        saved = store_fixtures.projects()["projects"][0]
         self.assertEqual(saved["status"], "in_progress")
         self.assertFalse(saved["linked_source"]["remote_completed"])
         self.assertTrue(saved["linked_source"]["reopen_remote_pending"])
@@ -1341,7 +1330,7 @@ class TaskReopenTests(HandlerHarness):
         handler, _ = self._handler()
         handler.handle_project_upsert({"action": "update", "id": "CARD-1", "name": "新名字"})
 
-        saved = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        saved = store_fixtures.projects()["projects"][0]
         self.assertEqual(saved["name"], "新名字")
         self.assertNotIn("reopen_remote_pending", saved["linked_source"])
 
@@ -1358,8 +1347,7 @@ class SourceBackReopenTests(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         self.root = stack.enter_context(temp_directory())
-        self.projects = self.root / "ACTIVE_PROJECTS.json"
-        self.markdown = self.root / "ACTIVE_PROJECTS.md"
+        stack.enter_context(store_fixtures.isolated_store(self.root / "store"))
 
     def _card(self):
         return {
@@ -1374,10 +1362,8 @@ class SourceBackReopenTests(unittest.TestCase):
 
     def _run(self, run_cmd_side_effect):
         card = self._card()
-        _write_json(self.projects, {"projects": [card]})
+        store_fixtures.seed(projects={"projects": [card]})
         with patch_google_sync("TEST_MODE", False), \
-                patch_google_sync("PROJECTS_JSON", self.projects), \
-                patch_google_sync("PROJECTS_MD", self.markdown), \
                 patch_google_sync("PYTHON_EXE", "python"), \
                 patch_google_sync("GTASKS_CLI", self.root / "gtasks_cli.py"), \
                 patch_google_sync("google_source_available", return_value=True), \
@@ -1390,7 +1376,7 @@ class SourceBackReopenTests(unittest.TestCase):
                 patch_google_sync("sync_projects_to_drive_async"), \
                 patch.object(google_sync.threading, "Thread", self.ImmediateThread):
             started = google_sync.sync_source_back_async(card)
-        return started, json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
+        return started, store_fixtures.projects()["projects"][0]
 
     def test_reopen_success_clears_reopen_remote_pending(self):
         commands = []
@@ -1415,9 +1401,9 @@ class SourceBackReopenTests(unittest.TestCase):
     def test_oauth_pending_write_survives_failure_and_reads_back_on_retry(self):
         card = self._card()
         card["linked_source"]["pending_fields"] = {"status": {"base": "completed", "value": "needsAction"}}
-        _write_json(self.projects, {"projects": [card]})
+        store_fixtures.seed(projects={"projects": [card]})
         with (
-            patch_google_sync_multiple(TEST_MODE=False, PROJECTS_JSON=self.projects,
+            patch_google_sync_multiple(TEST_MODE=False,
                            google_source_available=lambda _: True, uses_google_oauth=lambda: True,
                            google_tasks_available=lambda: True, save_remote_cache_to_disk=lambda: None),
             patch.object(google_sync.threading, "Thread", self.ImmediateThread),
@@ -1429,11 +1415,11 @@ class SourceBackReopenTests(unittest.TestCase):
             ]) as api,
         ):
             self.assertTrue(google_sync.sync_source_back_async(card))
-            disk = json.loads(self.projects.read_bytes())["projects"][0]["linked_source"]
+            disk = store_fixtures.projects()["projects"][0]["linked_source"]
             self.assertIn("status", disk["pending_fields"])
             self.assertTrue(disk["write_error"])
             google_sync.retry_pending_card_sources()
-        disk = json.loads(self.projects.read_bytes())["projects"][0]["linked_source"]
+        disk = store_fixtures.projects()["projects"][0]["linked_source"]
         self.assertEqual(disk["pending_fields"], {})
         self.assertEqual(disk["write_error"], "")
         self.assertFalse(disk["remote_completed"])

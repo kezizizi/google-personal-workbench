@@ -23,10 +23,13 @@ GET /api/settings
 GET /api/setup
 GET /api/setup/google-callback
 GET /api/store/activity
+GET /api/store/backups
 GET /api/store/calendar-entries
 GET /api/store/candidates
 GET /api/store/cards
 GET /api/store/categories
+GET /api/store/export
+GET /api/store/export-card
 GET /api/store/relations
 GET /api/store/steps
 GET /api/sync/manual/receipts
@@ -91,11 +94,13 @@ POST /api/setup/{subpath}/{step}
 POST /api/source/conflict
 POST /api/source/delete
 POST /api/source/update
+POST /api/store/backups
 POST /api/store/calendar-entries
 POST /api/store/candidates
 POST /api/store/cards
 POST /api/store/categories
 POST /api/store/relations
+POST /api/store/restore
 POST /api/store/steps
 POST /api/sync/manual/confirm
 POST /api/sync/manual/preview

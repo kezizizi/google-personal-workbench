@@ -5,12 +5,40 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 from pathlib import Path
-from typing import Any
-from config import PROJECTS_JSON
-from storage import read_state_bytes
+import json
+from typing import Any, Dict
+from storage import read_state_bytes, render_projects_markdown
 
 
-LOCAL_SCHEDULES_JSON = PROJECTS_JSON.parent / "local_schedules.json"
+# Drive 上沿用的远端文件名。本地不再有这些文件：卡片与日程在 SQLite 里（store.py），
+# 同步时按需从 Store 渲染出同名内容再上传。
+PROJECTS_REMOTE_NAME = "ACTIVE_PROJECTS.json"
+PROJECTS_MD_REMOTE_NAME = "ACTIVE_PROJECTS.md"
+SCHEDULES_REMOTE_NAME = "local_schedules.json"
+
+
+def workspace_store():
+    """进程共用的默认 Store（延迟导入，避免与 store.py 的导入环）。"""
+    from store import default_store
+
+    return default_store()
+
+
+def card_state_snapshot() -> Dict[str, bytes]:
+    """Drive 同步要上传的三份内容（由 Store 渲染）；没有日程时不含日程文件。"""
+    store = workspace_store()
+    doc = store.read_projects_doc()
+    items = store.read_schedule_items()
+    files = {PROJECTS_REMOTE_NAME: json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8"),
+             PROJECTS_MD_REMOTE_NAME: render_projects_markdown(doc).encode("utf-8")}
+    if items:
+        files[SCHEDULES_REMOTE_NAME] = json.dumps({"version": "1.0", "items": items}, ensure_ascii=False,
+                                                  indent=2).encode("utf-8")
+    return files
+
+
+def _bytes_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 _RETRYABLE_PATTERNS = (

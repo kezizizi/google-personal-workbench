@@ -8,7 +8,6 @@ from typing import Any, Dict, Optional
 
 from config import (
     LOGGER,
-    PROJECTS_JSON,
     PYTHON_EXE,
     TEST_MODE,
     WECHAT_COLLECTOR,
@@ -18,6 +17,7 @@ from config import (
     workbench_now,
 )
 from llm_service import analyze_text_to_proposals
+from local_schedules import workspace_store
 from storage import atomic_write_json, load_json, normalize_name
 from onboarding import settings as onboarding_settings
 import onboarding
@@ -65,7 +65,7 @@ def analyze_wechat_log(raw_path, *, progress=None):
 
 
 def qualify_wechat_proposals(result, inventory, targets):
-    projects = [card for card in load_json(PROJECTS_JSON).get("projects", [])
+    projects = [card for card in workspace_store().read_projects_doc().get("projects", [])
                 if card.get("status") not in {"done", "archived", "deprecated"}]
     by_source = {target["key"]: target["summary"] for target in targets}
     by_card = {card["id"]: card.get("name", "") for card in projects}

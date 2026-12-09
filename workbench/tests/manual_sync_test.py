@@ -15,6 +15,7 @@ import local_schedules  # noqa: E402
 import manual_sync  # noqa: E402
 import schedule_sources  # noqa: E402
 from split_patch import patch_server  # noqa: E402
+import store_fixtures  # noqa: E402
 from store import Store  # noqa: E402
 import config
 import google_oauth
@@ -22,6 +23,15 @@ import google_sync
 
 
 KEY = "a" * 64
+
+
+def record_schedules(stored, *, copy_rows=True):
+    """Stand-in for the Store's one write entry that records every schedule list handed to it."""
+    def commit(self, *, schedules=None, **_ignored):
+        if schedules is not None:
+            stored.append(copy.deepcopy(schedules) if copy_rows else schedules)
+        return []
+    return commit
 
 
 class ManualSyncTest(unittest.TestCase):
@@ -55,7 +65,7 @@ class ManualSyncTest(unittest.TestCase):
                     local["remote"] = {"item_id": "original", "container_id": target["id"],
                                        "container_name": target["name"]}
                 with (patch_server("GOOGLE_ENABLED", True),
-                      patch_server("LOCAL_SCHEDULES_JSON", root / "local.json"),
+                      store_fixtures.isolated_store(root / "store"),
                       patch_server("SCHEDULE_REQUESTS_JSON", root / "requests.json"),
                       patch_server("MANUAL_SYNC_RECEIPTS", root / "receipts.json"),
                       patch_server("resolve_schedule_target", return_value=target),
@@ -105,14 +115,11 @@ class ManualSyncTest(unittest.TestCase):
                                           "list_title": container_name}), ""
 
                 kernel = {service: {"enabled": True}}
-                projects = root / "projects.json"
-                projects.write_text('{"projects":[]}', encoding="utf-8")
                 with (patch_server("GOOGLE_ENABLED", True),
                       patch.object(config, "GOOGLE_ENABLED", True),
                       patch.object(config, "GOOGLE_KERNEL_CONFIG", kernel),
                       patch.object(google_oauth, "linked", return_value=True),
-                      patch_server("PROJECTS_JSON", projects),
-                      patch_server("LOCAL_SCHEDULES_JSON", root / "local.json"),
+                      store_fixtures.isolated_store(root / "store"),
                       patch_server("SCHEDULE_REQUESTS_JSON", root / "requests.json"),
                       patch_server("MANUAL_SYNC_RECEIPTS", root / "receipts.json"),
                       patch_server("resolve_schedule_target", return_value=target),
@@ -238,7 +245,7 @@ class ManualSyncTest(unittest.TestCase):
                   patch_server("DRIVE_ENABLED", False),
                   patch_server("MANUAL_SYNC_RECEIPTS", Path(temporary) / "receipts.json"),
                   patch.object(Store, "read_schedule_items", lambda self, rows=[dict(local_row), conflicted_row]: rows),
-                  patch.object(Store, "save_schedule_items", lambda self, items: stored.append(copy.deepcopy(items))),
+                  patch.object(Store, "commit_documents", record_schedules(stored)),
                   patch_server("get_gcalendar_bin", return_value="synthetic-gcalendar"),
                   patch_server("google_tasks_available", return_value=False),
                   patch_server("resolve_schedule_target",
@@ -285,7 +292,7 @@ class ManualSyncTest(unittest.TestCase):
             with (patch_server("GOOGLE_ENABLED", True),
                   patch_server("MANUAL_SYNC_RECEIPTS", Path(temporary) / "receipts.json"),
                   patch.object(Store, "read_schedule_items", lambda self, rows=[dict(local_row)]: rows),
-                  patch.object(Store, "save_schedule_items", lambda self, items: stored.append(copy.deepcopy(items))),
+                  patch.object(Store, "commit_documents", record_schedules(stored)),
                   patch_server("get_gcalendar_bin", return_value="synthetic-gcalendar"),
                   patch.object(google_sync, "patch_google_cache_item_add"),
                   patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"),
@@ -334,7 +341,7 @@ class ManualSyncTest(unittest.TestCase):
                 with (patch_server("GOOGLE_ENABLED", True),
                       patch_server("MANUAL_SYNC_RECEIPTS", Path(temporary) / "receipts.json"),
                       patch.object(Store, "read_schedule_items", lambda self, rows=[dict(row) for row in rows]: rows),
-                      patch.object(Store, "save_schedule_items", lambda self, items: stored.append(items)),
+                      patch.object(Store, "commit_documents", record_schedules(stored, copy_rows=False)),
                       patch_server("fetch_google_data", return_value=(remote, {"items": []}, [])),
                       patch_server("run_remote_refresh", return_value=[])):
                     handler.handle_manual_sync_preview({"direction": "pull"})
@@ -366,12 +373,10 @@ class ManualSyncTest(unittest.TestCase):
         handler, replies = self._handler()
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            projects = root / "ACTIVE_PROJECTS.json"
-            projects.write_text(json.dumps({"projects": [{"id": "CARD-1", "attachments": ["a", "b"]}]}),
-                                encoding="utf-8")
+            cards = {"projects": [{"id": "CARD-1", "attachments": ["a", "b"]}]}
             with (patch_server("GOOGLE_ENABLED", True),
                   patch_server("MANUAL_SYNC_RECEIPTS", root / "receipts.json"),
-                  patch_server("PROJECTS_JSON", projects),
+                  store_fixtures.isolated_store(root / "store", projects=cards),
                   patch_server("HANDOFF_DIR", root / "handoff"),
                   patch_server("DRIVE_ENABLED", False)):
                 handler.handle_manual_sync_preview({"direction": "cards"})
@@ -382,7 +387,7 @@ class ManualSyncTest(unittest.TestCase):
             with (patch_server("GOOGLE_ENABLED", True),
                   patch_server("DRIVE_ENABLED", True),
                   patch_server("MANUAL_SYNC_RECEIPTS", root / "receipts.json"),
-                  patch_server("PROJECTS_JSON", projects),
+                  store_fixtures.isolated_store(root / "store", projects=cards),
                   patch_server("HANDOFF_DIR", root / "handoff"),
                   patch_server("push_card_state_to_drive",
                                return_value=[{"id": "ACTIVE_PROJECTS.json", "state": "uploaded"}])):
