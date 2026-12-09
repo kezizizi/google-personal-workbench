@@ -18,7 +18,7 @@ TEMPLATES = ("config/agent_routing.example.json", "config/dispatch_prompt.md",
 MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistant_accounts", "attachment_binder",
            "google_oauth", "collect_deadline", "config", "config_migration", "runtime_environment", "dispatch_adapters",
            "dispatch_history", "dispatch_coordination", "execution_directory", "drive_layout", "endpoint_profiles",
-           "google_card_sync", "google_health", "google_sync", "orca_dispatch",
+           "google_card_sync", "google_health", "google_import", "google_sync", "orca_dispatch",
            "llm_protocol", "llm_service", "mcp_bindings", "onboarding", "process_tree", "session_process_identity",
            "google_drive_cards", "google_drive_transfer", "google_source_write", "google_sync_support",
            "dispatch_prompt", "onboarding_preferences", "session_process", "wechat_collect_query",
@@ -30,7 +30,7 @@ MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistan
            "wechat_archive", "attachments", "daily_brief", "action_cards", "wechat_landing", "import_candidates",
            "wechat_pipeline", "assistant_chat", "dispatch_routes", "sync_routes", "schedule_routes",
            "wechat_routes", "assistant_routes", "card_dispatch_routes", "attachment_routes", "settings_routes",
-           "store", "store_routes")
+           "store", "store_routes", "calendar_recurrence")
 # The React build under workbench/static/dist/ is added separately after checking it exists.
 SOURCE_APP = ("workbench/timezones.zip", *("workbench/" + name + ".py" for name in MODULES),
               "scripts/wechat_collector.py", "scripts/gtasks_cli.py",

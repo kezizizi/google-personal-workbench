@@ -120,6 +120,7 @@ ADR 0020 的扩展步骤：`store.py` 提供按领域设计的读写接口，调
 - 每次写入在 `STATE_LOCK` 内同时写数据并向 `01_state/card_activity.jsonl` 追加一条卡片动态（`actor` 说明是谁、从哪来，`changes` 记录字段前后值）；动态写失败时回滚数据。候选卡先取 `IMPORT_CANDIDATE_LOCK` 再取 `STATE_LOCK`，与旧写法的锁顺序一致。
 - 写入成功后经 `ChangeFeed` 发布 `store_change` 事件，`/api/events/stream` 与 `/ws/events` 把它推给前端，`useWorkbench` 收到后刷新总览。
 - HTTP：`GET /api/store/{cards,steps,relations,categories,calendar-entries,candidates}`（`?id=` 取单条，步骤与关系需 `card_id`）、`GET /api/store/activity`，`POST /api/store/<集合>`（`op`、`id`、`card_id`、`expected_revision`、`fields`、`actor`）。
+- 日历区间查询使用 `GET /api/store/calendar-entries?start=YYYY-MM-DD&end=YYYY-MM-DD`，包含开始日期，排除结束日期，返回与区间相交的日程及无截止日期的待办。重复发生额外带有 `occurrence_id` 和 `occurrence_date`。`op=update` 单独提交 `fields.occurrence_completion={date, done}` 可修改重复待办指定日期的完成状态，沿用系列的版本检查。
 - 旧的直接读写方式暂时保留，由 #36/#37/#38 分批迁到 Store。迁移完成前，旧写法不递增 revision（但会保留它）。
 - 下一步和卡点从卡片的步骤图计算。Store 首次读取旧卡片时优先保留已有步骤图，以旧列表补缺，并移除存储中的列表字段。旧版卡片更新接口仍接受列表输入，通过步骤图保存变更。
 - 迁移期文档访问（#37）：日程、导入、微信落地、手动同步模块经 `Store.edit(projects=, schedules=, candidates=)` 持锁读-改-写（返回 `Workspace`，用 `save_*` 提交），只读用 `read_projects_doc / read_schedule_items / read_candidate_rows / read_categories`；复合写入经 `write_steps`，可夹带日程请求账本等本批之外的文件并在失败时补偿。这一节不递增 revision、不写卡片动态，随 #39 与去 Google 收缩。模块用 `local_schedules.workspace_store()` 取 Store，路径取自模块当前可见的常量，测试替换路径常量即可生效。
@@ -234,3 +235,13 @@ python workbench\tests\release_acceptance_test.py .\dist\source.zip
 ```
 
 编译包用 `build_compiled_release.ps1 -Packager PyInstaller|Nuitka`。安装、升级、回滚、更新的用户侧说明见 [RELEASE_README.md](RELEASE_README.md)。
+
+## v2 Google 一次性导入接入（#51）
+
+在 v1 绑定字段仍可读取时调用 `legacy_google_bindings(legacy_store)`。核心数据迁移完成、新 Store 可写后，在启动的数据迁移流程中调用 `run_saved_google_import(store, data_dir, progress=callback, legacy_bindings=bindings)`。这会读取已保存的授权，并把旧绑定及上次报告写入 Data Dir，供设置页重试。若新版 Store 移除了旧版读取方法，设置重试传 `legacy_bindings=()` 即可使用已保存的旧绑定。Google 授权及读取错误在报告的 `errors` 中。迁移调用方还应单独处理导入状态文件读写失败，并继续启动。
+
+独立入口为 `import_google(store, client, progress=None, *, legacy_bindings=None)`。客户端提供 `list_items(service, path, params=None)`，回调收到每个来源处理后的报告。导入使用 Store 的分类、日程与动态接口。重试从创建动态中的来源标识识别已导入的记录。OAuth 刷新向令牌端点提交授权请求，Calendar 和 Tasks 数据请求全部为 GET。
+
+复杂且无结束日期的系列从最早发生项展开，到导入日与系列开始日期中较晚的一天之后 366 天为止，报告注明截止日期。有结束的系列使用 Google 返回的全部发生项。Google Tasks API 未提供重复规则字段，任务按 API 返回的记录导入。
+
+设置页通过 `POST /api/settings/google-import` 重试，`GET /api/settings` 与 `GET /api/setup` 返回上次报告。按 ADR-0021，v2.1 删除导入器及设置入口。

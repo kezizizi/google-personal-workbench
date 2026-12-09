@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { Check, Circle } from "lucide-react";
+import type { Project } from "@/lib/model";
 import { Button } from "@/components/ui";
 import {
   ALL_DAY_LIMIT, DAY_MINUTES, dragRange, dragSpan, isRepeating, localStamp, minuteOfDay, timedLayout,
@@ -41,24 +42,31 @@ export function EntryButton({ entry, tint, open, time, style, className, childre
 
 type Preview = { mode: DragMode; day: string; start: number; end: number; entry?: CalendarEntry };
 
-function AllDayCell({ column, tints, open }: { column: DayColumn; tints: Map<string, string>; open: (entry: CalendarEntry) => void }) {
+function AllDayCell({ column, tints, open, cards, cardButton }: {
+  column: DayColumn; tints: Map<string, string>; open: (entry: CalendarEntry) => void;
+  cards: Project[]; cardButton: (card: Project) => React.ReactNode;
+}) {
   const [expanded, setExpanded] = useState(false);
   const items = column.allDay;
+  const total = items.length + cards.length;
   const pending = items.filter(entry => entry.status !== "done").length;
-  const collapsed = items.length > ALL_DAY_LIMIT && !expanded;
+  const collapsed = total > ALL_DAY_LIMIT && !expanded;
   return <div className="grid max-h-28 min-h-9 content-start gap-0.5 overflow-auto p-1">
     {collapsed
       ? <Button variant="ghost" size="sm" className="justify-start px-1" aria-expanded="false" onClick={() => setExpanded(true)}>
-        {pending ? `${pending} 项待处理任务` : `${items.length} 项已完成`}
+        {pending + cards.length ? `${pending + cards.length} 项待处理任务` : `${items.length} 项已完成`}
       </Button>
       : <>
-        {items.map(entry => <EntryButton key={entry.id} entry={entry} tint={tints.get(entry.category)} open={open} />)}
+        {items.map(entry => <EntryButton key={entry.occurrence_id || entry.id} entry={entry} tint={tints.get(entry.category)} open={open} />)}
+        {cards.map(cardButton)}
         {expanded && <Button variant="ghost" size="sm" className="justify-start px-1 text-ink-muted" aria-expanded="true" onClick={() => setExpanded(false)}>收起</Button>}
       </>}
   </div>;
 }
 
-export function CalendarTimeGrid({ columns, today, now, zone, tints, label, scroller, timeline, todayHeader, open, create, change, notify }: {
+export function CalendarTimeGrid({ columns, today, now, zone, tints, label, scroller, timeline, todayHeader, open, create, change, notify, deadlines, deadlineButton }: {
+  deadlines: (day: string) => Project[];
+  deadlineButton: (card: Project) => React.ReactNode;
   columns: DayColumn[];
   today: string;
   now: string;
@@ -154,7 +162,7 @@ export function CalendarTimeGrid({ columns, today, now, zone, tints, label, scro
               className={cn("grid size-7 place-items-center rounded-full text-sm font-semibold tabular-nums",
                 column.day === today && "bg-primary text-primary-foreground")}>{Number(column.day.slice(8))}</time>
           </div>
-          <AllDayCell column={column} tints={tints} open={open} />
+          <AllDayCell column={column} tints={tints} open={open} cards={deadlines(column.day)} cardButton={deadlineButton} />
         </div>;
       })}
     </div>
@@ -170,7 +178,7 @@ export function CalendarTimeGrid({ columns, today, now, zone, tints, label, scro
           const repeating = isRepeating(entry);
           const draggable = !!span && day === span.day;
           const dragging = preview?.entry?.id === entry.id;
-          return <EntryButton key={entry.id} entry={entry} tint={tints.get(entry.category)} open={openUnlessDragged} time={time}
+          return <EntryButton key={entry.occurrence_id || entry.id} entry={entry} tint={tints.get(entry.category)} open={openUnlessDragged} time={time}
             data-draggable={draggable ? "true" : undefined}
             onPointerDown={event => { if (draggable || repeating) begin(event, "move", day, entry); else event.stopPropagation(); }}
             className={cn("touch-none", draggable && "cursor-grab", dragging && "opacity-40")}

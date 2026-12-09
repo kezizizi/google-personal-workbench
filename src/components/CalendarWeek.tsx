@@ -2,12 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button, Checkbox } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { deadlineCardsForDay } from "@/lib/calendarCardLinks";
 import {
   calendarWeek, minuteOfDay, monthWeeks, shiftDate, shiftMonth, weekStart, type CalendarEntry, type CalendarView,
 } from "@/lib/calendarWeek";
 import { categoryTintToken } from "@/lib/icons";
-import { scheduleDateTime, type Category } from "@/lib/model";
+import { scheduleDateTime, type Category, type Project } from "@/lib/model";
 import { cn } from "@/lib/utils";
+import { DeadlineCardButton } from "./CalendarCardLinks";
 import { CalendarEntryDialog } from "./CalendarEntryDialog";
 import { CalendarMini } from "./CalendarMini";
 import { CalendarMonth } from "./CalendarMonth";
@@ -20,14 +22,16 @@ const VIEWS: { value: CalendarView; label: string; name: string; step: string }[
   { value: "month", label: "月", name: "月视图", step: "月" },
 ];
 
-export function CalendarWeek({ categories, zone, revision, creating, closeCreate, locate, clearLocation }: {
+export function CalendarWeek({ categories, cards, zone, revision, creating, closeCreate, locate, clearLocation, openCard }: {
   categories: Category[];
+  cards?: Project[];
   zone?: string;
   revision: number;
   creating: boolean;
   closeCreate: () => void;
   locate: string;
   clearLocation: () => void;
+  openCard?: (id: string) => void;
 }) {
   const [clock, setClock] = useState(() => new Date());
   const now = scheduleDateTime(clock.toISOString(), zone);
@@ -47,6 +51,8 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
   const [hint, setHint] = useState("");
   const [reload, setReload] = useState(0);
   const [editing, setEditing] = useState<CalendarEntry>();
+  const [occurrence, setOccurrence] = useState<CalendarEntry>();
+  const editRequest = useRef<AbortController | undefined>(undefined);
   const [draft, setDraft] = useState<{ start: string; end: string }>();
   const [hidden, setHidden] = useState<string[]>(() => {
     try {
@@ -75,7 +81,7 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    api.calendarEntries(controller.signal).then(result => {
+    api.calendarOccurrences(days[0], shiftDate(days[days.length - 1], 1), controller.signal).then(result => {
       if (controller.signal.aborted) return;
       setEntries(result.items);
       setError("");
@@ -83,23 +89,38 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
     });
     return () => controller.abort();
-  }, [revision, reload]);
+  }, [days[0], days[days.length - 1], zone, revision, reload]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     try { localStorage.setItem("workbench.calendar.hidden", JSON.stringify(hidden)); } catch { /* Storage can be disabled. */ }
   }, [hidden]);
   useEffect(() => {
     try { localStorage.setItem("workbench.calendar.view", view); } catch { /* Storage can be disabled. */ }
   }, [view]);
-  useEffect(() => {
-    if (!locate || !entries) return;
-    const entry = entries.find(item => item.id === locate);
-    if (entry) {
-      const date = scheduleDateTime(entry.kind === "event" ? entry.start_at : entry.due_at, zone).slice(0, 10);
-      if (date) setSelected(date);
-      setEditing(entry);
+  const openSeries = useCallback(async (id: string, instance?: CalendarEntry) => {
+    editRequest.current?.abort();
+    const controller = new AbortController();
+    editRequest.current = controller;
+    try {
+      const { item } = await api.calendarEntry(id, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!instance) {
+        const date = scheduleDateTime(item.kind === "event" ? item.start_at : item.due_at, zone).slice(0, 10);
+        if (date) setSelected(date);
+      }
+      setOccurrence(instance);
+      setEditing(item);
+      setError("");
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
     }
+  }, [zone]);
+  useEffect(() => {
+    if (!locate) return;
+    void openSeries(locate);
     clearLocation();
-  }, [locate, entries, zone, clearLocation]);
+  }, [locate, openSeries, clearLocation]);
+  useEffect(() => () => editRequest.current?.abort(), []);
+
   const positionGrid = useCallback(() => {
     const grid = scroller.current;
     if (!timeline.current || !grid) return;
@@ -117,6 +138,7 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
   }
 
   function close() {
+    setOccurrence(undefined);
     setEditing(undefined);
     setDraft(undefined);
     closeCreate();
@@ -135,7 +157,16 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
     setReload(value => value + 1);
   }
 
-  const open = (entry: CalendarEntry) => { setHint(""); setEditing(entry); };
+  const open = (entry: CalendarEntry) => {
+    setHint("");
+    if (entry.occurrence_id) { void openSeries(entry.id, entry); return; }
+    editRequest.current?.abort();
+    setOccurrence(undefined);
+    setEditing(entry);
+  };
+  const knownCategories = new Set(tints.keys());
+  const deadlines = (day: string) => deadlineCardsForDay(cards || [], day, hidden, knownCategories, zone);
+  const deadlineButton = (card: Project) => <DeadlineCardButton key={`card:${card.id}`} card={card} tint={tints.get(card.category)} openCard={id => openCard?.(id)} />;
   const pickDay = (day: string, next?: CalendarView) => { setSelected(day); if (next) setView(next); };
   const gridLabel = view === "day" ? "每日日程网格" : "每周日程网格";
 
@@ -163,9 +194,9 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
     <div className="grid items-start gap-4 lg:grid-cols-calendar">
       <div className="grid min-w-0 gap-3 lg:col-start-2 lg:row-start-1">
         {view === "month"
-          ? <CalendarMonth anchor={anchor} today={today} entries={visible} zone={zone} tints={tints} open={open}
+          ? <CalendarMonth anchor={anchor} today={today} entries={visible} zone={zone} tints={tints} open={open} deadlines={deadlines} deadlineButton={deadlineButton}
             openDay={day => pickDay(day, "day")} />
-          : <CalendarTimeGrid columns={week} today={today} now={now} zone={zone} tints={tints} label={gridLabel}
+          : <CalendarTimeGrid columns={week} today={today} now={now} zone={zone} tints={tints} label={gridLabel} deadlines={deadlines} deadlineButton={deadlineButton}
             scroller={scroller} timeline={timeline} todayHeader={todayHeader} open={open}
             create={(start, end) => { setHint(""); setDraft({ start, end }); }}
             change={(entry, start, end) => void reschedule(entry, start, end)} notify={setHint} />}
@@ -185,8 +216,8 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
         </div>
       </aside>
     </div>
-    {(creating || editing || draft) && <CalendarEntryDialog key={editing?.id || draft?.start || "new"} entry={editing} initial={draft}
-      day={days.includes(today) ? today : anchor} categories={categories} zone={zone} close={close}
+    {(creating || editing || draft) && <CalendarEntryDialog key={occurrence?.occurrence_id || editing?.id || draft?.start || "new"} entry={editing} occurrence={occurrence} initial={draft}
+      day={days.includes(today) ? today : anchor} categories={categories} cards={cards} zone={zone} openCard={openCard} close={close}
       changed={() => { setReload(value => value + 1); close(); }} />}
   </section>;
 }

@@ -1,5 +1,5 @@
 import type { CalendarEntry, CalendarWrite } from "./calendarWeek";
-import type { Adapters, Overview, Session, Setup, WechatSessionRow } from "./model";
+import type { Adapters, GoogleImportReport, Overview, Session, Setup, WechatSessionRow } from "./model";
 import type { DetectedAgent, InstallResult } from "./setup";
 import type {
   AiSettings, Analysis, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
@@ -77,10 +77,17 @@ const sessionPath = (id: string, action: string) => `/api/sessions/${encodeURICo
 
 export const api = {
   calendarEntries: (signal?: AbortSignal) => apiGet<{ items: CalendarEntry[] }>("/api/store/calendar-entries", signal),
+  cardCalendarEntries: (cardId: string, signal?: AbortSignal) =>
+    apiGet<{ items: CalendarEntry[] }>(`/api/store/calendar-entries?${new URLSearchParams({ card_id: cardId })}`, signal),
+  calendarOccurrences: (start: string, end: string, signal?: AbortSignal) =>
+    apiGet<{ items: CalendarEntry[] }>(`/api/store/calendar-entries?${new URLSearchParams({ start, end })}`, signal),
+  calendarEntry: (id: string, signal?: AbortSignal) =>
+    apiGet<{ item: CalendarEntry }>(`/api/store/calendar-entries?${new URLSearchParams({ id })}`, signal),
   writeCalendarEntry: (body: CalendarWrite) =>
     apiPost<{ item: CalendarEntry | null }>("/api/store/calendar-entries", { ...body, actor: { kind: "user", source: "ui" } }),
   overview: (signal?: AbortSignal) => apiGet<Overview>("/api/overview", signal),
   setup: (signal?: AbortSignal) => apiGet<Setup>("/api/setup", signal),
+  retryGoogleImport: () => apiPost<GoogleImportReport>("/api/settings/google-import"),
   health: (signal?: AbortSignal) => apiGet<Health>("/api/health", signal),
   sessions: (signal?: AbortSignal) => apiGet<{ sessions: Session[] }>("/api/sessions?include_closed=1", signal),
   saveProject: (body: ProjectUpdate, signal?: AbortSignal) => apiPost<{ id: string }>("/api/projects/upsert", body, signal),

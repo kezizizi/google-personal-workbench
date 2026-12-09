@@ -32,6 +32,9 @@ _Avoid_: Acceptance notes, definition of done
 An Event with a time span or a whole day, or a To-do with an optional due date, owned by the workbench and shown on its calendar in the color of its category; categories are the calendars. It may repeat daily, weekly on chosen weekdays, or monthly on a day of the month, and it may be linked to Action Cards without sharing their fields.
 _Avoid_: Schedule Source, Google event, reminder
 
+**Calendar Occurrence**:
+A dated instance of a repeating Calendar Entry, identified by the entry ID and the date in the series time zone. Each To-do occurrence has its own completion state.
+
 **Region** (区域):
 One of the five fixed top-level places of the workbench: Board, Calendar, Inbox, Dispatch, Settings. Each is a page with its own address; the Card Workspace is the detail page under Board, not a region. Dialogs are only for short confirmations and short forms.
 _Avoid_: Tab, panel, dock item

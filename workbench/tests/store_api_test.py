@@ -408,6 +408,52 @@ class StoreApiTests(unittest.TestCase):
         status, gone = read("calendar-entries", f"id={entry['id']}")
         self.assertEqual(status, 404, gone)
 
+    def test_recurring_todo_completion_by_date(self):
+        collection = "calendar-entries"
+        status, created = write(collection, op="create", fields={
+            "kind": "todo", "title": "日常检查", "due_at": "2032-01-31",
+            "recurrence": {"frequency": "daily", "until": "2032-02-02"}})
+        self.assertEqual(status, 200, created)
+        entry = created["item"]
+
+        def complete(day, expected_revision):
+            return write(collection, op="update", id=entry["id"], expected_revision=expected_revision,
+                         fields={"occurrence_completion": {"date": day, "done": True}})
+
+        status, invalid = complete("2032-02-03", 1)
+        self.assertEqual(status, 400, invalid)
+        status, updated = complete("2032-02-01", 1)
+        self.assertEqual(status, 200, updated)
+        self.assert_activity(updated["activity"], entity="calendar_entry", record_id=entry["id"], action="updated")
+        status, stale = complete("2032-02-02", 1)
+        self.assert_conflict(status, stale, 2)
+        status, result = read(collection, "start=2032-01-31&end=2032-02-04")
+        self.assertEqual(status, 200, result)
+        rows = [row for row in result["items"] if row["id"] == entry["id"]]
+        self.assertEqual([(row["due_at"], row["status"]) for row in rows], [
+            ("2032-01-31", "open"), ("2032-02-01", "done"), ("2032-02-02", "open")])
+        status, narrower = read(collection, "start=2032-02-01&end=2032-02-02")
+        self.assertEqual(status, 200, narrower)
+        self.assertEqual([row["occurrence_id"] for row in narrower["items"] if row["id"] == entry["id"]],
+                         [rows[1]["occurrence_id"]])
+        status, series = read(collection, f"id={entry['id']}")
+        self.assertEqual(status, 200, series)
+        self.assertEqual((series["item"]["due_at"], series["item"]["status"]), ("2032-01-31", "open"))
+
+    def test_rejects_invalid_recurrence(self):
+        collection = "calendar-entries"
+        for rule in ({"frequency": "weekly", "weekdays": []}, {"frequency": "monthly", "month_day": 32},
+                     {"frequency": "hourly"}, {"frequency": "daily", "until": "2032-01-30"}):
+            with self.subTest(rule=rule):
+                status, result = write(collection, op="create", fields={
+                    "kind": "todo", "title": "检查", "due_at": "2032-01-31", "recurrence": rule})
+                self.assertEqual(status, 400, result)
+        status, result = write(collection, op="create", fields={
+            "kind": "todo", "title": "检查", "recurrence": {"frequency": "daily"}})
+        self.assertEqual(status, 400, result)
+        status, result = read(collection, "start=2032-01-31")
+        self.assertEqual(status, 400, result)
+
     def test_candidates(self):
         status, created = write("candidates", op="create", fields={"summary": "下周交报告", "kind": "task"},
                                 actor={"kind": "user", "source": "manual"})
@@ -500,6 +546,49 @@ class StoreApiTests(unittest.TestCase):
             ctx3 = store.get_card_context(card["id"])
             self.assertEqual(ctx3["attachments"], [])
             self.assertEqual(ctx3["revision"], 3)
+
+    def test_calendar_card_link_and_unlink_on_delete(self):
+        card = self.create_card("联调卡")
+        other = self.create_card("对照卡")
+        status, bad = write("calendar-entries", op="create", fields={
+            "kind": "event", "title": "无效关联", "start_at": "2031-05-08T09:00", "card_id": "CARD-MISSING"})
+        self.assertEqual(status, 400, bad)
+
+        status, created = write("calendar-entries", op="create", fields={
+            "kind": "event", "title": "项目例会", "start_at": "2031-05-08T10:00",
+            "end_at": "2031-05-08T11:00", "card_id": card["id"]})
+        self.assertEqual(status, 200, created)
+        entry = created["item"]
+        self.assertEqual((entry["card_id"], entry["card_deleted"]), (card["id"], False))
+
+        status, by_card = read("calendar-entries", f"card_id={card['id']}")
+        self.assertEqual(status, 200, by_card)
+        self.assertEqual([item["id"] for item in by_card["items"]], [entry["id"]])
+        self.assertEqual(read("calendar-entries", f"card_id={other['id']}")[1]["items"], [])
+
+        status, deleted = write("cards", op="delete", id=card["id"], expected_revision=1)
+        self.assertEqual(status, 200, deleted)
+        status, after_delete = read("calendar-entries", f"id={entry['id']}")
+        self.assertEqual(status, 200, after_delete)
+        self.assertEqual((after_delete["item"]["card_id"], after_delete["item"]["card_deleted"]), ("", True))
+
+        status, cleared = write("calendar-entries", op="update", id=entry["id"],
+                                expected_revision=after_delete["item"]["revision"],
+                                fields={"card_id": ""})
+        self.assertEqual(status, 200, cleared)
+        self.assertFalse(cleared["item"]["card_deleted"])
+
+        # Deleting via /api/projects/upsert also unlinks without deleting the entry.
+        status, relinked = write("calendar-entries", op="update", id=entry["id"],
+                                 expected_revision=cleared["item"]["revision"],
+                                 fields={"card_id": other["id"]})
+        self.assertEqual(status, 200, relinked)
+        status, upsert_del = request("POST", "/api/projects/upsert", {
+            "action": "delete", "id": other["id"], "force_local_only": True})
+        self.assertEqual(status, 200, upsert_del)
+        status, after_upsert_del = read("calendar-entries", f"id={entry['id']}")
+        self.assertEqual(status, 200, after_upsert_del)
+        self.assertEqual((after_upsert_del["item"]["card_id"], after_upsert_del["item"]["card_deleted"]), ("", True))
 
 
 def main() -> int:

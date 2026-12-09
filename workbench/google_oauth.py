@@ -92,7 +92,7 @@ def linked(preferences=None, credentials=None):
     return "google:bundle" in keys
 
 
-def _saved_bundle():
+def saved_bundle():
     try:
         raw = credential("google:bundle")
         if not raw:
@@ -104,7 +104,7 @@ def _saved_bundle():
 
 
 def bundle_token_status():
-    saved = _saved_bundle()
+    saved = saved_bundle()
     bundle = saved or {}
     authorized_at = bundle.get("authorized_at")
     age_days = None
@@ -233,7 +233,7 @@ def begin(body):
         uploaded = body["client"]
         client = uploaded.get("installed") if isinstance(uploaded, dict) else None
     else:
-        client = _saved_bundle()
+        client = saved_bundle()
     client = client if isinstance(client, dict) else {}
     client_id = client.get("client_id")
     secret = client.get("client_secret")
@@ -322,6 +322,13 @@ def finish(query):
     return True
 
 
+def refresh_saved_token(bundle):
+    return form(dict(
+        {key: bundle[key] for key in ("client_id", "client_secret", "refresh_token")},
+        grant_type="refresh_token",
+    ))
+
+
 def access_token(service):
     with LOCK:
         if not available(service):
@@ -330,10 +337,7 @@ def access_token(service):
         if current and current[1] > workbench_runtime.clock().monotonic():
             return current[0]
         creds = json.loads(credential("google:bundle"))
-        response = form(dict(
-            {key: creds[key] for key in ("client_id", "client_secret", "refresh_token")},
-            grant_type="refresh_token",
-        ))
+        response = refresh_saved_token(creds)
         token = response["access_token"]
         TOKENS[service] = token, workbench_runtime.clock().monotonic() + int(response.get("expires_in", 3600)) - 60
         return token

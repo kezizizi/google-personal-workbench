@@ -37,6 +37,12 @@ def check(browser, url, shots):
         assert response.ok, response.text()
         return response.json()["item"]
 
+    def create_card(**fields):
+        response = page.request.post(f"{url}api/store/cards", headers={"X-CSRF-Token": csrf},
+                                     data={"op": "create", "fields": fields})
+        assert response.ok, response.text()
+        return response.json()["item"]
+
     def stored(title):
         items = page.request.get(f"{url}api/store/calendar-entries").json()["items"]
         item = next(item for item in items if item["title"] == title)
@@ -114,6 +120,42 @@ def check(browser, url, shots):
     mini.get_by_role("button", name="跳转到5月8日").click()
     page.get_by_role("button", name="今天").click()
     expect(page.get_by_role("heading", name="2031年5月5日至5月11日")).to_be_visible()
+
+    # Recurring entries and deadline cards (#43, #46) show up in all three views.
+    card = create_card(name="论文初稿", due_at="2031-05-08")
+    create(kind="event", title="晨读", start_at="2031-05-07T07:00", end_at="2031-05-07T08:00", recurrence={"frequency": "daily"})
+    week = page.get_by_role("region", name="每周日程网格")
+    expect(week.get_by_role("button", name="晨读")).to_have_count(5)  # Wed 7th (series start) to Sun 11th
+    expect(week.get_by_role("button", name="截止行动卡：论文初稿")).to_be_visible()
+    week.get_by_role("button", name="晨读").nth(1).click()
+    expect(page.get_by_role("dialog", name="编辑日程")).to_be_visible()
+    page.get_by_role("button", name="取消").click()
+    box = week.get_by_role("button", name="晨读").nth(1).bounding_box()
+    drag(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2 + HOUR)
+    expect(page.get_by_text("重复日程暂不支持拖动")).to_be_visible()
+    assert stored("晨读")["start_at"] == "2031-05-07T07:00"
+    page.get_by_role("button", name="日视图").click()
+    day = page.get_by_role("region", name="每日日程网格")
+    expect(day.get_by_role("button", name="晨读")).to_have_count(1)
+    expect(day.get_by_role("button", name="截止行动卡：论文初稿")).to_be_visible()
+    day.get_by_role("button", name="晨读").click()
+    expect(page.get_by_role("dialog", name="编辑日程")).to_be_visible()
+    page.get_by_role("button", name="取消").click()
+    page.get_by_role("button", name="月视图").click()
+    month = page.get_by_role("region", name="每月日程网格")
+    expect(month.locator('[data-day-cell="2031-05-09"]').get_by_role("button", name="晨读")).to_be_visible()
+    expect(month.locator('[data-day-cell="2031-05-06"]').get_by_role("button", name="晨读")).to_have_count(0)
+    month.locator('[data-day-cell="2031-05-09"]').get_by_role("button", name="晨读").click()
+    expect(page.get_by_role("dialog", name="编辑日程")).to_be_visible()
+    page.get_by_role("button", name="取消").click()
+    if shots:
+        page.screenshot(path=shots / "calendar-month-recurring-desktop.png")
+    month.locator('[data-day-cell="2031-05-08"]').get_by_role("button", name="截止行动卡：论文初稿").click()
+    expect(page.locator("h1")).to_have_text("论文初稿")
+    assert f"#/card/{card['id']}" in page.url
+    page.get_by_role("link", name="日历", exact=True).click()
+    page.get_by_role("button", name="周视图").click()
+    page.get_by_role("button", name="今天").click()
 
     # Drag in the week grid: create, move, resize. Saved through the entry API and read back.
     grid = page.get_by_role("region", name="每周日程网格")

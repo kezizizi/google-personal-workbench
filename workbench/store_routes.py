@@ -43,6 +43,10 @@ def _one(query: Dict[str, Any], key: str) -> str:
 def _read(store: Store, collection: str, query: Dict[str, Any]) -> Dict[str, Any]:
     record_id = _one(query, "id")
     card_id = _one(query, "card_id")
+    if collection == "calendar-entries" and not record_id and ("start" in query or "end" in query):
+        return {"items": store.list_calendar_occurrences(_one(query, "start"), _one(query, "end"))}
+    if collection == "calendar-entries" and not record_id and card_id:
+        return {"items": store.list_calendar_entries(card_id=card_id)}
     if collection in _CARD_SCOPED and not card_id:
         raise InvalidInput("缺少 card_id")
     getters = {
@@ -82,7 +86,7 @@ def _write(store: Store, collection: str, body: Dict[str, Any]):
 
 class StoreRoutes:
     def handle_store_read(self, parsed: urllib.parse.ParseResult, collection: Optional[str]) -> None:
-        query = urllib.parse.parse_qs(parsed.query)
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
         store = store_runtime(self.server)
         try:
             if collection is None:

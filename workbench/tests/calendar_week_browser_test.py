@@ -104,6 +104,43 @@ def check(browser, url, shots):
     expect(grid.get_by_role("button", name="提交作业")).to_have_count(0)
     expect(page.locator('[aria-label="无截止日期的待办"]').get_by_role("button", name="提交作业")).to_be_visible()
 
+    page.get_by_role("button", name="新建日程").click()
+    dialog = page.get_by_role("dialog", name="新建日程")
+    dialog.get_by_label("名称").fill("每周核对")
+    dialog.get_by_role("combobox", name="类型").click()
+    page.get_by_role("option", name="待办").click()
+    dialog.get_by_role("combobox", name="重复").click()
+    page.get_by_role("option", name="每周", exact=True).click()
+    dialog.get_by_role("checkbox", name="周四").click()
+    dialog.get_by_role("checkbox", name="周五").click()
+    dialog.get_by_label("重复结束日期（可选）").fill("2031-05-16")
+    dialog.get_by_role("button", name="保存").click()
+    occurrences = grid.get_by_role("button", name="每周核对")
+    expect(occurrences).to_have_count(2)
+    with page.expect_response(lambda response: "/api/store/calendar-entries?start=2031-05-12" in response.url):
+        page.get_by_role("button", name="下一周").click()
+    expect(occurrences).to_have_count(2)
+    occurrences.first.click()
+    dialog = page.get_by_role("dialog", name="编辑日程")
+    expect(dialog.get_by_label("截止日期", exact=True)).to_have_value("2031-05-08")
+    expect(dialog.get_by_text("本次发生于 2031-05-15", exact=False)).to_be_visible()
+    dialog.get_by_role("button", name="完成本次").click()
+    expect(occurrences.first.locator(".line-through")).to_have_count(1)
+    expect(occurrences.last.locator(".line-through")).to_have_count(0)
+    page.reload()
+    page.get_by_role("button", name="下一周").click()
+    expect(occurrences.first.locator(".line-through")).to_have_count(1)
+    occurrences.first.click()
+    dialog.get_by_role("button", name="撤销本次完成").click()
+    expect(occurrences.first.locator(".line-through")).to_have_count(0)
+    occurrences.first.click()
+    dialog.get_by_label("重复结束日期（可选）").fill("2031-05-15")
+    dialog.get_by_role("button", name="保存").click()
+    expect(occurrences).to_have_count(1)
+    page.get_by_role("button", name="下一周").click()
+    expect(occurrences).to_have_count(0)
+    page.get_by_role("button", name="今天").click()
+
     page.set_viewport_size({"width": 390, "height": 844})
     page.reload()
     expect(grid.locator('time[aria-current="date"]')).to_be_in_viewport()
@@ -114,7 +151,7 @@ def check(browser, url, shots):
     assert not errors, errors
     assert not http_errors, http_errors
     page.close()
-    print("CALENDAR_WEEK_OK render category-filter week-nav WS create edit delete undated narrow")
+    print("CALENDAR_WEEK_OK render category-filter week-nav WS create edit delete undated recurrence narrow")
 
 
 def main():
