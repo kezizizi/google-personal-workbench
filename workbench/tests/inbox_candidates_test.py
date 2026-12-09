@@ -20,7 +20,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import import_sources  # noqa: E402
+import llm_service  # noqa: E402
 import store_db  # noqa: E402
+import store_fixtures  # noqa: E402
 from candidate_landing import landing_defaults, suggest_landing  # noqa: E402
 from live_server import live_server  # noqa: E402
 from store import Actor, InvalidInput, RevisionConflict, Store  # noqa: E402
@@ -248,6 +251,52 @@ class Suggestions(unittest.TestCase):
         self.assertEqual((entry["kind"], entry["due_at"], entry["category"], entry["notes"]),
                          ("todo", "2031-05-12", "", "课程\n\n写完"))
         self.assertNotIn("category", landing_defaults(row, "card", ["work"]))
+
+
+class Registration(unittest.TestCase):
+    """候选卡的登记（所有来源共用）：重复合并、日期证据、附件随候选登记。"""
+
+    def setUp(self):
+        folder = temp_directory()
+        root = folder.__enter__()
+        self.addCleanup(folder.__exit__, None, None, None)
+        isolated = store_fixtures.isolated_store(Path(root) / "store")
+        self.store = isolated.__enter__()
+        self.addCleanup(isolated.__exit__, None, None, None)
+        self.category = self.store.list_categories()[0]["id"]
+
+    def test_overlapping_evidence_deduplicates_rephrased_proposals_but_keeps_other_actions(self):
+        first = {"kind": "task", "mode": "create", "category": self.category,
+                 "summary": "提交方案", "goal": "把方案交给课题组",
+                 "source_session": "课题组", "evidence": "请把方案交给课题组，并预约会议室",
+                 "evidence_refs": ["请把方案交给课题组，并预约会议室"]}
+        other = {**first, "summary": "预约会议室", "goal": "预约会议室"}
+        a, b = import_sources.register_import_candidates([first, other], "微信", "archive-1")
+        repeat, = import_sources.register_import_candidates([{**first, "summary": "上交方案材料"}], "微信", "archive-2")
+        self.assertEqual(repeat["id"], a["id"])
+        self.assertNotEqual(a["id"], b["id"])
+
+    def test_registered_candidates_are_pending_and_carry_their_attachments(self):
+        row, = import_sources.register_import_candidates(
+            [{"kind": "task", "mode": "create", "summary": "交材料", "attachments": ["C:/files/a.pdf", " "]}],
+            "粘贴文本", "batch")
+        view = self.store.get_candidate(row["id"])
+        self.assertEqual((view["state"], view["attachments"]), ("pending", ["C:/files/a.pdf"]))
+        self.assertEqual(self.store.list_cards(), [])
+        self.assertEqual(self.store.list_calendar_entries(), [])
+
+    def test_undated_wechat_task_keeps_the_message_date_as_evidence(self):
+        line = "- [2030-01-05 09:10:00] Colleague: submit the proposal"
+        more = "- [2030-01-06 12:00:00] Colleague: follow up in the group"
+        analyzed = {"kind": "task", "mode": "create", "summary": "Submit the proposal",
+                    "due_at": "", "evidence": line}
+        with patch.object(llm_service, "_proposal_context", return_value={}), \
+                patch.object(llm_service, "_proposal_prompt", return_value="prompt"), \
+                patch.object(llm_service, "_analyze_chunk", return_value=(True, [analyzed], "", "model")):
+            result = llm_service.analyze_text_to_proposals(line + "\n" + more, "微信增量采集记录")
+        proposal, = result["proposals"]
+        self.assertEqual(proposal["due_at"], "")
+        self.assertEqual(proposal["source_day"], "2030-01-05")
 
 
 class InboxApi(unittest.TestCase):

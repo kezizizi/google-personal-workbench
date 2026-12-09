@@ -4,8 +4,8 @@ import type { DetectedAgent, InstallResult } from "./setup";
 import type {
   AiSettings, Analysis, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
   Coordination, DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch, GooglePreferences, Health,
-  ImportCandidate, Job, LocalFile, Log, McpBindingRow, MessageSettings, OrcaLaunch, OrcaOptions, Outcome, Preview,
-  ProgressSource, ProjectUpdate, Receipt, RemoteTargets, Report, Runs, ScheduleValues, SessionRequest,
+  InboxAction, InboxItem, InboxResult, InboxTypeCount, Job, LocalFile, Log, McpBindingRow, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
+  ProjectUpdate, Receipt, Report, Runs, ScheduleValues, SessionRequest,
   SettingsResult, Snapshot, SourceConflict, SourceEdits, SourceIds, SwitchPreview, SwitchResult, SyncPreview, Turn,
   UpdateResult,
 } from "./apiTypes";
@@ -111,8 +111,10 @@ export const api = {
   createSchedule: (body: ScheduleValues & { client_key: string }, signal?: AbortSignal) => apiPost<ApiResult & { google?: boolean; warning?: string }>("/api/schedules/create", body, signal),
   resolveSourceConflict: (body: SourceConflict, signal?: AbortSignal) => apiPost<ApiResult>("/api/source/conflict", body, signal),
   deleteSource: (body: SourceIds & { bound_project_id: string; keep_card: boolean }, signal?: AbortSignal) => apiPost<ApiResult>("/api/source/delete", body, signal),
-  candidates: (signal?: AbortSignal) => apiGet<{ candidates: ImportCandidate[]; remote_targets?: RemoteTargets; progress_sources?: ProgressSource[] }>("/api/wechat/candidates", signal),
-  editCandidates: (body: { ids: string[]; action: string; edits?: object; revision?: number | Record<string, number> }, signal?: AbortSignal) => apiPost<{ results: Outcome[] }>("/api/wechat/candidates", body, signal),
+  inbox: (state: "pending" | "handled", type = "", signal?: AbortSignal) => apiGet<{ types: InboxTypeCount[]; items: InboxItem[] }>(
+    `/api/inbox?state=${state}${type ? `&type=${encodeURIComponent(type)}` : ""}`, signal),
+  inboxCandidates: (body: { action: "confirm" | "ignore" | "restore"; items: InboxAction[] }, signal?: AbortSignal) =>
+    apiPost<{ results: InboxResult[] }>("/api/inbox/candidates", body, signal),
   saveMessages: (body: MessageSettings, signal?: AbortSignal) => apiPost<SettingsResult>("/api/setup/messages", body, signal),
   wechatSessions: (signal?: AbortSignal) => apiGet<{ sessions: WechatSessionRow[]; counts: Record<string, number> }>("/api/wechat/sessions", signal),
   endpointProfiles: (signal?: AbortSignal) => apiGet<Snapshot>(endpointProfiles, signal),

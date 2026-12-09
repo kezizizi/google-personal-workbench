@@ -1196,20 +1196,6 @@ class ActionGraphCardInterfaceTests(unittest.TestCase):
 
 
 class CardDeleteAndUnlinkTests(HandlerHarness):
-    def test_unlink_source_keeps_remote_and_records_tombstone(self):
-        self._doc(self._card())
-        handler, responses = self._handler()
-        with patch_server("delete_google_source") as remote_delete:
-            handler.handle_project_upsert({"action": "unlink_source", "id": "CARD-1"})
-
-        status, payload = responses[-1]
-        self.assertEqual(status, 200)
-        self.assertEqual(payload["deleted_id"], "CARD-1")
-        remote_delete.assert_not_called()
-        doc = store_fixtures.projects()
-        self.assertEqual(doc["projects"], [])
-        self.assertIn("CARD-1", doc["deleted_projects"])
-
     def test_remote_delete_failure_keeps_card_and_returns_502(self):
         self._doc(self._card())
         handler, responses = self._handler()

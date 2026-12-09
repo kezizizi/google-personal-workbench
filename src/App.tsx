@@ -14,7 +14,7 @@ import { DragOverlay, useBoardDrag } from "@/components/BoardDrag";
 import { CardWorkspace } from "@/components/CardWorkspace";
 import { SessionBoard } from "@/components/Sessions";
 import { DispatchDesk } from "@/components/DispatchDesk";
-import { ImportCandidates } from "@/components/ImportCandidates";
+import { InboxQueue } from "@/components/InboxQueue";
 import { ImportPanel } from "@/components/ImportPanel";
 import { SettingsPanel } from "@/components/SettingsPanels";
 import { SyncPanel } from "@/components/SyncPanel";
@@ -202,14 +202,9 @@ export function App() {
         locate={locatedSource} clearLocation={() => setLocatedSource("")} openCard={id => openCard(id)} />;
       case "inbox": return <div className="grid items-start gap-5 lg:grid-cols-aside">
         <section className="surface-panel grid min-w-0 gap-4" aria-label="候选卡" id="inbox-candidates">
-          <h2 className="section-title">待确认候选{overview.candidate_count ? ` · ${overview.candidate_count}` : ""}</h2>
-          <ImportCandidates overview={overview} message={candidateMessage} refresh={refresh} openCard={id => openCard(id)} locateSource={(id, kind) => {
-            const target = (kind === "task" ? overview.tasks.items : kind === "event" ? overview.calendar_events : [])
-              .find(item => item.id === id);
-            if (target && !target.local) { setSource(target); setOverlay("schedule"); return; }
-            setLocatedSource(id);
-            go(routeHash({ region: "calendar" }));
-          }} />
+          <h2 className="section-title">待我处理{overview.candidate_count ? ` · ${overview.candidate_count}` : ""}</h2>
+          <InboxQueue overview={overview} message={candidateMessage} refresh={refresh} openCard={id => openCard(id)}
+            openEntry={id => { setLocatedSource(id); go(routeHash({ region: "calendar" })); }} />
         </section>
         <section className="surface-panel grid min-w-0 gap-4" aria-label="智能导入">
           <h2 className="section-title">智能导入</h2>

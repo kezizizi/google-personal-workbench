@@ -14,7 +14,6 @@ export interface Source {
   id: string; summary: string; kind?: "event" | "task"; local?: boolean;
   date?: string; time?: string; raw_start?: string; raw_end?: string; due_date?: string; sort_ts?: string;
   end_at?: string; location?: string; description?: string; notes?: string; status?: string;
-  import_progress?: string[];
   remote_conflict?: { fields?: Record<string, { google: unknown; workbench: unknown }> };
   cal_id?: string; cal_name?: string; list_id?: string; list_title?: string;
   bound_project_id?: string | null; category?: string; category_override?: string | null; imported?: boolean;

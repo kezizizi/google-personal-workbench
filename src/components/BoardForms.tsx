@@ -48,7 +48,7 @@ export function UnifiedCreatePanel({ initialTab = "card", categories, initialCat
       <Notice>适合需要拆解多步骤、持续记录进展或派发给 AI 助手协作的事务。</Notice>
       <NewCardForm categories={categories} initial={initialCategory} done={onCardDone} />
     </div> : <div className="grid gap-3">
-      <Notice>适合按日期时间提醒的活动或待办；创建后可在右侧栏一键上板转为行动卡。</Notice>
+      <Notice>适合按日期时间提醒的活动或待办。</Notice>
       <ScheduleForm categories={categories} googleAllowed={googleAllowed} timeZone={timeZone} done={onScheduleDone} />
     </div>}
   </Tabs>;
@@ -247,10 +247,6 @@ export function ScheduleForm({ source, categories, googleAllowed, timeZone, done
       </>}
     </div>
     <Field label="备注"><Textarea rows={3} value={notes} onChange={event => setNotes(event.target.value)} /></Field>
-    {!!source?.import_progress?.length && <section className="grid gap-1 text-sm">
-      <h3 className="font-medium">工作台进展</h3>
-      <ul className="list-disc break-words pl-5">{source.import_progress.map((line, index) => <li key={index}>{line}</li>)}</ul>
-    </section>}
     {action.error && <Notice error>{action.error}</Notice>}
     {source?.remote_conflict?.fields && <section className="grid gap-2 rounded-md border p-3 text-sm">
       <strong>本地日程和 Google 有未合并的修改</strong>

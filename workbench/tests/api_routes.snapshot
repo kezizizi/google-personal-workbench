@@ -9,6 +9,7 @@ GET /api/dispatch/status
 GET /api/endpoint-profiles
 GET /api/events/stream
 GET /api/health
+GET /api/inbox
 GET /api/llm/chat/history
 GET /api/mcp/bindings
 GET /api/mcp/config
@@ -35,7 +36,6 @@ GET /api/store/steps
 GET /api/sync/manual/receipts
 GET /api/sync/status
 GET /api/wechat/archive
-GET /api/wechat/candidates
 GET /api/wechat/collect/status
 GET /api/wechat/jobs/{path}
 GET /api/wechat/recent-logs
@@ -52,6 +52,7 @@ POST /api/categories/upsert
 POST /api/collect/wechat
 POST /api/dispatch/send
 POST /api/endpoint-profiles
+POST /api/inbox/candidates
 POST /api/llm/chat
 POST /api/llm/chat/clear
 POST /api/llm/generate-prompt
@@ -109,10 +110,8 @@ POST /api/system/pick-files
 POST /api/system/pick-folder
 POST /api/tasks/complete
 POST /api/update
-POST /api/wechat/adopt-proposals
 POST /api/wechat/analyze-proposals
 POST /api/wechat/analyze/start
-POST /api/wechat/candidates
 POST /api/wechat/collect
 POST /api/wechat/collect/start
 POST /api/wechat/collect/undo-watermark

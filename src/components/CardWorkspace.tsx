@@ -324,11 +324,6 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
     </section>)}
     {(action.error || saveNotice) && <Notice error={!!action.error}>{action.error || saveNotice}</Notice>}
     <footer className="flex flex-wrap items-center justify-end gap-2">
-      {card.linked_source && <Button variant="ghost" disabled={action.busy} onClick={() => void action.run(async () => {
-        await api.saveProject({ action: "unlink_source", id: card.id });
-        await refresh();
-        close();
-      })}>取消上板</Button>}
       <Button variant="ghost" disabled={action.busy} onClick={() => setDeleteConfirm(true)}>删除行动卡</Button>
       <Button variant="secondary" disabled={action.busy || !Object.keys(edited).length} onClick={() => void action.run(() => save(), "save")}>
         {action.operation === "save" ? "保存中…" : "保存修改"}

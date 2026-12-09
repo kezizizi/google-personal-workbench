@@ -58,7 +58,6 @@ from onboarding import google_containers, settings as onboarding_settings
 from google_oauth import linked as google_oauth_linked
 import google_health
 import onboarding
-from import_sources import import_source_key, load_import_source_progress
 from store import Store
 from local_schedules import (
     _apply_remote_schedule,
@@ -433,15 +432,6 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
     preferences = onboarding_settings()
     project_source_categories(events, tasks_data.get("items", []), projects, categories,
                               preferences["google_source_category_map"])
-    source_progress = {}
-    for entry in load_import_source_progress().values():
-        if not entry.get("sync_state") or entry.get("locally_applied") and entry.get("sync_state") != "synced":
-            source_progress.setdefault(entry["source_id"], []).append(entry["line"])
-    for kind, items in (("event", events), ("task", tasks_data.get("items", []))):
-        for item in items:
-            key = import_source_key(kind, item.get("id"), item.get("cal_id") or item.get("list_id"), item.get("local"))
-            if key in source_progress and not item.get("bound_project_id"):
-                item["import_progress"] = source_progress[key]
 
     tasks_fetch_ok = google_tasks_available() and (google_ts > 0.0) and (not any("Google Tasks" in w for w in warnings))
     out_projects: List[Dict[str, Any]] = []
