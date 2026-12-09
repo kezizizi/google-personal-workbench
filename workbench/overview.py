@@ -18,10 +18,8 @@ from config import (
     GOOGLE_ENABLED,
     LIST_COLORS,
     LOGGER,
-    PROJECTS_JSON,
     REMOTE_REFRESH_STATE,
     SOURCE_SYNC_STATUS,
-    STATE_LOCK,
     SYNC_ERRORS,
     TEST_MODE,
     WECHAT_DIR,
@@ -49,13 +47,12 @@ from workbench_mcp import mcp_client_config
 from storage import (
     get_categories,
     load_all_attachments,
-    load_json,
     load_local_skills,
     parse_structured_notes,
     prune_deleted_projects,
     read_latest_matching,
 )
-from action_graph import read_card_graph, update_card_blockers
+from action_graph import card_step_fields, update_card_blockers
 from agent_catalog import assistant_to_agent_map, catalog_for_client
 from onboarding import google_containers, settings as onboarding_settings
 from google_oauth import linked as google_oauth_linked
@@ -65,7 +62,6 @@ from import_sources import import_source_key, load_import_source_progress
 from store import Store
 from local_schedules import (
     _apply_remote_schedule,
-    _write_project_state,
     inject_local_schedules,
     load_local_schedules,
     load_schedule_requests,
@@ -211,8 +207,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
             event["date"], event["time_label"], event["sort_ts"] = _compute_event_time_fields(event["raw_start"])
 
     store = Store()
-    proj_doc = None
-    with STATE_LOCK if persist_reconciliation else nullcontext():
+    with (store.edit(projects=True) if persist_reconciliation else nullcontext()) as workspace:
         inject_local_schedules(events, tasks_data)
         ev_map = {e["id"]: e for e in events if e.get("id") and not e.get("local")}
         task_map = {t["id"]: t for t in tasks_data.get("items", []) if t.get("id") and not t.get("local")}
@@ -232,8 +227,8 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                 due_at = str(record.get("due_at") or "")
                 if record.get("kind") == "task" and len(due_at) >= 16 and due_at[:10] == str(remote.get("due_date") or "")[:10]:
                     remote["raw_start"] = due_at
-        if persist_reconciliation:
-            proj_doc = load_json(PROJECTS_JSON)
+        if workspace is not None:
+            proj_doc = workspace.projects
             categories = get_categories(proj_doc)
             projects = proj_doc.get("projects", [])
             projects_updated_at = proj_doc.get("updated_at")
@@ -388,7 +383,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                     if item not in comp:
                         comp.append(item)
                         dirty = True
-                local_blockers = [str(b).strip() for b in (p.get("blockers") or []) if str(b).strip()]
+                local_blockers = card_step_fields(p)["blockers"]
                 remote_blockers = [str(b).strip() for b in (parsed["blockers"] or []) if str(b).strip()]
                 if remote_blockers and remote_blockers != local_blockers:
                     if not local_blockers or remote_newer:
@@ -412,9 +407,9 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
         ):
             dirty = True
 
-        if dirty and persist_reconciliation and proj_doc is not None:
+        if dirty and workspace is not None:
             proj_doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-            _write_project_state(proj_doc)
+            workspace.save_projects()
             projects_updated_at = proj_doc.get("updated_at")
 
     # Local project changes remain local until an explicit sync is confirmed.
@@ -450,8 +445,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
     tasks_fetch_ok = google_tasks_available() and (google_ts > 0.0) and (not any("Google Tasks" in w for w in warnings))
     out_projects: List[Dict[str, Any]] = []
     for p in projects:
-        p_copy = dict(p)
-        p_copy["action_graph"] = read_card_graph(p_copy)
+        p_copy = Store.card_workspace_view(p) if persist_reconciliation else dict(p)
         ls = p_copy.get("linked_source")
         if (
             tasks_fetch_ok

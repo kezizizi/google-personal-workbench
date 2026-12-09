@@ -95,13 +95,14 @@ def main() -> int:
     assert len(migrated["nodes"]) == 2 and migrated["edges"][0]["to"] == "n_2"
     assert migrated["nodes"][0]["blocker"] == "missing alpha data"
     blocker_only = materialize_graph_from_legacy([], ["approval required"])
-    assert blocker_only["nodes"][0]["text"] == "approval required" and blocker_only["nodes"][0]["owner"] == "human"
+    assert blocker_only["nodes"][0]["text"] == "approval required" and blocker_only["nodes"][0]["owner"] == "agent"
     done_graph = {"nodes": [dict(migrated["nodes"][0], status="done"), migrated["nodes"][1]], "edges": migrated["edges"]}
     assert project_graph_to_legacy_fields(done_graph)[0] == ["review beta"]
     reconciled = reconcile_legacy_updates_into_graph(migrated, next_actions=["prepare alpha", "new gamma"], replace_next=True, fallback_next=["prepare alpha", "review beta"])
     assert reconciled["nodes"][0]["x"] == migrated["nodes"][0]["x"] and any(n["text"] == "new gamma" for n in reconciled["nodes"])
     drive_graph, drive_next, _ = merge_action_graphs({"action_graph": migrated, "next_actions": ["prepare alpha", "review beta"], "blockers": ["missing alpha data"]}, {"next_actions": ["prepare alpha", "remote gamma"], "blockers": ["missing alpha data", "remote approval"]}, 2, 1)
-    assert drive_graph and drive_graph["nodes"][0]["x"] == migrated["nodes"][0]["x"] and "remote gamma" in drive_next
+    assert drive_graph and drive_graph["nodes"][0]["x"] == migrated["nodes"][0]["x"]
+    assert drive_next == ["prepare alpha", "review beta"]
     scope_project = {"id": "SCOPE", "name": "scope", "goal": "WHOLE_GOAL_SENTINEL", "action_graph": {"nodes": [
         {"id": "N1", "text": "prepare alpha file", "owner": "agent", "status": "todo", "blocker": "missing alpha data", "x": 30, "y": 30},
         {"id": "N2", "text": "write beta report", "owner": "human", "status": "todo", "blocker": "pending beta review", "x": 300, "y": 30},

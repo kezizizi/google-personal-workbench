@@ -44,7 +44,7 @@ from storage import (
     map_source_to_category,
     parse_structured_notes,
 )
-from action_graph import update_card_blockers
+from action_graph import card_step_fields, update_card_blockers
 from onboarding import google_containers, settings as onboarding_settings
 from import_sources import (
     GoogleProgressSyncError,
@@ -577,7 +577,7 @@ def apply_source_update(responder, body: Dict[str, Any]) -> None:
                         p["goal"] = parsed["goal"]
                     if parsed["progress"]:
                         p["completed"] = parsed["progress"]
-                    if parsed["blockers"] and parsed["blockers"] != (p.get("blockers") or []):
+                    if parsed["blockers"] and parsed["blockers"] != card_step_fields(p)["blockers"]:
                         update_card_blockers(p, parsed["blockers"])
                     if parsed.get("local_file_path"):
                         p["local_file_path"] = parsed["local_file_path"]

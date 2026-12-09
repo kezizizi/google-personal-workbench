@@ -53,6 +53,23 @@ class StoreDocumentsTest(unittest.TestCase):
         with self.assertRaises(OSError):
             self.store.read_schedule_items()
 
+    def test_edit_and_card_context_read_the_same_migrated_graph(self):
+        self.write(self.store.projects_path, {"projects": [
+            {"id": "CARD-1", "next_actions": ["提交审核"], "blockers": ["旧卡点"],
+             "action_graph": {"nodes": [
+                 {"id": "done", "text": "提交审核", "status": "done", "blocker": "已解决"},
+                 {"id": "active", "text": "归档", "blocker": "等待材料；等待确认"},
+             ]}},
+        ]})
+        with self.store.edit(projects=True) as workspace:
+            card, = workspace.projects["projects"]
+            self.assertNotIn("next_actions", card)
+            self.assertNotIn("blockers", card)
+            self.assertEqual([node["id"] for node in card["action_graph"]["nodes"]], ["done", "active"])
+        context = self.store.get_card_context("CARD-1")
+        self.assertEqual(context["next_actions"], ["归档"])
+        self.assertEqual(context["blockers"], ["等待材料", "等待确认"])
+
     def test_edit_holds_only_the_declared_locks(self):
         with self.store.edit(candidates=True):
             self.assertFalse(STATE_LOCK.locked())

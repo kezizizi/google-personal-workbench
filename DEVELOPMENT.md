@@ -92,7 +92,7 @@
 | 运行时环境 | `runtime_environment.py` | `setup_logging`、`ensure_proxy_env`、`run_cmd`、`test_data_root` |
 | 存储 | `storage.py` | `atomic_write_json`、`atomic_write_text`、`load_json`、`parse_structured_notes`、`render_projects_markdown` |
 | 统一数据模块 | `store.py`、`store_routes.py` | `Store`（卡片、步骤、步骤关系、分类、日程、候选卡的领域读写）、`Actor`、`RevisionConflict`、`ChangeFeed`、`store_runtime` |
-| 卡片 | `action_cards.py`、`action_graph.py` | 卡片增删改、`action_graph` 归一化与回填 `next_actions`/`blockers` |
+| 卡片 | `action_cards.py`、`action_graph.py` | 卡片增删改、步骤图归一化、下一步与卡点投影 |
 | 日程来源 | `local_schedules.py`、`schedule_sources.py`、`manual_sync.py`、`remote_refresh.py` | 本地日程 CRUD、统一来源视图、手动同步预览/确认、后台远端刷新 |
 | 总览/简报 | `overview.py`、`daily_brief.py` | `build_overview`、`overview_adapters`、`start_brief_schedule`、`start_drive_layout` |
 | 导入 | `import_sources.py`、`import_candidates.py` | 粘贴/微信候选的持久化与逐项应用（含 `revision` 乐观锁） |
@@ -121,6 +121,7 @@ ADR 0020 的扩展步骤：`store.py` 提供按领域设计的读写接口，调
 - 写入成功后经 `ChangeFeed` 发布 `store_change` 事件，`/api/events/stream` 与 `/ws/events` 把它推给前端，`useWorkbench` 收到后刷新总览。
 - HTTP：`GET /api/store/{cards,steps,relations,categories,calendar-entries,candidates}`（`?id=` 取单条，步骤与关系需 `card_id`）、`GET /api/store/activity`，`POST /api/store/<集合>`（`op`、`id`、`card_id`、`expected_revision`、`fields`、`actor`）。
 - 旧的直接读写方式暂时保留，由 #36/#37/#38 分批迁到 Store。迁移完成前，旧写法不递增 revision（但会保留它）。
+- 下一步和卡点从卡片的步骤图计算。Store 首次读取旧卡片时优先保留已有步骤图，以旧列表补缺，并移除存储中的列表字段。旧版卡片更新接口仍接受列表输入，通过步骤图保存变更。
 - 迁移期文档访问（#37）：日程、导入、微信落地、手动同步模块经 `Store.edit(projects=, schedules=, candidates=)` 持锁读-改-写（返回 `Workspace`，用 `save_*` 提交），只读用 `read_projects_doc / read_schedule_items / read_candidate_rows / read_categories`；复合写入经 `write_steps`，可夹带日程请求账本等本批之外的文件并在失败时补偿。这一节不递增 revision、不写卡片动态，随 #39 与去 Google 收缩。模块用 `local_schedules.workspace_store()` 取 Store，路径取自模块当前可见的常量，测试替换路径常量即可生效。
 
 ### 4.6 派单运行时

@@ -7,12 +7,13 @@ import datetime as dt
 from urllib.parse import quote
 
 import google_oauth
+from action_graph import card_step_fields
 from storage import parse_structured_notes
 
 
 NOTE_FIELDS = {"background": "背景", "goal": "目标", "progress": "进展", "blockers": "卡点"}
 NOTE_MARKER = re.compile(r"(?m)^[^\S\r\n]*(?:\[([^\]\r\n]+)\]|本地文件路径[:：])[^\S\r\n]*")
-CARD_FIELDS = {"background": "background", "goal": "goal", "progress": "completed", "blockers": "blockers"}
+CARD_FIELDS = {"background": "background", "goal": "goal", "progress": "completed"}
 
 
 def stage_card_source_write(card, before, *, task_date=False, event_time=False, event_location=False):
@@ -31,8 +32,9 @@ def stage_card_source_write(card, before, *, task_date=False, event_time=False, 
 
     stage("title" if task else "summary", before.get("name", ""), card.get("name", ""))
     for field, key in CARD_FIELDS.items():
-        default = [] if field in ("progress", "blockers") else ""
+        default = [] if field == "progress" else ""
         stage(field, before.get(key) or default, card.get(key) or default)
+    stage("blockers", card_step_fields(before)["blockers"], card_step_fields(card)["blockers"])
     if task:
         if task_date:
             stage("due", previous.get("due_at") or "", source.get("due_at") or "")

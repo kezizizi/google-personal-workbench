@@ -27,7 +27,7 @@ from storage import (
     map_source_to_category,
     parse_structured_notes,
 )
-from action_graph import apply_card_graph_edit, create_card_graph, initialize_card_graph
+from action_graph import apply_card_graph_edit, card_step_fields, create_card_graph, initialize_card_graph
 from google_oauth import linked as google_oauth_linked
 from import_sources import import_source_key
 from local_schedules import (
@@ -37,7 +37,7 @@ from local_schedules import (
     schedule_notes,
 )
 from schedule_sources import _mark_calendar_binding_deleted, delete_google_source, remove_cached_google_source
-from store import Actor, default_store
+from store import Actor, Store, default_store
 import workbench_runtime
 
 
@@ -93,7 +93,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                     "ok": True,
                     "id": existing["id"],
                     "already_exists": True,
-                    "project": existing,
+                    "project": Store.card_workspace_view(existing),
                 })
 
             raw_notes = (body.get("notes") or "").strip()
@@ -165,7 +165,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
         elif action == "create":
             existing = edit.find_card(pid)
             if existing:
-                return (200, {"ok": True, "id": pid, "project": existing})
+                return (200, {"ok": True, "id": pid, "project": Store.card_workspace_view(existing)})
             ws_dir = str(body.get("workspace_dir") or "").strip()
             lp_val = str(body.get("local_file_path") or ws_dir).strip()
             new_item = {
@@ -175,6 +175,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                 "status": body.get("status") or "in_progress",
                 "background": (body.get("background") or "").strip(),
                 "goal": (body.get("goal") or "").strip(),
+                "completion_criteria": str(body.get("completion_criteria") or "").strip(),
                 "completed": [str(x).strip() for x in body.get("completed", []) if str(x).strip()],
                 "next_actions": [str(x).strip() for x in body.get("next_actions", []) if str(x).strip()],
                 "blockers": [str(x).strip() for x in body.get("blockers", []) if str(x).strip()],
@@ -273,6 +274,8 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                     target["background"] = str(body["background"]).strip()
                 if "goal" in body and body["goal"] is not None:
                     target["goal"] = str(body["goal"]).strip()
+                if "completion_criteria" in body and body["completion_criteria"] is not None:
+                    target["completion_criteria"] = str(body["completion_criteria"]).strip()
                 if "workspace_dir" in body and body["workspace_dir"] is not None:
                     ws_val = str(body["workspace_dir"]).strip()
                     target["workspace_dir"] = ws_val
@@ -333,7 +336,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                             target.get("background", ""),
                             target.get("goal", ""),
                             target.get("completed") or [],
-                            target.get("blockers") or [],
+                            card_step_fields(target)["blockers"],
                             local_file_path=eff_lp,
                             always_include_local_path=bool(eff_lp or "local_file_path" in target or "workspace_dir" in target),
                         )
@@ -422,7 +425,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
         "source_sync": "syncing" if source_queued else "idle",
     }
     if saved_project_copy is not None:
-        resp_payload["project"] = saved_project_copy
+        resp_payload["project"] = Store.card_workspace_view(saved_project_copy)
     if deleted_id is not None:
         resp_payload["deleted_id"] = deleted_id
     if coerced_to_verify:
