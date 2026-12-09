@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { CandidateItem, ImportCandidate, InboxAction, InboxItem, InboxResult, InboxTypeCount, Landing, LandingAction, VerificationItem, VerificationResult } from "@/lib/apiTypes";
+import type { CandidateItem, AssistantProposal, ProposalItem, ImportCandidate, InboxAction, InboxItem, InboxResult, InboxTypeCount, Landing, LandingAction, VerificationItem, VerificationResult } from "@/lib/apiTypes";
 import { api } from "@/lib/api";
 import { cardStates, scheduleDateTime, type Overview } from "@/lib/model";
+import { publishInboxSelection } from "@/lib/paletteContext";
+import { ProposalCard } from "./ProposalCard";
 import { DateTimeField } from "./BoardForms";
 import { Badge, Button, Checkbox, Input, Select, Tabs, Textarea } from "@/components/ui";
 import { Field, Notice, Status, useAction } from "./shared";
@@ -62,6 +64,22 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
     return () => controller.abort();
   }, [reload]);
   useEffect(() => { if (message) setReceipt(message); }, [message]);
+
+  useEffect(() => { // 命令面板提问时附带收件箱里选中的条目
+    publishInboxSelection(selected);
+    return () => publishInboxSelection(undefined);
+  }, [selected]);
+  async function answerProposal(command: "apply" | "dismiss", item: ProposalItem, args?: Record<string, unknown>) {
+    await action.run(async () => {
+      const { results } = await api.inboxProposals({ action: command, items: [
+        { id: item.id, expected_revision: item.proposal.revision, ...(args ? { arguments: args } : {}) }] });
+      const result = results[0];
+      setErrors(current => ({ ...current, [item.id]: result.ok ? "" : result.error || "处理失败" }));
+      if (result.ok) setReceipt(command === "apply" ? `已应用「${item.title}」` : `已拒绝「${item.title}」`);
+      await reload();
+      await refresh();
+    });
+  }
 
   const categories = overview?.categories || [];
   const cards = useMemo(() => (overview?.projects || []).filter(card => openStatuses.includes(card.status)), [overview?.projects]);
@@ -137,7 +155,9 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
     {items && !items.length && <Notice>{state === "pending" ? "收件箱里没有待处理的条目。" : "暂无处理记录。"}</Notice>}
     {!items && !load.error && <Notice>正在读取收件箱…</Notice>}
     {items?.map(item => <article key={item.id} aria-label={item.title || "未命名条目"} className="grid gap-2 rounded-md border border-hairline bg-secondary/55 p-3">
-      {item.type === "verification" ? <Verifying item={item} cards={overview?.projects || []} busy={action.busy} error={errors[item.id]}
+      {item.type === "proposal" ? <ProposalCard proposal={item.proposal as AssistantProposal} busy={action.busy} error={errors[item.id]}
+        apply={args => void answerProposal("apply", item, args)} dismiss={() => void answerProposal("dismiss", item)} />
+      : item.type === "verification" ? <Verifying item={item} cards={overview?.projects || []} busy={action.busy} error={errors[item.id]}
         returning={returning === item.id} reason={reasons[item.id] || ""}
         setReason={value => setReasons(current => ({ ...current, [item.id]: value }))}
         toggleReturning={() => setReturning(current => current === item.id ? "" : item.id)}

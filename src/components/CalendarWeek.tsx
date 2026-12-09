@@ -9,6 +9,7 @@ import {
 } from "@/lib/calendarWeek";
 import { categoryTintToken } from "@/lib/icons";
 import { scheduleDateTime, type Category, type Project } from "@/lib/model";
+import { publishCalendarRange } from "@/lib/paletteContext";
 import { cn } from "@/lib/utils";
 import { DeadlineCardButton } from "./CalendarCardLinks";
 import { CalendarEntryDialog } from "./CalendarEntryDialog";
@@ -97,6 +98,10 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
   }, [days[0], days[days.length - 1], zone, revision, reload]); // eslint-disable-line react-hooks/exhaustive-deps
   const rangeStart = days[0];
   const rangeEnd = days[days.length - 1];
+  useEffect(() => { // 命令面板提问时附带当前显示的日历区间
+    if (rangeStart && rangeEnd) publishCalendarRange({ start: rangeStart, end: rangeEnd });
+    return () => publishCalendarRange(undefined);
+  }, [rangeStart, rangeEnd]);
   useEffect(() => {
     if (!rangeStart || !rangeEnd) return;
     if (days.every(day => day in lunarCache.current)) return;

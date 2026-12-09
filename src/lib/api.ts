@@ -2,7 +2,7 @@ import type { CalendarEntry, CalendarWrite } from "./calendarWeek";
 import type { Adapters, GoogleImportReport, Overview, Session, Setup, WechatSessionRow } from "./model";
 import type { DetectedAgent, InstallResult } from "./setup";
 import type {
-  AiSettings, Analysis, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
+  AiSettings, Analysis, PaletteContext, AssistantProposal, ProposalAction, ProposalResult, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
   Coordination, DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
   ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
   ProjectUpdate, Report, Runs, ScheduleValues, SessionRequest,
@@ -95,7 +95,9 @@ export const api = {
   refreshBrief: (signal?: AbortSignal) => apiPost<Pick<Overview, "human_brief" | "brief_generation"> & ApiResult & { skipped?: string }>("/api/brief/refresh", undefined, signal),
   chatHistory: (signal?: AbortSignal) => apiGet<ChatHistory>("/api/llm/chat/history", signal),
   memory: (signal?: AbortSignal) => apiGet<{ content: string }>("/api/memory", signal),
-  chat: (body: { message: string }, signal?: AbortSignal) => apiPost<{ ok: boolean; mode: string; reply: string; error?: string; fallback_reason?: string }>("/api/llm/chat", body, signal),
+  chat: (body: { message: string; context?: PaletteContext }, signal?: AbortSignal) => apiPost<{ ok: boolean; mode: string; reply: string; error?: string; fallback_reason?: string; proposals: AssistantProposal[] }>("/api/llm/chat", body, signal),
+  inboxProposals: (body: { action: "apply" | "dismiss" | "defer"; items?: ProposalAction[] }, signal?: AbortSignal) =>
+    apiPost<{ results: ProposalResult[] }>("/api/inbox/proposals", body, signal),
   saveMemory: (body: { content?: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/memory", body, signal),
   clearChat: (signal?: AbortSignal) => apiPost<ApiResult>("/api/llm/chat/clear", undefined, signal),
   wechatRuns: (signal?: AbortSignal) => apiGet<Runs>("/api/wechat/collect/status?limit=10", signal),

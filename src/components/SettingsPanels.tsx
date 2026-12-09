@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { CheckCircle2, CircleAlert, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { GoogleImportReport, Setup } from "@/lib/model";
+import { MemoryPanel } from "./AssistantPanels";
 import { Badge, Button, Select, Separator, Switch, TimePicker, Tabs, useToast } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 import { WechatSessionRules } from "./WechatSessionRules";
@@ -39,7 +40,7 @@ function GoogleImportSettings({ lastReport }: { lastReport?: GoogleImportReport 
 }
 
 const tabs = [{ value: "messages", label: "消息来源" }, { value: "ai", label: "AI 与分工" },
-  { value: "tools", label: "本机工具与技能" },
+  { value: "tools", label: "本机工具与技能" }, { value: "memory", label: "个人记忆" },
   { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }];
 
 type InstalledTool = { label?: string; command?: string; path?: string };
@@ -178,6 +179,7 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
   return <Tabs items={tabs} value={tab} onChange={value => { setTab(value); setReport(undefined); setMessage(""); }}>
     <div className="grid gap-3">
       {(action.error || message) && <Notice error={!!action.error}>{action.error || message}</Notice>}
+      {tab === "memory" && <MemoryPanel />}
       {tab === "messages" && <>
         <Switch checked={wechat} onCheckedChange={setWechat} label="启用微信采集" />
         <p className="pl-12 text-xs leading-relaxed text-muted-foreground">微信采集后会自动分析，识别结果进入收件箱候选，由你确认后才写入卡片或日程。</p>

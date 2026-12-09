@@ -221,7 +221,7 @@ The workbench's own command-palette assistant, which answers and makes Proposals
 _Avoid_: Chatbot, copilot, agent
 
 **Proposal** (提议):
-A change the Built-in Assistant wants to make, shown to the user with what changes and why, applied only when the user accepts it.
+A change the Built-in Assistant wants to make, shown to the user with what changes and why, applied only when the user accepts it (Apply, Edit then apply, or Dismiss). A Proposal still unanswered when the command palette closes becomes an Inbox item.
 _Avoid_: Auto action, suggestion card
 
 **Suggestion** (建议):

@@ -47,7 +47,7 @@ function PageHeader({ title, back, children, openTool }: { title?: string; back?
         {children}
         <span className="flex items-center gap-0.5">
           <Tooltip label="每日简报"><Button variant="ghost" size="icon" aria-label="每日简报" aria-haspopup="dialog" onClick={() => openTool("brief")}><BookOpen className="size-4" /></Button></Tooltip>
-          <Tooltip label="AI 助手"><Button variant="ghost" size="icon" aria-label="AI 助手" aria-haspopup="dialog" onClick={() => openTool("assistant")}><Sparkles className="size-4" /></Button></Tooltip>
+          <Tooltip label="命令面板 (Ctrl+K)"><Button variant="ghost" size="icon" aria-label="命令面板" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={() => openTool("palette")}><Sparkles className="size-4" /></Button></Tooltip>
         </span>
       </div>
     </div>
@@ -81,6 +81,15 @@ export function App() {
     const navigate = () => { setRoute(parseRoute(location.hash)); setCreatingEntry(false); window.scrollTo(0, 0); };
     window.addEventListener("hashchange", navigate);
     return () => window.removeEventListener("hashchange", navigate);
+  }, []);
+  useEffect(() => { // 全局快捷键：任何页面 Ctrl/⌘+K 唤出或收起命令面板
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      setOverlay(current => current === "palette" ? undefined : "palette");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
   useEffect(() => {
     if (!setup || setupSeen || cardId || setup.settings.complete || overlay || !overview) return;
@@ -244,6 +253,6 @@ export function App() {
     <WorkbenchOverlays overlay={overlay} close={close} overview={overview} setup={setup}
       createTab={createTab} category={category} refresh={refresh}
       changed={changed}
-      openCard={openCard} openCreate={openCreate} setCategory={setCategory} />
+      openCard={openCard} openCreate={openCreate} setCategory={setCategory} view={route.region} cardId={cardId} />
   </div>;
 }

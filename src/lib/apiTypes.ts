@@ -97,7 +97,17 @@ export type Verification = {
 };
 export type VerificationItem = { type: "verification"; id: string; state: string; title: string; source: string;
   verification: Verification; card: { id: string; name: string; status: string } | null };
-export type InboxItem = CandidateItem | VerificationItem;
+/** 命令面板里助手的提议（ADR 0027）：应用才执行；关闭面板时没答复的转入收件箱。 */
+export type AssistantProposal = {
+  id: string; state: "pending" | "applied" | "dismissed"; where: "palette" | "inbox"; revision: number; tool: string;
+  arguments: Record<string, unknown>; summary: string; reason: string; card_id: string; card_name: string;
+  error: string; created_at: string; handled_at: string;
+};
+export type ProposalItem = { type: "proposal"; id: string; state: string; title: string; source: string; proposal: AssistantProposal };
+export type ProposalAction = { id: string; expected_revision: number; arguments?: Record<string, unknown> };
+export type ProposalResult = { id: string; ok: boolean; error?: string; proposal?: AssistantProposal };
+export type PaletteContext = { view?: string; card_id?: string; calendar_range?: { start: string; end: string }; inbox_selection?: string[] };
+export type InboxItem = CandidateItem | VerificationItem | ProposalItem;
 export type VerificationAction = { id: string; expected_revision: number; reason?: string };
 export type VerificationResult = { id: string; ok: boolean; error?: string; verification?: Verification };
 /** 卡片动态：一次变更是谁、因为什么、从哪来。额外字段（候选、待核验、会话）随条目带回。 */
