@@ -7,8 +7,8 @@ import { MemoryPanel } from "./AssistantPanels";
 import { Badge, Button, Select, Separator, Switch, TimePicker, Tabs, useToast } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 import { WechatSessionRules } from "./WechatSessionRules";
-import { AssistantAccountSettings } from "./AssistantAccounts";
-import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, ModelConnection, RoutingEditor, SkillInstaller } from "./SetupControls";
+import { ModelSettings } from "./ModelSettings";
+import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, RoutingEditor, SkillInstaller } from "./SetupControls";
 import { aiSetupPayload, type RoutingRule } from "@/lib/setup";
 import { UpdatePanel } from "./UpdatePanel";
 
@@ -39,7 +39,7 @@ function GoogleImportSettings({ lastReport }: { lastReport?: GoogleImportReport 
   </section>;
 }
 
-const tabs = [{ value: "messages", label: "消息来源" }, { value: "ai", label: "AI 与分工" },
+const tabs = [{ value: "messages", label: "消息来源" }, { value: "models", label: "模型" }, { value: "ai", label: "AI 与分工" },
   { value: "tools", label: "本机工具与技能" }, { value: "memory", label: "个人记忆" },
   { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }];
 
@@ -180,6 +180,7 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
     <div className="grid gap-3">
       {(action.error || message) && <Notice error={!!action.error}>{action.error || message}</Notice>}
       {tab === "memory" && <MemoryPanel />}
+      {tab === "models" && <ModelSettings setup={setup} refresh={refresh} />}
       {tab === "messages" && <>
         <Switch checked={wechat} onCheckedChange={setWechat} label="启用微信采集" />
         <p className="pl-12 text-xs leading-relaxed text-muted-foreground">微信采集后会自动分析，识别结果进入收件箱候选，由你确认后才写入卡片或日程。</p>
@@ -219,7 +220,6 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
         <CollectorInstaller setup={setup} refresh={refresh} />
       </>}
       {tab === "ai" && <div className="grid gap-4">
-        <AssistantAccountSettings refresh={refresh} />
         <section className="grid gap-3 rounded-md border border-hairline bg-secondary/70 p-4">
           <div className="grid gap-0.5">
             <h3 className="text-sm font-semibold text-foreground">外部派单与协作助手</h3>
@@ -233,7 +233,6 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
           <Button className="justify-self-start" disabled={action.busy || Object.values(rules).some(rule => !rule.name.trim())}
             onClick={() => void saveSetting(api.saveAi, aiSetupPayload(agents, rules))}>保存助手与分工</Button>
         </section>
-        <ModelConnection setup={setup} refresh={refresh} />
       </div>}
       {tab === "tools" && <>
         <div className="flex flex-wrap gap-2">

@@ -425,11 +425,20 @@ def _run_chat_turn(history, question, context=None):
     )
     recent = [*history[-28:], {"role": "user", "content": question}]
     messages = [{"role": "system", "content": system}, *recent]
+    from model_sources import selected
+    from onboarding import settings
+    source = selected(settings(), conversation=True)
+    if source != "api":
+        ok, reply, model = _call_chat_model(
+            source=source, messages=messages,
+            callback=lambda name, arguments: _assistant_tool_result(name, arguments, ctx),
+        )
+        return ok, reply, model, "model" if ok else "unavailable", "", ctx.extra["proposals"]
     used_ids = set()
     write_outcomes = []
     reason = "工具调用轮数已达上限，请缩小查询范围"
     for _ in range(5):
-        ok, reply, model = _call_chat_model(messages=messages, tools=tools)
+        ok, reply, model = _call_chat_model(source=source, messages=messages, tools=tools)
         if not ok and is_auth_failure(reply):
             return False, reply, model, "unavailable", "", ctx.extra["proposals"]
         if not ok or not getattr(reply, "tools_supported", True):
@@ -468,7 +477,7 @@ def _run_chat_turn(history, question, context=None):
     if write_outcomes:
         context += "\n\n本轮已调用的写工具结果，请按实际结果作答：\n" + json.dumps(write_outcomes, ensure_ascii=False)
     ok, reply, model = _call_chat_model(
-        messages=[{"role": "system", "content": system + "\n\n" + context}, *recent], single_attempt=True)
+        source=source, messages=[{"role": "system", "content": system + "\n\n" + context}, *recent], single_attempt=True)
     if ok and (not isinstance(reply, str) or not reply.strip() or getattr(reply, "tool_calls", [])):
         ok, reply = False, "降级请求未返回有效回答"
     return ok, reply, model, "context_fallback", reason, ctx.extra["proposals"]

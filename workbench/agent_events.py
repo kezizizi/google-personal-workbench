@@ -60,10 +60,11 @@ def _blocks_text(content: Any) -> str:
 class EventParser:
     """一个运行里一个助手的有状态解析器；`feed(line)` 返回这一行产生的统一事件。"""
 
-    def __init__(self, agent: str) -> None:
+    def __init__(self, agent: str, *, response_limit: int = TEXT_LIMIT) -> None:
         if agent not in {"Claude", "Codex"}:
             raise ValueError(f"内置执行器暂不支持 {agent}")
         self.agent = agent
+        self.response_limit = response_limit
         self._calls: Dict[str, Dict[str, Any]] = {}
         self._last_message = ""
 
@@ -93,7 +94,7 @@ class EventParser:
             return self._claude_results(raw.get("message") or {})
         if kind == "result":
             ok = not raw.get("is_error")
-            event = {"kind": "turn_ended", "ok": ok, "text": _clip(raw.get("result")),
+            event = {"kind": "turn_ended", "ok": ok, "text": _clip(raw.get("result"), self.response_limit),
                      "native_id": str(raw.get("session_id") or "")}
             if not ok and raw.get("subtype"):
                 event["reason"] = str(raw["subtype"])
@@ -182,8 +183,8 @@ class EventParser:
         if kind == "agent_message":
             text = str(item.get("text") or "").strip()
             if phase == "completed" and text:
-                self._last_message = _clip(text)
-                return [{"kind": "message", "text": self._last_message}]
+                self._last_message = _clip(text, self.response_limit)
+                return [{"kind": "message", "text": _clip(text)}]
             return []
         if kind == "error":
             return [{"kind": "error", "text": _clip(item.get("message"))}] if phase == "completed" else []

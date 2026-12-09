@@ -33,15 +33,24 @@ def emit(obj):
 
 
 record = {"kind": kind, "argv": args, "cwd": os.getcwd()}
+if "--tools=" in args or "--ignore-user-config" in args:
+    record["empty_cwd"] = not os.listdir()
 if "--mcp-config" in args:
-    with open(args[args.index("--mcp-config") + 1], encoding="utf-8") as handle:
-        record["mcp_config"] = json.load(handle)
+    config = args[args.index("--mcp-config") + 1]
+    if config.startswith("{"):
+        record["mcp_config"] = json.loads(config)
+    else:
+        with open(config, encoding="utf-8") as handle:
+            record["mcp_config"] = json.load(handle)
 if os.environ.get("FAKE_ASSISTANT_RECORD"):
     with open(os.environ["FAKE_ASSISTANT_RECORD"], "a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def claude_turn(prompt, session):
+    if "--tools=" in args:
+        emit({"type": "result", "is_error": False, "result": "claude fixture", "session_id": session})
+        return
     pick(prompt)
     if scenario == "slow":
         emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "开始长任务"}]}})
@@ -95,6 +104,10 @@ def codex():
     pick(prompt)
     emit({"type": "thread.started", "thread_id": thread})
     emit({"type": "turn.started"})
+    if "--ignore-user-config" in args:
+        emit({"type": "item.completed", "item": {"type": "agent_message", "text": "codex fixture"}})
+        emit({"type": "turn.completed"})
+        return
     if scenario == "slow":
         time.sleep(60)
     if scenario == "fail":

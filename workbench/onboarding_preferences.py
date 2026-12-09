@@ -13,6 +13,9 @@ from storage import atomic_write_json, load_json
 
 
 def save_step(step, body):
+    if step == "model-sources":
+        from model_sources import save_sources
+        return save_sources(body)
     from onboarding import (
         AI,
         DEMO_WORKSPACE,

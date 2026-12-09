@@ -530,6 +530,8 @@ class WorkbenchServer(ThreadingHTTPServer):
                 runner = getattr(self, "builtin_runner", None)
             if runner is not None:
                 runner.shutdown()
+            from model_sources import shutdown as shutdown_model_sources
+            shutdown_model_sources()
 
     def shutdown(self):
         super().shutdown()

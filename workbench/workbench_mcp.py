@@ -8,6 +8,7 @@ POST /api/tools/call，凭派单授权令牌认证。令牌与端口由启动方
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict
@@ -24,7 +25,7 @@ def _error(msg_id, code: int, message: str) -> Dict[str, Any]:
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
 
 
-def handle_rpc(msg: Dict[str, Any], *, port=None, token=None) -> Dict[str, Any] | None:
+def handle_rpc(msg: Dict[str, Any], *, port=None, token=None, tools=None) -> Dict[str, Any] | None:
     method = msg.get("method")
     msg_id = msg.get("id")
     params = msg.get("params") or {}
@@ -35,10 +36,10 @@ def handle_rpc(msg: Dict[str, Any], *, port=None, token=None) -> Dict[str, Any] 
             "protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
             "serverInfo": {"name": "personal-workbench", "version": "0.4.0"}}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": mcp_tool_list()}}
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": mcp_tool_list() if tools is None else tools}}
     if method == "tools/call":
         name = params.get("name")
-        known = {tool["name"] for tool in mcp_tool_list()}
+        known = {tool["name"] for tool in (mcp_tool_list() if tools is None else tools)}
         if name not in known:
             return _error(msg_id, -32601, f"Unknown tool: {name}")
         try:
@@ -59,6 +60,8 @@ def handle_rpc(msg: Dict[str, Any], *, port=None, token=None) -> Dict[str, Any] 
 def main() -> int:
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
+    tool_spec = os.environ.get("WORKBENCH_MCP_TOOLS")
+    tools = json.loads(tool_spec) if tool_spec is not None else None
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
@@ -69,7 +72,7 @@ def main() -> int:
             continue
         if not isinstance(req, dict):
             continue
-        resp = handle_rpc(req)
+        resp = handle_rpc(req, tools=tools)
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()

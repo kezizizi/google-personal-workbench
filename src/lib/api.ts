@@ -140,6 +140,8 @@ export const api = {
   uploadAttachment: (body: { project_id: string; filename: string; content_base64: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/attachments/upload", body, signal),
   completeSetup: (signal?: AbortSignal) => apiPost<ApiResult>("/api/setup/complete", undefined, signal),
   saveAi: (body: AiSettings, signal?: AbortSignal) => apiPost<SettingsResult>("/api/setup/ai", body, signal),
+  saveModelSources: (body: Required<Pick<Setup["settings"], "conversation_model_source" | "background_model_source">>) =>
+    apiPost<SettingsResult>("/api/setup/model-sources", body),
   saveScheduleMode: () => apiPost<SettingsResult>("/api/setup/schedule", {}),
 
   wechatArchive: (path: string, signal?: AbortSignal) =>

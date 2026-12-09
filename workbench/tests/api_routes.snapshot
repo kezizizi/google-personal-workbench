@@ -80,6 +80,7 @@ POST /api/setup/detect-agents
 POST /api/setup/install-skill
 POST /api/setup/install-wechat-collector
 POST /api/setup/messages
+POST /api/setup/model-sources
 POST /api/setup/probe-wechat
 POST /api/setup/schedule
 POST /api/setup/timezone

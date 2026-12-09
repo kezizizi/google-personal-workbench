@@ -21,7 +21,12 @@ class ToolRoutes:
             self.send_json(400, {"ok": False, "code": "invalid_arguments", "error": "请求需要 name 与文字形式的 call_id"})
             return
         try:
-            result = default_grants().execute(bearer_token(self.headers), name, body.get("arguments") or {}, call_id)
+            from model_sources import call_conversation_tool
+            token = bearer_token(self.headers)
+            arguments = body.get("arguments") or {}
+            result, handled = call_conversation_tool(token, name, arguments, call_id)
+            if not handled:
+                result = default_grants().execute(token, name, arguments, call_id)
         except ToolError as exc:
             self.send_json(exc.status, {"ok": False, "code": exc.code, "error": str(exc)})
             return

@@ -96,9 +96,31 @@ def check(page, url, width, shots):
         tab = page.get_by_role("tab", name=label, exact=True)
         tab.click()
         expect(page.get_by_text(retired_ui)).to_have_count(0)
+    page.get_by_role("tab", name="模型", exact=True).click()
+    source = page.get_by_role("region", name="模型来源")
+    source.get_by_role("combobox", name="对话", exact=True).click()
+    page.get_by_role("option", name="Claude Code 订阅").click()
+    source.get_by_role("combobox", name="后台工作", exact=True).click()
+    page.get_by_role("option", name="Codex 订阅").click()
+    expect(source.get_by_text(re.compile("发送对话.*Anthropic"))).to_be_visible()
+    expect(source.get_by_text(re.compile("发送分析.*OpenAI"))).to_be_visible()
+    save_sources = source.get_by_role("button", name="保存模型来源")
+    if save_sources.is_enabled():
+        with page.expect_response(lambda response: response.url.endswith("/api/setup/model-sources")
+                                  and response.request.method == "POST") as saved:
+            save_sources.click()
+        assert saved.value.ok
+    expect(save_sources).to_be_disabled()
+    current = page.request.get(url + "api/settings").json()["settings"]
+    assert current["conversation_model_source"] == "claude"
+    assert current["background_model_source"] == "codex"
+    no_overflow(page)
+    page.screenshot(path=str(shots / f"models-{width}.png"), full_page=True)
     page.get_by_role("tab", name="旧数据迁移").click()
     google_import = page.get_by_role("region", name="Google 一次性导入")
-    google_import.get_by_role("button", name=re.compile("导入 Google 日历与任务|重新导入")).click()
+    with page.expect_response(lambda response: response.url.endswith("/api/settings/google-import")
+                              and response.request.method == "POST"):
+        google_import.get_by_role("button", name=re.compile("导入 Google 日历与任务|重新导入")).click()
     expect(google_import.get_by_role("alert")).to_contain_text("无法使用已保存的 Google 授权")
     with page.expect_response(lambda response: response.url.endswith("/api/settings/google-import")
                               and response.request.method == "POST") as retry:
