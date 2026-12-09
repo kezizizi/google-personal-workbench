@@ -814,7 +814,7 @@ class Store:
         if "title" in fields:
             item["name"] = _text(fields["title"], "日程名称", limit=_SHORT_LIMIT)
         if "category" in fields:
-            item["category"] = _choice(fields["category"], {cat.get("id") for cat in categories}, "分类")
+            item["category"] = _choice(fields["category"], {"", *(cat.get("id") for cat in categories)}, "分类")
         for key in ("location", "notes"):
             if key in fields:
                 item[key] = _text(fields[key], key)
@@ -823,7 +823,8 @@ class Store:
             item["status"] = "" if status == "open" else status
         if item.get("kind") == "task":
             if "due_at" in fields:
-                item["start_at"] = _text(fields["due_at"], "截止时间", limit=64)
+                due = _text(fields["due_at"], "截止时间", limit=64)
+                item.update(start_at=due, due_at=due, deadline_at=due)
             elif "start_at" not in item:
                 item["start_at"] = item.get("due_at", "")
         else:

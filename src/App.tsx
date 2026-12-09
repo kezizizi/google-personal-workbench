@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { WorkbenchOverlays } from "@/components/WorkbenchOverlays";
 import { useWorkbench } from "@/hooks/useWorkbench";
 import { Board } from "@/components/Board";
-import { ScheduleList } from "@/components/ScheduleList";
+import { CalendarWeek } from "@/components/CalendarWeek";
 import { DragOverlay, useBoardDrag } from "@/components/BoardDrag";
 import { CardWorkspace } from "@/components/CardWorkspace";
 import { SessionBoard } from "@/components/Sessions";
@@ -66,6 +66,7 @@ export function App() {
   const [overlay, setOverlay] = useState<Overlay>();
   const [candidateMessage, setCandidateMessage] = useState("");
   const [locatedSource, setLocatedSource] = useState("");
+  const [creatingEntry, setCreatingEntry] = useState(false);
   const [category, setCategory] = useState("@all");
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
@@ -84,7 +85,7 @@ export function App() {
   const boardStatus = statusOptions.some(([value]) => value === status) ? status : "";
 
   useEffect(() => {
-    const navigate = () => { setRoute(parseRoute(location.hash)); window.scrollTo(0, 0); };
+    const navigate = () => { setRoute(parseRoute(location.hash)); setCreatingEntry(false); window.scrollTo(0, 0); };
     window.addEventListener("hashchange", navigate);
     return () => window.removeEventListener("hashchange", navigate);
   }, []);
@@ -102,10 +103,6 @@ export function App() {
   function openCard(id: string, dispatch = false) { go(routeHash({ region: "board", cardId: id, dispatch })); }
   function openDesk(id = "", sessionId = "") { go(routeHash({ region: "dispatch", cardId: id, sessionId })); }
   async function changed() { await refresh(); close(); }
-  function schedule(value?: Source) {
-    if (value) { setSource(value); setOverlay("schedule"); }
-    else { setSource(undefined); setCreateTab("schedule"); setOverlay("create"); }
-  }
   function openCreate(tab: "card" | "schedule" = "card") { setSource(undefined); setCreateTab(tab); setOverlay("create"); }
   function pinCard(id: string) {
     if (pins.includes(id)) { toast("该行动卡已在此刻聚焦", "info"); return; }
@@ -137,34 +134,7 @@ export function App() {
     else if (type === "schedule") setOrdering(updater);
     else setOngoingOrdering(updater);
   }
-  async function dropSourceToBoard(item: Source, pinToFocus: boolean) {
-    try {
-      const result = await api.saveProject({
-        action: "create_from_source", kind: item.kind, item_id: item.id, local: item.local === true,
-        container_id: item.local ? "local" : item.cal_id || item.list_id,
-        source_name: item.cal_name || item.list_title, summary: item.summary,
-        due_at: item.raw_start || item.sort_ts || item.due_date || item.date,
-        end_at: item.raw_end || item.end_at, location: item.location, notes: item.description || item.notes, category: item.category,
-      });
-      if (pinToFocus && result.id) {
-        if (pins.length >= 3) toast("已上板为行动卡，但此刻聚焦已满 3 张", "info");
-        else {
-          setPins(current => [result.id, ...current.filter(id => id !== result.id)]);
-          toast("已上板并置顶到此刻聚焦");
-        }
-      } else {
-        toast("已上板为行动卡");
-      }
-      await refresh();
-    } catch (reason) {
-      toast(reason instanceof Error ? reason.message : String(reason), "error");
-    }
-  }
-  const boardDrag = useBoardDrag({
-    onPinCard: pinCard,
-    onMoveCard: reorder,
-    onDropSource: (item, pinToFocus) => void dropSourceToBoard(item, pinToFocus),
-  });
+  const boardDrag = useBoardDrag({ onPinCard: pinCard, onMoveCard: reorder });
   const google = overview?.google_capabilities;
   const googleEnabled = google?.enabled ?? health?.google.enabled;
   const driveEnabled = health?.drive.enabled ?? setup?.settings.drive_enabled ?? overview?.drive_sync.enabled;
@@ -178,8 +148,6 @@ export function App() {
     driveStates[driveState] || "正在检查";
   const driveTone = driveEnabled === false ? "neutral" : driveState === "error" || driveState === "unavailable" ? "danger" :
     driveState === "idle" || driveState === "synced" ? "success" : ["syncing", "pending", "queued"].includes(driveState) ? "attention" : "neutral";
-  const scheduleList = overview && <ScheduleList overview={overview} open={openCard} createSchedule={() => schedule()} editSource={schedule} refresh={refresh}
-    activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} wasJustDragged={boardDrag.wasJustDragged} locatedSource={locatedSource} />;
   const pill = (active: boolean) => cn("border", active ? "border-transparent bg-fill font-semibold" : "border-hairline bg-card text-ink-secondary");
 
   function header(): ReactNode {
@@ -195,7 +163,7 @@ export function App() {
       <Button disabled={!overview} onClick={() => openCreate("card")}><Plus className="size-4" />新建</Button>
     </PageHeader>;
     if (route.region === "calendar") return <PageHeader title={title} openTool={setOverlay}>
-      <Button disabled={!overview} onClick={() => openCreate("schedule")}><Plus className="size-4" />新建日程</Button>
+      <Button disabled={!overview} onClick={() => { setOverlay(undefined); setCreatingEntry(true); }}><Plus className="size-4" />新建日程</Button>
     </PageHeader>;
     return <PageHeader title={title} openTool={setOverlay} />;
   }
@@ -223,28 +191,22 @@ export function App() {
           </Button>
           <Button variant="ghost" size="sm" className="text-ink-muted" onClick={() => setOverlay("category")}><Plus className="size-3.5" />分类</Button>
         </nav>
-        <div className="grid items-start gap-5 lg:grid-cols-aside">
-          <Board overview={overview} pins={pins} ordering={ordering} ongoingOrdering={ongoingOrdering} category={category} status={boardStatus} query={search} open={openCard}
-            pin={pinCard} unpin={unpinCard} complete={card => void completeCard(card)}
-            newCard={() => openCreate("card")} createSchedule={() => openCreate("schedule")} editSource={schedule}
-            activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} />
-          <aside className="min-w-0">{scheduleList}</aside>
-        </div>
+        <Board overview={overview} pins={pins} ordering={ordering} ongoingOrdering={ongoingOrdering} category={category} status={boardStatus} query={search} open={openCard}
+          pin={pinCard} unpin={unpinCard} complete={card => void completeCard(card)}
+          newCard={() => openCreate("card")} activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} />
       </div>;
-      case "calendar": return <div className="grid max-w-narrow gap-4">
-        <Notice>日、周、月视图将在日历工单中提供。在此之前，这里列出待处理的日程与待办。</Notice>
-        {scheduleList}
-      </div>;
+      case "calendar": return <CalendarWeek categories={overview.categories} zone={overview.time_zone}
+        revision={data.calendarRevision} creating={creatingEntry} closeCreate={() => setCreatingEntry(false)}
+        locate={locatedSource} clearLocation={() => setLocatedSource("")} />;
       case "inbox": return <div className="grid items-start gap-5 lg:grid-cols-aside">
         <section className="surface-panel grid min-w-0 gap-4" aria-label="候选卡" id="inbox-candidates">
           <h2 className="section-title">待确认候选{overview.candidate_count ? ` · ${overview.candidate_count}` : ""}</h2>
           <ImportCandidates overview={overview} message={candidateMessage} refresh={refresh} openCard={id => openCard(id)} locateSource={(id, kind) => {
             const target = (kind === "task" ? overview.tasks.items : kind === "event" ? overview.calendar_events : [])
               .find(item => item.id === id);
-            if (target) { schedule(target); return; }
-            setLocatedSource("");
+            if (target && !target.local) { setSource(target); setOverlay("schedule"); return; }
+            setLocatedSource(id);
             go(routeHash({ region: "calendar" }));
-            requestAnimationFrame(() => setLocatedSource(id));
           }} />
         </section>
         <section className="surface-panel grid min-w-0 gap-4" aria-label="智能导入">
@@ -308,7 +270,7 @@ export function App() {
         {page()}
       </main>
     </div>
-    <DragOverlay active={boardDrag.active} timeZone={overview?.time_zone} />
+    <DragOverlay active={boardDrag.active} />
     <WorkbenchOverlays overlay={overlay} close={close} overview={overview} setup={setup} source={source}
       createTab={createTab} category={category} setupResume={setupResume} refresh={refresh}
       googleAllowed={!!google?.enabled && !!google.available && setup?.settings.schedule_mode === "google"} changed={changed}

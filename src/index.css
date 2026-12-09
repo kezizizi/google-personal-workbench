@@ -40,6 +40,12 @@
   --c-attention-soft: 243 233 252;
   --c-attention-dot: 214 182 246;   /* #d6b6f6 accent-purple */
 
+  /* === 周视图 === */
+  --c-calendar-now: 205 54 49;
+  --calendar-hour-height: 3rem;
+  --calendar-axis-width: 3.5rem;
+  --calendar-day-min-width: 6rem;
+
   /* === 分类色：贴纸色板，只画分类图标和圆点，不画结构 === */
   --cat-sage-rgb: 42 157 153;       /* #2a9d99 teal */
   --cat-moss-rgb: 26 174 57;        /* #1aae39 green */
@@ -123,6 +129,12 @@
   .flow-graph { background-image: radial-gradient(rgb(var(--c-hairline)) 1px, transparent 1px); background-size: 24px 24px; }
   /* 分类色只上图标与圆点：父元素通过 style 注入 --card-tint-rgb */
   .category-ink { color: rgb(var(--card-tint-rgb, var(--c-ink-muted))); }
+  .calendar-grid {
+    min-width: calc(var(--calendar-axis-width) + 7 * var(--calendar-day-min-width));
+    grid-template-columns: var(--calendar-axis-width) repeat(7, minmax(var(--calendar-day-min-width), 1fr));
+  }
+  .calendar-hour { height: var(--calendar-hour-height); }
+  .calendar-now { border-color: rgb(var(--c-calendar-now)); }
 }
 
 @keyframes popIn {
