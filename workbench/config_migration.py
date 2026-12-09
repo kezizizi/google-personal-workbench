@@ -296,10 +296,11 @@ def migrate_legacy(data_dir: Path, legacy_root: Path, *, dry_run: bool = False) 
         plan(source, target, action)
         writes[target] = ("json", validated, source, action)
 
-    from store_db import DB_NAME
+    from store_db import DB_NAME, holds_data
     from store_migration import ARCHIVED_FILES as LEGACY_STATE_FILES
 
-    store_ready = (data_dir / DB_NAME).exists()
+    # 数据库已有数据（或已迁移过）时，不再把旧版 JSON 拷回来；空库则照拷，下次启动由 Store 迁入。
+    store_ready = holds_data(data_dir / DB_NAME)
     # Whole legacy directories: copy every file that is not there yet.
     for name in ("00_profile", "01_state", "02_inbox", "03_daily_briefs", "04_handoff", "05_dispatch_logs"):
         source, target = legacy_root / name, data_dir / name

@@ -1,4 +1,5 @@
 """Run installed applications and update fixtures in a fresh temporary directory."""
+import contextlib
 import hashlib
 import datetime as dt
 import json
@@ -523,6 +524,17 @@ def verify_local_schedules(port):
     print("PORTABLE_LOCAL_SCHEDULE_LIFECYCLE_OK", flush=True)
 
 
+@contextlib.contextmanager
+def closed_databases():
+    """The in-process checks open the portable Data Dir's database; release it before the directory goes."""
+    try:
+        yield
+    finally:
+        import store_db
+
+        store_db.close_all()
+
+
 def run(artifact):
     repository = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(repository / "scripts"))
@@ -552,7 +564,7 @@ def run(artifact):
                 assert parsed["enabled"] is False and parsed["drive"]["enabled"] is False
             if name == "config/wechat.example.json":
                 assert parsed["enabled"] is False and parsed["protected_subtrees"] == []
-    with tempfile.TemporaryDirectory(prefix="workbench-portable-acceptance-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="workbench-portable-acceptance-") as tmp, closed_databases():
         # The installed server reports the resolved data path, including on Windows.
         root = Path(tmp).resolve()
         with zipfile.ZipFile(artifact) as archive:

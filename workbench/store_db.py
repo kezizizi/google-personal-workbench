@@ -404,6 +404,28 @@ class Database:
             origin.close()
 
 
+def holds_data(path: Path) -> bool:
+    """数据库文件里是否已有卡片、日程、候选卡、卡片动态，或已记录过旧数据迁移（只读检查，不建表）。"""
+    path = Path(path)
+    if not path.is_file():
+        return False
+    try:
+        conn = sqlite3.connect(_readonly_uri(path), uri=True)
+    except sqlite3.Error:
+        return False
+    try:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone() is None:
+            return False
+        if conn.execute("SELECT 1 FROM meta WHERE key='legacy_migration'").fetchone():
+            return True
+        return any(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+                   for table in ("cards", "schedules", "candidates", "activity"))
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
 def _readonly_uri(path: Path) -> str:
     return Path(path).resolve().as_uri() + "?mode=ro"
 
@@ -456,8 +478,12 @@ def get_database(path: Path, bootstrap: Callable[[Database], None]) -> Database:
         try:
             bootstrap(database)
         except BaseException:
+            try:
+                committed = database.initialized()  # 建表（和迁移）在同一个事务里：有表说明已经提交
+            except (sqlite3.Error, StoreDataError):
+                committed = False
             database.close()
-            if not existed:
+            if not existed and not committed:
                 for suffix in ("", "-journal", "-wal", "-shm"):
                     Path(str(path) + suffix).unlink(missing_ok=True)
             raise

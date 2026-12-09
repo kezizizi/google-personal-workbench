@@ -187,10 +187,13 @@ def prepare(database: Database, state_dir: Path, backup_root: Path, moment: dt.d
 
 def _write_legacy(database: Database, legacy: Dict[str, Any], moment: dt.datetime) -> None:
     projects = legacy["projects"]
-    expected = (len(projects.get("projects", [])), len(projects.get("categories") or []),
+    has_categories = isinstance(projects.get("categories"), list) and bool(projects["categories"])
+    expected = (len(projects.get("projects", [])), len(projects["categories"]) if has_categories else 0,
                 len(legacy["schedules"]), len(legacy["candidates"]))
+    # 旧文档没有自定义分类时，旧版读出来是内置默认分类；所以这里清掉全新库里预置的起步分类，保持原语义。
     database.save_documents(projects=projects or None, schedules=legacy["schedules"],
-                            candidates=legacy["candidates"], assign_revisions=False)
+                            candidates=legacy["candidates"], assign_revisions=False,
+                            categories=[] if projects and not has_categories else None)
     for entry in legacy["activity"]:
         database.append_activity(entry)
     cards = database.load_cards()
