@@ -93,6 +93,14 @@ def materialize_graph_from_legacy(next_actions: List[str], blockers: List[str], 
     return {"version": 1, "updated_at": updated_at, "nodes": nodes, "edges": edges}
 
 
+def _keep_revision(raw: Dict[str, Any], clean: Dict[str, Any]) -> Dict[str, Any]:
+    """Carry the Store's per-record revision through normalization."""
+    revision = raw.get("revision")
+    if isinstance(revision, int) and not isinstance(revision, bool) and revision > 0:
+        clean["revision"] = revision
+    return clean
+
+
 def normalize_action_graph(
     raw_graph: Any,
     fallback_next_actions: Optional[List[str]] = None,
@@ -133,7 +141,8 @@ def normalize_action_graph(
         owner = raw.get("owner") if raw.get("owner") in VALID_OWNERS else infer_node_owner(text)
         status = raw.get("status") if raw.get("status") in VALID_NODE_STATUSES else "todo"
         agents = _clean_agents(raw.get("agents")) if owner == "agent" else []
-        nodes.append({"id": nid, "text": text, "owner": owner, "status": status, "blocker": blocker, "agents": agents, "x": x, "y": y, "w": w, "updated_at": str(raw.get("updated_at") or stamp)})
+        node = {"id": nid, "text": text, "owner": owner, "status": status, "blocker": blocker, "agents": agents, "x": x, "y": y, "w": w, "updated_at": str(raw.get("updated_at") or stamp)}
+        nodes.append(_keep_revision(raw, node))
     if not nodes and allow_empty_graph is not True and raw_graph.get("allow_empty_graph") is not True:
         return materialize_graph_from_legacy(next_actions or [], blockers or [], stamp)
     edges: List[Dict[str, Any]] = []
@@ -154,7 +163,7 @@ def normalize_action_graph(
             eid = "%s_%d" % (base, suffix)
             suffix += 1
         edge_ids.add(eid)
-        edges.append({"id": eid, "from": src, "to": dst, "style": style, "label": str(raw.get("label") or "")[:32]})
+        edges.append(_keep_revision(raw, {"id": eid, "from": src, "to": dst, "style": style, "label": str(raw.get("label") or "")[:32]}))
     return {"version": 1, "updated_at": stamp, "nodes": nodes, "edges": edges}
 
 

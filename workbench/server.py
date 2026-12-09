@@ -85,6 +85,7 @@ from assistant_routes import AssistantRoutes  # noqa: E402
 from card_dispatch_routes import CardDispatchRoutes  # noqa: E402
 from attachment_routes import AttachmentRoutes  # noqa: E402
 from settings_routes import SettingsRoutes  # noqa: E402
+from store_routes import COLLECTIONS as STORE_COLLECTIONS, StoreRoutes  # noqa: E402
 
 sys.path.insert(0, str(INSTALL_DIR))
 sys.path.insert(0, str(BASE_DIR))
@@ -207,6 +208,20 @@ GET_ROUTES: Dict[str, Handler] = {
     "/api/mcp/bindings": lambda h, parsed, body: SettingsRoutes.handle_mcp_bindings(h),
     "/api/dispatch/status": lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_status(h, parsed),
 }
+
+
+def _store_read(collection):
+    return lambda h, parsed, body: StoreRoutes.handle_store_read(h, parsed, collection)
+
+
+def _store_write(collection):
+    return PostRoute(lambda h, parsed, body: StoreRoutes.handle_store_write(h, collection, body),
+                     test_allowed=True, state_write=True)
+
+
+# 统一数据模块（Store）的领域读写；写入带期望 revision，冲突返回 409。
+GET_ROUTES.update({f"/api/store/{name}": _store_read(name) for name in STORE_COLLECTIONS})
+GET_ROUTES["/api/store/activity"] = _store_read(None)
 GET_PREFIX_ROUTES = (
     ("/api/sessions/", lambda h, parsed, body: DispatchRoutes.handle_dispatch_rest(h, parsed.path)),
     ("/api/wechat/jobs/", lambda h, parsed, body: WechatRoutes.handle_wechat_job(h, parsed)),
@@ -276,6 +291,7 @@ POST_ROUTES: Dict[str, PostRoute] = {
     "/api/wechat/analyze/start": PostRoute(
         lambda h, parsed, body: WechatRoutes.handle_wechat_analyze_proposals(h, body, background=True), test_allowed=True),
 }
+POST_ROUTES.update({f"/api/store/{name}": _store_write(name) for name in STORE_COLLECTIONS})
 POST_PREFIX_ROUTES = (
     ("/api/sessions/", PostRoute(_dispatch_rest, stage="early")),
     # 同时覆盖 /api/setup/google-preferences；安装分发器按路径最后一段选择动作。
@@ -298,7 +314,7 @@ def route_test_allowed(route: Optional[PostRoute], body: Dict[str, Any]) -> bool
 
 
 class WorkbenchHandler(DispatchRoutes, SyncRoutes, ScheduleRoutes, WechatRoutes, AssistantRoutes,
-                       CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, BaseHTTPRequestHandler):
+                       CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, StoreRoutes, BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 

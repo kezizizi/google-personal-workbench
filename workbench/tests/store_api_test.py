@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Store（统一数据模块）HTTP 层验收：revision 冲突、卡片动态、实时推送。
+
+在隔离测试实例上经真实 HTTP 调用 /api/store/*：
+1. 卡片、步骤、步骤关系、分类、日程、候选卡的读、写、删除，每次写入 revision 递增；
+2. 过期的 expected_revision 返回 409 并带当前记录，数据不被覆盖；缺少 revision 返回 400；
+3. 每次写入产生一条卡片动态（谁、来源、改了什么），可按卡片查询；
+4. 写入后 /api/events/stream（SSE）与 /ws/events（前端使用的 WebSocket）都收到 store_change；
+5. 旧的 /api/projects/upsert 改写步骤图后，Store 写入的步骤 revision 不被抹掉。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import queue
+import re
+import socket
+import struct
+import sys
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_server import live_server  # noqa: E402
+
+BASE = ""
+CSRF = ""
+PORT = 0
+
+
+def request(method: str, path: str, payload=None):
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    headers = {"X-CSRF-Token": CSRF}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"{BASE}{path}", data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        with exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+
+def write(collection: str, **body):
+    return request("POST", f"/api/store/{collection}", body)
+
+
+def read(collection: str, query: str = ""):
+    return request("GET", f"/api/store/{collection}{'?' + query if query else ''}")
+
+
+class SseReader:
+    """Collect `store_change` events from /api/events/stream on a background thread."""
+
+    def __init__(self) -> None:
+        self.events: queue.Queue = queue.Queue()
+        self.connected = threading.Event()
+        self.response = urllib.request.urlopen(f"{BASE}/api/events/stream", timeout=30)
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        event_type = ""
+        try:
+            for raw in self.response:
+                line = raw.decode("utf-8").rstrip("\n")
+                if line.startswith(": connected"):
+                    self.connected.set()
+                elif line.startswith("event: "):
+                    event_type = line[7:]
+                elif line.startswith("data: ") and event_type == "store_change":
+                    self.events.put(json.loads(line[6:]))
+        except (OSError, ValueError):
+            pass
+
+    def next_change(self, entity: str, record_id: str, timeout: float = 10.0):
+        while True:
+            event = self.events.get(timeout=timeout)
+            if event["entity"] == entity and event["id"] == record_id:
+                return event
+
+    def close(self) -> None:
+        self.response.close()
+
+
+def websocket_events():
+    sock = socket.create_connection(("127.0.0.1", PORT), timeout=10)
+    key = base64.b64encode(os.urandom(16)).decode()
+    sock.sendall((
+        "GET /ws/events HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:{PORT}\r\n"
+        f"Origin: http://127.0.0.1:{PORT}\r\n"
+        "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    ).encode("ascii"))
+    header = b""
+    while b"\r\n\r\n" not in header:
+        chunk = sock.recv(1)
+        if not chunk:
+            raise AssertionError("WebSocket closed during handshake")
+        header += chunk
+    assert header.startswith(b"HTTP/1.1 101"), header
+    return sock
+
+
+def read_exact(sock, size):
+    data = b""
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise AssertionError("WebSocket closed")
+        data += chunk
+    return data
+
+
+def next_ws_json(sock):
+    while True:
+        first, second = read_exact(sock, 2)
+        length = second & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", read_exact(sock, 2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", read_exact(sock, 8))[0]
+        payload = read_exact(sock, length)
+        if first & 0x0F == 0x1:
+            return json.loads(payload.decode("utf-8"))
+
+
+class StoreApiTests(unittest.TestCase):
+    def assert_activity(self, entry, *, entity, record_id, action, card_id=None, actor_kind="user"):
+        self.assertEqual(entry["entity"], entity)
+        self.assertEqual(entry["entity_id"], record_id)
+        self.assertEqual(entry["action"], action)
+        self.assertEqual(entry["card_id"], card_id)
+        self.assertEqual(entry["actor"]["kind"], actor_kind)
+        self.assertTrue(entry["at"] and entry["id"])
+
+    def assert_conflict(self, status, payload, current_revision):
+        self.assertEqual(status, 409, payload)
+        self.assertEqual(payload["code"], "revision_conflict")
+        self.assertEqual(payload["current_revision"], current_revision)
+        self.assertEqual(payload["current"]["revision"], current_revision)
+
+    def create_card(self, name="Store 验收卡"):
+        status, created = write("cards", op="create", fields={"name": name, "goal": "验证 Store"})
+        self.assertEqual(status, 200, created)
+        return created["item"]
+
+    def test_card_conflict_and_activity(self):
+        card = self.create_card()
+        self.assertEqual(card["revision"], 1)
+        self.assertEqual(card["goal"], "验证 Store")
+        self.assertNotIn("next_actions", card)
+        self.assertNotIn("action_graph", card)
+
+        assistant = {"kind": "assistant", "name": "Codex", "dispatch_id": "D-1", "source": "mcp"}
+        status, updated = write("cards", op="update", id=card["id"], expected_revision=1,
+                                fields={"background": "新背景", "progress": ["完成第一步"]}, actor=assistant)
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated["item"]["revision"], 2)
+        entry = updated["activity"]
+        self.assert_activity(entry, entity="card", record_id=card["id"], action="updated",
+                             card_id=card["id"], actor_kind="assistant")
+        self.assertEqual(entry["actor"]["name"], "Codex")
+        self.assertEqual(entry["actor"]["dispatch_id"], "D-1")
+        self.assertEqual(entry["actor"]["source"], "mcp")
+        self.assertEqual(entry["changes"]["background"], {"before": "", "after": "新背景"})
+        self.assertEqual(entry["changes"]["progress"], {"before": [], "after": ["完成第一步"]})
+
+        # A stale writer is rejected with the current record, and the data is untouched.
+        status, stale = write("cards", op="update", id=card["id"], expected_revision=1,
+                              fields={"background": "旧页面的修改"})
+        self.assert_conflict(status, stale, 2)
+        self.assertEqual(stale["current"]["background"], "新背景")
+        status, current = read("cards", f"id={card['id']}")
+        self.assertEqual(status, 200)
+        self.assertEqual(current["item"]["background"], "新背景")
+        self.assertEqual(current["item"]["revision"], 2)
+
+        status, missing = write("cards", op="update", id=card["id"], fields={"goal": "x"})
+        self.assertEqual(status, 400, missing)
+        status, invalid = write("cards", op="update", id=card["id"], expected_revision=2,
+                                fields={"next_actions": ["不是领域字段"]})
+        self.assertEqual(status, 400, invalid)
+        status, bad_actor = write("cards", op="update", id=card["id"], expected_revision=2,
+                                  fields={"goal": "x"}, actor={"kind": "assistant"})
+        self.assertEqual(status, 400, bad_actor)
+
+        status, history = read("activity", f"card_id={card['id']}")
+        self.assertEqual(status, 200)
+        self.assertEqual([item["action"] for item in history["items"]], ["updated", "created"])
+
+        status, stale_delete = write("cards", op="delete", id=card["id"], expected_revision=1)
+        self.assert_conflict(status, stale_delete, 2)
+        status, deleted = write("cards", op="delete", id=card["id"], expected_revision=2)
+        self.assertEqual(status, 200, deleted)
+        self.assertIsNone(deleted["item"])
+        self.assert_activity(deleted["activity"], entity="card", record_id=card["id"], action="deleted",
+                             card_id=card["id"])
+        status, gone = read("cards", f"id={card['id']}")
+        self.assertEqual(status, 404, gone)
+        status, history = read("activity", f"card_id={card['id']}")
+        self.assertEqual([item["action"] for item in history["items"]], ["deleted", "updated", "created"])
+
+    def test_steps_and_relations(self):
+        card = self.create_card("步骤卡")
+        status, first = write("steps", op="create", card_id=card["id"], fields={"text": "收集资料", "owner": "human"})
+        self.assertEqual(status, 200, first)
+        status, second = write("steps", op="create", card_id=card["id"], fields={"text": "写初稿", "owner": "agent"})
+        self.assertEqual(status, 200, second)
+        step_a, step_b = first["item"], second["item"]
+        self.assertEqual(step_a["revision"], 1)
+        self.assert_activity(first["activity"], entity="step", record_id=step_a["id"], action="created",
+                             card_id=card["id"])
+
+        status, related = write("relations", op="create", card_id=card["id"],
+                                fields={"from": step_a["id"], "to": step_b["id"]})
+        self.assertEqual(status, 200, related)
+        relation = related["item"]
+        self.assertEqual((relation["from"], relation["to"], relation["revision"]), (step_a["id"], step_b["id"], 1))
+        status, duplicate = write("relations", op="create", card_id=card["id"],
+                                  fields={"from": step_a["id"], "to": step_b["id"]})
+        self.assertEqual(status, 400, duplicate)
+        status, relabeled = write("relations", op="update", card_id=card["id"], id=relation["id"],
+                                  expected_revision=1, fields={"label": "之后"})
+        self.assertEqual(status, 200, relabeled)
+        status, stale = write("relations", op="update", card_id=card["id"], id=relation["id"],
+                              expected_revision=1, fields={"label": "冲突"})
+        self.assert_conflict(status, stale, 2)
+
+        status, done = write("steps", op="update", card_id=card["id"], id=step_a["id"], expected_revision=1,
+                             fields={"status": "done"})
+        self.assertEqual(status, 200, done)
+        self.assertEqual(done["item"]["revision"], 2)
+        self.assertEqual(done["activity"]["changes"]["status"], {"before": "todo", "after": "done"})
+        status, stale = write("steps", op="update", card_id=card["id"], id=step_a["id"], expected_revision=1,
+                              fields={"text": "过期修改"})
+        self.assert_conflict(status, stale, 2)
+
+        # The legacy whole-card writer rewrites the graph; Store revisions survive it.
+        status, overview = request("GET", "/api/overview")
+        self.assertEqual(status, 200)
+        legacy = next(item for item in overview["projects"] if item["id"] == card["id"])
+        status, saved = request("POST", "/api/projects/upsert", {
+            "action": "update", "id": card["id"], "action_graph": legacy["action_graph"]})
+        self.assertEqual(status, 200, saved)
+        status, steps = read("steps", f"card_id={card['id']}")
+        self.assertEqual({item["id"]: item["revision"] for item in steps["items"]},
+                         {step_a["id"]: 2, step_b["id"]: 1})
+        status, relations = read("relations", f"card_id={card['id']}")
+        self.assertEqual([item["revision"] for item in relations["items"]], [2])
+
+        status, removed = write("steps", op="delete", card_id=card["id"], id=step_b["id"], expected_revision=1)
+        self.assertEqual(status, 200, removed)
+        self.assertEqual(removed["activity"]["removed_relations"], [relation["id"]])
+        status, relations = read("relations", f"card_id={card['id']}")
+        self.assertEqual(relations["items"], [])
+        status, history = read("activity", f"card_id={card['id']}&entity=step")
+        self.assertEqual(len(history["items"]), 4)
+
+    def test_categories(self):
+        status, created = write("categories", op="create", fields={"name": "验收分类", "color": "#123456"})
+        self.assertEqual(status, 200, created)
+        category = created["item"]
+        self.assert_activity(created["activity"], entity="category", record_id=category["id"], action="created")
+        status, renamed = write("categories", op="update", id=category["id"], expected_revision=1,
+                                fields={"name": "验收分类二"})
+        self.assertEqual(status, 200, renamed)
+        status, stale = write("categories", op="update", id=category["id"], expected_revision=1,
+                              fields={"color": "#000000"})
+        self.assert_conflict(status, stale, 2)
+
+        card = self.create_card("分类卡")
+        status, moved = write("cards", op="update", id=card["id"], expected_revision=1,
+                              fields={"category": category["id"]})
+        self.assertEqual(status, 200, moved)
+        status, in_use = write("categories", op="delete", id=category["id"], expected_revision=2)
+        self.assertEqual(status, 409, in_use)
+        self.assertEqual(in_use["code"], "in_use")
+        status, _ = write("cards", op="delete", id=card["id"], expected_revision=2)
+        self.assertEqual(status, 200)
+        status, deleted = write("categories", op="delete", id=category["id"], expected_revision=2)
+        self.assertEqual(status, 200, deleted)
+        status, listed = read("categories")
+        self.assertNotIn(category["id"], {item["id"] for item in listed["items"]})
+
+    def test_calendar_entries(self):
+        status, created = write("calendar-entries", op="create", fields={
+            "kind": "event", "title": "验收会议", "start_at": "2031-05-06T09:00:00",
+            "end_at": "2031-05-06T10:00:00", "location": "会议室"})
+        self.assertEqual(status, 200, created)
+        entry = created["item"]
+        self.assertEqual((entry["kind"], entry["revision"], entry["all_day"]), ("event", 1, False))
+        self.assert_activity(created["activity"], entity="calendar_entry", record_id=entry["id"], action="created")
+        status, todo = write("calendar-entries", op="create", fields={"kind": "todo", "title": "交表",
+                                                                       "due_at": "2031-05-07"})
+        self.assertEqual(status, 200, todo)
+        self.assertEqual(todo["item"]["due_at"], "2031-05-07")
+        status, bad = write("calendar-entries", op="create", fields={"kind": "event", "title": "坏时间",
+                                                                      "start_at": "2031-05-06T10:00:00",
+                                                                      "end_at": "2031-05-06T09:00:00"})
+        self.assertEqual(status, 400, bad)
+
+        status, moved = write("calendar-entries", op="update", id=entry["id"], expected_revision=1,
+                              fields={"location": "线上"})
+        self.assertEqual(status, 200, moved)
+        self.assertEqual(moved["activity"]["changes"]["location"], {"before": "会议室", "after": "线上"})
+        status, stale = write("calendar-entries", op="update", id=entry["id"], expected_revision=1,
+                              fields={"location": "旧地点"})
+        self.assert_conflict(status, stale, 2)
+        status, deleted = write("calendar-entries", op="delete", id=entry["id"], expected_revision=2)
+        self.assertEqual(status, 200, deleted)
+        status, gone = read("calendar-entries", f"id={entry['id']}")
+        self.assertEqual(status, 404, gone)
+
+    def test_candidates(self):
+        status, created = write("candidates", op="create", fields={"summary": "下周交报告", "kind": "task"},
+                                actor={"kind": "user", "source": "manual"})
+        self.assertEqual(status, 200, created)
+        candidate = created["item"]
+        self.assertEqual((candidate["state"], candidate["source"], candidate["revision"]), ("pending", "manual", 1))
+        status, ignored = write("candidates", op="update", id=candidate["id"], expected_revision=1,
+                                fields={"state": "ignored"})
+        self.assertEqual(status, 200, ignored)
+        status, stale = write("candidates", op="update", id=candidate["id"], expected_revision=1,
+                              fields={"state": "pending"})
+        self.assert_conflict(status, stale, 2)
+        status, deleted = write("candidates", op="delete", id=candidate["id"], expected_revision=2)
+        self.assertEqual(status, 200, deleted)
+        status, history = read("activity", f"entity=candidate&entity_id={candidate['id']}")
+        self.assertEqual([item["action"] for item in history["items"]], ["deleted", "updated", "created"])
+
+    def test_writes_reach_live_streams(self):
+        sse = SseReader()
+        ws = websocket_events()
+        try:
+            self.assertTrue(sse.connected.wait(10))
+            card = self.create_card("推送卡")
+            event = sse.next_change("card", card["id"])
+            self.assertEqual((event["type"], event["action"], event["revision"], event["card_id"]),
+                             ("store_change", "created", 1, card["id"]))
+            while True:
+                message = next_ws_json(ws)
+                if message.get("type") == "store_change" and message.get("id") == card["id"]:
+                    break
+            self.assertEqual(message["entity"], "card")
+            status, step = write("steps", op="create", card_id=card["id"], fields={"text": "推送步骤"})
+            self.assertEqual(status, 200)
+            event = sse.next_change("step", step["item"]["id"])
+            self.assertEqual(event["card_id"], card["id"])
+            self.assertEqual(event["activity_id"], step["activity"]["id"])
+        finally:
+            sse.close()
+            ws.close()
+
+
+def main() -> int:
+    global BASE, CSRF, PORT
+    with live_server() as (port, _data_dir, _scratch):
+        PORT = port
+        BASE = f"http://127.0.0.1:{port}"
+        with urllib.request.urlopen(f"{BASE}/", timeout=10) as resp:
+            match = re.search(rb'name="workbench-csrf" content="([^"]+)"', resp.read())
+        assert match, "CSRF token missing from index"
+        CSRF = match.group(1).decode("ascii")
+        result = unittest.main(argv=[sys.argv[0], "-v"], exit=False).result
+        return 0 if result.wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -12,6 +12,8 @@ sys.path.insert(0, str(WORKBENCH))
 import server  # noqa: E402
 
 DISPATCH_PREFIXES = {"/api/sessions/"}
+STORE_WRITES = {f"/api/store/{name}" for name in (
+    "cards", "steps", "relations", "categories", "calendar-entries", "candidates")}
 
 
 def parse(filename):
@@ -85,12 +87,13 @@ class ApiRoutes(unittest.TestCase):
             "/api/sync/manual/preview", "/api/sync/manual/confirm", "/api/migration/legacy",
             "/api/llm/chat", "/api/wechat/analyze/start", "/api/wechat/candidates",
             "/api/wechat/adopt-proposals", "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
+            *STORE_WRITES,
         }
         state_handlers = {
             "/api/overview/reconcile", "/api/source/conflict", "/api/attachments/upload",
             "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
             "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete", "/api/source/update",
-            "/api/wechat/adopt-proposals", "/api/wechat/candidates",
+            "/api/wechat/adopt-proposals", "/api/wechat/candidates", *STORE_WRITES,
         }
         routes = server.POST_ROUTES
         self.assertEqual({path for path, route in routes.items() if route.test_allowed is True}, test_allowed)
