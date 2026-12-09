@@ -15,6 +15,7 @@ import schedule_sources  # noqa: E402
 from split_patch import patch_server, patch_server_multiple  # noqa: E402
 import llm_service
 from google_sync import GoogleScheduleWriteResult
+from storage import get_categories
 
 
 class CandidateFlowTest(unittest.TestCase):
@@ -26,7 +27,7 @@ class CandidateFlowTest(unittest.TestCase):
         patch_server_multiple(PROJECTS_JSON=root / "projects.json", PROJECTS_MD=root / "projects.md",
                        LOCAL_SCHEDULES_JSON=root / "local.json", SCHEDULE_REQUESTS_JSON=root / "requests.json",
                        TEST_MODE=True).start()
-        self.category = schedule_sources.get_categories({})[0]["id"]
+        self.category = get_categories({})[0]["id"]
         server.atomic_write_json(server.PROJECTS_JSON, {"projects": []})
 
     def proposal(self, **overrides):

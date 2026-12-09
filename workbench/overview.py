@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -17,10 +18,8 @@ from config import (
     GOOGLE_ENABLED,
     LIST_COLORS,
     LOGGER,
-    PROJECTS_JSON,
     REMOTE_REFRESH_STATE,
     SOURCE_SYNC_STATUS,
-    STATE_LOCK,
     SYNC_ERRORS,
     TEST_MODE,
     WECHAT_DIR,
@@ -54,16 +53,15 @@ from storage import (
     read_latest_matching,
 )
 from action_graph import card_step_fields, update_card_blockers
-from store import Store, load_card_document
 from agent_catalog import assistant_to_agent_map, catalog_for_client
 from onboarding import google_containers, settings as onboarding_settings
 from google_oauth import linked as google_oauth_linked
 import google_health
 import onboarding
-from import_sources import import_source_key, load_import_candidates, load_import_source_progress
+from import_sources import import_source_key, load_import_source_progress
+from store import Store
 from local_schedules import (
     _apply_remote_schedule,
-    _write_project_state,
     inject_local_schedules,
     load_local_schedules,
     load_schedule_requests,
@@ -208,7 +206,8 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
         if event.get("raw_start"):
             event["date"], event["time_label"], event["sort_ts"] = _compute_event_time_fields(event["raw_start"])
 
-    with STATE_LOCK:
+    store = Store()
+    with (store.edit(projects=True) if persist_reconciliation else nullcontext()) as workspace:
         inject_local_schedules(events, tasks_data)
         ev_map = {e["id"]: e for e in events if e.get("id") and not e.get("local")}
         task_map = {t["id"]: t for t in tasks_data.get("items", []) if t.get("id") and not t.get("local")}
@@ -228,9 +227,19 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                 due_at = str(record.get("due_at") or "")
                 if record.get("kind") == "task" and len(due_at) >= 16 and due_at[:10] == str(remote.get("due_date") or "")[:10]:
                     remote["raw_start"] = due_at
-        proj_doc = load_card_document(PROJECTS_JSON)
-        categories = get_categories(proj_doc)
-        projects = proj_doc.get("projects", [])
+        if workspace is not None:
+            proj_doc = workspace.projects
+            categories = get_categories(proj_doc)
+            projects = proj_doc.get("projects", [])
+            projects_updated_at = proj_doc.get("updated_at")
+            deleted_projects = proj_doc.get("deleted_projects")
+        else:
+            categories = store.list_categories()
+            projects = store.list_card_contexts()
+            board_meta = store.get_board_meta()
+            projects_updated_at = board_meta["updated_at"]
+            deleted_projects = board_meta["deleted_projects"]
+
         with CACHE_LOCK:
             calendar_fetch_status = dict(GOOGLE_CACHE.get("calendar_fetch_status") or {})
             deleted_tasks = {tuple(row) for row in (GOOGLE_CACHE.get("deleted_tasks") or [])}
@@ -398,9 +407,10 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
         ):
             dirty = True
 
-        if dirty and persist_reconciliation:
+        if dirty and workspace is not None:
             proj_doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-            _write_project_state(proj_doc)
+            workspace.save_projects()
+            projects_updated_at = proj_doc.get("updated_at")
 
     # Local project changes remain local until an explicit sync is confirmed.
 
@@ -435,7 +445,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
     tasks_fetch_ok = google_tasks_available() and (google_ts > 0.0) and (not any("Google Tasks" in w for w in warnings))
     out_projects: List[Dict[str, Any]] = []
     for p in projects:
-        p_copy = Store.card_workspace_view(p)
+        p_copy = Store.card_workspace_view(p) if persist_reconciliation else dict(p)
         ls = p_copy.get("linked_source")
         if (
             tasks_fetch_ok
@@ -467,12 +477,12 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
 
     return {
         "updated_at": workbench_now().strftime("%Y-%m-%d %H:%M:%S"),
-        "projects_updated_at": proj_doc.get("updated_at"),
-        "deleted_project_ids": list(prune_deleted_projects(proj_doc.get("deleted_projects"))),
+        "projects_updated_at": projects_updated_at,
+        "deleted_project_ids": list(prune_deleted_projects(deleted_projects)),
         "reconciliation_pending": dirty and not persist_reconciliation,
         "categories": categories,
         "proposal_containers": {"event": list(LIST_COLORS), "task": list(LIST_COLORS)},
-        "candidate_count": sum(row["state"] == "pending" for row in load_import_candidates().values()),
+        "candidate_count": sum(row["state"] == "pending" for row in store.list_candidates()),
         "projects": out_projects,
         "assistant_agents": assistant_agents,
         "calendar_events": events,

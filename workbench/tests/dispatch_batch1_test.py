@@ -186,7 +186,8 @@ class Batch1Tests(unittest.TestCase):
                                encoding="utf-8")
             with patch_server_multiple(USER_PROFILE_MD=profile, PROJECTS_JSON=projects,
                                 load_local_skills=lambda: [{"name": "unrelated", "description": "oceanography"}],
-                                load_all_attachments=lambda: []), patch.object(onboarding, "ROUTING", routing), \
+                                load_all_attachments=lambda: []), \
+                 patch.object(onboarding, "ROUTING", routing), \
                  patch.object(mcp_bindings, "binding_status", return_value=[
                      {"agent": "Claude", "installed": True}
                  ]) as probe, patch_server("call_llm_with_meta", return_value=(

@@ -19,9 +19,14 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from config import LOGGER, PROJECTS_JSON, PROJECTS_MD, WECHAT_DIR, workbench_now, owner_name
-from storage import atomic_write_json, atomic_write_text, load_json, render_projects_markdown
+from config import LOGGER, WECHAT_DIR, workbench_now, owner_name
+from storage import atomic_write_json, load_json
+from store import Actor, NotFound, Store
 import workbench_runtime
+
+
+def _store_for(projects_json: Optional[Path]) -> Store:
+    return Store(state_dir=Path(projects_json).parent) if projects_json else Store()
 
 LEDGER_NAME = "_bindings.json"
 
@@ -465,18 +470,17 @@ def run_binding(
         summary["ledger_path"] = str(ledger_path_for(inbox_dir))
         return summary
 
-    target_json = Path(projects_json) if projects_json else PROJECTS_JSON
-    target_md = Path(projects_md) if projects_md else PROJECTS_MD
     target_ledger = Path(ledger_path) if ledger_path else ledger_path_for(inbox_dir)
 
+    store = _store_for(projects_json)
     try:
-        doc = load_json(target_json)
+        cards_list = store.list_card_contexts()
     except Exception as exc:
         summary.update({"ok": False, "failed": len(eligible), "errors": [f"读取 ACTIVE_PROJECTS 失败: {exc}"]})
         return summary
 
-    status_by_id = {str(p.get("id")): p.get("status") for p in (doc.get("projects") or []) if isinstance(p, dict) and p.get("id")}
-    cards = build_card_summaries(doc)
+    status_by_id = {str(p.get("id")): p.get("status") for p in cards_list}
+    cards = build_card_summaries({"projects": cards_list})
     # 只接受提供给 LLM 的在推卡片 id，归档/已完成卡一律不参与绑定
     valid_ids = {str(card["id"]): str(card["name"] or "") for card in cards}
 
@@ -683,12 +687,11 @@ def rollback_run(
             if is_manual or sha not in entries:
                 keep.add((str(binding.get("project_id")), path))
 
-    target_json = Path(projects_json) if projects_json else PROJECTS_JSON
-    target_md = Path(projects_md) if projects_md else PROJECTS_MD
-    doc = load_json(target_json)
-    by_id = {str(p.get("id")): p for p in (doc.get("projects") or []) if isinstance(p, dict) and p.get("id")}
+    store = _store_for(projects_json)
+    by_id = {str(p.get("id")): p for p in store.list_card_contexts()}
 
     changed_cards: set = set()
+    removals: Dict[str, List[str]] = {}
     bindings_removed = 0
     kept_bindings = 0
     now = _now_iso()
@@ -712,6 +715,7 @@ def rollback_run(
             kept_atts = [a for a in atts if _norm_path(a) != path]
             if len(kept_atts) != len(atts):
                 proj["attachments"] = kept_atts
+                removals.setdefault(pid, []).append(path)
                 changed_cards.add(pid)
         entry["bindings"] = remaining
         entry["multi"] = len(remaining) > 1
@@ -730,10 +734,12 @@ def rollback_run(
     if preview:
         return result
 
-    if changed_cards:
-        doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-        atomic_write_json(target_json, doc)
-        atomic_write_text(target_md, render_projects_markdown(doc))
+    if removals:
+        store.unbind_card_attachments(
+            removals,
+            actor=Actor(kind="system", source="attachment_binder"),
+            norm_fn=_norm_path,
+        )
         if sync_callback is not None:
             try:
                 sync_callback()
@@ -769,8 +775,7 @@ def list_binding_entries(
 
     card_map: Dict[str, str] = {}
     try:
-        doc = load_json(PROJECTS_JSON)
-        card_map = {str(p.get("id")): str(p.get("name") or "") for p in (doc.get("projects") or []) if isinstance(p, dict) and p.get("id")}
+        card_map = {str(p.get("id")): str(p.get("name") or "") for p in Store().list_cards()}
     except Exception:
         card_map = {}
 
@@ -803,8 +808,6 @@ def apply_manual_binding(
     pid = (project_id or "").strip()
     if not pid:
         return {"ok": False, "error": "project_id 不能为空"}
-    target_json = Path(projects_json) if projects_json else PROJECTS_JSON
-    target_md = Path(projects_md) if projects_md else PROJECTS_MD
     target_ledger = Path(ledger_path) if ledger_path else ledger_path_for(inbox_dir)
 
     ledger = load_ledger(target_ledger)
@@ -823,24 +826,24 @@ def apply_manual_binding(
     if entry is None:
         return {"ok": False, "error": "该文件不在绑定台账中，请先执行一次采集"}
 
-    doc = load_json(target_json)
-    proj = next((p for p in (doc.get("projects") or []) if str(p.get("id")) == pid), None)
-    if proj is None:
+    store = _store_for(projects_json)
+    try:
+        proj = store.get_card_context(pid)
+    except NotFound:
         return {"ok": False, "error": f"事务卡 {pid} 不存在"}
     if proj.get("status") in {"archived", "deprecated"}:
         return {"ok": False, "error": f"事务卡 {pid} 已归档，不能绑定"}
 
     local = str(entry.get("local_path") or "").strip()
-    applied = apply_bindings(doc, local, [pid])
-    if applied:
-        doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-        atomic_write_json(target_json, doc)
-        atomic_write_text(target_md, render_projects_markdown(doc))
-        if sync_callback is not None:
-            try:
-                sync_callback()
-            except Exception as exc:  # noqa: BLE001
-                LOGGER.warning("人工绑定后 Drive 同步失败：%s", exc)
+    changed, _, _ = store.bind_card_attachments(
+        pid, [local], actor=Actor(kind="user", source="attachment_binder")
+    )
+    applied = [pid] if changed else []
+    if applied and sync_callback is not None:
+        try:
+            sync_callback()
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("人工绑定后 Drive 同步失败：%s", exc)
 
     bindings = list(entry.get("bindings") or [])
     if not any(str(b.get("project_id")) == pid and b.get("source") == "manual" for b in bindings):

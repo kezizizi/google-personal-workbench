@@ -12,7 +12,6 @@ from config import (
     BRIEFS_DIR,
     CHAT_HISTORY_JSON,
     MEMORY_MD,
-    PROJECTS_JSON,
     USER_PROFILE_MD,
     WECHAT_DIR,
     is_protected_subtree,
@@ -39,6 +38,7 @@ from local_schedules import (
 )
 from wechat_archive import _latest_wechat_excerpt
 from wechat_pipeline import _collect_wechat
+from store import Store
 
 
 _CHAT_LOCK = threading.Lock()
@@ -69,7 +69,7 @@ def _assistant_state():
 
 
 def _assistant_cards():
-    return load_json(PROJECTS_JSON).get("projects", []) if PROJECTS_JSON.is_file() else []
+    return Store().list_card_contexts()
 
 
 def _assistant_schedules():
@@ -88,9 +88,6 @@ def _assistant_brief():
 
 
 def _assistant_card_detail(card):
-    from store import Store
-
-    card = Store.card_workspace_view(card)
     detail = {key: card.get(key) for key in (
         "id", "name", "status", "background", "goal", "completion_criteria", "next_actions", "blockers", "action_graph")}
     completed = card.get("completed")

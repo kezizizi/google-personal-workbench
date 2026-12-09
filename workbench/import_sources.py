@@ -29,7 +29,7 @@ from google_sync import (
 from google_card_sync import shared_event_notes
 from storage import atomic_write_json, load_json, normalize_name, parse_structured_notes
 from onboarding import google_containers, settings as onboarding_settings
-from local_schedules import inject_local_schedules, load_local_schedules, load_schedule_requests
+from local_schedules import inject_local_schedules, load_local_schedules, load_schedule_requests, workspace_store
 
 
 IMPORT_CANDIDATE_LOCK = threading.RLock()
@@ -45,13 +45,12 @@ def import_candidate_path():
 
 
 def load_import_candidates():
-    path = import_candidate_path()
-    return load_json(path) if path.is_file() else {}
+    return workspace_store().read_candidate_rows()
 
 
 def register_import_candidates(items, source, batch, applied_keys=()):
-    with IMPORT_CANDIDATE_LOCK:
-        rows = load_import_candidates()
+    with workspace_store().edit(candidates=True) as ws:
+        rows = ws.candidates
         registered = []
         for item in items:
             identity = [item.get("kind"), item.get("mode"), item.get("target_project_id"),
@@ -92,7 +91,7 @@ def register_import_candidates(items, source, batch, applied_keys=()):
                 "legacy_review": source == "微信" and "category" not in item,
             })
             registered.append(row)
-        atomic_write_json(import_candidate_path(), rows)
+        ws.save_candidates()
         return registered
 
 
@@ -119,7 +118,7 @@ def import_source_key(kind, item_id, container_id, local):
 
 def import_progress_targets(inventory=None, projects=None):
     inventory = import_source_inventory() if inventory is None else inventory
-    projects = load_json(PROJECTS_JSON).get("projects", []) if projects is None else projects
+    projects = workspace_store().read_projects_doc().get("projects", []) if projects is None else projects
     bound = {(ref.get("kind"), ref.get("item_id"), bool(ref.get("local")))
              for card in projects if card.get("status") not in {"archived", "deprecated"}
              if (ref := card.get("linked_source"))}

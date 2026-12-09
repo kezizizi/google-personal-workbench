@@ -9,10 +9,7 @@ from typing import Any, Dict, List
 from config import (
     GTASKS_CLI,
     LOGGER,
-    PROJECTS_JSON,
-    PROJECTS_MD,
     PYTHON_EXE,
-    STATE_LOCK,
     TEST_MODE,
     google_sync_config_error,
     google_tasks_available,
@@ -27,7 +24,7 @@ from google_sync import (
     sync_source_back_async,
 )
 from google_card_sync import NOTE_FIELDS, patch_note_fields
-from storage import atomic_write_json, atomic_write_text, get_categories, load_json, render_projects_markdown
+from storage import get_categories
 from action_graph import apply_card_graph_edit, update_card_blockers
 from action_cards import _upsert_project
 from local_schedules import (
@@ -35,14 +32,12 @@ from local_schedules import (
     _apply_remote_schedule,
     _complete_local_schedule_task,
     _upsert_local_schedule,
-    _write_project_state,
     load_local_schedules,
+    workspace_store,
     load_schedule_requests,
-    save_local_schedules,
     schedule_notes,
     schedule_source_fields,
     schedule_write_request,
-    write_schedule_and_projects,
 )
 from schedule_sources import (
     _mark_calendar_binding_deleted,
@@ -63,8 +58,8 @@ class ScheduleRoutes:
             self.send_json(400, {"error": "请选择保留哪一端的修改"})
             return
         if body.get("channel") == "local_schedule":
-            with STATE_LOCK:
-                rows = load_local_schedules()
+            with workspace_store().edit(schedules=True) as ws:
+                rows = ws.schedules
                 row = next((row for row in rows if row.get("id") == body.get("id")), None)
                 conflict = (row or {}).get("remote_conflict")
                 if not conflict or conflict != body.get("conflict"):
@@ -103,11 +98,11 @@ class ScheduleRoutes:
                     row["confirmed_notes"] = schedule_notes(row)
                 row.pop("remote_conflict", None)
                 row.pop("google_write", None)
-                save_local_schedules(rows)
+                ws.save_schedules()
             self.send_json(200, {"ok": True})
             return
-        with STATE_LOCK:
-            doc = load_json(PROJECTS_JSON)
+        with workspace_store().edit(projects=True) as ws:
+            doc = ws.projects
             card = next((card for card in doc.get("projects", []) if card.get("id") == body.get("id")), None)
             if body.get("channel") == "drive":
                 conflicts = (card or {}).get("drive_conflicts") or {}
@@ -123,7 +118,7 @@ class ScheduleRoutes:
                     else:
                         doc["projects"].remove(card)
                         doc.setdefault("deleted_projects", {})[card["id"]] = conflict["stamp"]
-                    _write_project_state(doc)
+                    ws.save_projects()
                     self.send_json(200, {"ok": True})
                     return
                 if choice == "google":
@@ -140,7 +135,7 @@ class ScheduleRoutes:
                 conflicts.pop(field)
                 if not conflicts:
                     card.pop("drive_conflicts", None)
-                _write_project_state(doc)
+                ws.save_projects()
                 self.send_json(200, {"ok": True})
                 return
             source = (card or {}).get("linked_source") or {}
@@ -171,7 +166,7 @@ class ScheduleRoutes:
                     source["last_remote_notes"] = patch_note_fields(source.get("last_remote_notes") or "",
                                                                   {field: google_value})
             source["write_conflicts"].pop(field)
-            _write_project_state(doc)
+            ws.save_projects()
         if source["pending_fields"]:
             sync_source_back_async(card)
         self.send_json(200, {"ok": True})
@@ -179,8 +174,8 @@ class ScheduleRoutes:
     def handle_category_upsert(self, body: Dict[str, Any]) -> None:
         action = body.get("action", "create")
         items = previous_items = None
-        with STATE_LOCK:
-            doc = load_json(PROJECTS_JSON)
+        with workspace_store().edit(projects=True, schedules=True) as ws:
+            doc = ws.projects
             cats = [dict(c) for c in get_categories(doc)]
             cid = (body.get("id") or "").strip()
 
@@ -220,7 +215,7 @@ class ScheduleRoutes:
                 for p in doc.get("projects", []):
                     if p.get("category") == cid:
                         p["category"] = fallback_cid
-                previous_items = load_local_schedules()
+                previous_items = ws.schedules
                 if any(item.get("category") == cid for item in previous_items):
                     items = [dict(item, category=fallback_cid) if item.get("category") == cid else item
                              for item in previous_items]
@@ -231,9 +226,10 @@ class ScheduleRoutes:
             doc["categories"] = cats
             doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
             if items is not None:
-                write_schedule_and_projects(items, previous_items, doc)
+                ws.schedules = items
+                ws.save_schedules_and_projects()
             else:
-                _write_project_state(doc)
+                ws.save_projects()
 
         self.send_json(200, {"ok": True, "categories": cats})
 
@@ -314,8 +310,8 @@ class ScheduleRoutes:
 
         updated_cards: List[str] = []
         updated_projects: List[Dict[str, Any]] = []
-        with STATE_LOCK:
-            doc = load_json(PROJECTS_JSON)
+        with workspace_store().edit(projects=True) as ws:
+            doc = ws.projects
             stamp = workbench_now().strftime("%m-%d %H:%M")
             for p in doc.get("projects", []):
                 if p.get("status") in {"archived", "deprecated"}:
@@ -336,7 +332,7 @@ class ScheduleRoutes:
                     updated_projects.append(json.loads(json.dumps(p, ensure_ascii=False)))
             if updated_cards:
                 doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-                _write_project_state(doc)
+                ws.save_projects()
 
 
         patch_google_cache_item_update("task", str(task_id), status="needsAction" if reopen else "completed",
@@ -369,7 +365,7 @@ class ScheduleRoutes:
 
         # Calendar 日程允许删除，但保留卡片与来源关系并显示删除提示；Tasks
         # 继续遵守原来的绑定约束，避免改变任务卡完成/归档语义。
-        doc = load_json(PROJECTS_JSON)
+        doc = workspace_store().read_projects_doc()
         bound = [p for p in doc.get("projects", [])
                  if isinstance(p.get("linked_source"), dict)
                  and not p["linked_source"].get("local")
@@ -387,8 +383,8 @@ class ScheduleRoutes:
 
         if bound:
             try:
-                with STATE_LOCK:
-                    current = load_json(PROJECTS_JSON)
+                with workspace_store().edit(projects=True) as ws:
+                    current = ws.projects
                     projects = current.get("projects", [])
                     changed = False
                     if kind == "event":
@@ -402,8 +398,7 @@ class ScheduleRoutes:
                                 changed = True
                     if changed:
                         current["updated_at"] = workbench_now().isoformat(timespec="seconds")
-                        atomic_write_json(PROJECTS_JSON, current)
-                        atomic_write_text(PROJECTS_MD, render_projects_markdown(current))
+                        ws.save_projects()
             except OSError as exc:
                 LOGGER.error("Google Calendar deletion succeeded but card warning could not be saved: %s",
                              type(exc).__name__)

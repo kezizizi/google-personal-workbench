@@ -122,6 +122,7 @@ ADR 0020 的扩展步骤：`store.py` 提供按领域设计的读写接口，调
 - HTTP：`GET /api/store/{cards,steps,relations,categories,calendar-entries,candidates}`（`?id=` 取单条，步骤与关系需 `card_id`）、`GET /api/store/activity`，`POST /api/store/<集合>`（`op`、`id`、`card_id`、`expected_revision`、`fields`、`actor`）。
 - 旧的直接读写方式暂时保留，由 #36/#37/#38 分批迁到 Store。迁移完成前，旧写法不递增 revision（但会保留它）。
 - 下一步和卡点从卡片的步骤图计算。Store 首次读取旧卡片时优先保留已有步骤图，以旧列表补缺，并移除存储中的列表字段。旧版卡片更新接口仍接受列表输入，通过步骤图保存变更。
+- 迁移期文档访问（#37）：日程、导入、微信落地、手动同步模块经 `Store.edit(projects=, schedules=, candidates=)` 持锁读-改-写（返回 `Workspace`，用 `save_*` 提交），只读用 `read_projects_doc / read_schedule_items / read_candidate_rows / read_categories`；复合写入经 `write_steps`，可夹带日程请求账本等本批之外的文件并在失败时补偿。这一节不递增 revision、不写卡片动态，随 #39 与去 Google 收缩。模块用 `local_schedules.workspace_store()` 取 Store，路径取自模块当前可见的常量，测试替换路径常量即可生效。
 
 ### 4.6 派单运行时
 

@@ -444,6 +444,59 @@ class StoreApiTests(unittest.TestCase):
             sse.close()
             ws.close()
 
+    def test_card_context_and_attachment_binding(self):
+        import tempfile
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from store import Actor, NotFound, Store
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(state_dir=Path(tmp))
+            card, _ = store.create_card({"name": "上下文卡", "goal": "测试上下文"}, Actor())
+            step, _ = store.create_step(card["id"], {"text": "第一步"}, Actor())
+
+            ctx = store.get_card_context(card["id"])
+            self.assertEqual(ctx["id"], card["id"])
+            self.assertEqual(len(ctx["steps"]), 1)
+            self.assertEqual(ctx["steps"][0]["id"], step["id"])
+            self.assertEqual(ctx["attachments"], [])
+            self.assertEqual(ctx["workspace_dir"], "")
+            self.assertFalse(ctx["local_card_only"])
+            self.assertEqual(len(store.list_card_contexts()), 1)
+            self.assertIn("updated_at", store.get_board_meta())
+
+            with self.assertRaises(NotFound):
+                store.get_card_context("MISSING")
+
+            changed, entry, applied_ws = store.bind_card_attachments(
+                card["id"],
+                ["/tmp/a.pdf"],
+                actor=Actor(kind="user", source="test"),
+                workspace_dir="/tmp",
+                dedupe_keys={"/tmp/a.pdf": "att-1"},
+            )
+            self.assertTrue(changed)
+            self.assertEqual(applied_ws, "/tmp")
+            self.assertEqual(entry["card_id"], card["id"])
+            ctx2 = store.get_card_context(card["id"])
+            self.assertEqual(ctx2["attachments"], ["/tmp/a.pdf"])
+            self.assertEqual(ctx2["workspace_dir"], "/tmp")
+            self.assertEqual(ctx2["revision"], 2)
+
+            # Duplicate bind is a no-op.
+            changed_dup, _, ws_dup = store.bind_card_attachments(
+                card["id"], ["/tmp/a.pdf"], actor=Actor(kind="user", source="test"), workspace_dir="/other",
+            )
+            self.assertFalse(changed_dup)
+            self.assertEqual(ws_dup, "")
+
+            unbound = store.unbind_card_attachments(
+                {card["id"]: ["/tmp/a.pdf"]}, actor=Actor(kind="system", source="test"),
+            )
+            self.assertEqual(unbound, [card["id"]])
+            ctx3 = store.get_card_context(card["id"])
+            self.assertEqual(ctx3["attachments"], [])
+            self.assertEqual(ctx3["revision"], 3)
+
 
 def main() -> int:
     global BASE, CSRF, PORT, CARD_FILE

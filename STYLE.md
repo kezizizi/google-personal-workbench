@@ -1,5 +1,7 @@
 # STYLE.md · 个人工作台前端风格规范
 
+设计体系基准：https://claude.ai/artifact/S4rUMtP3834wgbErhe9R4h
+
 > 这份文档是**所有在本仓库改前端的 Agent 的共识基准**，描述当前 React 前端（`src/`）已经落地的取值与写法。写新组件前先查这里，照抄 token 与组件，不要另起一套。
 >
 > 权威实现：[`src/index.css`](src/index.css) 的 `:root`（唯一 token 层：颜色、圆角、投影、字号、层级、骨架尺寸）、[`tailwind.config.cjs`](tailwind.config.cjs)（token → 工具类映射，且**只暴露设计体系里的档位**）、[`src/components/ui/`](src/components/ui/)（基础控件，每个控件一个文件，统一从 `@/components/ui` 引用）。

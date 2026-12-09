@@ -6,7 +6,6 @@ import hashlib
 import json
 
 from config import (
-    PROJECTS_JSON,
     STATE_LOCK,
     get_gcalendar_bin,
     google_tasks_available,
@@ -16,27 +15,24 @@ from config import (
 )
 from google_sync import fetch_google_data, project_google_schedule_write, sync_source_back_async
 from google_card_sync import stage_card_source_write
-from storage import atomic_write_json, get_categories, load_json
+from storage import atomic_write_json
 from action_graph import initialize_card_graph
 from google_oauth import linked as google_oauth_linked
 from import_sources import (
     GoogleProgressSyncError,
     IMPORT_CANDIDATE_FIELDS,
-    IMPORT_CANDIDATE_LOCK,
     apply_import_source_progress,
-    import_candidate_path,
     import_remote_options,
     import_source_matches,
     import_source_progress_path,
-    load_import_candidates,
     load_import_source_progress,
     sync_import_progress_notes,
 )
 from local_schedules import (
     SCHEDULE_CREATE_LOCK,
     _upsert_local_schedule,
-    _write_project_state,
     load_local_schedules,
+    workspace_store,
     load_schedule_requests,
     normalize_local_schedule,
     save_schedule_requests,
@@ -63,7 +59,7 @@ class ImportScheduleResponse:
 def update_candidate_source(source, fields):
     kind = source["kind"]
     if source["local"]:
-        doc = load_json(PROJECTS_JSON)
+        doc = workspace_store().read_projects_doc()
         bound = next((card["id"] for card in doc.get("projects", [])
                       if (card.get("linked_source") or {}).get("item_id") == source["id"]), "")
         status, result = _upsert_local_schedule({
@@ -203,8 +199,8 @@ def reconcile_import_schedule(row):
 
 
 def apply_import_card(row, operation, ongoing):
-    with STATE_LOCK:
-        doc = load_json(PROJECTS_JSON)
+    with workspace_store().edit(projects=True) as ws:
+        doc = ws.projects
         projects = doc.setdefault("projects", [])
         if ongoing:
             pid = "CARD-" + hashlib.sha256(operation.encode()).hexdigest()[:16]
@@ -216,7 +212,7 @@ def apply_import_card(row, operation, ongoing):
                          "provenance": "持续推进", "linked_source": None}
                 initialize_card_graph(saved)
                 projects.insert(0, saved)
-                _write_project_state(doc)
+                ws.save_projects()
             return {"id": pid, "kind": "ongoing", "snapshot": json.dumps(saved, sort_keys=True)}
         saved = next((card for card in projects if card["id"] == row["target_project_id"]
                       and card.get("status") not in {"done", "archived", "deprecated"}), None)
@@ -231,7 +227,7 @@ def apply_import_card(row, operation, ongoing):
             progress.append(line)
             if uses_google_oauth() or google_oauth_linked():
                 stage_card_source_write(saved, before)
-            _write_project_state(doc)
+            ws.save_projects()
         result = {"id": saved["id"], "kind": "append", **operations[operation]}
     if isinstance(saved.get("linked_source"), dict) and (
             not uses_google_oauth() or saved["linked_source"].get("pending_fields")):
@@ -240,8 +236,8 @@ def apply_import_card(row, operation, ongoing):
 
 
 def change_import_candidate(candidate_id, action, edits, *, automatic=False, revision=None):
-    with IMPORT_CANDIDATE_LOCK:
-        rows = load_import_candidates()
+    with workspace_store().edit(candidates=True) as ws:
+        rows = ws.candidates
         row = rows.get(candidate_id)
         if not row:
             raise ValueError("找不到候选卡")
@@ -289,7 +285,7 @@ def change_import_candidate(candidate_id, action, edits, *, automatic=False, rev
                 withdraw_import_candidate(row, edits.get("confirmed") is True)
             except ValueError:
                 if row.get("withdraw_pending"):
-                    atomic_write_json(import_candidate_path(), rows)
+                    ws.save_candidates()
                 raise
             row.setdefault("history", []).append({
                 "action": "withdraw", "result": {key: value for key, value in row["result"].items()
@@ -334,7 +330,7 @@ def change_import_candidate(candidate_id, action, edits, *, automatic=False, rev
                 if (action == "ongoing") != (row["mode"] == "ongoing"):
                     raise ValueError("请先由用户选择持续推进")
                 if action != "append":
-                    categories = get_categories(load_json(PROJECTS_JSON))
+                    categories = workspace_store().read_categories()
                     if row["category"] not in {category["id"] for category in categories}:
                         if automatic:
                             raise ValueError("工作台分类待确认")
@@ -355,7 +351,7 @@ def change_import_candidate(candidate_id, action, edits, *, automatic=False, rev
                         row["duplicate_resolution"] = {"choice": choice, "source": chosen_source}
                 row["applying"] = True
                 row["applying_action"] = action
-                atomic_write_json(import_candidate_path(), rows)
+                ws.save_candidates()
                 try:
                     resolution = row.get("duplicate_resolution")
                     if resolution:
@@ -381,7 +377,7 @@ def change_import_candidate(candidate_id, action, edits, *, automatic=False, rev
                     row.pop("applying", None)
                     row.pop("applying_action", None)
                     row.pop("duplicate_resolution", None)
-                    atomic_write_json(import_candidate_path(), rows)
+                    ws.save_candidates()
                     raise
                 row["result"] = result
                 row["state"] = "applied"
@@ -394,7 +390,7 @@ def change_import_candidate(candidate_id, action, edits, *, automatic=False, rev
         else:
             raise ValueError("当前状态不支持该操作")
         row["revision"] += 1
-        atomic_write_json(import_candidate_path(), rows)
+        ws.save_candidates()
         return row
 
 
@@ -417,11 +413,10 @@ def withdraw_import_candidate(row, confirmed):
             if record.get("sync_state") == "remote_unknown":
                 raise ValueError("请先核对 Google 写入结果")
             item_id = record.get("item_id") or item_id
-            with STATE_LOCK:
-                doc = load_json(PROJECTS_JSON)
-                if any((card.get("linked_source") or {}).get("item_id") == item_id
-                       for card in doc.get("projects", [])):
-                    raise ValueError("请先取消上板")
+            doc = workspace_store().read_projects_doc()
+            if any((card.get("linked_source") or {}).get("item_id") == item_id
+                   for card in doc.get("projects", [])):
+                raise ValueError("请先取消上板")
             if record.get("item_id"):
                 if not confirmed:
                     raise ValueError("请确认撤回会移除本次创建的 Google 事项")
@@ -437,8 +432,8 @@ def withdraw_import_candidate(row, confirmed):
                 if status != 200:
                     raise ValueError(response["error"])
         return
-    with STATE_LOCK:
-        doc = load_json(PROJECTS_JSON)
+    with workspace_store().edit(projects=True) as ws:
+        doc = ws.projects
         projects = doc.get("projects", [])
         source_progress = result.get("source_kind")
         card = next((project for project in projects if
@@ -475,7 +470,7 @@ def withdraw_import_candidate(row, confirmed):
         if card:
             if kind == "append" and not source_progress and (uses_google_oauth() or google_oauth_linked()):
                 stage_card_source_write(card, before)
-            _write_project_state(doc)
+            ws.save_projects()
         if source_progress:
             if entries.pop(row["operation"], None) is not None:
                 atomic_write_json(import_source_progress_path(), entries)
