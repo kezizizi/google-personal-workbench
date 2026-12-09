@@ -104,7 +104,8 @@ export const api = {
   undoWatermark: (body: { end: string; run_id: string }, signal?: AbortSignal) => apiPost<{ end: string | null }>("/api/wechat/collect/undo-watermark", body, signal),
   startCollection: (body: { mode: "since_last"; no_advance: boolean }, signal?: AbortSignal) => apiPost<Job<Collection>>("/api/wechat/collect/start", body, signal),
   wechatLogs: (signal?: AbortSignal) => apiGet<{ logs: Log[] }>("/api/wechat/recent-logs", signal),
-  saveCategory: (body: { action: "create" | "rename"; id?: string; name: string; icon: string; color: string } | { action: "delete"; id: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/categories/upsert", body, signal),
+  categoryUsage: (id: string, signal?: AbortSignal) => apiGet<{ usage: { cards: number; entries: number } }>(`/api/store/categories?id=${encodeURIComponent(id)}&usage=1`, signal),
+  saveCategory: (body: { action: "create" | "rename"; id?: string; name: string; icon: string; color: string } | { action: "delete"; id: string; delete_entries?: boolean }, signal?: AbortSignal) => apiPost<ApiResult>("/api/categories/upsert", body, signal),
   saveLocalSchedule: (body: ScheduleValues & { action: "create" | "update"; id: string; bound_project_id?: string; notes?: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/local-schedules/upsert", body, signal),
   inbox: (state: "pending" | "handled", type = "", signal?: AbortSignal) => apiGet<{ types: InboxTypeCount[]; items: InboxItem[] }>(
     `/api/inbox?state=${state}${type ? `&type=${encodeURIComponent(type)}` : ""}`, signal),

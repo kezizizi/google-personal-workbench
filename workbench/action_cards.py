@@ -82,7 +82,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
             lp_val = str(body.get("local_file_path") or ws_dir).strip()
             new_item = {
                 "id": pid,
-                "category": body.get("category") or "workbench",
+                "category": str(body.get("category") or ""),
                 "name": (body.get("name") or "未命名事务").strip(),
                 "status": body.get("status") or "in_progress",
                 "background": (body.get("background") or "").strip(),
@@ -139,8 +139,8 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                         req_status = "needs_verification"
                         coerced_to_verify = True
                     target["status"] = req_status
-                if "category" in body and body["category"]:
-                    target["category"] = body["category"]
+                if body.get("category") is not None:  # 空字符串 = 未分类
+                    target["category"] = str(body["category"])
                 if "background" in body and body["background"] is not None:
                     target["background"] = str(body["background"]).strip()
                 if "goal" in body and body["goal"] is not None:

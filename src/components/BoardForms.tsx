@@ -2,6 +2,7 @@ import { useState } from "react";
 import { X } from "lucide-react";
 import { api } from "@/lib/api";
 import { CATEGORY_COLORS, CATEGORY_ICONS } from "@/lib/icons";
+import { CategoryDeleteDialog } from "./CategoryDeleteDialog";
 import { cardStates, scheduleDateTime, type Category } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import { Button, Input, Select, Textarea, DatePicker, TimePicker, Tabs, useToast } from "@/components/ui";
@@ -75,7 +76,7 @@ export function NewCardForm({ categories, initial, done }: { categories: Categor
     <Field label="行动卡标题"><Input autoFocus required value={name} placeholder="输入简明事务名称" onChange={event => setName(event.target.value)} /></Field>
     <div className="grid gap-2 sm:grid-cols-2">
       <Field label="分类"><Select value={category} onChange={event => setCategory(event.target.value)}>
-        {!categories.length && <option value="">默认分类</option>}{categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        {!categories.length && <option value="">未分类</option>}{categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </Select></Field>
       <Field label="状态"><Select value={status} onChange={event => setStatus(event.target.value)}>
         {Object.entries(cardStates).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -94,7 +95,7 @@ export function CategoryForm({ categories, done }: { categories: Category[]; don
   const [selected, setSelected] = useState("");
   const [icon, setIcon] = useState("leaf");
   const [color, setColor] = useState("sage");
-  const [confirm, setConfirm] = useState(false);
+  const [removing, setRemoving] = useState(false);
   return <form className="grid gap-3" onSubmit={event => {
     event.preventDefault();
     void action.run(async () => {
@@ -106,7 +107,6 @@ export function CategoryForm({ categories, done }: { categories: Category[]; don
     <Field label="分类"><Select value={selected} onChange={event => {
       const next = categories.find(item => item.id === event.target.value);
       setSelected(event.target.value);
-      setConfirm(false);
       setName(next?.name || "");
       setIcon(next?.icon || "leaf");
       setColor(next?.color || "sage");
@@ -143,14 +143,12 @@ export function CategoryForm({ categories, done }: { categories: Category[]; don
       </div>
     </Field>
     {action.error && <Notice error>{action.error}</Notice>}
-    {confirm && <Notice>确定移除此分类？卡片保留并由工作台重新归类。</Notice>}
     <div className="flex justify-end gap-2">
-      {selected && <Button variant="ghost" disabled={action.busy} onClick={() => {
-        if (!confirm) { setConfirm(true); return; }
-        void action.run(async () => { await api.saveCategory({ action: "delete", id: selected }); toast("分类已删除"); await done(); });
-      }}>{confirm ? "确认删除分类" : "删除分类"}</Button>}
+      {selected && <Button variant="ghost" disabled={action.busy} onClick={() => setRemoving(true)}>删除分类</Button>}
       <Button type="submit" disabled={action.busy || !name.trim()}>{action.busy ? "保存中…" : selected ? "保存分类" : "添加分类"}</Button>
     </div>
+    {removing && <CategoryDeleteDialog category={categories.find(item => item.id === selected) || { id: selected, name }}
+      close={() => setRemoving(false)} deleted={async () => { setRemoving(false); await done(); }} />}
   </form>;
 }
 

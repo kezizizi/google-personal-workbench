@@ -13,16 +13,17 @@ from local_schedules import (
     schedule_local_id,
     workspace_store,
 )
-from storage import get_categories
 
 
 class ScheduleRoutes:
     def handle_category_upsert(self, body: Dict[str, Any]) -> None:
         action = body.get("action", "create")
-        items = previous_items = None
+        if action == "delete":
+            self._delete_category(str(body.get("id") or "").strip(), body.get("delete_entries") is True)
+            return
         with workspace_store().edit(projects=True, schedules=True) as ws:
             doc = ws.projects
-            cats = [dict(c) for c in get_categories(doc)]
+            cats = [dict(c) for c in doc.get("categories") or []]
             cid = (body.get("id") or "").strip()
 
             if action == "create":
@@ -52,32 +53,31 @@ class ScheduleRoutes:
                     target["icon"] = (body.get("icon") or "").strip()[:32]
                 if "color" in body:
                     target["color"] = (body.get("color") or "").strip()[:32]
-            elif action == "delete":
-                if len(cats) <= 1:
-                    self.send_json(400, {"error": "至少保留一个分类"})
-                    return
-                cats = [c for c in cats if c["id"] != cid]
-                fallback_cid = "workbench" if any(c["id"] == "workbench" for c in cats) else cats[0]["id"]
-                for p in doc.get("projects", []):
-                    if p.get("category") == cid:
-                        p["category"] = fallback_cid
-                previous_items = ws.schedules
-                if any(item.get("category") == cid for item in previous_items):
-                    items = [dict(item, category=fallback_cid) if item.get("category") == cid else item
-                             for item in previous_items]
             else:
                 self.send_json(400, {"error": f"Unsupported action: {action}"})
                 return
 
             doc["categories"] = cats
             doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-            if items is not None:
-                ws.schedules = items
-                ws.save_schedules_and_projects()
-            else:
-                ws.save_projects()
+            ws.save_projects()
 
+        if action == "create":
+            workspace_store().forget_deleted_category_name(str(body.get("name") or "").strip())
         self.send_json(200, {"ok": True, "categories": cats})
+
+    def _delete_category(self, category_id: str, delete_entries: bool = False) -> None:
+        """删除分类：其下卡片和日程转入“未分类”，全部在 Store 的一个事务里（ADR-0030）。"""
+        from store import Actor, StoreError
+        from store_routes import store_runtime
+        store = store_runtime(self.server)
+        try:
+            current = store.get_category(category_id)
+            store.delete_category(category_id, current["revision"], Actor(kind="user", source="ui"),
+                                 delete_entries=delete_entries)
+        except StoreError as exc:
+            self.send_json(exc.status, exc.payload())
+            return
+        self.send_json(200, {"ok": True, "categories": store.list_categories()})
 
     def handle_schedule_create(self, body: Dict[str, Any]) -> None:
         client_key = str(body.get("client_key") or "").strip()[:100]

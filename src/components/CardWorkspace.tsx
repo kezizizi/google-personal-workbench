@@ -148,7 +148,8 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
         {Object.entries(cardStates).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </Select></Field>
       <Field label="分类" icon={<FolderKanban className="size-3.5 text-primary/80" />}><Select value={values.category} onChange={event => set("category", event.target.value)}>
-        {!overview.categories.some(category => category.id === values.category) && <option value={values.category}>{values.category || "默认分类"}</option>}
+        <option value="">未分类</option>
+        {values.category && !overview.categories.some(category => category.id === values.category) && <option value={values.category}>{values.category}</option>}
         {overview.categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}
       </Select></Field>
     </div>

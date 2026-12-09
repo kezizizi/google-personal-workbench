@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from action_graph import read_card_graph, store_card_graph
+from config import DEFAULT_CATEGORIES
 from store_db import Database, StoreDataError, file_stamp
 
 LOGGER = logging.getLogger("workbench.store")
@@ -189,12 +190,13 @@ def prepare(database: Database, state_dir: Path, backup_root: Path, moment: dt.d
 def _write_legacy(database: Database, legacy: Dict[str, Any], moment: dt.datetime) -> None:
     projects = legacy["projects"]
     has_categories = isinstance(projects.get("categories"), list) and bool(projects["categories"])
-    expected = (len(projects.get("projects", [])), len(projects["categories"]) if has_categories else 0,
+    expected = (len(projects.get("projects", [])), len(projects["categories"]) if has_categories else len(DEFAULT_CATEGORIES),
                 len(legacy["schedules"]), len(legacy["candidates"]))
-    # 旧文档没有自定义分类时，旧版读出来是内置默认分类；所以这里清掉全新库里预置的起步分类，保持原语义。
+    # 旧文档没有自定义分类时，旧版读出来是内置默认分类；所以这里用内置默认分类替换全新库里预置的起步分类，保持原语义
+    # （Store 不再在分类为空时自动补默认分类：用户删光分类后就是空的，ADR-0030）。
     database.save_documents(projects=projects or None, schedules=legacy["schedules"],
                             candidates=legacy["candidates"], assign_revisions=False,
-                            categories=[] if projects and not has_categories else None)
+                            categories=[dict(cat) for cat in DEFAULT_CATEGORIES] if projects and not has_categories else None)
     for entry in legacy["activity"]:
         database.append_activity(entry)
     cards = database.load_cards()

@@ -6,7 +6,7 @@ const fieldNames: Record<string, string> = {
   progress: "进展", due_at: "截止日期", next_actions: "下一步", blockers: "卡点",
 };
 const sourceNames: Record<string, string> = {
-  inbox: "收件箱", "projects/upsert": "行动卡页面", assistant: "内置助手", api: "接口", ui: "界面", mcp: "助手回写",
+  inbox: "收件箱", "projects/upsert": "行动卡页面", assistant: "内置助手", api: "接口", ui: "界面", mcp: "助手回写", "category-delete": "删除分类",
 };
 const stepFieldNames: Record<string, string> = { text: "内容", status: "状态", blocker: "卡点", owner: "负责人" };
 
@@ -29,6 +29,12 @@ function what(entry: ActivityEntry): Pick<ActivityView, "what" | "reason"> {
   if (entity === "card") {
     if (action === "created") return { what: "创建了行动卡" };
     if (action === "deleted") return { what: "删除了行动卡" };
+    if (action === "category_deleted") {
+      const gone = entry.entries_deleted;
+      const name = text(entry.category_name) ? `「${text(entry.category_name)}」` : "";
+      const removed = typeof gone === "number" && gone ? `${entry.moved === false ? "" : "；"}移除了 ${gone} 条关联日程` : "";
+      return { what: entry.moved === false ? `分类${name}已删除，${removed}` : `分类${name}已删除，转入未分类${removed}` };
+    }
     if (entry.verification_id) return { what: `核验通过并应用：${entry.summary || changed(entry, fieldNames) || "助手的回写"}` };
     const fields = changed(entry, fieldNames);
     const status = entry.changes.status;

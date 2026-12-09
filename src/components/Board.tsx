@@ -57,7 +57,7 @@ function tiltProps(disabled?: boolean) {
 export function Board({ overview, pins, ordering, ongoingOrdering, category, status, query, open, newCard, pin, unpin, complete, activeDrag, beginDrag }: BoardProps) {
   const projects = overview.projects.filter(card => {
     const matches = category === "@done" ? closed(card) :
-      !closed(card) && (category === "@all" || card.category === category);
+      !closed(card) && (category === "@all" || (category === "@none" ? !overview.categories.some(item => item.id === card.category) : card.category === category));
     return matches && (!status || card.status === status) && [card.name, card.goal, card.background, ...(card.completed || []), ...(card.owners || []), ...(card.next_actions || [])]
       .filter(Boolean).join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
   });
@@ -130,7 +130,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
             </div>
             {blocker && <div className="flex items-center gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger"><CircleAlert className="size-4 shrink-0" />卡点 · {blocker}</div>}
             <div className="flex flex-wrap items-center gap-2">
-              <Badge><CategoryIcon icon={cat?.icon} categoryId={cat?.id || card.category} className="size-3" />{cat?.name || card.category}</Badge>
+              <Badge><CategoryIcon icon={cat?.icon} categoryId={cat?.id || card.category} className="size-3" />{cat?.name || "未分类"}</Badge>
               {!!card.completed?.length && <span className="text-xs tabular-nums text-muted-foreground">进展 {card.completed.length} 条</span>}
               {!!card.attachments?.length && <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground"><Paperclip className="size-3" />原件 {card.attachments.length} 份</span>}
               <Button className="ml-auto" onClick={() => open(card.id)}>派单 <ArrowRight className="size-4" /></Button>
@@ -175,7 +175,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
             {(card.next_actions?.[0] || card.goal) ? <p className="line-clamp-2 text-sm text-ink-secondary">{card.next_actions?.[0] || card.goal}</p> : null}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <Badge><CategoryIcon icon={cat?.icon} categoryId={cat?.id || card.category} className="size-3" />{cat?.name || card.category}</Badge>
+                <Badge><CategoryIcon icon={cat?.icon} categoryId={cat?.id || card.category} className="size-3" />{cat?.name || "未分类"}</Badge>
                 {!!card.action_graph?.nodes?.length && <span className="inline-flex items-center gap-1 tabular-nums">
                   <GitBranch className="size-3" />已完成 {card.action_graph.nodes.filter(n => n.status === "done").length} · 共 {card.action_graph.nodes.length} 步
                 </span>}
@@ -205,7 +205,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <GripVertical className="size-3.5 shrink-0 cursor-grab text-muted-foreground" aria-hidden="true" />
-              <Badge><CategoryIcon icon={cat?.icon} categoryId={cat?.id || card.category} className="size-3" />{cat?.name || card.category}</Badge>
+              <Badge><CategoryIcon icon={cat?.icon} categoryId={cat?.id || card.category} className="size-3" />{cat?.name || "未分类"}</Badge>
             </div>
             <div className="flex items-center gap-1">
               <Status value={card.status} />

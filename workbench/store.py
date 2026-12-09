@@ -22,7 +22,7 @@ import sqlite3
 import threading
 import uuid
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
@@ -50,7 +50,6 @@ from config import BACKUPS_DIR, STATE_DIR, STATE_LOCK, STORE_DB, effective_time_
 from candidate_landing import LANDING_ACTIONS, landing_defaults
 from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK
 from local_schedules import CompoundStateWriteError, _write_state_steps, normalize_local_schedule
-from storage import get_categories
 from store_db import DB_NAME, Change, Database, StoreDataError, forget, get_database
 
 ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate", "verification")
@@ -325,6 +324,12 @@ def _relation_view(card_id: str, edge: Dict[str, Any]) -> Dict[str, Any]:
             "style": edge["style"], "label": edge.get("label", ""), "revision": _revision(edge)}
 
 
+def get_categories(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """文档里的分类列表；可以为空（用户删光分类后，所有事项都是“未分类”）。"""
+    cats = doc.get("categories")
+    return cats if isinstance(cats, list) else []
+
+
 def _category_view(raw: Dict[str, Any]) -> Dict[str, Any]:
     view = {"id": raw["id"], "name": str(raw.get("name") or ""), "color": str(raw.get("color") or ""),
             "revision": _revision(raw)}
@@ -548,7 +553,7 @@ class Store:
             elif field == "status":
                 clean[field] = _choice(value, CARD_STATUSES, "状态")
             elif field == "category":
-                clean[field] = _choice(value, {cat.get("id") for cat in categories}, "分类")
+                clean[field] = _choice(value, {"", *(cat.get("id") for cat in categories)}, "分类")
             elif field == "name":
                 clean[field] = _text(value, "名称", limit=_SHORT_LIMIT)
                 if not clean[field]:
@@ -560,7 +565,7 @@ class Store:
     def _new_card(self, doc: Dict[str, Any], clean: Dict[str, Any], now: str) -> Dict[str, Any]:
         """按已校验的字段造一张新卡并放进 `doc`（不提交）；只能在持有 STATE_LOCK 时调用。"""
         categories = get_categories(doc)
-        card = {"id": f"CARD-{uuid.uuid4().hex[:10]}", "category": categories[0]["id"], "status": "in_progress",
+        card = {"id": f"CARD-{uuid.uuid4().hex[:10]}", "category": categories[0]["id"] if categories else "", "status": "in_progress",
                 "background": "", "goal": "", "completed": [],
                 "created_at": now}
         card.update({_CARD_MAP[field]: value for field, value in clean.items()})
@@ -812,7 +817,7 @@ class Store:
         return [_category_view(cat) for cat in self._categories()]
 
     def _categories(self) -> List[Dict[str, Any]]:
-        return get_categories({"categories": self._db.load_categories()})
+        return self._db.load_categories()
 
     def get_category(self, category_id: str) -> Dict[str, Any]:
         found = next((cat for cat in self.list_categories() if cat["id"] == category_id), None)
@@ -833,7 +838,7 @@ class Store:
         return clean
 
     def _write_category(self, category_id, fields, expected_revision, actor, *, op):
-        clean = self._clean_category_fields(fields) if op != "delete" else {}
+        clean = self._clean_category_fields(fields)
         with STATE_LOCK:
             doc = self._db.load_projects_doc()
             categories = [dict(cat) for cat in get_categories(doc)]
@@ -853,22 +858,112 @@ class Store:
                 raise InvalidInput("分类已存在")
             if op == "update":
                 target.update(clean, revision=_revision(target) + 1)
-            if op == "delete":
-                if len(categories) <= 1:
-                    raise InUse("至少保留一个分类")
-                used = any(card.get("category") == category_id for card in doc["projects"] if isinstance(card, dict))
-                used = used or any(item.get("category") == category_id for item in self._db.load_schedules())
-                if used:
-                    raise InUse("分类仍被卡片或日程使用，请先改分类")
-                categories = [cat for cat in categories if cat is not target]
             doc["categories"] = categories
             doc["updated_at"] = self._now()
-            after = None if op == "delete" else _category_view(target)
+            after = _category_view(target)
             entry = self._commit(projects=doc, entity="category", record_id=category_id,
-                                 card_id=None, action={"create": "created", "update": "updated",
-                                                       "delete": "deleted"}[op],
+                                 card_id=None, action={"create": "created", "update": "updated"}[op],
                                  before=before, after=after, actor=actor)
+            if op == "create":
+                self.forget_deleted_category_name(clean["name"])
         return after, entry
+
+    # 被用户删除的分类名：Google 导入据此不再重建（ADR-0030）。
+    _DELETED_NAMES_KEY = "deleted_category_names"
+
+    def deleted_category_names(self) -> List[str]:
+        names = self._db.meta(self._DELETED_NAMES_KEY, [])
+        return [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
+
+    def forget_deleted_category_name(self, name: str) -> None:
+        names = self.deleted_category_names()
+        if name in names:
+            self._db.set_meta(self._DELETED_NAMES_KEY, [item for item in names if item != name])
+
+    def category_usage(self, category_id: str) -> Dict[str, int]:
+        """删除前的统计：这个分类下的卡片数与日程数（日程按条目，不展开重复）。"""
+        self.get_category(category_id)
+        return self._db.category_usage(category_id)
+
+    def _delete_category(self, category_id, expected_revision, actor, delete_entries=False):
+        """删除分类（ADR-0030）：同一事务里，其下卡片转入“未分类”（category 置空）；
+        日程默认也转入“未分类”，`delete_entries=True` 时改为整条删除（重复日程整个系列、
+        行动卡与它们的关联一并移除）。再删分类记录；任何一步失败整体回滚、不发事件。"""
+        moved_by = replace(actor, source="category-delete")
+        with STATE_LOCK:
+            doc = self._db.load_projects_doc()
+            categories = [dict(cat) for cat in get_categories(doc)]
+            target = next((cat for cat in categories if cat.get("id") == category_id), None)
+            _expect("category", category_id, expected_revision, target, _category_view)
+            before = _category_view(target)
+            now = self._now()
+            schedules = self._db.load_schedules()
+            in_category = [item for item in schedules if item.get("category") == category_id]
+            gone = {item["id"] for item in in_category} if delete_entries else set()
+            removed_by_card: Dict[str, int] = {}
+            for item in in_category if delete_entries else ():
+                if item.get("card_id"):
+                    removed_by_card[item["card_id"]] = removed_by_card.get(item["card_id"], 0) + 1
+            touched: Dict[str, Dict[str, Any]] = {}
+            for card in doc["projects"]:
+                if not isinstance(card, dict):
+                    continue
+                source = card.get("linked_source")
+                linked = isinstance(source, dict) and source.get("local") and source.get("item_id") in gone
+                moved = card.get("category") == category_id
+                if not (moved or linked or card.get("id") in removed_by_card):
+                    continue
+                touched[card["id"]] = _card_view(card)
+                if linked:
+                    card["linked_source"] = None
+                    removed_by_card[card["id"]] = removed_by_card.get(card["id"], 0) + 1
+                if moved:
+                    card["category"] = ""
+                if moved or linked:
+                    card.update(revision=_revision(card) + 1, updated_at=now)
+            entries_before: Dict[str, Dict[str, Any]] = {}
+            if delete_entries:
+                for item in in_category:
+                    entries_before[item["id"]] = _entry_view(item)
+                schedules = [item for item in schedules if item["id"] not in gone]
+            else:
+                for item in in_category:
+                    entries_before[item["id"]] = _entry_view(item)
+                    item.update(category="", revision=_revision(item) + 1, updated_at=now)
+            doc["categories"] = [cat for cat in categories if cat is not target]
+            doc["updated_at"] = now
+            rows: List[Dict[str, Any]] = [self._entry(
+                entity="category", record_id=category_id, card_id=None, action="deleted", before=before,
+                after=None, actor=actor,
+                extra={"moved_cards": sum(1 for card in touched.values() if card["category"] == category_id),
+                       "entries": len(entries_before), "with_entries": bool(delete_entries)})]
+            for card in doc["projects"]:
+                if card.get("id") in touched:
+                    extra = {"category_name": before["name"], "moved": touched[card["id"]]["category"] == category_id}
+                    if removed_by_card.get(card["id"]):
+                        extra["entries_deleted"] = removed_by_card[card["id"]]
+                    rows.append(self._entry(entity="card", record_id=card["id"], card_id=card["id"],
+                                            action="category_deleted", before=touched[card["id"]],
+                                            after=_card_view(card), actor=moved_by, extra=extra))
+            if delete_entries:
+                for item_id, item_before in entries_before.items():
+                    rows.append(self._entry(entity="calendar_entry", record_id=item_id,
+                                            card_id=item_before.get("card_id") or None, action="deleted",
+                                            before=item_before, after=None, actor=moved_by))
+            else:
+                for item in in_category:
+                    rows.append(self._entry(entity="calendar_entry", record_id=item["id"], card_id=None,
+                                            action="updated", before=entries_before[item["id"]],
+                                            after=_entry_view(item), actor=moved_by))
+
+            def build(_changes):
+                names = self.deleted_category_names()
+                if before["name"] not in names:
+                    self._db.set_meta(self._DELETED_NAMES_KEY, [*names, before["name"]])
+                return rows
+
+            self._apply(doc, schedules if in_category else None, None, (), build, assign_revisions=False)
+        return None, rows[0]
 
     def create_category(self, fields: Any, actor: Actor):
         return self._write_category(None, fields, None, actor, op="create")
@@ -876,8 +971,9 @@ class Store:
     def update_category(self, category_id: str, fields: Any, expected_revision: Any, actor: Actor):
         return self._write_category(category_id, fields, expected_revision, actor, op="update")
 
-    def delete_category(self, category_id: str, expected_revision: Any, actor: Actor):
-        return self._write_category(category_id, None, expected_revision, actor, op="delete")
+    def delete_category(self, category_id: str, expected_revision: Any, actor: Actor, *, delete_entries: bool = False):
+        """删除分类。默认其下卡片和日程转入“未分类”；`delete_entries=True` 时日程改为永久删除（卡片仍只转入未分类）。"""
+        return self._delete_category(category_id, expected_revision, actor, delete_entries)
 
     # ------------------------------------------------------------ 日程
 

@@ -28,6 +28,14 @@ _Avoid_: Storage layer, repository, database helper
 The user-confirmed conditions under which an Action Card or a Dispatch counts as done.
 _Avoid_: Acceptance notes, definition of done
 
+**Category** (分类):
+A named, colored group that organises Action Cards on the board and is the calendar an entry belongs to; there is no separate calendar object. Deleting a Category never deletes its Action Cards: they become Uncategorized in the same transaction, as do its Calendar Entries unless the user also chooses to delete them.
+_Avoid_: Calendar, folder, tag, label
+
+**Uncategorized** (未分类):
+The state of an Action Card or Calendar Entry that has no Category. It is not a Category record, so it always exists and cannot be renamed or deleted; it is where items land when their Category is deleted.
+_Avoid_: Default category, other, inbox
+
 **Calendar Entry** (日程):
 An Event with a time span or a whole day, or a To-do with an optional due date, owned by the workbench and shown on its calendar in the color of its category; categories are the calendars. It may repeat daily, weekly on chosen weekdays, or monthly on a day of the month, and it may be linked to Action Cards without sharing their fields, and it may carry attachments mounted when it was landed from an Import Candidate.
 _Avoid_: Schedule Source, pending schedule, reminder
