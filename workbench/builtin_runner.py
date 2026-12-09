@@ -10,7 +10,10 @@
 - 输入是已经渲染好的派单提示词；本模块不生成简报。
 - 多助手派单（ADR 0022）：必须指定主导助手；主导经工作台工具 start_assignment 启动分工、read_assignments 查询结果。
   分工是同一派单里的另一次运行（Run.role == "assignment"，dispatch_id 同主导），没有启动分工的授权，所以不能嵌套；
-  同一派单同时运行的分工至多 3 个。派单编号（dispatch_id）就是主导运行的编号，目录占用将按它整体持有（见 _on_dispatch_*）。
+  同一派单同时运行的分工至多 3 个。派单编号（dispatch_id）就是主导运行的编号，目录占用按它整体持有（见 _on_dispatch_*）。
+- 同目录排队（#56）：执行目录被另一个派单占用（它有运行中的运行）时，新的派单（或恢复）进入 queued 状态并带位次，
+  占用方整体结束后按先后顺序自动开始；可选隔离工作区（git worktree，仅用户在派单时选择，默认原目录）。
+  排队状态写在运行记录里（SQLite），重启后排队仍在，运行中的会话标为已中断并可一键恢复原生会话。
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ PROMPT_LIMIT = 200_000
 MESSAGE_LIMIT = 8_000
 RESUME_PROMPT = "请从中断的地方继续。"
 ACTIVE_STATES = ("running",)
+STATE_QUEUED = "queued"
 SETTLED_STATES = ("done", "failed", "interrupted")
 MAX_ASSIGNMENTS = 3          # 同一派单同时运行的分工上限
 MAX_WAIT_SECONDS = 20        # read_assignments 单次最长等待，低于工具客户端的 30 秒超时
@@ -56,6 +60,26 @@ _CODEX_FULL_ACCESS = ["--dangerously-bypass-approvals-and-sandbox"]
 
 class RunError(ValueError):
     """请求本身有问题（助手不可用、状态不对）；消息是给用户看的原因。"""
+
+
+def directory_key(path: Any) -> str:
+    """目录占用的比较键：同一个目录的不同写法（大小写、分隔符）得到同一个键。"""
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _git(args: Sequence[str], cwd: Path) -> str:
+    git = shutil.which("git")
+    if not git:
+        raise RunError("没有找到 git，不能使用隔离工作区")
+    try:
+        done = subprocess.run([git, *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=60, **({"creationflags": subprocess.CREATE_NO_WINDOW}
+                                                              if os.name == "nt" else {}))
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RunError(f"git 无法运行：{exc}") from exc
+    if done.returncode:
+        raise RunError("隔离工作区创建失败：" + ((done.stderr or done.stdout).strip()[:300] or "git 报错"))
+    return done.stdout.strip()
 
 
 # ---------------------------------------------------------------- 命令构造（纯函数，便于用假助手核对参数）
@@ -196,6 +220,7 @@ class _Live:
     mcp_file: Optional[Path] = None
     acp: Optional[AgyTurn] = None
     interrupted: bool = False
+    shutting_down: bool = False
     stdin_open: bool = True
     turn_ok: Optional[bool] = None
     last_error: str = ""
@@ -215,6 +240,7 @@ class BuiltinRunner:
         self._changed = threading.Condition(self.lock)  # 运行状态变化（read_assignments 的等待）
         self._live: Dict[str, _Live] = {}
         self._closing = False
+        self._recovering = False
         self._recover()
         global _ACTIVE
         _ACTIVE = self
@@ -239,8 +265,11 @@ class BuiltinRunner:
 
     def start(self, agent: str, card_id: str, workspace_dir: str, prompt: str, *, step_ids: Sequence[str] = (),
               plan_mode: bool = False, model: str = "", effort: str = "", team: Sequence[str] = (),
-              lead_agent: str = "") -> Dict[str, Any]:
-        """启动一次派单。team 多于一位助手时是多助手派单：必须指定主导助手，启动的就是主导。"""
+              lead_agent: str = "", isolate: bool = False) -> Dict[str, Any]:
+        """启动一次派单。team 多于一位助手时是多助手派单：必须指定主导助手，启动的就是主导。
+
+        执行目录被别的派单占用时进入排队（返回的运行 state 为 queued、带 queue_position）；isolate 为真时
+        在 git worktree 里隔离运行（默认原目录运行），隔离目录是新建的，不与任何派单争用。"""
         members = list(dict.fromkeys(canonical_agent_name(name) for name in team))
         if len(members) > 1:
             lead = canonical_agent_name(lead_agent) if lead_agent else ""
@@ -275,14 +304,23 @@ class BuiltinRunner:
         run.update(role=role, team=members, dispatch_id=run["id"])
         with self.lock:
             self._check_open()
+            if isolate:
+                self._isolate(run, workspace)
             self.store.save_run(run)
-            self._on_dispatch_started(run)
-            try:
-                self._begin_turn(run, prompt, resume=False)
-            except RunError as exc:
-                self._finish(run, "failed", error=str(exc))
-                raise
+            self._admit(run, prompt, resume=False)
             return self.get(run["id"])
+
+    def _isolate(self, run: Dict[str, Any], workspace: Path) -> None:
+        """为这次派单建一个 git worktree（分离头，不动任何分支），运行目录换成它里面对应的子目录。"""
+        top = Path(_git(["rev-parse", "--show-toplevel"], workspace))
+        try:
+            relative = workspace.relative_to(top.resolve())
+        except ValueError:
+            relative = Path(".")
+        target = self.data_dir / "runtime" / "worktrees" / run["id"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _git(["worktree", "add", "--detach", str(target)], top)
+        run.update(isolated=True, origin_dir=str(workspace), workspace_dir=str((target / relative).resolve()))
 
     def _new_run(self, agent: str, card_id: str, workspace: str, prompt: str, step_ids: Sequence[str],
                  plan_mode: bool, model: str, effort: str) -> Dict[str, Any]:
@@ -293,7 +331,7 @@ class BuiltinRunner:
                 "native_session_id": "", "turn_index": 0, "pending": [], "awaiting_answer": False, "pid": None,
                 "prompt": prompt, "error": "", "exit_code": None, "created_at": now, "updated_at": now,
                 "finished_at": None, "role": ROLE_SOLO, "team": [agent], "dispatch_id": "", "parent_run_id": "",
-                "instruction": "", "conclusion": ""}
+                "instruction": "", "conclusion": "", "queue_position": 0, "isolated": False}
 
     # ------------------------------------------------------------ 主导分工
 
@@ -414,15 +452,90 @@ class BuiltinRunner:
         except LookupError:
             LOGGER.debug("Card of run %s is gone", run["id"])
 
-    # 目录占用的接口（#56）：目录占用属于整个派单（主导 + 它启动的全部分工），而不是单个运行。
-    # 派单的第一个运行启动时调用 _on_dispatch_started；该派单再没有运行中的运行时调用 _on_dispatch_idle。
-    # 现在只是留好位置，排队与持有目录由 #56 实现。
+    # 目录占用（#56）：属于整个派单（主导 + 它启动的全部分工），不是单个运行。占用不另存一份状态，
+    # 由运行记录推出：某目录上有 state == running 的运行，它所属的派单就占用着该目录。
+
+    def _running_on(self, key: str) -> List[Dict[str, Any]]:
+        return [run for run in self.store.list_runs(states=["running"]) if directory_key(run["workspace_dir"]) == key]
+
+    def _queued_on(self, key: str) -> List[Dict[str, Any]]:
+        rows = [run for run in self.store.list_runs(states=[STATE_QUEUED]) if directory_key(run["workspace_dir"]) == key]
+        return sorted(rows, key=lambda run: (run.get("queued_at") or 0, run["id"]))
+
+    def _admit(self, run: Dict[str, Any], text: str, *, resume: bool) -> None:
+        """开始一轮前先过目录这一关（调用方持有 self.lock，运行已保存）：可以开始就开始，否则排队。"""
+        key = directory_key(run["workspace_dir"])
+        mine = self._dispatch_of(run)
+        owners = {self._dispatch_of(item) for item in self._running_on(key) if item["id"] != run["id"]}
+        waiting = [item for item in self._queued_on(key) if item["id"] != run["id"]]
+        if mine in owners or not (owners or waiting):
+            self._start_now(run, text, resume=resume)
+            return
+        run.update(state=STATE_QUEUED, queued_at=time.time_ns(), queued_text=text, queued_resume=resume,
+                   error="", exit_code=None, finished_at=None, pid=None, awaiting_answer=False)
+        self._touch(run)
+        self.store.save_run(run)
+        self._renumber(key)
+        position = self.store.get_run(run["id"]).get("queue_position", 0)
+        self._record(run, {"kind": "queued", "position": position,
+                           "text": f"执行目录正被另一个派单占用，排在第 {position} 位，前面的结束后自动开始"})
+
+    def _start_now(self, run: Dict[str, Any], text: str, *, resume: bool) -> None:
+        for name in ("queued_at", "queued_text", "queued_resume"):
+            run.pop(name, None)
+        run["queue_position"] = 0
+        if not resume:
+            self._on_dispatch_started(run)
+        try:
+            self._begin_turn(run, text, resume=resume)
+        except RunError as exc:
+            if not resume:
+                self._finish(run, "failed", error=str(exc))
+            else:
+                run["state"] = "interrupted" if run.get("state") == STATE_QUEUED else run["state"]
+                self.store.save_run(run)
+            raise
+
+    def _renumber(self, key: str) -> None:
+        """重排该目录队列的位次并把变化推给浏览器。"""
+        holders = sorted({self._dispatch_of(item) for item in self._running_on(key)})
+        for index, run in enumerate(self._queued_on(key), start=1):
+            holder = holders[0] if holders else ""
+            if run.get("queue_position") != index or run.get("queue_holder") != holder:
+                run.update(queue_position=index, queue_holder=holder)
+                self._touch(run)
+                self.store.save_run(run)
 
     def _on_dispatch_started(self, lead_run: Dict[str, Any]) -> None:
-        """派单开始（尚未启动助手进程）。#56 在这里获取该派单对执行目录的占用，被占用时排队。"""
+        """派单开始（拿到目录、尚未启动助手进程）。占用由运行记录推出，这里只确保它不带排队痕迹。"""
+        lead_run["queue_position"] = 0
+        lead_run.pop("queue_holder", None)
 
     def _on_dispatch_idle(self, dispatch_id: str, card_id: str) -> None:
-        """派单里已经没有运行中的运行。#56 在这里释放目录占用并放行队列里的下一个派单。"""
+        """派单里已经没有运行中的运行：目录释放，放行队列里排第一的派单。"""
+        if self._recovering:
+            return
+        try:
+            key = directory_key(self.store.get_run(dispatch_id)["workspace_dir"])
+        except LookupError:
+            return
+        self._dispatch_next(key)
+
+    def _dispatch_next(self, key: str) -> None:
+        """目录空闲则启动队首（若有）；队首启动失败就继续下一个。"""
+        while not self._closing and not self._running_on(key):
+            queue = self._queued_on(key)
+            if not queue:
+                break
+            head = queue[0]
+            text, resume = head.get("queued_text") or head["prompt"], bool(head.get("queued_resume"))
+            try:
+                self._start_now(head, text, resume=resume)
+            except RunError as exc:
+                LOGGER.warning("Queued run %s cannot start: %s", head["id"], exc)
+                if head["state"] == STATE_QUEUED:  # 恢复型排队启动失败：不再留在队里
+                    self._finish(head, "interrupted", error=str(exc))
+        self._renumber(key)
 
     def _check_open(self) -> None:
         if self._closing:
@@ -490,6 +603,7 @@ class BuiltinRunner:
         live = _Live(process, EventParser(agent), stderr_path, mcp_file, acp)
         self._live[run_id] = live
         run["turn_index"] += 1
+        run.pop("restart_interrupted", None)
         run.update(state="running", pid=process.pid, error="", exit_code=None, finished_at=None,
                    awaiting_answer=False, process_identity=process_identity(process.pid))
         self._touch(run)
@@ -642,6 +756,12 @@ class BuiltinRunner:
                 return
             self._revoke(run)
             if live.interrupted:
+                if live.shutting_down:  # 工作台正常关闭：和崩溃重启一样标为“重启中断”，下次启动后可一键恢复
+                    run["restart_interrupted"] = True
+                    self._record(run, {"kind": "turn_ended", "ok": False, "interrupted": True,
+                                       "text": "工作台关闭，运行被中断"})
+                    self._finish(run, "interrupted", code=code, error="工作台重启")
+                    return
                 self._record(run, {"kind": "turn_ended", "ok": False, "interrupted": True, "text": "已中断"})
                 self._finish(run, "interrupted", code=code, error="")
                 return
@@ -708,6 +828,14 @@ class BuiltinRunner:
         with self.lock:
             live = self._live.get(run_id)
             run = self.store.get_run(run_id)
+            if run["state"] == STATE_QUEUED:  # 取消排队：还没启动过助手，只需离开队伍
+                for name in ("queued_at", "queued_text", "queued_resume"):
+                    run.pop(name, None)
+                run["queue_position"] = 0
+                self._record(run, {"kind": "turn_ended", "ok": False, "interrupted": True, "text": "已取消排队"})
+                self._finish(run, "interrupted", error="已取消排队")
+                self._renumber(directory_key(run["workspace_dir"]))
+                return self.get(run_id)
             if live is None or run["state"] != "running":
                 raise RunError("这次运行没有在进行")
             live.interrupted = True
@@ -741,7 +869,9 @@ class BuiltinRunner:
                 self._touch(run)
                 self.store.save_run(run)
             elif run["state"] in SETTLED_STATES:
-                self._begin_turn(run, text, resume=True)
+                self._admit(run, text, resume=True)
+            elif run["state"] == STATE_QUEUED:
+                raise RunError("这次运行还在排队，开始后再追加，或先取消排队")
             else:
                 raise RunError("这次运行当前不能追加")
             return self.get(run_id)
@@ -752,13 +882,17 @@ class BuiltinRunner:
             run = self.store.get_run(run_id)
             if run["state"] not in SETTLED_STATES or run_id in self._live:
                 raise RunError("只有已结束或被中断的运行可以恢复")
-            self._begin_turn(run, (text or "").strip() or RESUME_PROMPT, resume=True)
+            if not run.get("native_session_id") and not run["turn_index"]:
+                self._admit(run, run["prompt"], resume=False)  # 排队时被取消、从没启动过：按原提示词重新开始
+            else:
+                self._admit(run, (text or "").strip() or RESUME_PROMPT, resume=True)
             return self.get(run_id)
 
     # ------------------------------------------------------------ 重启与关闭
 
     def _recover(self) -> None:
         """工作台重启时仍标为运行中的运行：结束残留进程，标为已中断，等用户一键恢复。"""
+        self._recovering = True  # 先把运行中的全部标好，再统一放行队列，避免边标边启动
         for run in self.store.list_runs(states=list(ACTIVE_STATES)):
             if run.get("pid"):
                 try:
@@ -766,8 +900,14 @@ class BuiltinRunner:
                 except (OSError, ValueError, subprocess.SubprocessError):
                     LOGGER.warning("Cannot stop leftover process of run %s", run["id"])
             self._record(run, {"kind": "turn_ended", "ok": False, "interrupted": True, "text": "工作台重启，运行被中断"})
+            run["restart_interrupted"] = True
             self._finish(run, "interrupted", error="工作台重启")
             self._revoke(run)
+        self._recovering = False
+        with self.lock:
+            keys = {directory_key(run["workspace_dir"]) for run in self.store.list_runs(states=[STATE_QUEUED])}
+            for key in sorted(keys):
+                self._dispatch_next(key)
 
     def shutdown(self) -> None:
         with self.lock:
@@ -777,7 +917,8 @@ class BuiltinRunner:
                 _ACTIVE = None
             live = list(self._live.values())
             for item in live:
-                item.interrupted = True
+                item.interrupted = item.shutting_down = True
+                self._close_stdin(item)
         for item in live:
             try:
                 _stop_process(item.process)
