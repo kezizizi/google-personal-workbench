@@ -50,7 +50,6 @@ from storage import (
     get_categories,
     load_json,
     read_state_text,
-    record_project_deletion,
     render_projects_markdown,
 )
 
@@ -539,7 +538,6 @@ class Store:
             _expect("card", card_id, expected_revision, card, _card_view)
             before = _card_view(card)
             doc["projects"] = [item for item in doc["projects"] if item is not card]
-            record_project_deletion(doc, card_id)
             now = self._now()
             doc["updated_at"] = now
             items = self._load_schedules()
@@ -1075,12 +1073,6 @@ class Store:
 
     # ------------------------------------------------------------ 迁移期文档访问（#37，#39 换底层前）
     #
-    # 日程、导入、微信落地、手动同步这批模块的逻辑依赖旧文档里 Google 同步遗留字段
-    # （remote_primary、pending_push、linked_source 等），这些字段不在上面的领域视图里，
-    # 而且整批代码随 ADR 0021 去 Google 一并删除，所以这里只提供一个窄的、过渡性的文档
-    # 访问面：它不递增 revision，也不追加卡片动态。#39 把底层换成 SQLite 时重新实现这一
-    # 节，调用方无需改动；Google 相关调用方删除后这一节随之收缩。
-    #
     # 读取不加锁（文件整体原子替换，读到的总是完整文档），与旧 load_* 行为一致。
     # `write_*` / `save_*` 假定调用方已持有状态锁（可能是另一批模块的旧代码）；需要锁的
     # 读-改-写一律走 `edit()`。
@@ -1202,7 +1194,7 @@ class Store:
             "workspace_dir": str(raw.get("workspace_dir") or ""),
             "local_file_path": str(raw.get("local_file_path") or ""),
             "attachments": list(raw.get("attachments") or []) if isinstance(raw.get("attachments"), list) else [],
-            **{field: copy.deepcopy(raw[field]) for field in ("owners", "attachment_bindings", "drive_conflicts")
+            **{field: copy.deepcopy(raw[field]) for field in ("owners",)
                if field in raw},
             "local_card_only": bool(raw.get("local_card_only")),
             "linked_source": copy.deepcopy(linked) if isinstance(linked, dict) else None,
@@ -1232,7 +1224,6 @@ class Store:
             doc = self._load_projects()
         return {
             "updated_at": doc.get("updated_at"),
-            "deleted_projects": copy.deepcopy(doc.get("deleted_projects") or {}),
         }
 
     def bind_card_attachments(
@@ -1380,21 +1371,17 @@ class CardWorkspaceEdit:
         return self._calendar_entries
 
     def source_progress(self):
-        return load_import_source_progress(calendar_entries=self.calendar_entries)
+        return load_import_source_progress()
 
-    def insert_card(self, card: Dict[str, Any], *, clear_deletion: bool = False) -> None:
-        if clear_deletion and isinstance(self._doc.get("deleted_projects"), dict):
-            self._doc["deleted_projects"].pop(card["id"], None)
+    def insert_card(self, card: Dict[str, Any]) -> None:
         self.cards.insert(0, card)
 
-    def remove_card(self, card_id: str, *, remember_deletion: bool) -> None:
+    def remove_card(self, card_id: str) -> None:
         self.cards[:] = [card for card in self.cards if card.get("id") != card_id]
         for entry in self.calendar_entries():
             if entry.get("card_id") == card_id:
                 entry["card_id"] = ""
                 entry["card_deleted"] = True
-        if remember_deletion:
-            record_project_deletion(self._doc, card_id, now=self._store.clock())
 
     def commit(self, card_id: str, *, deleted: bool = False) -> str:
         now = self._store._now()

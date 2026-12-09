@@ -71,11 +71,15 @@ def check(page, url, width, shots):
     expect(criteria).to_have_value(value)
     page.get_by_role("banner").get_by_role("link", name="返回看板").click()
 
+    retired_ui = re.compile("Google|Drive|同步预览|手动同步")
+    expect(page.get_by_text(retired_ui)).to_have_count(0)
+
     # Calendar, Inbox and Dispatch are pages of their own, not dialogs.
     for label in ("日历", "收件箱", "派单"):
         regions.get_by_text(label, exact=True).click()
         expect(page.get_by_role("heading", level=1, name=label)).to_be_visible()
         expect(page.get_by_role("dialog")).to_have_count(0)
+        expect(page.get_by_text(retired_ui)).to_have_count(0)
         no_overflow(page)
         page.screenshot(path=str(shots / f"{label}-{width}.png"))
 
@@ -86,6 +90,10 @@ def check(page, url, width, shots):
     expect(page.get_by_role("dialog")).to_have_count(0)
     no_overflow(page)
     page.screenshot(path=str(shots / f"settings-{width}.png"))
+    for label in ("消息来源", "AI 与分工", "本机工具与技能", "时区与更新"):
+        tab = page.get_by_role("tab", name=label, exact=True)
+        tab.click()
+        expect(page.get_by_text(retired_ui)).to_have_count(0)
     page.get_by_role("tab", name="旧数据迁移").click()
     google_import = page.get_by_role("region", name="Google 一次性导入")
     google_import.get_by_role("button", name=re.compile("导入 Google 日历与任务|重新导入")).click()

@@ -69,7 +69,8 @@ def live_server():
             env["no_proxy"] = env["NO_PROXY"]
         log = scratch / "server.log"
         with patch.dict(os.environ, env), log.open("wb") as output:
-            server = subprocess.Popen(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT)
+            server = subprocess.Popen(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             try:
                 ready = f"running at http://127.0.0.1:{port}/".encode("ascii")
                 deadline = time.monotonic() + 30

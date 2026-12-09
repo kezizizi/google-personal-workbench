@@ -9,53 +9,6 @@ from typing import Any, Dict
 
 from config import DEFAULTS, ConfigError, WECHAT_ARCHIVE_ONLY_DIR, _reject_reparse_points, _validate
 
-def _legacy_google_payload(legacy: Any, data_dir: Path) -> Dict[str, Any]:
-    """Map a legacy ``google_config.json`` onto the validated ``google.json`` schema.
-
-    The legacy file predates the single-public kernel: it has no master/service
-    switches and carries container IDs plus tool paths. Migration copies those
-    mappings so a later opt-in reuses them, but it never turns Google on by
-    itself (``enabled`` and every service switch stay ``false``), because
-    migration must not start any outbound request.
-    """
-    if not isinstance(legacy, dict):
-        raise ConfigError("google_config.json: expected a JSON object")
-    merged = json.loads(json.dumps(DEFAULTS["google.json"]))
-    legacy = dict(legacy)
-    legacy.pop("enabled", None)
-    legacy.pop("calendar", None)
-    legacy.pop("tasks", None)
-    legacy.pop("drive", None)
-    for key in ("client_id", "client_secret", "skills_dir"):
-        value = legacy.get(key)
-        if value is not None and not isinstance(value, str):
-            raise ConfigError(f"google_config.json: {key} must be a string")
-        if isinstance(value, str):
-            merged[key] = value
-    for key in ("calendars", "task_lists", "source_category_map", "drive_ids", "tools"):
-        if key in legacy and not isinstance(legacy[key], type(DEFAULTS["google.json"][key])):
-            raise ConfigError(f"google_config.json: {key} has an invalid type")
-        if key in legacy:
-            merged[key] = legacy[key]
-    for row in merged["calendars"]:
-        if not isinstance(row, dict) or not isinstance(row.get("id", ""), str):
-            raise ConfigError("google_config.json: calendars entries must contain a string id")
-    if not all(isinstance(value, str) for value in merged["task_lists"].values()):
-        raise ConfigError("google_config.json: task_lists values must be strings")
-    calendar_ids = [row.get("id") for row in merged["calendars"]
-                    if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"].strip()]
-    if calendar_ids:
-        merged["calendar"]["id"] = calendar_ids[0]
-    task_ids = [value for value in merged["task_lists"].values()
-                if isinstance(value, str) and value.strip()]
-    if task_ids:
-        merged["tasks"]["id"] = task_ids[0]
-    drive_ids = merged["drive_ids"]
-    if isinstance(drive_ids.get("workbench_root"), str):
-        merged["drive"]["id"] = drive_ids["workbench_root"]
-    return _validate("google.json", merged, data_dir)
-
-
 def _read_json_file(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
@@ -201,44 +154,9 @@ def _wechat_import(current: Dict[str, Any], legacy: Any) -> Dict[str, Any]:
         if isinstance(legacy_attachments.get("enabled"), bool) and not attachments["enabled"]:
             attachments["enabled"] = legacy_attachments["enabled"]
     merged["attachments"] = {"enabled": bool(attachments.get("enabled"))}
-    legacy_folders = legacy.get("drive_folders")
-    if isinstance(legacy_folders, dict):
-        folders = dict(merged.get("drive_folders")) if isinstance(merged.get("drive_folders"), dict) else {}
-        for key in ("wechat_inbox", "attachments_inbox"):
-            value = legacy_folders.get(key)
-            if isinstance(value, str) and value.strip() and not str(folders.get(key) or "").strip():
-                folders[key] = value.strip()
-        if folders:
-            merged["drive_folders"] = folders
     if not merged.get("enabled") and (str(merged.get("cli_path") or "").strip() or merged.get("sessions")
                                       or merged.get("isolated_sessions")):
         merged["enabled"] = True
-    return merged
-
-
-def _merge_google_config(current: Dict[str, Any], legacy: Any, data_dir: Path) -> Dict[str, Any]:
-    """Import empty legacy container fields while preserving the user's switches.
-
-    ``enabled`` / ``drive.enabled`` and the per-service switches always come from
-    the current file, so an installed user who already opted in stays opted in.
-    """
-    payload = _legacy_google_payload(legacy, data_dir)
-    merged = (json.loads(json.dumps(current)) if isinstance(current, dict)
-              else json.loads(json.dumps(DEFAULTS["google.json"])))
-    for key in ("calendars", "task_lists", "source_category_map", "drive_ids", "tools"):
-        if not merged.get(key) and payload.get(key):
-            merged[key] = json.loads(json.dumps(payload[key]))
-    for key in ("client_id", "client_secret", "skills_dir"):
-        if not str(merged.get(key) or "").strip() and str(payload.get(key) or "").strip():
-            merged[key] = payload[key]
-    for service in ("calendar", "tasks", "drive"):
-        row = dict(merged.get(service) or {})
-        row.setdefault("enabled", False)
-        row.setdefault("id", "")
-        if not str(row.get("id") or "").strip() and str(payload[service].get("id") or "").strip():
-            row["id"] = payload[service]["id"]
-        merged[service] = row
-    merged.setdefault("enabled", False)
     return merged
 
 
@@ -313,15 +231,12 @@ def migrate_legacy(data_dir: Path, legacy_root: Path, *, dry_run: bool = False) 
             else:
                 plan(item, destination, "copy")
 
-    # Templates the kernel writes on first start (wechat/tools/google/workbench)
+    # Templates the kernel writes on first start (wechat/tools/workbench)
     # must still be importable while they only carry default/empty values.
     merged_config("wechat.json", legacy_root / "scripts" / "wechat_config.json",
                   data_dir / "config" / "wechat.json", _wechat_import)
     merged_config("tools.json", legacy_root / "config" / "tools.json",
                   data_dir / "config" / "tools.json", _tools_import)
-    merged_config("google.json", legacy_root / "config" / "google_config.json",
-                  data_dir / "config" / "google.json",
-                  lambda base, legacy: _merge_google_config(base, legacy, data_dir))
     merged_config("workbench.json", legacy_root / "01_state" / "preferences" / "settings.json",
                   data_dir / "config" / "workbench.json", _workbench_import)
 

@@ -34,14 +34,11 @@ from config import (  # noqa: E402
     INSTALL_DIR,
     DATA_DIR,
     DEFAULT_PORT,
-    DRIVE_SYNC_STATUS,
-    google_sync_config_error,
     LOGGER,
     PORT,
     PORT_SOURCE,
     PROJECTS_JSON,
     PROJECTS_MD,
-    SOURCE_SYNC_STATUS,
     STATE_LOCK,
     STATIC_DIR,
     TEST_MODE,
@@ -50,13 +47,8 @@ from config import (  # noqa: E402
     WORKBENCH_MODE,
     cleanup_stale_tmp_files,
     ensure_proxy_env,
-    get_gcalendar_bin,
-    get_gdrive_bin,
-    google_available,
-    google_tasks_available,
     setup_logging,
 )
-from google_sync import fetch_google_data, load_remote_cache_from_disk  # noqa: E402
 from storage import (  # noqa: E402
     StateWriteError,
     atomic_write_json,
@@ -67,18 +59,16 @@ from storage import (  # noqa: E402
     render_projects_markdown,
 )
 from onboarding import start_wechat_schedule  # noqa: E402
-from google_oauth import CALLBACK_PATH  # noqa: E402
 from local_schedules import (  # noqa: E402
     _state_write_error_payload,
     detach_legacy_schedule,
     load_local_schedules,
     write_schedule_and_projects,
 )
-from overview import build_overview, overview_adapters, start_google_source_sync  # noqa: E402
-from daily_brief import start_brief_schedule, start_drive_layout  # noqa: E402
+from overview import build_overview, overview_adapters  # noqa: E402
+from daily_brief import start_brief_schedule  # noqa: E402
 from wechat_pipeline import run_wechat_follow_up  # noqa: E402
 from dispatch_routes import _DISPATCH_RUNTIME_LOCK, _dispatch_error, DispatchRoutes  # noqa: E402
-from sync_routes import SyncRoutes  # noqa: E402
 import workbench_runtime  # noqa: E402
 from schedule_routes import ScheduleRoutes  # noqa: E402
 from wechat_routes import WechatRoutes  # noqa: E402
@@ -96,7 +86,6 @@ __all__ = [
     "atomic_write_json",
     "atomic_write_text",
     "build_overview",
-    "fetch_google_data",
     "format_structured_notes",
     "load_json",
     "main",
@@ -156,7 +145,7 @@ Handler = Callable[[Any, urllib.parse.ParseResult, Optional[Dict[str, Any]]], No
 
 class PostRoute(NamedTuple):
     handler: Handler
-    # early：在 Google 配置校验、安装路由与测试实例白名单之前分发（会话/波次、账号、端点）。
+    # early：在安装路由与测试实例白名单之前分发（会话/波次、账号、端点）。
     # installation：安装与设置路由，请求体上限为 MAX_SETTINGS_BODY_BYTES，且不受测试实例白名单约束。
     stage: str = ""
     # 隔离测试实例是否放行：True / False，或按请求体判断的函数。
@@ -187,15 +176,12 @@ GET_ROUTES: Dict[str, Handler] = {
     "/api/endpoint-profiles": lambda h, parsed, body: DispatchRoutes.handle_endpoint_profiles(h),
     "/api/setup": lambda h, parsed, body: SettingsRoutes.handle_setup_status(h),
     "/api/settings": lambda h, parsed, body: SettingsRoutes.handle_setup_status(h),
-    CALLBACK_PATH: lambda h, parsed, body: SettingsRoutes.handle_google_callback(h, parsed),
+    "/api/overview": lambda h, parsed, body: WorkbenchHandler.handle_overview(h),
     "/api/health": lambda h, parsed, body: SettingsRoutes.handle_health(h),
     "/api/migration/legacy": lambda h, parsed, body: SettingsRoutes.handle_migration_preview(h),
-    "/api/sync/status": lambda h, parsed, body: SyncRoutes.handle_sync_status(h),
-    "/api/sync/manual/receipts": lambda h, parsed, body: SyncRoutes.handle_manual_sync_receipts(h, parsed),
     "/api/wechat/collect/status": lambda h, parsed, body: WechatRoutes.handle_wechat_collect_status(h, parsed),
     "/api/llm/chat/history": lambda h, parsed, body: AssistantRoutes.handle_chat_history(h),
     "/api/memory": lambda h, parsed, body: AssistantRoutes.handle_memory_get(h),
-    "/api/overview": lambda h, parsed, body: SyncRoutes.handle_overview(h),
     "/api/wechat/recent-logs": lambda h, parsed, body: WechatRoutes.handle_wechat_recent_logs(h),
     "/api/wechat/archive": lambda h, parsed, body: WechatRoutes.handle_wechat_archive(h),
     "/api/wechat/candidates": lambda h, parsed, body: WechatRoutes.handle_wechat_candidates(h),
@@ -233,18 +219,10 @@ POST_ROUTES: Dict[str, PostRoute] = {
     "/api/assistant-accounts": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h, body), stage="early"),
     "/api/endpoint-profiles": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_endpoint_profiles(h, body), stage="early"),
     "/api/update": PostRoute(_installation, stage="installation"),
-    "/api/settings/google-preferences": PostRoute(_installation, stage="installation"),
     "/api/settings/google-import": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_google_import(h),
                                             test_allowed=True, state_write=True),
     "/api/mcp/bindings": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_mcp_binding_update(h, body)),
-    "/api/sync/manual/preview": PostRoute(lambda h, parsed, body: SyncRoutes.handle_manual_sync_preview(h, body),
-                                          test_allowed=True),
     "/api/migration/legacy": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_migration(h, body), test_allowed=True),
-    "/api/sync/manual/confirm": PostRoute(lambda h, parsed, body: SyncRoutes.handle_manual_sync_confirm(h, body),
-                                          test_allowed=True),
-    "/api/overview/reconcile": PostRoute(lambda h, parsed, body: SyncRoutes.handle_overview_reconcile(h, body),
-                                         test_allowed=True, state_write=True),
-    "/api/source/conflict": PostRoute(lambda h, parsed, body: ScheduleRoutes.handle_source_conflict(h, body), state_write=True),
     "/api/attachments/upload": PostRoute(lambda h, parsed, body: AttachmentRoutes.handle_attachment_upload(h, body),
                                          test_allowed=True, state_write=True),
     "/api/attachments/link-local": PostRoute(lambda h, parsed, body: AttachmentRoutes.handle_attachment_link_local(h, body),
@@ -259,12 +237,11 @@ POST_ROUTES: Dict[str, PostRoute] = {
                                         test_allowed=True, state_write=True),
     "/api/tasks/complete": PostRoute(lambda h, parsed, body: ScheduleRoutes.handle_task_complete(h, body),
                                      test_allowed=True, state_write=True),
-    "/api/source/update": PostRoute(lambda h, parsed, body: ScheduleRoutes.handle_source_update(h, body), state_write=True),
     "/api/wechat/adopt-proposals": PostRoute(lambda h, parsed, body: WechatRoutes.handle_wechat_adopt_proposals(h, body),
                                              test_allowed=True, state_write=True),
     "/api/wechat/candidates": PostRoute(lambda h, parsed, body: WechatRoutes.handle_import_candidate(h, body),
                                         test_allowed=True, state_write=True),
-    # 本地预览允许直接生成提示词（不写 Drive、不发外部消息）。
+    # 本地预览允许直接生成提示词（不发外部消息）。
     "/api/llm/generate-prompt": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_generate_prompt(h, body),
                                           test_allowed=True),
     # 隔离测试实例不调用真实模型（call_llm_with_meta 直接降级），放行会话接口以便核对多轮上下文请求体。
@@ -273,7 +250,6 @@ POST_ROUTES: Dict[str, PostRoute] = {
     "/api/memory": PostRoute(lambda h, parsed, body: AssistantRoutes.handle_memory_save(h, body), test_allowed=True),
     "/api/llm/parse-text-proposals": PostRoute(lambda h, parsed, body: WechatRoutes.handle_parse_text_proposals(h, body),
                                                test_allowed=True),
-    "/api/source/delete": PostRoute(lambda h, parsed, body: ScheduleRoutes.handle_source_delete(h, body), test_allowed=True),
     "/api/dispatch/send": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_send(h, body)),
     "/api/brief/refresh": PostRoute(lambda h, parsed, body: AssistantRoutes.handle_brief_refresh(h, body), test_allowed=True),
     "/api/attachments/bindings/apply": PostRoute(lambda h, parsed, body: AttachmentRoutes.handle_attachment_binding_apply(h, body),
@@ -286,8 +262,6 @@ POST_ROUTES: Dict[str, PostRoute] = {
     "/api/collect/wechat": PostRoute(lambda h, parsed, body: WechatRoutes.handle_collect_wechat(h, body)),
     "/api/wechat/collect": PostRoute(lambda h, parsed, body: WechatRoutes.handle_collect_wechat(h, body)),
     "/api/wechat/collect/start": PostRoute(lambda h, parsed, body: WechatRoutes.handle_wechat_collect_start(h, body)),
-    "/api/wechat/drive/folder": PostRoute(lambda h, parsed, body: WechatRoutes.handle_wechat_drive_folder(h, body)),
-    "/api/wechat/drive/retry": PostRoute(lambda h, parsed, body: WechatRoutes.handle_wechat_drive_retry(h, body)),
     "/api/wechat/collect/undo-watermark": PostRoute(lambda h, parsed, body: WechatRoutes.handle_wechat_undo_watermark(h, body)),
     "/api/wechat/analyze-proposals": PostRoute(
         lambda h, parsed, body: WechatRoutes.handle_wechat_analyze_proposals(h, body, background=False)),
@@ -297,7 +271,6 @@ POST_ROUTES: Dict[str, PostRoute] = {
 POST_ROUTES.update({f"/api/store/{name}": _store_write(name) for name in STORE_COLLECTIONS})
 POST_PREFIX_ROUTES = (
     ("/api/sessions/", PostRoute(_dispatch_rest, stage="early")),
-    # 同时覆盖 /api/setup/google-preferences；安装分发器按路径最后一段选择动作。
     ("/api/setup/", PostRoute(_installation, stage="installation")),
 )
 
@@ -316,8 +289,17 @@ def route_test_allowed(route: Optional[PostRoute], body: Dict[str, Any]) -> bool
     return bool(allowed(body)) if callable(allowed) else bool(allowed)
 
 
-class WorkbenchHandler(DispatchRoutes, SyncRoutes, ScheduleRoutes, WechatRoutes, AssistantRoutes,
+class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRoutes,
                        CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, StoreRoutes, BaseHTTPRequestHandler):
+    def handle_overview(self) -> None:
+        try:
+            self.send_json(200, build_overview())
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            LOGGER.debug("Client disconnected during /api/overview")
+        except Exception:
+            LOGGER.exception("build_overview failed")
+            self.send_json(500, {"error": "暂时无法读取工作台数据"})
+
     def log_message(self, format: str, *args: Any) -> None:
         return
 
@@ -355,12 +337,12 @@ class WorkbenchHandler(DispatchRoutes, SyncRoutes, ScheduleRoutes, WechatRoutes,
             raise ValueError("Expected a JSON object")
         return body
 
-    def trusted_local(self, allow_cross_site: bool = False) -> bool:
+    def trusted_local(self) -> bool:
         hosts = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
         request_hosts = self.headers.get_all("Host", [])
         origins = self.headers.get_all("Origin", [])
         fetch_sites = self.headers.get_all("Sec-Fetch-Site", [])
-        if not allow_cross_site and any(site.strip().lower() == "cross-site" for site in fetch_sites):
+        if any(site.strip().lower() == "cross-site" for site in fetch_sites):
             return False
         return (self.is_loopback_client() and len(request_hosts) == 1 and request_hosts[0] in hosts
                 and (not origins or origins == ["http://" + request_hosts[0]]))
@@ -370,8 +352,7 @@ class WorkbenchHandler(DispatchRoutes, SyncRoutes, ScheduleRoutes, WechatRoutes,
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
-        allow_oauth_callback = parsed.path == CALLBACK_PATH
-        if not self.trusted_local(allow_cross_site=allow_oauth_callback):
+        if not self.trusted_local():
             self.send_json(403, {"error": "请通过本机工作台地址访问"})
             return
         stream = find_route(STREAM_ROUTES, STREAM_PREFIX_ROUTES, parsed.path)
@@ -451,9 +432,6 @@ class WorkbenchHandler(DispatchRoutes, SyncRoutes, ScheduleRoutes, WechatRoutes,
             return
         if route is not None and route.stage == "early":
             route.handler(self, parsed, body)
-            return
-        if google_sync_config_error() and parsed.path == "/api/source/update":
-            self.send_json(503, {"error": google_sync_config_error()})
             return
         if installation_route:
             route.handler(self, parsed, body)
@@ -554,8 +532,6 @@ def main() -> None:
     # sessions drain), then the Runtime stops and joins every background thread.
     with workbench_runtime.using(workbench_runtime.Runtime()), server:
         setup_logging()
-        if google_sync_config_error():
-            LOGGER.error("%s", google_sync_config_error())
         cleanup_stale_tmp_files()
         if not PROJECTS_JSON.exists():
             initial_state = {"version": "2.0", "categories": [
@@ -579,13 +555,6 @@ def main() -> None:
         except (OSError, json.JSONDecodeError):
             LOGGER.exception("Could not migrate legacy local schedules")
         proxy_used = None if TEST_MODE else ensure_proxy_env()
-        if not TEST_MODE:
-            if google_available():
-                load_remote_cache_from_disk()
-            if not (get_gcalendar_bin() or google_tasks_available()):
-                SOURCE_SYNC_STATUS.update({"state": "disabled", "last_message": "本地保存"})
-            if not get_gdrive_bin():
-                DRIVE_SYNC_STATUS.update({"state": "disabled", "last_message": "本地保存"})
         msg = (
             f"Personal Workbench running at http://{host}:{PORT}/ "
             f"({WORKBENCH_MODE}, port={PORT_SOURCE}, data={DATA_DIR}, proxy={proxy_used or 'direct'})"
@@ -595,8 +564,6 @@ def main() -> None:
         print(msg, flush=True)
         start_wechat_schedule(run_wechat_follow_up)
         start_brief_schedule()
-        start_google_source_sync()
-        start_drive_layout()
         server.serve_forever()
 
 

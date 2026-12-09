@@ -3,10 +3,10 @@ import type { Adapters, GoogleImportReport, Overview, Session, Setup, WechatSess
 import type { DetectedAgent, InstallResult } from "./setup";
 import type {
   AiSettings, Analysis, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
-  Coordination, DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch, GooglePreferences, Health,
+  Coordination, DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
   ImportCandidate, Job, LocalFile, Log, McpBindingRow, MessageSettings, OrcaLaunch, OrcaOptions, Outcome, Preview,
-  ProgressSource, ProjectUpdate, Receipt, RemoteTargets, Report, Runs, ScheduleValues, SessionRequest,
-  SettingsResult, Snapshot, SourceConflict, SourceEdits, SourceIds, SwitchPreview, SwitchResult, SyncPreview, Turn,
+  ProgressSource, ProjectUpdate, Report, Runs, ScheduleValues, SessionRequest,
+  SettingsResult, Snapshot, SwitchPreview, SwitchResult, Turn,
   UpdateResult,
 } from "./apiTypes";
 
@@ -88,10 +88,8 @@ export const api = {
   overview: (signal?: AbortSignal) => apiGet<Overview>("/api/overview", signal),
   setup: (signal?: AbortSignal) => apiGet<Setup>("/api/setup", signal),
   retryGoogleImport: () => apiPost<GoogleImportReport>("/api/settings/google-import"),
-  health: (signal?: AbortSignal) => apiGet<Health>("/api/health", signal),
   sessions: (signal?: AbortSignal) => apiGet<{ sessions: Session[] }>("/api/sessions?include_closed=1", signal),
   saveProject: (body: ProjectUpdate, signal?: AbortSignal) => apiPost<{ id: string }>("/api/projects/upsert", body, signal),
-  completeTask: (body: { list_id?: string; task_id: string; local?: boolean; reopen?: boolean }, signal?: AbortSignal) => apiPost<ApiResult>("/api/tasks/complete", body, signal),
   refreshBrief: (signal?: AbortSignal) => apiPost<Pick<Overview, "human_brief" | "brief_generation"> & ApiResult & { skipped?: string }>("/api/brief/refresh", undefined, signal),
   chatHistory: (signal?: AbortSignal) => apiGet<ChatHistory>("/api/llm/chat/history", signal),
   memory: (signal?: AbortSignal) => apiGet<{ content: string }>("/api/memory", signal),
@@ -104,14 +102,9 @@ export const api = {
   undoWatermark: (body: { end: string; run_id: string }, signal?: AbortSignal) => apiPost<{ end: string | null }>("/api/wechat/collect/undo-watermark", body, signal),
   startCollection: (body: { mode: "since_last"; no_advance: boolean }, signal?: AbortSignal) => apiPost<Job<Collection>>("/api/wechat/collect/start", body, signal),
   wechatLogs: (signal?: AbortSignal) => apiGet<{ logs: Log[] }>("/api/wechat/recent-logs", signal),
-  retryWechatUpload: (body: { filename: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/wechat/drive/retry", body, signal),
   saveCategory: (body: { action: "create" | "rename"; id?: string; name: string; icon: string; color: string } | { action: "delete"; id: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/categories/upsert", body, signal),
   saveLocalSchedule: (body: ScheduleValues & { action: "create" | "update"; id: string; bound_project_id?: string; notes?: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/local-schedules/upsert", body, signal),
-  updateSource: (body: SourceIds & SourceEdits & { confirm_notes: boolean; base: Required<Omit<SourceEdits, "category">> }, signal?: AbortSignal) => apiPost<ApiResult>("/api/source/update", body, signal),
-  createSchedule: (body: ScheduleValues & { client_key: string }, signal?: AbortSignal) => apiPost<ApiResult & { google?: boolean; warning?: string }>("/api/schedules/create", body, signal),
-  resolveSourceConflict: (body: SourceConflict, signal?: AbortSignal) => apiPost<ApiResult>("/api/source/conflict", body, signal),
-  deleteSource: (body: SourceIds & { bound_project_id: string; keep_card: boolean }, signal?: AbortSignal) => apiPost<ApiResult>("/api/source/delete", body, signal),
-  candidates: (signal?: AbortSignal) => apiGet<{ candidates: ImportCandidate[]; remote_targets?: RemoteTargets; progress_sources?: ProgressSource[] }>("/api/wechat/candidates", signal),
+  candidates: (signal?: AbortSignal) => apiGet<{ candidates: ImportCandidate[]; progress_sources?: ProgressSource[] }>("/api/wechat/candidates", signal),
   editCandidates: (body: { ids: string[]; action: string; edits?: object; revision?: number | Record<string, number> }, signal?: AbortSignal) => apiPost<{ results: Outcome[] }>("/api/wechat/candidates", body, signal),
   saveMessages: (body: MessageSettings, signal?: AbortSignal) => apiPost<SettingsResult>("/api/setup/messages", body, signal),
   wechatSessions: (signal?: AbortSignal) => apiGet<{ sessions: WechatSessionRow[]; counts: Record<string, number> }>("/api/wechat/sessions", signal),
@@ -123,12 +116,7 @@ export const api = {
   checkUpdate: (body?: { stage?: boolean }, signal?: AbortSignal) => apiPost<UpdateResult>("/api/update", body, signal),
   mcpBindings: (signal?: AbortSignal) => apiGet<{ server?: { name: string; command?: string }; bindings?: McpBindingRow[]; unsupported?: string[]; prompt?: string }>("/api/mcp/bindings", signal),
   saveMcpBinding: (body: { agent: string; enabled: boolean }, signal?: AbortSignal) => apiPost<{ binding: McpBindingRow }>("/api/mcp/bindings", body, signal),
-  previewSync: (body: { direction: string }, signal?: AbortSignal) => apiPost<SyncPreview>("/api/sync/manual/preview", body, signal),
-  syncReceipts: (signal?: AbortSignal) => apiGet<{ receipts: Receipt[] }>("/api/sync/manual/receipts?limit=10", signal),
-  confirmSync: (body: { direction: string; confirmed: boolean; idempotency_key: string }, signal?: AbortSignal) => apiPost<{ receipt: Receipt }>("/api/sync/manual/confirm", body, signal),
   legacyReport: (signal?: AbortSignal) => apiGet<Report>("/api/migration/legacy", signal),
-  createWechatFolder: (signal?: AbortSignal) => apiPost<{ folder: { id: string; name: string } }>("/api/wechat/drive/folder", undefined, signal),
-  setupGoogle: (body: { enabled: boolean; client?: unknown; services?: { calendar: boolean; tasks: boolean }; reuse_saved?: boolean }, signal?: AbortSignal) => apiPost<{ url?: string }>("/api/setup/google", body, signal),
   migrateLegacy: (body: { dry_run: boolean }, signal?: AbortSignal) => apiPost<Report>("/api/migration/legacy", body, signal),
   dispatchAdapters: (signal?: AbortSignal) => apiGet<Adapters>("/api/dispatch/adapters", signal),
   orcaOptions: (signal?: AbortSignal) => apiGet<OrcaOptions>("/api/dispatch/orca/options", signal),
@@ -142,7 +130,7 @@ export const api = {
   uploadAttachment: (body: { project_id: string; filename: string; content_base64: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/attachments/upload", body, signal),
   completeSetup: (signal?: AbortSignal) => apiPost<ApiResult>("/api/setup/complete", undefined, signal),
   saveAi: (body: AiSettings, signal?: AbortSignal) => apiPost<SettingsResult>("/api/setup/ai", body, signal),
-  saveScheduleMode: (body: { mode: string }, signal?: AbortSignal) => apiPost<SettingsResult>("/api/setup/schedule", body, signal),
+  saveScheduleMode: () => apiPost<SettingsResult>("/api/setup/schedule", {}),
 
   wechatArchive: (path: string, signal?: AbortSignal) =>
     apiGet<ArchiveDetail>(`/api/wechat/archive?md_path=${encodeURIComponent(path)}`, signal),
@@ -165,7 +153,6 @@ export const api = {
   switchEndpointProfile: (body: { action: "switch"; profile: string; confirmation?: Preview }) =>
     apiPost<Preview & { switched: boolean }>(endpointProfiles, body),
   probeWechat: () => apiPost<SettingsResult>("/api/setup/probe-wechat"),
-  saveGooglePreferences: (body: GooglePreferences) => apiPost<SettingsResult>("/api/settings/google-preferences", body),
   saveTimezone: (body: { time_zone: string; browser_time_zone: string }) => apiPost<SettingsResult>("/api/setup/timezone", body),
   saveBriefSettings: (body: { mode: string; time: string }) => apiPost<SettingsResult>("/api/setup/brief", body),
   sendOrcaDispatch: (body: DispatchRequest & { orca_worktree: string; orca_focus: boolean; model?: string; effort?: string }) =>

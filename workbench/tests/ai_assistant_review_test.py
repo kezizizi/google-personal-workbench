@@ -25,7 +25,6 @@ import server
 import assistant_chat  # noqa: E402
 import local_schedules  # noqa: E402
 import overview  # noqa: E402
-import wechat_landing  # noqa: E402
 from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
 
@@ -182,7 +181,6 @@ class ProposalTests(unittest.TestCase):
         self.assertEqual(len(proposals), 14)
         self.assertEqual(proposals[0]["due_at"], "2031-04-06T10:00:00+08:00")
         event = proposals[-2]
-        self.assertIn(event["container_name"], llm.LIST_COLORS)
         self.assertEqual(event["start_at"], "2031-04-06T10:30:00+08:00")
         # Candidates retain the source time for review. Adoption validates the interval.
         self.assertEqual(event["end_at"], "2031-04-06T09:00:00+08:00")
@@ -193,32 +191,11 @@ class ProposalTests(unittest.TestCase):
             patch.object(llm.Store, "list_cards", return_value=[
                 {"id": "fixture", "name": "提交材料", "status": "active", "goal": "核对名单", "background": "学院通知"}]),
             patch.object(llm.Store, "list_categories", return_value=[]),
-            patch.object(llm, "fetch_google_data", return_value=([], {}, [])),
             patch.object(llm, "call_llm_with_meta", return_value=(True, '{"proposals":[]}', "fixture")) as call,
         ):
             self.assertTrue(llm.analyze_text_to_proposals("提交周报", "手动粘贴文本")["ok"])
         self.assertIn("核对名单", call.call_args.args[0])
         self.assertIn("学院通知", call.call_args.args[0])
-
-    def test_append_preserves_existing_blockers_and_adds_new_ones(self):
-        from action_graph import card_step_fields
-
-        with temp_directory() as temp, ExitStack() as stack:
-            path = Path(temp) / "projects.json"
-            server.atomic_write_json(path, {"projects": [{
-                "id": "fixture", "name": "例会", "status": "in_progress",
-                "progress": [], "next_actions": ["准备议程"], "blockers": ["等待审批"],
-            }]})
-            stack.enter_context(patch_server("PROJECTS_JSON", path))
-            stack.enter_context(patch_server("sync_source_back_async"))
-            item = {"mode": "append", "target_project_id": "fixture", "goal": "议程已起草"}
-            wechat_landing.apply_wechat_proposals([{**item, "blockers": []}])
-            self.assertEqual(card_step_fields(server.load_json(path)["projects"][0])["blockers"], ["等待审批"])
-            wechat_landing.apply_wechat_proposals([{**item, "blockers": ["等待回执"]}])
-            card = server.load_json(path)["projects"][0]
-            self.assertNotIn("blockers", card)
-            self.assertEqual(card_step_fields(card)["blockers"], ["等待审批", "等待回执"])
-
 
 class AssistantTests(unittest.TestCase):
     def setUp(self):
@@ -489,7 +466,7 @@ class AssistantTests(unittest.TestCase):
             self.assertEqual(self.handler.send_json.call_args.args[1]["skipped"], "recent_attempt")
             call.assert_called_once()
         self.assertIn("## ", today.read_text(encoding="utf-8"))
-        self.assertEqual(overview.build_overview(local_only=True)["brief_generation"], response["brief_generation"])
+        self.assertEqual(overview.build_overview()["brief_generation"], response["brief_generation"])
 
 
 if __name__ == "__main__":

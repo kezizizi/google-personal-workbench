@@ -1,9 +1,8 @@
-"""安装与设置、Google 授权回调、健康检查、迁移、MCP 绑定与系统对话框的 HTTP 处理。"""
+"""安装与设置、健康检查、迁移、MCP 绑定与系统对话框的 HTTP 处理。"""
 
 from __future__ import annotations
 
 import os
-import urllib.parse
 from typing import Any, Dict
 from zoneinfo import ZoneInfoNotFoundError
 
@@ -39,9 +38,7 @@ from onboarding import (
     save_step,
     status as onboarding_status,
 )
-from google_oauth import begin as begin_google, finish as finish_google
 from google_import import last_google_import, run_saved_google_import
-from remote_refresh import drive_status_row, google_status_row
 from store import default_store
 
 
@@ -54,17 +51,9 @@ class SettingsRoutes:
     def handle_google_import(self) -> None:
         self.send_json(200, run_saved_google_import(default_store(), DATA_DIR))
 
-    def handle_google_callback(self, parsed) -> None:
-        connected = finish_google(urllib.parse.parse_qs(parsed.query))
-        self.send_response(303)
-        self.send_header("Location", "/?google=" + ("connected" if connected else "failed"))
-        self.end_headers()
-
     def handle_health(self) -> None:
         self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "profile": RUNTIME_PROFILE,
-                             "port": PORT, "port_source": PORT_SOURCE,
-                             "google": google_status_row(),
-                             "drive": drive_status_row()})
+                             "port": PORT, "port_source": PORT_SOURCE})
 
     def handle_migration_preview(self) -> None:
         self.send_json(200, migrate_legacy(DATA_DIR, APP_DIR, dry_run=True))
@@ -121,10 +110,6 @@ class SettingsRoutes:
                         raise
                     # 每日静默检查属于尽力而为，源不可达时降级为无更新，不报错。
                     result = {"available": False, "source_error": str(exc)[:200]}
-            elif action in {"google", "google-oauth"}:
-                # 授权动作本身不改写 google.enabled；取消或失败时 /api/health
-                # 必须继续保持关闭，只有 finish() 成功后才落盘 enabled=True。
-                result = begin_google(body)
             elif action == "install-wechat-collector":
                 if TEST_MODE:
                     self.send_json(403, {"error": "隔离测试实例禁用工具安装"})

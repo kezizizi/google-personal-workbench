@@ -77,19 +77,16 @@ def check_browser(port, artifacts):
         page.on("console", lambda message: message.type == "error" and errors.append(message.text))
         page.goto(base_url, wait_until="networkidle")
 
-        # A card whose Google calendar event was deleted keeps the card and says so, without overflow.
+        # Legacy source metadata does not prevent opening the local card.
         card = page.locator("article", has_text="Synthetic bound calendar card")
         for width, height, name in ((1440, 960, "desktop"), (390, 844, "mobile")):
             page.set_viewport_size({"width": width, "height": height})
             card.get_by_role("button", name="进入协作").click()
             workspace = page.get_by_role("article", name="行动卡编排")
-            warning = workspace.get_by_role("status").filter(has_text="来源已删除")
-            expect(warning).to_be_visible()
-            expect(warning).to_contain_text("行动卡已保留")
-            box = warning.bounding_box()
-            assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, box
+            expect(workspace.get_by_role("heading", name="Synthetic bound calendar card")).to_be_visible()
+            expect(workspace.get_by_text("来源已删除", exact=False)).to_have_count(0)
             no_horizontal_overflow(page, width)
-            page.screenshot(path=str(artifacts / f"bound-calendar-warning-{name}.png"), full_page=True)
+            page.screenshot(path=str(artifacts / f"legacy-linked-card-{name}.png"), full_page=True)
             page.get_by_role("banner").get_by_role("link", name="返回看板").click()
             expect(workspace).to_have_count(0)
 

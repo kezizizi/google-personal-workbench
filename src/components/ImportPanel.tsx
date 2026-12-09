@@ -20,10 +20,8 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
   const analysisStart = useAction();
   const collectionStart = useAction();
   const archiveList = useAction();
-  const archiveUpload = useAction<string>();
   const watermarkUndo = useAction();
   const [confirmUndo, setConfirmUndo] = useState<{ end: string; runId: string }>();
-  const [uploaded, setUploaded] = useState<string[]>([]);
   const [analysis, setAnalysis] = useState<Job<Analysis>>();
   const [collection, setCollection] = useState<Job<Collection>>();
   const [jobError, setJobError] = useState("");
@@ -114,10 +112,6 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
           setArchive(result?.md_path || "");
           const count = result?.total_messages;
           const watermark = result?.watermark_advanced === true ? " · 水位线已推进" : result?.watermark_advanced === false ? " · 水位线未推进" : "";
-          const uploadStatus = result?.upload_status;
-          const upload = uploadStatus === "success" ? " · 已上传 Drive" :
-            uploadStatus?.startsWith("skipped:") ? ` · ${uploadStatus.slice("skipped:".length).trim()}` :
-              uploadStatus?.startsWith("failed:") ? " · Drive 上传失败，可在近期归档补传" : "";
           const analysisResult = result?.analysis;
           const chain = analysisResult ? [
             analysisResult.analyzed ? `分析 ${analysisResult.chunks?.succeeded ?? 0}/${analysisResult.chunks?.total ?? 0} 个分片` : "",
@@ -125,7 +119,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
             analysisResult.pending_count ? `${analysisResult.pending_count} 条候选待审` : "",
             analysisResult.failures?.length ? `${analysisResult.failures.length} 项失败` : "",
           ].filter(Boolean).join(" · ") : "";
-          setMessage([typeof count === "number" ? `已归档 ${count} 条消息${watermark}${upload}` : "", chain, result?.error || result?.message].filter(Boolean).join("。") || "采集已结束，请查看采集记录。");
+          setMessage([typeof count === "number" ? `已归档 ${count} 条消息${watermark}` : "", chain, result?.error || result?.message].filter(Boolean).join("。") || "采集已结束，请查看采集记录。");
           if (result?.md_path) openDetail(result.md_path);
           void statusListener.current().catch(() => {});
           return;
@@ -180,7 +174,6 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
   const collecting = collectionStart.busy || !!collectionId || !!runs?.active_runs.length;
   const analyzing = analysisStart.busy || !!analysisId;
   const analysisLabel = (path: string, label = "分析") => analysisId && analysis?.archive === path ? "分析中…" : label;
-  const uploadConfigured = !!setup?.wechat_filters?.drive_archive_enabled && !!setup.wechat_filters.drive_archive_folder;
   return <Tabs items={[{ value: "text", label: "文本提案" }, { value: "wechat", label: "微信采集" }]} value={tab}
     onChange={value => {
       if (action.busy) return;
@@ -235,14 +228,9 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
             </div>
           </div>}
         </section>
-        {typeof setup?.wechat_filters?.drive_archive_enabled === "boolean" && <div className="flex flex-wrap items-center gap-x-2 text-xs text-ink-secondary">
-          <span>{uploadConfigured ? (overview?.google_capabilities?.drive ? "聊天原文 · 本机和 Drive" : "Drive 不可用 · 原文归档先保存在本机") :
-            setup.wechat_filters.drive_archive_enabled ? "已开启原文上传 · 尚未设置 Drive 归档目录" : "聊天原文 · 仅保存在本机"}</span>
-          <Button size="sm" variant="ghost" onClick={openSettings}>归档设置</Button>
-        </div>}
         {enabled && runs?.watermark && <Checkbox checked={keepWatermark} onChange={setKeepWatermark} disabled={collecting} label="本次采集保留当前水位线" />}
-        {(collectionStart.error || archiveList.error || analysisStart.error || jobError || archiveUpload.error || watermarkUndo.error) &&
-          <Notice error>{collectionStart.error || archiveList.error || analysisStart.error || jobError || archiveUpload.error || watermarkUndo.error}</Notice>}
+        {(collectionStart.error || archiveList.error || analysisStart.error || jobError || watermarkUndo.error) &&
+          <Notice error>{collectionStart.error || archiveList.error || analysisStart.error || jobError || watermarkUndo.error}</Notice>}
         <div className="flex flex-wrap gap-2">
           <Button disabled={!enabled || collecting} onClick={() => void collectionStart.run(async () => {
             setMessage("");
@@ -275,11 +263,6 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
           <p className="break-all text-xs text-ink-secondary" title={log.filename}>{log.filename}</p>
           <div className="flex flex-wrap items-center gap-1">
             <Button size="sm" variant="ghost" disabled={detailLoad.busy} onClick={() => openDetail(log.md_path)}>{detailLoad.operation === log.md_path ? "读取中…" : "查看分析结果"}</Button>
-            {(log.drive_uploaded || uploaded.includes(log.filename)) ? <span className="text-xs text-ink-secondary">已上传 Drive</span> : uploadConfigured &&
-              <Button size="sm" variant="ghost" disabled={archiveUpload.busy} onClick={() => void archiveUpload.run(async () => {
-                await api.retryWechatUpload({ filename: log.filename });
-                setUploaded(current => [...current, log.filename]);
-              }, log.filename)}>{archiveUpload.operation === log.filename ? "上传中…" : "补传 Drive"}</Button>}
             <Button size="sm" variant="secondary" onClick={() => void analyze(log.md_path)} disabled={analyzing}>{analysisLabel(log.md_path)}</Button>
           </div>
           {detail?.archive.md_path === log.md_path && <div ref={detailRef}><ArchiveDetailView detail={detail} overview={overview} /></div>}

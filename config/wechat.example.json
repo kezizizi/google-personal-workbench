@@ -5,7 +5,6 @@
   "exclude_group_keywords": [],
   "protected_subtrees": [],
   "attachments": {"enabled": false},
-  "drive_folders": {},
   "dynamic_groups": {
     "enabled": true,
     "sessions_query_limit": 300,

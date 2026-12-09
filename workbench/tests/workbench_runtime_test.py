@@ -212,7 +212,7 @@ class ThreadInventoryTest(unittest.TestCase):
     """ADR-0020: every background thread is started by the Runtime scheduler."""
 
     # Scoped pools: the caller joins them before returning, they never outlive the request.
-    SCOPED_POOLS = {"google_sync.py", "remote_refresh.py", "wechat_landing.py"}
+    SCOPED_POOLS = set()
 
     def test_no_module_starts_its_own_thread(self):
         offenders = []

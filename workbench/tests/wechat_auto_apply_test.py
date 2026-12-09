@@ -70,9 +70,6 @@ class NoAutoApplyTests(unittest.TestCase):
         self.log.parent.mkdir(parents=True, exist_ok=True)
         self.log.write_text("合成夹具：群里通知周六前把学年材料交到学工办。", encoding="utf-8")
         self._reset_state()
-        patcher = patch_server("sync_source_back_async")
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         self._reset_state()
@@ -133,7 +130,7 @@ class NoAutoApplyTests(unittest.TestCase):
                 onboarding.SETTINGS.write_text(original, encoding="utf-8")
 
     def test_overview_omits_wechat_auto_apply_receipt(self):
-        overview = build_overview(local_only=True)
+        overview = build_overview()
         self.assertNotIn("wechat_auto_apply", overview)
 
     def test_attachment_binding_always_pending_until_confirmed(self):

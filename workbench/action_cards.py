@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import json
 import re
 import uuid
 from pathlib import Path
@@ -11,34 +10,20 @@ from typing import Any, Dict, Optional
 
 from config import (
     TEST_MODE,
-    get_gdrive_bin,
     owner_name,
-    uses_google_oauth,
     workbench_now,
 )
-from google_sync import (
-    patch_google_cache_item_update,
-    patch_google_cache_task_complete,
-    sync_source_back_async,
-)
-from google_card_sync import stage_card_source_write
 from storage import (
-    format_structured_notes,
-    map_source_to_category,
     parse_structured_notes,
 )
-from action_graph import apply_card_graph_edit, card_step_fields, create_card_graph, initialize_card_graph
-from google_oauth import linked as google_oauth_linked
+from action_graph import apply_card_graph_edit, create_card_graph, initialize_card_graph
 from import_sources import import_source_key
 from local_schedules import (
-    _normalize_iso_datetime,
     detach_legacy_schedule,
     normalize_local_schedule,
     schedule_notes,
 )
-from schedule_sources import _mark_calendar_binding_deleted, delete_google_source, remove_cached_google_source
 from store import Actor, Store, default_store
-import workbench_runtime
 
 
 def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[int, Dict[str, Any]]:
@@ -49,14 +34,11 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
             return (400, {"error": "Invalid project id."})
     else:
         pid = (body.get("id") or "").strip()
+    if action not in {"create", "create_from_source", "update", "delete", "dismiss_proposed"}:
+        return (400, {"error": "不支持此卡片操作"})
     actor = (body.get("actor") or "user").strip().lower()
     coerced_to_verify = False
-    sync_source_target: Optional[Dict[str, Any]] = None
-    sync_due_pending = False
-    sync_time_pending = False
-    sync_location_pending = False
     deleted_id: Optional[str] = None
-    deleted_remote = None
     if actor == "agent":
         writer = Actor(kind="assistant", name="内置助手" if local_only else "未标识助手",
                        source="assistant" if local_only else "projects/upsert")
@@ -71,10 +53,9 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
             kind = (body.get("kind") or "").strip()
             item_id = (body.get("item_id") or "").strip()
             container_id = (body.get("container_id") or "").strip()
-            source_name = (body.get("source_name") or "").strip()
             summary = (body.get("summary") or "").strip()
             is_local = body.get("local") is True or container_id == "local"
-            if kind not in {"event", "task"} or not item_id or not summary:
+            if not is_local or kind not in {"event", "task"} or not item_id or not summary:
                 return (400, {"error": "日程资料不完整"})
 
             existing = next(
@@ -84,7 +65,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                     and isinstance(p.get("linked_source"), dict)
                     and p["linked_source"].get("kind") == kind
                     and p["linked_source"].get("item_id") == item_id
-                    and bool(p["linked_source"].get("local")) == is_local
+                    and p["linked_source"].get("local")
                 ),
                 None,
             )
@@ -96,33 +77,20 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                     "project": Store.card_workspace_view(existing),
                 })
 
-            raw_notes = (body.get("notes") or "").strip()
-            parsed = parse_structured_notes(raw_notes)
+            local = next((item for item in edit.calendar_entries()
+                          if item.get("id") == item_id and item.get("kind") == kind
+                          and item.get("status") not in {"done", "archived", "deprecated"}), None)
+            if local is None:
+                return (404, {"error": "本地日程已不可用"})
+            body = local
+            parsed = parse_structured_notes(schedule_notes(local))
             pid = f"CARD-{uuid.uuid4().hex[:10]}"
-            due_at = (body.get("due_at") or "").strip() or None
-            end_at = (body.get("end_at") or "").strip() or None
-            location = (body.get("location") or "").strip()
-            local = None
-            if is_local:
-                local = next((item for item in edit.calendar_entries()
-                              if item.get("id") == item_id and item.get("kind") == kind
-                              and item.get("status") not in {"done", "archived", "deprecated"}), None)
-                if local is None:
-                    return (404, {"error": "本地日程已不可用"})
-                body = local
-                raw_notes = schedule_notes(local)
-                parsed = parse_structured_notes(raw_notes)
-                summary = local["name"]
-                container_id, source_name = "local", "本地日程"
-                due_at = local.get("start_at") or local.get("deadline_at")
-                end_at = local.get("end_at")
-                location = local.get("location") or ""
+            due_at = local.get("start_at") or local.get("deadline_at")
             lp_val = (body.get("workspace_dir") or body.get("local_file_path") or parsed.get("local_file_path") or "").strip()
             new_item = {
                 "id": pid,
-                "category": (body.get("category") or "").strip() or map_source_to_category(
-                    source_name, edit.categories, container_id=container_id, kind=kind),
-                "name": summary,
+                "category": (body.get("category") or "").strip() or "workbench",
+                "name": local["name"],
                 "status": (body.get("status") or "in_progress"),
                 "background": str(body.get("background") or parsed["background"]),
                 "goal": str(body.get("goal") or parsed["goal"]),
@@ -135,19 +103,18 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                 "linked_source": {
                     "kind": kind,
                     "item_id": item_id,
-                    "container_id": container_id,
-                    "source_name": source_name,
+                    "container_id": "local",
+                    "source_name": "本地日程",
                     "due_at": due_at,
-                    "end_at": end_at,
-                    "location": location,
-                    "local": is_local,
-                    "last_remote_notes": raw_notes,
+                    "end_at": local.get("end_at"),
+                    "location": local.get("location") or "",
+                    "local": True,
                 },
                 "attachments": [],
                 "owners": [owner_name(), "Antigravity"],
-                "provenance": "本地日程" if is_local else f"{'Google 日历' if kind == 'event' else 'Google Tasks'}·{source_name}",
+                "provenance": "本地日程",
             }
-            source_key = import_source_key(kind, item_id, container_id, is_local)
+            source_key = import_source_key(kind, item_id)
             for operation, entry in edit.source_progress().items():
                 if entry["source_id"] == source_key and (
                         entry.get("sync_state") != "remote_unknown" or entry.get("locally_applied")):
@@ -157,7 +124,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                     new_item.setdefault("import_progress", {})[operation] = {
                         "index": completed.index(entry["line"]), "line": entry["line"],
                     }
-            if kind == "task" and local is not None:
+            if kind == "task":
                 new_item["deadline_at"] = due_at
                 new_item["linked_source"]["deadline_at"] = due_at
             initialize_card_graph(new_item)
@@ -208,47 +175,15 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                     "start_at": start, "end_at": end, "location": ""}
                 detach_legacy_schedule(new_item, edit.calendar_entries())
             create_card_graph(new_item, body)
-            edit.insert_card(new_item, clear_deletion=True)
+            edit.insert_card(new_item)
         else:
             target = edit.find_card(pid)
             if not target:
                 if action == "delete":
-                    edit.remove_card(pid, remember_deletion=True)
-                    edit.commit(pid, deleted=True)
                     return (200, {"ok": True, "id": pid, "deleted_id": pid})
                 return (404, {"error": f"Project not found: {pid}"})
-            before = json.loads(json.dumps(target))
-            previous_status = target.get("status")
-            if action in {"dismiss_proposed", "delete", "unlink_source"}:
-                if action == "delete":
-                    source = target.get("linked_source") or {}
-                    kind, item_id, container_id = (source.get(key) for key in ("kind", "item_id", "container_id"))
-                    remote_bound = (
-                        not local_only
-                        and not (body.get("force_local_only") is True and body.get("delete_google_source") is not True)
-                        and isinstance(source, dict) and not source.get("local")
-                        and not source.get("calendar_event_deleted")
-                        and kind in {"event", "task"} and item_id and container_id
-                    )
-                    if remote_bound:
-                        if body.get("delete_google_source") is True and body.get("google_source") \
-                                and body.get("google_source") != [kind, item_id, container_id]:
-                            return (409, {"error": "卡片关联的 Google 来源已变化，请刷新后重试。"})
-                        if kind == "task" and any(
-                            project.get("id") != pid and
-                            all((project.get("linked_source") or {}).get(key) == source[key]
-                                for key in ("kind", "item_id", "container_id"))
-                            for project in projects
-                        ):
-                            return (409, {"error": "该待办仍关联其他卡片，请先解除关联。"})
-                        status_code, error = delete_google_source(kind, item_id, container_id)
-                        if error and body.get("force_local_only") is not True:
-                            return (502, {"error": error, "remote_delete_failed": True})
-                        if not error:
-                            if kind == "event":
-                                _mark_calendar_binding_deleted(projects, item_id, container_id)
-                            deleted_remote = kind, item_id, container_id
-                edit.remove_card(pid, remember_deletion=not target.get("local_card_only"))
+            if action in {"dismiss_proposed", "delete"}:
+                edit.remove_card(pid)
                 deleted_id = pid
             else:
                 if "name" in body and body["name"]:
@@ -259,15 +194,6 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                         req_status = "needs_verification"
                         coerced_to_verify = True
                     target["status"] = req_status
-                    req_source = target.get("linked_source")
-                    if (
-                        isinstance(req_source, dict) and not req_source.get("local")
-                        and req_source.get("kind") == "task"
-                        and previous_status in {"done", "archived"}
-                        and req_status not in {"done", "archived", "deprecated"}
-                    ):
-                        req_source["remote_completed"] = False
-                        req_source["reopen_remote_pending"] = True
                 if "category" in body and body["category"]:
                     target["category"] = body["category"]
                 if "background" in body and body["background"] is not None:
@@ -298,131 +224,48 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                         target["status"] = "needs_verification"
                 if "deadline_at" in body:
                     target["deadline_at"] = str(body.get("deadline_at") or "").strip()[:10]
-                if isinstance(target.get("linked_source"), dict) and (
-                    not local_only or target["linked_source"].get("local")
-                ):
-                    ls = target["linked_source"]
-                    if ls.get("kind") == "task":
-                        if "due_at" in body:
-                            ls["due_at"] = str(body.get("due_at") or "").strip()[:10]
-                            sync_due_pending = True
-                        if "deadline_at" in body:
-                            ls["deadline_at"] = target.get("deadline_at", "")
-                    elif ls.get("kind") == "event":
-                        if "start_at" in body or "due_at" in body:
-                            raw_s = str(body.get("start_at") if "start_at" in body else body.get("due_at") or "").strip()
-                            norm_s = _normalize_iso_datetime(raw_s)
-                            if norm_s:
-                                ls["due_at"] = norm_s
-                                sync_time_pending = True
-                        if "end_at" in body:
-                            raw_e = str(body.get("end_at") or "").strip()
-                            norm_e = _normalize_iso_datetime(raw_e)
-                            if norm_e:
-                                ls["end_at"] = norm_e
-                                sync_time_pending = True
-                        if "location" in body and body["location"] is not None:
-                            new_loc = str(body["location"]).strip()
-                            if new_loc != ls.get("location", ""):
-                                ls["location"] = new_loc
-                                sync_location_pending = True
-                    if not ls.get("local") and (uses_google_oauth() or google_oauth_linked()):
-                        if stage_card_source_write(target, before, task_date=sync_due_pending,
-                                                   event_time=sync_time_pending, event_location=sync_location_pending):
-                            sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
-                    else:
-                        eff_lp = (target.get("workspace_dir") or target.get("local_file_path") or "").strip()
-                        ls["last_remote_notes"] = format_structured_notes(
-                            target.get("background", ""),
-                            target.get("goal", ""),
-                            target.get("completed") or [],
-                            card_step_fields(target)["blockers"],
-                            local_file_path=eff_lp,
-                            always_include_local_path=bool(eff_lp or "local_file_path" in target or "workspace_dir" in target),
-                        )
-                        ls["last_synced_at"] = workbench_runtime.clock().time()
-                        complete_pending = (
-                            ls.get("kind") == "task"
-                            and target.get("status") in {"done", "archived"}
-                            and not ls.get("remote_completed")
-                        )
-                        if complete_pending:
-                            ls["remote_completed"] = True
-                            ls["reopen_remote_pending"] = False
-                        sync_source_target = json.loads(json.dumps(target, ensure_ascii=False))
-                        if complete_pending:
-                            sync_source_target["linked_source"]["complete_remote_pending"] = True
-                        if sync_due_pending:
-                            sync_source_target["linked_source"]["sync_due_pending"] = True
-                        if sync_time_pending:
-                            sync_source_target["linked_source"]["sync_time_pending"] = True
-                        if sync_location_pending:
-                            sync_source_target["linked_source"]["sync_location_pending"] = True
-                    if ls.get("local"):
-                        sync_source_target = None
-                        local = next((item for item in edit.calendar_entries()
-                                      if item.get("id") == ls.get("item_id")
-                                      and item.get("kind") == ls.get("kind")), None)
-                        if local is not None:
-                            for key in ("name", "category", "background", "goal", "status"):
-                                if key in body:
-                                    local[key] = target.get(key, "")
-                            if "background" in body or "goal" in body:
-                                local.pop("notes", None)
-                            if ls["kind"] == "task":
-                                if "due_at" in body or ("deadline_at" in body and body["deadline_at"]):
-                                    local["start_at"] = body.get("due_at") or body.get("deadline_at") or ""
-                                if local.get("status") in {"done", "archived"}:
-                                    local.setdefault("completed_at", workbench_now().isoformat(timespec="seconds"))
-                                elif "status" in body:
-                                    local.pop("completed_at", None)
-                                    ls["remote_completed"] = False
-                            else:
-                                for field in ("start_at", "end_at", "location"):
-                                    if field in body:
-                                        local[field] = body[field]
-                            try:
-                                normalize_local_schedule(local)
-                            except ValueError:
-                                return (400, {"error": "请检查日程起止时间或截止日期"})
-                            local["updated_at"] = workbench_now().isoformat(timespec="seconds")
-                            ls.update(due_at=local["due_at"], end_at=local["end_at"],
-                                      location=local.get("location", ""))
-                            if isinstance(target.get("local_schedule"), dict):
-                                target["local_schedule"].update(
-                                    start_at=local["start_at"], end_at=local["end_at"], location=ls["location"])
-                            if ls["kind"] == "task":
-                                target["deadline_at"] = ls["deadline_at"] = local["deadline_at"]
+                ls = target.get("linked_source")
+                if isinstance(ls, dict) and ls.get("local"):
+                    local = next((item for item in edit.calendar_entries()
+                                  if item.get("id") == ls.get("item_id")
+                                  and item.get("kind") == ls.get("kind")), None)
+                    if local is not None:
+                        for key in ("name", "category", "background", "goal", "status"):
+                            if key in body:
+                                local[key] = target.get(key, "")
+                        if "background" in body or "goal" in body:
+                            local.pop("notes", None)
+                        if ls["kind"] == "task":
+                            if "due_at" in body or ("deadline_at" in body and body["deadline_at"]):
+                                local["start_at"] = body.get("due_at") or body.get("deadline_at") or ""
+                            if local.get("status") in {"done", "archived"}:
+                                local.setdefault("completed_at", workbench_now().isoformat(timespec="seconds"))
+                            elif "status" in body:
+                                local.pop("completed_at", None)
+                        else:
+                            for field in ("start_at", "end_at", "location"):
+                                if field in body:
+                                    local[field] = body[field]
+                        try:
+                            normalize_local_schedule(local)
+                        except ValueError:
+                            return (400, {"error": "请检查日程起止时间或截止日期"})
+                        local["updated_at"] = workbench_now().isoformat(timespec="seconds")
+                        ls.update(due_at=local["due_at"], end_at=local["end_at"],
+                                  location=local.get("location", ""))
+                        if isinstance(target.get("local_schedule"), dict):
+                            target["local_schedule"].update(
+                                start_at=local["start_at"], end_at=local["end_at"], location=ls["location"])
+                        if ls["kind"] == "task":
+                            target["deadline_at"] = ls["deadline_at"] = local["deadline_at"]
 
         updated_at = edit.commit(pid, deleted=deleted_id is not None)
         saved_project_copy = edit.find_card(pid)
 
-    if deleted_remote:
-        remove_cached_google_source(*deleted_remote)
-    # Save attachments locally; Drive upload is an explicit sync action.
-    if not local_only and not TEST_MODE and not uses_google_oauth() and isinstance(saved_project_copy, dict):
-        ls_saved = saved_project_copy.get("linked_source")
-        if isinstance(ls_saved, dict) and ls_saved.get("item_id") and not ls_saved.get("local"):
-            if ls_saved.get("kind") == "task" and saved_project_copy.get("status") in {"done", "archived"}:
-                patch_google_cache_task_complete(ls_saved["item_id"])
-            else:
-                patch_google_cache_item_update(
-                    ls_saved.get("kind", ""),
-                    ls_saved["item_id"],
-                    title=saved_project_copy.get("name"),
-                    notes=ls_saved.get("last_remote_notes"),
-                    due_at=ls_saved.get("due_at") if sync_due_pending else None,
-                    start_at=ls_saved.get("due_at") if sync_time_pending else None,
-                    end_at=ls_saved.get("end_at") if sync_time_pending else None,
-                    location=ls_saved.get("location") if sync_location_pending else None,
-                )
-    source_queued = bool(sync_source_target and sync_source_back_async(sync_source_target))
     resp_payload: Dict[str, Any] = {
         "ok": True,
         "id": pid,
         "projects_updated_at": updated_at,
-        "drive_sync": "syncing" if get_gdrive_bin() else "disabled",
-        "source_sync": "syncing" if source_queued else "idle",
     }
     if saved_project_copy is not None:
         resp_payload["project"] = Store.card_workspace_view(saved_project_copy)

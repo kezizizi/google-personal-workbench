@@ -46,8 +46,7 @@ class SecurityHardeningTest(unittest.TestCase):
         self.port = app.server_port
         stack.enter_context(patch_server_multiple(
             PORT=self.port, TEST_MODE=False, PROJECTS_JSON=self.projects,
-            HANDOFF_DIR=self.handoff, MANUAL_UPLOADS_DIR=self.uploads, STATIC_DIR=static,
-            get_gdrive_bin=lambda: None,
+            MANUAL_UPLOADS_DIR=self.uploads, STATIC_DIR=static,
         ))
         thread = threading.Thread(target=app.serve_forever, daemon=True)
         thread.start()
@@ -93,7 +92,7 @@ class SecurityHardeningTest(unittest.TestCase):
             with self.subTest(denied=denied):
                 self.assertEqual(self.request("GET", "/", headers=denied)[0], 403)
                 self.assertEqual(self.request(
-                    "POST", "/api/projects/upsert", body=b"{}", headers=headers | denied,
+                    "POST", "/api/projects/upsert", headers=headers | denied,
                 )[0], 403)
         origin = f"http://127.0.0.1:{self.port}"
         self.assertEqual(self.request("GET", "/api/health", headers={"Origin": origin})[0], 200)
@@ -149,31 +148,14 @@ class SecurityHardeningTest(unittest.TestCase):
         self.assertEqual(json.loads(self.projects.read_text(encoding="utf-8")), {"projects": []})
 
 
-    def test_overview_get_is_read_only_and_reconcile_post_requires_csrf(self):
+    def test_overview_get_is_read_only(self):
         server.atomic_write_json(self.projects, {"projects": [{"id": "CARD-1", "name": "原题",
             "linked_source": {"kind": "event", "item_id": "E-1", "container_id": "C-1"}}]})
         saved = self.projects.read_bytes()
-        event = {"id": "E-1", "cal_id": "C-1", "summary": "新题",
-                 "raw_start": "2031-04-04", "updated": "2031-04-04T00:00:00Z"}
-        with patch_server_multiple(PROJECTS_MD=self.projects.with_suffix(".md"),
-                            GOOGLE_CACHE={"calendar_fetch_status": {}}, google_available=lambda: True,
-                            get_gcalendar_bin=lambda: "fixture", google_tasks_available=lambda: False,
-                            get_cached_google_data=lambda: ([dict(event)], {"items": []}, [], time.time()),
-                            run_remote_refresh=lambda **kwargs: self.fail("GET refreshed remote state")):
-            status, _, raw = self.request("GET", "/api/overview?refresh=1")
-            self.assertEqual(status, 200)
-            self.assertTrue(json.loads(raw)["reconciliation_pending"])
-            self.assertEqual(json.loads(raw)["projects"][0]["name"], "新题")
-            self.assertEqual(self.projects.read_bytes(), saved)
-            headers = self.post_headers()
-            without_csrf = {key: value for key, value in headers.items() if key.lower() != "x-csrf-token"}
-            status, _, _ = self.request("POST", "/api/overview/reconcile", body="{}", headers=without_csrf)
-            self.assertEqual(status, 403)
-            self.assertEqual(self.projects.read_bytes(), saved)
-            status, _, raw = self.request("POST", "/api/overview/reconcile", body="{}", headers=headers)
-            self.assertEqual(status, 200)
-            self.assertFalse(json.loads(raw)["reconciliation_pending"])
-            self.assertEqual(json.loads(self.projects.read_bytes())["projects"][0]["name"], "新题")
+        status, _, raw = self.request("GET", "/api/overview?refresh=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["projects"][0]["name"], "原题")
+        self.assertEqual(self.projects.read_bytes(), saved)
 
     def test_attachment_upload_and_link_roll_back_on_card_write_error(self):
         server.atomic_write_json(self.projects, {"projects": [{"id": "CARD-1", "attachments": []}]})

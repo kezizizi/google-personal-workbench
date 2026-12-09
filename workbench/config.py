@@ -30,21 +30,11 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
         "owner_name": "", "port": None, "time_zone": "auto",
         "brief_mode": "daily", "brief_time": "09:00", "language": "",
     },
-    "google.json": {
-        "enabled": False,
-        "calendar": {"enabled": False, "id": ""},
-        "tasks": {"enabled": False, "id": ""},
-        "drive": {"enabled": False, "id": ""},
-        "client_id": "", "client_secret": "",
-        "calendars": [], "task_lists": {}, "source_category_map": {},
-        "drive_ids": {}, "tools": {}, "skills_dir": "",
-    },
     "wechat.json": {
         "enabled": False, "cli_path": "", "sessions": [],
         "exclude_group_keywords": [], "protected_subtrees": [],
         "rules": [], "sources": {"groups": True, "private": True},
         "attachments": {"enabled": False},
-        "drive_folders": {},
         "schedule_mode": "manual", "interval_hours": 2, "fixed_times": [],
     },
     "tools.json": {
@@ -247,22 +237,6 @@ def _validate(name: str, value: Any, data_dir: Path) -> Dict[str, Any]:
         for key in ("owner_name", "time_zone", "brief_mode", "brief_time", "language"):
             if not isinstance(merged[key], str):
                 raise ConfigError(f"workbench.json: {key} must be a string")
-    elif name == "google.json":
-        for service in ("calendar", "tasks", "drive"):
-            row = merged.get(service)
-            if not isinstance(row, dict) or not isinstance(row.get("enabled"), bool) or not isinstance(row.get("id"), str):
-                raise ConfigError(f"google.json: {service} must contain enabled (boolean) and id (string)")
-        for key in ("client_id", "client_secret"):
-            if not isinstance(merged[key], str):
-                raise ConfigError(f"google.json: {key} must be a string")
-        if not isinstance(merged["calendars"], list) or not isinstance(merged["task_lists"], dict):
-            raise ConfigError("google.json: calendars must be an array and task_lists an object")
-        if not isinstance(merged["drive_ids"], dict) or not isinstance(merged["tools"], dict):
-            raise ConfigError("google.json: drive_ids and tools must be objects")
-        if not isinstance(merged["skills_dir"], str):
-            raise ConfigError("google.json: skills_dir must be a string")
-        if merged["skills_dir"]:
-            merged["skills_dir"] = _expand_path(merged["skills_dir"], data_dir)
     elif name == "wechat.json":
         for key in ("cli_path",):
             if not isinstance(merged[key], str):
@@ -300,13 +274,6 @@ def _validate(name: str, value: Any, data_dir: Path) -> Dict[str, Any]:
             raise ConfigError("wechat.json: attachments.enabled must be a boolean")
         # 附件只登记文件名与路径，不复制也不上传，因此没有体积与后缀限制。
         merged["attachments"] = {"enabled": attachments["enabled"]}
-        drive_folders = merged.get("drive_folders")
-        if not isinstance(drive_folders, dict):
-            raise ConfigError("wechat.json: drive_folders must be an object")
-        for key, value in drive_folders.items():
-            if not isinstance(value, str):
-                raise ConfigError(f"wechat.json: drive_folders.{key} must be a string")
-        merged["drive_folders"] = {key: value.strip() for key, value in drive_folders.items() if value.strip()}
         merged["cli_path"] = _expand_path(merged["cli_path"], data_dir) if merged["cli_path"] else ""
     elif name == "tools.json":
         if not isinstance(merged["agent_cli"], dict) or not all(isinstance(v, str) for v in merged["agent_cli"].values()):
@@ -545,7 +512,6 @@ RUNTIME_DIR = DATA_DIR / "runtime"
 CONFIG_DIR = DATA_DIR / "config"
 WORKBENCH_CONFIG = load_config(DATA_DIR, "workbench.json") if not TEST_MODE else dict(
     load_config(DATA_DIR, "workbench.json"))
-GOOGLE_KERNEL_CONFIG = load_config(DATA_DIR, "google.json")
 WECHAT_CONFIG = load_config(DATA_DIR, "wechat.json")
 TOOLS_CONFIG = load_config(DATA_DIR, "tools.json")
 WECHAT_PROTECTED_SUBTREES = tuple(
@@ -554,7 +520,6 @@ WECHAT_PROTECTED_SUBTREES = tuple(
 )
 
 
-GOOGLE_SERVICES = ("calendar", "tasks", "drive")
 
 
 def is_protected_subtree(path: Path, *, subtrees=None) -> bool:
@@ -573,44 +538,14 @@ load_memory(DATA_DIR)
 # value, so every refresh below must reach each of them.
 SERVER_MODULES = (
     "server",
-    "local_schedules", "remote_refresh", "import_sources", "schedule_sources", "manual_sync", "overview",
-    "wechat_archive", "attachments", "daily_brief", "action_cards", "wechat_landing", "import_candidates",
+    "local_schedules", "import_sources", "overview",
+    "wechat_archive", "attachments", "daily_brief", "action_cards", "import_candidates",
     "wechat_pipeline", "assistant_chat", "store",
-    "dispatch_routes", "sync_routes", "schedule_routes", "wechat_routes", "assistant_routes",
+    "dispatch_routes", "schedule_routes", "wechat_routes", "assistant_routes",
     "card_dispatch_routes", "attachment_routes", "settings_routes",
 )
 
 
-def update_google_flags(*, enabled=None, drive_enabled=None, service_enabled=None):
-    global GOOGLE_ENABLED, DRIVE_ENABLED
-    # Re-read from disk first: a migration or another writer may have changed
-    # the file since this process cached GOOGLE_KERNEL_CONFIG at import time.
-    try:
-        updated = load_config(DATA_DIR, "google.json")
-    except (ConfigError, OSError, ValueError):
-        updated = dict(GOOGLE_KERNEL_CONFIG)
-    if enabled is not None:
-        updated["enabled"] = bool(enabled)
-    if drive_enabled is not None:
-        updated["drive"] = {**updated.get("drive", {}), "enabled": bool(drive_enabled)}
-    if service_enabled:
-        for service in GOOGLE_SERVICES:
-            if service in service_enabled:
-                updated[service] = {**updated.get(service, {}), "enabled": bool(service_enabled[service])}
-    with STATE_LOCK:
-        validated = save_config(DATA_DIR, "google.json", updated)
-    GOOGLE_KERNEL_CONFIG.clear()
-    GOOGLE_KERNEL_CONFIG.update(validated)
-    GOOGLE_ENABLED = not TEST_MODE and bool(validated["enabled"])
-    DRIVE_ENABLED = GOOGLE_ENABLED and bool(validated["drive"]["enabled"])
-    for module_name in _RELOAD_MODULES:
-        module = sys.modules.get(module_name)
-        if module is not None:
-            if hasattr(module, "GOOGLE_ENABLED"):
-                module.GOOGLE_ENABLED = GOOGLE_ENABLED
-            if hasattr(module, "DRIVE_ENABLED"):
-                module.DRIVE_ENABLED = DRIVE_ENABLED
-    return {"enabled": GOOGLE_ENABLED, "drive_enabled": DRIVE_ENABLED}
 
 PROJECTS_JSON = DATA_DIR / "01_state" / "ACTIVE_PROJECTS.json"
 PROJECTS_SAMPLE_JSON = BASE_DIR / "1_state" / "ACTIVE_PROJECTS.sample.json"
@@ -628,52 +563,8 @@ HANDOFF_DIR = DATA_DIR / "04_handoff"
 DISPATCH_LOGS_DIR = DATA_DIR / "05_dispatch_logs"
 
 SCRIPTS_DIR = BASE_DIR / "scripts"
-GTASKS_CLI = SCRIPTS_DIR / "gtasks_cli.py"
 WECHAT_COLLECTOR = SCRIPTS_DIR / "wechat_collector.py"
 PYTHON_EXE = sys.executable
-
-def _google_runtime_config(data: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
-    """Check the legacy container mapping supplied by the validated Google config."""
-    try:
-        if not data.get("calendars") and not data.get("task_lists") and not data.get("drive_ids"):
-            return dict(data), ""
-        calendars = data["calendars"]
-        tasks = data["task_lists"]
-        mapping = data["source_category_map"]
-        drive = data["drive_ids"]
-        if len(calendars) != 8 or len({c["id"].strip() for c in calendars} - {""}) != 8:
-            raise ValueError
-        calendar_names = {c["name"].strip() for c in calendars if c["color"].strip()}
-        if len(tasks) != 8 or len({v.strip() for v in tasks.values()} - {""}) != 8:
-            raise ValueError
-        if len(mapping) != 7 or not all(v.strip() for v in mapping.values()):
-            raise ValueError
-        if not (set(mapping) <= calendar_names and set(mapping) <= tasks.keys()
-                and len(calendar_names - {""}) == 8 and all(k.strip() for k in tasks)):
-            raise ValueError
-        if not all(drive[k].strip() for k in (
-            "workbench_root", "ACTIVE_PROJECTS.md", "ACTIVE_PROJECTS.json", "handoff_folder"
-        )):
-            raise ValueError
-        if not isinstance(data.get("tools", {}), dict) or not all(
-            isinstance(value, str) for value in data.get("tools", {}).values()
-        ):
-            raise ValueError
-        if not isinstance(data.get("skills_dir", ""), str):
-            raise ValueError
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}, "Google configuration in the Data Dir is invalid or incomplete."
-    return dict(data), ""
-
-
-GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR = _google_runtime_config(GOOGLE_KERNEL_CONFIG)
-GOOGLE_ENABLED = not TEST_MODE and bool(GOOGLE_KERNEL_CONFIG.get("enabled", False))
-DRIVE_ENABLED = GOOGLE_ENABLED and bool(GOOGLE_KERNEL_CONFIG.get("drive", {}).get("enabled", False))
-DRIVE_IDS = dict(GOOGLE_CONFIG.get("drive_ids", {}))
-DRIVE_ROOT_NAME = GOOGLE_CONFIG.get("drive_root_name", "Personal_Workbench")
-CALENDARS = list(GOOGLE_CONFIG.get("calendars", []))
-TASK_LISTS = dict(GOOGLE_CONFIG.get("task_lists", {}))
-
 
 def configured_path(value: str) -> Path:
     candidate = Path(os.path.expandvars(os.path.expanduser(value)))
@@ -695,58 +586,35 @@ def configured_path(value: str) -> Path:
     return resolved
 
 
-GOOGLE_TOOLS = GOOGLE_CONFIG.get("tools", {}) if not TEST_MODE else {}
 
 _RELOAD_MODULES = (
-    "onboarding", "onboarding_preferences", "google_oauth", "google_health",
-    "google_sync", "google_drive_cards", "google_drive_transfer", "google_source_write",
+    "onboarding", "onboarding_preferences",
     *SERVER_MODULES, "storage", "workbench_mcp",
 )
 
 
-def reload_runtime_configs() -> Dict[str, Any]:
+def reload_runtime_configs() -> None:
     """Re-read every public config file and refresh this process's runtime globals.
 
     Call after ``migrate_legacy(..., dry_run=False)`` so the already-running
-    server stops serving the pre-migration in-memory snapshots (Google switches,
-    calendars, task lists, Drive ids, WeChat rules and the workbench/onboarding
-    mapping). Modules that imported these names by value are refreshed too.
+    server stops serving the pre-migration in-memory snapshots for WeChat and the workbench. Modules that imported these names by value are refreshed too.
     """
-    global GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, GOOGLE_ENABLED, DRIVE_ENABLED
-    global DRIVE_IDS, DRIVE_ROOT_NAME, CALENDARS, TASK_LISTS, GOOGLE_TOOLS, SOURCE_CATEGORY_MAP
     global WECHAT_PROTECTED_SUBTREES
     workbench = load_config(DATA_DIR, "workbench.json")
-    google_kernel = load_config(DATA_DIR, "google.json")
     wechat = load_config(DATA_DIR, "wechat.json")
     tools = load_config(DATA_DIR, "tools.json")
     WORKBENCH_CONFIG.clear()
     WORKBENCH_CONFIG.update(workbench)
-    GOOGLE_KERNEL_CONFIG.clear()
-    GOOGLE_KERNEL_CONFIG.update(google_kernel)
     WECHAT_CONFIG.clear()
     WECHAT_CONFIG.update(wechat)
     TOOLS_CONFIG.clear()
     TOOLS_CONFIG.update(tools)
-    GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR = _google_runtime_config(GOOGLE_KERNEL_CONFIG)
-    GOOGLE_ENABLED = not TEST_MODE and bool(google_kernel.get("enabled", False))
-    DRIVE_ENABLED = GOOGLE_ENABLED and bool(google_kernel.get("drive", {}).get("enabled", False))
-    DRIVE_IDS = dict(GOOGLE_CONFIG.get("drive_ids", {}))
-    DRIVE_ROOT_NAME = GOOGLE_CONFIG.get("drive_root_name", "Personal_Workbench")
-    CALENDARS = list(GOOGLE_CONFIG.get("calendars", []))
-    TASK_LISTS = dict(GOOGLE_CONFIG.get("task_lists", {}))
-    SOURCE_CATEGORY_MAP = dict(GOOGLE_CONFIG.get("source_category_map", {}))
-    GOOGLE_TOOLS = GOOGLE_CONFIG.get("tools", {}) if not TEST_MODE else {}
     WECHAT_PROTECTED_SUBTREES = tuple(
         tuple(part.casefold() for part in value.split("/"))
         for value in WECHAT_CONFIG.get("protected_subtrees", [])
     )
     refreshed = {
-        "GOOGLE_CONFIG": GOOGLE_CONFIG, "GOOGLE_CONFIG_ERROR": GOOGLE_CONFIG_ERROR,
-        "GOOGLE_ENABLED": GOOGLE_ENABLED, "DRIVE_ENABLED": DRIVE_ENABLED,
-        "DRIVE_IDS": DRIVE_IDS, "DRIVE_ROOT_NAME": DRIVE_ROOT_NAME,
-        "CALENDARS": CALENDARS, "TASK_LISTS": TASK_LISTS,
-        "SOURCE_CATEGORY_MAP": SOURCE_CATEGORY_MAP,
-        "GOOGLE_KERNEL_CONFIG": GOOGLE_KERNEL_CONFIG, "WECHAT_CONFIG": WECHAT_CONFIG,
+        "WECHAT_CONFIG": WECHAT_CONFIG,
         "TOOLS_CONFIG": TOOLS_CONFIG, "WORKBENCH_CONFIG": WORKBENCH_CONFIG,
         "WECHAT_PROTECTED_SUBTREES": WECHAT_PROTECTED_SUBTREES,
     }
@@ -757,10 +625,6 @@ def reload_runtime_configs() -> Dict[str, Any]:
         for name, value in refreshed.items():
             if hasattr(module, name):
                 setattr(module, name, value)
-    return {"google_enabled": GOOGLE_ENABLED, "drive_enabled": DRIVE_ENABLED,
-            "google_error": GOOGLE_CONFIG_ERROR}
-
-
 def _resolve_skills_dir() -> Path:
     """Resolve the dispatch-skill discovery root.
 
@@ -782,62 +646,11 @@ def _resolve_skills_dir() -> Path:
 
 
 SKILLS_DIR = _resolve_skills_dir()
-GOOGLE_PLUGIN_DIR = configured_path(GOOGLE_TOOLS["plugin_data_dir"]) if GOOGLE_TOOLS.get("plugin_data_dir") else (
-    Path.home() / ".gemini" / "antigravity" / "plugin_data"
-)
-GTASKS_DATA_DIR = configured_path(GOOGLE_TOOLS["gtasks_data_dir"]) if GOOGLE_TOOLS.get("gtasks_data_dir") else Path.home() / ".gtasks"
-if GOOGLE_TOOLS.get("gtasks_cli"):
-    GTASKS_CLI = configured_path(GOOGLE_TOOLS["gtasks_cli"])
-
-
 def owner_name() -> str:
     from onboarding import settings
 
     return settings()["owner_name"]
 
-
-def google_service_enabled(service: str) -> bool:
-    """True only when the master Google switch and that service's switch are on.
-
-    This is the single runtime gate for Calendar / Tasks / Drive. Every outbound
-    caller (binary resolution, OAuth availability, fetch, sync) consults it, so
-    ``google.enabled=true`` with all three service switches off keeps the whole
-    Google integration silent while preserving the stored credentials.
-    """
-    if not GOOGLE_ENABLED or service not in GOOGLE_SERVICES:
-        return False
-    row = GOOGLE_KERNEL_CONFIG.get(service)
-    return bool(isinstance(row, dict) and row.get("enabled"))
-
-
-def google_tasks_available() -> bool:
-    if not google_service_enabled("tasks"):
-        return False
-    if uses_google_oauth():
-        return True
-    return GTASKS_CLI.is_file() and all(
-        (GTASKS_DATA_DIR / name).is_file() for name in ("client_secret.json", "token.json")
-    )
-
-
-def uses_google_oauth() -> bool:
-    """True when an OAuth bundle is linked and Google is enabled at all."""
-    if not GOOGLE_ENABLED:
-        return False
-    from google_oauth import linked
-    return linked()
-
-
-def google_sync_config_error() -> str:
-    return GOOGLE_CONFIG_ERROR if GOOGLE_CONFIG_ERROR and not uses_google_oauth() else ""
-
-
-LIST_COLORS = {
-    "工作": "#2563EB",
-    "学习": "#16A34A",
-    "个人生活": "#65A30D",
-    "我的任务": "#475569",
-}
 
 DEFAULT_CATEGORIES = [
     {"id": "work", "name": "工作", "color": "#2563EB"},
@@ -846,7 +659,6 @@ DEFAULT_CATEGORIES = [
     {"id": "life", "name": "个人生活", "color": "#65A30D"},
 ]
 
-SOURCE_CATEGORY_MAP = dict(GOOGLE_CONFIG.get("source_category_map", {}))
 
 from agent_catalog import (  # noqa: E402
     AGENT_CAPABILITY_BRIEF,
@@ -871,37 +683,6 @@ def channel_preferred_skill_names(channel: str) -> List[str]:
     return list(CHANNEL_PREFERRED_SKILLS.get((channel or "").strip(), []))
 
 STATE_LOCK = threading.Lock()
-CACHE_LOCK = threading.Lock()
-DRIVE_SYNC_LOCK = threading.Lock()
-SOURCE_SYNC_LOCK = threading.Lock()
-GOOGLE_CACHE: Dict[str, Any] = {
-    "fetched_at": 0.0,
-    "calendar_events": [],
-    "calendar_fetch_status": {},
-    "deleted_calendar_ids": [],
-    "tasks_data": {"counts": {}, "items": []},
-    "sync_tokens": {"calendar": {}, "tasks": ""},
-    "warnings": [],
-}
-DRIVE_SYNC_STATUS: Dict[str, Any] = {
-    "state": "idle",
-    "last_sync_at": None,
-    "last_message": "就绪",
-}
-SOURCE_SYNC_STATUS: Dict[str, Any] = {
-    "pending": 0,
-    "state": "idle",
-    "last_sync_at": None,
-    "last_message": "就绪",
-    "last_error": None,
-}
-REMOTE_REFRESH_STATE: Dict[str, Any] = {
-    "refreshing": False,
-    "revision": 0,
-    "last_refresh_at": 0.0,
-    "last_error": None,
-}
-SYNC_ERRORS: Dict[str, str] = {}
 
 def resolve_bin(name: str, extra_paths: List[Path]) -> Optional[str]:
     found = shutil.which(name)
@@ -916,35 +697,3 @@ def resolve_bin(name: str, extra_paths: List[Path]) -> Optional[str]:
         if p.is_file():
             return str(p)
     return None
-
-
-def _get_google_bin(name: str) -> Optional[str]:
-    if not GOOGLE_ENABLED:
-        return None
-    plugin_dir = GOOGLE_PLUGIN_DIR / name
-    if not (plugin_dir / "token.json").is_file():
-        return None
-    if GOOGLE_TOOLS.get(name):
-        path = configured_path(GOOGLE_TOOLS[name])
-        return str(path) if path.is_file() else None
-    direct_exes = sorted((plugin_dir / "bin").glob(f"{name}-*.exe"), reverse=True)
-    if direct_exes:
-        return str(direct_exes[0])
-    bin_dir = GOOGLE_PLUGIN_DIR.parent / "bin"
-    return resolve_bin(name, [bin_dir / f"{name}.cmd", bin_dir / f"{name}.exe"])
-
-
-def get_gdrive_bin() -> Optional[str]:
-    if not google_service_enabled("drive"):
-        return None
-    return "workbench-drive" if uses_google_oauth() else _get_google_bin("gdrive")
-
-
-def get_gcalendar_bin() -> Optional[str]:
-    if not google_service_enabled("calendar"):
-        return None
-    return "workbench-calendar" if uses_google_oauth() else _get_google_bin("gcalendar")
-
-
-def google_available() -> bool:
-    return bool(get_gdrive_bin() or get_gcalendar_bin() or google_tasks_available())

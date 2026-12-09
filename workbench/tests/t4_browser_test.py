@@ -32,11 +32,11 @@ def seed(data_dir):
         "timestamp": "2026-12-08T12:30:00+08:00",
         "final_prompt": "核对发行清单与验收记录。\n" + "long-log-token" * 25,
         "orca": {"launch": {"outcome": {"kind": "structured", "handle": "fixture-chat"}}},
-    }, sync_drive=False)
+    })
     record_dispatch_history({
         "id": "DSP-T4-CLI", "project_id": CARD, "channel": "local_cli", "agents": ["Codex"],
         "timestamp": "2026-12-08T12:00:00+08:00", "final_prompt": "核对测试报告。",
-    }, sync_drive=False)
+    })
 
 
 def no_overflow(page):

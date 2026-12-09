@@ -90,13 +90,10 @@ class DefaultProfile(unittest.TestCase):
                     self.assertEqual(json.loads(body), {
                         "ok": True, "mode": "production", "profile": "public",
                         "port": port, "port_source": "env",
-                        "google": {"enabled": False, "available": False, "state": "disabled_by_user"},
-                        "drive": {"enabled": False, "available": False, "state": "disabled_by_user"},
                     })
                     status, body = request(port, "/api/setup")
                     self.assertEqual(status, 200, body)
                     setup = json.loads(body)
-                    self.assertIs(setup["google_linked"], False)
                     self.assertIs(setup["wechat_available"], False)
                     self.assertEqual(setup["settings"]["message_source"], "manual")
                     self.assertEqual(setup["settings"]["owner_name"], "")
