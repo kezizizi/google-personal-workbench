@@ -65,7 +65,7 @@ class OrcaDispatchTests(unittest.TestCase):
 
     def test_codex_model_effort_focus_and_concurrent_idempotency(self):
         accounts = Mock()
-        body = {**BODY, "model": "gpt-test", "effort": "high", "orca_focus": True}
+        body = {**BODY, "model": "gpt-test", "effort": "high", "orca_focus": True, "generated_prompt": "原生成稿"}
         with ThreadPoolExecutor(2) as workers:
             first, second = workers.map(lambda _: dispatch.dispatch_unified(body, Mock(accounts=accounts)), range(2))
         self.assertEqual(first[0], 200)
@@ -80,6 +80,8 @@ class OrcaDispatchTests(unittest.TestCase):
         rows = history.read_dispatch_history("TEST")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["orca"]["launch"], LAUNCH)
+        self.assertEqual(rows[0]["generated_prompt"], "原生成稿")
+        self.assertEqual(rows[0]["final_prompt"], cmd[cmd.index("--prompt") + 1])
         self.assertEqual(Path(first[1]["envelope_path"]).read_text(encoding="utf-8"), BODY["prompt"])
         self.assertEqual(dispatch.read_dispatch_status("TEST", rows[0]["id"])[1]["state"], "launched")
 
@@ -171,6 +173,7 @@ class OrcaDispatchTests(unittest.TestCase):
         self.assertEqual(status, 200)
         cmd = self.launch_command()
         self.assertIn(result["envelope_path"], cmd[cmd.index("--prompt") + 1])
+        self.assertEqual(history.read_dispatch_history("TEST")[0]["final_prompt"], cmd[cmd.index("--prompt") + 1])
         self.assertEqual(Path(result["envelope_path"]).read_text(encoding="utf-8"), prompt)
 
     def test_test_mode_blocks_launch(self):
@@ -182,14 +185,16 @@ class OrcaDispatchTests(unittest.TestCase):
         import server
         from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
-        store_fixtures.seed(projects={"projects": [{"id": "TEST", "name": "Card", "goal": "Goal"}]})
-        rewritten = "一、核心目标\nGoal\n\n二、事务当前状态与背景\n背景\n\n五、参考原件与附件路径\n无"
+        store_fixtures.seed(projects={"projects": [{"id": "TEST", "name": "Card", "goal": "Goal",
+                                                   "completion_criteria": "Record findings"}]})
+        suggestions = {"task_wording": "Check the deliverables.", "selected_skills": [],
+                       "assignments": {"Codex": "Verify the evidence.", "DeepSeek": "Prepare a checklist."}}
         with patch_server_multiple(load_local_skills=lambda: [], load_all_attachments=lambda: []), \
-                patch_server("call_llm_with_meta", return_value=(True, json.dumps({"prompt": rewritten}), "mock")):
+                patch_server("call_llm_with_meta", return_value=(True, json.dumps(suggestions), "mock")):
             for online in (False, True):
                 handler = Mock()
                 server.WorkbenchHandler.handle_generate_prompt(
-                    handler, {"channel": "orca", "agents": ["Codex"], "online": online,
+                    handler, {"channel": "orca", "agents": ["Codex", "DeepSeek"], "online": online,
                               "project_id": "TEST", "plan_mode": True},
                 )
                 status, response = handler.send_json.call_args.args
@@ -198,7 +203,9 @@ class OrcaDispatchTests(unittest.TestCase):
                 self.assertNotIn("固定格式回执模板", response["prompt"])
                 self.assertNotIn("[回执｜卡片ID", response["prompt"])
                 self.assertIn("$orchestration", response["prompt"])
-                self.assertIn("获用户批准后再启动执行助手", response["prompt"])
+                self.assertIn("用户批准方案后才可启动分工", response["prompt"])
+                self.assertEqual(response["brief"]["template"], "lead")
+                self.assertIn("DeepSeek", response["prompt"])
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Send, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Adapters, Agent, Graph, LocalSkill, Project, Session } from "@/lib/model";
-import { Badge, Button, Checkbox, Input, Select, Switch, Tooltip, useToast } from "@/components/ui";
+import { Badge, Button, Checkbox, Input, Select, Switch, Textarea, Tooltip, useToast } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 import { DispatchSkillField } from "./DispatchSkillField";
 import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
@@ -28,6 +28,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
   const [adapters, setAdapters] = useState(initialAdapters);
   const [adapterError, setAdapterError] = useState("");
   const [notice, setNotice] = useState("");
+  const [readiness, setReadiness] = useState<{ goal: string; completion_criteria: string }>();
   const [orcaOptions, setOrcaOptions] = useState<OrcaOptions>();
   const [orcaError, setOrcaError] = useState("");
   const recipientPicker = useRef<HTMLDetailsElement>(null);
@@ -66,13 +67,13 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
   const { statuses, loading: statusLoading } = useAssistantStatus(
     modelTargets.map(target => target.name), orca ? "orca" : undefined);
   const scope = selected.map(id => graph.nodes.find(node => node.id === id)?.text).filter(Boolean);
-  const scopeKey = JSON.stringify([recipients, channel, plan, online, objective, selected, leadAgent, manualSkills, options, isolate,
-    orca ? orcaDirectory : card.workspace_dir, card.attachments, card.name, card.goal, card.background, card.status, card.completed, card.blockers,
+  const scopeKey = JSON.stringify([recipients, channel, planPreference, online, objective, selected, leadAgent, manualSkills, options, isolate,
+    orca ? orcaDirectory : card.workspace_dir, card.attachments, card.name, card.goal, card.completion_criteria, card.deadline_at, card.background, card.status, card.completed, card.blockers,
     graph.nodes.filter(node => !selected.length || selected.includes(node.id)),
     graph.edges.filter(edge => !selected.length || (selected.includes(edge.from) && selected.includes(edge.to)))]);
   const args = () => ({ project_id: card.id, project_name: card.name, category: card.category,
     workspace_dir: (orca ? orcaDirectory : card.workspace_dir) || "", agents: recipients, lead_agent: leadAgent,
-    channel, objective: objective.trim(), selected_node_ids: selected, plan_mode: plan });
+    channel, objective: objective.trim(), selected_node_ids: selected, plan_mode: planPreference });
   const choose = (name: string, choice: { model?: string; effort?: string }) =>
     update({ options: { ...options, [name]: { ...options[name], ...choice } } });
   const canChooseModel = (target: Agent) => orca || target.structured_model_supported === true;
@@ -123,15 +124,23 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
     return true;
   }
 
-  function generate() {
+  function generate(draftCriteria = false) {
     if (!validate()) return;
     setNotice("");
     return generateDispatchDraft(card.id, async signal => {
       await beforeDispatch();
       signal.throwIfAborted();
-      const result = await api.generateDispatch({ ...args(), online, selected_skills: manualSkills }, signal);
+      const result = await api.generateDispatch({ ...args(), online, selected_skills: manualSkills,
+        draft_criteria: draftCriteria }, signal);
+      signal.throwIfAborted();
+      if ("missing" in result) {
+        setReadiness(previous => ({ goal: previous?.goal ?? card.goal ?? "",
+          completion_criteria: result.completion_criteria_draft || previous?.completion_criteria || card.completion_criteria || "" }));
+        return { notice: result.notice || "" };
+      }
       return {
         prompt: result.prompt, generatedPrompt: result.prompt, promptScope: scopeKey,
+        evidence: { brief: result.brief, validation: result.validation, generated_prompt: result.prompt },
         matchedSkills: result.matched_skills, assignments: result.assignments || {},
         promptMeta: result.model_used || "本地模板", notice: result.notice || "",
       };
@@ -140,7 +149,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
 
   function send() {
     const session = !orca;
-    if (!prompt.trim()) return generate();
+    if (!prompt.trim() || !draft.evidence || promptScope !== scopeKey) return generate();
     if (draft.error) updateDispatchDraft(card.id, { error: undefined });
     setNotice("");
     if (!validate()) return;
@@ -168,9 +177,11 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
     return action.run(async () => {
       await beforeDispatch();
       const finalPrompt = prompt;
+      const evidence = draft.evidence;
+      const selected_skills = [...new Set([...manualSkills, ...draft.matchedSkills])];
       if (session) {
         const request = { project_id: card.id, workspace_dir: card.workspace_dir, agent: leadAgent,
-          node_ids: selected, prompt: finalPrompt };
+          node_ids: selected, prompt: finalPrompt, selected_skills, ...evidence };
         let result: Session;
         if (coordinating) {
           const tasks = targets.map(target => ({ agent: target.name,
@@ -195,7 +206,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
         return;
       }
       const payload = { ...args(), prompt: finalPrompt, selected_node_texts: scope,
-        selected_skills: [...new Set([...manualSkills, ...draft.matchedSkills])], generated_prompt: draft.generatedPrompt || "" };
+        ...evidence, selected_skills, generated_prompt: draft.generatedPrompt || "" };
       const launch = { ...payload, ...launchOptions(modelTargets[0]), orca_worktree: orcaWorkspace?.selector || "",
         orca_focus: draft.orcaFocus ?? false };
       const request = dispatchRequest(launch);
@@ -309,6 +320,33 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
       </Notice>}
     </div>}
     {adapterError && <Notice error>{adapterError}</Notice>}
+    {readiness && <form className="grid gap-2 border-t border-hairline pt-3" onSubmit={event => {
+      event.preventDefault();
+      void action.run(async () => {
+        await beforeDispatch();
+        await api.saveProject({ action: "update", id: card.id, goal: readiness.goal.trim(),
+          completion_criteria: readiness.completion_criteria.trim() });
+        await reload();
+        if (readiness.completion_criteria.trim()) setReadiness(undefined);
+        else setNotice("目标已保存。请补齐完成标准。");
+      });
+    }}>
+      <p className="text-sm">派单前请确认目标和完成标准。</p>
+      <label className="grid gap-1 text-sm">目标
+        <Input value={readiness.goal} disabled={busy} required onChange={event => setReadiness({ ...readiness, goal: event.target.value })} />
+      </label>
+      <label className="grid gap-1 text-sm">完成标准
+        <Textarea rows={3} value={readiness.completion_criteria}
+          disabled={busy} onChange={event => setReadiness({ ...readiness, completion_criteria: event.target.value })} />
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={busy || !readiness.goal.trim()}>
+          {readiness.completion_criteria.trim() ? "确认并保存" : "保存目标"}
+        </Button>
+        {modelConfigured && card.goal?.trim() && <Button type="button" variant="secondary" disabled={busy}
+          onClick={() => void generate(true)}>起草完成标准</Button>}
+      </div>
+    </form>}
     <div className="flex flex-wrap gap-2">
       <DispatchSkillField label="补充交付要求" placeholder="补充本步交付要求" skills={localSkills}
         value={objective} disabled={action.busy} onChange={objective => update({ objective })}
@@ -336,7 +374,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
         onClick={() => update({ manualSkills: manualSkills.filter(skill => skill !== name),
           matchedSkills: draft.matchedSkills.filter(skill => skill !== name) })}>{name} ×</Button>)}
     </div>}
-    {prompt && promptScope !== scopeKey && <Notice>派单条件已变更，可重新生成。</Notice>}
+    {prompt && promptScope !== scopeKey && <Notice>派单条件已变更，请重新生成。</Notice>}
     {draft.notice && <Notice>{draft.notice}</Notice>}
     {(action.error || draft.error || notice) && <Notice error={!!(action.error || draft.error)}>{action.error || draft.error || notice}</Notice>}
   </section>;

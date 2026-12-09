@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import orca_dispatch
 from agent_catalog import agent_option_args, canonical_agent_name
 from config import ALLOWED_AGENTS, DATA_DIR, LOCAL_AGENTS, LOGGER, TEST_MODE
-from dispatch_history import read_dispatch_history, record_dispatch_history
+from dispatch_history import draft_record, read_dispatch_history, record_dispatch_history
 import workbench_runtime
 
 DISPATCH_ENVELOPES_DIR = DATA_DIR / "runtime" / "dispatches"
@@ -227,6 +227,19 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
         return 403, {"error": "隔离测试实例禁用 Orca 派单。"}
     try:
         prompt, agents, dispatch_lists = _envelope_fields(body)
+        if "brief" in body:
+            from dispatch_brief import readiness
+            from store import default_store
+
+            card = default_store().get_card_workspace(body.get("project_id"))
+            if not card or readiness(card):
+                raise ValueError("请先保存卡片目标和完成标准")
+            selected = set(dispatch_lists["selected_node_ids"])
+            nodes = [node for node in card["action_graph"]["nodes"] if not selected or node["id"] in selected]
+            if selected and selected != {node["id"] for node in nodes}:
+                raise ValueError("所选步骤已变化，请重新生成派单简报")
+            dispatch_lists["selected_node_ids"] = [node["id"] for node in nodes]
+            dispatch_lists["selected_node_texts"] = [node["text"] for node in nodes]
         target = resolve_local_target(body)
         if target not in orca_dispatch.AGENT_IDS:
             raise ValueError(f"请选择 Orca 支持的首发助手：{target or '未指定'}")
@@ -252,19 +265,22 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
     envelope = _write_envelope(dispatch_id, prompt, workspace["path"])
     result = {"dispatch_id": dispatch_id, "adapter": "orca", "agent": target,
               "workspace_dir": workspace["path"], "envelope_path": str(envelope)}
+    sent_prompt = prompt
+    state = "launched"
     try:
-        result["orca_launch"] = orca_dispatch.launch(target, selector, model, effort, focus, prompt, envelope)
+        result["orca_launch"], sent_prompt = orca_dispatch.launch(target, selector, model, effort, focus, prompt, envelope)
     except orca_dispatch.OrcaError as exc:
-        if exc.rejected:
-            return 400, {"error": str(exc)}
-        result["error"] = f"{exc} 启动结果待确认，请先在 Orca 中检查。"
+        sent_prompt = getattr(exc, "sent_prompt", prompt)
+        state = "failed" if exc.rejected else "unknown"
+        result["error"] = str(exc) if exc.rejected else f"{exc} 启动结果待确认，请先在 Orca 中检查。"
     try:
         record_dispatch_history({
             "id": dispatch_id, "channel": "orca", "project_id": pid,
             "project_name": body.get("project_name"), "category": body.get("category"),
             "agents": [canonical_agent_name(agent) for agent in agents] or [target],
-            "lead_agent": target, "workspace_dir": workspace["path"], "final_prompt": prompt,
-            "generated_prompt": body.get("generated_prompt"), "source": "orca_send",
+            "lead_agent": target, "workspace_dir": workspace["path"], "final_prompt": sent_prompt,
+            "submitted_prompt": prompt, "source": "orca_send", **draft_record(body),
+            "outcome": {"state": state, "error": result.get("error", "")},
             "orca": {"worktree": selector, "agent_id": orca_dispatch.AGENT_IDS[target],
                      "model": model, "effort": effort, "focus": focus,
                      "launch": result.get("orca_launch"), "error": result.get("error", "")},
@@ -274,7 +290,7 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
         LOGGER.exception("Cannot record Orca dispatch %s", dispatch_id)
         result["error"] = "派单历史写入失败，请根据 Orca 会话及本地信封核对本次发送。"
     result["ok"] = "error" not in result
-    return (200 if result["ok"] else 502), result
+    return (200 if result["ok"] else 400 if state == "failed" else 502), result
 
 
 def dispatch_unified(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[str, Any]]:
@@ -305,7 +321,8 @@ def read_dispatch_status(project_id: str, dispatch_id: str) -> Tuple[int, Dict[s
     if channel == "orca":
         orca = rec.get("orca") or {}
         launch = orca.get("launch")
-        return 200, {"ok": True, "kind": channel, "state": "launched" if launch else "unknown",
+        return 200, {"ok": True, "kind": channel, "state": (rec.get("outcome") or {}).get("state")
+                     or ("launched" if launch else "unknown"),
                      "orca_launch": launch, "output": "", "warning": orca.get("error", "")}
     return 200, {"ok": True, "kind": channel, "state": "manual", "output": "", "warning": ""}
 

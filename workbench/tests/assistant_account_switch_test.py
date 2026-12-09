@@ -52,6 +52,7 @@ def main():
     workspace.mkdir(parents=True)
 
     manager = SessionManager(scratch, allow_test_processes=True)
+    manager.endpoints.balance = lambda *_args, **_kwargs: {"available": False, "lines": [], "error": "fixture"}
     accounts = manager.accounts
     accounts.document = {"active": "", "accounts": {"acctA": "账号 A", "acctB": "账号 B"}, "identity": ""}
     for name in ("acctA", "acctB"):

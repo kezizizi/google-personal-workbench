@@ -677,7 +677,7 @@ class SessionManager(SessionProcess):
                       isolate_worktree=False, resume_argv=None, plan_mode=False,
                       plan_args=(), env=None, project_id=None, node_ids=(),
                       model=None, effort=None, conversation=False, coordination_id=None,
-                      project_name=None, prompt_author=None, scope_context=None):
+                      project_name=None, prompt_author=None, scope_context=None, dispatch_record=None):
         """Start turn 1 and return a snapshot of its session metadata.
 
         Explicit argv templates may use entire-argument markers {prompt},
@@ -738,6 +738,8 @@ class SessionManager(SessionProcess):
                 session.meta["coordination_id"] = coordination_id
             if project_name:
                 session.meta["project_name"] = project_name
+            if dispatch_record is not None:
+                session.meta["dispatch_record"] = dict(dispatch_record)
             with session.lock:
                 with self._lock:
                     self._check_launch_allowed()

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { DispatchEvidence } from "./apiTypes";
 
 type AgentOptions = { model?: string; effort?: string };
 type DispatchRequest = { fingerprint: string; key: string };
@@ -11,6 +12,7 @@ export type DispatchDraft = {
   objective: string;
   prompt: string;
   generatedPrompt?: string;
+  evidence?: DispatchEvidence;
   promptScope: string;
   promptMeta: string;
   manualSkills: string[];

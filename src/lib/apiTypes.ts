@@ -31,7 +31,11 @@ export type AttachmentCandidate = {
   size_bytes: number | null; bound_cards: string[]; exists: boolean;
 };
 
-export type GeneratedDispatch = { prompt: string; matched_skills: string[]; model_used?: string; notice?: string; assignments?: Record<string, string> };
+export type DispatchEvidence = { brief?: Record<string, unknown>; validation?: Record<string, string>; generated_prompt?: string };
+export type GeneratedDispatch =
+  | { missing: ("goal" | "completion_criteria")[]; completion_criteria_draft?: string; notice?: string }
+  | { prompt: string; matched_skills: string[]; model_used?: string; notice?: string; assignments?: Record<string, string>;
+      brief: Record<string, unknown>; validation: Record<string, string> };
 
 export type OrcaOptions = { worktrees: { selector: string; name: string; path: string; branch: string }[]; agents: string[] };
 
@@ -43,7 +47,11 @@ export interface DispatchRecord {
   channel: string;
   group_name?: string;
   agents?: string[];
+  recommended_agents?: string[];
+  generated_prompt?: string;
   final_prompt?: string;
+  validation?: Record<string, string>;
+  outcome?: { state?: string; last_summary?: string; error?: string };
   user_edited?: boolean;
 }
 
@@ -187,9 +195,10 @@ export type ScheduleValues = { kind: "event" | "task"; name: string; category: s
 export type DispatchScope = { project_id: string; project_name: string; category: string; workspace_dir: string;
   agents: string[]; lead_agent: string; channel: "local_cli" | "orca"; objective: string;
   selected_node_ids: string[]; plan_mode: boolean };
-export type DispatchRequest = DispatchScope & { client_key: string; prompt: string; selected_node_texts: (string | undefined)[];
+export type DispatchRequest = DispatchScope & DispatchEvidence & { client_key: string; prompt: string; selected_node_texts: (string | undefined)[];
   selected_skills: string[]; generated_prompt: string };
-export type SessionRequest = { project_id: string; workspace_dir?: string; agent: string; node_ids: string[]; prompt: string;
+export type SessionRequest = DispatchEvidence & { project_id: string; workspace_dir?: string; agent: string; node_ids: string[]; prompt: string;
+  selected_skills?: string[];
   mode: "headless" | "pty"; conversation: boolean; plan_mode: boolean; model?: string; effort?: string;
   request_id?: string; isolate_worktree?: boolean; assignments?: { task: string; agent: string; model?: string; effort?: string }[] };
 

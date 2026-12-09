@@ -35,6 +35,8 @@ class SessionProcess:
                     started_at=_now(), finished_at=None, exit_code=None, error="",
                     turn_log_offset=session.log.stat().st_size)
         meta["turn_index"] += 1
+        if meta["turn_index"] == 1 and "dispatch_record" in meta:
+            meta["dispatch_record"]["final_prompt"] = session.prompt
         if "conversation" in meta:
             turn = {"turn": meta["turn_index"], "prompt": prompt, "reply": ""}
             if prompt_author:
@@ -256,6 +258,10 @@ class SessionProcess:
         existing_error = str(session.meta.get("error") or "")
         final_error = (existing_error or error) if orphaned else error
         session.meta.update(state=state, exit_code=code, error=final_error, finished_at=_now())
+        if session.meta["turn_index"] == 1 and "dispatch_record" in session.meta:
+            session.meta["dispatch_record"]["outcome"] = {
+                "state": state, "last_summary": session.meta.get("last_summary", ""), "error": final_error,
+            }
         if orphaned:
             # Keep the saved PID and manual-cleanup error for a later cancel.
             session.meta["state"] = "interrupted"
