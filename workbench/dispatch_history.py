@@ -126,31 +126,17 @@ def draft_record(body):
     })
 
 
-def dispatch_records(project_id, sessions, coordination=None):
-    from session_manager import SETTLED_STATES
-
+def dispatch_records(project_id):
     rows = read_dispatch_history(project_id=project_id, limit=None)
-    if sessions is not None:
-        for session in sessions.list_sessions(include_closed=True):
-            if (not project_id or session.get("project_id") == project_id) and session.get("dispatch_record"):
-                record = session["dispatch_record"]
-                outcome = record.get("outcome")
-                if outcome is None and session["state"] in SETTLED_STATES:
-                    outcome = {key: session.get(key, "") for key in ("state", "last_summary", "error")}
-                if coordination is not None and session.get("coordination_id"):
-                    try:
-                        job = coordination.get(session["coordination_id"])
-                    except KeyError:
-                        job = None
-                    if job:
-                        outcome = {"state": job["state"], "last_summary": job.get("summary", ""),
-                                   "error": job.get("error", "")}
-                rows.append({**record, "id": session["session_id"], "timestamp": session["created_at"],
-                             "channel": "local_cli", "workspace_dir": session["workspace_dir"],
-                             "project_id": session["project_id"], "project_name": session.get("project_name"),
-                             "user_edited": record["generated_prompt"] != record.get("submitted_prompt"),
-                             "outcome": outcome})
     return sorted(rows, key=lambda row: str(row.get("timestamp") or ""), reverse=True)
+
+
+def run_outcome_rows(runs):
+    """内置执行器已结束的派单（单助手或多助手的主导运行），作为"该步骤上次做到哪"的依据。"""
+    return [{"id": run["id"], "timestamp": run["created_at"], "channel": "local_cli", "project_id": run["card_id"],
+             "selected_node_ids": list(run.get("step_ids") or []),
+             "outcome": {"state": run["state"], "last_summary": run.get("conclusion", ""), "error": run.get("error", "")}}
+            for run in runs if run.get("role") != "assignment" and run["state"] in ("done", "failed", "interrupted")]
 
 
 def latest_step_outcomes(rows, node_ids, verifications):

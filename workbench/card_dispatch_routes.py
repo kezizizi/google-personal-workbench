@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import urllib.parse
-from http.server import HTTPServer
 from typing import Any, Dict
 
 from config import (
@@ -16,9 +15,9 @@ from llm_service import (
     call_llm_with_meta,
     prefilter_skills,
 )
-from dispatch_adapters import dispatch_unified, end_orca_dispatch, get_adapters_snapshot, read_dispatch_status
+from dispatch_adapters import answer_orca_dispatch, dispatch_unified, end_orca_dispatch, get_adapters_snapshot, read_dispatch_status
 from dispatch_brief import build_brief, model_fields, readiness, refine_brief, render_brief, text_suggestion
-from dispatch_history import dispatch_records, latest_step_outcomes
+from dispatch_history import dispatch_records, latest_step_outcomes, run_outcome_rows
 from storage import (
     load_all_attachments,
     load_local_skills,
@@ -28,6 +27,7 @@ from agent_catalog import canonical_agent_name
 import onboarding
 from dispatch_routes import _dispatch_runtime
 from store import default_store
+from store_routes import store_runtime
 
 
 def normalize_dispatch_channel(value: Any) -> str:
@@ -42,8 +42,7 @@ class CardDispatchRoutes:
     def handle_dispatch_history(self, parsed) -> None:
         qs = urllib.parse.parse_qs(parsed.query)
         pid = (qs.get("project_id", [""])[0] or "").strip() or None
-        self.send_json(200, {"ok": True, "items": dispatch_records(
-            pid, _dispatch_runtime(self.server), getattr(self.server, "dispatch_coordination", None))[:50]})
+        self.send_json(200, {"ok": True, "items": dispatch_records(pid)[:50]})
 
     def handle_dispatch_adapters(self) -> None:
         self.send_json(200, get_adapters_snapshot())
@@ -64,28 +63,18 @@ class CardDispatchRoutes:
             self.send_json(400, {"error": "project_id and dispatch_id are required"})
             return
         status, payload = read_dispatch_status(pid, dispatch_id)
-        if status == 404:
-            sessions = _dispatch_runtime(self.server)
+        if status == 404 and dispatch_id.startswith("run-"):  # 内置执行器的派单：状态就是主导（或单助手）运行的状态
             try:
-                session = sessions.get_session(dispatch_id)
-            except KeyError:
-                session = {}
-            if session.get("project_id") == pid and session.get("dispatch_record"):
-                outcome = session["dispatch_record"].get("outcome") or {}
-                if session.get("coordination_id"):
-                    try:
-                        job = self.server.dispatch_coordination.get(session["coordination_id"])
-                    except KeyError:
-                        pass
-                    else:
-                        outcome = {"state": job["state"], "error": job.get("error", "")}
-                status, payload = 200, {"ok": True, "state": outcome.get("state") or session["state"],
-                                        "warning": outcome.get("error", "")}
+                run = store_runtime(self.server).get_run(dispatch_id)
+            except LookupError:
+                run = {}
+            if run.get("card_id") == pid:
+                status, payload = 200, {"ok": True, "state": run["state"], "warning": run.get("error", "")}
         self.send_json(status, payload)
 
     def handle_dispatch_send(self, body) -> None:
-        sessions = _dispatch_runtime(self.server) if body.get("channel") == "orca" and not TEST_MODE else None
-        status, payload = dispatch_unified(body, sessions)
+        runtime = _dispatch_runtime(self.server) if body.get("channel") == "orca" and not TEST_MODE else None
+        status, payload = dispatch_unified(body, runtime)
         self.send_json(status, payload)
 
     def handle_orca_dispatch_end(self, body) -> None:
@@ -94,6 +83,14 @@ class CardDispatchRoutes:
             self.send_json(400, {"error": "需要卡片编号和派单编号。"})
             return
         status, payload = end_orca_dispatch(project_id.strip(), dispatch_id.strip())
+        self.send_json(status, payload)
+
+    def handle_orca_dispatch_answer(self, body) -> None:
+        values = [body.get(key) for key in ("project_id", "dispatch_id", "text")]
+        if any(not isinstance(value, str) or not value.strip() for value in values):
+            self.send_json(400, {"error": "需要卡片编号、派单编号和回答。"})
+            return
+        status, payload = answer_orca_dispatch(*(value.strip() for value in values))
         self.send_json(status, payload)
 
     def handle_generate_prompt(self, body: Dict[str, Any]) -> None:
@@ -185,10 +182,9 @@ class CardDispatchRoutes:
         )
         excerpts = list(dict.fromkeys(entry["evidence"] for entry in store.list_activity(card_id=pid)
                                      if entry.get("evidence")))
-        server = getattr(self, "server", None)
-        sessions = _dispatch_runtime(server) if isinstance(server, HTTPServer) else None
+        records = [*dispatch_records(pid), *run_outcome_rows(store.list_runs(card_id=pid))]
         history = latest_step_outcomes(
-            dispatch_records(pid, sessions, getattr(server, "dispatch_coordination", None)),
+            sorted(records, key=lambda row: str(row.get("timestamp") or ""), reverse=True),
             scope["node_ids"], store.list_verifications(card_id=pid),
         )
         enabled = {canonical_agent_name(name) for name in onboarding.settings().get("tools", [])}

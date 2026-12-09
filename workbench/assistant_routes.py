@@ -18,6 +18,7 @@ from assistant_chat import (
     clean_context,
 )
 from daily_brief import generate_daily_brief
+from run_routes import builtin_runner
 
 
 class AssistantRoutes:
@@ -40,7 +41,8 @@ class AssistantRoutes:
         # 等请求被一轮慢模型调用长期阻塞。
         with _CHAT_LOCK:
             history = _chat_history()
-        ok, reply, model, mode, reason, proposals = _run_chat_turn(history, question, clean_context(body.get("context")))
+        ok, reply, model, mode, reason, proposals = _run_chat_turn(
+            history, question, clean_context(body.get("context")), lambda: builtin_runner(self.server))
         status = _assistant_state()
         if ok:
             with _CHAT_LOCK:

@@ -7,6 +7,7 @@ import { Badge, Button, ScrollArea, Textarea } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 import { Markdown } from "./AssistantPanels";
 import { ProposalCard } from "./ProposalCard";
+import { DispatchCopilot } from "./DispatchCopilot";
 
 type Turn = ChatMessage & { proposals?: AssistantProposal[] };
 
@@ -39,11 +40,11 @@ export function CommandPalette({ view, cardId, refresh }: { view: string; cardId
   const replace = (proposal: AssistantProposal) => setTurns(current => current.map(turn =>
     turn.proposals ? { ...turn, proposals: turn.proposals.map(item => item.id === proposal.id ? proposal : item) } : turn));
 
-  function send() {
-    const text = message.trim();
+  function send(preset?: string) {
+    const text = (preset ?? message).trim();
     if (!text || action.busy) return;
     setFallback("");
-    setMessage("");
+    if (preset === undefined) setMessage("");
     setThinking(true);
     setTurns(current => [...current, { role: "user", content: text }]);
     void action.run(async () => {
@@ -76,6 +77,13 @@ export function CommandPalette({ view, cardId, refresh }: { view: string; cardId
     </div>
     {fallback && <Notice>{fallback}</Notice>}
     {(load.error || action.error) && <Notice error>{load.error || action.error}</Notice>}
+    {cardId && <>
+      <div className="flex flex-wrap gap-2" aria-label="派单副驾驶">
+        <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => send("帮我给这张卡派单：先检查完成标准是否齐全，再预览提示词，由我确认后再派。")}>派单这张卡</Button>
+        <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => send("总结这张卡最近一次派单的结果，并带我处理待核验的进展。")}>总结最近派单</Button>
+      </div>
+      <DispatchCopilot cardId={cardId} refresh={refresh} />
+    </>}
     <ScrollArea className="grid max-h-scroll gap-3" aria-label="对话">
       {!turns.length && !thinking && <Notice>直接说想做的事，例如“下周三下午三点组会”。助手只会给出提议卡，由你决定是否应用。</Notice>}
       {turns.slice(-30).map((turn, index) => <article className="grid gap-2 rounded-md bg-secondary p-3" key={index}>

@@ -150,7 +150,7 @@ Handler = Callable[[Any, urllib.parse.ParseResult, Optional[Dict[str, Any]]], No
 
 class PostRoute(NamedTuple):
     handler: Handler
-    # early：在安装路由与测试实例白名单之前分发（会话/波次、账号、端点）。
+    # early：在安装路由与测试实例白名单之前分发（账号、端点）。
     # installation：安装与设置路由，请求体上限为 MAX_SETTINGS_BODY_BYTES，且不受测试实例白名单约束。
     stage: str = ""
     # 隔离测试实例是否放行：True / False，或按请求体判断的函数。
@@ -159,10 +159,6 @@ class PostRoute(NamedTuple):
     state_write: bool = False
     # 认证方式：空 = 网页防伪令牌（CSRF）；"grant" = 派单授权令牌（Authorization: Bearer），用于助手的工具调用。
     auth: str = ""
-
-
-def _dispatch_rest(h, parsed, body):
-    DispatchRoutes.handle_dispatch_rest(h, parsed.path, body)
 
 
 def _installation(h, parsed, body):
@@ -178,7 +174,6 @@ STREAM_PREFIX_ROUTES = (
 )
 
 GET_ROUTES: Dict[str, Handler] = {
-    "/api/sessions": lambda h, parsed, body: DispatchRoutes.handle_dispatch_rest(h, parsed.path),
     "/api/runs": lambda h, parsed, body: RunRoutes.handle_runs(h, parsed),
     "/api/runs/events": lambda h, parsed, body: RunRoutes.handle_runs(h, parsed),
     "/api/assistant-accounts": lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h),
@@ -222,12 +217,10 @@ GET_ROUTES.update({
     "/api/store/backups": lambda h, parsed, body: StoreRoutes.handle_store_backups(h),
 })
 GET_PREFIX_ROUTES = (
-    ("/api/sessions/", lambda h, parsed, body: DispatchRoutes.handle_dispatch_rest(h, parsed.path)),
     ("/api/wechat/jobs/", lambda h, parsed, body: WechatRoutes.handle_wechat_job(h, parsed)),
 )
 
 POST_ROUTES: Dict[str, PostRoute] = {
-    "/api/sessions": PostRoute(_dispatch_rest, stage="early"),
     "/api/runs": PostRoute(lambda h, parsed, body: RunRoutes.handle_runs(h, parsed, body), test_allowed=True),
     "/api/assistant-accounts": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h, body), stage="early"),
     "/api/endpoint-profiles": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_endpoint_profiles(h, body), stage="early"),
@@ -269,6 +262,8 @@ POST_ROUTES: Dict[str, PostRoute] = {
     "/api/dispatch/send": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_send(h, body)),
     "/api/dispatch/orca/end": PostRoute(
         lambda h, parsed, body: CardDispatchRoutes.handle_orca_dispatch_end(h, body), test_allowed=True, state_write=True),
+    "/api/dispatch/orca/answer": PostRoute(
+        lambda h, parsed, body: CardDispatchRoutes.handle_orca_dispatch_answer(h, body), test_allowed=True, state_write=True),
     "/api/brief/refresh": PostRoute(lambda h, parsed, body: AssistantRoutes.handle_brief_refresh(h, body), test_allowed=True),
     "/api/system/pick-folder": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_system_pick_folder(h)),
     "/api/system/pick-files": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_system_pick_files(h)),
@@ -290,7 +285,6 @@ POST_ROUTES.update({
                                     test_allowed=True, state_write=True),
 })
 POST_PREFIX_ROUTES = (
-    ("/api/sessions/", PostRoute(_dispatch_rest, stage="early")),
     ("/api/setup/", PostRoute(_installation, stage="installation")),
 )
 
@@ -329,8 +323,29 @@ class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRo
             self.send_header(name, value)
         super().end_headers()
 
+    def discard_unread_body(self) -> None:
+        """Drain a rejected POST's body so closing the socket doesn't RST the client before it reads the reply."""
+        if self.command != "POST" or getattr(self, "_body_consumed", False):
+            return
+        self._body_consumed = True
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or not lengths[0].strip().isdigit():
+            return
+        remaining = int(lengths[0])
+        if remaining > MAX_JSON_BODY_BYTES:
+            return
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
+
     def send_json(self, status: int, payload: Any) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.discard_unread_body()
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -342,6 +357,7 @@ class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRo
             LOGGER.debug("Client disconnected during send_json: %s", self.path)
 
     def read_body_json(self, max_bytes: int = MAX_JSON_BODY_BYTES) -> Dict[str, Any]:
+        self._body_consumed = True
         lengths = self.headers.get_all("Content-Length", [])
         if "Transfer-Encoding" in self.headers or len(lengths) != 1:
             raise ValueError("Expected one Content-Length and no Transfer-Encoding")

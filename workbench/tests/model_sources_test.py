@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -13,6 +14,7 @@ from llm_service import call_llm_with_meta
 from model_sources import call_conversation_tool, clear_conversation, shutdown
 from onboarding_preferences import save_step
 from workbench_tools import ToolError
+from workbench_mcp import handle_rpc
 
 
 def main():
@@ -38,7 +40,9 @@ def main():
             assert {"--tools=", "--strict-mcp-config", "dontAsk", "mcp__workbench__*"} <= set(launches[0]["argv"])
             assert launches[0]["mcp_config"]["mcpServers"].keys() == {"workbench"}
             mcp_env = launches[0]["mcp_config"]["mcpServers"]["workbench"]["env"]
-            tools = {tool["name"] for tool in json.loads(mcp_env["WORKBENCH_MCP_TOOLS"])}
+            with patch.dict(os.environ, mcp_env):
+                catalog = handle_rpc({"id": 1, "method": "tools/list"})
+            tools = {tool["name"] for tool in catalog["result"]["tools"]}
             assert "save_memory" in tools and "end_dispatch" not in tools
             try:
                 call_conversation_tool(mcp_env["WORKBENCH_GRANT_TOKEN"], "save_memory", {}, "fixture")

@@ -1,7 +1,6 @@
 """把各助手的逐行 JSON 输出转成统一的助手事件（Agent Event，ADR 0022）。
 
-助手状态只来自结构化事件，从不解析终端文字。每个厂商一个解析器（Claude Code 的 stream-json、
-Codex 的 exec --json），输入一行文本，输出零到多个统一事件：
+助手状态只来自结构化事件，从不解析终端文字。每个厂商一个解析器，输入一行文本，输出零到多个统一事件：
 
     session        助手报告了自己的会话编号（native_id），用于恢复
     turn_started   一轮开始
@@ -34,6 +33,7 @@ _TEST_COMMAND = re.compile(
     r"|\bgradle(?:w)?\s+test\b|\brun_all\.py\b|_test\.py\b)")
 _CLAUDE_FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 _CLAUDE_FILE_ACTIONS = {"Write": "write", "Edit": "edit", "MultiEdit": "edit", "NotebookEdit": "edit"}
+SUPPORTED_AGENTS = ("Claude", "Codex", "Antigravity", "DeepSeek")
 
 
 def _clip(value: Any, limit: int = TEXT_LIMIT) -> str:
@@ -61,7 +61,7 @@ class EventParser:
     """一个运行里一个助手的有状态解析器；`feed(line)` 返回这一行产生的统一事件。"""
 
     def __init__(self, agent: str, *, response_limit: int = TEXT_LIMIT) -> None:
-        if agent not in {"Claude", "Codex"}:
+        if agent not in SUPPORTED_AGENTS:
             raise ValueError(f"内置执行器暂不支持 {agent}")
         self.agent = agent
         self.response_limit = response_limit
@@ -78,7 +78,79 @@ class EventParser:
             return []  # 不是 JSON：不当作状态来源
         if not isinstance(raw, dict):
             return []
-        return self._claude(raw) if self.agent == "Claude" else self._codex(raw)
+        parsers = {"Claude": self._claude, "Codex": self._codex,
+                   "Antigravity": self._agy, "DeepSeek": self._dsh}
+        return parsers[self.agent](raw)
+
+    def _dsh(self, raw: Dict[str, Any]) -> List[Dict[str, Any]]:
+        kind = raw.get("type")
+        if kind == "session":
+            return [{"kind": "session", "native_id": str(raw.get("sessionId") or "")}]
+        if kind == "status" and raw.get("phase") == "turn_start":
+            return [{"kind": "turn_started"}]
+        if kind in ("thinking", "text"):
+            return [{"kind": "message" if kind == "text" else kind, "text": _clip(raw.get("text"))}]
+        if kind == "tool_call":
+            return self._structured_call(raw.get("callId"), raw.get("tool"), raw.get("input"))
+        if kind == "tool_result":
+            return [{"kind": "tool_result", "call_id": str(raw.get("callId") or ""),
+                     "ok": raw.get("status") == "completed", "text": _clip(raw.get("result") or raw.get("error"), RESULT_LIMIT)}]
+        if kind == "error":
+            return [{"kind": "error", "text": _clip(raw.get("message"))}]
+        if kind == "final":
+            reason = raw.get("reason")
+            reason = reason if isinstance(reason, dict) else {}
+            error = reason.get("error")
+            if isinstance(error, dict):
+                text = ": ".join(str(error[key]) for key in ("code", "message") if error.get(key))
+                return [{"kind": "turn_ended", "ok": False, "text": _clip(text)}]
+            return [{"kind": "turn_ended", "ok": reason.get("kind") not in ("error", "cancelled", "aborted"),
+                     "text": _clip(raw.get("text") or reason.get("kind"))}]
+        return []
+
+    def _agy(self, raw: Dict[str, Any]) -> List[Dict[str, Any]]:
+        result = raw.get("result")
+        if raw.get("id") == 3 and isinstance(result, dict):
+            reason = result.get("stopReason")
+            self._calls.clear()
+            return [{"kind": "turn_ended", "ok": reason == "end_turn",
+                     "text": self._last_message if reason == "end_turn" else _clip(reason or "ACP 缺少结束原因")}]
+        params = raw.get("params")
+        update = params.get("update") if isinstance(params, dict) else None
+        if raw.get("method") != "session/update" or not isinstance(update, dict):
+            return []
+        kind = update.get("sessionUpdate")
+        if kind in ("agent_message_chunk", "agent_thought_chunk"):
+            content = update.get("content")
+            text = content.get("text") if isinstance(content, dict) and content.get("type") == "text" else None
+            if not isinstance(text, str) or not text:
+                return []
+            if kind == "agent_message_chunk":
+                if len(self._last_message) <= TEXT_LIMIT:
+                    self._last_message = _clip(self._last_message + text)
+                return [{"kind": "message", "text": _clip(text)}]
+            return [{"kind": "thinking", "text": _clip(text)}]
+        if kind not in ("tool_call", "tool_call_update"):
+            return []
+        call_id = str(update.get("toolCallId") or "")
+        events = []
+        if kind == "tool_call" and call_id not in self._calls:
+            self._calls[call_id] = {}
+            events.extend(self._structured_call(call_id, update.get("title"), update.get("rawInput")))
+        status = update.get("status")
+        if status in ("completed", "failed"):
+            events.append({"kind": "tool_result", "call_id": call_id, "ok": status == "completed",
+                           "text": _clip(update.get("rawOutput") or update.get("content"), RESULT_LIMIT)})
+        return events
+
+    @staticmethod
+    def _structured_call(call_id: Any, name: Any, args: Any) -> List[Dict[str, Any]]:
+        tool = str(name or "")
+        call_id = str(call_id or "")
+        if is_question_tool(tool):
+            args = args if isinstance(args, dict) else {}
+            return [{"kind": "question", "call_id": call_id, "text": _clip(args.get("question") or args.get("text"))}]
+        return [{"kind": "tool_call", "call_id": call_id, "tool": tool, "summary": _clip(args, SUMMARY_LIMIT)}]
 
     # ------------------------------------------------------------ Claude Code
 

@@ -12,6 +12,8 @@ import subprocess
 import sys
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -306,6 +308,24 @@ class ToolSurfaceTests(unittest.TestCase):
             self.assertEqual(post({"Authorization": f"Bearer {self.token}"}, {"arguments": {}}), 400)
             self.assertEqual(post({"Authorization": f"Bearer {self.token}", "Origin": "http://evil.example"}), 403)
 
+    def test_rejected_post_with_unread_body_still_gets_its_status(self):
+        # 回归 #74：拒绝路径先回应、没读请求体就关连接，Windows 上客户端会收到连接中止而非状态码。
+        big = {"name": "read_memory", "arguments": {"pad": "x" * 400_000}}
+        with self.service() as port:
+            for _ in range(40):
+                for headers, want in (({"Origin": "http://evil.example", "Authorization": f"Bearer {self.token}"}, 403),
+                                      ({}, 401), ({"X-CSRF-Token": "bad"}, 401)):
+                    request = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/tools/call", method="POST", data=json.dumps(big).encode(),
+                        headers={"Content-Type": "application/json", **headers})
+                    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                    try:
+                        opener.open(request, timeout=10)
+                        self.fail("expected rejection")
+                    except urllib.error.HTTPError as exc:
+                        exc.close()
+                        self.assertEqual(exc.code, want)
+
     def test_offline_errors_clearly_and_writes_nothing(self):
         port = free_port()
         before = sorted(path.name for path in self.root.rglob("*"))
@@ -358,11 +378,12 @@ class ToolSurfaceTests(unittest.TestCase):
     def test_workbench_writes_no_assistant_config_files(self):
         # 助手自己的 MCP 配置只能经启动命令临时传入，工作台代码里不能再出现写这些配置的痕迹。
         forbidden = (r"mcp_bindings", r"mcpServers", r"mcp_servers", r"\.claude\.json", r"\.mcp\.json")
+        transport_keys = {"builtin_runner.py": (r"mcpServers", r"mcp_servers"), "agy_acp.py": (r"mcpServers",)}
         offenders = []
         for path in sorted(WORKBENCH.glob("*.py")):
             text = path.read_text(encoding="utf-8")
-            # 内置执行器只为本次启动写一个临时 MCP 配置（用完即删），不触碰助手自己的配置文件。
-            skipped = (r"mcpServers", r"mcp_servers") if path.name == "builtin_runner.py" else ()
+            # 内置执行器经 CLI 参数或 ACP 请求注入 MCP，使用原生传输字段。
+            skipped = transport_keys.get(path.name, ())
             offenders += [f"{path.name}: {pattern}" for pattern in forbidden
                           if pattern not in skipped and re.search(pattern, text)]
         self.assertEqual(offenders, [])

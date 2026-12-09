@@ -11,7 +11,6 @@ sys.path.insert(0, str(WORKBENCH))
 
 import server  # noqa: E402
 
-DISPATCH_PREFIXES = {"/api/sessions/"}
 STORE_WRITES = {f"/api/store/{name}" for name in (
     "cards", "steps", "relations", "categories", "calendar-entries", "candidates", "backups", "restore")}
 
@@ -84,7 +83,7 @@ class ApiRoutes(unittest.TestCase):
             "/api/attachments/upload", "/api/attachments/link-local",
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
             "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
-            "/api/migration/legacy", "/api/tools/call", "/api/dispatch/orca/end", "/api/runs",
+            "/api/migration/legacy", "/api/tools/call", "/api/dispatch/orca/end", "/api/dispatch/orca/answer", "/api/runs",
             "/api/llm/chat", "/api/wechat/analyze/start", "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals",
             "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
             *STORE_WRITES,
@@ -94,7 +93,7 @@ class ApiRoutes(unittest.TestCase):
             "/api/attachments/upload",
             "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
             "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete",
-            "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals", "/api/tools/call", "/api/dispatch/orca/end",
+            "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals", "/api/tools/call", "/api/dispatch/orca/end", "/api/dispatch/orca/answer",
             *STORE_WRITES,
         }
         routes = server.POST_ROUTES
@@ -105,12 +104,11 @@ class ApiRoutes(unittest.TestCase):
         # 只有工具调用凭派单授权令牌认证，其余 POST 都用网页防伪令牌（ADR 0023）。
         self.assertEqual({path for path, route in routes.items() if route.auth}, {"/api/tools/call"})
         early = {path for path, route in routes.items() if route.stage == "early"}
-        self.assertEqual(early, {"/api/sessions", "/api/assistant-accounts", "/api/endpoint-profiles"})
+        self.assertEqual(early, {"/api/assistant-accounts", "/api/endpoint-profiles"})
         installation = {path for path, route in routes.items() if route.stage == "installation"}
         self.assertEqual(installation, {"/api/update"})
         prefix_stages = {prefix: route.stage for prefix, route in server.POST_PREFIX_ROUTES}
-        self.assertEqual(prefix_stages, {"/api/sessions/": "early",
-                                         "/api/setup/": "installation"})
+        self.assertEqual(prefix_stages, {"/api/setup/": "installation"})
         for _, route in server.POST_PREFIX_ROUTES:
             self.assertFalse(route.test_allowed or route.state_write)
 
@@ -124,8 +122,7 @@ class ApiRoutes(unittest.TestCase):
         post_prefixes = {prefix for prefix, _ in server.POST_PREFIX_ROUTES}
         stream_prefixes = {prefix for prefix, _ in server.STREAM_PREFIX_ROUTES}
         self.assertEqual(stream_prefixes, {"/ws/"})
-        self.assertTrue(DISPATCH_PREFIXES <= get_prefixes and DISPATCH_PREFIXES <= post_prefixes)
-        for prefix in get_prefixes - DISPATCH_PREFIXES:
+        for prefix in get_prefixes:
             routes.add(f"GET {prefix}{{path}}")
 
         # Unmatched GET paths fall through to the static server, which serves the React build at /.
@@ -134,7 +131,7 @@ class ApiRoutes(unittest.TestCase):
         routes.update({"GET /", "GET /index.html", "GET /{static-file}"})
 
         # Setup steps come from the onboarding step dispatcher and the installation actions.
-        self.assertEqual(post_prefixes - DISPATCH_PREFIXES, {"/api/setup/"})
+        self.assertEqual(post_prefixes, {"/api/setup/"})
         onboarding = next(node for node in parse("onboarding_preferences.py").body if isinstance(node, ast.FunctionDef)
                           and node.name == "save_step")
         installation = method("settings_routes.py", "SettingsRoutes", "handle_installation_request")
@@ -143,18 +140,6 @@ class ApiRoutes(unittest.TestCase):
         # The setup dispatcher uses the final segment, so these also accept an intermediate subpath.
         self.assertEqual(ast.unparse(assigned(installation, "action")), "path.rsplit('/', 1)[-1]")
         routes.add("POST /api/setup/{subpath}/{step}")
-
-        dispatch = parse("dispatch_routes.py")
-        rest = method("dispatch_routes.py", "DispatchRoutes", "handle_dispatch_rest")
-        resource_regex = ast.literal_eval(assigned(dispatch, "_DISPATCH_RESOURCE").args[0])
-        self.assertEqual(resource_regex, r"/api/sessions(?:/([A-Za-z0-9_-]+)(?:/(.+))?)?\Z")
-        for resource, identifier in (("sessions", "session_id"),):
-            base = f"/api/{resource}"
-            detail = f"{base}/{{{identifier}}}"
-            routes.update({f"GET {base}", f"GET {detail}", f"POST {base}"})
-            action = method("dispatch_routes.py", "DispatchRoutes", f"dispatch_{resource[:-1]}_action")
-            routes.update(f"POST {detail}/{name}" for name in compared_values(action, "action"))
-        routes.update(f"GET /api/sessions/{{session_id}}/{action}" for action in compared_values(rest, "action"))
 
         websocket = method("dispatch_routes.py", "DispatchRoutes", "handle_dispatch_websocket")
         routes.update(f"WS {path}" for path in compared_values(websocket, "parsed.path"))

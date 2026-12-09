@@ -13,6 +13,7 @@ from typing import Any, Dict
 from workbench_tools import (
     SCOPE_ASSISTANT,
     SCOPE_CONTROL,
+    SCOPE_LEAD,
     SCOPE_READ,
     SCOPE_WRITE,
     Tool,
@@ -91,8 +92,13 @@ def _read_card(ctx: ToolContext, args: Dict[str, Any]):
         card, _, error = build_scoped_dispatch_context(card, list(grant.step_ids))
         if error:
             raise ToolError("invalid_scope", str(error), 400)
+    answers = [{"answer": entry.get("answer", ""), "at": entry["at"]}
+               for entry in reversed(store.list_activity(card_id=grant.card_id, entity="dispatch",
+                                                         entity_id=grant.dispatch_id, limit=200))
+               if entry["action"] == "answered"]
     return {"dispatch_id": grant.dispatch_id, "card": card, "selected_step_ids": list(grant.step_ids),
-            "verifications": store.list_verifications(dispatch_id=grant.dispatch_id)}
+            "verifications": store.list_verifications(dispatch_id=grant.dispatch_id),
+            "user_answers": answers}
 
 
 @_store_errors
@@ -181,8 +187,9 @@ def _ask_user(ctx: ToolContext, args: Dict[str, Any]):
     grant = _grant(ctx)
     default_store().record_dispatch_event(
         grant.card_id, grant.dispatch_id, "asked", _actor(ctx), {"question": args["question"]})
-    return {"ok": True, "asked": True,
-            "message": "问题已记到卡片动态。请先继续不依赖答复的工作，用户的答复会在后续消息里给你。"}
+    later = ("用户的答复会在后续消息里给你。" if grant.run_id
+             else "用户的答复会出现在 read_card 返回的 user_answers 里，请在做完不依赖答复的部分后读取。")
+    return {"ok": True, "asked": True, "message": "问题已记到卡片动态。请先继续不依赖答复的工作，" + later}
 
 
 @_store_errors
@@ -195,7 +202,50 @@ def _end_dispatch(ctx: ToolContext, args: Dict[str, Any]):
     default_store().record_dispatch_event(
         grant.card_id, grant.dispatch_id, "ended", _actor(ctx), {"summary": summary})
     default_grants().revoke(grant.dispatch_id, "ended_by_assistant")
+    runner = _runner()
+    if runner is not None:  # 派单结束，还在跑的分工一并停下
+        runner.end_assignments(grant.dispatch_id)
     return {"ok": True, "ended": True, "message": "派单已结束，本次授权已失效。"}
+
+
+# ---------------------------------------------------------------- 主导分工（内置执行器，ADR 0022）
+
+
+def _runner():
+    from builtin_runner import active_runner
+
+    return active_runner()
+
+
+def _lead_runner(ctx: ToolContext):
+    grant = _grant(ctx)
+    runner = _runner()
+    if runner is None or not grant.run_id:
+        raise ToolError("no_runner", "分工只在内置执行器的派单里可用", 409)
+    return grant, runner
+
+
+def _start_assignment(ctx: ToolContext, args: Dict[str, Any]):
+    from builtin_runner import RunError
+
+    grant, runner = _lead_runner(ctx)
+    steps = [str(item) for item in args.get("step_ids") or []]
+    _in_scope(ctx, steps)
+    try:
+        return runner.start_assignment(grant.run_id, args["agent"], args["instruction"], steps)
+    except RunError as exc:
+        raise ToolError("assignment_rejected", str(exc), 409) from exc
+
+
+def _read_assignments(ctx: ToolContext, args: Dict[str, Any]):
+    from builtin_runner import RunError
+
+    grant, runner = _lead_runner(ctx)
+    try:
+        return runner.read_assignments(grant.run_id, str(args.get("assignment_id") or ""),
+                                       float(args.get("wait_seconds") or 0))
+    except RunError as exc:
+        raise ToolError("assignment_rejected", str(exc), 409) from exc
 
 
 # ---------------------------------------------------------------- 注册
@@ -203,7 +253,7 @@ def _end_dispatch(ctx: ToolContext, args: Dict[str, Any]):
 _READ = (SCOPE_READ, SCOPE_ASSISTANT)
 
 register(Tool("read_card", "读取本次派单的行动卡（若派单选定了步骤，只含这些步骤）以及本次派单已提交的待核验条目；"
-              "被退回的条目带 return_reason，请阅读并处理。",
+              "被退回的条目带 return_reason，请阅读并处理。user_answers 是用户对你提问的回答（Orca 里的助手经它收到答复）。",
               object_schema({}), (SCOPE_READ,), _read_card))
 register(Tool("read_schedule", "读取日历日程。默认从今天起 14 天。",
               object_schema({"start": {"type": "string", "description": "起始日期 YYYY-MM-DD"},
@@ -239,3 +289,20 @@ register(Tool("ask_user", "向用户提一个问题。问题记到卡片动态�
 register(Tool("end_dispatch", "结束本次派单。结束后授权立即失效，不能再调用任何工具。",
               object_schema({"summary": {"type": "string", "maxLength": 4000}}),
               (SCOPE_CONTROL,), _end_dispatch, writes=True))
+register(Tool("start_assignment",
+              "（仅主导助手）启动一个分工：指定助手、写清分工指令（目标、范围、产物、验收证据）和相关步骤。"
+              "分工与本次派单是一体的：同时最多运行 3 个，分工本身不能再启动分工。返回分工编号，之后用 read_assignments 查询结果。",
+              object_schema({"agent": {"type": "string", "minLength": 1, "maxLength": 40,
+                                       "description": "本次派单成员之一，如 Claude、Codex"},
+                             "instruction": {"type": "string", "minLength": 1, "maxLength": 4000,
+                                             "description": "分工指令：目标、范围、产物、验收证据"},
+                             "step_ids": {"type": "array", "items": _S, "maxItems": 50,
+                                          "description": "分工相关的步骤编号，必须在本次派单范围内；缺省沿用本次派单的步骤"}},
+                            ("agent", "instruction")),
+              (SCOPE_LEAD,), _start_assignment, writes=True))
+register(Tool("read_assignments",
+              "（仅主导助手）查询本次派单里分工的状态与结果。不带 assignment_id 返回全部；"
+              "wait_seconds（最多 20）表示等到相关分工结束或超时再返回，避免反复轮询。",
+              object_schema({"assignment_id": _S,
+                             "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 20}}),
+              (SCOPE_LEAD,), _read_assignments))

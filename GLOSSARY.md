@@ -90,7 +90,7 @@ _Avoid_: Flavor, build type
 The local user identity and configuration used by an execution assistant, including that assistant's settings and native conversations. It is separate from the Workbench Profile and its Data Dir.
 
 **Active Assistant Account**:
-The single saved account currently in use for an execution assistant across the Workbench. Changing it applies to every session for that assistant.
+The single saved account currently in use for an execution assistant across the Workbench. Changing it stops that assistant's running Runs after the user confirms.
 _Avoid_: Default account
 
 **Assistant Account Status**:
@@ -104,9 +104,6 @@ _Avoid_: Antigravity profile, account file
 **Endpoint Profile**:
 A platform an execution assistant's requests are billed to, described by a label, a platform, a base URL, an optional default model and an API key sealed on this machine. It is not an Assistant Account: it carries no identity and is not a login. It exists for assistants whose adapter exposes no account interface, so that the user can move between the official API, Bohrium and similar platforms and read each one's real balance.
 _Avoid_: DeepSeek account, provider setting
-
-**Conversation Continuation**:
-A follow-up to a Dispatch Session. It can resume the assistant's native conversation or, with user confirmation, open a new session using the selected visible conversation text and the pending message.
 
 **Update Channel**:
 A feed of updates for one installation format, either source or compiled.
@@ -144,7 +141,7 @@ _Avoid_: Original Dispatch Prompt, task package
 The step before generating a Dispatch Prompt that asks the user for what the brief cannot do without, at minimum a goal and Completion Criteria.
 
 **Built-in Runner** (内置执行器):
-The Dispatch mode that needs nothing installed besides the assistants themselves: the workbench starts them headless and follows their Agent Events. Claude Code and Codex run in it from v2.1 (one **Run** per launch, with its Agent Events stored in the Store and shown as a timeline that supports interrupt, a follow-up sentence and resumption through the assistant's native session); Antigravity and DeepSeek Harness follow, and the older card-level headless conversations remain until they are retired.
+The Dispatch mode that needs nothing installed besides the assistants themselves. The workbench starts Claude Code, Codex, Antigravity and DeepSeek Harness headless. The Store records each **Run** and its Agent Events. The timeline supports interrupting, sending a follow-up sentence and resuming through the assistant's native session.
 _Avoid_: Local CLI channel, terminal session
 
 **Agent Event**:
@@ -181,33 +178,29 @@ A Card Workspace whose Action Card is closed or deleted, with its existing assis
 **Execution Directory** (执行目录):
 The local directory where an execution assistant works. Action Cards can share an Execution Directory while each retains its own Card Workspace.
 
-**Dispatch Session** (派单会话):
-A durable headless conversation with one execution assistant, spanning an initial Dispatch and any follow-up turns. A session dispatched from an Action Card belongs to that card's Card Workspace.
-
-**Execution Attempt** (执行尝试):
-A Dispatch Session that runs one assignment. Retrying a failed assignment may create a new attempt while retaining the earlier conversation.
-
-**Handoff** (交接):
-A transfer of selected results or artifacts to another execution assistant within the same Card Workspace. A scoped Handoff carries forward the Dispatch scope.
-
 **Lead Assistant** (主导助手):
 The assistant that receives a multi-assistant Dispatch, starts the other assistants' assignments when the work calls for it, writes each one's Assignment Instruction, and verifies and summarizes their results. It can also do an assignment itself.
+In the Built-in Runner it is the one Run the workbench launches for a multi-assistant Dispatch; it starts assignments with the `start_assignment` Workbench Tool and reads their outcomes with `read_assignments`. Naming a Lead is mandatory when more than one assistant is selected.
 _Avoid_: Coordinating Assistant, first assistant, Steward
 
 **Assignment Instruction** (分工指令):
 What the Lead Assistant tells one assistant to do and deliver for one assignment. An assignment does not start without one.
 _Avoid_: Coordinator Instruction, forwarded task
 
+**Assignment** (分工):
+In the Built-in Runner, a Run the Lead Assistant starts inside its own Dispatch (same Dispatch id, Card and Execution Directory) with an Assignment Instruction and the related steps. An assignment has no tool to start assignments or to end the Dispatch, and at most three assignments of one Dispatch run at once. The Lead's timeline shows who it started and what it asked; the assignment's timeline points back to the Lead.
+_Avoid_: Sub-agent, child dispatch
+
 **Directory Lease** (目录占用):
-The claim a running Dispatch, including every assignment it starts, holds on its Execution Directory. Another Dispatch for the same directory waits until the lease is released.
+The claim a running Dispatch, including every assignment it starts, holds on its Execution Directory. Another Dispatch for the same directory is queued (Run state `queued`, with a position) and starts automatically, in order, when the lease is released. An isolated workspace (a git worktree chosen by the user at dispatch time) has its own directory and never queues.
 _Avoid_: Lock file, queue slot
 
 **Plan-first Dispatch** (先出方案):
 A Dispatch in which the Lead Assistant runs in its own read-only or plan mode and starts nothing until the user approves its plan.
 
 **Settled Outcome**:
-The result derived once a Dispatch Session reaches a terminal state, carrying its summary and any registered Workspace Artifacts. An active session has no settled outcome, so `idle` can never stand in for completion.
-_Avoid_: Session snapshot, raw result
+The result derived once a Run reaches a terminal state, carrying its summary and any registered Workspace Artifacts. A running Run has no settled outcome.
+_Avoid_: Run snapshot, raw result
 
 **Workspace Artifact**:
 A file an assistant registers through a Workbench Tool as a deliverable of a Dispatch.
@@ -223,6 +216,9 @@ _Avoid_: Chatbot, copilot, agent
 **Proposal** (提议):
 A change the Built-in Assistant wants to make, shown to the user with what changes and why, applied only when the user accepts it (Apply, Edit then apply, or Dismiss). A Proposal still unanswered when the command palette closes becomes an Inbox item.
 _Avoid_: Auto action, suggestion card
+
+**Dispatch Co-pilot** (派单副驾驶):
+The Built-in Assistant's dispatch flow for the card open in the command palette: it runs the Readiness Check (a missing Completion Criteria is filled through a Proposal), shows the Dispatch Prompt rendered from the Dispatch Brief on a Proposal, and sends the Dispatch only when the user applies that Proposal. While the Dispatch runs, the assistant's questions are answered in the palette and go straight to the assistant; afterwards it summarises the outcome and walks the user through the Dispatch's pending verifications. It never writes the prompt itself and does not cover Orca Dispatches yet.
 
 **Suggestion** (建议):
 An Inbox item proposing a change to Dispatch Preferences, the Identity Profile, the Collection Scope or User Memory, derived from the user's history and carrying its evidence. A dismissed Suggestion is not raised again.

@@ -114,7 +114,7 @@ def _bohr_command():
     if not executable:
         return None
     try:
-        from session_manager import _native_argv
+        from assistant_runtime import native_argv as _native_argv
         return _native_argv([executable])
     except (ValueError, OSError, FileNotFoundError):
         return [executable]

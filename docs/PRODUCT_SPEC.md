@@ -191,7 +191,7 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 - 简报与助手：`/api/brief/refresh`、`/api/llm/chat`、`/api/llm/chat/history`、`/api/memory`；
 - 微信：`/api/wechat/collect`、`/api/wechat/collect/start`、`/api/wechat/collect/status`、`/api/wechat/collect/undo-watermark`、`/api/wechat/recent-logs`、`/api/wechat/archive`、`/api/wechat/sessions`、`/api/wechat/jobs/<id>`、`/api/wechat/analyze-proposals`、`/api/wechat/analyze/start`、`/api/wechat/adopt-proposals`；
 - 安装/生态：`/api/setup`、`/api/settings`、`/api/setup/schedule`、`/api/settings/google-import`；
-- 派单：`/api/dispatch/*`、`/api/sessions/*`、`/ws/events`；
+- 派单：`/api/dispatch/*`、`/api/runs*`、`/ws/events`；
 - 健康：`/api/health`。
 
 约定：
@@ -209,7 +209,8 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 | `workbench/tests/private_profile_test.py` | 旧 `private` 数据/配置一次性迁移到 `public` 的兼容测试；断言不再存在档位分支。 |
 | `workbench/tests/daily_brief_test.py` | 五节稳定、模式/定时/并发、本地日程读取。 |
 | `workbench/tests/wechat_collect_status_test.py` | `WeChat Collection Run` 阶段、进度、终态、单实例锁、状态 API。 |
-| `workbench/tests/headless_session_test.py` | 无界面会话创建、原生续聊、退出与重启恢复。 |
+| `workbench/tests/builtin_runner_test.py`、`lead_assignment_test.py` | 内置执行器的单助手与主导分工、主导结束后分工自动停止、重启恢复。 |
+| `workbench/tests/dispatch_wiring_browser_test.py` | 派单界面：单助手与多助手（必须有主导）经 `/api/runs` 发出，时间线可见分工关系。 |
 | `workbench/tests/security_hardening_test.py` | `Trusted Local`、CSRF、Host/Origin、路径穿越、权限边界。 |
 | `workbench/tests/release_acceptance_test.py` | 公开发行包验收：无个人串、模板可启动、本地闭环、端口/数据目录契约。 |
 

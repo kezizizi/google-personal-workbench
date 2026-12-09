@@ -212,7 +212,8 @@ def render_brief(brief, skill_catalog):
     ]
     if brief["template"] == "lead":
         launch = ("先加载 $orchestration，按 Orca 指南启动与接收成员结果。" if brief["channel"] == "orca"
-                  else "通过当前卡内编排会话提交执行计划，由工作台启动分工会话。")
+                  else "用工作台工具 start_assignment 启动分工（指定助手、分工指令和相关步骤），用 read_assignments 查询结果；"
+                  "分工属于本次派单，同时最多 3 个，分工助手不能再启动分工。所有分工结束并核验后，用 end_dispatch 提交结论。")
         write.append(
             f"七、主导职责｜{brief['lead_agent']}\n{launch}"
             "\n只有需要独立交付或核验时才分工，按步骤依赖交接输入和产物。"

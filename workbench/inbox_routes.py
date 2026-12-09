@@ -23,6 +23,7 @@ import urllib.parse
 from typing import Any, Dict
 
 import inbox
+from run_routes import builtin_runner
 from store import StoreError
 from store_routes import store_runtime
 
@@ -56,7 +57,8 @@ class InboxRoutes:
 
     def handle_inbox_proposals(self, body: Dict[str, Any]) -> None:
         try:
-            results = inbox.apply_proposals(store_runtime(self.server), body.get("action"), body.get("items"))
+            results = inbox.apply_proposals(store_runtime(self.server), body.get("action"), body.get("items"),
+                                            lambda: builtin_runner(self.server))
         except StoreError as exc:
             self.send_json(exc.status, exc.payload())
             return

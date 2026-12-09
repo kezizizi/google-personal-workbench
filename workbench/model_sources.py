@@ -153,7 +153,7 @@ class _Session:
         budget = remaining(90 if timeout is None else min(timeout, 90))
         deadline = workbench_runtime.clock().monotonic() + budget
         keep_open = self.conversation and self.agent == "Claude"
-        spec = mcp_server_spec(self.token, PORT) if callback else {}
+        spec = mcp_server_spec(self.token, PORT, scopes=(SCOPE_ASSISTANT,)) if callback else {}
         if spec:
             spec["env"]["WORKBENCH_MCP_TOOLS"] = json.dumps(mcp_tool_list((SCOPE_ASSISTANT,)))
         turn = (callback, {}, threading.Lock())

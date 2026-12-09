@@ -60,7 +60,7 @@
 | `03_daily_briefs/` | 每日简报 |
 | `04_handoff/` | 外部 Agent 结果归档 |
 | `05_dispatch_logs/` | `dispatch_history.jsonl` 与按月的派单日志 |
-| `runtime/` | `sessions/`、`coordinations/`、`wechat-collect/`、`dispatches/`、`assistant-accounts.json`、`endpoint-profiles.json`、`brief-generation.lock` |
+| `runtime/` | `wechat-collect/`、`dispatches/`、`assistant-accounts.json`、`endpoint-profiles.json`、`brief-generation.lock` |
 
 模板见 `config/*.example.json`；示例卡片见 `1_state/ACTIVE_PROJECTS.sample.json`（旧版 JSON 形状，放进 `01_state/` 后首次启动会被迁入数据库）。配置加载、校验与迁移只在 `workbench/config.py`（缺文件时按 `DEFAULTS` 生成等价空配置，不报错）。
 
@@ -81,7 +81,7 @@
 | :--- | :--- |
 | `GET_ROUTES` / `STREAM_ROUTES` | 精确路径 → 处理函数；`/api/events/stream` 是 SSE |
 | `POST_ROUTES` | 精确路径 → `PostRoute(handler, stage, test_allowed, state_write)` |
-| `GET_PREFIX_ROUTES` / `POST_PREFIX_ROUTES` / `STREAM_PREFIX_ROUTES` | 前缀族：`/api/sessions/`、`/api/wechat/jobs/`、`/api/setup/`、`/ws/` |
+| `GET_PREFIX_ROUTES` / `POST_PREFIX_ROUTES` / `STREAM_PREFIX_ROUTES` | 前缀族：`/api/wechat/jobs/`、`/api/setup/`、`/ws/` |
 
 `PostRoute.stage` 有三种：空串（普通路由，受隔离测试白名单约束）、`early`（在测试白名单之前分发：会话/波次、账号、端点档案）、`installation`（安装与设置，请求体上限 64 KiB）。`test_allowed` 决定隔离测试实例是否放行，`state_write` 决定状态写入异常统一映射为 503/500/400。请求处理方法是各 `*_routes.py` 里的 mixin 方法，`WorkbenchHandler` 把它们组合起来。
 
@@ -103,9 +103,9 @@
 | 一次性导入 | `google_cutover.py`、`google_import.py`、`google_oauth.py` | 首次启动：捕获旧绑定、清理遗留字段、后台只读导入日历和任务 |
 | 微信 | `wechat_collect_runtime.py`、`wechat_jobs.py`、`wechat_pipeline.py`、`wechat_archive.py`、`wechat_rules.py`、`wechat_collect_query.py`、`wechat_diagnostics.py`、`collect_deadline.py` | 采集轮次与阶段、任务回执、归档、分析、会话规则 |
 | 工具 | `workbench_tools.py`（工具注册表与参数校验）、`dispatch_tools.py`（派单与内置助手共用的工具定义）、`dispatch_grants.py`（派单授权令牌与调用幂等账本）、`tool_routes.py`（`POST /api/tools/call`，凭 Bearer 令牌）、`workbench_tool_client.py` / `workbench_mcp.py` / `workbench_tool.py`（回环客户端、MCP 服务器、内部工具命令；不导入存储，工作台未运行时报错） |
-| 内置执行器 | `builtin_runner.py`（后台以结构化输出启动 Claude Code / Codex：隐藏窗口、临时 MCP 配置、中断/追加/恢复、计划模式、重启恢复）、`agent_events.py`（各助手逐行 JSON → 统一助手事件）、`run_routes.py`（`/api/runs`、`/api/runs/events`）；事件与运行记录存在 Store 的 `agent_events`、`runs` 表，经 `/ws/events` 推送 `agent_event` / `run_state` / `run_notice` | 假助手夹具 `tests/fixtures/fake_assistant.py`；测试实例只在 `WORKBENCH_TEST_FAKE_ASSISTANT=1` 时使用它，绝不启动真实助手 |
-| 派单 | `dispatch_routes.py`、`session_manager.py`、`session_process.py`、`session_process_identity.py`、`process_tree.py`、`execution_directory.py`、`dispatch_coordination.py`、`dispatch_history.py`、`dispatch_prompt.py`、`dispatch_adapters.py`、`orca_dispatch.py`、`ws_protocol.py`、`workbench_mcp.py` | 无界面会话、卡内编排、进程树、Orca 派单、MCP |
-| 助手 | `assistant_chat.py`、`llm_service.py`、`llm_protocol.py`、`assistant_accounts.py`、`endpoint_profiles.py`、`antigravity_credentials.py` | 内置助手会话与工具（写工具只产生 `Store` 里的提议，`apply_proposal` 才执行）、LLM 统一入口（测试模式下可用 `WORKBENCH_FAKE_MODEL_SCRIPT` 指向脚本化假模型）、账号与端点档案 |
+| 内置执行器 | `builtin_runner.py`（后台以结构化输出启动 Claude Code、Codex、Antigravity 和 DeepSeek Harness：隐藏窗口、临时 MCP 配置、中断/追加/恢复、计划模式、重启恢复、同目录排队与隔离工作区 `isolate`）、`agy_acp.py`（Antigravity ACP 握手与提示词输入）、`agent_events.py`（各助手逐行 JSON → 统一助手事件）、`run_routes.py`（`/api/runs`、`/api/runs/events`）；多助手派单由主导经 `start_assignment` / `read_assignments` 工具启动分工（`builtin_runner.start_assignment`，分工是同一派单里的另一次运行，上限 3、不可嵌套；ADR 0022）；事件与运行记录存在 Store 的 `agent_events`、`runs` 表，经 `/ws/events` 推送 `agent_event` / `run_state` / `run_notice` | 假助手夹具 `tests/fixtures/fake_assistant.py`；测试实例只在 `WORKBENCH_TEST_FAKE_ASSISTANT=1` 时使用它，绝不启动真实助手 |
+| 派单 | `dispatch_routes.py`（账号、端点与 `/ws/events` 推送）、`assistant_runtime.py`（账号与端点的切换，切换时停下受影响的运行）、`session_process_identity.py`、`process_tree.py`、`execution_directory.py`、`dispatch_history.py`、`dispatch_prompt.py`、`dispatch_adapters.py`、`orca_dispatch.py`、`ws_protocol.py`、`workbench_mcp.py` | 进程树、Orca 派单（含助手提问的回答）、MCP |
+| 助手 | `assistant_chat.py`、`assistant_skills.py`（一句话记录 `create_entry`/`create_card`、收件箱整理 `triage_inbox`/`inbox_batch`、解释 `explain_why`、检索 `search_workbench`；检索与整份读取都只经过采集范围内允许分析的微信会话）、`llm_service.py`、`llm_protocol.py`、`assistant_accounts.py`、`endpoint_profiles.py`、`antigravity_credentials.py` | 内置助手会话与工具（写工具只产生 `Store` 里的提议，`apply_proposal` 才执行）、LLM 统一入口（测试模式下可用 `WORKBENCH_FAKE_MODEL_SCRIPT` 指向脚本化假模型）、账号与端点档案 |
 | 设置/迁移 | `settings_routes.py`、`onboarding.py`、`onboarding_preferences.py`、`config_migration.py`、`migrate_private_model.py`、`agent_catalog.py` | 安装向导、偏好读写、旧配置迁移、助手目录 |
 | 系统 | `system_picker.py` | Windows 原生文件/文件夹选择器与资源管理器定位 |
 
@@ -136,7 +136,7 @@ ADR 0020：`store.py` 提供按领域设计的读写接口，底层是 Data Dir 
 
 ### 4.6 派单运行时
 
-无界面会话通过 `/api/sessions` 由 `SessionManager` 管理，元数据与进程日志保存在 `runtime/sessions/<id>/`。`DispatchCoordination` 管理卡内多助手编排，Orca 派单走 `/api/dispatch/send`。详见 [派单 API](docs/api-dispatch-v2.md)。
+派单只有两种方式（ADR 0022）：内置执行器经 `/api/runs`（单助手，或多助手时必须指定主导，其余成员的分工由主导经工具启动；主导进程退出或被中断时，同一派单里未结束的分工自动停止并在时间线记下原因），Orca 经 `/api/dispatch/send`（助手提问由用户在命令面板回答，`POST /api/dispatch/orca/answer`，助手经回写通道 `read_card` 的 `user_answers` 读取）。旧的无界面会话与卡内编排（`/api/sessions`、`SessionManager`、`DispatchCoordination`）已在 #73 删除。详见 [派单 API](docs/api-dispatch-v2.md)。
 
 ## 5. 前端结构
 

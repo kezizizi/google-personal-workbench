@@ -5,7 +5,7 @@ export type Region = typeof regions[number];
 export type Route =
   | { region: "board"; cardId?: string; dispatch?: boolean }
   | { region: "calendar" | "inbox" }
-  | { region: "dispatch"; cardId?: string; sessionId?: string }
+  | { region: "dispatch"; cardId?: string; runId?: string }
   | { region: "settings"; tab?: string };
 
 function decode(value?: string) {
@@ -18,7 +18,7 @@ export function parseRoute(hash: string): Route {
   if (card) return { region: "board", cardId: decode(card[1]), dispatch: !!card[2] };
   // `/workspace` 是旧的派单工作台地址，保留为别名。
   const desk = /^\/(?:dispatch|workspace)(?:\/([^/?]+)(?:\/([^/?]+))?)?$/.exec(path);
-  if (desk) return { region: "dispatch", cardId: decode(desk[1]), sessionId: decode(desk[2]) };
+  if (desk) return { region: "dispatch", cardId: decode(desk[1]), runId: decode(desk[2]) };
   const settings = /^\/settings(?:\/([^/?]+))?$/.exec(path);
   if (settings) return { region: "settings", tab: decode(settings[1]) || undefined };
   if (path === "/calendar") return { region: "calendar" };
@@ -30,7 +30,7 @@ export function routeHash(route: Route): string {
   const part = (value?: string) => value ? `/${encodeURIComponent(value)}` : "";
   switch (route.region) {
     case "board": return route.cardId ? `#/card/${encodeURIComponent(route.cardId)}${route.dispatch ? "?dispatch" : ""}` : "#/";
-    case "dispatch": return `#/dispatch${part(route.cardId)}${route.cardId ? part(route.sessionId) : ""}`;
+    case "dispatch": return `#/dispatch${part(route.cardId)}${route.cardId ? part(route.runId) : ""}`;
     case "settings": return `#/settings${part(route.tab)}`;
     default: return `#/${route.region}`;
   }

@@ -14,6 +14,7 @@ from config import (
     USER_PROFILE_MD,
     WECHAT_DIR,
     is_protected_subtree,
+    workbench_now,
 )
 from llm_service import call_llm_with_meta, effective_model_label, get_last_llm_status
 from llm_protocol import is_auth_failure, provider_error
@@ -22,7 +23,6 @@ from storage import (
     atomic_write_text,
     load_all_attachments,
     load_json,
-    normal_wechat_archive_bytes,
     recent_wechat_files,
     safe_wechat_file,
 )
@@ -37,7 +37,9 @@ from local_schedules import (
 from wechat_archive import _latest_wechat_excerpt
 from wechat_pipeline import _collect_wechat
 from store import Store, StoreError, default_store
+import dispatch_copilot
 import dispatch_tools  # noqa: F401  注册派单与助手共用的读取工具
+import assistant_skills
 from workbench_tools import SCOPE_ASSISTANT, Tool, ToolContext, ToolError, call as call_tool, chat_tool_list, get as get_tool, register, validate
 
 
@@ -114,7 +116,7 @@ def _assistant_tool_handlers(question):
         path = WECHAT_DIR / filename
         if not safe_wechat_file(path, WECHAT_DIR):
             return {"error": "微信记录不可用"}
-        content = normal_wechat_archive_bytes(path).decode("utf-8", errors="replace")
+        content = assistant_skills.scoped_archive_text(path)
         return {"filename": filename, "content": content[:_MEMORY_LIMIT + 1]}
 
     def list_attachments():
@@ -177,7 +179,7 @@ def _assistant_tool_handlers(question):
         "list_schedules": ("查询近期本地及已连接服务的日程和待办", _assistant_schedules, {}, ()),
         "get_daily_brief": ("读取最近一次每日简报", _assistant_brief, {}, ()),
         "list_wechat_logs": ("列出可用的微信采集记录文件名", list_wechat_logs, {}, ()),
-        "read_wechat_log": ("使用列表返回的文件名读取微信记录", read_wechat_log, {"filename": "string"}, ("filename",)),
+        "read_wechat_log": ("使用列表返回的文件名读取微信记录（仅归档与不采集的会话已剔除）；查找信息优先用 search_workbench", read_wechat_log, {"filename": "string"}, ("filename",)),
         "list_attachments": ("列出近期附件和已有摘要", list_attachments, {}, ()),
         "save_memory": ("提议把一条值得长期记住的内容写进用户记忆；用户确认后才会写入。", save_memory,
                         {"content": "string"}, ("content",)),
@@ -185,7 +187,7 @@ def _assistant_tool_handlers(question):
                         "删除、归档及清空步骤须用户在卡片界面确认。",
                         update_card, {
                             **dict.fromkeys(("card_id", "action", "name", "status", "background", "goal",
-                                             "add_progress", "category"), "string"),
+                                             "completion_criteria", "add_progress", "category"), "string"),
                             **dict.fromkeys(("completed", "next_actions", "blockers", "node_updates"), "array"),
                             "action_graph": "object", "allow_empty_graph": "boolean", "confirm": "boolean",
                         }, ()),
@@ -196,6 +198,18 @@ def _assistant_tool_handlers(question):
                                                  "end_at", "due_at", "deadline_at", "bound_project_id"), "string"),
                                 "confirm": "boolean",
                             }, ()),
+        # 派单副驾驶（dispatch_copilot）：下面三项的处理函数在 _assistant_runner 里直接转给它，这里只登记说明与参数。
+        "preview_dispatch": ("预览给这张卡派单会发出的提示词，并检查就绪度（目标、完成标准、工作区目录）。只读，不会派单。"
+                             "card_id 可填 current；agent 为单个助手；多助手用 agents 并指定主导 lead_agent；step_ids 可限定步骤。",
+                             None, {"card_id": "string", "agent": "string", "objective": "string",
+                                    "plan_mode": "boolean", "step_ids": "array", "agents": "array", "lead_agent": "string"}, ()),
+        "start_dispatch": ("提议把这张卡派给内置执行器（Claude 或 Codex）。提示词由工作台按简报生成并展示在提议卡上，"
+                           "用户应用后才会发出；缺完成标准时不会生成提议，先用 update_card 提议补上。",
+                           None, {"card_id": "string", "agent": "string", "objective": "string",
+                                  "plan_mode": "boolean", "step_ids": "array", "prompt": "string",
+                                  "card_revision": "string", "agents": "array", "lead_agent": "string"}, ()),
+        "summarize_dispatch": ("读取这张卡最近一次派单：状态、助手的提问、结论和登记的待核验进展。只读。",
+                               None, {"card_id": "string"}, ()),
         "refresh_brief": ("刷新今日简报", lambda: generate_daily_brief("manual"), {}, ()),
         "collect_wechat": ("运行已启用的微信采集，可选择 since_last 或 days", collect_wechat,
                            {"mode": "string", "days": "integer"}, ()),
@@ -220,8 +234,10 @@ def _assistant_schema(properties, required):
             "required": list(required), "additionalProperties": False}
 
 
-_ASSISTANT_WRITE_TOOLS = {"save_memory", "update_card", "upsert_schedule", "refresh_brief", "collect_wechat"}
-_CARD_REF_ARGS = {"get_card_detail": "card_id", "update_card": "card_id", "upsert_schedule": "bound_project_id"}
+_ASSISTANT_WRITE_TOOLS = {"save_memory", "update_card", "upsert_schedule", "refresh_brief", "collect_wechat", "start_dispatch",
+                          *assistant_skills.WRITE_TOOLS}
+_CARD_REF_ARGS = {"get_card_detail": "card_id", "update_card": "card_id", "upsert_schedule": "bound_project_id",
+                  "preview_dispatch": "card_id", "start_dispatch": "card_id", "summarize_dispatch": "card_id"}
 
 
 def _refusal(name, args):
@@ -257,7 +273,7 @@ def _proposal_summary(name, args, card_name):
     if name == "update_card":
         parts = [f"{label}：{args[key]}" for key, label in (
             ("add_progress", "追加进展"), ("status", "状态改为"), ("goal", "目标"), ("background", "背景"),
-            ("name", "改名为")) if args.get(key)]
+            ("name", "改名为"), ("completion_criteria", "完成标准")) if args.get(key)]
         if args.get("node_updates"):
             parts.append(f"更新 {len(args['node_updates'])} 个步骤")
         return f"更新行动卡「{card_name or args.get('card_id', '')}」" + ("：" + "；".join(parts) if parts else "")
@@ -265,6 +281,8 @@ def _proposal_summary(name, args, card_name):
         verb = {"create": "新建", "update": "修改", "complete": "完成"}.get(str(args.get("action", "create")), "处理")
         when = args.get("start_at") or args.get("due_at") or ""
         return f"{verb}日程「{args.get('name') or args.get('id') or ''}」" + (f"（{when}）" if when else "")
+    if name == "start_dispatch":
+        return dispatch_copilot.summary_text(args["agent"], args, card_name)
     if name == "save_memory":
         return f"记住：{args.get('content', '')}"
     if name == "refresh_brief":
@@ -278,7 +296,13 @@ def _propose(name, arguments, ctx):
     refusal = _refusal(name, args)
     if refusal:
         return _confirmation_required(refusal)
-    card_id = str(args.get("card_id") if name == "update_card" else args.get("bound_project_id") or "").strip()
+    if name == "start_dispatch":
+        # 提示词只信工作台按简报渲染的那一份，模型传来的 prompt、card_revision 一律覆盖。
+        prepared = dispatch_copilot.prepare(args)
+        if not prepared["ok"]:
+            return prepared
+        args = prepared["arguments"]
+    card_id = str(args.get("card_id") if name in {"update_card", "start_dispatch"} else args.get("bound_project_id") or "").strip()
     card = next((item for item in _assistant_cards() if item.get("id") == card_id), None) if card_id else None
     if name == "update_card" and card is None:
         return {"ok": False, "error": "卡片不存在"}
@@ -293,6 +317,13 @@ def _propose(name, arguments, ctx):
 def _assistant_runner(name):
     def run(ctx, arguments):
         arguments = _resolve_card_ref(name, arguments, ctx.extra.get("context") or {}) if not ctx.extra.get("apply") else arguments
+        runner = ctx.extra.get("runner")
+        if name == "preview_dispatch":
+            return dispatch_copilot.preview(**arguments)
+        if name == "summarize_dispatch":
+            return dispatch_copilot.summarize(arguments.get("card_id", ""), runner)
+        if name == "start_dispatch" and ctx.extra.get("apply"):
+            return dispatch_copilot.start(arguments, runner)
         if name in _ASSISTANT_WRITE_TOOLS and not ctx.extra.get("apply"):
             return _propose(name, arguments, ctx)
         arguments = {key: value for key, value in arguments.items() if key != "reason"}
@@ -408,10 +439,16 @@ def _context_prompt(context):
     return "\n\n当前上下文（来自用户界面，仅作定位参考）：\n" + "\n".join(lines)
 
 
-def _run_chat_turn(history, question, context=None):
+def _today_text():
+    now = workbench_now()
+    return f"{now.strftime('%Y-%m-%d')} 星期{'一二三四五六日'[now.weekday()]}"
+
+
+def _run_chat_turn(history, question, context=None, runner=None):
+    """runner：取内置执行器的无参函数（只有派单副驾驶的工具会用到，用到才创建）。"""
     context = context or {}
     ctx = ToolContext(scopes=frozenset({SCOPE_ASSISTANT}), question=question,
-                      extra={"context": context, "proposals": []})
+                      extra={"context": context, "proposals": [], "runner": runner})
     tools = chat_tool_list(ctx.scopes)
     system = (
         "你是工作台命令面板里的 AI 助手。用简短中文作答。询问当前数据时调用相应工具，以工具结果为准。"
@@ -419,6 +456,10 @@ def _run_chat_turn(history, question, context=None):
         "由用户点“应用”后才生效；工具返回 proposed 时，告诉用户你提议了什么，不要说已经完成。"
         "工具返回 requires_confirmation 时，引导用户在工作台界面确认并执行对应操作。"
         "发现值得长期记住的偏好或事实时，可以用 save_memory 提议，由用户确认。"
+        "用户一句话说要记一件事时：日程或待办用 create_entry（重复规则、关联卡片都放进参数），新事项用 create_card。"
+        "整理收件箱先调 triage_inbox，再把分组建议交给 inbox_batch。回答“为什么”先调 explain_why，只依据返回的依据作答并列出依据。"
+        "查找信息用 search_workbench，不要整份读取微信文件。"
+        f"\n今天是 {_today_text()}。"
         f"{_context_prompt(context)}"
         f"\n\n用户画像：\n{_read_memory_file(USER_PROFILE_MD)}"
         f"\n\n用户记忆：\n{_read_memory_file(MEMORY_MD)}"
@@ -447,6 +488,7 @@ def _run_chat_turn(history, question, context=None):
         calls = getattr(reply, "tool_calls", [])
         if not calls:
             if isinstance(reply, str) and reply.strip():
+                reply = assistant_skills.append_evidence(reply, ctx.extra.get("evidence") or [])
                 return True, reply, model, "model", "", ctx.extra["proposals"]
             reason = "模型没有返回有效回答"
             break
@@ -483,14 +525,14 @@ def _run_chat_turn(history, question, context=None):
     return ok, reply, model, "context_fallback", reason, ctx.extra["proposals"]
 
 
-def apply_proposal(proposal_id, expected_revision, arguments=None):
+def apply_proposal(proposal_id, expected_revision, arguments=None, runner=None):
     """应用一张提议：先占住（双击只执行一次），按（可能被用户改过的）参数执行同一个工具，成败都回写提议。"""
     store = default_store()
     claimed = store.claim_proposal(proposal_id, expected_revision)
     args = claimed["arguments"] if arguments is None else arguments
     try:
         result = _assistant_tool_result(claimed["tool"], args, ToolContext(
-            scopes=frozenset({SCOPE_ASSISTANT}), extra={"apply": True}))
+            scopes=frozenset({SCOPE_ASSISTANT}), extra={"apply": True, "runner": runner}))
     except Exception:  # 占住之后无论怎样都要放回，免得提议卡死在 applying
         store.finish_proposal(proposal_id, applied=False, error="应用时出错，请重试")
         raise

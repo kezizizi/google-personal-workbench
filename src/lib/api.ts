@@ -1,13 +1,13 @@
 import type { CalendarEntry, CalendarWrite } from "./calendarWeek";
-import type { Adapters, GoogleImportReport, Overview, Session, Setup, WechatSessionRow } from "./model";
+import type { Adapters, GoogleImportReport, Overview, Setup, WechatSessionRow } from "./model";
 import type { DetectedAgent, InstallResult } from "./setup";
 import type {
   AgentEvent, AgentRun, RunStart,
   AiSettings, Analysis, PaletteContext, AssistantProposal, ProposalAction, ProposalResult, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
-  Coordination, DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
+  DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
   ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
-  ProjectUpdate, Report, Runs, ScheduleValues, SessionRequest,
-  SettingsResult, Snapshot, SwitchPreview, SwitchResult, Turn,
+  ProjectUpdate, Report, Runs, ScheduleValues,
+  SettingsResult, Snapshot, SwitchPreview, SwitchResult,
   UpdateResult,
 } from "./apiTypes";
 
@@ -74,7 +74,6 @@ const openSocket = (path: string) => new WebSocket(`${location.protocol === "htt
 const assistantAccounts = "/api/assistant-accounts";
 const endpointProfiles = "/api/endpoint-profiles";
 const dispatchSend = "/api/dispatch/send";
-const sessionPath = (id: string, action: string) => `/api/sessions/${encodeURIComponent(id)}/${action}`;
 
 export const api = {
   calendarEntries: (signal?: AbortSignal) => apiGet<{ items: CalendarEntry[] }>("/api/store/calendar-entries", signal),
@@ -91,7 +90,6 @@ export const api = {
   overview: (signal?: AbortSignal) => apiGet<Overview>("/api/overview", signal),
   setup: (signal?: AbortSignal) => apiGet<Setup>("/api/setup", signal),
   retryGoogleImport: () => apiPost<GoogleImportReport>("/api/settings/google-import"),
-  sessions: (signal?: AbortSignal) => apiGet<{ sessions: Session[] }>("/api/sessions?include_closed=1", signal),
   saveProject: (body: ProjectUpdate, signal?: AbortSignal) => apiPost<{ id: string }>("/api/projects/upsert", body, signal),
   refreshBrief: (signal?: AbortSignal) => apiPost<Pick<Overview, "human_brief" | "brief_generation"> & ApiResult & { skipped?: string }>("/api/brief/refresh", undefined, signal),
   chatHistory: (signal?: AbortSignal) => apiGet<ChatHistory>("/api/llm/chat/history", signal),
@@ -131,7 +129,6 @@ export const api = {
   dispatchAdapters: (signal?: AbortSignal) => apiGet<Adapters>("/api/dispatch/adapters", signal),
   orcaOptions: (signal?: AbortSignal) => apiGet<OrcaOptions>("/api/dispatch/orca/options", signal),
   generateDispatch: (body: DispatchScope & { online: boolean; selected_skills: string[]; draft_criteria?: boolean }, signal?: AbortSignal) => apiPost<GeneratedDispatch>("/api/llm/generate-prompt", body, signal),
-  createSession: (body: SessionRequest, signal?: AbortSignal) => apiPost<Session>("/api/sessions", body, signal),
   linkAttachments: (body: { project_id: string; files: LocalFile[] }, signal?: AbortSignal) => apiPost<ApiResult>("/api/attachments/link-local", body, signal),
   pickFolder: (signal?: AbortSignal) => apiPost<ApiResult & { path?: string }>("/api/system/pick-folder", undefined, signal),
   openPath: (body: { path: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/system/open-path", body, signal),
@@ -154,6 +151,8 @@ export const api = {
     apiGet<DispatchStatus>(`/api/dispatch/status?${new URLSearchParams(filters)}`),
   endOrcaDispatch: (body: { project_id: string; dispatch_id: string }) =>
     apiPost<{ state: string }>("/api/dispatch/orca/end", body),
+  answerOrcaDispatch: (body: { project_id: string; dispatch_id: string; text: string }) =>
+    apiPost<{ id: string }>("/api/dispatch/orca/answer", body),
   assistantStatus: (query: string) => apiGet<Record<string, AssistantStatus>>(`${assistantAccounts}?${query}`),
   loginAssistantAccount: (body: { action: "login"; agent: string; account: string; label: string }) => apiPost(assistantAccounts, body),
   saveAssistantAccount: (body: { action: "save"; agent: string; label: string }) => apiPost(assistantAccounts, body),
@@ -171,20 +170,6 @@ export const api = {
   saveBriefSettings: (body: { mode: string; time: string }) => apiPost<SettingsResult>("/api/setup/brief", body),
   sendOrcaDispatch: (body: DispatchRequest & { orca_worktree: string; orca_focus: boolean; model?: string; effort?: string }) =>
     apiPost<{ agent: string; orca_launch: OrcaLaunch }>(dispatchSend, body),
-  closeSession: (id: string) => apiPost(sessionPath(id, "close")),
-  cancelSession: (id: string) => apiPost(sessionPath(id, "cancel")),
-  continueSession: (id: string, body: { prompt: string }) => apiPost(sessionPath(id, "continue"), body),
-  retryCoordination: (id: string, body: { task_number?: number }) => apiPost<Coordination>(sessionPath(id, "coordination/retry"), body),
-  createContinuation: (id: string, body: { prompt: string; agent: string; model: string; effort: string;
-    confirmed?: boolean; turn_index?: number; history?: string }) =>
-    apiPost<{ confirmation_required?: boolean; session?: Session; created?: boolean }>(sessionPath(id, "continuation"), body),
-  approveCoordination: (id: string, body: { instructions: Record<string, string> }) =>
-    apiPost<Coordination>(sessionPath(id, "coordination/approve"), body),
-  replanCoordination: (id: string) => apiPost<Coordination>(sessionPath(id, "coordination/replan")),
-  conversation: (id: string) => apiGet<{ turns: Turn[] }>(sessionPath(id, "conversation")),
-  coordination: (id: string) => apiGet<Coordination>(sessionPath(id, "coordination")),
-  handoffSession: (id: string, body: { agent: string; summary: string }) =>
-    apiPost<Session>(sessionPath(id, "handoff"), body),
   runs: (signal?: AbortSignal) => apiGet<{ runs: AgentRun[] }>("/api/runs", signal),
   runEvents: (runId: string, after = 0, signal?: AbortSignal) =>
     apiGet<{ events: AgentEvent[] }>(`/api/runs/events?run_id=${encodeURIComponent(runId)}&after=${after}`, signal),

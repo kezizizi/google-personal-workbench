@@ -1,7 +1,7 @@
 import type { DispatchRecord, DispatchStatus } from "@/lib/apiTypes";
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
-import { dateLabel, sessionStates } from "@/lib/model";
+import { dateLabel, outcomeStates } from "@/lib/model";
 import { Notice, useAction } from "./shared";
 import { Button } from "@/components/ui";
 
@@ -10,7 +10,7 @@ const channelNames: Record<string, string> = {
   deeplink: "快捷链接", copy_pack: "任务包",
 };
 const dispatchStates: Record<string, string> = {
-  ...sessionStates, launched: "已启动", manual: "手动派单", unknown: "未知",
+  ...outcomeStates, launched: "已启动", manual: "手动派单", unknown: "未知",
   working: "运行中", blocked: "受阻", waiting: "等待输入", expired: "授权已到期",
   coordinating: "编排中", awaiting_plan: "待确认方案", awaiting_review: "待验收",
 };
