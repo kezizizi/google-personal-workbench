@@ -50,9 +50,7 @@
 # Configuration: only neutral templates are tracked.
 !/config/
 /config/*
-!/config/google_config.example.json
 !/config/workbench.example.json
-!/config/google.example.json
 !/config/wechat.example.json
 !/config/tools.example.json
 !/config/agent_routing.example.json
@@ -62,7 +60,6 @@
 !/marketing/
 /marketing/*
 !/marketing/README.md
-!/marketing/record_demo.py
 !/marketing/landing/
 /marketing/landing/*
 !/marketing/landing/index.html

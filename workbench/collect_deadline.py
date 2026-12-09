@@ -1,11 +1,12 @@
 """Execution budget shared by the stages of an admitted WeChat collection."""
 
 import concurrent.futures
-import threading
-import time
+import math
 from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
+
+import workbench_runtime
 
 deadline = ContextVar("wechat_collect_deadline", default=None)
 TIMEOUT_ERROR_CODE = "wechat_collect_timeout"
@@ -24,7 +25,7 @@ def remaining(timeout):
     end = deadline.get()
     if end is None:
         return timeout
-    budget = end - time.monotonic()
+    budget = end - workbench_runtime.clock().monotonic()
     if budget <= 0:
         raise CollectionTimeout(TIMEOUT_DETAIL)
     return min(timeout, budget)
@@ -41,7 +42,34 @@ def limit(seconds):
     end = deadline.get()
     if end is None:
         return
-    deadline.set(min(end, time.monotonic() + seconds))
+    deadline.set(min(end, workbench_runtime.clock().monotonic() + seconds))
+
+
+def start(seconds):
+    """Admit a run with a budget of ``seconds`` on the Runtime clock; return the ContextVar token."""
+    return deadline.set(workbench_runtime.clock().monotonic() + seconds)
+
+
+def wait_bounded(wait_once, timeout=math.inf):
+    """Wait for something within ``timeout`` seconds and the run budget, on the Runtime clock.
+
+    ``wait_once(seconds)`` blocks at most that many real seconds and returns True once
+    the awaited thing is done. Returns False when ``timeout`` runs out; raises
+    CollectionTimeout as soon as the run budget is spent. The run budget is always
+    checked against the clock after a wait returns, so a timer that fires a few
+    milliseconds early can never be mistaken for a finished wait or a local
+    timeout (#28).
+    """
+    clock = workbench_runtime.clock()
+    end = clock.monotonic() + timeout
+    while True:
+        left = end - clock.monotonic()
+        if left <= 0:
+            checkpoint()
+            return False
+        budget = remaining(left)
+        if wait_once(clock.slice(budget)):
+            return True
 
 
 @contextmanager
@@ -70,12 +98,9 @@ def call_transport(operation, timeout):
         except BaseException as exc:
             future.set_exception(exc)
 
-    threading.Thread(target=invoke, name="wechat-transport", daemon=True).start()
+    workbench_runtime.spawn("wechat-transport", invoke)
     try:
-        return future.result(timeout=remaining(float("inf")))
-    except (TimeoutError, concurrent.futures.TimeoutError):
-        if not future.done():
-            raise CollectionTimeout(TIMEOUT_DETAIL) from None
-        raise
+        wait_bounded(lambda seconds: bool(concurrent.futures.wait([future], timeout=seconds).done))
+        return future.result()
     finally:
         checkpoint()

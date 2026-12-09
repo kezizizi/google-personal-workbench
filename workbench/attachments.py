@@ -5,18 +5,19 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List
 
-from config import PROJECTS_JSON, WECHAT_DIR
+from config import WECHAT_DIR
 from storage import load_json
+from store import Store
 
 
 def attachment_bound_cards() -> Dict[str, List[str]]:
     """Map each registered local file path to the cards referencing it."""
     try:
-        document = load_json(PROJECTS_JSON)
+        cards = Store().list_card_contexts()
     except (OSError, ValueError):
         return {}
     mapping: Dict[str, List[str]] = {}
-    for project in (document or {}).get("projects", []) or []:
+    for project in cards:
         for ref in project.get("attachments") or []:
             mapping.setdefault(str(ref).strip(), []).append(str(project.get("id") or ""))
     return mapping

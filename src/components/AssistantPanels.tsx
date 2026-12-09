@@ -5,15 +5,14 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "@/lib/api";
 import type { Overview } from "@/lib/model";
-import { Badge, Button, ScrollArea, Separator, Textarea } from "./ui/controls";
-import { Tabs } from "./ui/overlays";
+import { Badge, Button, ScrollArea, Separator, Textarea, Tabs } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 
 const sections = ["① 今日与 48h 日程速览", "② 今日行动建议", "③ 需你拍板 / 回复", "④ 新增硬 DDL / 突发变动", "⑤ 自动执行回执"];
 
 const markdownComponents: Components = {
   h1: ({ children }) => <h3 className="mt-1 text-base font-semibold">{children}</h3>,
-  h2: ({ children }) => <h3 className="mt-1 text-[15px] font-semibold">{children}</h3>,
+  h2: ({ children }) => <h3 className="mt-1 text-base font-semibold">{children}</h3>,
   h3: ({ children }) => <h4 className="mt-1 text-sm font-semibold">{children}</h4>,
   p: ({ children }) => <p className="whitespace-pre-wrap break-words">{children}</p>,
   strong: ({ children }) => <strong className="font-semibold text-foreground">{children}</strong>,
@@ -21,19 +20,19 @@ const markdownComponents: Components = {
   ul: ({ children }) => <ul className="list-disc space-y-1 pl-5">{children}</ul>,
   ol: ({ children }) => <ol className="list-decimal space-y-1 pl-5">{children}</ol>,
   li: ({ children }) => <li className="break-words">{children}</li>,
-  blockquote: ({ children }) => <blockquote className="border-l-2 border-primary/40 pl-3 text-slate">{children}</blockquote>,
+  blockquote: ({ children }) => <blockquote className="border-l-2 border-primary/40 pl-3 text-ink-secondary">{children}</blockquote>,
   a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer" className="break-all text-primary underline underline-offset-2">{children}</a>,
-  code: ({ className, children }) => <code className={`rounded bg-muted px-1 py-0.5 font-mono text-[0.85em] ${className || ""}`}>{children}</code>,
-  pre: ({ children }) => <pre className="overflow-x-auto rounded-input bg-muted p-3 text-xs leading-relaxed [&>code]:bg-transparent [&>code]:p-0">{children}</pre>,
+  code: ({ className, children }) => <code className={`rounded bg-muted px-1 py-0.5 font-mono text-sm ${className || ""}`}>{children}</code>,
+  pre: ({ children }) => <pre className="overflow-x-auto rounded-md bg-muted p-3 text-xs leading-relaxed [&>code]:bg-transparent [&>code]:p-0">{children}</pre>,
   table: ({ children }) => <div className="overflow-x-auto"><table className="w-full border-collapse text-left text-xs">{children}</table></div>,
   thead: ({ children }) => <thead className="bg-muted">{children}</thead>,
-  th: ({ children }) => <th className="border border-[var(--border-hairline)] px-2 py-1 font-semibold">{children}</th>,
-  td: ({ children }) => <td className="border border-[var(--border-hairline)] px-2 py-1 align-top">{children}</td>,
-  hr: () => <hr className="border-[var(--border-hairline)]" />,
+  th: ({ children }) => <th className="border border-hairline px-2 py-1 font-semibold">{children}</th>,
+  td: ({ children }) => <td className="border border-hairline px-2 py-1 align-top">{children}</td>,
+  hr: () => <hr className="border-hairline" />,
 };
 
 function Markdown({ content }: { content: string }) {
-  return <div className="grid gap-2 break-words text-sm leading-relaxed text-slate">
+  return <div className="grid gap-2 break-words text-sm leading-relaxed text-ink-secondary">
     <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{content}</ReactMarkdown>
   </div>;
 }
@@ -64,7 +63,7 @@ export function BriefPanel({ overview, refresh }: { overview?: Overview; refresh
     {(message || action.error) && <Notice error={!!action.error}>{action.error || message}</Notice>}
     {current?.brief_generation?.mode === "local_fallback" && <Notice>{`当前使用本地简报模板${current.brief_generation.error ? ` · ${current.brief_generation.error}` : ""}`}</Notice>}
     {!content && <Notice>今天还没有简报。可以从本地日程和行动卡生成。</Notice>}
-    {content && (isStructured ? sections.map(title => <section className="grid gap-2 rounded-node bg-secondary p-4" key={title}>
+    {content && (isStructured ? sections.map(title => <section className="grid gap-2 rounded-md bg-secondary p-4" key={title}>
       <h3 className="text-sm font-semibold">{title}</h3>
       <Markdown content={markdown.get(title) || "暂无"} />
     </section>) : <Markdown content={content} />)}
@@ -120,23 +119,23 @@ export function AssistantPanel() {
         })}>保存记忆</Button>
         {memoryNotice && <Notice>{memoryNotice}</Notice>}
       </> : <>
-        <div className="flex items-center justify-between gap-2"><Badge tone={history?.model_label ? "sage" : "neutral"}>{history?.model_label || "模型未配置"}</Badge>
+        <div className="flex items-center justify-between gap-2"><Badge tone={history?.model_label ? "success" : "neutral"}>{history?.model_label || "模型未配置"}</Badge>
           <Button size="sm" variant="ghost" disabled={action.busy || !history?.messages.length} onClick={() => void action.run(async () => {
             await api.clearChat();
             setHistory(current => ({ ...current, messages: [] }));
             setFallback("");
           })}>清空对话</Button></div>
         {fallback && <Notice>{fallback}</Notice>}
-        <ScrollArea className="grid max-h-[60dvh] gap-3">
+        <ScrollArea className="grid max-h-scroll gap-3">
           {!history?.messages.length && !thinking && <Notice>可以询问行动卡、日程、简报和已采集消息。</Notice>}
-          {history?.messages.slice(-30).map((row, index) => <article className="grid gap-1 rounded-node bg-secondary p-3" key={index}>
-            <span className="text-xs font-semibold text-slate">{row.role === "user" ? "你" : "助手"}</span>
+          {history?.messages.slice(-30).map((row, index) => <article className="grid gap-1 rounded-md bg-secondary p-3" key={index}>
+            <span className="text-xs font-semibold text-ink-secondary">{row.role === "user" ? "你" : "助手"}</span>
             {row.role === "assistant" ? <Markdown content={row.content} /> :
               <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{row.content}</p>}
           </article>)}
-          {thinking && <article className="grid gap-1 rounded-node bg-secondary p-3" aria-live="polite">
-            <span className="text-xs font-semibold text-slate">助手</span>
-            <p className="animate-pulse text-sm leading-relaxed text-slate">助手正在思考中...</p>
+          {thinking && <article className="grid gap-1 rounded-md bg-secondary p-3" aria-live="polite">
+            <span className="text-xs font-semibold text-ink-secondary">助手</span>
+            <p className="animate-pulse text-sm leading-relaxed text-ink-secondary">助手正在思考中...</p>
           </article>}
           <div ref={bottomRef} />
         </ScrollArea>

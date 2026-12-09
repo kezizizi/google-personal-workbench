@@ -1,11 +1,11 @@
-"""Action graph normalization and legacy-field reconciliation (stdlib only)."""
+"""Action graph normalization, projection, and legacy list input."""
 
 from __future__ import annotations
 
 import json
-import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
+import workbench_runtime
 
 try:  # 允许单独复用本模块（无 config 时退化为不过滤）
     from config import ALLOWED_AGENTS
@@ -14,21 +14,24 @@ except Exception:  # pragma: no cover
 
 VALID_OWNERS = ("agent", "human")
 MAX_NODE_AGENTS = 5
+MAX_AGENT_NAME_LENGTH = 40
 _AGENT_CANON = {name.lower(): name for name in ALLOWED_AGENTS}
 
 
 def _clean_agents(raw: Any) -> List[str]:
-    """清洗每个步骤指定的 Agent 名单：去空、去重、限长，并只保留清单内的 Agent。"""
+    """清洗每个步骤指定的 Agent 名单：去空、去重、限长。
+
+    目录内的名字归一成规范名；目录外的名字（旧卡片里已被移除的助手，如 Cursor）
+    保留原始文本，让旧卡仍显示当时的指派，而不是在读取时被静默丢弃。
+    """
     out: List[str] = []
     if not isinstance(raw, list):
         return out
     for item in raw:
         name = str(item or "").strip()
-        if not name:
+        if not name or len(name) > MAX_AGENT_NAME_LENGTH or any(ord(char) < 32 for char in name):
             continue
-        canonical = _AGENT_CANON.get(name.lower()) if _AGENT_CANON else name
-        if canonical is None:  # 不在可选清单里，直接丢弃
-            continue
+        canonical = _AGENT_CANON.get(name.lower(), name) if _AGENT_CANON else name
         if canonical not in out:
             out.append(canonical)
     return out[:MAX_NODE_AGENTS]
@@ -53,44 +56,35 @@ def node_text_within_recommendation(text: str) -> bool:
 
 
 def _clean_list(items: Optional[List[str]]) -> List[str]:
+    if not isinstance(items, list):
+        return []
     return list(dict.fromkeys(str(x).strip() for x in (items or []) if str(x).strip() and str(x).strip() not in {"暂无", "无"}))
-
-
-def infer_node_owner(text: str) -> str:
-    words = ("boss", "本人", "确认", "拍板", "点头", "提交", "发送", "发给", "联系", "索取", "沟通", "审阅", "签字", "付款", "报送", "send", "email", "contact", "submit", "approve", "sign", "pay")
-    return "human" if any(word in (text or "").lower() for word in words) else "agent"
-
-
-def _tokens(text: str) -> set:
-    s = re.sub(r"\s+", "", (text or "").lower())
-    cjk = set(s[i:i + 2] for i in range(max(0, len(s) - 1)) if "\u4e00" <= s[i] <= "\u9fff")
-    return cjk | set(re.findall(r"[a-z0-9]+", s))
-
-
-def _similarity(a: str, b: str) -> int:
-    return len(_tokens(a) & _tokens(b))
 
 
 def materialize_graph_from_legacy(next_actions: List[str], blockers: List[str], updated_at: str = "") -> Dict[str, Any]:
     actions = _clean_list(next_actions)
-    blks = _clean_list(blockers)
-    nodes: List[Dict[str, Any]] = []
+    blocker_items = _clean_list(blockers)
+    nodes = [
+        {"id": f"n_{i + 1}", "text": text, "owner": "agent", "status": "todo",
+         "blocker": "" if actions else text, "agents": [], "x": 28 + (i % 3) * 256,
+         "y": 28 + (i // 3) * 128, "w": DEFAULT_NODE_WIDTH, "updated_at": updated_at}
+        for i, text in enumerate(actions or blocker_items)
+    ]
     if actions:
-        for i, text in enumerate(actions):
-            nodes.append({"id": "n_%d" % (i + 1), "text": text, "owner": infer_node_owner(text), "status": "todo", "blocker": "", "x": 28 + (i % 3) * 256, "y": 28 + (i // 3) * 128, "w": 216, "updated_at": updated_at})
-    elif blks:
-        for i, blocker in enumerate(blks):
-            nodes.append({"id": "n_%d" % (i + 1), "text": blocker, "owner": "human", "status": "todo", "blocker": blocker, "x": 28 + (i % 3) * 256, "y": 28 + (i // 3) * 128, "w": 216, "updated_at": updated_at})
-        blks = []
-    for blocker in blks:
-        if not nodes:
-            break
-        best = max(nodes, key=lambda node: _similarity(blocker, node["text"]))
-        prior = [x for x in best["blocker"].split("；") if x]
-        if blocker not in prior:
-            best["blocker"] = "；".join(prior + [blocker])
+        by_text = {node["text"]: node for node in nodes}
+        for blocker in blocker_items:
+            node = by_text.get(blocker, nodes[0])
+            node["blocker"] = "；".join(filter(None, [node["blocker"], blocker]))
     edges = [{"id": "e_%d" % (i + 1), "from": nodes[i]["id"], "to": nodes[i + 1]["id"], "style": "arrow", "label": ""} for i in range(len(nodes) - 1)]
     return {"version": 1, "updated_at": updated_at, "nodes": nodes, "edges": edges}
+
+
+def _keep_revision(raw: Dict[str, Any], clean: Dict[str, Any]) -> Dict[str, Any]:
+    """Carry the Store's per-record revision through normalization."""
+    revision = raw.get("revision")
+    if isinstance(revision, int) and not isinstance(revision, bool) and revision > 0:
+        clean["revision"] = revision
+    return clean
 
 
 def normalize_action_graph(
@@ -130,10 +124,11 @@ def normalize_action_graph(
             w = max(MIN_NODE_WIDTH, min(MAX_NODE_WIDTH, int(round(float(raw.get("w") or DEFAULT_NODE_WIDTH)))))
         except (TypeError, ValueError, OverflowError):
             x, y, w = 28, 28, DEFAULT_NODE_WIDTH
-        owner = raw.get("owner") if raw.get("owner") in VALID_OWNERS else infer_node_owner(text)
+        owner = raw.get("owner") if raw.get("owner") in VALID_OWNERS else "agent"
         status = raw.get("status") if raw.get("status") in VALID_NODE_STATUSES else "todo"
         agents = _clean_agents(raw.get("agents")) if owner == "agent" else []
-        nodes.append({"id": nid, "text": text, "owner": owner, "status": status, "blocker": blocker, "agents": agents, "x": x, "y": y, "w": w, "updated_at": str(raw.get("updated_at") or stamp)})
+        node = {"id": nid, "text": text, "owner": owner, "status": status, "blocker": blocker, "agents": agents, "x": x, "y": y, "w": w, "updated_at": str(raw.get("updated_at") or stamp)}
+        nodes.append(_keep_revision(raw, node))
     if not nodes and allow_empty_graph is not True and raw_graph.get("allow_empty_graph") is not True:
         return materialize_graph_from_legacy(next_actions or [], blockers or [], stamp)
     edges: List[Dict[str, Any]] = []
@@ -154,7 +149,7 @@ def normalize_action_graph(
             eid = "%s_%d" % (base, suffix)
             suffix += 1
         edge_ids.add(eid)
-        edges.append({"id": eid, "from": src, "to": dst, "style": style, "label": str(raw.get("label") or "")[:32]})
+        edges.append(_keep_revision(raw, {"id": eid, "from": src, "to": dst, "style": style, "label": str(raw.get("label") or "")[:32]}))
     return {"version": 1, "updated_at": stamp, "nodes": nodes, "edges": edges}
 
 
@@ -197,15 +192,6 @@ def project_graph_to_legacy_fields(graph: Dict[str, Any]) -> Tuple[List[str], Li
     return actions, blockers
 
 
-def _norm_text(text: str) -> str:
-    return re.sub(r"[\W_]+", "", (text or "").lower(), flags=re.UNICODE)
-
-
-def _same_text(left: str, right: str) -> bool:
-    clean = _norm_text(left)
-    return bool(clean) and clean == _norm_text(right)
-
-
 def _next_position(nodes: List[Dict[str, Any]]) -> Tuple[int, int]:
     occupied = [(int(n.get("x", 0)), int(n.get("y", 0)), int(n.get("w", 216))) for n in nodes]
     row = 0
@@ -219,52 +205,47 @@ def _next_position(nodes: List[Dict[str, Any]]) -> Tuple[int, int]:
 
 
 def reconcile_legacy_updates_into_graph(existing_graph: Any, *, next_actions: Optional[List[str]] = None, blockers: Optional[List[str]] = None, replace_next: bool = False, replace_blockers: bool = False, fallback_next: Optional[List[str]] = None, fallback_blockers: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Translate old API list edits into graph changes using literal equality."""
     graph = normalize_action_graph(existing_graph, fallback_next, fallback_blockers)
     nodes = graph["nodes"]
     if replace_next and next_actions is not None:
         desired = _clean_list(next_actions)
-        by_norm = {_norm_text(n["text"]): n for n in nodes if _norm_text(n["text"])}
-        active = [n for n in nodes if n["status"] != "done"]
-        wanted = {_norm_text(x) for x in desired}
-        for node in active:
-            if _norm_text(node["text"]) not in wanted:
+        by_text = {n["text"]: n for n in nodes}
+        wanted = set(desired)
+        for node in nodes:
+            if node["text"] not in wanted:
                 node["status"] = "done"
         for text in desired:
-            norm = _norm_text(text)
-            match = next((n for n in nodes if n["status"] != "done" and _norm_text(n["text"]) == norm), None)
-            if match is None and norm in by_norm:
-                match = by_norm[norm]
+            match = next((n for n in nodes if n["status"] != "done" and n["text"] == text), None)
+            if match is None and text in by_text:
+                match = by_text[text]
                 match["status"] = "todo"
             if match is None:
-                idx = len(nodes)
                 x, y = _next_position(nodes)
-                match = {"id": "n_%d" % (idx + 1), "text": text, "owner": infer_node_owner(text), "status": "todo", "blocker": "", "x": x, "y": y, "w": 216, "updated_at": ""}
+                match = {"id": f"n_{uuid.uuid4().hex}", "text": text, "owner": "agent", "status": "todo", "blocker": "", "x": x, "y": y, "w": 216, "updated_at": ""}
                 nodes.append(match)
                 tails = [n for n in nodes[:-1] if n["status"] != "done"]
                 if tails:
-                    graph["edges"].append({"id": "e_%d" % (len(graph["edges"]) + 1), "from": tails[-1]["id"], "to": match["id"], "style": "arrow", "label": ""})
+                    graph["edges"].append({"id": f"e_{uuid.uuid4().hex}", "from": tails[-1]["id"], "to": match["id"], "style": "arrow", "label": ""})
     if replace_blockers and blockers is not None:
         desired = _clean_list(blockers)
         active = [n for n in nodes if n["status"] != "done"]
         remaining = set(desired)
         for node in active:
             old = [x.strip() for x in str(node.get("blocker") or "").split("；") if x.strip()]
-            kept = [x for x in old if any(x == b or x in b or b in x for b in desired)]
+            kept = [x for x in old if x in desired]
             node["blocker"] = "；".join(kept)
             remaining.difference_update(kept)
         for blocker in desired:
             if blocker not in remaining:
                 continue
             if active:
-                best = max(active, key=lambda n: _similarity(blocker, n["text"]))
-                old = [x for x in best["blocker"].split("；") if x]
-                if blocker not in old:
-                    best["blocker"] = "；".join(old + [blocker])
+                node = next((node for node in active if node["text"] == blocker), active[0])
+                node["blocker"] = "；".join(filter(None, [node["blocker"], blocker]))
             else:
-                idx = len(nodes)
                 x, y = _next_position(nodes)
-                nodes.append({"id": "n_%d" % (idx + 1), "text": blocker, "owner": "human", "status": "todo", "blocker": blocker, "x": x, "y": y, "w": 216, "updated_at": ""})
-    graph["updated_at"] = __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds")
+                nodes.append({"id": f"n_{uuid.uuid4().hex}", "text": blocker, "owner": "agent", "status": "todo", "blocker": blocker, "x": x, "y": y, "w": 216, "updated_at": ""})
+    graph["updated_at"] = workbench_runtime.clock().now().astimezone().isoformat(timespec="seconds")
     return normalize_action_graph(graph)
 
 
@@ -272,7 +253,7 @@ def append_handoff_to_graph(
     graph: Dict[str, Any], next_action: Optional[str], blocker: Optional[str],
 ) -> Dict[str, Any]:
     nodes = graph["nodes"]
-    stamp = __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds")
+    stamp = workbench_runtime.clock().now().astimezone().isoformat(timespec="seconds")
 
     def append_node(text: str, owner: str, block: str = "") -> Dict[str, Any]:
         x, y = _next_position(nodes)
@@ -285,10 +266,10 @@ def append_handoff_to_graph(
     next_action = (next_action or "").strip()
     blocker = (blocker or "").strip()
     if next_action and next_action not in {"无", "暂无"} and not any(
-        _norm_text(n["text"]) == _norm_text(next_action) for n in nodes
+        n["text"] == next_action for n in nodes
     ):
         tail = next((n for n in reversed(nodes) if n["status"] != "done"), None)
-        node = append_node(next_action, infer_node_owner(next_action))
+        node = append_node(next_action, "agent")
         if tail:
             graph["edges"].append({"id": f"e_{uuid.uuid4().hex[:12]}", "from": tail["id"],
                                    "to": node["id"], "style": "arrow", "label": ""})
@@ -298,11 +279,11 @@ def append_handoff_to_graph(
         _, existing = project_graph_to_legacy_fields(graph)
         if blocker not in existing:
             if active:
-                node = max(active, key=lambda n: _similarity(blocker, n["text"]))
+                node = next((node for node in active if node["text"] == blocker), active[0])
                 node["blocker"] = "；".join(filter(None, [node["blocker"], blocker]))
                 node["updated_at"] = stamp
             else:
-                append_node(blocker, "human", blocker)
+                append_node(blocker, "agent", blocker)
             graph["updated_at"] = stamp
     return normalize_action_graph(graph)
 
@@ -318,7 +299,7 @@ def apply_node_updates(
     """Patch specific nodes by id without altering or closing unselected nodes."""
     graph = normalize_action_graph(existing_graph, fallback_next, fallback_blockers)
     by_id = {n["id"]: n for n in graph["nodes"]}
-    now_iso = __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds")
+    now_iso = workbench_runtime.clock().now().astimezone().isoformat(timespec="seconds")
     for item in updates or []:
         if not isinstance(item, dict):
             continue
@@ -340,40 +321,6 @@ def apply_node_updates(
         node["updated_at"] = now_iso
     graph["updated_at"] = now_iso
     return normalize_action_graph(graph)
-
-
-def _parse_ts(value: Any, fallback: float) -> float:
-    try:
-        from datetime import datetime
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
-    except (ValueError, TypeError, OverflowError):
-        return fallback
-
-
-def merge_action_graphs(local_proj: Dict[str, Any], remote_proj: Dict[str, Any], local_ts: float, remote_ts: float) -> Tuple[Optional[Dict[str, Any]], List[str], List[str]]:
-    lg, rg = local_proj.get("action_graph"), remote_proj.get("action_graph")
-    nexts = _clean_list(remote_proj.get("next_actions") or local_proj.get("next_actions") or [])
-    blks = _clean_list(remote_proj.get("blockers") or local_proj.get("blockers") or [])
-    if not isinstance(lg, dict) and not isinstance(rg, dict):
-        return None, nexts, blks
-    if isinstance(lg, dict) and not isinstance(rg, dict):
-        graph = normalize_action_graph(lg)
-        proj_n, proj_b = project_graph_to_legacy_fields(graph)
-        remote_n = _clean_list(remote_proj.get("next_actions") or []) if "next_actions" in remote_proj else proj_n
-        remote_b = _clean_list(remote_proj.get("blockers") or []) if "blockers" in remote_proj else proj_b
-        if remote_n != proj_n or remote_b != proj_b:
-            graph = reconcile_legacy_updates_into_graph(graph, next_actions=remote_n if remote_n != proj_n else None, blockers=remote_b if remote_b != proj_b else None, replace_next=remote_n != proj_n, replace_blockers=remote_b != proj_b)
-    else:
-        chosen = rg if not isinstance(lg, dict) else (lg if _parse_ts(lg.get("updated_at"), local_ts) >= _parse_ts(rg.get("updated_at"), remote_ts) else rg)
-        graph = normalize_action_graph(chosen)
-        if isinstance(lg, dict) and isinstance(rg, dict):
-            rg_n, rg_b = project_graph_to_legacy_fields(normalize_action_graph(rg))
-            remote_n = _clean_list(remote_proj.get("next_actions") or []) if "next_actions" in remote_proj else rg_n
-            remote_b = _clean_list(remote_proj.get("blockers") or []) if "blockers" in remote_proj else rg_b
-            if remote_n != rg_n or remote_b != rg_b:
-                graph = reconcile_legacy_updates_into_graph(graph, next_actions=remote_n if remote_n != rg_n else None, blockers=remote_b if remote_b != rg_b else None, replace_next=remote_n != rg_n, replace_blockers=remote_b != rg_b)
-    projected_n, projected_b = project_graph_to_legacy_fields(graph)
-    return graph, projected_n, projected_b
 
 
 def select_scoped_subgraph(project: Dict[str, Any], selected_node_ids: List[str]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -401,14 +348,12 @@ def format_graph_summary(graph: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # --- Action Card graph interface -------------------------------------------------
-# Every card mutation goes through these helpers so normalization, unreadable-graph
-# fallback, explicit clearing, and `next_actions`/`blockers` projection stay in one
-# place. Callers keep their own authorization checks (User Confirmation, Dispatch
-# scope) before calling in.
+# Card mutations use these helpers for normalization, migration and explicit
+# clearing. Callers enforce their own confirmation and dispatch scope checks.
 
 
 def read_card_graph(card: Dict[str, Any], *, allow_empty_graph: bool = False) -> Dict[str, Any]:
-    """Normalize a card's stored graph, falling back to its projected lists."""
+    """Normalize a stored graph, with a fallback for cards predating graph storage."""
     if not isinstance(card, dict):
         card = {}
     return normalize_action_graph(
@@ -420,10 +365,16 @@ def read_card_graph(card: Dict[str, Any], *, allow_empty_graph: bool = False) ->
 
 
 def store_card_graph(card: Dict[str, Any], graph: Dict[str, Any]) -> Dict[str, Any]:
-    """Store an already-normalized graph and project the canonical card lists."""
+    """Store an already-normalized graph and discard the old list fields."""
     card["action_graph"] = graph
-    card["next_actions"], card["blockers"] = project_graph_to_legacy_fields(graph)
+    card.pop("next_actions", None)
+    card.pop("blockers", None)
     return graph
+
+
+def card_step_fields(card: Dict[str, Any]) -> Dict[str, List[str]]:
+    next_actions, blockers = project_graph_to_legacy_fields(read_card_graph(card))
+    return {"next_actions": next_actions, "blockers": blockers}
 
 
 def initialize_card_graph(card: Dict[str, Any]) -> Dict[str, Any]:
@@ -542,82 +493,3 @@ def update_card_blockers(
         graph, blockers=desired, replace_blockers=True,
     )
     return store_card_graph(card, graph)
-
-
-def merge_card_action_graph(
-    merged_card: Dict[str, Any],
-    local_card: Dict[str, Any],
-    remote_card: Dict[str, Any],
-    local_ts: float,
-    remote_ts: float,
-) -> Optional[Dict[str, Any]]:
-    """Merge two cards' graphs and project the result onto the merged card."""
-    graph, _next_actions, _blockers = merge_action_graphs(
-        local_card, remote_card, local_ts, remote_ts,
-    )
-    if graph is not None:
-        store_card_graph(merged_card, graph)
-    return graph
-
-
-def patch_scoped_graph(
-    graph: Dict[str, Any],
-    *,
-    blocker: str = "",
-    next_action: str = "",
-    selected_ids: Any = (),
-) -> Dict[str, Any]:
-    """Apply a Dispatch Receipt to selected steps only.
-
-    A scoped patch patches existing selected nodes and never creates nodes or edges
-    outside the selection; an unscoped receipt may append them. The caller retains
-    the scope decision and the durable receipt ledger.
-    """
-    graph = normalize_action_graph(graph)
-    selected = {str(node_id) for node_id in selected_ids or ()}
-    touched = False
-    updated_nodes: List[str] = []
-    ignored: List[str] = []
-    blocker = (blocker or "").strip()
-    next_action = (next_action or "").strip()
-    if blocker and blocker not in {"无", "暂无"}:
-        candidates = [node for node in graph["nodes"]
-                      if node["id"] in selected and node.get("status") != "done"]
-        if not candidates:
-            candidates = [node for node in graph["nodes"] if node["id"] in selected]
-        if selected and candidates:
-            node = max(candidates, key=lambda item: len(
-                set(_norm_text(item["text"])) & set(_norm_text(blocker))
-            ))
-            if not any(_same_text(part, blocker) for part in node.get("blocker", "").split("；")):
-                node["blocker"] = "；".join(filter(None, [node.get("blocker"), blocker]))
-                touched = True
-                updated_nodes.append(node["id"])
-        elif selected:
-            ignored.append("blocker")
-        else:
-            before_ids = {item["id"] for item in graph["nodes"]}
-            before_graph = json.dumps(graph, ensure_ascii=False, sort_keys=True)
-            new_graph = append_handoff_to_graph(graph, None, blocker)
-            if json.dumps(new_graph, ensure_ascii=False, sort_keys=True) != before_graph:
-                graph = new_graph
-                touched = True
-                updated_nodes.extend(item["id"] for item in graph["nodes"]
-                                     if item["id"] not in before_ids)
-    if next_action and next_action not in {"无", "暂无"}:
-        if selected:
-            # A scoped receipt may not create nodes or edges outside the selected
-            # steps (PRODUCT_SPEC 5.2).
-            ignored.append("next_action")
-        elif not any(_same_text(node["text"], next_action) for node in graph["nodes"]):
-            before_ids = {item["id"] for item in graph["nodes"]}
-            graph = append_handoff_to_graph(graph, next_action, None)
-            touched = True
-            updated_nodes.extend(item["id"] for item in graph["nodes"]
-                                 if item["id"] not in before_ids)
-    return {
-        "graph": graph,
-        "touched": touched,
-        "updated_nodes": list(dict.fromkeys(updated_nodes)),
-        "ignored": ignored,
-    }

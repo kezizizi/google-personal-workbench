@@ -1,28 +1,24 @@
-"""Local dispatch history and optional Drive synchronization."""
+"""Local dispatch history."""
 from __future__ import annotations
 
 import json
-import time
+import threading
 from typing import Any, Dict, List, Optional
 
-from config import DISPATCH_LOGS_DIR, PROJECTS_JSON, STATE_LOCK, workbench_now
-from google_sync import sync_dispatch_logs_to_drive_async
-from storage import load_json
+from config import DISPATCH_LOGS_DIR, workbench_now
+import workbench_runtime
+
+_DISPATCH_LOG_LOCK = threading.Lock()
 
 
-def is_local_only_dispatch(project_id: str) -> bool:
-    projects = load_json(PROJECTS_JSON).get("projects", []) if project_id and PROJECTS_JSON.is_file() else []
-    return any(card.get("id") == project_id and card.get("local_card_only") for card in projects)
-
-
-def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> Dict[str, Any]:
+def record_dispatch_history(entry: Dict[str, Any]) -> Dict[str, Any]:
     DISPATCH_LOGS_DIR.mkdir(parents=True, exist_ok=True)
     now = workbench_now()
     gen_p = str(entry.get("generated_prompt") or "").strip()
     fin_p = str(entry.get("final_prompt") or "").strip()
     user_edited = bool(gen_p and fin_p and gen_p != fin_p)
     rec = {
-        "id": entry.get("id") or f"DSP-{int(time.time() * 1000) % 10000000}",
+        "id": entry.get("id") or f"DSP-{int(workbench_runtime.clock().time() * 1000) % 10000000}",
         "timestamp": entry.get("timestamp") or now.isoformat(timespec="seconds"),
         "project_id": str(entry.get("project_id") or "").strip(),
         "project_name": str(entry.get("project_name") or "").strip(),
@@ -45,9 +41,8 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
     if rec["channel"] == "orca":
         rec["orca"] = entry.get("orca") or {}
 
-    with STATE_LOCK:
-        local_only = is_local_only_dispatch(rec["project_id"])
-        destination = DISPATCH_LOGS_DIR / "local-only" if local_only else DISPATCH_LOGS_DIR
+    with _DISPATCH_LOG_LOCK:
+        destination = DISPATCH_LOGS_DIR
         destination.mkdir(parents=True, exist_ok=True)
         jsonl_path = destination / "dispatch_history.jsonl"
         month_md = destination / f"{now.strftime('%Y-%m')}_dispatch_log.md"
@@ -66,8 +61,6 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
         with month_md.open("a", encoding="utf-8") as mf:
             mf.write(md_entry)
 
-    if sync_drive and not local_only:
-        sync_dispatch_logs_to_drive_async([jsonl_path, month_md])
     return rec
 
 

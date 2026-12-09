@@ -12,12 +12,10 @@ from config import (
     BRIEFS_DIR,
     CHAT_HISTORY_JSON,
     MEMORY_MD,
-    PROJECTS_JSON,
     USER_PROFILE_MD,
     WECHAT_DIR,
     is_protected_subtree,
 )
-from google_sync import fetch_google_data
 from llm_service import call_llm_with_meta, effective_model_label, get_last_llm_status
 from llm_protocol import is_auth_failure, provider_error
 from storage import (
@@ -39,6 +37,7 @@ from local_schedules import (
 )
 from wechat_archive import _latest_wechat_excerpt
 from wechat_pipeline import _collect_wechat
+from store import Store
 
 
 _CHAT_LOCK = threading.Lock()
@@ -69,13 +68,11 @@ def _assistant_state():
 
 
 def _assistant_cards():
-    return load_json(PROJECTS_JSON).get("projects", []) if PROJECTS_JSON.is_file() else []
+    return Store().list_card_contexts()
 
 
 def _assistant_schedules():
-    events, tasks_data, _ = fetch_google_data(force=False)
-    events = list(events)
-    tasks_data = {**tasks_data, "items": list(tasks_data.get("items", []))}
+    events, tasks_data = [], {"items": []}
     inject_local_schedules(events, tasks_data)
     return {"events": events[:30], "tasks": tasks_data["items"][:30]}
 
@@ -89,7 +86,7 @@ def _assistant_brief():
 
 def _assistant_card_detail(card):
     detail = {key: card.get(key) for key in (
-        "id", "name", "status", "background", "goal", "next_actions", "blockers", "action_graph")}
+        "id", "name", "status", "background", "goal", "completion_criteria", "next_actions", "blockers", "action_graph")}
     completed = card.get("completed")
     detail["completed"] = detail["progress"] = completed if isinstance(completed, list) else []
     return detail
@@ -146,7 +143,7 @@ def _assistant_tool_handlers(question):
             return {"ok": False, "error": "缺少卡片编号"}
         graph = fields.get("action_graph", {})
         state = fields.get("status", "").strip()
-        destructive = (action in {"delete", "dismiss_proposed", "unlink_source"}
+        destructive = (action in {"delete", "dismiss_proposed"}
                        or state in {"archived", "deprecated"}
                        or fields.get("allow_empty_graph") is True or graph.get("allow_empty_graph") is True)
         if destructive:

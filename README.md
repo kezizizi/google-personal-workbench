@@ -1,6 +1,6 @@
 # Personal Workbench
 
-A local-first personal board and schedule tool. The public runtime works without Google or WeChat setup. Optional integrations are enabled through files in the installation's `Data Dir`.
+A local-first personal board, calendar and inbox. v2.0 stores everything in one local SQLite database, has no Google sync, and works without any account or WeChat setup. Optional integrations are enabled through files in the installation's `Data Dir`.
 
 The interface is a single React app (`src/`), built into `workbench/static/dist` and served by the local Python server. There is one runtime profile, `public`; capabilities come from configuration, never from a build tier.
 
@@ -15,15 +15,17 @@ The interface is a single React app (`src/`), built into `workbench/static/dist`
 
 ## Configuration
 
-Create configuration under `<Data Dir>/config/`: `workbench.json`, `google.json`, `wechat.json`, `tools.json`, and `memory.md`. The repository provides neutral templates:
+Create configuration under `<Data Dir>/config/`: `workbench.json`, `wechat.json`, `tools.json`, and `memory.md`. The repository provides neutral templates:
 
 - `workbench.example.json`
-- `google.example.json`
 - `wechat.example.json`
 - `tools.example.json`
-- `google_config.example.json` for importing legacy Google container mappings
 
-Google and Drive are off by default. Local schedules, cards, and briefs remain available offline. Turning Google back on does not upload or pull existing data; use the manual sync preview and confirmation flow.
+Cards, calendar entries, candidates and card activity live in `<Data Dir>/workbench.db` (SQLite); briefs and archives are files in the same `Data Dir`. The calendar is built in and shows lunar dates; everything awaiting your confirmation arrives in one Inbox.
+
+### Upgrading from v1
+
+The first start of v2 migrates the old JSON files into the database (the originals move to `backups/legacy-<timestamp>/`), then runs a one-time, read-only import of Google Calendar and Tasks in the background if an authorization was saved before the upgrade. Nothing is ever written to Google, a missing authorization or a failed import never blocks startup, and Settings → Legacy Migration shows the latest report and can re-run the import. The importer is removed in the release after v2.0.
 
 ## Docs
 

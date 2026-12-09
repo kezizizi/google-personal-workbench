@@ -25,14 +25,16 @@ _SECTION = re.compile(r"^\[\[?\s*mcp_servers\." + re.escape(SERVER_NAME) + r"(?:
 
 
 def _config_targets() -> Dict[str, Dict[str, Any]]:
-    """每个助手读取 MCP 服务器的配置文件位置与格式。"""
+    """每个助手读取 MCP 服务器的配置文件位置与格式。
+
+    v2 目录只有四个助手；这里只列有稳定 MCP 配置文件约定的 Codex 与 Claude，
+    Antigravity 与 DeepSeek 在 ``unsupported_agents`` 里按"用提示词自己接"展示。
+    """
     home = Path.home()
     codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     return {
         "Codex": {"format": "toml", "path": codex_home / "config.toml"},
         "Claude": {"format": "json", "path": home / ".claude.json"},
-        "Gemini": {"format": "json", "path": home / ".gemini" / "settings.json"},
-        "Cursor": {"format": "json", "path": home / ".cursor" / "mcp.json"},
     }
 
 
@@ -118,7 +120,7 @@ def _agent_lines(targets: Dict[str, Dict[str, Any]]) -> str:
 
 def agent_prompt() -> str:
     """给任意 Agent 的提示词：让它按自己的方式接上工作台 MCP，路径按本机实际解析。"""
-    from config import PROJECTS_JSON
+    from config import STORE_DB
     from workbench_mcp import TOOLS
 
     payload = server_payload()
@@ -140,13 +142,14 @@ def agent_prompt() -> str:
 - 启动参数：{_quoted_list(args)}
 - 环境变量：
 {env_lines}
-- 数据文件：{PROJECTS_JSON}（工具直接读它，不依赖工作台 REST 后端是否在跑）
+- 数据库文件：{STORE_DB}（工具直接读它，不依赖工作台 REST 后端是否在跑）
 - 它提供 {len(TOOLS)} 个工具：{tools}
   工具名会按你自己的命名规则带前缀（例如 mcp__{SERVER_NAME}__list_action_cards、
   {SERVER_NAME}.list_action_cards），能调用到其中一个就是接通了。
 
 【按你是谁这样加】
 {_agent_lines(_config_targets())}
+- Antigravity（agy）：在 agy 自己的 MCP 配置里加一条 stdio 服务器，字段用上面的 command / args / env。
 - DeepSeek Harness / DSH：先加载 dsh-doc 技能读 references/mcp-bundle.md，做一个配置型 bundle
   （package.json + cordis.patch.yml，patch 里 insert @deepseek-ai/dsh-mcp-client，
   serverName: personal-workbench，transport: stdio，command: {command}，
@@ -168,7 +171,7 @@ def agent_prompt() -> str:
 【边界】
 - 路径若与本机实际不符（工作台换过目录、解释器升级了），以你实测到的为准，
   并在汇报里列出你改了哪几处。
-- 不要改工作台的任何数据文件，不要停掉或重启正在运行的工作台后端，不要动 Google 同步配置。"""
+- 不要改工作台的任何数据文件，不要停掉或重启正在运行的工作台后端。"""
 
 
 def _quote(value: str) -> str:

@@ -11,7 +11,9 @@ sys.path.insert(0, str(WORKBENCH))
 
 import server  # noqa: E402
 
-DISPATCH_PREFIXES = {"/api/sessions/", "/api/waves/"}
+DISPATCH_PREFIXES = {"/api/sessions/"}
+STORE_WRITES = {f"/api/store/{name}" for name in (
+    "cards", "steps", "relations", "categories", "calendar-entries", "candidates", "backups", "restore")}
 
 
 def parse(filename):
@@ -75,38 +77,36 @@ class ApiRoutes(unittest.TestCase):
         for route in [*server.POST_ROUTES.values(), *(route for _, route in server.POST_PREFIX_ROUTES)]:
             self.assertIn(route.stage, {"", "early", "installation"})
 
-    def test_post_gates_match_the_pre_split_sets(self):
-        # Literal copies of the former do_POST `test_allowed` and `state_handlers` sets.
+    def test_post_gates_match_the_reviewed_sets(self):
         test_allowed = {
-            "/api/projects/upsert", "/api/categories/upsert", "/api/dispatch/log",
-            "/api/attachments/upload", "/api/attachments/link-local", "/api/overview/reconcile",
-            "/api/attachments/bindings/apply", "/api/attachments/bindings/rollback",
+            "/api/settings/google-import",
+            "/api/projects/upsert", "/api/categories/upsert",
+            "/api/attachments/upload", "/api/attachments/link-local",
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
-            "/api/source/delete", "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
-            "/api/sync/manual/preview", "/api/sync/manual/confirm", "/api/migration/legacy",
-            "/api/llm/chat", "/api/wechat/analyze/start", "/api/wechat/candidates",
-            "/api/wechat/adopt-proposals", "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
+            "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
+            "/api/migration/legacy",
+            "/api/llm/chat", "/api/wechat/analyze/start", "/api/inbox/candidates", "/api/inbox/verifications",
+            "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
+            *STORE_WRITES,
         }
         state_handlers = {
-            "/api/overview/reconcile", "/api/source/conflict", "/api/attachments/upload",
+            "/api/settings/google-import",
+            "/api/attachments/upload",
             "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
-            "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete", "/api/source/update",
-            "/api/wechat/adopt-proposals", "/api/wechat/candidates",
+            "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete",
+            "/api/inbox/candidates", "/api/inbox/verifications", *STORE_WRITES,
         }
         routes = server.POST_ROUTES
         self.assertEqual({path for path, route in routes.items() if route.test_allowed is True}, test_allowed)
         self.assertEqual({path for path, route in routes.items() if route.state_write}, state_handlers)
         conditional = {path: route.test_allowed for path, route in routes.items() if callable(route.test_allowed)}
-        self.assertEqual(set(conditional), {"/api/dispatch/send"})
-        self.assertTrue(conditional["/api/dispatch/send"]({"channel": "direct_chat"}))
-        self.assertFalse(conditional["/api/dispatch/send"]({"channel": "orca"}))
-        self.assertFalse(conditional["/api/dispatch/send"]({}))
+        self.assertFalse(conditional)
         early = {path for path, route in routes.items() if route.stage == "early"}
-        self.assertEqual(early, {"/api/sessions", "/api/waves", "/api/assistant-accounts", "/api/endpoint-profiles"})
+        self.assertEqual(early, {"/api/sessions", "/api/assistant-accounts", "/api/endpoint-profiles"})
         installation = {path for path, route in routes.items() if route.stage == "installation"}
-        self.assertEqual(installation, {"/api/update", "/api/settings/google-preferences"})
+        self.assertEqual(installation, {"/api/update"})
         prefix_stages = {prefix: route.stage for prefix, route in server.POST_PREFIX_ROUTES}
-        self.assertEqual(prefix_stages, {"/api/sessions/": "early", "/api/waves/": "early",
+        self.assertEqual(prefix_stages, {"/api/sessions/": "early",
                                          "/api/setup/": "installation"})
         for _, route in server.POST_PREFIX_ROUTES:
             self.assertFalse(route.test_allowed or route.state_write)
@@ -144,8 +144,8 @@ class ApiRoutes(unittest.TestCase):
         dispatch = parse("dispatch_routes.py")
         rest = method("dispatch_routes.py", "DispatchRoutes", "handle_dispatch_rest")
         resource_regex = ast.literal_eval(assigned(dispatch, "_DISPATCH_RESOURCE").args[0])
-        self.assertEqual(resource_regex, r"/api/(sessions|waves)(?:/([A-Za-z0-9_-]+)(?:/(.+))?)?\Z")
-        for resource, identifier in (("sessions", "session_id"), ("waves", "wave_id")):
+        self.assertEqual(resource_regex, r"/api/sessions(?:/([A-Za-z0-9_-]+)(?:/(.+))?)?\Z")
+        for resource, identifier in (("sessions", "session_id"),):
             base = f"/api/{resource}"
             detail = f"{base}/{{{identifier}}}"
             routes.update({f"GET {base}", f"GET {detail}", f"POST {base}"})
@@ -153,9 +153,6 @@ class ApiRoutes(unittest.TestCase):
             routes.update(f"POST {detail}/{name}" for name in compared_values(action, "action"))
         routes.update(f"GET /api/sessions/{{session_id}}/{action}" for action in compared_values(rest, "action"))
 
-        websocket_regex = ast.literal_eval(assigned(dispatch, "_DISPATCH_WS_SESSION").args[0])
-        self.assertEqual(websocket_regex, r"/ws/sessions/([A-Za-z0-9_-]+)\Z")
-        routes.add("WS /ws/sessions/{session_id}")
         websocket = method("dispatch_routes.py", "DispatchRoutes", "handle_dispatch_websocket")
         routes.update(f"WS {path}" for path in compared_values(websocket, "parsed.path"))
 

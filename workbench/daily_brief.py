@@ -16,10 +16,7 @@ from typing import Any, Dict, List
 from config import (
     BRIEFS_DIR,
     DATA_DIR,
-    GOOGLE_ENABLED,
-    GOOGLE_KERNEL_CONFIG,
     LOGGER,
-    PROJECTS_JSON,
     TEST_MODE,
     WECHAT_DIR,
     effective_time_zone,
@@ -27,15 +24,15 @@ from config import (
     owner_name,
     workbench_now,
 )
-from google_sync import fetch_google_data
 from llm_service import call_llm_with_meta
 from collect_deadline import bounded_lock, checkpoint, remaining
-from storage import atomic_write_text, load_json
-from action_graph import format_graph_summary, read_card_graph
+from storage import atomic_write_text
+from action_graph import format_graph_summary
 from onboarding import settings as onboarding_settings
-import wechat_auto_apply
 from local_schedules import inject_local_schedules
+from store import Store
 from wechat_archive import _latest_wechat_excerpt
+import workbench_runtime
 
 
 BRIEF_SECTION_TITLES = (
@@ -154,24 +151,24 @@ def _wechat_brief_lines(excerpt):
 
 
 def _brief_context(now):
-    doc = load_json(PROJECTS_JSON)
-    active_cards = [
-        {
+    active_cards = []
+    for p in Store().list_card_contexts():
+        if p.get("status") in {"done", "archived", "deprecated"}:
+            continue
+        summary = format_graph_summary(p["action_graph"])
+        active_cards.append({
             "id": p.get("id"),
             "name": p.get("name"),
             "status": p.get("status"),
             "goal": p.get("goal", ""),
-            "next": p.get("next_actions", [])[:2],
-            "blockers": p.get("blockers", [])[:2],
-            "steps": format_graph_summary(read_card_graph(p))["steps_text"],
-            "relations": format_graph_summary(read_card_graph(p))["relations_text"],
-        }
-        for p in doc.get("projects", [])
-        if p.get("status") not in {"done", "archived", "deprecated"}
-    ][:25]
-    events, tasks_data, _ = fetch_google_data(force=True)
-    events = list(events)
-    tasks_data = {**tasks_data, "items": list(tasks_data.get("items", []))}
+            "next": p["next_actions"][:2],
+            "blockers": p["blockers"][:2],
+            "steps": summary["steps_text"],
+            "relations": summary["relations_text"],
+        })
+        if len(active_cards) == 25:
+            break
+    events, tasks_data = [], {"items": []}
     inject_local_schedules(events, tasks_data, today=now.date())
     events = _brief_events(events, now.date())
     cal_snip = [f"{e.get('date')} {e.get('time_label')} [{e.get('cal_name')}] {e.get('summary')}" for e in events[:20]]
@@ -180,58 +177,6 @@ def _brief_context(now):
                  if t.get("status") not in {"completed", "done"}][:25]
 
     return active_cards, events, tasks_data, cal_snip, task_snip, _latest_wechat_excerpt()
-
-
-def _receipt_brief_lines(receipt) -> List[str]:
-    """把一轮自动落地回执写成确定性文字；没有可写内容时返回空列表。
-
-    这一段完全由数据生成，不让模型经手：新增几张、逐条列名、更新几张、
-    哪几项没落地和原因，都与回执文件一字不差。
-    """
-    if not isinstance(receipt, dict):
-        return []
-    created = receipt.get("created") if isinstance(receipt.get("created"), list) else []
-    updated = receipt.get("updated") if isinstance(receipt.get("updated"), list) else []
-    failures = receipt.get("failures") if isinstance(receipt.get("failures"), list) else []
-    pending = int(receipt.get("pending_count", len(receipt.get("skipped") or []))) if receipt.get("candidate_workflow") else 0
-    if not created and not updated and not failures and not pending:
-        return []
-    lines = [f"- 本轮自动接纳 {len(created)} 项日程与待办" if receipt.get("candidate_workflow")
-             else f"- 本轮自动新增 {len(created)} 张待办"]
-    lines.extend(f"  - {str(row.get('name') or '').strip() or '未命名待办'}" for row in created)
-    if updated:
-        lines.append(f"- 本轮自动追加 {len(updated)} 条进展" if receipt.get("candidate_workflow")
-                     else f"- 本轮自动更新 {len(updated)} 张卡片")
-        lines.extend(f"  - {str(row.get('name') or '').strip() or '未命名卡片'}" for row in updated)
-    if failures:
-        lines.append(f"- {len(failures)} 项未能自动落地")
-        for row in failures:
-            name = str(row.get("summary") or "").strip()
-            reason = str(row.get("reason") or "原因未记录").strip()
-            lines.append(f"  - {name}：{reason}" if name else f"  - {reason}")
-    if pending:
-        lines.append(f"- {pending} 条候选待审")
-    return lines
-
-
-def _apply_receipt_section(text: str) -> str:
-    """把最近一轮回执替换进「自动执行回执」区块，保持其余四节不动。"""
-    lines = _receipt_brief_lines(wechat_auto_apply.latest_receipt())
-    if not lines:
-        return text
-    title = BRIEF_SECTION_TITLES[4]
-    match = re.search(r"^##\s+" + re.escape(title) + r"\s*$", text, flags=re.MULTILINE)
-    if not match:
-        return text
-    head_end = match.end()
-    following = re.search(r"^##\s+", text[head_end:], flags=re.MULTILINE)
-    end = head_end + following.start() if following else len(text)
-    tail = text[end:]
-    prefix = text[:head_end].rstrip("\n")
-    body = "\n".join(lines)
-    if not tail.strip():
-        return prefix + "\n\n" + body + "\n"
-    return prefix + "\n\n" + body + "\n\n" + tail.lstrip("\n")
 
 
 _BRIEF_GENERATION_META: Dict[str, Any] = {}
@@ -268,13 +213,13 @@ def _build_brief_content(now):
 
 当前在推卡片：{json.dumps(active_cards, ensure_ascii=False)}
 今日与未来 48 小时日程：{json.dumps(cal_snip, ensure_ascii=False)}
-Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
+本地待办：{json.dumps(task_snip, ensure_ascii=False)}
 最新微信记录片段：{latest_wx_snip or '暂无'}"""
 
     ok, llm_out, model_used = call_llm_with_meta(prompt, timeout=75)
     if ok and llm_out.strip():
         _BRIEF_GENERATION_META = {"model_used": model_used, "error": ""}
-        return _apply_receipt_section(_normalize_brief_sections(llm_out)), "llm"
+        return _normalize_brief_sections(llm_out), "llm"
 
     today = now.date().isoformat()
     last = (now.date() + dt.timedelta(days=2)).isoformat()
@@ -300,23 +245,9 @@ Google Tasks：{json.dumps(task_snip, ensure_ascii=False)}
         "model_used": model_used,
         "error": str(llm_out) if not ok else "模型没有返回正文",
     }
-    return _apply_receipt_section(_normalize_brief_sections("\n\n".join(
+    return _normalize_brief_sections("\n\n".join(
         f"## {title}\n{body}" for title, body in zip(BRIEF_SECTION_TITLES, sections)
-    ))), "local_fallback"
-
-
-def _push_to_drive(local_path, key: str) -> None:
-    """Best-effort upload into the standard Drive layout; never breaks the action."""
-    try:
-        from config import GOOGLE_ENABLED
-        if not GOOGLE_ENABLED:
-            return
-        import drive_layout
-        if not drive_layout.google_oauth.available("drive"):
-            return
-        drive_layout.upload(local_path, key)
-    except Exception as exc:  # noqa: BLE001 - Drive is a mirror, not the source of truth
-        LOGGER.warning("Drive push failed (%s): %s", key, exc)
+    )), "local_fallback"
 
 
 def generate_daily_brief(mode: str, now=None):
@@ -348,7 +279,6 @@ def generate_daily_brief(mode: str, now=None):
             return {"ok": False, "skipped": "mode_changed"}
         atomic_write_text(out_path, content)
         generation["generated_at"] = workbench_now().isoformat(timespec="seconds")
-        _push_to_drive(out_path, "briefs")
         update_settings(brief_last_success_date=today_str, brief_last_success_mode=mode,
                         brief_generation=generation)
         return {"ok": True, "mode": generation["mode"], "brief_generation": generation, "human_brief": {
@@ -375,33 +305,16 @@ def _brief_schedule_loop():
         run_daily_brief_schedule(workbench_now(), startup=True)
     except Exception as exc:
         LOGGER.warning("Daily brief startup generation failed: %s", type(exc).__name__)
-    while True:
-        time.sleep(10)
+    while not workbench_runtime.wait(10):
         try:
             run_daily_brief_schedule(workbench_now())
         except Exception as exc:
             LOGGER.warning("Daily brief generation failed: %s", type(exc).__name__)
 
 
-def start_drive_layout() -> None:
-    """Keep the Drive tree in place for installations that connected Drive earlier."""
-    if not GOOGLE_ENABLED or not (GOOGLE_KERNEL_CONFIG.get("drive") or {}).get("enabled"):
-        return
-
-    def run() -> None:
-        try:
-            import drive_layout
-            result = drive_layout.ensure_layout()
-            LOGGER.info("Drive layout ready: %s", "ok" if result.get("ok") else result.get("reason"))
-        except Exception as exc:  # noqa: BLE001 - 启动时目录没建好不影响本地使用
-            LOGGER.warning("Drive layout startup check failed: %s", exc)
-
-    threading.Thread(target=run, name="drive-layout", daemon=True).start()
-
-
 def start_brief_schedule():
     if not TEST_MODE:
-        threading.Thread(target=_brief_schedule_loop, name="daily-brief-schedule", daemon=True).start()
+        workbench_runtime.spawn("daily-brief-schedule", _brief_schedule_loop)
 
 
 def maybe_generate_brief_from_collection(collection):

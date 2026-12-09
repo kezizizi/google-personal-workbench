@@ -5,51 +5,74 @@ Single-context personal productivity workbench that turns scattered messages and
 ## Language
 
 **Action Card**:
-A tracked unit of work with a four-part summary (background, goal, progress, blocker) and an optional step graph.
+A tracked unit of work with a background, a goal, Completion Criteria, its progress, and an Action Graph of steps.
 _Avoid_: Ticket, project card, issue
 
 **Action Graph**:
-A directed step-flow canvas attached to an Action Card that projects progress and blockers back onto the card. Stored steps that cannot be read are ignored, and a graph left with no usable steps falls back to the card's progress and blocker list unless the user explicitly cleared it.
+A directed step-flow canvas attached to an Action Card. It is the only record of the card's steps; the card's next steps and blockers are read from it, never stored beside it.
 _Avoid_: Workflow chart, DAG diagram
 
 **Action Step** (步骤):
-A unit of work on an Action Graph with a single body of text, an owner, and a status.
+A unit of work on an Action Graph with a single body of text, an owner chosen by the user (the user or an assistant), and a status.
 _Avoid_: Step title
 
-**Schedule Source**:
-A local or remote calendar event or task that can be linked to an Action Card through Board Promotion.
-_Avoid_: Event item, reminder
+**Card Activity** (卡片动态):
+The append-only history of an Action Card, recording each change with who made it (the user, an assistant in a named Dispatch, or a confirmed Import Candidate) and where it came from.
+_Avoid_: Log, changelog
+
+**Store** (数据模块):
+The one module through which every read and write of workbench records passes. Each record carries a revision; a write names the revision it expects and is refused on a mismatch, and every write appends Card Activity and publishes a change event. It is the only module that opens the workbench's single SQLite database in the Data Dir; a write is one transaction (data, revision, Card Activity), and it also owns the daily backup, restore from backup, and the explicit JSON and Markdown exports.
+_Avoid_: Storage layer, repository, database helper
+
+**Completion Criteria** (完成标准):
+The user-confirmed conditions under which an Action Card or a Dispatch counts as done.
+_Avoid_: Acceptance notes, definition of done
+
+**Calendar Entry** (日程):
+An Event with a time span or a whole day, or a To-do with an optional due date, owned by the workbench and shown on its calendar in the color of its category; categories are the calendars. It may repeat daily, weekly on chosen weekdays, or monthly on a day of the month, and it may be linked to Action Cards without sharing their fields, and it may carry attachments mounted when it was landed from an Import Candidate.
+_Avoid_: Schedule Source, pending schedule, reminder
+
+**One-time Google Import**:
+A read-only copy of Google calendars and task lists into Calendar Entries using authorization saved before the upgrade. It runs automatically once, in the background, on the first start of v2 after the data migration (skipped without a saved authorization, never blocking startup), skips items already bound in v1, and can be re-run from Settings. The import report records what was copied, skipped or could not be read.
+
+**Calendar Occurrence**:
+A dated instance of a repeating Calendar Entry, identified by the entry ID and the date in the series time zone. Each To-do occurrence has its own completion state.
+
+**Region** (区域):
+One of the five fixed top-level places of the workbench: Board, Calendar, Inbox, Dispatch, Settings. Each is a page with its own address; the Card Workspace is the detail page under Board, not a region. Dialogs are only for short confirmations and short forms.
+_Avoid_: Tab, panel, dock item
+
+**Inbox** (收件箱):
+The single review queue for everything awaiting the user's confirmation, filterable by item type. Today it holds Verification Items and Import Candidates from every source (WeChat, pasted text, the Built-in Assistant, manual capture); Suggestions and the other item types join as their tickets land. Nothing in it appears on a card or the calendar until the user confirms it.
+_Avoid_: Pending list, pending schedule, auto apply
+
+**Identity Profile** (身份档案):
+The user's confirmed description of themselves: the names and titles others use for them, their roles and organizations, and their role in particular conversations. Analysis uses it to decide whether a message asks the user to act.
+_Avoid_: User profile, persona
+
+**Matter** (事项):
+A real-world thing to do or follow that may be mentioned in several conversations over time. Analysis yields at most one Import Candidate per Matter.
+_Avoid_: Topic, thread, item
+
+**Clue** (线索):
+One mention of a Matter in one conversation, with its evidence lines and the user's relation to it: must act, assigned it to others, or only informed.
+_Avoid_: Proposal, snippet
+
+**Collection Scope** (采集范围):
+The rules deciding which WeChat conversations are collected and analysed, archived only, or ignored, set by categories of conversations rather than one by one.
+_Avoid_: Blacklist, filters
 
 **Import Candidate** (候选卡):
-A reviewable proposal extracted from imported text or WeChat messages to create a Schedule Source or append progress to an existing Action Card. The user may also designate a proposal as Ongoing Work.
+A reviewable proposal in the Inbox to create a Calendar Entry, create an Action Card, or append progress to an existing Action Card. Nothing is applied until the user confirms it, and it may carry attachments (local file paths) that travel with it.
+_Avoid_: Schedule Source, pending schedule, accepted candidate
 
-**Candidate Acceptance** (接纳):
-Applying an Import Candidate by creating its Schedule Source for the pending list. The source is available for subsequent Board Promotion.
+**Verification Item** (待核验):
+An Inbox item holding progress, completion or a blocker that a dispatched assistant reported through the write-back channel (MCP or `/api/projects/upsert`). It names the card, the assistant, the Dispatch and source session, and the proposed change. The card is not touched until the user confirms: confirming applies the change in one Store transaction and appends Card Activity attributed to the assistant (noting the user confirmed it); returning leaves the card unchanged and records a reason the assistant can read.
+_Avoid_: Agent write-back, pending progress
 
-**Ongoing Work** (持续推进):
-A user-designated Import Candidate whose confirmation creates a local Action Card without an associated Schedule Source.
-
-**Board Promotion**:
-The explicit user-confirmed action of linking a Schedule Source to an Action Card without deleting or mutating the source on removal.
-_Avoid_: Auto-sync, auto-import
-
-**Unlink Source** (取消上版):
-Removing an Action Card from the board while leaving its Schedule Source intact, recorded so a later merge cannot promote it back.
-_Avoid_: Delete, detach, unsync
-
-**Tombstone**:
-A time-limited deletion marker that prevents a removed or unlinked Action Card from returning through a remote merge.
-_Avoid_: Trash, soft delete, archive flag
-
-**Google Sync Runtime**:
-The optional integration for Google Calendar, Tasks, and Drive, gated by an installation-wide Google switch plus one switch per service. Every switch defaults off, and disabling one preserves saved credentials and container mappings.
-_Avoid_: Google plugin, gcal wrapper, gtasks wrapper
-
-**Google Schedule Source Write**:
-A request to create or update a Schedule Source in Google Calendar or Tasks. Acknowledgment identifies the written item. A rejected write can be retried through its original workflow, while an unknown outcome requires checking the original Google destination before another attempt.
-
-**Google Source Conflict**:
-A field on a linked Action Card whose Workbench and Google values both changed from the last known value. The user can keep either value before synchronization of that field resumes.
+**Landing** (落地):
+Confirming an Import Candidate in one step as a Calendar Entry, a new Action Card, or progress appended to a chosen card. It is one Store transaction: it creates or changes the record, mounts the candidate's attachments on the resulting card or entry (the only place a candidate's files are attached), marks the candidate applied, appends Card Activity attributed to that candidate, and publishes the change events; if any part fails nothing is kept. The suggested landing and target card shown with its reason are only a pre-selection the user may change.
+_Avoid_: Accept, adopt, board promotion, auto apply
 
 **Profile**:
 The single `public` runtime shared by source checkouts and packaged installations. There are no capability tiers; user capabilities are selected by configuration in the Data Dir.
@@ -85,6 +108,10 @@ _Avoid_: Profile
 The installation-isolated directory holding runtime state, logs, credentials, and preferences outside the source checkout.
 _Avoid_: Workspace root, repo dir
 
+**Runtime**:
+The object created when the server starts that owns the clock, the background Scheduler and the event bus. Every background thread is started and stopped through its Scheduler, and code asks its clock for the time, so tests substitute a fake clock and a manual scheduler. Stopping the Runtime on shutdown joins every background thread.
+_Avoid_: Module-level thread, `time.sleep` in business logic
+
 **Trusted Local**:
 A request verified as originating from the local loopback interface with an expected Host header and same-origin checks. REST mutations also require a per-process CSRF token.
 _Avoid_: Unauthenticated local, open localhost
@@ -94,24 +121,41 @@ Whether the running installation serves real data (`production`) or an isolated 
 _Avoid_: Profile, dev mode
 
 **Dispatch**:
-Sending an Action Card's scoped context and prompt to a configured AI assistant or external runtime and recording its outcome. Externalized dispatch envelopes are written locally and mirrored best-effort to Google Drive (`05_dispatch_logs`) when both Google and Drive switches are enabled, excluding `TEST_MODE` and local-only cards.
+Sending a Dispatch Prompt for an Action Card's scoped steps to a Lead Assistant through Orca Dispatch or the Built-in Runner, and recording its outcome.
 _Avoid_: Handoff job, prompt run
+
+**Dispatch Brief** (派单简报):
+The structured content of a Dispatch, from which its prompt is rendered: fixed sections the workbench owns plus the fields a model may propose.
+_Avoid_: Prompt draft, envelope
+
+**Dispatch Prompt** (派单提示词):
+The full text rendered from a Dispatch Brief and sent to the Lead Assistant, kept with the Dispatch's outcome.
+_Avoid_: Original Dispatch Prompt, task package
+
+**Readiness Check** (派单前检查):
+The step before generating a Dispatch Prompt that asks the user for what the brief cannot do without, at minimum a goal and Completion Criteria.
+
+**Built-in Runner** (内置执行器):
+The Dispatch mode that needs nothing installed besides the assistants themselves: the workbench starts them headless and follows their Agent Events. Planned for v2.1; v2.0 keeps Orca Dispatch and card-level headless conversations.
+_Avoid_: Local CLI channel, terminal session
+
+**Agent Event**:
+A structured record an assistant emits while working, such as a tool call, a file change, a message or the end of a turn. Assistant state is read only from these, never from terminal text.
+_Avoid_: Terminal output, log line
 
 **Agent Catalog**:
 The single authoritative registry of execution assistants, their canonical identifiers, aliases, and runtime capabilities.
 _Avoid_: Assistant map, agent list
 
 **Selected Execution Assistants** (已选执行助手):
-The assistants selected by the user in Settings for new step assignments, Dispatch Sessions, and Wave execution or review. Past assignments and conversations retain their original assistant.
+The assistants, among Antigravity, DeepSeek Harness, Codex and Claude Code, that the user enables for step assignments and Dispatches. Past assignments and conversations retain their original assistant.
 
-**Task Routing Preference** (任务分工偏好):
-A user-authored rule in Settings for a category of work, with one or more preferred execution assistants. The Built-in Assistant uses these preferences to propose assignments among the assistants selected for a multi-assistant Dispatch.
-
-**Dispatch Adapter**:
-A pluggable execution backend that delivers a Dispatch to an assistant or external runtime and reports its status.
+**Dispatch Preference** (派单偏好):
+A user-accepted rule about how Dispatches should be written or staffed, scoped globally, to a category, or to one execution assistant, with the Dispatches that motivated it. The workbench renders it into every Dispatch Brief in its scope.
+_Avoid_: Task Routing Preference, learned style, prompt memory
 
 **Orca Dispatch**:
-A Dispatch sent to a selected first assistant in an existing Orca Workspace. The first assistant coordinates any delegated work within the Dispatch scope.
+The Dispatch mode used when Orca is installed: the Lead Assistant runs in an Orca Workspace and Orca manages delegated work, while results come back through Workbench Tools.
 
 **Orca Workspace**:
 A workspace registered in Orca. A Dispatch can use a selected workspace or register its execution directory with Orca.
@@ -121,7 +165,7 @@ Orca's acknowledgement that it opened an assistant chat or terminal for a Dispat
 _Avoid_: Channel hack, launcher script
 
 **Card Workspace** (卡内工作区):
-The collaboration space belonging to one Action Card, containing its assistant conversations, Wave records, and artifacts.
+The collaboration space belonging to one Action Card, containing its Dispatches, assistant conversations and Workspace Artifacts.
 
 **Archived Workspace** (已归档工作区):
 A Card Workspace whose Action Card is closed or deleted, with its existing assistant conversations retained for reference.
@@ -130,7 +174,7 @@ A Card Workspace whose Action Card is closed or deleted, with its existing assis
 The local directory where an execution assistant works. Action Cards can share an Execution Directory while each retains its own Card Workspace.
 
 **Dispatch Session** (派单会话):
-A durable conversation with one execution assistant, spanning an initial Dispatch and any follow-up turns. A session dispatched from an Action Card belongs to that card's Card Workspace.
+A durable headless conversation with one execution assistant, spanning an initial Dispatch and any follow-up turns. A session dispatched from an Action Card belongs to that card's Card Workspace.
 
 **Execution Attempt** (执行尝试):
 A Dispatch Session that runs one assignment. Retrying a failed assignment may create a new attempt while retaining the earlier conversation.
@@ -138,68 +182,65 @@ A Dispatch Session that runs one assignment. Retrying a failed assignment may cr
 **Handoff** (交接):
 A transfer of selected results or artifacts to another execution assistant within the same Card Workspace. A scoped Handoff carries forward the Dispatch scope.
 
-**Coordinating Assistant** (编排助手):
-The selected execution assistant that receives a multi-assistant Dispatch first and coordinates assignments and results within its authorized scope. It writes an execution instruction for each assignment it starts, and can also perform an assignment.
+**Lead Assistant** (主导助手):
+The assistant that receives a multi-assistant Dispatch, starts the other assistants' assignments when the work calls for it, writes each one's Assignment Instruction, and verifies and summarizes their results. It can also do an assignment itself.
+_Avoid_: Coordinating Assistant, first assistant, Steward
 
-**Coordinator Instruction** (编排指令):
-The instruction a Coordinating Assistant writes for one assignment, describing how that execution assistant should do the work and what it should deliver. An assignment does not start without one.
-_Avoid_: Forwarded assignment, task copy
+**Assignment Instruction** (分工指令):
+What the Lead Assistant tells one assistant to do and deliver for one assignment. An assignment does not start without one.
+_Avoid_: Coordinator Instruction, forwarded task
 
-**Coordinator Plan** (编排计划):
-The covering set of Coordinator Instructions for every assignment, written before any execution assistant starts when the user chooses the plan-first option. Assignments start only after the user approves or edits the plan.
+**Directory Lease** (目录占用):
+The claim a running Dispatch, including every assignment it starts, holds on its Execution Directory. Another Dispatch for the same directory waits until the lease is released.
+_Avoid_: Lock file, queue slot
 
 **Plan-first Dispatch** (先出方案):
-A Dispatch that asks the assistant for a plan before any execution assistant works on files. It keeps the assistant's own read-only gate until approval and starts no execution assistant before approval.
-
-**Original Dispatch Prompt** (原派单提示词全文):
-The full prompt the workbench generates for a Dispatch before coordination begins. Each worker turn carries it as background, after that assignment's Coordinator Instruction.
-
-**Wave**:
-An ordered set of stages that advances after the Steward reviews each stage's outcomes. A failed worker or Steward stops the Wave at `awaiting_retry`; retrying reruns only the current stage.
-_Avoid_: Batch job, auto-run
-
-**Wave Stage**:
-A batch of tasks whose Dispatch Sessions can run concurrently after the preceding stage's review. A stage is complete only when every worker and its Steward end in `done`; `idle` is never a terminal outcome.
+A Dispatch in which the Lead Assistant runs in its own read-only or plan mode and starts nothing until the user approves its plan.
 
 **Settled Outcome**:
-The worker or Steward result the session layer derives once a Dispatch Session reaches a terminal state, carrying its summary, receipts, and Workspace Artifact provenance. An active session has no settled outcome, so `idle` can never stand in for completion.
+The result derived once a Dispatch Session reaches a terminal state, carrying its summary and any registered Workspace Artifacts. An active session has no settled outcome, so `idle` can never stand in for completion.
 _Avoid_: Session snapshot, raw result
 
-**Steward**:
-The role that reviews a Wave Stage's worker outcomes and artifacts and provides a handoff for the next stage. Its review must end successfully before a Wave can advance or finish.
-
 **Workspace Artifact**:
-A file created or modified in the authorized workspace during a Dispatch Session turn, outside the protected WeChat subtree. An isolated worktree artifact also carries its absolute path and a `pending_merge` status until a human merges it; an isolated worker with no files ends as `no_changes`.
-
-**Dispatch Receipt**:
-A structured completion or progress report returned by an external assistant or adapter and reconciled onto an Action Card or Action Graph. The same `(session_id, turn_index, receipt_hash)` is applied at most once, including after restart.
-_Avoid_: Handoff text, raw log
+A file an assistant registers through a Workbench Tool as a deliverable of a Dispatch.
 
 **Dispatch scope**
 
 The selected Action Graph steps and the relationships among them for a Dispatch.
 
 **Built-in Assistant**:
-The workbench's own AI chat surface, which answers from the user's local cards, schedules, briefs, and collected messages through In-Process Tools instead of leaving for a Dispatch.
+The workbench's own command-palette assistant, which answers and makes Proposals through Workbench Tools, knowing what the user is currently looking at. It never does execution work itself.
 _Avoid_: Chatbot, copilot, agent
 
-**In-Process Tool**:
-A named capability the Built-in Assistant may invoke inside the workbench process to read or write local workbench data under the same path and scope rules as the UI.
-_Avoid_: Plugin, MCP tool, function
+**Proposal** (提议):
+A change the Built-in Assistant wants to make, shown to the user with what changes and why, applied only when the user accepts it.
+_Avoid_: Auto action, suggestion card
 
-**MCP Binding**:
-The per-assistant record of whether the workbench MCP server is written into that assistant's own MCP config file, so a Dispatch to it can call workbench tools instead of relying on a pasted snippet. Only one server entry is added or removed, with a backup, and an assistant whose config directory is absent reports unavailable rather than a guessed path.
-_Avoid_: MCP plugin, MCP install
+**Suggestion** (建议):
+An Inbox item proposing a change to Dispatch Preferences, the Identity Profile, the Collection Scope or User Memory, derived from the user's history and carrying its evidence. A dismissed Suggestion is not raised again.
+_Avoid_: Learned setting, recommendation
+
+**Model Source** (模型来源):
+Where the workbench's own model work runs: an API endpoint, or a locally installed Antigravity, Codex or Claude Code login. Conversation and background work each have one.
+_Avoid_: Provider, LLM setting
+
+**Workbench Tool**:
+A named capability for reading or writing workbench data, defined once and offered both to the Built-in Assistant and, over MCP, to dispatched assistants under the same rules.
+_Avoid_: In-Process Tool, MCP tool, plugin
+
+**Dispatch Grant**:
+The permission a dispatched assistant carries when calling Workbench Tools, limited to one Dispatch's card and selected steps and ending with that Dispatch.
+_Avoid_: Token, MCP binding
 
 **User Confirmation**:
-An explicit action by the user in the workbench UI that authorizes a destructive change to an Action Card or Schedule Source.
+An explicit action by the user in the workbench UI that authorizes a destructive change or applies an Import Candidate.
 
 **Context Fallback**:
 The reduced answer mode used when the configured model rejects tool calling: the Built-in Assistant answers from a bounded snapshot of the latest brief and collected messages instead of making live queries.
 _Avoid_: Silent retry, degraded prompt
 
 **User Memory**:
-Durable, user-owned notes that the Built-in Assistant carries into every conversation and extends only on the user's explicit request; the user can also edit them directly.
+Durable, user-owned notes that the Built-in Assistant carries into every conversation. New entries come from the user or from an accepted Suggestion or Proposal; the user can edit them directly.
 _Avoid_: Chat history, training data, fine-tuning
 
 **WeChat Collector**:
@@ -207,20 +248,16 @@ The collector CLI the Workbench runs to pull selected WeChat conversations and t
 _Avoid_: Scraper, crawler, bot
 
 **WeChat Collection Run**:
-One admitted execution of WeChat collection, including any automatic analysis, application, and brief generation it triggers. Its identity ties the archive and application receipt to the execution that produced them. A run can end as success, partial success, failure, or interruption.
-_Avoid_: Collection job, sync run, scrape
+One admitted execution of WeChat collection, including the analysis that turns its messages into Import Candidates. A run can end as success, partial success, failure, or interruption.
+_Avoid_: Collection job, scrape
 
 **WeChat Archive Analysis**
 
 A request to generate proposals from a saved normal archive. It uses the existing archive and leaves the collection watermark unchanged.
 
-**Automatic Organization** (自动整理)
-
-The setting that allows proposals from a complete WeChat Collection Run to be applied without individual review. A workbench collection with eligible messages triggers analysis in either setting.
-
 **Progress Target** (进展目标)
 
-An active Action Card or an unboarded Schedule Source to which the user or Automatic Organization can append a new progress entry. Progress recorded on an unboarded source is visible in the workbench and follows the source when the user promotes it.
+An active Action Card to which a confirmed Import Candidate appends a progress entry.
 
 **Archive-only WeChat Session**
 

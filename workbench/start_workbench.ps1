@@ -31,7 +31,7 @@ if (-not $python) {
 
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    $settings = & $python -X utf8 -c 'import config,json; print(json.dumps(dict(port=config.PORT, mode=config.WORKBENCH_MODE, profile=config.RUNTIME_PROFILE, google=config.google_available(), google_error=config.GOOGLE_CONFIG_ERROR)))'
+    $settings = & $python -X utf8 -c 'import config,json; print(json.dumps(dict(port=config.PORT, mode=config.WORKBENCH_MODE, profile=config.RUNTIME_PROFILE)))'
     if ($LASTEXITCODE -ne 0) { throw "Unable to load Workbench settings." }
     $settings = $settings | ConvertFrom-Json
 } finally {
@@ -43,8 +43,6 @@ $url = "http://127.0.0.1:$port"
 if ($Check) {
     Write-Output "Python: $python"
     Write-Output "Workbench: $url ($($settings.profile), $($settings.mode))"
-    Write-Output "Google connection configured: $($settings.google)"
-    if ($settings.google_error) { Write-Warning $settings.google_error }
     Write-Output "Environment check passed."
     exit 0
 }

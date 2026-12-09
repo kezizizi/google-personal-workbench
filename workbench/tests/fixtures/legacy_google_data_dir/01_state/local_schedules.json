@@ -1,0 +1,35 @@
+{
+  "version": "1.0",
+  "items": [
+    {
+      "id": "LS-gx0001",
+      "kind": "event",
+      "name": "旧日历里的会",
+      "category": "work",
+      "start_at": "2026-12-12T09:00:00+08:00",
+      "end_at": "2026-12-12T10:00:00+08:00",
+      "location": "",
+      "notes": "",
+      "status": "",
+      "remote": {"kind": "event", "container_id": "cal-fixture", "item_id": "ev-bound"},
+      "remote_primary": true,
+      "pending_push": {"name": "x"},
+      "remote_conflict": {"name": "y"},
+      "google_write": {"state": "pending"},
+      "google_retryable": true,
+      "revision": 2
+    },
+    {
+      "id": "LS-gx0002",
+      "kind": "event",
+      "name": "纯本地日程",
+      "category": "work",
+      "start_at": "2026-12-14T09:00:00+08:00",
+      "end_at": "2026-12-14T10:00:00+08:00",
+      "location": "",
+      "notes": "",
+      "status": "",
+      "revision": 1
+    }
+  ]
+}

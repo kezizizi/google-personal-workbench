@@ -31,7 +31,6 @@ sys.path.insert(0, str(ROOT))
 import config  # noqa: E402
 import server  # noqa: E402
 import wechat_archive  # noqa: E402
-import wechat_auto_apply  # noqa: E402
 from split_patch import patch_server  # noqa: E402
 
 ARCHIVE = "2030-01-06_090000_" + "a" * 32 + "_wechat_raw"
@@ -102,25 +101,6 @@ class WechatArchiveDetailTests(unittest.TestCase):
         document.update(overrides)
         server.atomic_write_json(wechat_archive.wechat_proposals_path(md), document)
 
-    def _receipt(self, md, **overrides):
-        document = {
-            "version": "1.0", "run_id": ARCHIVE, "generated_at": "2030-01-06 09:06:00",
-            "md_path": str(md), "source_log": md.name, "model_ok": True,
-            "status": "partial",
-            "created": [{"card_id": "CARD-fixture", "name": "交学年材料", "kind": "task",
-                         "category": "work", "due_at": "2030-01-08"}],
-            "updated": [{"card_id": "CARD-existing", "name": "写学年总结",
-                         "progress_line": "01-06 09:06 微信采集自动补进展"}],
-            "skipped": [{"summary": "群里通知的报到", "reason": "日程类候选留待人工确认，不自动落地"}],
-            "failures": [{"summary": "", "reason": "连接主力模型超时", "kind": "timeout"}],
-            "new_count": 1, "updated_count": 1,
-            "chunks": {"total": 23, "succeeded": 9, "failed": 14},
-            "chunk_failures": [],
-        }
-        document.update(overrides)
-        wechat_auto_apply.receipt_path(md).write_text(
-            json.dumps(document, ensure_ascii=False), encoding="utf-8")
-
     def _handler(self, path):
         """A mock request whose WeChat handlers are the real ones (routing included)."""
         handler = Mock(spec=server.WorkbenchHandler)
@@ -134,11 +114,10 @@ class WechatArchiveDetailTests(unittest.TestCase):
         server.WorkbenchHandler.do_GET(handler)
         return handler.send_json.call_args.args
 
-    # --- 1 & 3. 明细：归档是什么 + 分析了什么 + 落地了什么 -------------------
-    def test_detail_reports_the_archive_its_analysis_and_what_landed(self):
+    # --- 1 & 3. 明细：归档是什么 + 分析了什么 --------------------------------
+    def test_detail_reports_the_archive_and_its_analysis(self):
         md = self._archive()
         self._proposals(md)
-        self._receipt(md)
 
         code, body = self._get(urllib.parse.urlencode({"md_path": str(md)}))
 
@@ -154,7 +133,7 @@ class WechatArchiveDetailTests(unittest.TestCase):
         self.assertEqual(archive["chats"], [{"chat": "班群", "count": 40},
                                             {"chat": "课题组群", "count": 22}])
         self.assertTrue(archive["analyzed"])
-        self.assertEqual(archive["landed"], {"new_count": 1, "updated_count": 1})
+        self.assertNotIn("landed", archive)
 
         analysis = body["analysis"]
         self.assertEqual(analysis["status"], "partial")
@@ -166,24 +145,14 @@ class WechatArchiveDetailTests(unittest.TestCase):
         self.assertEqual((analysis["input_chars"], analysis["analyzed_chars"]), (43826, 24000))
         self.assertEqual([row["summary"] for row in analysis["proposals"]], ["交学年材料"])
         self.assertEqual(analysis["proposals"][0]["goal"], "把学年材料交到学工办")
-
-        landed = body["landed"]
-        self.assertEqual(landed["status"], "partial")
-        self.assertEqual([row["name"] for row in landed["created"]], ["交学年材料"])
-        self.assertEqual(landed["created"][0]["card_id"], "CARD-fixture")
-        self.assertEqual([row["name"] for row in landed["updated"]], ["写学年总结"])
-        self.assertIn("自动补进展", landed["updated"][0]["progress_line"])
-        self.assertIn("留待人工确认", landed["skipped"][0]["reason"])
-        self.assertEqual(landed["failures"][0]["kind"], "timeout")
+        self.assertNotIn("landed", body)
 
     def test_detail_without_results_yet_says_so_instead_of_guessing(self):
         md = self._archive()
         code, body = self._get(urllib.parse.urlencode({"filename": md.name}))
         self.assertEqual(code, 200)
         self.assertIsNone(body["analysis"])
-        self.assertIsNone(body["landed"])
         self.assertFalse(body["archive"]["analyzed"])
-        self.assertIsNone(body["archive"]["landed"])
 
     # --- 2. 老归档退回 markdown 抬头 ---------------------------------------
     def test_detail_falls_back_to_the_markdown_header(self):
@@ -217,10 +186,9 @@ class WechatArchiveDetailTests(unittest.TestCase):
         self.assertEqual((code, body["error"]), (400, "请选择一份微信归档。"))
 
     # --- 5. 近期归档列表 ---------------------------------------------------
-    def test_recent_logs_carry_the_window_and_landed_counts(self):
+    def test_recent_logs_carry_the_window(self):
         md = self._archive()
         self._proposals(md)
-        self._receipt(md)
         handler = self._handler("/api/wechat/recent-logs")
         server.WorkbenchHandler.do_GET(handler)
         code, body = handler.send_json.call_args.args
@@ -232,7 +200,7 @@ class WechatArchiveDetailTests(unittest.TestCase):
         self.assertEqual(row["messages"], 62)
         self.assertEqual(row["chats_count"], 2)
         self.assertTrue(row["analyzed"])
-        self.assertEqual(row["landed"], {"new_count": 1, "updated_count": 1})
+        self.assertNotIn("landed", row)
 
 
 if __name__ == "__main__":

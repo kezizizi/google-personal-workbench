@@ -16,6 +16,7 @@ from config import LOGGER, TEST_MODE
 from storage import atomic_write_json, load_json
 
 import antigravity_credentials
+import workbench_runtime
 
 
 MANAGED_FLAGS = ["-c", 'cli_auth_credentials_store="file"', "-c", 'model_provider="openai"']
@@ -63,7 +64,7 @@ def _codex_status(command, env, cwd):
                     messages.put(message)
             messages.put(None)
 
-        threading.Thread(target=read, daemon=True).start()
+        workbench_runtime.spawn("codex-status-reader", read)
         next_id = 0
         deadline = time.monotonic() + 15
 
@@ -198,20 +199,6 @@ class AssistantAccounts:
         self.document.setdefault("antigravity", {"active": "", "accounts": {}})
         self.cache = {}
         self.login_process = None
-        self.runs = {}
-
-    def direct_runs(self, agent=None):
-        return [key for key, run in self.runs.items()
-                if not run.finished.is_set() and (agent is None or getattr(run, "agent", "") == agent)]
-
-    def stop_direct_run(self, key):
-        run = self.runs[key]
-        with run.lock:
-            run.interrupted = True
-            if run.process and run.process.poll() is None:
-                run.terminate(run.process)
-        if not run.finished.wait(5):
-            raise TimeoutError("派单进程尚未退出，请重试切换")
 
     def saved_accounts(self, agent):
         """The saved accounts of one assistant, as ``{id: entry}``."""
@@ -252,7 +239,7 @@ class AssistantAccounts:
 
     def _cached(self, key, refresh):
         cached = self.cache.get(key)
-        if cached and not refresh and time.monotonic() - cached[0] < 120:
+        if cached and not refresh and workbench_runtime.clock().monotonic() - cached[0] < 120:
             return cached[1]
         return None
 
@@ -299,8 +286,8 @@ class AssistantAccounts:
                 LOGGER.warning("Cannot read %s assistant status", agent, exc_info=True)
                 status["error"] = f"无法读取 {agent} 状态（{type(exc).__name__}）"
             if status["quota"]:
-                status["observed_at"] = datetime.now(timezone.utc).isoformat()
-            self.cache[key] = time.monotonic(), status
+                status["observed_at"] = workbench_runtime.clock().now(timezone.utc).isoformat()
+            self.cache[key] = workbench_runtime.clock().monotonic(), status
             return status
 
     def snapshot(self, agent, *, refresh=False):
@@ -363,7 +350,7 @@ class AssistantAccounts:
         account = uuid.uuid4().hex
         self._save_snapshot_secret(account, slot["contents"])
         entry = {"label": label, "email": slot["identity"] or "", "digest": slot["digest"],
-                 "saved_at": datetime.now(timezone.utc).isoformat()}
+                 "saved_at": workbench_runtime.clock().now(timezone.utc).isoformat()}
         with self.lock:
             section = self.document.get("antigravity", {"active": "", "accounts": {}})
             updated = {**self.document, "antigravity": {

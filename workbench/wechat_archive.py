@@ -9,8 +9,13 @@ from typing import Any, Dict
 from config import WECHAT_DIR, is_protected_subtree
 from storage import load_json, normal_wechat_archive_bytes, recent_wechat_files, safe_wechat_file
 import onboarding
-import wechat_auto_apply
 import wechat_collect_runtime as collect_runtime
+
+
+def run_id_for(raw_path):
+    """Derive the archive run ID from either generation of archive filename."""
+    stem = Path(raw_path).stem
+    return stem[: -len("_wechat_raw")] if stem.endswith("_wechat_raw") else stem
 
 
 def wechat_collection_start():
@@ -137,7 +142,7 @@ def wechat_archive_record(raw_path):
     record: Dict[str, Any] = {
         "filename": raw_path.name, "md_path": str(raw_path),
         "window": None, "messages": 0, "chats": [], "chats_count": 0,
-        "attachments": False, "analyzed": False, "landed": None,
+        "attachments": False, "analyzed": False,
     }
     json_path = raw_path.with_name(raw_path.stem + ".json")
     payload = load_json(json_path) if json_path.is_file() else {}
@@ -172,17 +177,6 @@ def wechat_archive_record(raw_path):
     record["attachments"] = safe_wechat_file(attachments, WECHAT_DIR)
     proposals = wechat_proposals_path(raw_path)
     record["analyzed"] = proposals.is_file()
-    receipt = wechat_auto_apply.receipt_path(raw_path)
-    if receipt.is_file():
-        try:
-            stored = load_json(receipt)
-        except (OSError, ValueError):
-            stored = {}
-        if isinstance(stored, dict):
-            record["landed"] = {"new_count": int(stored.get("new_count") or 0),
-                                "updated_count": int(stored.get("updated_count") or 0)}
-            if "pending_count" in stored:
-                record["landed"]["pending_count"] = int(stored["pending_count"])
     return record
 
 
@@ -223,41 +217,10 @@ def _wechat_analysis_summary(raw_path):
     }
 
 
-def _wechat_landed_summary(raw_path):
-    """上一轮自动落地实际做了什么：新建/更新/跳过/失败都逐条列出来。"""
-    path = wechat_auto_apply.receipt_path(raw_path)
-    if not path.is_file():
-        return None
-    try:
-        stored = load_json(path)
-    except (OSError, ValueError):
-        return None
-    if not isinstance(stored, dict):
-        return None
-
-    def rows(key, fields):
-        return [{name: str(row.get(name) or "") for name in fields}
-                for row in (stored.get(key) or []) if isinstance(row, dict)]
-
-    return {
-        "status": str(stored.get("status") or ""),
-        "model_ok": bool(stored.get("model_ok")),
-        "generated_at": str(stored.get("generated_at") or ""),
-        "new_count": int(stored.get("new_count") or 0),
-        "updated_count": int(stored.get("updated_count") or 0),
-        "pending_count": int(stored.get("pending_count", len(stored.get("skipped") or []))),
-        "created": rows("created", ("name", "card_id", "kind", "category", "due_at")),
-        "updated": rows("updated", ("name", "card_id", "progress_line")),
-        "skipped": rows("skipped", ("summary", "reason")),
-        "failures": rows("failures", ("summary", "reason", "kind")),
-    }
-
-
 def wechat_archive_detail(raw_path):
     raw_path = Path(raw_path).resolve()
     return {"archive": wechat_archive_record(raw_path),
-            "analysis": _wechat_analysis_summary(raw_path),
-            "landed": _wechat_landed_summary(raw_path)}
+            "analysis": _wechat_analysis_summary(raw_path)}
 
 
 def resolve_wechat_archive(value):

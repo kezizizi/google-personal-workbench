@@ -1,5 +1,7 @@
 # 4. Agent Catalog SSOT and Pluggable Dispatch Adapters
 
+> v2 (2026-12): Partly superseded by ADR-0022 (only Orca and the Built-in Runner remain) and ADR-0021 (Drive mirror removed).
+
 Status: accepted
 
 The Agent Catalog and adapter design remain active. [ADR 0007](0007-conpty-sessions-and-wave-orchestration.md) replaces the original Orca adapter with local Dispatch Sessions and removes the Orca-specific catalog fields.

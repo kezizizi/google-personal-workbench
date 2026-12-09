@@ -1,4 +1,4 @@
-import type { Project, Source, WechatRule } from "./model";
+import type { Project, WechatRule } from "./model";
 import type { aiSetupPayload } from "./setup";
 
 export type AssistantStatus = {
@@ -50,8 +50,6 @@ export interface DispatchRecord {
 export interface DispatchStatus {
   state: string;
   warning?: string;
-  output?: string;
-  exit_code?: number | null;
   orca_launch?: { outcome?: { handle?: string }; receipt?: { detail?: string } };
 }
 
@@ -73,30 +71,41 @@ export type Preview = { agent: string; active: string; account: string; affected
 export type ImportCandidate = {
   id: string; state: string; revision: number; summary: string; source: string; evidence: string;
   kind: string; mode: string; category: string; target_project_id: string; background: string;
-  goal: string; start_at: string; end_at: string; due_at: string; location: string; container_id?: string;
-  target_source_id?: string;
-  source_day?: string;
-  review_reason?: string;
-  date_type?: "all" | "timed";
-  date_from_message?: boolean;
-  needs_due_confirmation?: boolean;
-  applying?: boolean;
-  applying_action?: string;
-  legacy_review?: boolean;
-  withdraw_pending?: boolean;
-  matches?: Match[];
-  result?: { id: string; kind: string; source_kind?: string; local?: boolean; sync_state?: string; existing?: string };
+  goal: string; start_at: string; end_at: string; due_at: string; location: string;
+  source_day?: string; review_reason?: string; attachments: string[];
+  result?: { kind: LandingAction; id: string; card_id: string };
 };
 
-export type ProgressSource = { key: string; id: string; summary: string; kind: string; date: string };
-
-export type Match = { id: string; summary: string; start_at: string; end_at: string; due_at: string; location: string };
-
-export type RemoteTarget = { id: string; name?: string; title?: string; writable?: boolean };
-
-export type RemoteTargets = { event?: RemoteTarget[]; task?: RemoteTarget[] };
-
-export type Outcome = { id: string; candidate?: ImportCandidate; error?: string; matches?: Match[]; withdraw_pending?: boolean };
+export type LandingAction = "entry" | "card" | "append";
+export type Suggestion = { action: LandingAction | ""; card_id: string; reason: string;
+  similar_entries: { id: string; title: string; when: string }[] };
+export type CandidateItem = { type: "candidate"; id: string; state: string; title: string; source: string;
+  candidate: ImportCandidate; suggestion: Suggestion | null };
+/** 助手回写的进展：确认才应用到卡片，退回只记原因（ADR 0024）。 */
+export type Verification = {
+  id: string; card_id: string; state: "pending" | "confirmed" | "returned"; agent: string; dispatch_id: string; session_id: string;
+  summary: string; created_at: string; handled_at: string; return_reason: string; revision: number;
+  changes: { progress?: string; status?: string; steps?: { id: string; text?: string; status?: string; blocker?: string }[]; attachments?: string[] };
+};
+export type VerificationItem = { type: "verification"; id: string; state: string; title: string; source: string;
+  verification: Verification; card: { id: string; name: string; status: string } | null };
+export type InboxItem = CandidateItem | VerificationItem;
+export type VerificationAction = { id: string; expected_revision: number; reason?: string };
+export type VerificationResult = { id: string; ok: boolean; error?: string; verification?: Verification };
+/** 卡片动态：一次变更是谁、因为什么、从哪来。额外字段（候选、待核验、会话）随条目带回。 */
+export type ActivityEntry = {
+  id: string; at: string; card_id: string | null; entity: string; entity_id: string; action: string; revision: number | null;
+  actor: { kind: "user" | "assistant" | "candidate" | "system"; name: string; dispatch_id: string; candidate_id: string; source: string };
+  changes: Record<string, { before: unknown; after: unknown }>;
+  summary?: string; reason?: string; agent?: string; session_id?: string; verification_id?: string; confirmed_by?: string;
+  candidate_id?: string; candidate_source?: string; landing?: string;
+};
+export type InboxTypeCount = { type: string; label: string; count: number };
+export type Landing = { action: LandingAction; card_id?: string; progress?: string; attachments?: string[];
+  fields?: Record<string, string> };
+export type InboxAction = { id: string; expected_revision: number; landing?: Landing };
+export type InboxResult = { id: string; ok: boolean; error?: string; candidate?: ImportCandidate;
+  result?: { kind: LandingAction; id: string; card_id: string } };
 
 export type Proposal = { summary?: string; name?: string; title?: string; goal?: string; kind?: string; project_id?: string };
 
@@ -105,13 +114,12 @@ export type Progress = { completed: number; total: number; failed: number; unit:
 export type Stage = { stage: string; state: string; error_detail?: string; skip_reason?: string; progress?: Progress };
 
 export type Run = { run_id: string; state: string; stage: string; stages: Stage[]; elapsed_seconds: number; error?: string;
-  progress?: Progress; last_progress_at?: string; outcomes?: { messages: number; watermark_before: string | null; watermark_after: string | null; upload_status?: string } };
+  progress?: Progress; last_progress_at?: string; outcomes?: { messages: number; watermark_before: string | null; watermark_after: string | null; } };
 
 export type Runs = { active_runs: Run[]; recent_runs: Run[]; watermark?: { end: string | null; source: "file" | "legacy_archive" | "unset"; undo_run_id?: string } };
 
-export type Log = { filename: string; md_path: string; mtime: string; drive_uploaded?: boolean;
-  window?: ArchiveWindow | null; messages?: number; chats_count?: number; analyzed?: boolean;
-  landed?: { new_count: number; updated_count: number; pending_count?: number } | null };
+export type Log = { filename: string; md_path: string; mtime: string;
+  window?: ArchiveWindow | null; messages?: number; chats_count?: number; analyzed?: boolean };
 
 export type ArchiveWindow = { start: string; end: string; hours?: number | null; backfilled?: boolean; nominal_start?: string };
 
@@ -126,27 +134,17 @@ export type ArchiveAnalysis = {
     due_at: string; start_at: string; goal: string }[];
 };
 
-export type Landed = {
-  status: string; model_ok: boolean; generated_at: string; new_count: number; updated_count: number; pending_count: number;
-  created: { name: string; card_id: string; kind: string; category: string; due_at: string }[];
-  updated: { name: string; card_id: string; progress_line: string }[];
-  skipped: { summary: string; reason: string }[];
-  failures: { summary: string; reason: string; kind: string }[];
-};
-
 export type ArchiveDetail = {
   archive: { filename: string; md_path: string; window: ArchiveWindow | null; messages: number;
     chats: { chat: string; count: number }[]; chats_count: number; attachments: boolean;
-    analyzed: boolean; landed: { new_count: number; updated_count: number; pending_count?: number } | null };
+    analyzed: boolean };
   analysis: ArchiveAnalysis | null;
-  landed: Landed | null;
 };
 
 export type Analysis = { ok: boolean; proposals?: Proposal[]; error?: string; status?: string; chunks?: { total: number; failed: number } };
 
-export type Collection = { md_path?: string; total_messages?: number; watermark_advanced?: boolean; upload_status?: string; error?: string; message?: string;
-  wechat_auto_apply?: { analyzed: boolean; status: string; new_count: number; updated_count: number;
-    created: string[]; updated: string[]; skipped_count: number;
+export type Collection = { md_path?: string; total_messages?: number; watermark_advanced?: boolean; error?: string; message?: string;
+  analysis?: { analyzed: boolean; status: string; pending_count: number;
     failures: { reason: string; kind: string }[]; chunks?: { total?: number; succeeded?: number; failed?: number } } };
 
 export type Job<T> = { job_id: string; state: "running" | "finished"; archive?: string; elapsed_seconds: number; progress?: Progress; result?: T };
@@ -162,11 +160,7 @@ export type Report = Record<string, unknown>;
 
 export type McpBindingRow = { agent: string; format: string; path: string; available: boolean; installed: boolean; note?: string; changed?: boolean };
 
-export type SyncPreview = { direction: string; idempotency_key: string; remote_count: number; local: object[]; create_count?: number; update_count?: number;
-  conflict_detail?: { id: string; name?: string; resolution: string }[]; conflict_policy?: string; cards?: Record<string, number>; targets?: { name?: string; count?: number }[] };
 
-export type Receipt = { direction: string; completed_at?: string; status?: string; state?: string; counts?: Record<string, number>;
-  items?: { name?: string; state?: string; error?: string }[]; warnings?: string[] };
 
 export interface UpdateResult {
   current?: string;
@@ -176,31 +170,22 @@ export interface UpdateResult {
 }
 
 export type ApiResult = { ok?: boolean; error?: string };
-export type Health = { google: { enabled: boolean }; drive: { enabled: boolean } };
 export type LocalFile = { local_path: string; filename?: string };
 
-type EditableProject = Pick<Project, "name" | "category" | "status" | "background" | "goal" | "completed" |
-  "blockers" | "workspace_dir" | "deadline_at" | "action_graph"> & {
+type EditableProject = Pick<Project, "name" | "category" | "status" | "background" | "goal" | "completion_criteria" |
+  "completed" | "workspace_dir" | "deadline_at" | "action_graph"> & {
   due_at: string; start_at: string; end_at: string; location: string; add_progress: string;
 };
 export type ProjectUpdate =
   | { action: "create"; id: string; name: string; category: string; status: string; goal: string }
   | ({ action: "update"; id: string } & Partial<EditableProject>)
-  | { action: "unlink_source"; id: string }
-  | { action: "delete"; id: string; force_local_only?: boolean; delete_google_source?: boolean; google_source?: string[] }
-  | { action: "create_from_source"; kind?: Source["kind"]; item_id: string; local: boolean; container_id?: string;
-      source_name?: string; summary: string; due_at?: string; end_at?: string; location?: string; notes?: string; category?: string };
+  | { action: "delete"; id: string };
 
 export type ScheduleValues = { kind: "event" | "task"; name: string; category: string; location: string;
   start_at: string; end_at: string; deadline_at: string; background: string };
-export type SourceIds = { kind: "event" | "task"; item_id?: string; container_id?: string; local: boolean };
-export type SourceEdits = Partial<Record<"title" | "notes" | "due_at" | "start_at" | "end_at" | "location" | "category", string>>;
-export type SourceConflict = { id: string; field: string; choice: "google" | "workbench";
-  conflict?: { google: unknown; workbench: unknown } | NonNullable<Source["remote_conflict"]>;
-  channel?: "drive" | "local_schedule"; confirm_notes?: boolean };
 
 export type DispatchScope = { project_id: string; project_name: string; category: string; workspace_dir: string;
-  agents: string[]; lead_agent: string; channel: "local_cli" | "direct_chat" | "orca"; objective: string;
+  agents: string[]; lead_agent: string; channel: "local_cli" | "orca"; objective: string;
   selected_node_ids: string[]; plan_mode: boolean };
 export type DispatchRequest = DispatchScope & { client_key: string; prompt: string; selected_node_texts: (string | undefined)[];
   selected_skills: string[]; generated_prompt: string };
@@ -210,8 +195,6 @@ export type SessionRequest = { project_id: string; workspace_dir?: string; agent
 
 export type SettingsResult = Report & ApiResult & { warning?: string; message?: string };
 export type AiSettings = ReturnType<typeof aiSetupPayload>;
-export type MessageSettings = { wechat?: boolean; automation?: boolean; schedule_mode?: string; interval_hours?: number;
-  fixed_times?: string[]; drive_archive_enabled?: boolean; rules?: WechatRule[]; sources?: { groups: boolean; private: boolean };
+export type MessageSettings = { wechat?: boolean; schedule_mode?: string; interval_hours?: number;
+  fixed_times?: string[]; rules?: WechatRule[]; sources?: { groups: boolean; private: boolean };
   session_rules?: Record<string, string> };
-export type GooglePreferences = { google_enabled?: boolean; drive_enabled?: boolean; drive_card_sync?: boolean;
-  google_source_category_map?: Record<string, string> };

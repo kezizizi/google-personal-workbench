@@ -17,14 +17,14 @@ test("session actions encode the session id and send a JSON body with CSRF", asy
   globalThis.document = { querySelector: () => ({ content: "fixture-token" }) };
   t.after(() => { delete globalThis.document; });
   t.mock.method(globalThis, "fetch", async (path, options) => {
-    assert.equal(path, "/api/sessions/session%2Fa%3F/input");
+    assert.equal(path, "/api/sessions/session%2Fa%3F/continue");
     assert.equal(options.method, "POST");
     assert.equal(options.headers["X-CSRF-Token"], "fixture-token");
     assert.equal(options.headers["Content-Type"], "application/json");
-    assert.deepEqual(JSON.parse(options.body), { data: "hello" });
+    assert.deepEqual(JSON.parse(options.body), { prompt: "hello" });
     return Response.json({ ok: true });
   });
-  assert.deepEqual(await api.sendSessionInput("session/a?", { data: "hello" }), { ok: true });
+  assert.deepEqual(await api.continueSession("session/a?", { prompt: "hello" }), { ok: true });
 });
 
 test("the client exposes the HTTP status and backend error code", async t => {

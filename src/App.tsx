@@ -1,36 +1,31 @@
-import { useEffect, useState } from "react";
-import { ArrowLeft, BookOpen, CheckCircle2, CloudDownload, Layers, Leaf, MessagesSquare, Plus, RefreshCw, Search, Settings, Sparkles } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { ArrowLeft, BookOpen, CalendarDays, CheckCircle2, Inbox as InboxIcon, Layers, LayoutGrid, Leaf, Plus, Search, Send, Settings, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 import { CategoryIcon } from "@/lib/icons";
-import { cardStates, closedCardStates as closedStates, type Project, type Session, type Source } from "@/lib/model";
+import { cardStates, closedCardStates as closedStates, type Project } from "@/lib/model";
 import type { Overlay } from "@/lib/overlays";
+import { parseRoute, routeHash, type Region } from "@/lib/routes";
+import { cn } from "@/lib/utils";
 import { WorkbenchOverlays } from "@/components/WorkbenchOverlays";
 import { useWorkbench } from "@/hooks/useWorkbench";
 import { Board } from "@/components/Board";
-import { Inbox } from "@/components/Inbox";
+import { CalendarWeek } from "@/components/CalendarWeek";
 import { DragOverlay, useBoardDrag } from "@/components/BoardDrag";
 import { CardWorkspace } from "@/components/CardWorkspace";
 import { SessionBoard } from "@/components/Sessions";
 import { DispatchDesk } from "@/components/DispatchDesk";
-import { Badge, Button, Input, Select } from "@/components/ui/controls";
-import { Tooltip } from "@/components/ui/overlays";
-import { useToast } from "@/components/ui/toast";
+import { InboxQueue } from "@/components/InboxQueue";
+import { ImportPanel } from "@/components/ImportPanel";
+import { SettingsPanel } from "@/components/SettingsPanels";
+import { Button, Input, Select, Tooltip, useToast } from "@/components/ui";
 import { Notice } from "@/components/shared";
 
-const dock = [{ id: "brief", label: "每日简报", icon: BookOpen }, { id: "assistant", label: "AI 助手", icon: Sparkles },
-  { id: "import", label: "智能导入", icon: CloudDownload }, { id: "sync", label: "手动同步", icon: RefreshCw },
-  { id: "desk", label: "派单工作台", icon: MessagesSquare },
-  { id: "candidates", label: "候选卡", icon: Layers }, { id: "settings", label: "设置", icon: Settings }] as const;
-const driveStates: Record<string, string> = { idle: "已就绪", syncing: "同步中", synced: "已同步", error: "同步异常",
-  pending: "待同步", queued: "待同步", unavailable: "暂不可用", disabled: "本地保存", disabled_by_user: "本地保存" };
-const statusDots = { neutral: "bg-muted-foreground", sage: "bg-primary", amber: "bg-amber", clay: "bg-destructive" };
-function readLocation() {
-  const [, id, subview] = /^#\/card\/([^/?]+)(?:\?(dispatch))?$/.exec(location.hash) || [];
-  const desk = /^#\/workspace(?:\/([^/?]+)(?:\/([^/?]+))?)?$/.exec(location.hash);
-  try { return { id: decodeURIComponent(desk?.[1] || id || ""), dispatch: subview === "dispatch", desk: !!desk,
-    sessionId: decodeURIComponent(desk?.[2] || "") }; }
-  catch { return { id: "", dispatch: false, desk: false, sessionId: "" }; }
-}
+const regionNav: { region: Region; label: string; icon: typeof LayoutGrid }[] = [
+  { region: "board", label: "看板", icon: LayoutGrid }, { region: "calendar", label: "日历", icon: CalendarDays },
+  { region: "inbox", label: "收件箱", icon: InboxIcon }, { region: "dispatch", label: "派单", icon: Send },
+  { region: "settings", label: "设置", icon: Settings },
+];
+const regionTitles = Object.fromEntries(regionNav.map(item => [item.region, item.label])) as Record<Region, string>;
 function useLocalOrder(key: string) {
   const [order, setOrder] = useState<string[]>(() => {
     try {
@@ -41,72 +36,66 @@ function useLocalOrder(key: string) {
   useEffect(() => { try { localStorage.setItem(key, JSON.stringify(order)); } catch { /* Storage can be disabled. */ } }, [key, order]);
   return [order, setOrder] as const;
 }
+
+/** 页面顶栏：左侧区域标题（或返回），右侧本区域的操作与随处可开的简报、助手。 */
+function PageHeader({ title, back, children, openTool }: { title?: string; back?: boolean; children?: ReactNode; openTool: (id: Overlay) => void }) {
+  return <header className="z-30 md:sticky md:top-0 border-b border-hairline bg-canvas/95 backdrop-blur">
+    <div className="mx-auto flex min-h-14 max-w-page flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 md:px-8">
+      {back ? <a href="#/" className="inline-flex min-h-9 items-center gap-2 rounded-md px-2 text-sm font-medium text-ink-secondary hover:bg-fill">
+        <ArrowLeft className="size-4" />返回看板</a> : <h1 className="text-xl font-semibold">{title}</h1>}
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+        {children}
+        <span className="flex items-center gap-0.5">
+          <Tooltip label="每日简报"><Button variant="ghost" size="icon" aria-label="每日简报" aria-haspopup="dialog" onClick={() => openTool("brief")}><BookOpen className="size-4" /></Button></Tooltip>
+          <Tooltip label="AI 助手"><Button variant="ghost" size="icon" aria-label="AI 助手" aria-haspopup="dialog" onClick={() => openTool("assistant")}><Sparkles className="size-4" /></Button></Tooltip>
+        </span>
+      </div>
+    </div>
+  </header>;
+}
+
 export function App() {
   const data = useWorkbench();
-  const { overview, setup, health, sessions, waves, refresh, refreshDispatch } = data;
-  const [route, setRoute] = useState(readLocation);
+  const { overview, setup, sessions, refresh, refreshDispatch } = data;
+  const [route, setRoute] = useState(() => parseRoute(location.hash));
   const [overlay, setOverlay] = useState<Overlay>();
   const [candidateMessage, setCandidateMessage] = useState("");
   const [locatedSource, setLocatedSource] = useState("");
+  const [creatingEntry, setCreatingEntry] = useState(false);
   const [category, setCategory] = useState("@all");
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
-  const [source, setSource] = useState<Source>();
-  const [terminal, setTerminal] = useState<Session>();
-  const [settingsTab, setSettingsTab] = useState("messages");
   const [storedPins, setPins] = useLocalOrder("workbench.view.pins");
   const [ordering, setOrdering] = useLocalOrder("workbench.view.schedule");
   const [ongoingOrdering, setOngoingOrdering] = useLocalOrder("workbench.view.ongoing");
   const [createTab, setCreateTab] = useState<"card" | "schedule">("card");
   const toast = useToast();
   const [setupSeen, setSetupSeen] = useState(false);
-  const card = overview?.projects.find(item => item.id === route.id);
+  const cardId = route.region === "board" ? route.cardId : undefined;
+  const card = cardId ? overview?.projects.find(item => item.id === cardId) : undefined;
   const pins = overview ? storedPins.filter(id => overview.projects.some(item => item.id === id && !closedStates.includes(item.status))) : storedPins;
   const statusOptions = Object.entries(cardStates).filter(([value]) => closedStates.includes(value) === (category === "@done"));
   const boardStatus = statusOptions.some(([value]) => value === status) ? status : "";
 
   useEffect(() => {
-    const navigate = () => { setRoute(readLocation()); window.scrollTo(0, 0); };
+    const navigate = () => { setRoute(parseRoute(location.hash)); setCreatingEntry(false); window.scrollTo(0, 0); };
     window.addEventListener("hashchange", navigate);
     return () => window.removeEventListener("hashchange", navigate);
   }, []);
   useEffect(() => {
-    if (!setup || setupSeen || route.id || setup.settings.complete || overlay || !overview) return;
+    if (!setup || setupSeen || cardId || setup.settings.complete || overlay || !overview) return;
     setSetupSeen(true);
     if (!overview.projects.length) setOverlay("setup");
-  }, [setup, overview, setupSeen, overlay, route.id]);
+  }, [setup, overview, setupSeen, overlay, cardId]);
 
-  const close = () => setOverlay(undefined);
-  function openCandidates(message = "") {
-    setCandidateMessage(message);
-    setOverlay("candidates");
+  function close() {
+    setOverlay(undefined);
   }
-  function openCard(id: string, dispatch = false) {
-    setTerminal(undefined);
-    close();
-    location.hash = `/card/${encodeURIComponent(id)}${dispatch ? "?dispatch" : ""}`;
-  }
-  function home() { setTerminal(undefined); location.hash = "/"; }
-  function openDesk(id = "", sessionId = "") {
-    close();
-    location.hash = `/workspace${id ? `/${encodeURIComponent(id)}` : ""}${sessionId ? `/${encodeURIComponent(sessionId)}` : ""}`;
-  }
-  function openTerminal(session: Session) {
-    if (session.project_id && overview?.projects.some(item => item.id === session.project_id)) {
-      location.hash = `/card/${encodeURIComponent(session.project_id)}`;
-      setTerminal(session);
-    } else {
-      setTerminal(session);
-      setOverlay("terminal");
-    }
-  }
-  function openSettings(value = "messages") { setSettingsTab(value); setOverlay("settings"); }
+  function go(hash: string) { setOverlay(undefined); location.hash = hash; }
+  function openCard(id: string, dispatch = false) { go(routeHash({ region: "board", cardId: id, dispatch })); }
+  function openDesk(id = "", sessionId = "") { go(routeHash({ region: "dispatch", cardId: id, sessionId })); }
   async function changed() { await refresh(); close(); }
-  function schedule(value?: Source) {
-    if (value) { setSource(value); setOverlay("schedule"); }
-    else { setSource(undefined); setCreateTab("schedule"); setOverlay("create"); }
-  }
-  function openCreate(tab: "card" | "schedule" = "card") { setSource(undefined); setCreateTab(tab); setOverlay("create"); }
+  function openCreate(tab: "card" | "schedule" = "card") { setCreateTab(tab); setOverlay("create"); }
   function pinCard(id: string) {
     if (pins.includes(id)) { toast("该行动卡已在此刻聚焦", "info"); return; }
     if (pins.length >= 3) { toast("此刻聚焦最多置顶 3 张卡片，请先取消一张", "error"); return; }
@@ -137,136 +126,120 @@ export function App() {
     else if (type === "schedule") setOrdering(updater);
     else setOngoingOrdering(updater);
   }
-  async function dropSourceToBoard(item: Source, pinToFocus: boolean) {
-    try {
-      const result = await api.saveProject({
-        action: "create_from_source", kind: item.kind, item_id: item.id, local: item.local === true,
-        container_id: item.local ? "local" : item.cal_id || item.list_id,
-        source_name: item.cal_name || item.list_title, summary: item.summary,
-        due_at: item.raw_start || item.sort_ts || item.due_date || item.date,
-        end_at: item.raw_end || item.end_at, location: item.location, notes: item.description || item.notes, category: item.category,
-      });
-      if (pinToFocus && result.id) {
-        if (pins.length >= 3) toast("已上板为行动卡，但此刻聚焦已满 3 张", "info");
-        else {
-          setPins(current => [result.id, ...current.filter(id => id !== result.id)]);
-          toast("已上板并置顶到此刻聚焦");
-        }
-      } else {
-        toast("已上板为行动卡");
-      }
-      await refresh();
-    } catch (reason) {
-      toast(reason instanceof Error ? reason.message : String(reason), "error");
-    }
+  const boardDrag = useBoardDrag({ onPinCard: pinCard, onMoveCard: reorder });
+  const pill = (active: boolean) => cn("border", active ? "border-transparent bg-fill font-semibold" : "border-hairline bg-card text-ink-secondary");
+
+  function header(): ReactNode {
+    if (cardId) return <PageHeader back openTool={setOverlay} />;
+    const title = regionTitles[route.region];
+    if (route.region === "board") return <PageHeader title={title} openTool={setOverlay}>
+      <div className="relative min-w-0 basis-full sm:basis-auto"><Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-ink-muted" />
+        <Input className="pl-8 sm:w-48" value={search} onChange={event => setSearch(event.target.value)} aria-label="搜索行动卡" placeholder="搜索行动卡…" /></div>
+      <Select aria-label="行动卡状态" value={boardStatus} onChange={event => setStatus(event.target.value)}>
+        <option value="">全部状态</option>
+        {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </Select>
+      <Button disabled={!overview} onClick={() => openCreate("card")}><Plus className="size-4" />新建</Button>
+    </PageHeader>;
+    if (route.region === "calendar") return <PageHeader title={title} openTool={setOverlay}>
+      <Button disabled={!overview} onClick={() => { setOverlay(undefined); setCreatingEntry(true); }}><Plus className="size-4" />新建日程</Button>
+    </PageHeader>;
+    return <PageHeader title={title} openTool={setOverlay} />;
   }
-  const boardDrag = useBoardDrag({
-    onPinCard: pinCard,
-    onMoveCard: reorder,
-    onDropSource: (item, pinToFocus) => void dropSourceToBoard(item, pinToFocus),
-  });
-  const google = overview?.google_capabilities;
-  const googleEnabled = google?.enabled ?? health?.google.enabled;
-  const driveEnabled = health?.drive.enabled ?? setup?.settings.drive_enabled ?? overview?.drive_sync.enabled;
-  const googleFinding = overview?.google_health?.actionable?.[0] || overview?.google_health?.expiring_soon;
-  const googleWarning = !!(googleFinding || overview?.warnings?.some(warning => warning.includes("Google")));
-  const googleStatus = googleEnabled === false ? "本地离线模式" : !google ? "正在检查 Google" :
-    !google.available ? "Google 待授权" : googleWarning ? "Google 连接异常" : "Google 已连接";
-  const googleTone = googleEnabled !== true || !google ? "neutral" : googleWarning ? "clay" : google.available ? "sage" : "amber";
-  const driveState = overview?.drive_sync.state || "";
-  const drive = driveEnabled === false ? "本地保存" : overview?.drive_sync.last_message ||
-    driveStates[driveState] || "正在检查";
-  const driveTone = driveEnabled === false ? "neutral" : driveState === "error" || driveState === "unavailable" ? "clay" :
-    driveState === "idle" || driveState === "synced" ? "sage" : ["syncing", "pending", "queued"].includes(driveState) ? "amber" : "neutral";
-  return <>
-    <header className="mx-auto flex min-h-16 max-w-[1440px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-7">
-      <Button type="button" variant="ghost" className="px-0 text-lg font-semibold tracking-tight hover:bg-transparent" onClick={home}>
-        <Leaf className="size-6 text-primary" />个人工作台
-      </Button>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Badge tone={googleTone}><span aria-hidden="true" className={`size-1.5 rounded-pill ${statusDots[googleTone]}`} />{googleStatus}</Badge>
-        <Badge tone={driveTone}><span aria-hidden="true" className={`size-1.5 rounded-pill ${statusDots[driveTone]}`} />Drive {drive}</Badge>
-      </div>
-      {route.id || route.desk ? <Button variant="ghost" className="ml-auto" onClick={home}><ArrowLeft className="size-4" />返回聚焦流</Button> : <>
-        <nav className="order-last flex w-full flex-wrap items-center gap-1.5 pt-1" aria-label="卡片分类">
-          <Button aria-pressed={category === "@all"} variant={category === "@all" ? "primary" : "ghost"} size="sm"
-            className={category !== "@all" ? "border border-[var(--border-hairline)] bg-card/70" : ""} onClick={() => setCategory("@all")}>
+
+  function page(): ReactNode {
+    if (!overview) return null;
+    if (cardId) return card ? <CardWorkspace key={card.id} card={card} overview={overview} openDesk={openDesk}
+      selectedAssistantKeys={setup?.settings.tools} dispatchFirst={route.region === "board" && route.dispatch}
+      calendarRevision={data.calendarRevision}
+      openCalendarEntry={entryId => { setLocatedSource(entryId); go(routeHash({ region: "calendar" })); }}
+      refresh={refresh} refreshDispatch={refreshDispatch} close={() => go("#/")} pinned={pins.includes(card.id)}
+      pinDisabled={pins.length >= 3 || closedStates.includes(card.status)}
+      onPin={checked => setPins(checked ? [...pins, card.id] : pins.filter(id => id !== card.id))} />
+      : <Notice error>当前行动卡不存在或已移除。</Notice>;
+    switch (route.region) {
+      case "board": return <div className="grid gap-4">
+        <nav className="flex flex-wrap items-center gap-1.5" aria-label="卡片分类">
+          <Button aria-pressed={category === "@all"} variant="ghost" size="sm" className={pill(category === "@all")} onClick={() => setCategory("@all")}>
             <Layers className="size-3.5" />全部
           </Button>
-          {(overview?.categories || []).map(item => <Button key={item.id} aria-pressed={category === item.id}
-            variant={category === item.id ? "primary" : "ghost"} size="sm"
-            className={category !== item.id ? "border border-[var(--border-hairline)] bg-card/70" : ""} onClick={() => setCategory(item.id)}>
+          {overview.categories.map(item => <Button key={item.id} aria-pressed={category === item.id} variant="ghost" size="sm"
+            className={pill(category === item.id)} onClick={() => setCategory(item.id)}>
             <CategoryIcon icon={item.icon} categoryId={item.id} />{item.name}
           </Button>)}
-          <Button aria-pressed={category === "@done"} variant={category === "@done" ? "primary" : "ghost"} size="sm"
-            className={category !== "@done" ? "border border-[var(--border-hairline)] bg-card/70" : ""} onClick={() => setCategory("@done")}>
+          <Button aria-pressed={category === "@done"} variant="ghost" size="sm" className={pill(category === "@done")} onClick={() => setCategory("@done")}>
             <CheckCircle2 className="size-3.5" />已完成
           </Button>
-          <Button variant="secondary" size="sm" disabled={!overview} onClick={() => setOverlay("category")}><Plus className="size-3.5" />分类</Button>
+          <Button variant="ghost" size="sm" className="text-ink-muted" onClick={() => setOverlay("category")}><Plus className="size-3.5" />分类</Button>
         </nav>
-        <div className="flex min-w-0 grow flex-wrap items-center gap-2 sm:ml-auto sm:grow-0">
-          <div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-slate" />
-            <Input className="rounded-pill bg-secondary pl-9 sm:w-44" value={search} onChange={event => setSearch(event.target.value)} aria-label="搜索行动卡" placeholder="搜索行动卡…" /></div>
-          <Select aria-label="行动卡状态" value={boardStatus} onChange={event => setStatus(event.target.value)}>
-            <option value="">全部状态</option>
-            {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </Select>
-          <Button disabled={!overview} onClick={() => openCreate("card")}><Plus className="size-4" />新建</Button>
-        </div>
-      </>}
-    </header>
-    <main className="mx-auto max-w-[1440px] px-4 pb-28 pt-5 sm:px-7">
-      {data.error && <div className="mb-4 flex flex-wrap items-center gap-2"><Notice error>{data.error}</Notice><Button variant="secondary" onClick={() => void refresh()}>重新连接</Button></div>}
-      {googleEnabled && googleFinding && <div className="mb-4"><Notice>{[googleFinding.label, googleFinding.hint].filter(Boolean).join(" · ")}</Notice></div>}
-      {!overview && !data.error && <Notice>正在读取工作台…</Notice>}
-      {overview && (route.desk ? <DispatchDesk projects={overview.projects} deletedCardIds={overview.deleted_project_ids || []} sessions={sessions}
-        agents={overview.agent_catalog.filter(agent => agent.settings_key && setup?.settings.tools?.includes(agent.settings_key))}
-        cardId={route.id} sessionId={route.sessionId} open={openDesk} openCard={openCard}
-        terminal={session => { setTerminal(session); setOverlay("terminal"); }} reload={refreshDispatch} />
-        : route.id ? card ? <CardWorkspace key={card.id} card={card} overview={overview} sessions={sessions} waves={waves} openDesk={openDesk}
-        selectedAssistantKeys={setup?.settings.tools}
-        terminal={terminal?.project_id === card.id ? terminal : undefined} openTerminal={setTerminal} dispatchFirst={route.dispatch}
-        refresh={refresh} refreshDispatch={refreshDispatch} close={home} pinned={pins.includes(card.id)}
-        pinDisabled={pins.length >= 3 || closedStates.includes(card.status)}
-        onPin={checked => setPins(checked ? [...pins, card.id] : pins.filter(id => id !== card.id))} />
-        : <Notice error>当前行动卡不存在或已移除。</Notice> : <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_430px] xl:grid-cols-[minmax(0,1fr)_480px]">
         <Board overview={overview} pins={pins} ordering={ordering} ongoingOrdering={ongoingOrdering} category={category} status={boardStatus} query={search} open={openCard}
           pin={pinCard} unpin={unpinCard} complete={card => void completeCard(card)}
-          newCard={() => openCreate("card")} createSchedule={() => openCreate("schedule")} editSource={schedule}
-          activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} />
-        <aside className="grid min-w-0 gap-5">
-          <Inbox overview={overview} open={openCard} createSchedule={() => schedule()} editSource={schedule} refresh={refresh}
-            activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} wasJustDragged={boardDrag.wasJustDragged} locatedSource={locatedSource} />
-          {data.liveError && <Notice error>{data.liveError}</Notice>}
-          <SessionBoard sessions={sessions} projects={overview.projects} agents={overview.agent_catalog} live={data.live}
-            open={openCard} terminal={openTerminal} reload={refreshDispatch} />
-        </aside>
-        <DragOverlay active={boardDrag.active} timeZone={overview.time_zone} />
-      </div>)}
-    </main>
-    {(!route.id || route.desk) && <nav aria-label="工作台工具" className="fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 rounded-pill bg-dock px-2 py-2 shadow-dock backdrop-blur-md sm:gap-1 sm:px-3">
-      {dock.map(({ id, label, icon: Icon }) => <Tooltip key={id} label={id === "sync" && !googleEnabled ? "Google 未启用 · 仅本地保存" : label}>
-        <Button variant={id === "desk" && route.desk ? "secondary" : "ghost"} aria-label={label}
-          aria-haspopup={id === "desk" ? undefined : "dialog"} aria-current={id === "desk" && route.desk ? "page" : undefined}
-          className="h-auto min-w-0 flex-col gap-0.5 px-1.5 py-1.5 text-[11px] md:flex-row md:gap-2 md:px-3 md:py-2 md:text-sm"
-          onClick={() => {
-            if (id === "desk") {
-              if (!route.desk) openDesk();
-            } else if (id === "settings") openSettings();
-            else if (id === "candidates") openCandidates();
-            else setOverlay(id);
-          }}>
-          <Icon className="size-4 shrink-0" /><span className="whitespace-nowrap max-[380px]:sr-only">{label}
-            {id === "candidates" && !!overview?.candidate_count && <span className="hidden md:inline"> · {overview.candidate_count}</span>}
-          </span>
-        </Button>
-      </Tooltip>)}
-    </nav>}
-    <WorkbenchOverlays overlay={overlay} setOverlay={setOverlay} close={close} overview={overview} setup={setup}
-      sessions={sessions} terminal={terminal} source={source} candidateMessage={candidateMessage} settingsTab={settingsTab}
-      createTab={createTab} category={category} driveEnabled={driveEnabled} refresh={refresh} refreshDispatch={refreshDispatch}
-      googleAllowed={!!google?.enabled && !!google.available && setup?.settings.schedule_mode === "google"} changed={changed}
-      openSettings={openSettings} openCandidates={openCandidates} openCard={openCard} schedule={schedule} openCreate={openCreate}
-      setCategory={setCategory} setLocatedSource={setLocatedSource} clearSource={() => setSource(undefined)} />
-  </>;
+          newCard={() => openCreate("card")} activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} />
+      </div>;
+      case "calendar": return <CalendarWeek categories={overview.categories} cards={overview.projects} zone={overview.time_zone}
+        revision={data.calendarRevision} creating={creatingEntry} closeCreate={() => setCreatingEntry(false)}
+        locate={locatedSource} clearLocation={() => setLocatedSource("")} openCard={id => openCard(id)} />;
+      case "inbox": return <div className="grid items-start gap-5 lg:grid-cols-aside">
+        <section className="surface-panel grid min-w-0 gap-4" aria-label="候选卡" id="inbox-candidates">
+          <h2 className="section-title">待我处理{overview.candidate_count ? ` · ${overview.candidate_count}` : ""}</h2>
+          <InboxQueue overview={overview} message={candidateMessage} refresh={refresh} openCard={id => openCard(id)}
+            openEntry={id => { setLocatedSource(id); go(routeHash({ region: "calendar" })); }} />
+        </section>
+        <section className="surface-panel grid min-w-0 gap-4" aria-label="智能导入">
+          <h2 className="section-title">智能导入</h2>
+          <ImportPanel overview={overview} setup={setup} refresh={refresh} openSettings={() => go(routeHash({ region: "settings", tab: "messages" }))}
+            openCandidates={message => {
+              setCandidateMessage(message || "");
+              document.getElementById("inbox-candidates")?.scrollIntoView({ block: "start", behavior: "smooth" });
+            }} />
+        </section>
+      </div>;
+      case "dispatch": return <div className="grid gap-5">
+        <DispatchDesk projects={overview.projects} sessions={sessions}
+          agents={overview.agent_catalog.filter(agent => agent.settings_key && setup?.settings.tools?.includes(agent.settings_key))}
+          cardId={route.cardId || ""} sessionId={route.sessionId || ""} open={openDesk} openCard={openCard} reload={refreshDispatch} />
+        {data.liveError && <Notice error>{data.liveError}</Notice>}
+        <SessionBoard sessions={sessions} projects={overview.projects} agents={overview.agent_catalog} live={data.live}
+          open={openCard} openSession={session => openDesk(session.project_id || "", session.session_id)} reload={refreshDispatch} />
+      </div>;
+      case "settings": return <div className="grid max-w-narrow gap-4">
+        <section className="surface-panel min-w-0" aria-label="设置">
+          <SettingsPanel key={route.tab || ""} setup={setup} refresh={refresh} initial={route.tab || "messages"} />
+        </section>
+      </div>;
+    }
+  }
+
+  return <div className="min-h-dvh md:grid md:grid-cols-shell">
+    <aside className="md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:gap-4 md:border-r md:border-hairline md:px-3 md:py-4">
+      <a href="#/" className="hidden items-center gap-2 rounded-sm px-2 py-1 text-md font-semibold md:flex">
+        <Leaf className="size-5 text-primary" />个人工作台
+      </a>
+      <nav aria-label="工作台区域" className="fixed inset-x-0 bottom-0 z-40 grid h-tabbar grid-cols-5 border-t border-hairline bg-card md:static md:flex md:h-auto md:flex-col md:gap-0.5 md:border-0 md:bg-transparent">
+        {regionNav.map(({ region, label, icon: Icon }) => {
+          const active = route.region === region;
+          return <a key={region} href={region === "board" ? "#/" : `#/${region}`} aria-current={active && !cardId ? "page" : undefined}
+            className={cn("relative flex flex-col items-center justify-center gap-0.5 text-xs text-ink-muted md:flex-row md:justify-start md:gap-2 md:rounded-sm md:px-2 md:py-1.5 md:text-sm md:text-ink-secondary md:hover:bg-fill",
+              active && "text-primary md:bg-fill md:font-semibold md:text-foreground")}>
+            <Icon className="size-5 md:size-4" />{label}
+            {region === "inbox" && !!overview?.candidate_count && <span className="absolute right-1/4 top-2 min-w-4 rounded-full bg-primary px-1 text-center text-xs leading-4 text-primary-foreground md:static md:ml-auto md:bg-transparent md:px-0 md:text-ink-muted">
+              {overview.candidate_count}</span>}
+          </a>;
+        })}
+      </nav>
+    </aside>
+    <div className="min-w-0 pb-tabbar md:pb-0">
+      {header()}
+      <main className="mx-auto grid max-w-page gap-4 px-4 pb-8 pt-5 md:px-8">
+        {data.error && <div className="flex flex-wrap items-center gap-2"><Notice error>{data.error}</Notice><Button variant="secondary" onClick={() => void refresh()}>重新连接</Button></div>}
+        {!overview && !data.error && <Notice>正在读取工作台…</Notice>}
+        {page()}
+      </main>
+    </div>
+    <DragOverlay active={boardDrag.active} />
+    <WorkbenchOverlays overlay={overlay} close={close} overview={overview} setup={setup}
+      createTab={createTab} category={category} refresh={refresh}
+      changed={changed}
+      openCard={openCard} openCreate={openCreate} setCategory={setCategory} />
+  </div>;
 }

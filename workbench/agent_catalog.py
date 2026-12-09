@@ -12,6 +12,12 @@ from typing import Any, Dict, List, Set
 # Launch options are declared beside each assistant so the HTTP layer, session
 # manager and frontend read one SSOT instead of guessing flags per CLI.
 #
+# v2 (ADR-0022): the catalog is exactly four execution assistants -- Antigravity
+# (agy), DeepSeek Harness (dsh), Codex and Claude Code. Old cards, steps and
+# sessions that still name a removed assistant keep showing that raw text; the
+# catalog simply no longer classifies it. Settings, onboarding, dispatch, accounts
+# and step assignment only ever offer these four.
+#
 # An empty `default_model` / `default_effort` means: do not pass the flag and
 # let the local CLI configuration decide. In particular, Codex must never be
 # forced onto an API-only model such as `gpt-6.2-sol`, which a ChatGPT account
@@ -27,9 +33,7 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "default_public": True,
         "selectable_in_settings": True,
         "cli_commands": ["codex"],
-        "pty_command": ["codex", "{prompt}"],
         "structured_chat": True,
-        "resume_args": ["resume", "{native_session_id}", "{prompt}"],
         # ChatGPT-account launchable models. API-only slugs (for example
         # `gpt-6.2-sol`) are intentionally absent: Codex rejects them for a
         # ChatGPT login with HTTP 400 before the turn starts.
@@ -44,15 +48,13 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "claude",
         "name": "Claude",
-        "order": 6,
+        "order": 3,
         "settings_key": "Claude",
         "aliases": ["Claude Code", "claude"],
         "kind": "local_cli",
         "default_public": True,
         "selectable_in_settings": True,
         "cli_commands": ["claude"],
-        "pty_command": ["claude", "{prompt}"],
-        "resume_args": ["--resume", "{native_session_id}", "{prompt}"],
         "models": ["sonnet", "opus", "haiku"],
         "default_model": "",
         "efforts": ["low", "medium", "high", "xhigh", "max"],
@@ -60,25 +62,6 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "model_args": ["--model", "{model}"],
         "effort_args": ["--effort", "{effort}"],
         "capability_brief": "Anthropic Claude（含 Claude Code）：适合长文写作、代码审阅、架构设计第二意见与本地工程协作。",
-    },
-    {
-        "id": "gemini",
-        "name": "Gemini",
-        "order": 9,
-        "settings_key": "Gemini CLI",
-        "aliases": ["Gemini CLI", "gemini"],
-        "kind": "local_cli",
-        "default_public": True,
-        "selectable_in_settings": True,
-        "cli_commands": ["gemini"],
-        "models": ["gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-3-pro-preview",
-                   "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],
-        "default_model": "",
-        "efforts": [],
-        "default_effort": "",
-        "model_args": ["--model", "{model}"],
-        "effort_args": [],
-        "capability_brief": "Google Gemini CLI：适合长上下文检索、多模态资料整理、方案推演与代码辅助。",
     },
     {
         "id": "antigravity",
@@ -106,7 +89,7 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "deepseek",
         "name": "DeepSeek",
-        "order": 5,
+        "order": 2,
         "settings_key": "DeepSeek",
         "aliases": ["dsh", "dsh-tui", "deepseek"],
         "kind": "local_cli",
@@ -121,89 +104,8 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "default_effort": "",
         # `dsh-tui run` accepts --model; the interactive TUI launcher does not.
         "model_args": ["--model", "{model}"],
-        "pty_model_args": [],
         "effort_args": [],
         "capability_brief": "DeepSeek Harness / CLI：适合中文整理、脚本编写、数据分析与高性价比批处理任务。",
-    },
-    {
-        "id": "cursor",
-        "name": "Cursor",
-        "order": 8,
-        "settings_key": "Cursor",
-        "aliases": ["cursor", "cursor-agent"],
-        "kind": "ide",
-        "default_public": False,
-        "selectable_in_settings": True,
-        "cli_commands": ["cursor-agent", "cursor"],
-        "models": [],
-        "default_model": "",
-        "efforts": [],
-        "default_effort": "",
-        "capability_brief": "Cursor IDE / Agent：适合在工作区内进行多文件代码编辑、重构与交互式调试。",
-    },
-    {
-        "id": "kimi",
-        "name": "Kimi",
-        "order": 7,
-        "settings_key": "Kimi",
-        "aliases": ["kimi", "kimi-code"],
-        "kind": "local_cli",
-        "default_public": False,
-        "selectable_in_settings": True,
-        "cli_commands": ["kimi", "kimi-code"],
-        "models": [],
-        "default_model": "",
-        "efforts": [],
-        "default_effort": "",
-        "capability_brief": "Kimi CLI：适合长文档阅读、中文资料整理与代码辅助。",
-    },
-    {
-        "id": "workbuddy",
-        "name": "WorkBuddy",
-        "order": 4,
-        "settings_key": "",
-        "aliases": ["workbuddy"],
-        "kind": "ide",
-        "default_public": False,
-        "selectable_in_settings": False,
-        "cli_commands": [],
-        "models": [],
-        "default_model": "",
-        "efforts": [],
-        "default_effort": "",
-        "capability_brief": "本机只读取证与规则化文档/表格执行：可直接读取本机绝对路径文件、调用已安装 Skill 做台账核对与产出。",
-    },
-    {
-        "id": "chatgpt",
-        "name": "ChatGPT",
-        "order": 2,
-        "settings_key": "",
-        "aliases": ["chatgpt"],
-        "kind": "web",
-        "default_public": False,
-        "selectable_in_settings": False,
-        "cli_commands": [],
-        "models": [],
-        "default_model": "",
-        "efforts": [],
-        "default_effort": "",
-        "capability_brief": "网页端对话助手：适合开放式方案讨论、文案润色与手动上传附件分析。",
-    },
-    {
-        "id": "muse",
-        "name": "Muse",
-        "order": 3,
-        "settings_key": "",
-        "aliases": ["muse"],
-        "kind": "web",
-        "default_public": False,
-        "selectable_in_settings": False,
-        "cli_commands": [],
-        "models": [],
-        "default_model": "",
-        "efforts": [],
-        "default_effort": "",
-        "capability_brief": "网页端辅助分析：适合灵感发散与结构化文案草拟。",
     },
 ]
 
@@ -271,17 +173,6 @@ def assistant_to_agent_map() -> Dict[str, str]:
     for item in AGENT_CATALOG:
         mapping.setdefault(item["name"], item["name"])
     return mapping
-
-
-def pty_metadata(agent):
-    """Return default terminal launch and native resume templates."""
-    for item in AGENT_CATALOG:
-        if item["name"] == agent:
-            return (
-                list(item.get("pty_command", item["cli_commands"][:1])),
-                list(item.get("resume_args", [])),
-            )
-    return [], []
 
 
 def agent_catalog_entry(agent) -> Dict[str, Any]:
@@ -370,15 +261,15 @@ def resolve_agent_options(agent, model=None, effort=None, *, structured=False):
     return model_text, effort_text
 
 
-def agent_option_args(agent, model="", effort="", *, mode="pty"):
+def agent_option_args(agent, model="", effort=""):
     """Render the assistant's real CLI flags for an explicit choice."""
     item = agent_catalog_entry(agent)
-    if not item or mode not in {"pty", "headless"}:
+    if not item:
         return []
-    model_templates = item.get("pty_model_args" if mode == "pty" else "headless_model_args")
+    model_templates = item.get("headless_model_args")
     if model_templates is None:
         model_templates = item.get("model_args") or []
-    effort_templates = item.get("pty_effort_args" if mode == "pty" else "headless_effort_args")
+    effort_templates = item.get("headless_effort_args")
     if effort_templates is None:
         effort_templates = item.get("effort_args") or []
     args: List[str] = []
@@ -398,14 +289,11 @@ def catalog_for_client() -> List[Dict[str, Any]]:
             "settings_key": item["settings_key"],
             "aliases": list(item["aliases"]),
             "kind": item["kind"],
-            "pty_command": pty_metadata(item["name"])[0],
-            "resume_args": pty_metadata(item["name"])[1],
             "selectable": bool(item.get("selectable_in_settings")),
             "structured_chat": bool(item.get("structured_chat")),
             "structured_model_supported": bool(item.get("structured_model_supported", item.get("model_args"))),
             "models": models,
             "model_efforts": model_efforts,
-            "pty_model_supported": bool(item.get("pty_model_args", item.get("model_args"))),
             "default_model": str(item.get("default_model") or ""),
             "efforts": list(item.get("efforts") or []),
             "default_effort": str(item.get("default_effort") or ""),

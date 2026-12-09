@@ -30,7 +30,7 @@ class LegacyMigrationCompatibility(unittest.TestCase):
         """A running instance already wrote default templates before migrating.
 
         The kernel creates ``wechat.json`` / ``tools.json`` / ``memory.md`` at
-        startup and the user may have toggled ``google.enabled`` / ``drive``
+        startup
         before opening the migration panel. Those defaults must not make the
         legacy profile un-importable.
         """
@@ -39,12 +39,7 @@ class LegacyMigrationCompatibility(unittest.TestCase):
             legacy, data = root / "legacy", root / "data"
             load_config(data, "wechat.json")
             load_config(data, "tools.json")
-            load_config(data, "google.json")
             load_memory(data)
-            google = load_config(data, "google.json")
-            google["enabled"] = True
-            google["drive"]["enabled"] = True
-            save_config(data, "google.json", google)
             (data / "config" / "onboarding.json").write_text(json.dumps({
                 "brief_mode": "daily", "step": 1,
                 "brief_attempt_date": "2026-12-03", "brief_attempt_at": 123.0,
@@ -58,18 +53,9 @@ class LegacyMigrationCompatibility(unittest.TestCase):
                 "isolated_sessions": [{"chat": "示例仅归档会话", "subfolder": "fixture"}],
                 "attachments": {"enabled": True, "max_size_mb": 2.0,
                                 "max_preview_chars": 4000},
-                "drive_folders": {"wechat_inbox": "folder-wechat",
-                                  "attachments_inbox": "folder-att"},
                 "dynamic_groups": {"exclude_group_keywords": ["外卖"]},
             }, ensure_ascii=False), encoding="utf-8")
             (legacy / "config").mkdir(parents=True)
-            (legacy / "config" / "google_config.json").write_text(json.dumps({
-                "calendars": [{"id": "cal-1", "name": "工作", "color": "#2563EB"}],
-                "task_lists": {"我的任务": "list-1"},
-                "source_category_map": {"工作": "work"},
-                "drive_ids": {"workbench_root": "drive-root"},
-                "tools": {"gtasks_cli": "C:/gtasks.py"}, "skills_dir": "",
-            }, ensure_ascii=False), encoding="utf-8")
             (legacy / "01_state" / "preferences").mkdir(parents=True)
             (legacy / "01_state" / "preferences" / "settings.json").write_text(json.dumps({
                 "builtin_provider": "OpenAI 兼容",
@@ -96,8 +82,6 @@ class LegacyMigrationCompatibility(unittest.TestCase):
                 {"chat": "示例仅归档会话", "subfolder": "_archive_only"},
             ])
             self.assertEqual(wechat["attachments"], {"enabled": True})
-            self.assertEqual(wechat["drive_folders"],
-                             {"wechat_inbox": "folder-wechat", "attachments_inbox": "folder-att"})
             self.assertTrue(wechat["enabled"])
 
             vault = json.loads(
@@ -114,14 +98,6 @@ class LegacyMigrationCompatibility(unittest.TestCase):
             self.assertEqual(onboarding["brief_attempt_date"], "2026-12-03")
             self.assertEqual(onboarding["tools"], ["DeepSeek"])
 
-            google = load_config(data, "google.json")
-            self.assertTrue(google["enabled"])
-            self.assertTrue(google["drive"]["enabled"])
-            self.assertEqual([row["id"] for row in google["calendars"]], ["cal-1"])
-            self.assertEqual(google["task_lists"], {"我的任务": "list-1"})
-            self.assertEqual(google["drive_ids"], {"workbench_root": "drive-root"})
-            self.assertEqual(google["source_category_map"], {"工作": "work"})
-            self.assertEqual(google["tools"], {"gtasks_cli": "C:/gtasks.py"})
 
             self.assertEqual(
                 (data / "config" / "memory.md").read_text(encoding="utf-8"),

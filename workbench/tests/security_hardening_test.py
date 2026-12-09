@@ -1,6 +1,7 @@
 """Exercise the HTTP security boundary of the single public runtime."""
 
 import base64
+import sqlite3
 from contextlib import ExitStack
 from http.client import HTTPConnection
 import json
@@ -24,6 +25,8 @@ with patch.dict(os.environ, {"WORKBENCH_MODE": "test", "WORKBENCH_PORT": os.envi
     import server
     import attachment_routes  # noqa: E402
     from split_patch import patch_server, patch_server_multiple  # noqa: E402
+    import store_fixtures  # noqa: E402
+    import store_db  # noqa: E402
 
 
 class SecurityHardeningTest(unittest.TestCase):
@@ -31,8 +34,9 @@ class SecurityHardeningTest(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         root = Path(stack.enter_context(temp_directory()))
-        self.projects = root / "projects.json"
-        self.projects.write_text('{"projects":[]}', encoding="utf-8")
+        self.root = root
+        stack.enter_context(store_fixtures.isolated_store(root / "store"))
+        store_fixtures.seed(projects={"projects": []})
         self.handoff = root / "handoff"
         self.uploads = root / "uploads"
         # A fixture React build keeps the static assertions independent of npm run build.
@@ -45,9 +49,7 @@ class SecurityHardeningTest(unittest.TestCase):
         app = stack.enter_context(server.ThreadingHTTPServer(("127.0.0.1", 0), server.WorkbenchHandler))
         self.port = app.server_port
         stack.enter_context(patch_server_multiple(
-            PORT=self.port, TEST_MODE=False, PROJECTS_JSON=self.projects,
-            HANDOFF_DIR=self.handoff, MANUAL_UPLOADS_DIR=self.uploads, STATIC_DIR=static,
-            get_gdrive_bin=lambda: None,
+            PORT=self.port, TEST_MODE=False, MANUAL_UPLOADS_DIR=self.uploads, STATIC_DIR=static,
         ))
         thread = threading.Thread(target=app.serve_forever, daemon=True)
         thread.start()
@@ -93,7 +95,7 @@ class SecurityHardeningTest(unittest.TestCase):
             with self.subTest(denied=denied):
                 self.assertEqual(self.request("GET", "/", headers=denied)[0], 403)
                 self.assertEqual(self.request(
-                    "POST", "/api/projects/upsert", body=b"{}", headers=headers | denied,
+                    "POST", "/api/projects/upsert", headers=headers | denied,
                 )[0], 403)
         origin = f"http://127.0.0.1:{self.port}"
         self.assertEqual(self.request("GET", "/api/health", headers={"Origin": origin})[0], 200)
@@ -114,7 +116,7 @@ class SecurityHardeningTest(unittest.TestCase):
         self.assertEqual(self.request("POST", path, body=b"{}", headers=headers)[0], 404)
 
     def test_both_wechat_collection_routes_enforce_admission(self):
-        cfg = self.projects.parent / "wechat.json"
+        cfg = self.root / "wechat.json"
         cfg.write_text('{"enabled":false}', encoding="utf-8")
         headers = self.post_headers()
         with patch("onboarding.wechat_config_path", return_value=cfg):
@@ -146,38 +148,24 @@ class SecurityHardeningTest(unittest.TestCase):
                 body = json.dumps({"action": "create", "id": value}).encode()
                 self.assertEqual(self.request("POST", "/api/projects/upsert", body=body, headers=headers)[0], 400)
         self.assertFalse(self.handoff.exists())
-        self.assertEqual(json.loads(self.projects.read_text(encoding="utf-8")), {"projects": []})
+        self.assertEqual(store_fixtures.cards(), [])
 
 
-    def test_overview_get_is_read_only_and_reconcile_post_requires_csrf(self):
-        server.atomic_write_json(self.projects, {"projects": [{"id": "CARD-1", "name": "原题",
+    def test_overview_get_is_read_only(self):
+        store_fixtures.seed(projects={"projects": [{"id": "CARD-1", "name": "原题",
             "linked_source": {"kind": "event", "item_id": "E-1", "container_id": "C-1"}}]})
-        saved = self.projects.read_bytes()
-        event = {"id": "E-1", "cal_id": "C-1", "summary": "新题",
-                 "raw_start": "2031-04-04", "updated": "2031-04-04T00:00:00Z"}
-        with patch_server_multiple(PROJECTS_MD=self.projects.with_suffix(".md"),
-                            GOOGLE_CACHE={"calendar_fetch_status": {}}, google_available=lambda: True,
-                            get_gcalendar_bin=lambda: "fixture", google_tasks_available=lambda: False,
-                            get_cached_google_data=lambda: ([dict(event)], {"items": []}, [], time.time()),
-                            run_remote_refresh=lambda **kwargs: self.fail("GET refreshed remote state")):
-            status, _, raw = self.request("GET", "/api/overview?refresh=1")
-            self.assertEqual(status, 200)
-            self.assertTrue(json.loads(raw)["reconciliation_pending"])
-            self.assertEqual(json.loads(raw)["projects"][0]["name"], "新题")
-            self.assertEqual(self.projects.read_bytes(), saved)
-            headers = self.post_headers()
-            without_csrf = {key: value for key, value in headers.items() if key.lower() != "x-csrf-token"}
-            status, _, _ = self.request("POST", "/api/overview/reconcile", body="{}", headers=without_csrf)
-            self.assertEqual(status, 403)
-            self.assertEqual(self.projects.read_bytes(), saved)
-            status, _, raw = self.request("POST", "/api/overview/reconcile", body="{}", headers=headers)
-            self.assertEqual(status, 200)
-            self.assertFalse(json.loads(raw)["reconciliation_pending"])
-            self.assertEqual(json.loads(self.projects.read_bytes())["projects"][0]["name"], "新题")
+        saved = store_fixtures.projects()
+        activity_before = store_fixtures.default_store().list_activity()
+        status, _, raw = self.request("GET", "/api/overview?refresh=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["projects"][0]["name"], "原题")
+        self.assertEqual(store_fixtures.projects(), saved)
+        self.assertEqual(store_fixtures.default_store().list_activity(), activity_before)
 
     def test_attachment_upload_and_link_roll_back_on_card_write_error(self):
-        server.atomic_write_json(self.projects, {"projects": [{"id": "CARD-1", "attachments": []}]})
-        project_before = self.projects.read_bytes()
+        store_fixtures.seed(projects={"projects": [{"id": "CARD-1", "attachments": []}]})
+        project_before = store_fixtures.projects()
+        activity_before = store_fixtures.default_store().list_activity()
         index = self.uploads / "_index.json"
         destination = self.uploads / "CARD-1" / "fixture.txt"
         destination.parent.mkdir(parents=True)
@@ -190,10 +178,10 @@ class SecurityHardeningTest(unittest.TestCase):
         real_write = server.atomic_write_json
 
         scenarios = (
-            ("/api/attachments/upload", {"filename": "fixture.txt", "content_base64": "bmV3"}, self.projects),
-            ("/api/attachments/upload", {"filename": "new.txt", "content_base64": "bmV3"}, self.projects),
+            ("/api/attachments/upload", {"filename": "fixture.txt", "content_base64": "bmV3"}, "database"),
+            ("/api/attachments/upload", {"filename": "new.txt", "content_base64": "bmV3"}, "database"),
             ("/api/attachments/upload", {"filename": "fixture.txt", "content_base64": "bmV3"}, index),
-            ("/api/attachments/link-local", {"files": [{"local_path": str(linked)}]}, self.projects),
+            ("/api/attachments/link-local", {"files": [{"local_path": str(linked)}]}, "database"),
         )
         headers = self.post_headers()
         for path, payload, blocked_file in scenarios:
@@ -202,8 +190,14 @@ class SecurityHardeningTest(unittest.TestCase):
                     raise server.StateWriteError(target, 1, "fixture lock")
                 real_write(target, document)
 
+            def fail_database(*_args, **_kwargs):
+                raise sqlite3.OperationalError("database is locked (simulated)")
+
             with self.subTest(path=path, filename=payload.get("filename")), \
                     patch_server("atomic_write_json", side_effect=fail_write), \
+                    patch.object(store_db.Database, "save_documents",
+                                 side_effect=fail_database if blocked_file == "database" else store_db.Database.save_documents,
+                                 autospec=True), \
                     patch.object(server.LOGGER, "exception"):
                 status, _, raw = self.request("POST", path, body=json.dumps({"project_id": "CARD-1", **payload}), headers=headers)
                 self.assertEqual(status, 503)
@@ -211,77 +205,70 @@ class SecurityHardeningTest(unittest.TestCase):
                 self.assertFalse(error["ok"])
                 self.assertTrue(error["write_state"]["rollback"]["ok"])
                 self.assertTrue(all(value == "previous" for value in error["write_state"]["persisted"].values()))
-                self.assertEqual(self.projects.read_bytes(), project_before)
+                self.assertEqual(store_fixtures.projects(), project_before)
+                self.assertEqual(store_fixtures.default_store().list_activity(), activity_before)
                 self.assertEqual(json.loads(index.read_bytes()), index_before)
                 self.assertEqual(destination.read_bytes(), b"original")
                 self.assertEqual({path.relative_to(self.uploads) for path in self.uploads.rglob("*")}, before)
 
-    def test_attachment_writes_succeed_when_markdown_export_fails(self):
-        server.atomic_write_json(self.projects, {"projects": [{"id": "CARD-1", "attachments": []}]})
-        markdown = self.projects.with_suffix(".md")
+    def test_attachment_writes_succeed_without_any_markdown_copy(self):
+        store_fixtures.seed(projects={"projects": [{"id": "CARD-1", "attachments": []}]})
         linked = self.uploads.parent / "linked.txt"
         linked.write_bytes(b"link fixture")
-        uploaded = self.uploads / "CARD-1" / "fixture.txt"
-        scenarios = (
-            ("/api/attachments/upload", {"filename": "fixture.txt", "content_base64": "bmV3"}, uploaded),
-            ("/api/attachments/link-local", {"files": [{"local_path": str(linked)}]}, linked),
-        )
         headers = self.post_headers()
-        real_write = server.atomic_write_text
+        for route, payload in (("/api/attachments/upload", {"filename": "fixture.txt", "content_base64": "bmV3"}),
+                               ("/api/attachments/link-local", {"files": [{"local_path": str(linked)}]})):
+            with self.subTest(route=route):
+                status, _, raw = self.request(
+                    "POST", route, body=json.dumps({"project_id": "CARD-1", **payload}), headers=headers)
+                self.assertEqual(status, 200)
+                self.assertTrue(json.loads(raw)["ok"])
+        self.assertEqual(len(store_fixtures.cards()[0]["attachments"]), 2)
+        self.assertEqual((self.uploads / "CARD-1" / "fixture.txt").read_bytes(), b"new")
+        self.assertEqual(sorted(path.name for path in (self.root / "store").rglob("*.md")), [])
 
-        def fail_export(target, content):
-            if target == markdown:
-                raise server.StateWriteError(target, 1, "fixture lock")
-            return real_write(target, content)
+    def test_schedule_and_card_write_is_one_transaction(self):
+        store = store_fixtures.default_store()
+        store_fixtures.seed(projects={"projects": [{"id": "CARD-1", "name": "旧"}]},
+                            schedules=[{"id": "old", "kind": "event"}], store=store)
+        before = (store_fixtures.projects(), store_fixtures.schedules())
+        calls = []
+        real = store_db.Database.append_activity
 
-        with patch_server("PROJECTS_MD", markdown), \
-                patch_server("atomic_write_text", side_effect=fail_export), \
-                patch.object(server.LOGGER, "warning") as warn:
-            for route, payload, destination in scenarios:
-                with self.subTest(route=route):
-                    status, _, raw = self.request(
-                        "POST", route, body=json.dumps({"project_id": "CARD-1", **payload}), headers=headers)
-                    self.assertEqual(status, 200)
-                    self.assertTrue(json.loads(raw)["ok"])
-                    self.assertIn(str(destination), server.load_json(self.projects)["projects"][0]["attachments"])
-                    ledger = server.load_json(self.uploads / "_index.json")["items"]
-                    self.assertIn(str(destination), [row["local_path"] for row in ledger])
-            self.assertEqual(warn.call_count, len(scenarios))
-        self.assertEqual(uploaded.read_bytes(), b"new")
+        def fail_second(database, entry):
+            calls.append(entry["id"])
+            if len(calls) == 2:
+                raise sqlite3.OperationalError("disk full (simulated)")
+            return real(database, entry)
 
-    def test_schedule_write_reports_failed_compensation(self):
-        from unittest.mock import Mock
-        current, previous = [{"id": "new"}], [{"id": "old"}]
-        write_error = server.StateWriteError(self.projects, 1, "fixture card lock")
-        rollback_error = server.StateWriteError(self.projects.with_name("schedule.json"), 1, "fixture schedule lock")
-        with patch_server_multiple(render_projects_markdown=lambda doc: "", atomic_write_json=Mock(side_effect=write_error),
-                            save_local_schedules=Mock(side_effect=[None, rollback_error])):
+        with patch.object(store_db.Database, "append_activity", fail_second):
             with self.assertRaises(OSError) as caught:
-                server.write_schedule_and_projects(current, previous, {"projects": []})
+                server.write_schedule_and_projects([{"id": "new", "kind": "event"}],
+                                                   {"projects": [{"id": "CARD-1", "name": "新"}]})
         details = caught.exception.write_state
-        self.assertEqual(details["failed_step"], "projects")
-        self.assertFalse(details["rollback"]["ok"])
-        self.assertEqual(details["persisted"], {"schedules": "new", "projects": "previous", "markdown": "previous"})
-        self.assertIs(caught.exception.__cause__, write_error)
+        self.assertEqual(details["failed_step"], "database")
+        self.assertTrue(details["rollback"]["ok"])
+        self.assertEqual(details["persisted"], {"database": "previous"})
+        self.assertEqual((store_fixtures.projects(), store_fixtures.schedules()), before)
 
     def test_mcp_write_tools_require_http_even_when_workbench_is_offline(self):
         import unittest.mock
         from urllib.error import URLError
         import workbench_mcp as mcp
-        server.atomic_write_json(self.projects, {"projects": [{"id": "CARD-1", "completed": [],
+        store_fixtures.seed(projects={"projects": [{"id": "CARD-1", "completed": [],
             "action_graph": {"nodes": [{"id": "N1", "text": "Fixture"}]}}]})
-        before = self.projects.read_bytes()
+        before = store_fixtures.projects()
         for error in (ConnectionRefusedError(), URLError(ConnectionRefusedError())):
             opener = unittest.mock.Mock()
             opener.open.side_effect = error
-            with patch.multiple(mcp, PROJECTS_JSON=self.projects, build_opener=lambda *args: opener):
+            with patch.multiple(mcp, build_opener=lambda *args: opener):
                 for name, args in (("patch_action_step", {"node_id": "N1", "status": "done"}),
                                    ("append_card_progress", {"progress": "fixture"})):
                     with self.subTest(name=name, error=type(error).__name__):
                         response = mcp.handle_rpc({"id": 1, "method": "tools/call",
                             "params": {"name": name, "arguments": {"project_id": "CARD-1", **args}}})
                         self.assertIn("CSRF", json.dumps(response, ensure_ascii=False))
-                        self.assertEqual(self.projects.read_bytes(), before)
+                        self.assertEqual(store_fixtures.projects(), before)
 
     def test_security_headers_on_json_and_static_responses(self):
         script = "/dist/assets/index-fixture.js"

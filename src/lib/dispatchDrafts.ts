@@ -1,11 +1,11 @@
 import { useSyncExternalStore } from "react";
 
 type AgentOptions = { model?: string; effort?: string };
-type DispatchRequest = { fingerprint: string; key: string; recorded?: boolean };
+type DispatchRequest = { fingerprint: string; key: string };
 export type DispatchDraft = {
   recipients: string[];
   options: Record<string, AgentOptions>;
-  channel: "local_cli" | "direct_chat" | "orca";
+  channel: "local_cli" | "orca";
   orcaWorktree?: string;
   orcaFocus?: boolean;
   objective: string;
@@ -41,7 +41,16 @@ export function getDispatchDraft(id: string): Snapshot {
   let draft = { ...defaults };
   try {
     const saved = localStorage.getItem(key(id));
-    if (saved) draft = { ...defaults, ...JSON.parse(saved) };
+    if (saved) {
+      draft = { ...defaults, ...JSON.parse(saved) };
+      if (draft.channel !== "orca") draft.channel = "local_cli";
+      // Old generated drafts included the receipt block, even for Orca.
+      const receiptTemplate = /\n{2}【固定格式回执模板】\r?\n\[回执｜[^\n]*\]\r?\n- 本次进展：<一句话结论>\r?\n- 下一步：<更新后的动作，无则填暂无>\r?\n- 卡点：<具体阻塞，无则填暂无>\r?\n- 产出正文：<关键交付说明>/;
+      const prompt = draft.prompt.replace(receiptTemplate, "");
+      if (prompt !== draft.prompt) {
+        draft = { ...draft, prompt, generatedPrompt: draft.generatedPrompt?.replace(receiptTemplate, ""), dispatchRequest: undefined };
+      }
+    }
   } catch { /* Drafts remain available in memory if storage is unavailable. */ }
   drafts.set(id, draft);
   return draft;

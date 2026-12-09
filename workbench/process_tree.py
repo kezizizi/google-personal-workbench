@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from contextlib import ExitStack
 
-from collect_deadline import checkpoint, remaining
+from collect_deadline import checkpoint, remaining, wait_bounded
 
 
 def run_process_tree(args, *, timeout, env=None, stdin_text=None):
@@ -29,8 +29,17 @@ def _run_posix(args, timeout, env, stdin_text):
             stdin.seek(0)
         with subprocess.Popen(args, stdin=stdin, stdout=stdout, stderr=stderr,
                               start_new_session=True, env=env) as proc:
+            def wait_once(seconds):
+                try:
+                    proc.wait(timeout=seconds)
+                    return True
+                except subprocess.TimeoutExpired:
+                    return False
+
             try:
-                code = proc.wait(timeout=remaining(timeout))
+                if not wait_bounded(wait_once, timeout):
+                    raise subprocess.TimeoutExpired(args, timeout)
+                code = proc.returncode
             finally:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
@@ -118,10 +127,12 @@ def _run_windows(args, timeout, env, stdin_text) -> subprocess.CompletedProcess:
             _winapi.TerminateProcess(process, 1)
             raise error
         try:
-            budget = remaining(timeout)
+            remaining(timeout)
             if kernel.ResumeThread(thread) == 0xFFFFFFFF:
                 raise ctypes.WinError(ctypes.get_last_error())
-            if _winapi.WaitForSingleObject(process, math.ceil(budget * 1000)) == _winapi.WAIT_TIMEOUT:
+            done = wait_bounded(lambda seconds: _winapi.WaitForSingleObject(
+                process, math.ceil(seconds * 1000)) != _winapi.WAIT_TIMEOUT, timeout)
+            if not done:
                 raise subprocess.TimeoutExpired(args, timeout)
             code = _winapi.GetExitCodeProcess(process)
         finally:

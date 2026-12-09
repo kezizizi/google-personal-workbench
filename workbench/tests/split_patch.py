@@ -12,7 +12,7 @@ from unittest.mock import DEFAULT, MagicMock, patch
 
 from config import SERVER_MODULES
 
-SPLIT_MODULES = SERVER_MODULES
+SPLIT_MODULES = (*SERVER_MODULES, "store")
 
 
 def split_modules():
@@ -91,33 +91,3 @@ def patch_server_multiple(**values):
 def server_attr(name):
     """The (possibly patched) value the split server code sees for `name`."""
     return vars(bindings(name)[0])[name]
-
-
-@contextmanager
-def patch_google_sync(name, new=DEFAULT, **kwargs):
-    """Patch the same test double into each Google sync module that binds it."""
-    import google_sync
-    import google_drive_cards
-    import google_drive_transfer
-    import google_source_write
-
-    modules = [module for module in (google_sync, google_drive_cards, google_drive_transfer, google_source_write)
-               if name in vars(module)]
-    if not modules:
-        raise AttributeError(name)
-    with ExitStack() as stack:
-        value = stack.enter_context(patch.object(modules[0], name, new, **kwargs))
-        if new is not DEFAULT:
-            value = new
-        for module in modules[1:]:
-            stack.enter_context(patch.object(module, name, value))
-        yield value
-
-
-@contextmanager
-def patch_google_sync_multiple(**values):
-
-    with ExitStack() as stack:
-        for name, value in values.items():
-            stack.enter_context(patch_google_sync(name, value))
-        yield

@@ -12,6 +12,7 @@ import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
+import workbench_runtime
 
 LOGGER = logging.getLogger("workbench")
 
@@ -41,9 +42,9 @@ def cleanup_stale_tmp_files(recovery_max_age_days: float = 7.0) -> int:
     *.tmp 是写入中途的临时件，启动时一律清掉；
     *.recovery.json 是最终落盘失败时另存的内容，保留给人工核对，超过保留期才删。
     """
-    from config import PROJECTS_JSON
+    from config import STATE_DIR
 
-    state_dir = PROJECTS_JSON.parent
+    state_dir = STATE_DIR
     if not state_dir.exists():
         return 0
     removed = 0
@@ -53,7 +54,7 @@ def cleanup_stale_tmp_files(recovery_max_age_days: float = 7.0) -> int:
             removed += 1
         except OSError:
             pass
-    cutoff = time.time() - recovery_max_age_days * 24 * 3600.0
+    cutoff = time.time() - recovery_max_age_days * 24 * 3600.0  # os-time: compared with file mtimes
     for recovery in state_dir.glob("*.recovery.json"):
         try:
             if recovery.is_file() and recovery.stat().st_mtime < cutoff:
@@ -159,7 +160,7 @@ def _apply_proxy_locked() -> Optional[str]:
 def ensure_proxy_env() -> Optional[str]:
     global _PROXY_LAST_CHECK
     with _PROXY_LOCK:
-        _PROXY_LAST_CHECK = time.time()
+        _PROXY_LAST_CHECK = workbench_runtime.clock().time()
         return _apply_proxy_locked()
 
 
@@ -172,7 +173,7 @@ def refresh_proxy_env_if_needed(force: bool = False) -> Optional[str]:
     with _PROXY_LOCK:
         if _USER_SET_PROXY:
             return _current_external_proxy() or None
-        now = time.time()
+        now = workbench_runtime.clock().time()
         if not force and (now - _PROXY_LAST_CHECK) < 15.0:
             return (os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY") or "").strip() or None
         _PROXY_LAST_CHECK = now
@@ -180,14 +181,8 @@ def refresh_proxy_env_if_needed(force: bool = False) -> Optional[str]:
 
 
 def run_cmd(cmd: List[str], timeout: int = 45, stdin_text: Optional[str] = None) -> Tuple[int, str, str]:
-    from config import GTASKS_CLI, PYTHON_EXE, WECHAT_COLLECTOR, uses_google_oauth
+    from config import PYTHON_EXE, WECHAT_COLLECTOR
 
-    is_tasks = cmd[:2] == [PYTHON_EXE, str(GTASKS_CLI)]
-    if cmd[0] in {"workbench-drive", "workbench-calendar"} or (is_tasks and uses_google_oauth()):
-        from google_oauth import run_adapter
-        return run_adapter(cmd)
-    if is_tasks:
-        return 1, "", "Google Tasks 未连接"
     if cmd[:2] == [PYTHON_EXE, str(WECHAT_COLLECTOR)]:
         from onboarding import collect_wechat
         hours = float(cmd[cmd.index("--hours") + 1]) if "--hours" in cmd else None

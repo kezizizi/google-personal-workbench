@@ -13,7 +13,6 @@ import re
 import socket
 import ssl
 import threading
-import time
 import urllib.request
 from pathlib import Path
 from typing import (
@@ -25,16 +24,13 @@ from typing import (
 )
 from config import (
     workbench_now,
-    LIST_COLORS,
     LOGGER,
-    PROJECTS_JSON,
     normalize_schedule_time,
     owner_name,
 )
-from google_sync import fetch_google_data
 from config import TEST_MODE
-from storage import get_categories, load_json
-from wechat_auto_apply import failure_kind, normalize_name
+from storage import normalize_name
+from store import Store
 import collect_deadline
 from collect_deadline import (
     CollectionTimeout,
@@ -67,6 +63,16 @@ from dispatch_prompt import (
     orca_coordination_prompt,
     prefilter_skills,
 )
+import workbench_runtime
+
+
+_TIMEOUT_HINTS = ("超时", "timeout", "timed out")
+
+
+def failure_kind(reason: Any) -> str:
+    """把失败原因归成 timeout / other，供分析状态与界面区分展示。"""
+    text = str(reason or "").lower()
+    return "timeout" if any(hint in text for hint in _TIMEOUT_HINTS) else "other"
 
 
 def _get_env_or_hkcu(var_names: Tuple[str, ...]) -> Optional[str]:
@@ -156,7 +162,7 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
                                  messages=None, tools=None, single_attempt=False,
                                  endpoint="https://generativelanguage.googleapis.com/v1beta") -> Tuple[bool, str, str]:
     key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
-    if _GEMINI_COOLDOWN["key_hash"] == key_hash and time.time() < _GEMINI_COOLDOWN["until"]:
+    if _GEMINI_COOLDOWN["key_hash"] == key_hash and workbench_runtime.clock().time() < _GEMINI_COOLDOWN["until"]:
         return False, _GEMINI_COOLDOWN["reason"], ""
 
     preferred = model_name or os.environ.get("WORKBENCH_GEMINI_MODEL", "").strip() or "gemini-2.5-flash"
@@ -199,7 +205,7 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
                     return False, tool_rejection(), ""
                 last_err = error
                 if exc.code == 403 and "free tier is not available" in body.lower():
-                    _GEMINI_COOLDOWN.update({"key_hash": key_hash, "until": time.time() + 600, "reason": last_err})
+                    _GEMINI_COOLDOWN.update({"key_hash": key_hash, "until": workbench_runtime.clock().time() + 600, "reason": last_err})
                     return False, last_err, ""
                 if not tools and exc.code in (404, 429, 500, 502, 503, 504):
                     break
@@ -209,7 +215,7 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
                 if tools:
                     return False, last_err, ""
                 if not single_attempt and attempt == 0 and not isinstance(exc, (TimeoutError, socket.timeout)):
-                    time.sleep(0.5)
+                    workbench_runtime.clock().sleep(0.5)
                     continue
                 break
             except Exception as exc:
@@ -369,7 +375,7 @@ def call_llm_with_meta(
 ) -> Tuple[bool, str, str]:
     """Call the configured model. Tool turns and capability errors use ModelReply."""
     global _last_llm_status
-    started = time.monotonic()
+    started = workbench_runtime.clock().monotonic()
     target = {"provider": "", "model": ""}
     options = {}
     if messages is not None:
@@ -387,7 +393,7 @@ def call_llm_with_meta(
     if label:
         target["model"] = label.split(" · ", 1)[-1]
     status = {**target, "ok": ok, "error": "" if ok else redact_error(output),
-              "duration_ms": round((time.monotonic() - started) * 1000),
+              "duration_ms": round((workbench_runtime.clock().monotonic() - started) * 1000),
               "at": workbench_now().isoformat(timespec="seconds")}
     with _LLM_STATUS_LOCK:
         _last_llm_status = status
@@ -557,17 +563,17 @@ def merge_chunk_proposals(proposals: List[Dict[str, Any]]) -> List[Dict[str, Any
 
 def _proposal_context(source_label: str) -> Dict[str, Any]:
     """分析用的共享上下文：每片复用，避免重复拉取卡片与日程。"""
-    doc = load_json(PROJECTS_JSON)
-    from onboarding import google_containers
-    containers = google_containers()
+    store = Store()
     existing_cards = [
         f"- [{p.get('id', '')}] {p.get('name', '')} ({p.get('status', '')})"
         f" 目标：{str(p.get('goal') or '')[:160]} 背景：{str(p.get('background') or '')[:160]}"
-        for p in doc.get("projects", [])
+        for p in store.list_cards()
         if p.get("status") not in {"done", "archived", "deprecated"}
     ]
 
-    cal_events, tasks_data, _ = fetch_google_data(force=False)
+    cal_events, tasks_data = [], {"items": []}
+    from local_schedules import inject_local_schedules
+    inject_local_schedules(cal_events, tasks_data)
     existing_cal = [f"- {e.get('summary', '')} ({e.get('date', '')})" for e in cal_events[:30]]
     existing_tasks = [f"- {t.get('summary', '')} ({t.get('due_date', '')})" for t in tasks_data.get("items", [])[:30]]
 
@@ -578,11 +584,7 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
         "existing_cards": existing_cards,
         "existing_cal": existing_cal,
         "existing_tasks": existing_tasks,
-        "workbench_categories": [{"id": row["id"], "name": row["name"]} for row in get_categories(doc)],
-        "google_targets": {"event": [{"id": row["id"], "name": row["name"]}
-                                     for row in containers.get("calendars", []) if row.get("writable", True)],
-                           "task": [{"id": row["id"], "name": row["title"]}
-                                    for row in containers.get("tasklists", [])]},
+        "workbench_categories": [{"id": row["id"], "name": row["name"]} for row in store.list_categories()],
     }
 
 
@@ -593,7 +595,6 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
     existing_cal = context["existing_cal"]
     existing_tasks = context["existing_tasks"]
     categories = context.get("workbench_categories", [])
-    google_targets = context.get("google_targets", {})
     is_manual_paste = source_label == "手动粘贴文本"
     rule_1 = (
         f"用户主动粘贴的文本默认包含需要办理的日程、会议、提醒或待办意图。群发公告和公共办事通知即使未点名{actor}，也请拆出对应的候选卡片。"
@@ -612,7 +613,7 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
 规则：
 1. {rule_1}
 2. 一件事一张卡，不要把多件独立事项合并到一张卡里。
-3. 只有有新事实的进展才用 append。目标可为行动卡或未上板日程/待办，填写对应 ID，至多填一个。标题尽量沿用目标事项名。已存在且无新增信息就跳过。改期、取消和覆盖信息需要人工确认，在 review_reason 写清原因。新事项用 create。
+3. 只有有新事实的进展才用 append。目标是现有行动卡，填写它的 ID。标题尽量沿用目标事项名。已存在且无新增信息就跳过。改期、取消和覆盖信息需要人工确认，在 review_reason 写清原因。新事项用 create。
    闲聊、仅转发、无本人责任的群通知、重复催办、礼貌确认均不立项。公开通知只有明确适用于本人且本人需要行动时才立项。按同一会话后续消息纠正较早的安排。
    背景记下已明确的材料、前置条件或地点，目标写具体动作或交付物，不补写原文没有的步骤。
 4. 时间识别口径：
@@ -621,11 +622,9 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
    - 若是**跨多日的集中办理/截止窗口**（如“11月24日至11月27日 9:00—17:00”或“某日至某日办理”），优先将 `kind` 设为 `"task"`，`due_at` 取窗口截止日期（如 `YYYY-11-27`），并在 `background` 和 `goal` 中写明每日办理时段与地点、前置条件。
 现有工作台卡片：
 {chr(10).join(sorted(existing_cards, key=lambda card: card.split('] ', 1)[-1].split(' (', 1)[0] not in log_text)[:40]) or '- 暂无'}
-未上板日程与待办（使用 key 作为 target_source_id）：
-{json.dumps(sorted(context.get("progress_sources", []), key=lambda item: item["summary"] not in log_text)[:60], ensure_ascii=False)}
 现有日历日程：
 {chr(10).join(existing_cal) or '- 暂无'}
-现有 Google Tasks：
+现有本地待办：
 {chr(10).join(existing_tasks) or '- 暂无'}
 
 5. 请严格返回 JSON（不要输出解释文字或额外文本），格式为：
@@ -634,13 +633,10 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
     {{
       "mode": "create 或 append",
       "target_project_id": "仅当 mode=append 时填写已有卡片ID，否则空字符串",
-      "target_source_id": "仅当 mode=append 且目标未上板时填写对应事项的 key，否则空字符串",
       "review_reason": "确有事项但类型、必填字段或目标不确定，或涉及改期、取消、覆盖时填写，否则空字符串",
       "kind": "task、event 或 unknown（类型确实无法判断）",
       "summary": "简短清晰的任务或活动标题",
       "category": "独立选择工作台分类 ID：{json.dumps(categories, ensure_ascii=False)}",
-      "event_container_id": "按活动归类选择 Google 日历 ID，无法确定时留空：{json.dumps(google_targets.get('event', []), ensure_ascii=False)}",
-      "task_container_id": "按待办归类选择 Google 清单 ID，无法确定时留空：{json.dumps(google_targets.get('task', []), ensure_ascii=False)}",
       "evidence": "支持该事项的一整行输入原文，包含该行时间戳；无法定位时留空",
       "supporting_evidence": ["其他支持此事项的完整原文行，例如接单或确认时间"],
       "due_at": "仅 task 填 YYYY-MM-DD，无明确截止日期则空字符串",
@@ -649,7 +645,7 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
       "location": "地点（无则空字符串）",
       "background": "一句话说明背景或来源",
       "goal": "本次要达成的具体动作或交付物（若 mode=append 则填要追加的进展摘要）",
-      "progress": ["{dt.datetime.now().strftime('%m-%d %H:%M')} {source_label}自动识别"],
+      "progress": ["{workbench_runtime.clock().now().strftime('%m-%d %H:%M')} {source_label}自动识别"],
       "blockers": [],
       "local_file_path": ""
     }}
@@ -698,8 +694,6 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
     if not isinstance(raw_list, list):
         return False, [], "LLM 未返回候选数组"
     proposals: List[Dict[str, Any]] = []
-    valid_cals = list(LIST_COLORS)
-    valid_lists = list(LIST_COLORS)
     for item in raw_list:
         if not isinstance(item, dict):
             continue
@@ -712,12 +706,6 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
             continue
         raw_kind = str(item.get("kind") or "").strip().lower()
         kind = raw_kind if raw_kind in {"event", "task"} else "unknown"
-        cname = str(item.get("container_name") or "").strip()
-        if kind == "event" and cname not in valid_cals:
-            preferred = "个人生活"
-            cname = preferred if preferred in valid_cals or not valid_cals else valid_cals[0]
-        if kind == "task" and cname not in valid_lists:
-            cname = "我的任务" if "我的任务" in valid_lists else valid_lists[0]
         due_at, start_at, end_at = _proposal_times(item, kind)
         review_reason = str(item.get("review_reason") or "").strip()
         if kind == "task" and item.get("due_at") and not due_at:
@@ -736,14 +724,10 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
             "review_reason": review_reason,
             "kind": kind,
             "category": str(item.get("category") or "").strip(),
-            "container_id": str(item.get(f"{kind}_container_id") or "").strip(),
-            "event_container_id": str(item.get("event_container_id") or "").strip(),
-            "task_container_id": str(item.get("task_container_id") or "").strip(),
             "evidence": str(item.get("evidence") or "").strip(),
             "supporting_evidence": [line for line in item.get("supporting_evidence", []) if isinstance(line, str)]
             if isinstance(item.get("supporting_evidence"), list) else [],
             "summary": summary,
-            "container_name": cname,
             "due_at": due_at,
             "start_at": start_at,
             "end_at": end_at,
@@ -776,7 +760,7 @@ def _analyze_chunk(prompt: str, *, offset: int = 0) -> Tuple[bool, List[Dict[str
             reason = str(output or reason)
         if attempt >= attempts or not _is_retryable(reason):
             break
-        time.sleep(remaining(ANALYSIS_RETRY_BASE_SECONDS * (2 ** (attempt - 1))))
+        workbench_runtime.clock().sleep(remaining(ANALYSIS_RETRY_BASE_SECONDS * (2 ** (attempt - 1))))
         checkpoint()
     return False, [], reason, ""
 

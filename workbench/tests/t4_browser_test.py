@@ -16,29 +16,29 @@ EMPTY_CARD = "T4-EMPTY"
 
 def seed(data_dir):
     sys.path.insert(0, str(ROOT / "workbench"))
-    from config import DATA_DIR, PROJECTS_JSON
-    from dispatch_adapters import _write_run_state
+    from config import DATA_DIR
     from dispatch_history import record_dispatch_history
     from onboarding import update_settings
-    from storage import atomic_write_json
+    sys.path.insert(0, str(ROOT / "workbench" / "tests"))
+    import store_fixtures
 
     assert DATA_DIR == data_dir
     update_settings(complete=True)
-    atomic_write_json(PROJECTS_JSON, {"projects": [
+    store_fixtures.seed(projects={"projects": [
         {"id": CARD, "name": "发布准备验收卡", "category": "workbench", "status": "in_progress"},
         {"id": EMPTY_CARD, "name": "空历史验收卡", "category": "workbench", "status": "in_progress"},
     ]})
+    store_fixtures.default_store().close()
     record_dispatch_history({
         "id": "DSP-T4-ORCA", "project_id": CARD, "channel": "orca", "agents": ["Codex"],
         "timestamp": "2026-12-08T12:30:00+08:00",
         "final_prompt": "核对发行清单与验收记录。\n" + "long-log-token" * 25,
         "orca": {"launch": {"outcome": {"kind": "structured", "handle": "fixture-chat"}}},
-    }, sync_drive=False)
+    })
     record_dispatch_history({
         "id": "DSP-T4-CLI", "project_id": CARD, "channel": "local_cli", "agents": ["Codex"],
         "timestamp": "2026-12-08T12:00:00+08:00", "final_prompt": "核对测试报告。",
-    }, sync_drive=False)
-    _write_run_state("DSP-T4-CLI", {"state": "done", "exit_code": 0, "output": "测试报告核对完毕。"})
+    })
 
 
 def no_overflow(page):
@@ -51,7 +51,7 @@ def no_overflow(page):
 
 def updates(page, url, artifacts):
     page.goto(url)
-    page.get_by_role("button", name="设置", exact=True).click()
+    page.get_by_role("link", name="设置", exact=True).click()
     page.get_by_role("tab", name="时区与更新").click()
     check = page.get_by_role("button", name="检查更新", exact=True)
     check.scroll_into_view_if_needed()
@@ -109,8 +109,8 @@ def history(page, url, artifacts):
     region.get_by_role("article").filter(has=page.get_by_text("本机 CLI", exact=True)).get_by_role(
         "button", name="查看派单日志",
     ).click()
-    expect(page.get_by_text("测试报告核对完毕。", exact=True)).to_be_visible()
-    expect(page.get_by_text("退出码 0", exact=True)).to_be_visible()
+    expect(page.get_by_text("核对测试报告。", exact=True)).to_be_visible()
+    expect(page.get_by_text("执行输出", exact=True)).to_have_count(0)
     page.goto(f"{url}#/card/{EMPTY_CARD}?dispatch")
     page.get_by_role("button", name="派单历史", exact=True).click()
     expect(page.get_by_text("暂无派单记录", exact=True)).to_be_visible()
@@ -119,7 +119,7 @@ def history(page, url, artifacts):
 
 def update_failure(page, url):
     page.goto(url)
-    page.get_by_role("button", name="设置", exact=True).click()
+    page.get_by_role("link", name="设置", exact=True).click()
     page.get_by_role("tab", name="时区与更新").click()
     page.route("**/api/update", lambda route: route.fulfill(
         status=400, json={"error": "No update source is reachable: fixture"},

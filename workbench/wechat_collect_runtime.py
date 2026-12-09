@@ -10,7 +10,6 @@ import re
 import subprocess
 import sys
 import threading
-import time
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -23,6 +22,7 @@ from config import _expand_path, resolve_wechat_child
 from storage import atomic_write_json, load_json, safe_wechat_file
 import wechat_rules
 from wechat_diagnostics import configured_private_values, private_values, redact_error
+import workbench_runtime
 
 STAGES = {
     "prepare": ("Preparation failed", 120),
@@ -31,11 +31,9 @@ STAGES = {
     "archive": ("Archive write failed", 300),
     "attachments": ("Attachment collection failed", 300),
     "isolated": ("Isolated collection failed", 300),
-    "upload": ("Drive upload failed or timed out", 300),
     "binding": ("Attachment binding failed", 900),
     "watermark": ("Watermark write failed", 120),
     "analysis": ("Automatic analysis failed", 900),
-    "apply": ("Automatic application failed", 900),
     "brief": ("Brief generation failed", 900),
 }
 RUN_TIMEOUT_SECONDS = 1800
@@ -281,7 +279,7 @@ def process_start(pid: int):
 
 class _Run:
     def __init__(self, trigger, run_id=None):
-        now = time.time()
+        now = workbench_runtime.clock().time()
         run_id = run_id or uuid.uuid4().hex
         self.path = RUNTIME_DIR / "wechat-collect" / f"{run_id}.json"
         self.usable = False
@@ -320,7 +318,7 @@ def track(trigger, *, private=(), run_id=None):
     token = _CURRENT.set(run)
     run_id = run.data["run_id"]
     _ACTIVE_RUN_IDS.add(run_id)
-    budget = deadline.set(time.monotonic() + RUN_TIMEOUT_SECONDS)
+    budget = deadline.set(workbench_runtime.clock().monotonic() + RUN_TIMEOUT_SECONDS)
     privacy = private_values.set(private)
     try:
         begin("prepare")
@@ -349,7 +347,7 @@ def track(trigger, *, private=(), run_id=None):
                                 error_detail=specific.get("error_detail"))
             if run.data["state"] != "interrupted":
                 run.data["state"] = ("partial" if run.usable else "failed") if failed else "success"
-            run.data["finished_at"] = time.time()
+            run.data["finished_at"] = workbench_runtime.clock().time()
             try:
                 run.save()
             except OSError as exc:
@@ -368,7 +366,7 @@ def begin(stage, *, unit=None, total=None):
     if run.data["stages"]:
         run.end_stage()
     run.stage_failed = False
-    now = time.time()
+    now = workbench_runtime.clock().time()
     run.data["stages"].append({
         "stage": stage, "state": "running", "started_at": now,
         "progress": ({"unit": unit, "total": total, "completed": 0, "failed": 0}
@@ -397,7 +395,7 @@ def advance(*, failed=False, error_detail=None):
     if failed:
         run.stage_failed = True
         _stage_error(run, error_detail)
-    run.data["last_progress_at"] = time.time()
+    run.data["last_progress_at"] = workbench_runtime.clock().time()
     run.save()
 
 
@@ -406,7 +404,7 @@ def set_progress(unit, total):
     run = _CURRENT.get()
     if run is not None:
         run.stage["progress"] = {"unit": unit, "total": total, "completed": 0, "failed": 0}
-        run.data["last_progress_at"] = time.time()
+        run.data["last_progress_at"] = workbench_runtime.clock().time()
         run.save()
 
 
@@ -414,7 +412,7 @@ def heartbeat():
     checkpoint()
     run = _CURRENT.get()
     if run is not None:
-        run.data["last_progress_at"] = time.time()
+        run.data["last_progress_at"] = workbench_runtime.clock().time()
         run.save()
 
 
@@ -426,7 +424,7 @@ def complete(state="success", *, error_detail=None):
     if state in {"partial", "failed"}:
         _stage_error(run, error_detail)
     run.end_stage("partial" if state == "success" and run.stage_failed else state)
-    run.data["last_progress_at"] = time.time()
+    run.data["last_progress_at"] = workbench_runtime.clock().time()
     run.save()
 
 
@@ -468,7 +466,7 @@ def _artifact_paths(record):
         return []
     allowed = re.compile(
         r"\d{4}-\d{2}-\d{2}_\d{4}(?:-\d+)?"
-        r"(?:_wechat_raw\.(?:md|json)|_attachments\.md|_wechat_raw_(?:proposals|auto_apply)\.json)"
+        r"(?:_wechat_raw\.(?:md|json)|_attachments\.md|_wechat_raw_proposals\.json)"
     )
     return list(dict.fromkeys(
         path for path in paths if isinstance(path, str) and allowed.fullmatch(path)
@@ -595,7 +593,7 @@ def _public_run(record, now, private):
 
 
 def status(limit=10):
-    now = time.time()
+    now = workbench_runtime.clock().time()
     active, recent = [], []
     private = configured_private_values(DATA_DIR / "config" / "wechat.json")
     for path, record in _records():

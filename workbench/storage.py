@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import contextlib
-import datetime as dt
 import errno
 import hashlib
 import json
@@ -15,10 +14,17 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, TextIO
+import workbench_runtime
+
+_NORMALIZE_RE = re.compile(r"[\s\u3000,，.。、;；:：!！?？\-—_/\\()（）\[\]【】\"'“”‘’]+")
+
+
+def normalize_name(text: Any) -> str:
+    """标题归一：去掉空白、常见标点与大小写差异，用于同名任务判定。"""
+    return _NORMALIZE_RE.sub("", str(text or "")).lower()
 
 from action_graph import (
     format_graph_summary,
-    merge_card_action_graph,
     project_graph_to_legacy_fields,
     read_card_graph,
 )
@@ -28,7 +34,6 @@ from config import (
     DEFAULT_CATEGORIES,
     MANUAL_UPLOADS_DIR,
     SKILLS_DIR,
-    SOURCE_CATEGORY_MAP,
     WECHAT_DIR,
     owner_name,
 )
@@ -243,33 +248,6 @@ def get_categories(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [dict(c) for c in DEFAULT_CATEGORIES]
 
 
-def configured_source_category(source_name, mapping, *, container_id="", kind=""):
-    keys = [f"{kind}:{container_id}", container_id, source_name.strip()]
-    return next((mapping[key] for key in keys if key and key in mapping), None)
-
-
-def map_source_to_category(source_name: str, categories: List[Dict[str, Any]], *,
-                           container_id: str = "", kind: str = "", fallback: bool = True,
-                           mapping: Optional[Dict[str, str]] = None) -> str:
-    from onboarding import settings
-
-    source_name = source_name or ""
-    mapped = configured_source_category(source_name, settings()["google_source_category_map"] if mapping is None else mapping,
-                                        container_id=container_id, kind=kind)
-    valid_ids = {c.get("id") for c in categories}
-    for category in (mapped, SOURCE_CATEGORY_MAP.get(source_name.strip())):
-        if category in valid_ids:
-            return category
-    for c in categories:
-        if c.get("name") and (c["name"] == source_name.strip() or (fallback and c["name"] in source_name)):
-            return c["id"]
-    if not fallback:
-        return ""
-    if "workbench" in valid_ids:
-        return "workbench"
-    return categories[0]["id"] if categories else "workbench"
-
-
 def parse_structured_notes(text: str) -> Dict[str, Any]:
     raw = (text or "").strip()
     if not raw:
@@ -300,7 +278,7 @@ def parse_structured_notes(text: str) -> Dict[str, Any]:
             if rest:
                 sections[current_tag].append(rest)
         elif re.match(r"^\[[^\]\r\n]+\]", stripped):
-            # Unknown sections stay in Google's original text.
+            # Keep unrecognized sections in the original notes.
             has_section = True
             current_tag = None
         elif current_tag and stripped:
@@ -410,8 +388,8 @@ def render_projects_markdown(data: Dict[str, Any]) -> str:
         ls = p.get("linked_source") or {}
         lines.append(f"### [{p.get('id')}] {p.get('name')}")
         lines.append(f"- **状态**：{st} ｜ **分类**：{cname}")
-        if ls:
-            kind_cn = "Google 日历" if ls.get("kind") == "event" else "Google Tasks"
+        if ls.get("local"):
+            kind_cn = "本地活动" if ls.get("kind") == "event" else "本地待办"
             due_str = ls.get("due_at") or "无固定时间"
             loc_str = f" ｜ 地点：{ls['location']}" if ls.get("location") else ""
             lines.append(f"- **绑定日程**：{kind_cn}（{ls.get('source_name', '')}）· {due_str}{loc_str}")
@@ -463,154 +441,6 @@ def render_projects_markdown(data: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-DELETED_PROJECT_TTL_DAYS = 90
-
-
-def _tombstone_timestamp(value: Any) -> float:
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str) and value.strip():
-        try:
-            parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-        except ValueError:
-            return 0.0
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=dt.timezone.utc)
-        return parsed.timestamp()
-    return 0.0
-
-
-def prune_deleted_projects(tombstones: Any, *, now: Optional[dt.datetime] = None) -> Dict[str, str]:
-    """Keep deletion tombstones for 90 days so Drive sync cannot resurrect cards."""
-    cutoff = (now or dt.datetime.now(dt.timezone.utc)).timestamp() - DELETED_PROJECT_TTL_DAYS * 86400
-    out: Dict[str, str] = {}
-    if not isinstance(tombstones, dict):
-        return out
-    for pid, stamp in tombstones.items():
-        if not isinstance(pid, str) or not pid:
-            continue
-        if _tombstone_timestamp(stamp) >= cutoff:
-            out[pid] = str(stamp)
-    return out
-
-
-def record_project_deletion(doc: Dict[str, Any], project_id: str,
-                            *, now: Optional[dt.datetime] = None) -> Dict[str, str]:
-    """Record a locally removed/unlinked card as a tombstone in the projects doc."""
-    current = now or dt.datetime.now(dt.timezone.utc)
-    tombstones = prune_deleted_projects(doc.get("deleted_projects"), now=current)
-    if isinstance(project_id, str) and project_id:
-        tombstones[project_id] = current.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
-    doc["deleted_projects"] = tombstones
-    return tombstones
-
-
-def merge_projects_docs(
-    local_doc: Dict[str, Any],
-    remote_doc: Dict[str, Any],
-    remote_ts: float,
-    local_ts: float,
-) -> Dict[str, Any]:
-    remote_cats = [dict(c) for c in (remote_doc.get("categories") or []) if isinstance(c, dict) and c.get("id")]
-    local_cats = [dict(c) for c in (local_doc.get("categories") or []) if isinstance(c, dict) and c.get("id")]
-    cat_ids = {c["id"] for c in remote_cats}
-    for lc in local_cats:
-        if lc["id"] not in cat_ids:
-            remote_cats.append(lc)
-            cat_ids.add(lc["id"])
-    if not remote_cats:
-        remote_cats = [dict(c) for c in DEFAULT_CATEGORIES]
-
-    local_by_id = {
-        p["id"]: p for p in (local_doc.get("projects") or []) if isinstance(p, dict) and p.get("id")
-    }
-    tombstones = prune_deleted_projects(remote_doc.get("deleted_projects"))
-    for pid, stamp in prune_deleted_projects(local_doc.get("deleted_projects")).items():
-        if _tombstone_timestamp(stamp) > _tombstone_timestamp(tombstones.get(pid)):
-            tombstones[pid] = stamp
-    merged_projects: List[Dict[str, Any]] = []
-    seen_ids = set()
-
-    for rp in remote_doc.get("projects") or []:
-        if not isinstance(rp, dict) or not rp.get("id"):
-            continue
-        pid = rp["id"]
-        if rp.get("local_card_only") or (local_by_id.get(pid) or {}).get("local_card_only"):
-            continue
-        if pid in tombstones:
-            # Deleted/unlinked locally (or on another device): never resurrect.
-            continue
-        seen_ids.add(pid)
-        merged = dict(rp)
-        lp = local_by_id.get(pid)
-        if lp:
-            merge_card_action_graph(merged, lp, rp, local_ts, remote_ts)
-            r_comp = list(merged.get("completed") or [])
-            for item in lp.get("completed") or []:
-                if item not in r_comp:
-                    r_comp.append(item)
-            merged["completed"] = r_comp
-
-            l_ls = lp.get("linked_source")
-            r_ls = merged.get("linked_source")
-            if isinstance(l_ls, dict) and isinstance(r_ls, dict):
-                l_sync = float(l_ls.get("last_synced_at") or 0.0)
-                r_sync = float(r_ls.get("last_synced_at") or 0.0)
-                if l_sync >= r_sync:
-                    r_ls["last_remote_notes"] = l_ls.get("last_remote_notes", r_ls.get("last_remote_notes", ""))
-                    r_ls["last_synced_at"] = l_sync
-                if l_ls.get("remote_completed") or r_ls.get("remote_completed"):
-                    r_ls["remote_completed"] = True
-                if l_ls.get("pending_fields") and all(l_ls.get(field) == r_ls.get(field)
-                                                       for field in ("kind", "container_id", "item_id")):
-                    for key in ("pending_fields", "write_conflicts", "write_error", "reopen_remote_pending"):
-                        if key in l_ls:
-                            r_ls[key] = l_ls[key]
-            if lp.get("workspace_dir") and not merged.get("workspace_dir"):
-                merged["workspace_dir"] = lp["workspace_dir"]
-            if lp.get("local_file_path") and not merged.get("local_file_path"):
-                merged["local_file_path"] = lp["local_file_path"]
-            if lp.get("attachments") and not merged.get("attachments"):
-                merged["attachments"] = lp["attachments"]
-        merged_projects.append(merged)
-
-    for lp in local_doc.get("projects") or []:
-        if (isinstance(lp, dict) and lp.get("id") and lp["id"] not in seen_ids
-                and (lp.get("local_card_only") or
-                     (local_ts > (remote_ts - 60.0) and lp["id"] not in tombstones))):
-            merged_projects.insert(0, lp)
-
-    out = dict(remote_doc)
-    out["categories"] = remote_cats
-    out["projects"] = merged_projects
-    out["deleted_projects"] = tombstones
-    return out
-
-
-def reconcile_drive_card_fields(local, remote, baseline):
-    """Return a shareable card plus unresolved edits, relative to the last Drive copy."""
-    missing = object()
-    merged = dict(local)
-    conflicts = {}
-    for field in (local.keys() | remote.keys() | baseline.keys()) - {"id"}:
-        here, there, old = (row.get(field, missing) for row in (local, remote, baseline))
-        if here == there or there == old:
-            continue
-        if here == old:
-            if there is missing:
-                merged.pop(field, None)
-            else:
-                merged[field] = there
-            continue
-        conflicts[field] = {
-            "workbench": None if here is missing else here,
-            "google": None if there is missing else there,
-            "workbench_missing": here is missing,
-            "google_missing": there is missing,
-        }
-    return merged, conflicts
-
-
 def safe_wechat_file(path: Path, directory: Path) -> bool:
     from config import is_protected_subtree
     from config import resolve_wechat_child
@@ -660,14 +490,12 @@ def parse_attachments_preview(att_file: Optional[Dict[str, str]]) -> List[Dict[s
     for m in pattern.finditer(text):
         meta_block = m.group("meta") or ""
         lp_m = re.search(r"-\s+\*\*本机路径\*\*：`([^`]+)`", meta_block)
-        dr_m = re.search(r"-\s+\*\*Drive\*\*：([^\n]+)", meta_block)
         blocks.append({
             "filename": m.group(1).strip(),
             "chat": m.group(2).strip(),
             "sender": m.group(3).strip(),
             "time": m.group(4).strip(),
             "local_path": lp_m.group(1).strip() if lp_m else "",
-            "drive_status": dr_m.group(1).strip() if dr_m else "",
             "preview": m.group(5).strip()[:1500],
         })
     return blocks
@@ -727,7 +555,6 @@ def load_manual_uploads() -> List[Dict[str, str]]:
                     "time": tstr,
                     "local_path": lp,
                     "source": str(it.get("source") or "manual_upload"),
-                    "drive_status": "本机原路径（零拷贝）" if it.get("source") == "local_link" else "本地手动上传",
                     "preview": "",
                 })
         return out
@@ -787,7 +614,7 @@ _SKILLS_CACHE: Dict[str, Any] = {"loaded_at": 0.0, "items": []}
 
 
 def load_local_skills(force: bool = False) -> List[Dict[str, str]]:
-    now = time.time()
+    now = workbench_runtime.clock().time()
     with _SKILLS_CACHE_LOCK:
         cached = _SKILLS_CACHE.get("items") or []
         if not force and cached and (now - float(_SKILLS_CACHE.get("loaded_at") or 0.0)) < 30.0:
@@ -829,6 +656,6 @@ def load_local_skills(force: bool = False) -> List[Dict[str, str]]:
         except Exception:
             continue
     with _SKILLS_CACHE_LOCK:
-        _SKILLS_CACHE["loaded_at"] = time.time()
+        _SKILLS_CACHE["loaded_at"] = workbench_runtime.clock().time()
         _SKILLS_CACHE["items"] = [dict(s) for s in skills]
     return skills

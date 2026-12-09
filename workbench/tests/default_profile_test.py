@@ -90,13 +90,10 @@ class DefaultProfile(unittest.TestCase):
                     self.assertEqual(json.loads(body), {
                         "ok": True, "mode": "production", "profile": "public",
                         "port": port, "port_source": "env",
-                        "google": {"enabled": False, "available": False, "state": "disabled_by_user"},
-                        "drive": {"enabled": False, "available": False, "state": "disabled_by_user"},
                     })
                     status, body = request(port, "/api/setup")
                     self.assertEqual(status, 200, body)
                     setup = json.loads(body)
-                    self.assertIs(setup["google_linked"], False)
                     self.assertIs(setup["wechat_available"], False)
                     self.assertEqual(setup["settings"]["message_source"], "manual")
                     self.assertEqual(setup["settings"]["owner_name"], "")
@@ -104,7 +101,7 @@ class DefaultProfile(unittest.TestCase):
                     self.assertNotRegex(body.decode("utf-8"), PERSONAL_IDENTIFIER)
                     data_dir = home / ".personal-workbench"
                     self.assertEqual(Path(setup["data"]), data_dir)
-                    self.assertTrue((data_dir / "01_state/ACTIVE_PROJECTS.json").is_file())
+                    self.assertTrue((data_dir / "workbench.db").is_file())
                     status, body = request(port, "/")
                     self.assertEqual(status, 200)
                     if react_built:

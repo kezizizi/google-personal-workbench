@@ -1,12 +1,12 @@
 import { useState } from "react";
-import { Archive, ArrowUpRight, ChevronDown, ChevronRight, Folder, MessagesSquare } from "lucide-react";
+import { Archive, ArrowUpRight, ChevronDown, ChevronRight, Folder } from "lucide-react";
 import { cardStates, closedCardStates, sessionStates, type Agent, type Project, type Session } from "@/lib/model";
 import { coordinationStates, SessionChat } from "./SessionChat";
-import { Badge, Button } from "./ui/controls";
+import { Badge, Button } from "@/components/ui";
 
 type Workspace = { id: string; name: string; card?: Project; sessions: Session[]; archived: boolean };
 
-function groupWorkspaces(projects: Project[], deletedCardIds: string[], sessions: Session[]) {
+function groupWorkspaces(projects: Project[], sessions: Session[]) {
   const workspaces = new Map<string, Workspace>(projects.map(card => [card.id, {
     id: card.id, name: card.name, card, sessions: [], archived: closedCardStates.includes(card.status),
   }]));
@@ -22,20 +22,17 @@ function groupWorkspaces(projects: Project[], deletedCardIds: string[], sessions
     }
     workspace.sessions.push(session);
   }
-  for (const id of deletedCardIds) {
-    if (!workspaces.has(id)) workspaces.set(id, { id, name: id, sessions: [], archived: true });
-  }
   return workspaces;
 }
 
-export function DispatchDesk({ projects, deletedCardIds, sessions, agents, cardId, sessionId, open, openCard, terminal, reload }: {
-  projects: Project[]; deletedCardIds: string[]; sessions: Session[]; agents: Agent[]; cardId: string; sessionId: string;
+export function DispatchDesk({ projects, sessions, agents, cardId, sessionId, open, openCard, reload }: {
+  projects: Project[]; sessions: Session[]; agents: Agent[]; cardId: string; sessionId: string;
   open: (cardId: string, sessionId?: string) => void;
-  openCard: (cardId: string, dispatch?: boolean) => void; terminal: (session: Session) => void; reload: () => Promise<void>;
+  openCard: (cardId: string, dispatch?: boolean) => void; reload: () => Promise<void>;
 }) {
   const [showArchive, setShowArchive] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const workspaces = groupWorkspaces(projects, deletedCardIds, sessions);
+  const workspaces = groupWorkspaces(projects, sessions);
   const requested = workspaces.get(cardId);
   const archive = showArchive || !!requested?.archived;
   const visible = [...workspaces.values()].filter(workspace => workspace.archived === archive);
@@ -65,14 +62,11 @@ export function DispatchDesk({ projects, deletedCardIds, sessions, agents, cardI
   }
 
   return <section className="grid min-w-0 gap-4" aria-label="派单工作台">
-    <header className="flex flex-wrap items-center justify-between gap-3">
-      <h1 className="flex items-center gap-2 text-xl font-semibold"><MessagesSquare className="size-5 text-primary" />派单工作台</h1>
-      {card && !archive && <Button variant="secondary" size="sm" onClick={() => openCard(card.id, true)}>回行动卡派单<ArrowUpRight className="size-4" /></Button>}
-    </header>
-    <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
-      <aside className="flex min-w-0 flex-col rounded-node border border-input bg-card lg:min-h-[60vh]" aria-label="工作区列表">
+    {card && !archive && <Button className="justify-self-start" variant="secondary" size="sm" onClick={() => openCard(card.id, true)}>回行动卡派单<ArrowUpRight className="size-4" /></Button>}
+    <div className="grid min-w-0 items-start gap-4 lg:grid-cols-desk">
+      <aside className="flex min-w-0 flex-col rounded-md border border-strong bg-card lg:min-h-scroll" aria-label="工作区列表">
         <h2 className="px-3 pt-3 text-xs font-semibold text-muted-foreground">{archive ? "已归档工作区" : "工作区"}</h2>
-        <div className="grid max-h-[36vh] min-w-0 content-start gap-1 overflow-auto p-2 lg:max-h-[67vh]">
+        <div className="grid max-h-64 min-w-0 content-start gap-1 overflow-auto p-2 lg:max-h-scroll">
           {visible.map(item => {
             const selected = workspace?.id === item.id;
             const isOpen = expanded[item.id] ?? selected;
@@ -88,7 +82,7 @@ export function DispatchDesk({ projects, deletedCardIds, sessions, agents, cardI
                 <span className="min-w-0 flex-1 truncate" title={item.name}>{item.name}</span>
                 {archive && <span className="shrink-0 text-xs text-muted-foreground">{item.card ? cardStates[item.card.status] : "卡片已删除"}</span>}
               </Button>
-              {isOpen && <div className="ml-4 mt-1 grid gap-1 border-l border-input pl-2" aria-label={`${item.name}的会话`}>
+              {isOpen && <div className="ml-4 mt-1 grid gap-1 border-l border-strong pl-2" aria-label={`${item.name}的会话`}>
                 {item.sessions.filter(session => !session.replaced_by).map(session => {
                   const attempts = item.sessions.filter(attempt => attempt.replaced_by === session.session_id);
                   return <div key={session.session_id} className="min-w-0">
@@ -107,17 +101,17 @@ export function DispatchDesk({ projects, deletedCardIds, sessions, agents, cardI
           })}
           {!visible.length && <p className="p-2 text-sm text-muted-foreground">{archive ? "暂无已归档工作区" : "暂无工作区"}</p>}
         </div>
-        <footer className="mt-auto border-t border-input p-2">
+        <footer className="mt-auto border-t border-strong p-2">
           <Button variant="ghost" size="sm" aria-pressed={archive} onClick={toggleArchive}>
             <Archive className="size-4" />{archive ? "返回工作区" : "已归档工作区"}
           </Button>
         </footer>
       </aside>
-      {current && workspace ? <SessionChat key={current.session_id} session={current} terminal={() => terminal(current)} reload={reload}
+      {current && workspace ? <SessionChat key={current.session_id} session={current} reload={reload}
         agents={agents} openChat={session => open(workspace.id, session.session_id)} openSession={id => open(workspace.id, id)}
         readOnly={archive || !!current.replaced_by}
         stepNames={Object.fromEntries((card?.action_graph?.nodes || []).map(node => [node.id, node.text]))} />
-        : <div className="rounded-node border border-input p-6 text-sm text-muted-foreground">
+        : <div className="rounded-md border border-strong p-6 text-sm text-muted-foreground">
           {archive ? "没有可查看的会话。" : workspace ? "派单后，会话会显示在这里。" : "创建行动卡后即可发起派单。"}
         </div>}
     </div>

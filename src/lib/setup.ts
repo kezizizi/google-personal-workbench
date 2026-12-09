@@ -63,7 +63,7 @@ const skillMessages: Record<string, string> = {
 };
 export function skillInstallOutcome(result: InstallResult) {
   const state = result.state || "error";
-  return { tone: state === "ready" ? "sage" : state === "exists" ? "amber" : "clay",
+  return { tone: state === "ready" ? "success" : state === "exists" ? "attention" : "danger",
     text: result.message && state !== "exists" ? result.message : skillMessages[state] || skillMessages.error,
     target: result.target || "", canOverwrite: state === "exists" } as const;
 }

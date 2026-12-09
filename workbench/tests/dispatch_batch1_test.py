@@ -22,6 +22,8 @@ sys.path.insert(0, str(ROOT / "workbench"))
 sys.path.insert(0, str(ROOT))
 
 os.environ.setdefault("WORKBENCH_MODE", "test")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import store_fixtures  # noqa: E402
 
 
 class Batch1Tests(unittest.TestCase):
@@ -32,17 +34,27 @@ class Batch1Tests(unittest.TestCase):
 
         self.assertEqual(config.ALLOWED_AGENTS, agent_catalog.ALLOWED_AGENTS)
         self.assertEqual(config.LOCAL_AGENTS, agent_catalog.LOCAL_AGENTS)
-        for name in ("Codex", "Claude", "Gemini", "Antigravity", "DeepSeek", "Cursor", "Kimi", "WorkBuddy"):
+        # v2 (ADR-0022): the catalog is exactly these four execution assistants.
+        self.assertEqual([entry["name"] for entry in agent_catalog.catalog_for_client()],
+                         ["Codex", "Claude", "Antigravity", "DeepSeek"])
+        for name in ("Codex", "Claude", "Antigravity", "DeepSeek"):
             self.assertIn(name, config.LOCAL_AGENTS)
         self.assertEqual(agent_catalog.canonical_agent_name("Codex CLI"), "Codex")
         self.assertEqual(agent_catalog.canonical_agent_name("Claude Code"), "Claude")
-        self.assertEqual(agent_catalog.canonical_agent_name("Gemini CLI"), "Gemini")
+        # A removed assistant is no longer classified; legacy text passes through untouched.
+        self.assertEqual(agent_catalog.canonical_agent_name("Gemini CLI"), "Gemini CLI")
+        self.assertNotIn("Gemini", config.ALLOWED_AGENTS)
         self.assertIn("DeepSeek", onboarding.AGENT_COMMANDS)
-        self.assertIn("Kimi", onboarding.AGENT_COMMANDS)
+        self.assertNotIn("Kimi", onboarding.AGENT_COMMANDS)
+        # Settings/onboarding read the same four; removed assistant CLIs no longer appear.
+        self.assertEqual(dict(onboarding.SELECTABLE_ASSISTANTS),
+                         {"Codex CLI": "Codex", "Claude": "Claude",
+                          "Antigravity": "Antigravity", "DeepSeek": "DeepSeek"})
+        for removed in ("Gemini CLI", "Cursor", "Claude Code", "Windsurf", "Trae", "OpenCode", "Cline/Roo"):
+            self.assertNotIn(removed, onboarding.AI)
+        self.assertEqual(set(onboarding.PRESET.values()),
+                         {"Codex CLI", "Claude", "Antigravity", "DeepSeek"})
         catalog = {entry["name"]: entry for entry in agent_catalog.catalog_for_client()}
-        self.assertEqual(catalog["Codex"]["pty_command"], ["codex", "{prompt}"])
-        self.assertEqual(catalog["Claude"]["resume_args"], ["--resume", "{native_session_id}", "{prompt}"])
-        self.assertEqual(catalog["ChatGPT"]["pty_command"], [])
 
     def test_prompt_clean_and_portable_online_uses_main_model(self):
         import llm_service
@@ -61,7 +73,7 @@ class Batch1Tests(unittest.TestCase):
             "workspace_dir": str(ROOT),
         }
         prompt = llm_service.build_fallback_dispatch_prompt(
-            proj, ["Codex"], "Codex", "完成步骤1", [], [], "direct_chat"
+            proj, ["Codex"], "Codex", "完成步骤1", [], [], "orca"
         )
         self.assertNotIn("in_progress", prompt)
         self.assertNotIn("POST /api/projects/upsert", prompt)
@@ -70,10 +82,9 @@ class Batch1Tests(unittest.TestCase):
 
         handler = Mock(spec=server.WorkbenchHandler)
         with temp_directory() as tmp:
-            pjson = Path(tmp) / "ACTIVE_PROJECTS.json"
-            pjson.write_text(json.dumps({"projects": [proj]}), encoding="utf-8")
-            with patch_server_multiple(
-                PROJECTS_JSON=pjson,
+            with store_fixtures.isolated_store(Path(tmp) / "store"):
+                store_fixtures.seed(projects={"projects": [proj]})
+            with store_fixtures.isolated_store(Path(tmp) / "store"), patch_server_multiple(
                 load_local_skills=lambda: [], load_all_attachments=lambda: [],
             ), patch_server("call_llm_with_meta", return_value=(
                 True, json.dumps({"selected_skills": [], "prompt": (
@@ -129,10 +140,10 @@ class Batch1Tests(unittest.TestCase):
         request_error = urllib.error.HTTPError("http://127.0.0.1", 429, "quota", {}, Mock())
         opener.open.side_effect = request_error
         with temp_directory() as tmp:
-            path = Path(tmp) / "projects.json"
-            path.write_text(json.dumps({"projects": [{"id": "P-FAIL", "name": "Fixture", "goal": "Use template"}]}),
-                            encoding="utf-8")
-            with patch_server_multiple(PROJECTS_JSON=path, load_local_skills=lambda: [], load_all_attachments=lambda: []), \
+            with store_fixtures.isolated_store(Path(tmp) / "store"):
+                store_fixtures.seed(projects={"projects": [{"id": "P-FAIL", "name": "Fixture", "goal": "Use template"}]})
+            with store_fixtures.isolated_store(Path(tmp) / "store"), \
+                    patch_server_multiple(load_local_skills=lambda: [], load_all_attachments=lambda: []), \
                     patch.object(llm_service, "TEST_MODE", False), patch.multiple(
                         onboarding, TEST_MODE=False, credential_names=lambda: ["Gemini"],
                         credential=lambda _: "fixture", provider_opener=Mock(return_value=opener),
@@ -140,7 +151,7 @@ class Batch1Tests(unittest.TestCase):
                     ):
                 handler = Mock()
                 server.WorkbenchHandler.handle_generate_prompt(handler, {
-                    "project_id": "P-FAIL", "agents": ["Codex"], "online": True, "channel": "direct_chat",
+                    "project_id": "P-FAIL", "agents": ["Codex"], "online": True, "channel": "orca",
                 })
         opener.open.assert_called_once()
         request_error.fp.read.assert_not_called()
@@ -163,6 +174,8 @@ class Batch1Tests(unittest.TestCase):
             path = Path(tmp)
             profile = path / "USER_PROFILE.md"
             profile.write_text("PROFILE_SENTINEL", encoding="utf-8")
+            with store_fixtures.isolated_store(path / "store"):
+                store_fixtures.seed(projects={"projects": [project]})
             routing = path / "routing.json"
             routing.write_text(json.dumps({"_roles": {"mixed": "混合规则", "ignored": "无关规则",
                                                      "single": "单助手规则", "disabled": "禁用规则"},
@@ -172,9 +185,11 @@ class Batch1Tests(unittest.TestCase):
                                            "ignored": {"agent": "Cursor", "instruction": "CURSOR_SENTINEL"},
                                            "disabled": {"agent": "Codex", "instruction": "DISABLED_SENTINEL"}}),
                                encoding="utf-8")
-            with patch_server_multiple(USER_PROFILE_MD=profile, load_json=lambda _: {"projects": [project]},
+            with store_fixtures.isolated_store(path / "store"), \
+                 patch_server_multiple(USER_PROFILE_MD=profile,
                                 load_local_skills=lambda: [{"name": "unrelated", "description": "oceanography"}],
-                                load_all_attachments=lambda: []), patch.object(onboarding, "ROUTING", routing), \
+                                load_all_attachments=lambda: []), \
+                 patch.object(onboarding, "ROUTING", routing), \
                  patch.object(mcp_bindings, "binding_status", return_value=[
                      {"agent": "Claude", "installed": True}
                  ]) as probe, patch_server("call_llm_with_meta", return_value=(
@@ -217,12 +232,12 @@ class Batch1Tests(unittest.TestCase):
                 model.return_value = (False, "offline", "")
                 with patch_server("channel_blocked_skills", return_value={"blocked"}):
                     server.WorkbenchHandler.handle_generate_prompt(handler, {
-                        **base, "channel": "direct_chat", "agents": ["Codex"],
+                        **base, "channel": "orca", "agents": ["Codex"],
                         "selected_skills": ["manual-only", "BLOCKED"],
                     })
                 response = handler.send_json.call_args.args[1]
-                self.assertEqual(response["matched_skills"], ["manual-only"])
-                self.assertIn("回执｜卡片ID：P-TEST", response["prompt"])
+                self.assertEqual(response["matched_skills"], ["manual-only", "orchestration"])
+                self.assertNotIn("固定格式回执模板", response["prompt"])
                 self.assertTrue(response["notice"])
 
     def test_prompt_accepts_windows_slashes_and_skill_terms_in_task_prose(self):
@@ -242,7 +257,8 @@ class Batch1Tests(unittest.TestCase):
             f"一、核心目标\n- {normalized_step}\n"
             "二、必要背景与资料\n- 工作区 C:/workspace\n- 原件 D:/资料/notes.md"
         )
-        with patch_server_multiple(load_json=lambda _: {"projects": [project]}, load_local_skills=lambda: [],
+        with patch("store.Store.get_card_workspace", return_value=project), \
+             patch_server_multiple(load_local_skills=lambda: [],
                             load_all_attachments=lambda: [attachment], dispatch_mcp_installed=lambda _: False), \
              patch_server("call_llm_with_meta") as model:
             args = {"project_id": "P-PATH", "agents": ["Codex"], "online": True, "channel": "local_cli",

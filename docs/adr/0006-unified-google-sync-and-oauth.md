@@ -1,5 +1,7 @@
 # 6. Unified Google sync, non-destructive merge, and opt-in Drive attachments
 
+> v2 (2026-12): Superseded by ADR-0021.
+
 Status: superseded by ADR-0008
 
 Move Google Calendar, Tasks, and Drive access onto one open-source runtime,

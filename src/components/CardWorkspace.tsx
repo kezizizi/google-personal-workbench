@@ -1,21 +1,18 @@
 import { useCardGraph } from "@/hooks/useCardGraph";
 import type { AttachmentCandidate } from "@/lib/apiTypes";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Activity, AlertTriangle, Check, FileText, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Activity, Check, ClipboardCheck, FileText, ListTree, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type } from "lucide-react";
 import { api } from "@/lib/api";
-import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Overview, type Project, type Session, type Wave } from "@/lib/model";
+import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Overview, type Project } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
+import { CardActivity } from "./CardActivity";
+import { CardLinkedSchedules } from "./CalendarCardLinks";
 import { Dispatch } from "./Dispatch";
-import { WavePanel } from "./WavePanel";
 import { DispatchHistory } from "./DispatchHistory";
 import { updateDispatchDraft, useDispatchDraft } from "@/lib/dispatchDrafts";
-import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea } from "./ui/controls";
-import { Dialog, Tabs } from "./ui/overlays";
-import { useToast } from "./ui/toast";
+import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea, Dialog, Tabs, useToast } from "@/components/ui";
 import { Field, Notice, Status, useAction } from "./shared";
 import { DateTimeField } from "./BoardForms";
-
-const SessionTerminal = lazy(() => import("./SessionTerminal"));
 
 function uploadData(file: File) {
   if (file.size > 8 * 1024 * 1024) return Promise.reject(new Error("附件须在 8 MiB 以内。"));
@@ -29,11 +26,11 @@ function uploadData(file: File) {
 
 type Draft = {
   name: string; category: string; status: string; background: string; goal: string; completed: string;
-  blockers: string; workspace_dir: string; deadline_at: string; due_at: string; start_at: string; end_at: string; location: string;
+  completion_criteria: string; workspace_dir: string; deadline_at: string; due_at: string; start_at: string; end_at: string; location: string;
 };
 function draftFrom(card: Project): Draft {
   return { name: card.name, category: card.category, status: card.status, background: card.background || "", goal: card.goal || "",
-    completed: (card.completed || []).join("\n"), blockers: (card.blockers || []).join("\n"),
+    completed: (card.completed || []).join("\n"), completion_criteria: card.completion_criteria || "",
     workspace_dir: card.workspace_dir || "", deadline_at: card.deadline_at || "",
     due_at: card.linked_source?.due_at || "", start_at: card.linked_source?.due_at || "",
     end_at: card.linked_source?.end_at || "", location: card.linked_source?.location || "" };
@@ -41,19 +38,20 @@ function draftFrom(card: Project): Draft {
 const summary = [
   ["background", "背景", FileText],
   ["goal", "目标", Target],
+  ["completion_criteria", "完成标准", ClipboardCheck],
   ["completed", "进展", TrendingUp],
-  ["blockers", "卡点", AlertTriangle],
 ] as const;
 
 interface CardWorkspaceProps {
-  card: Project; overview: Overview; sessions: Session[]; waves: Wave[]; terminal?: Session;
+  card: Project; overview: Overview;
   selectedAssistantKeys?: string[];
   openDesk: (id: string, sessionId?: string) => void;
-  openTerminal: (session: Session | undefined) => void; dispatchFirst?: boolean; pinned: boolean; pinDisabled: boolean;
+  dispatchFirst?: boolean; pinned: boolean; pinDisabled: boolean;
+  calendarRevision?: number; openCalendarEntry?: (entryId: string) => void;
   onPin: (checked: boolean) => void; refresh: () => Promise<void>; refreshDispatch: () => Promise<void>; close: () => void;
 }
-export function CardWorkspace({ card, overview, sessions, waves, terminal, selectedAssistantKeys, openDesk, openTerminal, dispatchFirst, pinned, pinDisabled,
-  onPin, refresh, refreshDispatch, close }: CardWorkspaceProps) {
+export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk, dispatchFirst, pinned, pinDisabled,
+  calendarRevision, openCalendarEntry, onPin, refresh, refreshDispatch, close }: CardWorkspaceProps) {
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [workspaceError, setWorkspaceError] = useState("");
   const toast = useToast();
@@ -73,34 +71,28 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
   const [pickerQuery, setPickerQuery] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
   const [localPath, setLocalPath] = useState("");
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [saveNotice, setSaveNotice] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const values = { ...draft, ...edited };
-  const source = card.linked_source;
-  const google = overview.google_capabilities;
-  const deleteRemote = !!source && !source.local && !!google?.enabled && !!google.available &&
-    (source.kind === "task" ? google.tasks : source.kind === "event" && google.calendar);
-  const set = (key: keyof Draft, value: string) => setEdited(current => ({ ...current, [key]: value }));
-  const currentSession = terminal && (sessions.find(item => item.session_id === terminal.session_id) || terminal);
+  const source = card.linked_source?.local ? card.linked_source : undefined;
   const reloadDispatch = async () => { await Promise.all([refresh(), refreshDispatch()]); };
 
   useEffect(() => { setDraft(draftFrom(card)); }, [card]);
   useEffect(() => {
     if (dispatchFirst) setView("workspace");
   }, [dispatchFirst]);
-  useEffect(() => { if (currentSession) setView("workspace"); }, [currentSession?.session_id]);
 
   async function save(changes: Partial<Draft> = {}) {
     await waitForSave();
     const delta = { ...edited, ...changes };
     if (!Object.keys(delta).length) return;
     if (delta.name !== undefined && !delta.name.trim()) throw new Error("请输入行动卡标题。");
-    const { completed, blockers, ...fields } = delta;
+    const { completed, ...fields } = delta;
     await api.saveProject({ action: "update", id: card.id, ...fields,
       ...(completed !== undefined && { completed: lines(completed) }),
-      ...(blockers !== undefined && { blockers: lines(blockers) }),
     });
     await refresh();
     setEdited(current => Object.fromEntries(Object.entries(current).filter(([key, value]) => delta[key as keyof Draft] !== value)));
@@ -122,25 +114,16 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
     return !needle || `${row.filename} ${row.chat} ${row.sender}`.toLowerCase().includes(needle);
   });
 
-  const sourceFields: Record<string, string> = {
-    title: "标题", summary: "标题", background: "背景", goal: "目标", progress: "进展",
-    blockers: "卡点", due: "计划日期", start: "开始时间", end: "结束时间", location: "地点", status: "完成状态",
-  };
-  const sourceValue = (value: string | string[], field: string) => {
-    if (field === "status" && typeof value === "string") {
-      return ({ needsAction: "未完成", completed: "已完成", ...cardStates })[value] || "未知状态";
-    }
-    return (Array.isArray(value) ? value.join(" / ") : value) || "空";
-  };
-  const conflicts = Object.entries(card.linked_source?.write_conflicts || {});
 
-  return <article className="paper-panel grid gap-5 sm:p-8" aria-label="行动卡编排">
+  const set = (key: keyof Draft, value: string) => setEdited(current => ({ ...current, [key]: value }));
+
+  return <article className="surface-panel grid gap-5 sm:p-8" aria-label="行动卡编排">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <h1 className="break-words text-2xl font-semibold tracking-tight sm:text-3xl">{card.name}</h1>
+        <h1 className="break-words text-2xl font-bold">{card.name}</h1>
         <Status value={card.status} />
-        {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), card.linked_source?.end_at, overview.time_zone)}{card.linked_source?.location && ` · ${card.linked_source.location}`}</Badge>}
-        {pinned && <Badge tone="sage"><Pin className="size-3" />置顶聚焦</Badge>}
+        {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), source?.end_at, overview.time_zone)}{source?.location && ` · ${source.location}`}</Badge>}
+        {pinned && <Badge tone="success"><Pin className="size-3" />置顶聚焦</Badge>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <form className="flex min-w-0 items-center gap-2" onSubmit={event => {
@@ -156,7 +139,6 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
           <Input aria-label="记录进展" placeholder="输入进展，按回车保存" value={progress} onChange={event => setProgress(event.target.value)} />
           <Button type="submit" variant="secondary" disabled={action.busy || !progress.trim()}>记录</Button>
         </form>
-        <Button size="icon" variant="ghost" aria-label="返回聚焦流" onClick={close}><X className="size-5" /></Button>
       </div>
     </header>
     <div className="grid gap-3 sm:grid-cols-3">
@@ -171,10 +153,10 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
       </Select></Field>
     </div>
     <div className="grid gap-3 sm:grid-cols-3">
-      {source?.kind !== "task" || !source.local
+      {source?.kind !== "task"
         ? <DateTimeField label="行动卡截止日期" value={values.deadline_at} dateOnly onChange={value => set("deadline_at", value)} />
         : null}
-      {source?.kind === "task" && <DateTimeField label={source.local ? "待办日期" : "Google 计划日期"}
+      {source?.kind === "task" && <DateTimeField label="待办日期"
         value={values.due_at} dateOnly onChange={value => set("due_at", value)} />}
       {source?.kind === "event" && <>
         <DateTimeField label="活动开始" value={scheduleDateTime(values.start_at, overview.time_zone)}
@@ -185,15 +167,17 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
       </>}
     </div>
     <div className="grid gap-3.5 sm:grid-cols-2">{summary.map(([key, label, Icon]) => <Field key={key} label={label} icon={<Icon className="size-3.5 text-primary/80" />}>
-      <Textarea className="min-h-[152px] text-[15px]" rows={5} value={values[key]} onChange={event => set(key, event.target.value)} />
+      <Textarea className="min-h-[152px] text-base" rows={5} value={values[key]} onChange={event => set(key, event.target.value)} />
     </Field>)}</div>
+    <CardLinkedSchedules cardId={card.id} revision={calendarRevision ?? 0} zone={overview.time_zone}
+      openEntry={entryId => openCalendarEntry?.(entryId)} />
     <Tabs value={view} onChange={setView} items={[{ value: "graph", label: "行动图" }, { value: "workspace", label: "工作区" }]}>
       {view === "graph" ? <div className="grid gap-3">
         <ActionGraph graph={graph} agents={selectedAssistants} selected={selected}
           select={selected => updateDispatchDraft(card.id, { selected })} save={saveGraph} saving={saving} dispatch={() => setView("workspace")} />
         {graphError && <Notice error>{graphError}</Notice>}
       </div> : <div className="grid gap-3">
-    <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-3.5">
+    <div className="grid gap-2 rounded-md border border-hairline bg-secondary/70 p-3.5">
       <div className="flex flex-wrap items-end gap-2">
         <div className="min-w-[220px] flex-1">
           <Field label="执行目录" icon={<FolderOpen className="size-3.5 text-primary/80" />}>
@@ -232,13 +216,9 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
     </div>
     <Dispatch card={{ ...card, workspace_dir: values.workspace_dir }} graph={graph} selected={selected} agents={selectedAssistants}
       initialAdapters={overview.dispatch_adapters} modelConfigured={overview.model_configured} localSkills={overview.skills}
-      beforeDispatch={beforeDispatch} openTerminal={session => openDesk(card.id, session.session_id)} reload={reloadDispatch} />
+      beforeDispatch={beforeDispatch} openSession={session => openDesk(card.id, session.session_id)} reload={reloadDispatch} />
     <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => openDesk(card.id)}>打开派单工作台</Button>
     <DispatchHistory projectId={card.id} />
-    {currentSession && <><div className="flex justify-end"><Button variant="ghost" size="sm" onClick={() => openTerminal(undefined)}>收起终端</Button></div>
-      <Suspense fallback={<Notice>正在载入终端…</Notice>}><SessionTerminal key={currentSession.session_id} session={currentSession} projectId={card.id} reload={reloadDispatch} /></Suspense></>}
-    <WavePanel card={card} agents={selectedAssistants} waves={waves.filter(wave => wave.project_id === card.id)} sessions={sessions}
-      setTerminal={openTerminal} reload={reloadDispatch} beforeDispatch={beforeDispatch} selected={selected} />
       </div>}
     </Tabs>
     <Separator />
@@ -247,25 +227,29 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
         <History className="size-4" />进展记录 {card.completed?.length || 0} 条
       </Button>
       <Button variant="secondary" size="sm" aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(!attachmentsOpen)}>
-        <Paperclip className="size-4" />参考原件 {Math.max(card.attachments?.length || 0, card.attachment_bindings?.length || 0)} 份
+        <Paperclip className="size-4" />参考原件 {card.attachments?.length || 0} 份
+      </Button>
+      <Button variant="secondary" size="sm" aria-expanded={activityOpen} onClick={() => setActivityOpen(!activityOpen)}>
+        <ListTree className="size-4" />动态
       </Button>
       <Switch checked={pinned} disabled={!pinned && pinDisabled} onCheckedChange={onPin} label="置顶焦点" />
       {!pinned && pinDisabled && <span className="text-xs text-muted-foreground">最多置顶 3 张</span>}
     </div>
-    {progressOpen && <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary/80 p-4 text-sm">
+    {progressOpen && <div className="grid gap-2 rounded-md border border-hairline bg-secondary/80 p-4 text-sm">
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold text-foreground">历史进展记录</span>
         <span className="text-xs text-muted-foreground">共 {card.completed?.length || 0} 条</span>
       </div>
-      {!card.completed?.length ? <p className="text-xs text-slate">暂无进展记录，可在右上角输入框快速追加。</p> :
+      {!card.completed?.length ? <p className="text-xs text-ink-secondary">暂无进展记录，可在右上角输入框快速追加。</p> :
         <ol className="grid gap-2">
-          {card.completed.map((entry, idx) => <li key={idx} className="flex items-start gap-2.5 rounded-input border border-[var(--border-hairline)] bg-card px-3 py-2 text-sm leading-relaxed shadow-paper">
-            <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-pill bg-accent text-[11px] font-semibold tabular-nums text-accent-foreground">{idx + 1}</span>
+          {card.completed.map((entry, idx) => <li key={idx} className="flex items-start gap-2.5 rounded-md border border-hairline bg-card px-3 py-2 text-sm leading-relaxed">
+            <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-semibold tabular-nums text-accent-foreground">{idx + 1}</span>
             <span className="min-w-0 flex-1 break-words text-foreground">{entry}</span>
           </li>)}
         </ol>}
     </div>}
-    {attachmentsOpen && <div className="grid gap-3 rounded-node bg-secondary p-4">
+    {activityOpen && <CardActivity cardId={card.id} revision={(calendarRevision ?? 0) + (card.completed?.length ?? 0)} />}
+    {attachmentsOpen && <div className="grid gap-3 rounded-md bg-secondary p-4">
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => fileInput.current?.click()}><Plus className="size-4" />上传附件</Button>
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
@@ -294,50 +278,9 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
       {card.attachments?.map(path => <Button key={path} size="sm" variant="ghost" className="h-auto justify-start whitespace-normal break-all text-left" onClick={() => void action.run(async () => {
         await api.openPath({ path });
       })}>{path}</Button>)}
-      {!!card.attachment_bindings?.length && <ul className="grid gap-1 text-sm">
-        {card.attachment_bindings.map(file => <li key={file.file_id}>
-          <a className="font-medium text-primary underline" target="_blank" rel="noreferrer"
-            href={`https://drive.google.com/open?id=${encodeURIComponent(file.file_id)}`}>{file.name}</a>
-        </li>)}
-      </ul>}
     </div>}
-    {(card.linked_source?.source_deleted || card.linked_source?.calendar_event_deleted) && <Notice>Google 来源已删除，行动卡已保留。</Notice>}
-    {card.linked_source?.write_error && <Notice error>Google 写入失败 · {card.linked_source.write_error}</Notice>}
-    {!!Object.keys(card.linked_source?.pending_fields || {}).length && !conflicts.length && !card.linked_source?.write_error &&
-      <Notice>改动已保存到工作台，等待 Google 确认。</Notice>}
-    {conflicts.map(([field, conflict]) => <section className="grid gap-2 rounded-node border p-3 text-sm" key={field}>
-      <strong>{conflict.reason === "shared_notes" ? "共享活动的参与者可能看到这段内容" : `${sourceFields[field] || field}存在同步冲突`}</strong>
-      <div>工作台 · {sourceValue(conflict.workbench, field)}</div>
-      <div>Google · {sourceValue(conflict.google, field)}</div>
-      <div className="flex flex-wrap gap-2">
-        {(["google", "workbench"] as const).map(choice => <Button type="button" size="sm" variant="secondary"
-          disabled={action.busy} key={choice} onClick={() => void action.run(async () => {
-            await api.resolveSourceConflict({ id: card.id, field, conflict, choice });
-            await refresh();
-          }, "conflict")}>{action.operation === "conflict" ? "正在处理…" : choice === "google" ? "保留 Google" : conflict.reason === "shared_notes" ? "确认写入共享活动" : "保留工作台"}</Button>)}
-      </div>
-    </section>)}
-    {Object.entries(card.drive_conflicts || {}).map(([field, conflict]) => <section className="grid gap-2 rounded-node border p-3 text-sm" key={field}>
-      <strong>Drive 同步冲突 · {sourceFields[field] || field}</strong>
-      <pre className="max-h-40 overflow-auto whitespace-pre-wrap">{JSON.stringify({
-        工作台: field === "status" && typeof conflict.workbench === "string" ? sourceValue(conflict.workbench, field) : conflict.workbench,
-        Drive: field === "status" && typeof conflict.google === "string" ? sourceValue(conflict.google, field) : conflict.google,
-      }, null, 2)}</pre>
-      <div className="flex flex-wrap gap-2">
-        {(["google", "workbench"] as const).map(choice => <Button type="button" size="sm" variant="secondary"
-          disabled={action.busy} key={choice} onClick={() => void action.run(async () => {
-            await api.resolveSourceConflict({ id: card.id, field, conflict, choice, channel: "drive" });
-            await refresh();
-          }, "conflict")}>{action.operation === "conflict" ? "正在处理…" : choice === "google" ? "保留 Drive" : "保留工作台"}</Button>)}
-      </div>
-    </section>)}
     {(action.error || saveNotice) && <Notice error={!!action.error}>{action.error || saveNotice}</Notice>}
     <footer className="flex flex-wrap items-center justify-end gap-2">
-      {card.linked_source && <Button variant="ghost" disabled={action.busy} onClick={() => void action.run(async () => {
-        await api.saveProject({ action: "unlink_source", id: card.id });
-        await refresh();
-        close();
-      })}>取消上板</Button>}
       <Button variant="ghost" disabled={action.busy} onClick={() => setDeleteConfirm(true)}>删除行动卡</Button>
       <Button variant="secondary" disabled={action.busy || !Object.keys(edited).length} onClick={() => void action.run(() => save(), "save")}>
         {action.operation === "save" ? "保存中…" : "保存修改"}
@@ -347,23 +290,21 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
       </Button>
     </footer>
     {deleteConfirm && <Dialog title="删除行动卡" onClose={() => setDeleteConfirm(false)}>
-      <p className="mb-4 text-sm text-slate">确认删除「{card.name}」？{deleteRemote && "对应的 Google 日程或待办也会删除。"}</p>
+      <p className="mb-4 text-sm text-ink-secondary">确认删除「{card.name}」？</p>
       {action.error && <Notice error>{action.error}</Notice>}
       <div className="mt-3 flex justify-end gap-2"><Button variant="ghost" onClick={() => setDeleteConfirm(false)}>取消</Button>
         <Button disabled={action.busy} onClick={() => void action.run(async () => {
-          await api.saveProject({ action: "delete", id: card.id, ...(deleteRemote && source ? {
-            delete_google_source: true, google_source: [source.kind, source.item_id, source.container_id],
-          } : { force_local_only: true }) });
+          await api.saveProject({ action: "delete", id: card.id });
           await refresh();
           close();
         }, "delete")}>{action.operation === "delete" ? "删除中…" : "确认删除"}</Button></div>
     </Dialog>}
     {pickerOpen && <Dialog title="从微信原件中选择" onClose={() => setPickerOpen(false)} wide>
-      <p className="mb-3 text-xs text-slate">这些是微信采集时登记过的文件，仍留在微信自己的目录里，工作台只记住路径。勾选后加入本卡的「参考原件」。</p>
+      <p className="mb-3 text-xs text-ink-secondary">这些是微信采集时登记过的文件，仍留在微信自己的目录里，工作台只记住路径。勾选后加入本卡的「参考原件」。</p>
       <Input className="mb-3" placeholder="搜索文件名、会话或发送人" aria-label="搜索微信原件" value={pickerQuery} onChange={event => setPickerQuery(event.target.value)} />
-      {!candidates ? <p className="text-sm text-slate">读取中…</p> : !visibleCandidates.length ? <p className="text-sm text-slate">没有登记过的原件。先在「消息来源」里跑一次微信采集。</p> :
+      {!candidates ? <p className="text-sm text-ink-secondary">读取中…</p> : !visibleCandidates.length ? <p className="text-sm text-ink-secondary">没有登记过的原件。先在「消息来源」里跑一次微信采集。</p> :
         <div className="grid max-h-80 gap-1 overflow-auto">
-          {visibleCandidates.map(row => <label key={row.local_path} className="flex items-start gap-3 rounded-input border border-[var(--border-hairline)] bg-card px-3 py-2">
+          {visibleCandidates.map(row => <label key={row.local_path} className="flex items-start gap-3 rounded-md border border-hairline bg-card px-3 py-2">
             <span className="pt-0.5"><Checkbox checked={picked.has(row.local_path)} label={row.filename} onChange={next => setPicked(previous => {
               const copy = new Set(previous);
               if (next) copy.add(row.local_path); else copy.delete(row.local_path);
@@ -374,8 +315,8 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
               <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <span>{row.chat}{row.sender ? ` · ${row.sender}` : ""}{row.time ? ` · ${row.time}` : ""}</span>
                 {row.size_bytes != null && <span className="tabular-nums">{Math.max(1, Math.round(row.size_bytes / 1024))} KB</span>}
-                {!row.exists && <Badge tone="clay">文件已不在本机</Badge>}
-                {!!row.bound_cards.length && <Badge tone="sage">已挂 {row.bound_cards.length} 张卡</Badge>}
+                {!row.exists && <Badge tone="danger">文件已不在本机</Badge>}
+                {!!row.bound_cards.length && <Badge tone="success">已挂 {row.bound_cards.length} 张卡</Badge>}
               </span>
             </span>
           </label>)}

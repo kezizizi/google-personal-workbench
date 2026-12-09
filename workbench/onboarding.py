@@ -2,12 +2,9 @@
 import argparse
 import base64
 import ctypes
-import datetime as dt
 import hashlib
 import http.client
 import json
-import logging
-import math
 import os
 import re
 import shutil
@@ -26,13 +23,8 @@ from agent_catalog import (
 )
 from config import (
     BASE_DIR,
-    CALENDARS,
-    TASK_LISTS,
     DATA_DIR,
-    DRIVE_ENABLED,
-    GOOGLE_ENABLED,
     WORKBENCH_CONFIG,
-    GOOGLE_KERNEL_CONFIG,
     INSTALL_DIR,
     PORT,
     PACKAGED_INSTALL,
@@ -54,6 +46,7 @@ from onboarding_preferences import (
     routing_for,
     save_step,
 )
+import workbench_runtime
 
 CONFIG = DATA_DIR / "config"
 SETTINGS = CONFIG / "onboarding.json"
@@ -85,12 +78,13 @@ AI = {
     "Grok": ("https://api.x.ai/v1/models", "Authorization"),
     "Ollama": ("http://127.0.0.1:11434/api/tags", ""),
     "LM Studio": ("http://127.0.0.1:1234/v1/models", "Authorization"),
-    **dict.fromkeys(("Codex CLI", "Claude Code", "Antigravity", "Gemini CLI", "Cursor",
-                     "Windsurf", "Trae", "OpenCode", "Cline/Roo"), ("", "")),
 }
+# 本机执行助手的凭据条目与 Agent Catalog 同源：它们不用 API 密钥，只标记本机客户端。
+# Claude/DeepSeek 同时也是模型服务，已有条目保留其接口地址。
+AI.update({key: AI.get(key, ("", "")) for key in SELECTABLE_ASSISTANTS})
 ROLES = {"code": "工程实现", "writing": "文案与统筹", "research": "检索与取证",
          "organize": "整理与批处理", "review": "审校与第二意见"}
-PRESET = dict(zip(ROLES, ("Codex CLI", "Claude", "Gemini", "DeepSeek", "ChatGPT")))
+PRESET = dict(zip(ROLES, ("Codex CLI", "Claude", "Antigravity", "DeepSeek", "Claude")))
 CHAT_ENDPOINTS = {
     "ChatGPT": "https://api.openai.com/v1/chat/completions",
     "OpenAI 兼容": "https://api.openai.com/v1/chat/completions",
@@ -105,9 +99,6 @@ CHAT_ENDPOINTS = {
     "Ollama": "http://127.0.0.1:11434/v1/chat/completions",
 }
 LOCK = threading.RLock()
-GOOGLE_PREFERENCE_KEYS = ("drive_upload_attachments", "drive_attachment_max_mb", "drive_card_sync",
-                          "skip_delete_remote_confirm", "google_source_category_map",
-                          "google_enabled", "drive_enabled")
 
 
 class Blob(ctypes.Structure):
@@ -133,9 +124,7 @@ def dpapi(raw, decrypt=False):
 def settings(*, include_env=True):
     with bounded_lock(LOCK):
         defaults = {"brief_mode": "daily", "brief_time": "09:00", "owner_name": "",
-                    "message_source": "manual",
-                    "drive_upload_attachments": False, "drive_attachment_max_mb": 10, "drive_card_sync": False,
-                    "skip_delete_remote_confirm": False, "google_source_category_map": {}}
+                    "message_source": "manual"}
         if SETTINGS.exists():
             value = load_json(SETTINGS)
         else:
@@ -144,9 +133,8 @@ def settings(*, include_env=True):
         for key in ("brief_mode", "brief_time", "owner_name", "time_zone"):
             if key not in value:
                 result[key] = WORKBENCH_CONFIG.get(key, "auto" if key == "time_zone" else "")
-        result["google_enabled"] = GOOGLE_ENABLED
-        result["drive_enabled"] = DRIVE_ENABLED
         result.pop("orca", None)  # Retire the setting when reading older profiles.
+        result.pop("wechat_automation", None)  # Retire auto-apply setting (ADR-0024).
         configured_owner = os.environ.get("WORKBENCH_OWNER", "").strip() if include_env else ""
         saved_owner = result["owner_name"]
         result["owner_name"] = configured_owner or (
@@ -157,23 +145,7 @@ def settings(*, include_env=True):
             result["brief_mode"] = "daily"
         if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", str(result.get("brief_time") or "")):
             result["brief_time"] = "09:00"
-        for key in ("drive_upload_attachments", "skip_delete_remote_confirm", "drive_card_sync"):
-            result[key] = result[key] is True
-        limit = result["drive_attachment_max_mb"]
-        result["drive_attachment_max_mb"] = attachment_limit(limit) if valid_attachment_limit(limit) else 10
-        mapping = result["google_source_category_map"]
-        result["google_source_category_map"] = (
-            {key: value for key, value in mapping.items() if isinstance(value, str)}
-            if isinstance(mapping, dict) else {})
         return result
-
-
-def valid_attachment_limit(value):
-    return type(value) in {int, float} and (type(value) is int or math.isfinite(value))
-
-
-def attachment_limit(value):
-    return min(100, max(1, value))
 
 
 def update_settings(**changes):
@@ -459,9 +431,7 @@ def wechat_filter_config():
         doc = {}
     dyn_groups = doc.get("dynamic_groups") if isinstance(doc.get("dynamic_groups"), dict) else {}
     dyn_ctx = doc.get("dynamic_context") if isinstance(doc.get("dynamic_context"), dict) else {}
-    from wechat_drive import archive_folder
     from wechat_rules import effective_rules
-    folder = archive_folder(doc)
     if isinstance(doc.get("sources"), dict):
         sources = {"groups": doc["sources"].get("groups", True) is True,
                    "private": doc["sources"].get("private", True) is True}
@@ -477,8 +447,6 @@ def wechat_filter_config():
         "exclude_group_keywords": _parse_csv_list(dyn_groups.get("exclude_group_keywords")),
         "sessions": _parse_csv_list(doc.get("sessions")),
         "dynamic_only": doc.get("dynamic_only") is True,
-        "drive_archive_enabled": doc.get("drive_archive_enabled") is True,
-        "drive_archive_folder": folder,
         "session_rules": doc.get("session_rules", {}),
         "legacy_archive_names": [row["chat"] for row in doc.get("isolated_sessions", [])
                                  if isinstance(row, dict) and isinstance(row.get("chat"), str)],
@@ -601,8 +569,6 @@ def save_wechat_filters(body, cli_path=None, schedule=None):
         doc["sessions"] = _parse_csv_list(body.get("sessions"))
     if "dynamic_only" in body:
         doc["dynamic_only"] = body["dynamic_only"] is True
-    if "drive_archive_enabled" in body:
-        doc["drive_archive_enabled"] = body["drive_archive_enabled"] is True
     if "session_rules" in body:
         from config import wechat_session_rules
         doc["session_rules"] = wechat_session_rules(body["session_rules"])
@@ -618,32 +584,6 @@ def save_wechat_filters(body, cli_path=None, schedule=None):
     doc["dynamic_groups"] = dyn_groups
     doc["dynamic_context"] = dyn_ctx
     atomic_write_json(cfg_path, doc)
-
-
-def ensure_drive_layout():
-    """Create the standard Personal_Workbench tree once Drive is connected."""
-    if not GOOGLE_KERNEL_CONFIG.get("enabled") or not GOOGLE_KERNEL_CONFIG.get("drive", {}).get("enabled"):
-        return {"ok": False, "reason": "drive_disabled"}
-    try:
-        import drive_layout
-        return drive_layout.ensure_layout()
-    except Exception as exc:  # noqa: BLE001 - 连接成功但目录没建好时仍要让用户进得去
-        logging.getLogger(__name__).warning("Drive layout setup failed: %s", exc)
-        return {"ok": False, "reason": "layout_failed"}
-
-
-def configure_wechat_drive(body=None):
-    """Point the WeChat archive at the standard Drive location for this installation."""
-    from wechat_drive import resolve_archive_folder
-
-    path = wechat_config_path()
-    document = load_json(path) if path.is_file() else {}
-    folder = resolve_archive_folder(document)
-    folders = dict(document.get("drive_folders") or document.get("drive_ids") or {})
-    folders["root"] = folder["root"]
-    folders["wechat_inbox"] = folder["id"]
-    atomic_write_json(path, {**document, "drive_folders": folders})
-    return folder
 
 
 def _wechat_cli_env():
@@ -775,33 +715,7 @@ def install_skill(target_root="", overwrite=False):
     return {"state": "ready", "message": "工作台技能已覆盖升级" if overwrite else "工作台技能已安装", "target": str(target)}
 
 
-def google_containers(preferences=None, *, cached_only=False):
-    from google_oauth import available, list_calendars, list_tasklists
-
-    calendar_on, tasks_on = available("calendar"), available("tasks")
-    if not (calendar_on or tasks_on):
-        return {"calendars": [dict(row) for row in CALENDARS],
-                "tasklists": [{"id": ident, "title": name} for name, ident in TASK_LISTS.items()]}
-
-    choices = (settings() if preferences is None else preferences).get("google") or {}
-
-    def inventory(read, fallback):
-        try:
-            rows = read(cached_only=cached_only)
-        except (OSError, ValueError, KeyError):
-            rows = read(cached_only=True)
-        return rows or fallback
-
-    calendar_id, tasklist_id = choices.get("calendar"), choices.get("tasks")
-    calendars = inventory(list_calendars, [{"id": calendar_id, "name": "Personal Workbench",
-                                            "color": "#0284C7"}] if calendar_id else []) if calendar_on else []
-    tasklists = inventory(list_tasklists, [{"id": tasklist_id, "title": "首选清单"}] if tasklist_id else []) if tasks_on else []
-    return {"calendars": calendars, "tasklists": tasklists,
-            "default_calendar_id": calendar_id, "preferred_tasklist_id": tasklist_id}
-
-
 def status():
-    from google_oauth import bundle_token_status, linked
     from llm_service import effective_model_label
 
     with LOCK:
@@ -809,15 +723,17 @@ def status():
         routing = load_json(ROUTING) if ROUTING.exists() else {}
         preferences = settings()
         result = {
-            "settings": preferences, "catalog": {k: bool(v[0]) for k, v in AI.items()},
+            "settings": {key: value for key, value in preferences.items() if key not in {
+                "google_enabled", "drive_enabled", "google", "drive_upload_attachments",
+                "drive_attachment_max_mb", "skip_delete_remote_confirm", "google_source_category_map",
+                "drive_card_sync", "schedule_mode",
+            }}, "catalog": {k: bool(v[0]) for k, v in AI.items()},
             "assistants_catalog": SELECTABLE_ASSISTANTS,
             "agent_aliases": assistant_to_agent_map(),
             "model_label": effective_model_label(),
-            "google_linked": linked(preferences, credentials),
-            "google_has_client": "google:bundle" in credentials and bundle_token_status()["has_client_creds"],
             "time_zone": getattr(effective_time_zone(preferences), "key", None),
             "roles": ROLES, "preset": PRESET, "routing": routing,
-            "keys": list(credentials), "wechat_available": bool(discover_wechat()),
+            "keys": [key for key in credentials if key != "google:bundle"], "wechat_available": bool(discover_wechat()),
             "wechat_filters": wechat_filter_config(),
             "wechat_schedule": wechat_schedule_config(),
             "wechat_last_schedule": preferences.get("wechat_last_schedule"),
@@ -825,8 +741,6 @@ def status():
             "data": str(DATA_DIR), "python": ".".join(map(str, sys.version_info[:3])), "port": PORT,
             "proxy": bool(urllib.request.getproxies()),
         }
-    result.update({key: preferences[key] for key in GOOGLE_PREFERENCE_KEYS},
-                  google_containers=google_containers(preferences))
     return result
 
 
@@ -844,8 +758,7 @@ def collect_wechat(*, hours=None, since_last=False, no_advance=False,
         collector.configure_paths(WECHAT_DIR)
         return collector.capture_collection(argparse.Namespace(
             config=cfg_path, cli_path=cli_path, hours=hours, since_last=since_last,
-            no_upload=not DRIVE_ENABLED, no_advance=no_advance,
-            public_drive=True,
+            no_advance=no_advance,
         ))
 
     try:
@@ -921,17 +834,14 @@ def _report_scheduled_wechat(now, slot, result):
 def start_wechat_schedule(follow_up):
     def run():
         from config import LOGGER
-        sleep = threading.Event().wait
-        while True:
-            try:
-                code = run_scheduled_wechat(dt.datetime.now(), follow_up)
-                if code is not None:
-                    LOGGER.info("Scheduled WeChat collection completed with status %s", code)
-            except Exception as exc:
-                LOGGER.warning("Scheduled WeChat pipeline failed: %s", type(exc).__name__)
-            # Fixed-time slots are minute-precise; a 120-second poll can skip
-            # the whole minute, so check three times per minute instead.
-            sleep(20)
+        try:
+            code = run_scheduled_wechat(workbench_runtime.clock().now(), follow_up)
+            if code is not None:
+                LOGGER.info("Scheduled WeChat collection completed with status %s", code)
+        except Exception as exc:
+            LOGGER.warning("Scheduled WeChat pipeline failed: %s", type(exc).__name__)
 
     if not TEST_MODE:
-        threading.Thread(target=run, name="wechat-schedule", daemon=True).start()
+        # Fixed-time slots are minute-precise; a 120-second poll can skip
+        # the whole minute, so check three times per minute instead.
+        workbench_runtime.every("wechat-schedule", 20, run)

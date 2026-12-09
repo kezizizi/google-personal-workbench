@@ -3,9 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Send, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Adapters, Agent, Graph, LocalSkill, Project, Session } from "@/lib/model";
-import { Badge, Button, Checkbox, Input, Select, Switch } from "./ui/controls";
-import { Tooltip } from "./ui/overlays";
-import { useToast } from "./ui/toast";
+import { Badge, Button, Checkbox, Input, Select, Switch, Tooltip, useToast } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 import { DispatchSkillField } from "./DispatchSkillField";
 import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
@@ -18,10 +16,10 @@ const orcaPath = (path: string) => {
   return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
 };
 
-export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTerminal, reload, initialAdapters, modelConfigured, localSkills = [] }: {
+export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSession, reload, initialAdapters, modelConfigured, localSkills = [] }: {
   card: Project; graph: Graph; selected: string[]; agents: Agent[]; initialAdapters?: Adapters;
   modelConfigured?: boolean; localSkills?: LocalSkill[];
-  beforeDispatch: () => Promise<void>; openTerminal: (session: Session) => void; reload: () => Promise<void>;
+  beforeDispatch: () => Promise<void>; openSession: (session: Session) => void; reload: () => Promise<void>;
 }) {
   const draft = useDispatchDraft(card.id);
   const { recipients, options, channel, objective, prompt, promptScope, promptMeta, manualSkills,
@@ -66,7 +64,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
   const leadAgent = targets.some(agent => agent.name === lead) ? lead : recipients[0];
   const modelTargets = orca ? targets.filter(target => target.name === leadAgent) : targets;
   const { statuses, loading: statusLoading } = useAssistantStatus(
-    channel === "direct_chat" ? [] : modelTargets.map(target => target.name), orca ? "orca" : undefined);
+    modelTargets.map(target => target.name), orca ? "orca" : undefined);
   const scope = selected.map(id => graph.nodes.find(node => node.id === id)?.text).filter(Boolean);
   const scopeKey = JSON.stringify([recipients, channel, plan, online, objective, selected, leadAgent, manualSkills, options, isolate,
     orca ? orcaDirectory : card.workspace_dir, card.attachments, card.name, card.goal, card.background, card.status, card.completed, card.blockers,
@@ -77,9 +75,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     channel, objective: objective.trim(), selected_node_ids: selected, plan_mode: plan });
   const choose = (name: string, choice: { model?: string; effort?: string }) =>
     update({ options: { ...options, [name]: { ...options[name], ...choice } } });
-  const canChooseModel = (target: Agent) => orca || (target.structured_chat
-    ? target.structured_model_supported === true
-    : target.pty_model_supported !== false);
+  const canChooseModel = (target: Agent) => orca || target.structured_model_supported === true;
   const modelOptions = (target: Agent) => {
     // An assistant that reports its own capability list is the authority for it.
     // Until that list arrives (or when the provider reports nothing) the choice
@@ -142,30 +138,30 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     });
   }
 
-  function send(session: boolean) {
+  function send() {
+    const session = !orca;
     if (!prompt.trim()) return generate();
     if (draft.error) updateDispatchDraft(card.id, { error: undefined });
     setNotice("");
     if (!validate()) return;
-    if (session || orca) {
-      const invalidOptions = modelTargets.find(target => {
-        const { badModel, badEffort } = modelOptions(target);
-        return badModel || badEffort;
-      });
-      if (invalidOptions) {
-        setNotice(`${invalidOptions.name} 的模型或推理强度已不可用，请重新选择。`);
-        return;
-      }
+    const invalidOptions = modelTargets.find(target => {
+      const { badModel, badEffort } = modelOptions(target);
+      return badModel || badEffort;
+    });
+    if (invalidOptions) {
+      setNotice(`${invalidOptions.name} 的模型或推理强度已不可用，请重新选择。`);
+      return;
     }
     if (session) {
       if (!card.workspace_dir?.trim()) {
         setNotice("请先为卡片设置工作区目录。");
         return;
       }
-      const unavailable = targets.find(target => available(target.name, !!target.structured_chat) !== "available");
-      if (unavailable || targets.some(target => !target.structured_chat && (coordinating || !target.pty_command?.length))) {
-        setNotice(unavailable ? `${unavailable.name} 当前${availability[available(unavailable.name, !!unavailable.structured_chat)] || "不可用"}，请选择可用的助手。`
-          : coordinating ? "请选择支持卡内编排的助手。" : "此助手暂不支持卡内会话，可用「复制任务包」。");
+      const unavailable = targets.find(target => !target.structured_chat || available(target.name, true) !== "available");
+      if (unavailable) {
+        setNotice(unavailable.structured_chat
+          ? `${unavailable.name} 当前${availability[available(unavailable.name, true)] || "不可用"}，请选择可用的助手。`
+          : `${unavailable.name} 暂不支持卡内会话。`);
         return;
       }
     }
@@ -185,9 +181,8 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
           result = await api.createSession({ ...coordinated, request_id: dispatchRequest(coordinated).key });
         } else {
           const target = targets[0];
-          const conversation = Boolean(target.structured_chat);
           result = await api.createSession({
-            ...request, mode: conversation ? "headless" : "pty", conversation, plan_mode: plan,
+            ...request, mode: "headless", conversation: true, plan_mode: plan,
             ...launchOptions(target),
           });
         }
@@ -195,41 +190,21 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
           clearDispatchDraft(card.id);
           toast("已发给助手");
         }
-        openTerminal(result);
+        openSession(result);
         await reload();
         return;
       }
       const payload = { ...args(), prompt: finalPrompt, selected_node_texts: scope,
         selected_skills: [...new Set([...manualSkills, ...draft.matchedSkills])], generated_prompt: draft.generatedPrompt || "" };
-      if (orca) {
-        const launch = { ...payload, ...launchOptions(modelTargets[0]), orca_worktree: orcaWorkspace?.selector || "",
-          orca_focus: draft.orcaFocus ?? false };
-        const request = dispatchRequest(launch);
-        const result = await api.sendOrcaDispatch({ ...launch, client_key: request.key });
-        const { outcome, receipt } = result.orca_launch;
-        const kind = ({ structured: "聊天", terminal: "终端" } as Record<string, string>)[outcome.kind] || outcome.kind;
-        clearDispatchDraft(card.id);
-        setNotice(`Orca 已启动 ${result.agent} · ${kind} · ${outcome.handle}${receipt.detail ? ` · ${receipt.detail}` : ""}`);
-        toast("已发送到 Orca");
-        await reload();
-        return;
-      }
-      const request = dispatchRequest(payload);
-      if (!request.recorded) {
-        const result = await api.sendDispatch({ ...payload, client_key: request.key });
-        if (!result.ok) throw new Error(result.error || "派单未完成");
-        update({ dispatchRequest: { ...request, recorded: true } });
-      }
-      try {
-        await navigator.clipboard.writeText(finalPrompt);
-      } catch {
-        setNotice("任务包已保存到派单历史。剪贴板写入失败，可再点一次重试。");
-        await reload();
-        return;
-      }
+      const launch = { ...payload, ...launchOptions(modelTargets[0]), orca_worktree: orcaWorkspace?.selector || "",
+        orca_focus: draft.orcaFocus ?? false };
+      const request = dispatchRequest(launch);
+      const result = await api.sendOrcaDispatch({ ...launch, client_key: request.key });
+      const { outcome, receipt } = result.orca_launch;
+      const kind = ({ structured: "聊天", terminal: "终端" } as Record<string, string>)[outcome.kind] || outcome.kind;
       clearDispatchDraft(card.id);
-      setNotice("任务包已保存到派单历史并复制到剪贴板。");
-      toast("任务包已保存并复制");
+      setNotice(`Orca 已启动 ${result.agent} · ${kind} · ${outcome.handle}${receipt.detail ? ` · ${receipt.detail}` : ""}`);
+      toast("已发送到 Orca");
       await reload();
     }, session ? "session" : "send");
   }
@@ -242,27 +217,27 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     update({ dispatchRequest: request });
     return request;
   }
-  return <section id="dispatch-panel" className="grid scroll-m-3 gap-3 rounded-panel bg-secondary p-4" aria-label="派单工作区">
+  return <section id="dispatch-panel" className="grid scroll-m-3 gap-3 rounded-lg bg-secondary p-4" aria-label="派单工作区">
     <div className="flex flex-wrap items-center gap-2">
-      <Badge tone="sage">{selected.length ? `已选 ${selected.length} 步${scope.length === 1 ? ` · ${scope[0]}` : ""}` : "整卡派单"}</Badge>
+      <Badge tone="success">{selected.length ? `已选 ${selected.length} 步${scope.length === 1 ? ` · ${scope[0]}` : ""}` : "整卡派单"}</Badge>
       <details className="relative" ref={recipientPicker}>
-        <summary className="cursor-pointer rounded-input bg-card px-3 py-2 text-sm">
+        <summary className="cursor-pointer rounded-md bg-card px-3 py-2 text-sm">
           {recipients.length ? `已选 ${recipients.length} 位助手` : "选择执行助手"}
         </summary>
-        <div className="absolute z-10 mt-1 grid min-w-48 gap-2 rounded-node border border-input bg-card p-3 shadow-md">
+        <div className="absolute z-10 mt-1 grid min-w-48 gap-2 rounded-md border border-strong bg-card p-3 shadow-raised">
           {agents.map(item => <Checkbox key={item.id} checked={recipients.includes(item.name)}
             disabled={busy} label={orca ? item.name : `${item.name} · ${availability[available(item.name, !!item.structured_chat)] || "无法确认"}`}
             onChange={checked => update({ recipients: checked ? [...recipients, item.name] : recipients.filter(name => name !== item.name) })} />)}
         </div>
       </details>
       <Select aria-label="派单通道" value={channel} disabled={busy} onChange={event => update({ channel: event.target.value as DispatchDraft["channel"] })}>
-        <option value="local_cli">卡内会话</option><option value="direct_chat">复制任务包</option><option value="orca">发送到 Orca</option>
+        <option value="local_cli">卡内会话</option><option value="orca">发送到 Orca</option>
       </Select>
       <Tooltip label={coordinating ? "开启后编排助手先给出每项的执行计划，你确认后再启动执行助手" : "开启后助手先输出执行计划，待你确认后再改代码或文件"}>
-        <span className="text-xs text-slate"><Switch checked={planPreference} disabled={action.busy} onCheckedChange={checked => update({ planPreference: checked })} label="先出方案" /></span>
+        <span className="text-xs text-ink-secondary"><Switch checked={planPreference} disabled={action.busy} onCheckedChange={checked => update({ planPreference: checked })} label="先出方案" /></span>
       </Tooltip>
       <Tooltip label="开启后调用已配置的大模型润色派单指令，关闭则使用本地模板">
-        <span className="text-xs text-slate"><Switch checked={online} disabled={action.busy} onCheckedChange={checked => update({ onlinePreference: checked })} label="使用内置助手生成" /></span>
+        <span className="text-xs text-ink-secondary"><Switch checked={online} disabled={action.busy} onCheckedChange={checked => update({ onlinePreference: checked })} label="使用内置助手生成" /></span>
       </Tooltip>
     </div>
     {orca && <div className="flex flex-wrap items-center gap-2">
@@ -290,7 +265,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         onChange={checked => update({ orcaFocus: checked })} />
     </div>}
     {orca && orcaError && <Notice error>{orcaError}</Notice>}
-    {channel !== "direct_chat" && modelTargets.length > 0 && <ul className="grid gap-1.5 text-sm">
+    {modelTargets.length > 0 && <ul className="grid gap-1.5 text-sm">
       {modelTargets.map(target => {
         const { model, effort, efforts, models, badModel, badEffort } = modelOptions(target);
         return <li key={target.id} className="grid gap-1">
@@ -316,7 +291,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         {hasAssistantStatus(target.name) && <AssistantQuota status={statuses[target.name]} pending={statusLoading} />}
       </li>;})}
     </ul>}
-    {coordinating && <div className="grid gap-3 border-t border-input pt-3">
+    {coordinating && <div className="grid gap-3 border-t border-strong pt-3">
       <label className="grid gap-1 text-sm">编排助手
         <Select aria-label="编排助手" value={leadAgent} disabled={action.busy} onChange={event => update({ lead: event.target.value })}>
           {targets.map(target => <option key={target.id}>{target.name}</option>)}
@@ -342,19 +317,18 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         {controller ? "生成中…" : prompt ? "重新生成" : "生成指令"}
       </Button>
       {controller && <Button variant="secondary" onClick={() => cancelDispatchGeneration(card.id)}>取消生成</Button>}
-      <Button disabled={busy || (orca && (!orcaDirectory || !orcaOptions?.agents.includes(leadAgent)))} onClick={() => void send(channel === "local_cli")}>
-        {channel !== "direct_chat" && <Send className="size-4" />}
+      <Button disabled={busy || (orca && (!orcaDirectory || !orcaOptions?.agents.includes(leadAgent)))} onClick={() => void send()}>
+        <Send className="size-4" />
         {channel === "local_cli" ? (action.operation === "session" ? "发送中…" : "发给助手")
-          : orca ? (action.operation === "send" ? "发送中…" : "发送到 Orca")
-          : action.operation === "send" ? "准备中…" : "准备并复制任务包"}
+          : (action.operation === "send" ? "发送中…" : "发送到 Orca")}
       </Button>
     </div>
     {(prompt || promptScope) && <>
       <DispatchSkillField label="派单提示词" multiline skills={localSkills} value={prompt} disabled={busy}
         onChange={prompt => update({ prompt })} onSkill={(value, name) => selectSkill("prompt", value, name)} />
-      <p className="text-xs text-slate">{promptMeta ? `${promptMeta} · ` : ""}
+      <p className="text-xs text-ink-secondary">{promptMeta ? `${promptMeta} · ` : ""}
         {channel === "local_cli" ? "确认或修改指令后，点击「发给助手」。"
-          : orca ? "确认或修改指令后，点击「发送到 Orca」。" : "确认或修改指令后，点击「准备并复制任务包」。"}
+          : "确认或修改指令后，点击「发送到 Orca」。"}
       </p>
     </>}
     {!!manualSkills.length && <div className="flex flex-wrap gap-1" aria-label="已手选 Skills">

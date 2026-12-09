@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Setup, WechatRule, WechatSessionRow } from "@/lib/model";
-import { Badge, Button, Input, Select, Switch } from "./ui/controls";
+import { Badge, Button, Input, Select, Switch } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 
 /** 三态：每一条会话只有一个动作，界面不再出现"看起来正常其实被排除"。 */
@@ -95,12 +95,12 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
   };
   const idRules = rules.filter(rule => rule.match === "id").length;
 
-  return <section className="grid gap-2 rounded-node bg-secondary p-3">
+  return <section className="grid gap-2 rounded-md bg-secondary p-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="text-sm font-medium">会话规则</h3>
       {rows && <Badge tone="neutral">本轮将采集 {collected.length} 个会话（{collectedGroups} 群 · {collected.length - collectedGroups} 私聊）</Badge>}
     </div>
-    <p className="text-xs text-slate">每条会话只有三种状态：采集、仅归档、不采集。默认全部采集，你只需要管例外——不想要哪个群就设「不采集」，想留档但不进分析与简报就设「仅归档」。</p>
+    <p className="text-xs text-ink-secondary">每条会话只有三种状态：采集、仅归档、不采集。默认全部采集，你只需要管例外——不想要哪个群就设「不采集」，想留档但不进分析与简报就设「仅归档」。</p>
 
     <div className="flex flex-wrap items-center gap-4">
       <Switch checked={groups} disabled={action.busy} label="包含群聊"
@@ -117,16 +117,16 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
 
     {(action.error || message) && <Notice error={!!action.error}>{action.error || message}</Notice>}
 
-    {rulesOpen && <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-card p-3">
+    {rulesOpen && <div className="grid gap-2 rounded-md border border-hairline bg-card p-3">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-slate">批量规则（命中即按状态处理；会话 ID 最精确，其次会话名，最后关键词）</span>
+        <span className="text-xs font-medium text-ink-secondary">批量规则（命中即按状态处理；会话 ID 最精确，其次会话名，最后关键词）</span>
         <Button size="sm" variant="secondary" onClick={() => {
           const next = [...rules, { match: "keyword" as const, value: "新规则", scope: "group" as const, action: "exclude" as const }];
           setRules(next);
           void save({ rules: next });
         }}><Plus className="size-3" />新增规则</Button>
       </div>
-      {!rules.length && <p className="text-xs text-slate">还没有规则。默认全部采集，规则只用来做例外。</p>}
+      {!rules.length && <p className="text-xs text-ink-secondary">还没有规则。默认全部采集，规则只用来做例外。</p>}
       <div className="grid max-h-64 gap-1 overflow-auto">
         {rules.map((rule, index) => <div key={index} className="grid items-center gap-1.5 sm:grid-cols-[7rem_7rem_1fr_auto]">
           <Select aria-label="匹配方式" value={rule.match} onChange={event => updateRule(index, { match: event.target.value as WechatRule["match"] })}>
@@ -150,7 +150,7 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
           </div>
         </div>)}
       </div>
-      {idRules > 0 && <p className="text-xs text-slate">
+      {idRules > 0 && <p className="text-xs text-ink-secondary">
         按会话 ID 的规则有 {idRules} 条：ID 永不改变，群改名也不会失效；按名称的规则更直观，但群改名后会失效。
       </p>}
       <Button size="sm" className="justify-self-start" disabled={action.busy}
@@ -166,12 +166,12 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
       </div>
       <Field label="搜索会话"><Input value={query} onChange={event => setQuery(event.target.value)} placeholder="按名称或 ID 搜索" /></Field>
       <div className="grid max-h-72 gap-1 overflow-auto">
-        {!visible.length && <p className="text-xs text-slate">没有符合条件的会话。</p>}
-        {visible.map(row => <div key={row.id} className="grid items-center gap-2 rounded-input bg-card px-2 py-1.5 sm:grid-cols-[auto_1fr_auto]">
-          <Badge tone={row.kind === "group" ? "neutral" : "sage"}>{row.kind === "group" ? "群聊" : "私聊"}</Badge>
+        {!visible.length && <p className="text-xs text-ink-secondary">没有符合条件的会话。</p>}
+        {visible.map(row => <div key={row.id} className="grid items-center gap-2 rounded-md bg-card px-2 py-1.5 sm:grid-cols-[auto_1fr_auto]">
+          <Badge tone={row.kind === "group" ? "neutral" : "success"}>{row.kind === "group" ? "群聊" : "私聊"}</Badge>
           <div className="min-w-0">
             <div className="truncate text-sm" title={row.id}>{row.name}</div>
-            <div className="truncate text-xs text-slate">{row.reason}</div>
+            <div className="truncate text-xs text-ink-secondary">{row.reason}</div>
           </div>
           <Select aria-label={`${row.name}的采集状态`} value={row.action}
             onChange={event => setSessionAction(row, event.target.value)}>
@@ -181,6 +181,6 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
       </div>
     </>}
 
-    {!rows && <p className="text-xs text-slate">还没读取会话。点「读取近期微信会话」后，这里会列出每个会话的真实状态和原因。</p>}
+    {!rows && <p className="text-xs text-ink-secondary">还没读取会话。点「读取近期微信会话」后，这里会列出每个会话的真实状态和原因。</p>}
   </section>;
 }

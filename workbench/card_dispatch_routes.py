@@ -9,7 +9,6 @@ from typing import Any, Dict
 
 from config import (
     ALLOWED_AGENTS,
-    PROJECTS_JSON,
     TEST_MODE,
     channel_blocked_skills,
 )
@@ -23,24 +22,22 @@ from llm_service import (
     prefilter_skills,
 )
 from dispatch_adapters import dispatch_unified, get_adapters_snapshot, read_dispatch_status
-from dispatch_history import read_dispatch_history, record_dispatch_history
+from dispatch_history import read_dispatch_history
 from storage import (
     load_all_attachments,
-    load_json,
     load_local_skills,
     resolve_selected_attachments,
 )
 from agent_catalog import canonical_agent_name
 import onboarding
 from dispatch_routes import _dispatch_runtime
+from store import default_store
 
 
 def normalize_dispatch_channel(value: Any) -> str:
-    """只保留仍受支持的派单通道；历史值（如已下线的网页端任务包）安全回退到本机聊天框。"""
+    """提示词使用 Orca 或无界面会话格式。"""
     channel = str(value or "").strip()
-    if channel in {"local_cli", "direct_chat", "orca"}:
-        return channel
-    return "direct_chat"
+    return "orca" if channel == "orca" else "local_cli"
 
 
 class CardDispatchRoutes:
@@ -73,7 +70,7 @@ class CardDispatchRoutes:
         self.send_json(status, payload)
 
     def handle_dispatch_send(self, body) -> None:
-        sessions = _dispatch_runtime(self.server)[0] if body.get("channel", "local_cli") in ("local_cli", "orca") and not TEST_MODE else None
+        sessions = _dispatch_runtime(self.server) if body.get("channel") == "orca" and not TEST_MODE else None
         status, payload = dispatch_unified(body, sessions)
         self.send_json(status, payload)
 
@@ -92,8 +89,7 @@ class CardDispatchRoutes:
         objective = body.get("objective") or ""
         blocked_skill_names = {n.lower() for n in channel_blocked_skills(channel)}
 
-        doc = load_json(PROJECTS_JSON)
-        project = next((p for p in doc.get("projects", []) if p.get("id") == pid), None)
+        project = default_store().get_card_workspace(pid)
         if not project:
             self.send_json(404, {"error": f"Project not found: {pid}"})
             return
@@ -172,13 +168,13 @@ class CardDispatchRoutes:
             else:
                 before_skills, _, rest = fallback.partition("\n\n四、关联 Skills")
                 _, _, attachments = rest.partition("\n\n五、参考原件与附件路径")
-                context = before_skills + "\n\n五、参考原件与附件路径" + attachments.split("【固定格式回执模板】", 1)[0]
+                context = before_skills + "\n\n五、参考原件与附件路径" + attachments
             meta_prompt = f"""你是个人工作台任务编排助手。仅输出 JSON 对象，包含 prompt（可直接发给助手的任务正文）与 selected_skills（Skill 名称数组）。
 {structure}
 沿用下方任务草案的标题、真实路径与范围边界。只围绕本次目标组织任务，保留附件名称、来源及已有路径；不得编造。
 结合具体任务有机融合已选助手的分工偏好，严禁直接复制或原样搬运偏好原文，也不要单独堆砌「分工偏好」板块。
 从候选中选择 0～4 个确实相关的 Skill，允许为空。手选 Skill 由工作台优先加入。
-关联 Skills、回执模板及卡内权限边界由工作台补齐。正文不重复这些内容，也不要编写 MCP 工具说明或群聊唤醒流程。
+关联 Skills 及卡内权限边界由工作台补齐。正文不重复这些内容，也不要编写 MCP 工具说明或群聊唤醒流程。
 选定助手：{json.dumps(agents, ensure_ascii=False)}。主导助手：{lead_agent}。
 任务草案：
 {context}
@@ -220,7 +216,7 @@ class CardDispatchRoutes:
                     r"|不得出现群聊\s*@\s*唤醒流程|(?:完成后(?:优先)?通过)?工作台 MCP.*回写)",
                     rendered, re.I | re.M,
                 )
-                if ("一、" in rendered and "二、" in rendered
+                if ("固定格式回执模板" not in rendered and "一、" in rendered and "二、" in rendered
                         and (local or "五、参考原件与附件路径" in rendered)
                         and not duplicate_sections
                         and (not scope_meta or all(node["text"].replace("\\", "/") in normalized for node in nodes))
@@ -237,7 +233,8 @@ class CardDispatchRoutes:
                     else:
                         prompt = prompt.replace("五、参考原件与附件路径",
                                                 "四、" + skill_block + "\n\n五、参考原件与附件路径", 1)
-                        prompt += "\n\n" + writeback
+                        if writeback:
+                            prompt += "\n\n" + writeback
                     model_used = provider or "LLM"
                     if isinstance(obj.get("assignments"), list):
                         assignments = dict(local_assignments)
@@ -277,39 +274,3 @@ class CardDispatchRoutes:
             "scoped_node_texts": [node["text"] for node in nodes] if scope_meta else [],
             "notice": notice,
         })
-
-    def handle_dispatch_log(self, body: Dict[str, Any]) -> None:
-        final_prompt = (body.get("final_prompt") or body.get("prompt") or "").strip()
-        if not final_prompt:
-            self.send_json(400, {"error": "final_prompt is required"})
-            return
-        pid = (body.get("project_id") or "").strip()
-        proj_meta: Dict[str, Any] = {}
-        if pid:
-            try:
-                doc = load_json(PROJECTS_JSON)
-                proj_meta = next((p for p in doc.get("projects", []) if p.get("id") == pid), {}) or {}
-            except Exception:
-                proj_meta = {}
-        rec = record_dispatch_history(
-            {
-                "project_id": pid,
-                "project_name": body.get("project_name") or proj_meta.get("name", ""),
-                "category": body.get("category") or proj_meta.get("category", ""),
-                "channel": normalize_dispatch_channel(body.get("channel")),
-                "group_id": body.get("group_id") or "",
-                "group_name": body.get("group_name") or "",
-                "agents": body.get("agents") or [],
-                "lead_agent": body.get("lead_agent") or "",
-                "workspace_dir": body.get("workspace_dir") or proj_meta.get("workspace_dir", ""),
-                "selected_skills": body.get("selected_skills") or [],
-                "attachments": body.get("attachments") or proj_meta.get("attachments", []),
-                "selected_node_ids": body.get("selected_node_ids") or [],
-                "selected_node_texts": body.get("selected_node_texts") or [],
-                "generated_prompt": body.get("generated_prompt") or "",
-                "final_prompt": final_prompt,
-                "source": body.get("source") or "copy_pack",
-            },
-            sync_drive=bool(body.get("sync_drive", True)),
-        )
-        self.send_json(200, {"ok": True, "item": rec})

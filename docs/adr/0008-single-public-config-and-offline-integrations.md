@@ -1,5 +1,7 @@
 # 8. Single public runtime and explicit integration gates
 
+> v2 (2026-12): Google parts superseded by ADR-0021.
+
 Status: accepted
 
 ## Context

@@ -1,8 +1,5 @@
 """Browser acceptance for source delete confirmations and responsive drawer layout."""
-import json
-import datetime as dt
 from pathlib import Path
-import re
 from playwright.sync_api import expect, sync_playwright
 from live_server import live_server
 
@@ -17,12 +14,13 @@ def seed_synthetic_preview(port, data_dir):
     import config
     import onboarding
     import server
-    import local_schedules  # noqa: E402
+    from store import Actor, default_store
 
     assert config.TEST_MODE and config.RUNTIME_PROFILE == "public" and config.PORT == port
     assert config.DATA_DIR.resolve() == data_dir
     onboarding.save_step("complete", {})
-    doc = server.load_json(config.PROJECTS_JSON)
+    import store_fixtures
+    doc = store_fixtures.projects()
     projects = doc.setdefault("projects", [])
     fixture_id = "CARD-UI-19065-CALENDAR-DELETED"
     projects[:] = [project for project in projects if project.get("id") != fixture_id]
@@ -43,20 +41,12 @@ def seed_synthetic_preview(port, data_dir):
             "local": False, "calendar_event_deleted": True,
         },
     })
-    server.atomic_write_json(config.PROJECTS_JSON, doc)
-    schedules = (server.load_json(local_schedules.LOCAL_SCHEDULES_JSON) if local_schedules.LOCAL_SCHEDULES_JSON.exists()
-                 else {"items": []})
-    items = schedules.setdefault("items", [])
-    items[:] = [item for item in items if item.get("id") != "LS-UI-FIXTURE"]
-    now = local_schedules.workbench_now()
-    date = (now.date() + dt.timedelta(days=1)).isoformat()
-    items.append({
-        "id": "LS-UI-FIXTURE", "kind": "event", "name": "Synthetic source deletion check",
-        "category": "workbench", "status": "in_progress", "start_at": date,
-        "end_at": (now.date() + dt.timedelta(days=2)).isoformat(),
-        "due_at": date, "created_at": now.isoformat(),
-    })
-    server.atomic_write_json(local_schedules.LOCAL_SCHEDULES_JSON, schedules)
+    store_fixtures.seed(projects=doc)
+    now = config.workbench_now()
+    default_store().create_calendar_entry({
+        "kind": "event", "title": "Synthetic source deletion check", "start_at": now.date().isoformat(),
+    }, Actor(kind="user"))
+    default_store().close()
     config.BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
     titles = (
         "① 今日与 48h 日程速览", "② 今日行动建议", "③ 需你拍板 / 回复",
@@ -89,21 +79,39 @@ def check_browser(port, artifacts):
         page.on("console", lambda message: message.type == "error" and errors.append(message.text))
         page.goto(base_url, wait_until="networkidle")
 
-        # A card whose Google calendar event was deleted keeps the card and says so, without overflow.
+        # Legacy source metadata does not prevent opening the local card.
         card = page.locator("article", has_text="Synthetic bound calendar card")
         for width, height, name in ((1440, 960, "desktop"), (390, 844, "mobile")):
             page.set_viewport_size({"width": width, "height": height})
             card.get_by_role("button", name="进入协作").click()
             workspace = page.get_by_role("article", name="行动卡编排")
-            warning = workspace.get_by_role("status").filter(has_text="来源已删除")
-            expect(warning).to_be_visible()
-            expect(warning).to_contain_text("行动卡已保留")
-            box = warning.bounding_box()
-            assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, box
+            expect(workspace.get_by_role("heading", name="Synthetic bound calendar card")).to_be_visible()
+            expect(workspace.get_by_text("来源已删除", exact=False)).to_have_count(0)
             no_horizontal_overflow(page, width)
-            page.screenshot(path=str(artifacts / f"bound-calendar-warning-{name}.png"), full_page=True)
-            page.get_by_role("banner").get_by_role("button", name="返回聚焦流").click()
+            page.screenshot(path=str(artifacts / f"legacy-linked-card-{name}.png"), full_page=True)
+            page.get_by_role("banner").get_by_role("link", name="返回看板").click()
             expect(workspace).to_have_count(0)
+
+        old_prompt = (
+            "Draft fixture\n\n【固定格式回执模板】\n[回执｜卡片ID：FIXTURE｜Agent：Codex]\n"
+            "- 本次进展：<一句话结论>\n- 下一步：<更新后的动作，无则填暂无>\n"
+            "- 卡点：<具体阻塞，无则填暂无>\n- 产出正文：<关键交付说明>"
+        )
+        page.evaluate("""prompt => localStorage.setItem(
+            'workbench.dispatchDraft.v1.CARD-UI-19065-CALENDAR-DELETED',
+            JSON.stringify({channel: 'direct_chat', prompt})
+        )""", old_prompt)
+        page.goto(f"{base_url}/#/card/CARD-UI-19065-CALENDAR-DELETED?dispatch", wait_until="networkidle")
+        page.reload(wait_until="networkidle")
+        channels = page.get_by_role("combobox", name="派单通道")
+        expect(channels).to_have_text("卡内会话")
+        expect(page.get_by_role("textbox", name="派单提示词")).to_have_value("Draft fixture")
+        channels.click()
+        expect(page.get_by_role("option")).to_have_text(["卡内会话", "发送到 Orca"])
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("button", name="打开派单工作台")).to_be_visible()
+        expect(page.get_by_text("展开终端", exact=True)).to_have_count(0)
+        page.get_by_role("banner").get_by_role("link", name="返回看板").click()
 
         # The daily brief shows exactly the five structured sections and no detail tab.
         for width, height, name in ((1440, 960, "desktop"), (390, 844, "mobile")):
@@ -121,18 +129,19 @@ def check_browser(port, artifacts):
 
         # Deleting a local schedule needs a second, explicit confirmation; cancelling keeps it.
         page.set_viewport_size({"width": 1440, "height": 960})
-        row = page.get_by_role("button", name=re.compile("Synthetic source deletion check"))
+        page.get_by_role("link", name="日历", exact=True).click()
+        row = page.get_by_role("button", name="Synthetic source deletion check", exact=True)
         row.click()
         dialog = page.get_by_role("dialog")
         dialog.get_by_role("button", name="删除", exact=True).click()
-        expect(dialog.get_by_role("status").filter(has_text="确认从本机删除此事项")).to_be_visible()
+        expect(dialog.get_by_text("确定删除「Synthetic source deletion check」？")).to_be_visible()
         expect(dialog.get_by_role("button", name="确认删除", exact=True)).to_be_visible()
         no_horizontal_overflow(page, 1440)
         page.screenshot(path=str(artifacts / "source-delete-desktop.png"), full_page=True)
         page.keyboard.press("Escape")
         expect(page.get_by_role("dialog")).to_have_count(0)
         expect(row).to_have_count(1)
-        assert page.request.get(f"{base_url}/api/overview?local_only=1").ok
+        assert page.request.get(f"{base_url}/api/store/calendar-entries").json()["items"]
 
         page.set_viewport_size({"width": 390, "height": 844})
         row.click()
@@ -140,7 +149,8 @@ def check_browser(port, artifacts):
         expect(dialog.get_by_role("button", name="确认删除", exact=True)).to_be_visible()
         no_horizontal_overflow(page, 390)
         page.screenshot(path=str(artifacts / "source-delete-mobile.png"), full_page=True)
-        with page.expect_response(lambda response: response.url.endswith("/api/source/delete") and response.status == 200):
+        with page.expect_response(lambda response: response.url.endswith("/api/store/calendar-entries")
+                                  and response.request.method == "POST" and response.status == 200):
             dialog.get_by_role("button", name="确认删除", exact=True).click()
         expect(page.get_by_role("dialog")).to_have_count(0)
         expect(row).to_have_count(0)

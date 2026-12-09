@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import sys
 
 from playwright.sync_api import expect, sync_playwright
@@ -15,16 +16,18 @@ CARD = "SMOKE-CARD"
 
 def seed(data_dir):
     sys.path.insert(0, str(ROOT / "workbench"))
-    from config import DATA_DIR, PROJECTS_JSON
+    from config import DATA_DIR
     from onboarding import update_settings
-    from storage import atomic_write_json
+    sys.path.insert(0, str(ROOT / "workbench" / "tests"))
+    import store_fixtures
 
     assert DATA_DIR == data_dir
     update_settings(complete=True)
-    atomic_write_json(PROJECTS_JSON, {"projects": [
+    store_fixtures.seed(projects={"projects": [
         {"id": CARD, "name": "冒烟验收卡", "category": "workbench", "status": "in_progress",
          "next_actions": ["核对发行包"], "action_graph": {"version": 1, "nodes": [], "edges": []}},
     ]})
+    store_fixtures.default_store().close()
 
 
 def no_overflow(page):
@@ -34,7 +37,12 @@ def no_overflow(page):
 def check(page, url, width, shots):
     page.goto(url, wait_until="networkidle")
     # Home: the React root rendered the focus stream, not a build hint or a legacy page.
-    expect(page.get_by_role("button", name="个人工作台")).to_be_visible()
+    if width >= 768:  # the brand lives in the sidebar; narrow screens show the tab bar only
+        expect(page.get_by_role("link", name="个人工作台")).to_be_visible()
+    # Five fixed regions, one navigation, the board is current.
+    regions = page.get_by_role("navigation", name="工作台区域").get_by_role("link")
+    expect(regions).to_have_text(["看板", "日历", "收件箱", "派单", "设置"])
+    expect(regions.first).to_have_attribute("aria-current", "page")
     assert page.locator("#root").count() == 1
     assert page.get_by_text("React 前端尚未构建").count() == 0
     no_overflow(page)
@@ -51,21 +59,55 @@ def check(page, url, width, shots):
     card.get_by_role("button", name="展开").click()
     workspace = page.get_by_role("article", name="行动卡编排")
     expect(workspace.get_by_role("heading", name="冒烟验收卡")).to_be_visible()
+    criteria = workspace.get_by_role("textbox", name="完成标准")
+    value = f"验收记录已归档 {width}"
+    criteria.fill(value)
+    workspace.get_by_role("button", name="保存修改").click()
+    expect(workspace.get_by_text("已保存", exact=True)).to_be_visible()
     no_overflow(page)
     page.screenshot(path=str(shots / f"card-{width}.png"), full_page=True)
-    page.get_by_role("banner").get_by_role("button", name="返回聚焦流").click()
+    page.get_by_role("banner").get_by_role("link", name="返回看板").click()
     expect(workspace).to_have_count(0)
+    page.reload(wait_until="networkidle")
+    card.get_by_role("button", name="展开").click()
+    expect(criteria).to_have_value(value)
+    page.get_by_role("banner").get_by_role("link", name="返回看板").click()
 
-    # Settings: the dialog opens on its first tab (not the assistant accounts panel, see #26).
-    page.get_by_role("button", name="设置", exact=True).click()
-    dialog = page.get_by_role("dialog")
-    expect(dialog).to_be_visible()
-    expect(dialog.get_by_role("tab", name="消息来源")).to_be_visible()
-    dialog.evaluate("e => Promise.all(e.getAnimations({subtree: true}).map(a => a.finished))")
+    retired_ui = re.compile("Google|Drive|同步预览|手动同步")
+    expect(page.get_by_text(retired_ui)).to_have_count(0)
+
+    # Calendar, Inbox and Dispatch are pages of their own, not dialogs.
+    for label in ("日历", "收件箱", "派单"):
+        regions.get_by_text(label, exact=True).click()
+        expect(page.get_by_role("heading", level=1, name=label)).to_be_visible()
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        expect(page.get_by_text(retired_ui)).to_have_count(0)
+        no_overflow(page)
+        page.screenshot(path=str(shots / f"{label}-{width}.png"))
+
+    # Settings: a page that opens on its first tab (not the assistant accounts panel, see #26).
+    regions.get_by_text("设置", exact=True).click()
+    expect(page.get_by_role("heading", level=1, name="设置")).to_be_visible()
+    expect(page.get_by_role("tab", name="消息来源")).to_be_visible()
+    expect(page.get_by_role("dialog")).to_have_count(0)
     no_overflow(page)
     page.screenshot(path=str(shots / f"settings-{width}.png"))
-    page.keyboard.press("Escape")
-    expect(dialog).to_have_count(0)
+    for label in ("消息来源", "AI 与分工", "本机工具与技能", "时区与更新"):
+        tab = page.get_by_role("tab", name=label, exact=True)
+        tab.click()
+        expect(page.get_by_text(retired_ui)).to_have_count(0)
+    page.get_by_role("tab", name="旧数据迁移").click()
+    google_import = page.get_by_role("region", name="Google 一次性导入")
+    google_import.get_by_role("button", name=re.compile("导入 Google 日历与任务|重新导入")).click()
+    expect(google_import.get_by_role("alert")).to_contain_text("无法使用已保存的 Google 授权")
+    with page.expect_response(lambda response: response.url.endswith("/api/settings/google-import")
+                              and response.request.method == "POST") as retry:
+        google_import.get_by_role("button", name="重新导入").click()
+    expect(google_import.get_by_role("button", name="重新导入")).to_be_enabled()
+    assert retry.value.json()["errors"]
+    assert page.request.get(url + "api/settings").json()["google_import"] == retry.value.json()
+    no_overflow(page)
+    page.screenshot(path=str(shots / f"google-import-{width}.png"), full_page=True)
 
 
 def main():

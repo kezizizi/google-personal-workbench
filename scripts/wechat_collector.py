@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Phase 1-B 独立微信增量采集与 Google Drive 上传脚本
+独立微信增量采集脚本
 - 彻底脱离 WorkBuddy 与滴答清单
 - 严格保留原文，不做脱敏处理
 - 支持基于水位线的断电/休眠补扫（上限可配置，默认 7 天）
@@ -15,17 +15,13 @@ import io
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
-import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DRIVE_TIMEOUT_SECONDS = 120
 # Navigation containers appear in SessionTable but have no chat message table.
 DYNAMIC_SESSION_CONTAINERS = {"@placeholder_foldgroup", "brandsessionholder", "brandservicesessionholder"}
 _WORKBENCH_DIR = str(BASE_DIR / "workbench")
@@ -34,8 +30,7 @@ if _WORKBENCH_DIR not in sys.path:
 from config import WECHAT_DIR, is_protected_subtree
 from config import WECHAT_ARCHIVE_ONLY_DIR, protected_wechat_subtrees, resolve_wechat_child, wechat_session_rules
 from wechat_rules import builtin_filters, effective_rules, resolve_action
-from collect_deadline import checkpoint, remaining
-from process_tree import run_process_tree
+from collect_deadline import checkpoint
 from storage import atomic_write_text, safe_wechat_file
 import wechat_collect_runtime as runtime
 from wechat_diagnostics import configured_private_values, redact_error
@@ -51,6 +46,7 @@ from wechat_collect_query import (
     render_markdown,
     run_wechat_cli,
 )
+import workbench_runtime
 
 
 INBOX_DIR = WECHAT_DIR
@@ -94,23 +90,6 @@ def format_dt(value: dt.datetime) -> str:
 # with "SRE module mismatch", so strip them before every CLI invocation.
 
 
-def resolve_gdrive_bin(config_path_override: Optional[str] = None) -> Optional[str]:
-    if config_path_override and Path(config_path_override).exists():
-        return config_path_override
-    found = shutil.which("gdrive")
-    if found:
-        return found
-    candidates = [
-        Path.home() / ".gemini" / "antigravity" / "bin" / "gdrive.cmd",
-        Path.home() / ".gemini" / "antigravity" / "bin" / "gdrive.exe",
-        Path.home() / ".local" / "bin" / "gdrive.exe",
-    ]
-    for c in candidates:
-        if c.exists():
-            return str(c)
-    return None
-
-
 def last_collection_start(watermark_path: Path) -> Optional[str]:
     return collection_watermark(watermark_path)[0]
 
@@ -126,7 +105,7 @@ def collection_watermark(watermark_path: Path) -> Tuple[Optional[str], str]:
         pass
     for path in sorted(watermark_path.parent.glob("*_wechat_raw.json"), reverse=True):
         # Only the pre-journal format can supply a migrated cursor. New archives
-        # are written before upload and may deliberately leave the cursor unchanged.
+        # are written before cursor advancement and may deliberately leave the cursor unchanged.
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{4}_wechat_raw\.json", path.name):
             continue
         if not safe_wechat_file(path, watermark_path.parent):
@@ -210,24 +189,6 @@ def compute_window(
         "window_hours": round((end_dt - actual_start).total_seconds() / 3600.0, 2),
     }
     return actual_start, end_dt, meta
-
-
-def run_drive(args: List[str]) -> subprocess.CompletedProcess:
-    try:
-        return run_process_tree(args, timeout=DRIVE_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(args, 124, "", f"Drive timed out ({DRIVE_TIMEOUT_SECONDS}s)")
-    except OSError as exc:
-        return subprocess.CompletedProcess(args, 1, "", f"Drive failed to start: {redact_error(exc)}")
-
-
-def upload_to_drive(gdrive_bin: str, file_path: Path, folder_id: str) -> Tuple[bool, str]:
-    proc = run_drive([gdrive_bin, "mutate", "upload", str(file_path), "--parent", folder_id])
-    output = (proc.stdout + "\n" + proc.stderr).strip()
-    if proc.returncode != 0:
-        output = redact_error(output)
-    runtime.advance(failed=proc.returncode != 0, error_detail=output)
-    return proc.returncode == 0, output
 
 
 def collect_attachments_for_tiers(
@@ -371,22 +332,19 @@ def capture_collection(args, *, stderr=None):
 
 
 def main() -> int:
-    from config import DRIVE_ENABLED, GOOGLE_ENABLED, TEST_MODE, WECHAT_DIR
+    from config import TEST_MODE, WECHAT_DIR
     from onboarding import settings, wechat_config_path
 
-    parser = argparse.ArgumentParser(description="微信增量采集与可选的 Drive 原文归档")
+    parser = argparse.ArgumentParser(description="微信增量采集与本地归档")
     parser.add_argument("--config", default=str(wechat_config_path()), help="配置文件路径")
     parser.add_argument("--hours", type=float, default=None, help="手动指定回溯小时数（忽略水位线回退）")
     parser.add_argument("--since-last", action="store_true", help="从上次成功采集的开始时间回溯")
-    parser.add_argument("--no-upload", action="store_true", help="仅本地落盘，不上传 Google Drive")
     parser.add_argument("--no-advance", action="store_true", help="不推进水位线 _watermark.json")
     args = parser.parse_args()
     if TEST_MODE:
         parser.error("WeChat collection is disabled in isolated test mode.")
 
     config_path = Path(args.config)
-    args.no_upload = args.no_upload or not (GOOGLE_ENABLED and DRIVE_ENABLED)
-    args.public_drive = True
 
     def collect(cli_path):
         args.cli_path = cli_path
@@ -438,33 +396,16 @@ def isolated_archive_dir(subfolder, protected):
     return destination
 
 
-def resolve_drive_folders(cfg: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
-    """Return ``(wechat_inbox, attachments_inbox)`` from either config shape."""
-    drive_folders = cfg.get("drive_folders") if isinstance(cfg.get("drive_folders"), dict) else {}
-    drive_ids = cfg.get("drive_ids") if isinstance(cfg.get("drive_ids"), dict) else {}
-    return (drive_folders.get("wechat_inbox") or drive_ids.get("wechat_inbox"),
-            drive_folders.get("attachments_inbox") or drive_ids.get("attachments_inbox"))
-
-
 def _run_collection(args: argparse.Namespace) -> int:
 
     cfg = load_json(Path(args.config))
-    public_drive = getattr(args, "public_drive", False)
-    if not public_drive and not args.no_upload:
-        sys.path.insert(0, str(BASE_DIR / "workbench"))
-        from config import GOOGLE_CONFIG_ERROR, GOOGLE_ENABLED
-        if GOOGLE_CONFIG_ERROR or not GOOGLE_ENABLED:
-            detail = redact_error(GOOGLE_CONFIG_ERROR or "Google sync is disabled")
-            runtime.complete("failed", error_detail=detail)
-            print(json.dumps({"ok": False, "error": detail}, ensure_ascii=False))
-            return 2
     cli_path = getattr(args, "cli_path", None) or cfg.get("cli_path", cfg.get("wechat_cli", ""))
     if not Path(cli_path).exists():
         runtime.complete("failed", error_detail="wechat-cli not found")
         print("ERROR: wechat-cli not found", file=sys.stderr)
         return 2
 
-    now = dt.datetime.now()
+    now = workbench_runtime.clock().now()
     previous_end, _ = collection_watermark(WATERMARK_PATH)
     start_dt, end_dt, window_meta = compute_window(
         now=now,
@@ -693,69 +634,9 @@ def _run_collection(args: argparse.Namespace) -> int:
         isolated_outputs.append({
             "chat": chat,
             "subfolder": sub,
-            "drive_folder_id": item.get("drive_folder_id"),
             "count": iso_res["count"],
             "md_path": str(iso_md),
-            "upload_status": "skipped (--no-upload)" if args.no_upload else "pending",
         })
-
-    runtime.begin("upload")
-    upload_status = "skipped (--no-upload)"
-    upload_ok = True
-    upload_skipped = args.no_upload
-    att_upload_folder_id: Optional[str] = None
-    upload_config = load_json(Path(args.config)) if public_drive else cfg
-    wechat_inbox, _attachments_inbox = resolve_drive_folders(upload_config)
-    archive_drive_enabled = upload_config.get("drive_archive_enabled") is True
-    if public_drive:
-        from wechat_drive import upload
-        if not archive_drive_enabled:
-            upload_status = "skipped: 未开启 Drive 原文上传，归档仅存本机"
-        elif args.no_upload:
-            upload_status = "skipped: 工作台 Drive 未启用"
-        elif not wechat_inbox:
-            upload_status = "skipped: 未设置微信 Drive 归档目录"
-        else:
-            try:
-                upload(md_path, wechat_inbox)
-                upload_status = "success"
-            except (OSError, ValueError, KeyError) as exc:
-                upload_status = "failed: " + str(redact_error(exc) or "Drive 未确认上传")
-                runtime.complete("failed", error_detail=upload_status)
-        if upload_status.startswith("skipped:"):
-            runtime.skip("upload", reason=upload_status.removeprefix("skipped: "))
-    elif not args.no_upload:
-        gdrive_bin = resolve_gdrive_bin(cfg.get("gdrive_bin")) if wechat_inbox else None
-        if not wechat_inbox:
-            upload_skipped = True
-            upload_status = "skipped: 未配置微信 Drive 目录，已跳过上传"
-            runtime.skip("upload", reason="未配置微信 Drive 目录，已跳过上传")
-            print("WARN: 未配置微信 Drive 目录，已跳过上传", file=sys.stderr)
-        elif not gdrive_bin:
-            upload_ok = False
-            upload_status = "failed: gdrive CLI not found in PATH"
-            errors.append(upload_status)
-        else:
-            folder_id = wechat_inbox
-            ok, out = upload_to_drive(gdrive_bin, md_path, folder_id)
-            upload_ok = ok
-            upload_status = out if ok else f"failed: {out}"
-            if not ok:
-                errors.append(f"Drive upload failed: {out}")
-
-            for iso_out in isolated_outputs:
-                target_folder = iso_out.get("drive_folder_id")
-                if iso_out["count"] == 0:
-                    iso_out["upload_status"] = "skipped (0 messages)"
-                    continue
-                if not target_folder:
-                    iso_out["upload_status"] = "skipped (no drive_folder_id)"
-                    continue
-                iso_ok, iso_msg = upload_to_drive(gdrive_bin, Path(iso_out["md_path"]), target_folder)
-                iso_out["upload_status"] = iso_msg if iso_ok else f"failed: {iso_msg}"
-                if not iso_ok:
-                    upload_ok = False
-                    errors.append(f"Isolated Drive upload failed ({iso_out['chat']}): {iso_msg}")
 
     if att_md_path is not None:
         checkpoint()
@@ -764,13 +645,6 @@ def _run_collection(args: argparse.Namespace) -> int:
         if att_json_path is not None:
             atomic_write_json(att_json_path, {"window": window_meta, "records": att_records})
             runtime.record_artifacts(att_json_path)
-
-    if args.no_upload and not public_drive:
-        runtime.complete("skipped")
-    elif upload_skipped:
-        pass
-    elif not upload_ok:
-        runtime.complete("failed", error_detail=errors[-1])
 
     try:
         runtime.skip("binding", reason="附件只登记路径，由用户在卡片「参考原件」里手动勾选")
@@ -786,12 +660,12 @@ def _run_collection(args: argparse.Namespace) -> int:
             raise
         print(f"WARN: 无法记录水位线运行状态: {redact_error(exc)}", file=sys.stderr)
     watermark_advanced = False
-    if not args.no_advance and not errors and upload_ok:
+    if not args.no_advance and not errors:
         atomic_write_json(
             WATERMARK_PATH,
             {
                 "last_end_time": end_str,
-                "last_run_at": format_dt(dt.datetime.now()),
+                "last_run_at": format_dt(workbench_runtime.clock().now()),
                 "last_file": md_path.name,
                 "run_id": run_id,
                 "previous_end_time": previous_end,
@@ -823,12 +697,10 @@ def _run_collection(args: argparse.Namespace) -> int:
         "errors_count": len(errors),
         "md_path": str(md_path),
         "json_path": str(json_path),
-        "upload_status": upload_status,
         "watermark_advanced": watermark_advanced,
     }
     runtime.record_outcomes(messages=total_msgs, watermark_before=previous_end,
-                            watermark_after=end_str if watermark_advanced else previous_end,
-                            upload_status=upload_status if public_drive else None)
+                            watermark_after=end_str if watermark_advanced else previous_end)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if not errors else 1
 

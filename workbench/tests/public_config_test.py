@@ -18,14 +18,11 @@ def run():
         for name, default in DEFAULTS.items():
             assert load_config(root, name) == default
             assert (root / "config" / name).is_file()
-        for name in ("workbench", "google", "wechat", "tools"):
+        for name in ("workbench", "wechat", "tools"):
             template = json.loads((repo / "config" / f"{name}.example.json").read_text(encoding="utf-8"))
             assert template
         assert load_memory(root) == ""
         os.environ["PUBLIC_CONFIG_TEST_PATH"] = "expanded/location"
-        (root / "config" / "google.json").write_text(
-            json.dumps({"skills_dir": "$PUBLIC_CONFIG_TEST_PATH"}), encoding="utf-8")
-        assert load_config(root, "google.json")["skills_dir"] == str(root / "expanded" / "location")
         (root / "config" / "tools.json").write_text(
             json.dumps({"workspace_root": "~/public-config-workspace"}), encoding="utf-8")
         assert load_config(root, "tools.json")["workspace_root"].endswith("public-config-workspace")
@@ -57,36 +54,6 @@ def run():
         assert again["actions"] == []
         assert (root / "migrated" / "01_state" / "ACTIVE_PROJECTS.json").read_text() == "{}"
 
-        # A legacy google_config.json must migrate into a schema-valid google.json
-        # that still loads, and must not turn Google on by itself.
-        legacy_google = root / "legacy-google"
-        (legacy_google / "config").mkdir(parents=True)
-        (legacy_google / "config" / "google_config.json").write_text(json.dumps({
-            "calendars": [{"id": "cal-1", "name": "工作", "color": "#2563EB"}],
-            "task_lists": {"我的任务": "list-1"},
-            "source_category_map": {"工作": "work"},
-            "drive_ids": {"workbench_root": "drive-root"},
-            "tools": {}, "skills_dir": "",
-        }), encoding="utf-8")
-        google_target = root / "migrated-google"
-        google_report = migrate_legacy(google_target, legacy_google)
-        assert google_report["changed"] and google_report["failures"] == []
-        migrated_google = load_config(google_target, "google.json")
-        assert migrated_google["enabled"] is False
-        assert migrated_google["calendar"] == {"enabled": False, "id": "cal-1"}
-        assert migrated_google["tasks"]["id"] == "list-1"
-        assert migrated_google["drive"]["id"] == "drive-root"
-
-        # An unparseable legacy file must degrade to the empty default, never
-        # leaving an unloadable config that would block startup.
-        broken = root / "legacy-broken"
-        (broken / "config").mkdir(parents=True)
-        (broken / "config" / "google_config.json").write_text('{"calendars": "not-a-list"}', encoding="utf-8")
-        broken_target = root / "migrated-broken"
-        broken_report = migrate_legacy(broken_target, broken)
-        assert broken_report["failures"]
-        assert load_config(broken_target, "google.json") == DEFAULTS["google.json"]
-        assert load_config(broken_target, "google.json")["enabled"] is False
     print("PUBLIC_CONFIG_OK")
 
 

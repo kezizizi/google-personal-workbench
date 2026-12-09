@@ -76,7 +76,7 @@ class SessionCloseTests(unittest.TestCase):
         self.addCleanup(temporary.__exit__, None, None, None)
         self.workspace = self.root / "workspace"
         self.workspace.mkdir()
-        self.manager = SessionManager(self.root, idle_after=0.2, allow_test_processes=True)
+        self.manager = SessionManager(self.root, allow_test_processes=True)
         self.addCleanup(self.manager.shutdown)
 
     def test_summary_strips_ansi_box_drawing_and_repeated_hints(self):
@@ -103,29 +103,13 @@ class SessionCloseTests(unittest.TestCase):
         self.assertEqual(summary.count("esc to interrupt"), 0)
         self.assertEqual(summary.count("? for shortcuts"), 0)
 
-    def test_close_terminates_live_pty_and_hides_session(self):
-        session = self.manager.start_session(
-            "Example", self.workspace, argv=[PYTHON, "-u", "-c", "import time; time.sleep(60)"],
-        )
-        session_id = session["session_id"]
-        self.assertTrue(any(row["session_id"] == session_id for row in self.manager.list_sessions()))
-        closed = self.manager.close_session(session_id)
-        self.assertEqual(closed["state"], "closed")
-        self.assertTrue(closed["closed"])
-        self.assertFalse(any(row["session_id"] == session_id for row in self.manager.list_sessions()))
-        self.assertTrue(any(row["session_id"] == session_id
-                            for row in self.manager.list_sessions(include_closed=True)))
-        self.assertEqual(self.manager.list_sessions(states=["closed"])[0]["session_id"], session_id)
-        with self.assertRaises(RuntimeError):
-            self.manager.continue_session(session_id, "again")
 
     def start_http_server(self):
         from server import WorkbenchHandler, WorkbenchServer
         from split_patch import patch_server
-        from wave_orchestrator import WaveOrchestrator
 
         httpd = WorkbenchServer(("127.0.0.1", 0), WorkbenchHandler)
-        httpd.dispatch_runtime = self.manager, WaveOrchestrator(self.manager, self.root)
+        httpd.dispatch_runtime = self.manager
         for name, value in (("PORT", httpd.server_port), ("TEST_MODE", False)):
             patcher = patch_server(name, value)
             patcher.start()
@@ -174,24 +158,6 @@ class SessionCloseTests(unittest.TestCase):
         self.assertNotIn(session_id, [row["session_id"] for row in listing["sessions"]])
         status, listing = request("GET", "/api/sessions?include_closed=1")
         self.assertIn(session_id, [row["session_id"] for row in listing["sessions"]])
-
-    def test_multicharacter_input_submits_but_single_keystroke_stays_raw(self):
-        child = Mock(pid=None)
-        child.exit_code.return_value = None
-        child.read.side_effect = lambda size: time.sleep(0.05) or b""
-        written = []
-        child.write.side_effect = lambda data: written.append(data) or len(data)
-        with patch("session_manager.PtyProcess.spawn", return_value=child):
-            session = self.manager.start_session("Example", self.workspace, argv=[PYTHON])
-        session_id = session["session_id"]
-        self.manager.write_input(session_id, b"r")
-        self.manager.write_input(session_id, "继续执行".encode("utf-8"))
-        self.manager.write_input(session_id, b"raw text", submit=False)
-        wanted = "继续执行".encode("utf-8") + (b"\r" if os.name == "nt" else b"\n")
-        self.assertEqual(written[:3], [b"r", wanted, b"raw text"])
-        child.exit_code.return_value = 0
-        child.read.side_effect = None
-        child.read.return_value = b""
 
 
 class WechatScheduleTests(unittest.TestCase):
@@ -278,6 +244,28 @@ class ActionGraphWidthTests(unittest.TestCase):
         self.assertEqual(graph["nodes"][0]["w"], 180)
         self.assertEqual(graph["nodes"][1]["w"], 360)
         self.assertEqual(graph["nodes"][1]["text"], "这是一个很长的行动步骤标题" * 6)
+
+
+class LegacyAssistantStepTests(unittest.TestCase):
+    """v2 keeps only four assistants (#32); old steps must still show who they were assigned to."""
+
+    def test_removed_assistant_names_survive_normalization(self):
+        from action_graph import normalize_action_graph
+
+        graph = normalize_action_graph({
+            "version": 1,
+            "nodes": [
+                {"id": "n1", "text": "让 Gemini 整理资料", "owner": "agent", "agents": ["Gemini"]},
+                {"id": "n2", "text": "让 Codex 实现", "owner": "agent", "agents": ["codex"]},
+                {"id": "n3", "text": "归我做", "owner": "human", "agents": ["Cursor"]},
+                {"id": "n4", "text": "脏名字", "owner": "agent", "agents": ["  ", "bad\nname", "x" * 80]},
+            ],
+            "edges": [],
+        })
+        self.assertEqual(graph["nodes"][0]["agents"], ["Gemini"])  # 原文保留，不报错
+        self.assertEqual(graph["nodes"][1]["agents"], ["Codex"])   # 目录内仍归一成规范名
+        self.assertEqual(graph["nodes"][2]["agents"], [])          # 归人负责时不记助手
+        self.assertEqual(graph["nodes"][3]["agents"], [])          # 空名、控制字符与超长名丢弃
 
 
 if __name__ == "__main__":
