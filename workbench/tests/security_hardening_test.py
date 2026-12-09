@@ -275,7 +275,7 @@ class SecurityHardeningTest(unittest.TestCase):
         for error in (ConnectionRefusedError(), URLError(ConnectionRefusedError())):
             opener = unittest.mock.Mock()
             opener.open.side_effect = error
-            with patch.multiple(mcp, PROJECTS_JSON=self.projects, build_opener=lambda *args: opener):
+            with patch.multiple(mcp, build_opener=lambda *args: opener):
                 for name, args in (("patch_action_step", {"node_id": "N1", "status": "done"}),
                                    ("append_card_progress", {"progress": "fixture"})):
                     with self.subTest(name=name, error=type(error).__name__):

@@ -2,17 +2,24 @@
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any, Dict, List, Optional
 
-from config import DISPATCH_LOGS_DIR, PROJECTS_JSON, STATE_LOCK, workbench_now
+from config import DISPATCH_LOGS_DIR, workbench_now
 from google_sync import sync_dispatch_logs_to_drive_async
-from storage import load_json
+from store import NotFound, Store
 import workbench_runtime
+
+_DISPATCH_LOG_LOCK = threading.Lock()
 
 
 def is_local_only_dispatch(project_id: str) -> bool:
-    projects = load_json(PROJECTS_JSON).get("projects", []) if project_id and PROJECTS_JSON.is_file() else []
-    return any(card.get("id") == project_id and card.get("local_card_only") for card in projects)
+    if not project_id:
+        return False
+    try:
+        return bool(Store().get_card_context(project_id).get("local_card_only"))
+    except (NotFound, OSError, ValueError):
+        return False
 
 
 def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> Dict[str, Any]:
@@ -45,8 +52,8 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
     if rec["channel"] == "orca":
         rec["orca"] = entry.get("orca") or {}
 
-    with STATE_LOCK:
-        local_only = is_local_only_dispatch(rec["project_id"])
+    local_only = is_local_only_dispatch(rec["project_id"])
+    with _DISPATCH_LOG_LOCK:
         destination = DISPATCH_LOGS_DIR / "local-only" if local_only else DISPATCH_LOGS_DIR
         destination.mkdir(parents=True, exist_ok=True)
         jsonl_path = destination / "dispatch_history.jsonl"

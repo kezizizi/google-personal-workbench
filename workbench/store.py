@@ -301,8 +301,11 @@ def _relation_view(card_id: str, edge: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _category_view(raw: Dict[str, Any]) -> Dict[str, Any]:
-    return {"id": raw["id"], "name": str(raw.get("name") or ""), "color": str(raw.get("color") or ""),
+    view = {"id": raw["id"], "name": str(raw.get("name") or ""), "color": str(raw.get("color") or ""),
             "revision": _revision(raw)}
+    if raw.get("icon"):
+        view["icon"] = str(raw["icon"])
+    return view
 
 
 def _entry_view(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -1032,6 +1035,161 @@ class Store:
                 if len(entries) >= limit:
                     break
         return entries
+
+    # ------------------------------------------------------------ 卡片上下文与附件绑定
+
+    @staticmethod
+    def _card_context_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+        card_id = str(raw["id"])
+        graph = read_card_graph(raw)
+        nodes = graph.get("nodes") or []
+        edges = graph.get("edges") or []
+        linked = raw.get("linked_source")
+        return {
+            **_card_view(raw),
+            "created_at": str(raw.get("created_at") or ""),
+            "deadline_at": str(raw.get("deadline_at") or ""),
+            "completed": list(raw.get("completed") or []) if isinstance(raw.get("completed"), list) else [],
+            "workspace_dir": str(raw.get("workspace_dir") or ""),
+            "local_file_path": str(raw.get("local_file_path") or ""),
+            "attachments": list(raw.get("attachments") or []) if isinstance(raw.get("attachments"), list) else [],
+            "local_card_only": bool(raw.get("local_card_only")),
+            "linked_source": copy.deepcopy(linked) if isinstance(linked, dict) else None,
+            "action_graph": graph,
+            "steps": [_step_view(card_id, node) for node in nodes],
+            "relations": [_relation_view(card_id, edge) for edge in edges],
+            "next_actions": list(raw.get("next_actions") or []) if isinstance(raw.get("next_actions"), list) else [
+                node["text"] for node in nodes if node.get("status") != "done"
+            ],
+            "blockers": list(raw.get("blockers") or []) if isinstance(raw.get("blockers"), list) else list(
+                dict.fromkeys(node["blocker"] for node in nodes if node.get("blocker"))
+            ),
+        }
+
+    def list_card_contexts(self) -> List[Dict[str, Any]]:
+        """返回所有卡片的完整领域上下文（含步骤、附件、工作区、关联源）。"""
+        with STATE_LOCK:
+            doc = self._load_projects()
+        return [self._card_context_view(card) for card in doc["projects"]
+                if isinstance(card, dict) and card.get("id")]
+
+    def get_card_context(self, card_id: str) -> Dict[str, Any]:
+        """按 ID 返回单张卡片的完整领域上下文；不存在时抛出 NotFound。"""
+        with STATE_LOCK:
+            card = self._find_card(self._load_projects(), card_id)
+        if card is None:
+            raise NotFound("卡片不存在")
+        return self._card_context_view(card)
+
+    def get_board_meta(self) -> Dict[str, Any]:
+        """返回看板级元信息（更新时间与已删除卡片记录）。"""
+        with STATE_LOCK:
+            doc = self._load_projects()
+        return {
+            "updated_at": doc.get("updated_at"),
+            "deleted_projects": copy.deepcopy(doc.get("deleted_projects") or {}),
+        }
+
+    def bind_card_attachments(
+        self,
+        card_id: str,
+        paths: List[str],
+        *,
+        actor: Actor,
+        workspace_dir: str = "",
+        dedupe_keys: Optional[Dict[str, str]] = None,
+        extra_steps: Optional[List[Any]] = None,
+    ) -> Tuple[bool, Optional[Dict[str, Any]], str]:
+        """将附件路径绑定到指定卡片，并在工作区为空时补充建议工作区目录。"""
+        with STATE_LOCK:
+            doc = self._load_projects()
+            previous = copy.deepcopy(doc)
+            card = self._find_card(doc, card_id)
+            if card is None:
+                raise NotFound("卡片不存在")
+            before = _card_view(card)
+            before_atts = list(card.get("attachments") or []) if isinstance(card.get("attachments"), list) else []
+            atts = card.setdefault("attachments", [])
+            changed = False
+            for raw_path in paths:
+                lp = str(raw_path or "").strip()
+                if not lp:
+                    continue
+                alt = (dedupe_keys or {}).get(lp)
+                if lp not in atts and (not alt or alt not in atts):
+                    atts.append(lp)
+                    changed = True
+            applied_workspace = ""
+            if workspace_dir and not str(card.get("workspace_dir") or "").strip():
+                card["workspace_dir"] = workspace_dir
+                if not str(card.get("local_file_path") or "").strip():
+                    card["local_file_path"] = workspace_dir
+                applied_workspace = workspace_dir
+                changed = True
+            if not changed:
+                if extra_steps:
+                    _write_state_steps(list(extra_steps))
+                return False, None, ""
+            now = self._now()
+            card.update(revision=_revision(card) + 1, updated_at=now)
+            doc["updated_at"] = now
+            after = _card_view(card)
+            entry = self._commit(
+                [*(extra_steps or []), self._projects_step(doc, previous)],
+                entity="card",
+                record_id=card_id,
+                card_id=card_id,
+                action="updated",
+                before=before,
+                after=after,
+                actor=actor,
+                export_doc=doc,
+                extra={"attachments_bound": [p for p in atts if p not in before_atts]},
+            )
+        return True, entry, applied_workspace
+
+    def unbind_card_attachments(
+        self,
+        removals: Dict[str, List[str]],
+        *,
+        actor: Actor,
+        norm_fn: Optional[Callable[[Any], str]] = None,
+    ) -> List[str]:
+        """从多张卡片批量解绑指定路径的附件，返回实际发生变更的卡片 ID 列表。"""
+        normalize = norm_fn or (lambda p: str(p or "").strip().lower())
+        with STATE_LOCK:
+            doc = self._load_projects()
+            previous = copy.deepcopy(doc)
+            changed_cards: List[str] = []
+            now = self._now()
+            for pid, raw_paths in removals.items():
+                card = self._find_card(doc, pid)
+                if card is None or not isinstance(card.get("attachments"), list):
+                    continue
+                target_set = {normalize(p) for p in raw_paths}
+                kept = [a for a in card["attachments"] if normalize(a) not in target_set]
+                if len(kept) != len(card["attachments"]):
+                    card["attachments"] = kept
+                    card.update(revision=_revision(card) + 1, updated_at=now)
+                    changed_cards.append(pid)
+            if not changed_cards:
+                return []
+            doc["updated_at"] = now
+            record_id = changed_cards[0] if len(changed_cards) == 1 else "batch"
+            card_id = changed_cards[0] if len(changed_cards) == 1 else None
+            self._commit(
+                [self._projects_step(doc, previous)],
+                entity="card",
+                record_id=record_id,
+                card_id=card_id,
+                action="updated",
+                before=None,
+                after=None,
+                actor=actor,
+                export_doc=doc,
+                extra={"attachments_unbound_cards": list(changed_cards)},
+            )
+            return changed_cards
 
     # ------------------------------------------------------------ 卡片工作区（旧路由兼容）
 

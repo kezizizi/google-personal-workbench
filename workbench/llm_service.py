@@ -26,13 +26,13 @@ from config import (
     workbench_now,
     LIST_COLORS,
     LOGGER,
-    PROJECTS_JSON,
     normalize_schedule_time,
     owner_name,
 )
 from google_sync import fetch_google_data
 from config import TEST_MODE
-from storage import get_categories, load_json, normalize_name
+from storage import normalize_name
+from store import Store
 import collect_deadline
 from collect_deadline import (
     CollectionTimeout,
@@ -565,13 +565,13 @@ def merge_chunk_proposals(proposals: List[Dict[str, Any]]) -> List[Dict[str, Any
 
 def _proposal_context(source_label: str) -> Dict[str, Any]:
     """分析用的共享上下文：每片复用，避免重复拉取卡片与日程。"""
-    doc = load_json(PROJECTS_JSON)
+    store = Store()
     from onboarding import google_containers
     containers = google_containers()
     existing_cards = [
         f"- [{p.get('id', '')}] {p.get('name', '')} ({p.get('status', '')})"
         f" 目标：{str(p.get('goal') or '')[:160]} 背景：{str(p.get('background') or '')[:160]}"
-        for p in doc.get("projects", [])
+        for p in store.list_cards()
         if p.get("status") not in {"done", "archived", "deprecated"}
     ]
 
@@ -586,7 +586,7 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
         "existing_cards": existing_cards,
         "existing_cal": existing_cal,
         "existing_tasks": existing_tasks,
-        "workbench_categories": [{"id": row["id"], "name": row["name"]} for row in get_categories(doc)],
+        "workbench_categories": [{"id": row["id"], "name": row["name"]} for row in store.list_categories()],
         "google_targets": {"event": [{"id": row["id"], "name": row["name"]}
                                      for row in containers.get("calendars", []) if row.get("writable", True)],
                            "task": [{"id": row["id"], "name": row["title"]}

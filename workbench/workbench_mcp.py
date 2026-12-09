@@ -19,10 +19,10 @@ WORKBENCH_DIR = Path(__file__).resolve().parent
 if str(WORKBENCH_DIR) not in sys.path:
     sys.path.insert(0, str(WORKBENCH_DIR))
 
-from config import COMPILED, DATA_DIR, FROZEN, PORT, PROJECTS_JSON, RUNTIME_PROFILE  # noqa: E402
+from config import COMPILED, DATA_DIR, FROZEN, PORT, RUNTIME_PROFILE  # noqa: E402
 from dispatch_history import read_dispatch_history
 from llm_service import build_scoped_dispatch_context  # noqa: E402
-from storage import load_json  # noqa: E402
+from store import NotFound, Store  # noqa: E402
 
 TOOLS = [
     {
@@ -81,9 +81,8 @@ TOOLS = [
 
 def _tool_list_action_cards(args: Dict[str, Any]) -> Dict[str, Any]:
     include_done = bool(args.get("include_done"))
-    doc = load_json(PROJECTS_JSON) if PROJECTS_JSON.exists() else {"projects": []}
     cards = []
-    for p in doc.get("projects", []):
+    for p in Store().list_card_contexts():
         st = p.get("status", "")
         if not include_done and st in {"done", "archived", "deprecated"}:
             continue
@@ -102,8 +101,10 @@ def _tool_list_action_cards(args: Dict[str, Any]) -> Dict[str, Any]:
 def _tool_get_dispatch_context(args: Dict[str, Any]) -> Dict[str, Any]:
     did = str(args.get("dispatch_id") or "").strip()
     rec = _find_dispatch(did)
-    doc = load_json(PROJECTS_JSON) if PROJECTS_JSON.exists() else {"projects": []}
-    card = next((p for p in doc.get("projects", []) if p.get("id") == rec.get("project_id")), None)
+    try:
+        card = Store().get_card_context(str(rec.get("project_id") or ""))
+    except NotFound:
+        card = None
     if card is not None and rec.get("selected_node_ids"):
         card, _, error = build_scoped_dispatch_context(card, rec["selected_node_ids"])
         if error:

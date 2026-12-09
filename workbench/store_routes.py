@@ -26,9 +26,14 @@ _CARD_SCOPED = {"steps", "relations"}
 def store_runtime(http_server) -> Store:
     """The one Store for this server; its ChangeFeed feeds the live event streams."""
     with _STORE_LOCK:
-        if not hasattr(http_server, "store"):
-            http_server.store = default_store()
-        return http_server.store
+        existing = getattr(http_server, "store", None)
+        if not isinstance(existing, Store):
+            existing = default_store()
+            try:
+                http_server.store = existing
+            except Exception:
+                pass
+        return existing
 
 
 def _one(query: Dict[str, Any], key: str) -> str:
