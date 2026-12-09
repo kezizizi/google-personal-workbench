@@ -30,7 +30,7 @@ MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistan
            "wechat_archive", "attachments", "daily_brief", "action_cards", "wechat_landing", "import_candidates",
            "wechat_pipeline", "assistant_chat", "dispatch_routes", "sync_routes", "schedule_routes",
            "wechat_routes", "assistant_routes", "card_dispatch_routes", "attachment_routes", "settings_routes",
-           "store", "store_backup", "store_db", "store_migration", "store_routes")
+           "store", "store_backup", "store_db", "store_migration", "store_routes", "calendar_recurrence")
 # The React build under workbench/static/dist/ is added separately after checking it exists.
 SOURCE_APP = ("workbench/timezones.zip", *("workbench/" + name + ".py" for name in MODULES),
               "scripts/wechat_collector.py", "scripts/gtasks_cli.py",

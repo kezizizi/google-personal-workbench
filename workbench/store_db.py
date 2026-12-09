@@ -72,7 +72,8 @@ def _card_columns(record: Dict[str, Any]) -> Dict[str, Any]:
 def _schedule_columns(record: Dict[str, Any]) -> Dict[str, Any]:
     start = _day(record.get("start_at") or record.get("due_at"))
     end = _day(record.get("end_at"))
-    return {"kind": str(record.get("kind") or ""), "start_day": start, "end_day": max(start, end)}
+    return {"kind": str(record.get("kind") or ""), "start_day": start, "end_day": max(start, end),
+            "recurring": 1 if record.get("recurrence") else 0}
 
 
 def _candidate_columns(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -83,7 +84,8 @@ def _candidate_columns(record: Dict[str, Any]) -> Dict[str, Any]:
 _DOC_TABLES: Dict[str, Tuple[str, Dict[str, str], Callable[[Dict[str, Any]], Dict[str, Any]]]] = {
     "cards": ("card", {"status": "TEXT", "category": "TEXT", "linked_item": "TEXT"}, _card_columns),
     "categories": ("category", {}, lambda record: {}),
-    "schedules": ("calendar_entry", {"kind": "TEXT", "start_day": "TEXT", "end_day": "TEXT"}, _schedule_columns),
+    "schedules": ("calendar_entry", {"kind": "TEXT", "start_day": "TEXT", "end_day": "TEXT", "recurring": "INTEGER"},
+                  _schedule_columns),
     "candidates": ("candidate", {"state": "TEXT"}, _candidate_columns),
 }
 
@@ -232,11 +234,14 @@ class Database:
         return self._load_rows("schedules")
 
     def load_schedules_between(self, first_day: str, last_day: str) -> List[Dict[str, Any]]:
-        """日期跨度与 [first_day, last_day]（含）相交的日程，按原有顺序。日期是 YYYY-MM-DD。"""
+        """可能落在 [first_day, last_day]（含，YYYY-MM-DD）内的日程，按原有顺序。
+
+        日期跨度与区间相交的普通日程，加上所有重复日程和没有日期的日程（这两类要由调用方按规则
+        展开或原样保留）。这是预筛：调用方要按自己的时区再精确判断。"""
         with self.lock:
             rows = self.conn.execute(
-                "SELECT body FROM schedules WHERE start_day <= ? AND end_day >= ? ORDER BY position",
-                (last_day, first_day)).fetchall()
+                "SELECT body FROM schedules WHERE recurring = 1 OR start_day = '' "
+                "OR (start_day <= ? AND end_day >= ?) ORDER BY position", (last_day, first_day)).fetchall()
         return [json.loads(row[0]) for row in rows]
 
     def load_schedule(self, entry_id: str) -> Optional[Dict[str, Any]]:

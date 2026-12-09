@@ -1,3 +1,4 @@
+import type { CalendarEntry, CalendarWrite } from "./calendarWeek";
 import type { Adapters, Overview, Session, Setup, WechatSessionRow } from "./model";
 import type { DetectedAgent, InstallResult } from "./setup";
 import type {
@@ -75,6 +76,13 @@ const dispatchSend = "/api/dispatch/send";
 const sessionPath = (id: string, action: string) => `/api/sessions/${encodeURIComponent(id)}/${action}`;
 
 export const api = {
+  calendarEntries: (signal?: AbortSignal) => apiGet<{ items: CalendarEntry[] }>("/api/store/calendar-entries", signal),
+  calendarOccurrences: (start: string, end: string, signal?: AbortSignal) =>
+    apiGet<{ items: CalendarEntry[] }>(`/api/store/calendar-entries?${new URLSearchParams({ start, end })}`, signal),
+  calendarEntry: (id: string, signal?: AbortSignal) =>
+    apiGet<{ item: CalendarEntry }>(`/api/store/calendar-entries?${new URLSearchParams({ id })}`, signal),
+  writeCalendarEntry: (body: CalendarWrite) =>
+    apiPost<{ item: CalendarEntry | null }>("/api/store/calendar-entries", { ...body, actor: { kind: "user", source: "ui" } }),
   overview: (signal?: AbortSignal) => apiGet<Overview>("/api/overview", signal),
   setup: (signal?: AbortSignal) => apiGet<Setup>("/api/setup", signal),
   health: (signal?: AbortSignal) => apiGet<Health>("/api/health", signal),

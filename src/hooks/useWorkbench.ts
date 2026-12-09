@@ -11,6 +11,7 @@ export function useWorkbench() {
   const [error, setError] = useState("");
   const [live, setLive] = useState(false);
   const [liveError, setLiveError] = useState("");
+  const [calendarRevision, setCalendarRevision] = useState(0);
   const revision = useRef(0);
   const refresh = useCallback(async () => {
     const id = ++revision.current;
@@ -64,14 +65,17 @@ export function useWorkbench() {
       pendingStore = setTimeout(() => { pendingStore = undefined; void refresh(); }, 250);
     };
     const receive = (message: MessageEvent) => {
-      let event: { type?: string; scope?: string } = {};
+      let event: { type?: string; scope?: string; entity?: string } = {};
       try { event = JSON.parse(String(message.data)) as typeof event; } catch { /* not JSON: treat as dispatch */ }
-      if (event.type === "store_change" || (event.type === "resync" && event.scope === "store")) readStore();
+      if (event.type === "store_change" || (event.type === "resync" && event.scope === "store")) {
+        if (event.entity === "calendar_entry" || event.type === "resync") setCalendarRevision(value => value + 1);
+        readStore();
+      }
       else read();
     };
     const connect = () => {
       socket = api.eventsSocket();
-      socket.onopen = () => { setLive(true); read(); };
+      socket.onopen = () => { setLive(true); read(); setCalendarRevision(value => value + 1); };
       socket.onmessage = receive;
       socket.onclose = () => {
         if (stopped) return;
@@ -91,5 +95,5 @@ export function useWorkbench() {
       socket?.close();
     };
   }, [refresh, refreshDispatch]);
-  return { overview, setup, health, sessions, error, live, liveError, refresh, refreshDispatch };
+  return { overview, setup, health, sessions, error, live, liveError, refresh, refreshDispatch, calendarRevision };
 }

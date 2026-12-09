@@ -1,0 +1,180 @@
+import { useState, type FormEvent } from "react";
+import { Button, Checkbox, Dialog, Input, Select, Textarea } from "@/components/ui";
+import { api, ApiError } from "@/lib/api";
+import { shiftDate, type CalendarEntry, type CalendarWrite, type Recurrence } from "@/lib/calendarWeek";
+import { scheduleDateTime, type Category } from "@/lib/model";
+import { Notice } from "./shared";
+
+const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+export function CalendarEntryDialog({ entry, occurrence, day, categories, zone, close, changed }: {
+  entry?: CalendarEntry;
+  occurrence?: CalendarEntry;
+  day: string;
+  categories: Category[];
+  zone?: string;
+  close: () => void;
+  changed: () => void;
+}) {
+  const startLocal = scheduleDateTime(entry?.start_at, zone);
+  const endLocal = scheduleDateTime(entry?.end_at, zone);
+  const dueLocal = scheduleDateTime(entry?.due_at, zone);
+  const [kind, setKind] = useState(entry?.kind ?? "event");
+  const [title, setTitle] = useState(entry?.title ?? "");
+  const [category, setCategory] = useState(entry?.category ?? "");
+  const [allDay, setAllDay] = useState(entry?.all_day ?? false);
+  const [start, setStart] = useState(startLocal || day + "T09:00");
+  const [end, setEnd] = useState(entry?.all_day && endLocal > startLocal ? shiftDate(endLocal, -1) : endLocal);
+  const [due, setDue] = useState(entry ? dueLocal.slice(0, 10) : day);
+  const [dueTime, setDueTime] = useState(dueLocal.slice(11));
+  const [done, setDone] = useState(entry?.status === "done");
+  const [frequency, setFrequency] = useState<Recurrence["frequency"] | "none">(entry?.recurrence?.frequency ?? "none");
+  const [weekdays, setWeekdays] = useState(entry?.recurrence?.frequency === "weekly" ? entry.recurrence.weekdays : []);
+  const [monthDay, setMonthDay] = useState(entry?.recurrence?.frequency === "monthly" ? String(entry.recurrence.month_day) : "");
+  const [until, setUntil] = useState(entry?.recurrence?.until ?? "");
+  const [location, setLocation] = useState(entry?.location ?? "");
+  const [notes, setNotes] = useState(entry?.notes ?? "");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const occurrenceDay = occurrence?.occurrence_date;
+  const occurrenceDone = occurrenceDay && entry?.completed_occurrence_dates?.includes(occurrenceDay);
+  const recurring = frequency !== "none";
+
+  async function write(body: CalendarWrite) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.writeCalendarEntry(body);
+      changed();
+    } catch (reason) {
+      if (reason instanceof ApiError && (reason.status === 409 || reason.status === 404)) {
+        setError("日程已在别处修改或删除，请关闭后重新打开。");
+      } else {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const date = (value: string) => allDay ? value.slice(0, 10) : value;
+    const startAt = date(start);
+    const endAt = end && (allDay ? shiftDate(end.slice(0, 10), 1) : end);
+    if (kind === "event" && end && date(end) < startAt) {
+      setError("结束时间不能早于开始时间。");
+      return;
+    }
+    const dueAt = due && (dueTime ? `${due}T${dueTime}` : due);
+    if (frequency === "weekly" && !weekdays.length) {
+      setError("请至少选择一个重复星期。");
+      return;
+    }
+    const ending = until ? { until } : {};
+    let recurrence: Recurrence | null = null;
+    if (frequency === "daily") recurrence = { frequency, ...ending };
+    if (frequency === "weekly") recurrence = { frequency, weekdays, ...ending };
+    if (frequency === "monthly") recurrence = { frequency, month_day: Number(monthDay), ...ending };
+    const fields = {
+      kind,
+      title: title.trim(),
+      ...(category !== entry?.category ? { category } : {}),
+      notes,
+      ...(recurrence || entry?.recurrence ? { recurrence } : {}),
+      ...(kind === "event" ? {
+        start_at: entry && startAt === startLocal ? entry.start_at : startAt,
+        end_at: entry && endAt === endLocal ? entry.end_at : endAt,
+        location,
+      } : {
+        due_at: entry && dueAt === dueLocal ? entry.due_at : dueAt,
+        ...(!recurring ? { status: done ? "done" as const : "open" as const } : {}),
+      }),
+    };
+    void write(entry ? { op: "update", id: entry.id, expected_revision: entry.revision, fields } : { op: "create", fields });
+  }
+
+  function toggleAllDay(value: boolean) {
+    setStart(current => value ? current.slice(0, 10) : current ? current + "T09:00" : "");
+    setEnd(current => value ? current.slice(0, 10) : current ? current + "T10:00" : "");
+    setAllDay(value);
+  }
+
+  if (entry && confirmDelete) return <Dialog title="删除日程" onClose={() => { if (!busy) close(); }}>
+    <p className="break-words text-sm">确定删除「{entry.title}」{entry.recurrence ? "的整个重复系列" : ""}？</p>
+    {error && <Notice error>{error}</Notice>}
+    <div className="mt-4 flex justify-end gap-2">
+      <Button variant="secondary" disabled={busy} onClick={() => { setError(""); setConfirmDelete(false); }}>返回</Button>
+      <Button disabled={busy} onClick={() => void write({ op: "delete", id: entry.id, expected_revision: entry.revision })}>
+        {busy ? "正在删除…" : "确认删除"}
+      </Button>
+    </div>
+  </Dialog>;
+
+  return <Dialog title={entry ? "编辑日程" : "新建日程"} onClose={() => { if (!busy) close(); }}>
+    <form className="grid gap-3 text-sm" onSubmit={save}>
+      {entry?.recurrence && <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-ink-secondary">{occurrenceDay ? `本次发生于 ${occurrenceDay}，保存将更新整个系列。` : "保存将更新整个重复系列。"}</p>
+        {entry.kind === "todo" && occurrenceDay && <Button type="button" variant="secondary" disabled={busy}
+          onClick={() => void write({ op: "update", id: entry.id, expected_revision: entry.revision,
+            fields: { occurrence_completion: { date: occurrenceDay, done: !occurrenceDone } } })}>
+          {occurrenceDone ? "撤销本次完成" : "完成本次"}
+        </Button>}
+      </div>}
+      <fieldset disabled={busy} className="grid min-w-0 gap-3">
+        <label className="grid gap-1">名称<Input value={title} onChange={event => setTitle(event.target.value)} required /></label>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="grid min-w-0 gap-1">类型<Select aria-label="类型" value={kind} disabled={!!entry} onChange={event => setKind(event.target.value === "todo" ? "todo" : "event")}>
+            <option value="event">活动</option><option value="todo">待办</option>
+          </Select></div>
+          <div className="grid min-w-0 gap-1">分类<Select aria-label="分类" value={category} onChange={event => setCategory(event.target.value)}>
+            <option value="">未分类</option>
+            {categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            {category && !categories.some(item => item.id === category) && <option value={category}>原分类已移除</option>}
+          </Select></div>
+        </div>
+        {kind === "event" ? <>
+          <Checkbox label="全天" checked={allDay} onChange={toggleAllDay} disabled={busy} />
+          <label className="grid gap-1">{allDay ? "开始日期" : "开始时间"}
+            <Input type={allDay ? "date" : "datetime-local"} value={start} required onChange={event => setStart(event.target.value)} />
+          </label>
+          <label className="grid gap-1">{allDay ? "最后一天（可选）" : "结束时间（可选）"}
+            <Input type={allDay ? "date" : "datetime-local"} value={end} onChange={event => setEnd(event.target.value)} />
+          </label>
+          <label className="grid gap-1">地点<Input value={location} onChange={event => setLocation(event.target.value)} /></label>
+        </> : <>
+          <label className="grid gap-1">{recurring ? "截止日期" : "截止日期（可选）"}<Input type="date" value={due}
+            required={recurring} onChange={event => setDue(event.target.value)} /></label>
+          {due && <label className="grid gap-1">截止时间（可选）<Input type="time" value={dueTime} onChange={event => setDueTime(event.target.value)} /></label>}
+          {!recurring && <Checkbox label="已完成" checked={done} onChange={setDone} disabled={busy} />}
+        </>}
+        <div className="grid gap-1">重复<Select aria-label="重复" value={frequency} disabled={busy} onChange={event => {
+          const { value } = event.target;
+          if (value === "none" || value === "daily" || value === "weekly" || value === "monthly") setFrequency(value);
+        }}>
+          <option value="none">不重复</option><option value="daily">每天</option>
+          <option value="weekly">每周</option><option value="monthly">每月</option>
+        </Select></div>
+        {frequency === "weekly" && <div role="group" aria-label="每周重复日期" className="flex flex-wrap gap-2">
+          {WEEKDAYS.map((label, index) => <Checkbox key={label} label={label} checked={weekdays.includes(index)}
+            disabled={busy} onChange={checked => setWeekdays(current => checked ? [...current, index] : current.filter(day => day !== index))} />)}
+        </div>}
+        {frequency === "monthly" && <label className="grid gap-1">每月几日
+          <Input type="number" min={1} max={31} step={1} required value={monthDay} onChange={event => setMonthDay(event.target.value)} />
+        </label>}
+        {recurring && <label className="grid gap-1">重复结束日期（可选）
+          <Input type="date" value={until} onChange={event => setUntil(event.target.value)} />
+        </label>}
+        <label className="grid gap-1">备注<Textarea rows={2} value={notes} onChange={event => setNotes(event.target.value)} /></label>
+      </fieldset>
+      {error && <Notice error>{error}</Notice>}
+      <div className="flex justify-end gap-2">
+        {entry && <Button className="mr-auto text-danger" variant="ghost" disabled={busy} onClick={() => { setError(""); setConfirmDelete(true); }}>删除</Button>}
+        <Button variant="secondary" disabled={busy} onClick={close}>取消</Button>
+        <Button type="submit" disabled={busy || !title.trim()}>{busy ? "正在保存…" : "保存"}</Button>
+      </div>
+    </form>
+  </Dialog>;
+}

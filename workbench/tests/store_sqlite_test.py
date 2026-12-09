@@ -391,11 +391,18 @@ class WritePathTest(StoreCase):
             if end:
                 fields["end_at"] = end
             self.store.create_calendar_entry(fields, Actor())
-        names = lambda first, last: sorted(entry["title"] for entry in self.store.list_calendar_entries(first, last))
-        self.assertEqual(names("2026-12-10", "2026-12-11"), ["跨"])
-        self.assertEqual(names("2026-12-01", "2026-12-01"), ["早", "跨月"])
-        self.assertEqual(names("2026-12-01", "2026-12-31"), ["早", "晚", "跨", "跨月"])
-        self.assertEqual(names("2026-12-13", None), ["晚"])
+        names = lambda start, end: sorted(entry["title"] for entry in self.store.list_calendar_occurrences(start, end))
+        self.assertEqual(names("2026-12-10", "2026-12-12"), ["跨"])
+        self.assertEqual(names("2026-12-01", "2026-12-02"), ["早", "跨月"])
+        self.assertEqual(names("2026-12-01", "2027-01-01"), ["早", "晚", "跨", "跨月"])
+        self.assertEqual(names("2026-12-13", "2027-01-01"), ["晚"])
+        # 重复日程和没有日期的待办不会被日期预筛漏掉
+        self.store.create_calendar_entry({"kind": "todo", "title": "每日", "due_at": "2026-11-01",
+                                          "recurrence": {"frequency": "daily"}}, Actor())
+        self.store.create_calendar_entry({"kind": "todo", "title": "没有日期"}, Actor())
+        self.assertEqual([entry["occurrence_date"] for entry in self.store.list_calendar_occurrences(
+            "2026-12-20", "2026-12-22") if entry["title"] == "每日"], ["2026-12-20", "2026-12-21"])
+        self.assertIn("没有日期", names("2026-12-20", "2026-12-22"))
 
 
 class BackupRestoreExportTest(StoreCase):
@@ -560,7 +567,7 @@ class PerformanceTest(StoreCase):
 
             checks = {
                 "cards": ("/api/store/cards", lambda payload: len(payload["items"]) == self.CARDS),
-                "schedule range": ("/api/store/calendar-entries?from=2026-03-01&to=2026-03-07",
+                "schedule range": ("/api/store/calendar-entries?start=2026-03-01&end=2026-03-08",
                                    lambda payload: 0 < len(payload["items"]) < self.SCHEDULES),
                 "all schedules": ("/api/store/calendar-entries", lambda payload: len(payload["items"]) == self.SCHEDULES),
                 # Measured but not asserted: the React shell's board payload carries every card with its step
