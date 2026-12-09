@@ -16,7 +16,6 @@ from config import (
     WECHAT_DIR,
     is_protected_subtree,
 )
-from google_sync import fetch_google_data
 from llm_service import call_llm_with_meta, effective_model_label, get_last_llm_status
 from llm_protocol import is_auth_failure, provider_error
 from storage import (
@@ -73,9 +72,7 @@ def _assistant_cards():
 
 
 def _assistant_schedules():
-    events, tasks_data, _ = fetch_google_data(force=False)
-    events = list(events)
-    tasks_data = {**tasks_data, "items": list(tasks_data.get("items", []))}
+    events, tasks_data = [], {"items": []}
     inject_local_schedules(events, tasks_data)
     return {"events": events[:30], "tasks": tasks_data["items"][:30]}
 

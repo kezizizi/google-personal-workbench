@@ -6,7 +6,6 @@ const definitions = {
   assistant: { title: "AI 助手", kind: "sheet" },
   create: { title: "新建事务", kind: "dialog", requires: "overview" },
   category: { title: "管理分类", kind: "dialog", requires: "overview" },
-  schedule: { title: "编辑日程", kind: "dialog", requires: "overview" },
   setup: { title: "开始使用个人工作台", kind: "dialog", wide: true },
 } satisfies Record<string, Definition>;
 

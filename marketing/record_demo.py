@@ -74,7 +74,7 @@ def isolated_release(zip_path, temp):
     shutil.copyfile(release / "1_state" / "ACTIVE_PROJECTS.sample.json", state / "ACTIVE_PROJECTS.json")
     base = f"http://127.0.0.1:{port}"
     env = {key: value for key, value in os.environ.items() if not key.startswith("WORKBENCH_")}
-    env.update(WORKBENCH_MODE="test", WORKBENCH_GOOGLE="0", WORKBENCH_PORT=str(port))
+    env.update(WORKBENCH_MODE="test", WORKBENCH_PORT=str(port))
     with (temp / "server.log").open("w+b") as log:
         server = subprocess.Popen(
             [sys.executable, "-I", "workbench/server.py"], cwd=release, env=env,
@@ -94,9 +94,9 @@ def isolated_release(zip_path, temp):
                     raise RuntimeError(f"Unexpected release health response: {health}")
                 overview = json_at(base, "/api/overview?refresh=0")
                 ids = {item["id"] for item in overview["projects"]}
-                if overview["drive_sync"]["state"] != "disabled" or ids != {"DEMO-001", "DEMO-002", "DEMO-003"}:
-                    raise RuntimeError("Expected three release sample cards and disabled Drive sync")
-                print(f"Isolated release on port {port}, three demo cards, Drive disabled", flush=True)
+                if ids != {"DEMO-001", "DEMO-002", "DEMO-003"}:
+                    raise RuntimeError("Expected three release sample cards")
+                print(f"Isolated release on port {port}, three demo cards", flush=True)
                 yield base, data
                 return
             raise RuntimeError("Isolated release did not start")
@@ -127,7 +127,7 @@ def local_routes(context, base):
             body = route.request.post_data_json
             response = context.request.post(base + "/api/dispatch/log", data={
                 **body, "channel": "local_cli", "group_id": "demo-session",
-                "group_name": "模拟会话", "source": "demo", "sync_drive": False,
+                "group_name": "模拟会话", "source": "demo",
             }, headers={"X-CSRF-Token": route.request.headers["x-csrf-token"]})
             if not response.ok:
                 route.fulfill(status=500, json={"error": "演示派单记录写入失败"})
@@ -292,8 +292,7 @@ def record(base, data, temp, channel):
         slate(page, "卡片和派单日志保存在本机", """
           <section><article><strong>workbench.db</strong>事务卡片、日程与卡片动态（单个数据库）</article>
           <article><strong>05_dispatch_logs/</strong>派单记录和提示词终稿</article>
-          <article><strong>可选同步</strong>Google 日历、Tasks、Drive</article></section>
-          <p>本次演示关闭 Google 同步</p>""")
+          <article><strong>本地日程</strong>活动和待办</article></section>""")
         until(76.7)
         slate(page, "谷歌个人工作台 · 本地一键包", """
           <section><article><strong>早鸟买断 · 前 10 名</strong><p class="price">¥66</p>另含一次 20 分钟限时排障</article>

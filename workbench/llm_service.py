@@ -24,12 +24,10 @@ from typing import (
 )
 from config import (
     workbench_now,
-    LIST_COLORS,
     LOGGER,
     normalize_schedule_time,
     owner_name,
 )
-from google_sync import fetch_google_data
 from config import TEST_MODE
 from storage import normalize_name
 from store import Store
@@ -566,8 +564,6 @@ def merge_chunk_proposals(proposals: List[Dict[str, Any]]) -> List[Dict[str, Any
 def _proposal_context(source_label: str) -> Dict[str, Any]:
     """分析用的共享上下文：每片复用，避免重复拉取卡片与日程。"""
     store = Store()
-    from onboarding import google_containers
-    containers = google_containers()
     existing_cards = [
         f"- [{p.get('id', '')}] {p.get('name', '')} ({p.get('status', '')})"
         f" 目标：{str(p.get('goal') or '')[:160]} 背景：{str(p.get('background') or '')[:160]}"
@@ -575,7 +571,9 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
         if p.get("status") not in {"done", "archived", "deprecated"}
     ]
 
-    cal_events, tasks_data, _ = fetch_google_data(force=False)
+    cal_events, tasks_data = [], {"items": []}
+    from local_schedules import inject_local_schedules
+    inject_local_schedules(cal_events, tasks_data)
     existing_cal = [f"- {e.get('summary', '')} ({e.get('date', '')})" for e in cal_events[:30]]
     existing_tasks = [f"- {t.get('summary', '')} ({t.get('due_date', '')})" for t in tasks_data.get("items", [])[:30]]
 
@@ -587,10 +585,6 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
         "existing_cal": existing_cal,
         "existing_tasks": existing_tasks,
         "workbench_categories": [{"id": row["id"], "name": row["name"]} for row in store.list_categories()],
-        "google_targets": {"event": [{"id": row["id"], "name": row["name"]}
-                                     for row in containers.get("calendars", []) if row.get("writable", True)],
-                           "task": [{"id": row["id"], "name": row["title"]}
-                                    for row in containers.get("tasklists", [])]},
     }
 
 
@@ -601,7 +595,6 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
     existing_cal = context["existing_cal"]
     existing_tasks = context["existing_tasks"]
     categories = context.get("workbench_categories", [])
-    google_targets = context.get("google_targets", {})
     is_manual_paste = source_label == "手动粘贴文本"
     rule_1 = (
         f"用户主动粘贴的文本默认包含需要办理的日程、会议、提醒或待办意图。群发公告和公共办事通知即使未点名{actor}，也请拆出对应的候选卡片。"
@@ -631,7 +624,7 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
 {chr(10).join(sorted(existing_cards, key=lambda card: card.split('] ', 1)[-1].split(' (', 1)[0] not in log_text)[:40]) or '- 暂无'}
 现有日历日程：
 {chr(10).join(existing_cal) or '- 暂无'}
-现有 Google Tasks：
+现有本地待办：
 {chr(10).join(existing_tasks) or '- 暂无'}
 
 5. 请严格返回 JSON（不要输出解释文字或额外文本），格式为：
@@ -644,8 +637,6 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
       "kind": "task、event 或 unknown（类型确实无法判断）",
       "summary": "简短清晰的任务或活动标题",
       "category": "独立选择工作台分类 ID：{json.dumps(categories, ensure_ascii=False)}",
-      "event_container_id": "按活动归类选择 Google 日历 ID，无法确定时留空：{json.dumps(google_targets.get('event', []), ensure_ascii=False)}",
-      "task_container_id": "按待办归类选择 Google 清单 ID，无法确定时留空：{json.dumps(google_targets.get('task', []), ensure_ascii=False)}",
       "evidence": "支持该事项的一整行输入原文，包含该行时间戳；无法定位时留空",
       "supporting_evidence": ["其他支持此事项的完整原文行，例如接单或确认时间"],
       "due_at": "仅 task 填 YYYY-MM-DD，无明确截止日期则空字符串",
@@ -703,8 +694,6 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
     if not isinstance(raw_list, list):
         return False, [], "LLM 未返回候选数组"
     proposals: List[Dict[str, Any]] = []
-    valid_cals = list(LIST_COLORS)
-    valid_lists = list(LIST_COLORS)
     for item in raw_list:
         if not isinstance(item, dict):
             continue
@@ -717,12 +706,6 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
             continue
         raw_kind = str(item.get("kind") or "").strip().lower()
         kind = raw_kind if raw_kind in {"event", "task"} else "unknown"
-        cname = str(item.get("container_name") or "").strip()
-        if kind == "event" and cname not in valid_cals:
-            preferred = "个人生活"
-            cname = preferred if preferred in valid_cals or not valid_cals else valid_cals[0]
-        if kind == "task" and cname not in valid_lists:
-            cname = "我的任务" if "我的任务" in valid_lists else valid_lists[0]
         due_at, start_at, end_at = _proposal_times(item, kind)
         review_reason = str(item.get("review_reason") or "").strip()
         if kind == "task" and item.get("due_at") and not due_at:
@@ -741,14 +724,10 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
             "review_reason": review_reason,
             "kind": kind,
             "category": str(item.get("category") or "").strip(),
-            "container_id": str(item.get(f"{kind}_container_id") or "").strip(),
-            "event_container_id": str(item.get("event_container_id") or "").strip(),
-            "task_container_id": str(item.get("task_container_id") or "").strip(),
             "evidence": str(item.get("evidence") or "").strip(),
             "supporting_evidence": [line for line in item.get("supporting_evidence", []) if isinstance(line, str)]
             if isinstance(item.get("supporting_evidence"), list) else [],
             "summary": summary,
-            "container_name": cname,
             "due_at": due_at,
             "start_at": start_at,
             "end_at": end_at,

@@ -323,25 +323,6 @@ def apply_node_updates(
     return normalize_action_graph(graph)
 
 
-def _parse_ts(value: Any, fallback: float) -> float:
-    try:
-        from datetime import datetime
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
-    except (ValueError, TypeError, OverflowError):
-        return fallback
-
-
-def merge_action_graphs(local_proj: Dict[str, Any], remote_proj: Dict[str, Any], local_ts: float, remote_ts: float) -> Tuple[Optional[Dict[str, Any]], List[str], List[str]]:
-    local_graph, remote_graph = read_card_graph(local_proj), read_card_graph(remote_proj)
-    local_has_graph = isinstance(local_proj.get("action_graph"), dict)
-    remote_has_graph = isinstance(remote_proj.get("action_graph"), dict)
-    local_rank = (local_has_graph, _parse_ts(local_graph["updated_at"], local_ts))
-    remote_rank = (remote_has_graph, _parse_ts(remote_graph["updated_at"], remote_ts))
-    graph = local_graph if local_rank >= remote_rank else remote_graph
-    projected_n, projected_b = project_graph_to_legacy_fields(graph)
-    return graph, projected_n, projected_b
-
-
 def select_scoped_subgraph(project: Dict[str, Any], selected_node_ids: List[str]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     graph = normalize_action_graph(project.get("action_graph"), project.get("next_actions"), project.get("blockers"))
     selected = set(str(x) for x in selected_node_ids)
@@ -512,19 +493,3 @@ def update_card_blockers(
         graph, blockers=desired, replace_blockers=True,
     )
     return store_card_graph(card, graph)
-
-
-def merge_card_action_graph(
-    merged_card: Dict[str, Any],
-    local_card: Dict[str, Any],
-    remote_card: Dict[str, Any],
-    local_ts: float,
-    remote_ts: float,
-) -> Optional[Dict[str, Any]]:
-    """Merge two cards' graphs and project the result onto the merged card."""
-    graph, _next_actions, _blockers = merge_action_graphs(
-        local_card, remote_card, local_ts, remote_ts,
-    )
-    if graph is not None:
-        store_card_graph(merged_card, graph)
-    return graph

@@ -61,7 +61,7 @@ def main() -> int:
         assert match, "index.html did not contain CSRF meta"
         CSRF_TOKEN = match.group(1).decode("ascii")
     # 1. Compile check all .py files
-    py_files = sorted(list(WORKBENCH_DIR.glob("*.py")) + [SCRIPTS_DIR / "wechat_collector.py", SCRIPTS_DIR / "gtasks_cli.py"])
+    py_files = sorted(list(WORKBENCH_DIR.glob("*.py")) + [SCRIPTS_DIR / "wechat_collector.py"])
     for pf in py_files:
         py_compile.compile(str(pf), doraise=True)
     print(f"1. PY_COMPILE_OK count={len(py_files)}")
@@ -88,7 +88,7 @@ def main() -> int:
 
     from action_graph import (
         materialize_graph_from_legacy, project_graph_to_legacy_fields,
-        reconcile_legacy_updates_into_graph, merge_action_graphs,
+        reconcile_legacy_updates_into_graph,
     )
     from llm_service import build_scoped_dispatch_context, build_fallback_dispatch_prompt
     migrated = materialize_graph_from_legacy(["prepare alpha", "review beta"], ["missing alpha data"])
@@ -100,9 +100,6 @@ def main() -> int:
     assert project_graph_to_legacy_fields(done_graph)[0] == ["review beta"]
     reconciled = reconcile_legacy_updates_into_graph(migrated, next_actions=["prepare alpha", "new gamma"], replace_next=True, fallback_next=["prepare alpha", "review beta"])
     assert reconciled["nodes"][0]["x"] == migrated["nodes"][0]["x"] and any(n["text"] == "new gamma" for n in reconciled["nodes"])
-    drive_graph, drive_next, _ = merge_action_graphs({"action_graph": migrated, "next_actions": ["prepare alpha", "review beta"], "blockers": ["missing alpha data"]}, {"next_actions": ["prepare alpha", "remote gamma"], "blockers": ["missing alpha data", "remote approval"]}, 2, 1)
-    assert drive_graph and drive_graph["nodes"][0]["x"] == migrated["nodes"][0]["x"]
-    assert drive_next == ["prepare alpha", "review beta"]
     scope_project = {"id": "SCOPE", "name": "scope", "goal": "WHOLE_GOAL_SENTINEL", "action_graph": {"nodes": [
         {"id": "N1", "text": "prepare alpha file", "owner": "agent", "status": "todo", "blocker": "missing alpha data", "x": 30, "y": 30},
         {"id": "N2", "text": "write beta report", "owner": "human", "status": "todo", "blocker": "pending beta review", "x": 300, "y": 30},
@@ -283,18 +280,12 @@ def main() -> int:
     for lg in logs_res.get("logs", []):
         assert "restricted" not in (lg.get("md_path") or "").lower()
 
-    st, sync_st = get_json("/api/sync/status")
-    assert st == 200 and sync_st.get("ok") is True, sync_st
-    for req_key in ("remote_refreshing", "revision", "drive_sync", "source_sync"):
-        assert req_key in sync_st, f"Missing {req_key} in /api/sync/status: {sync_st}"
 
     t0 = time.perf_counter()
     st, ov = get_json("/api/overview?refresh=0")
     ov_elapsed = time.perf_counter() - t0
     assert st == 200
     assert ov_elapsed < 2.0, f"/api/overview?refresh=0 took too long: {ov_elapsed:.3f}s"
-    assert isinstance(ov.get("sync_meta"), dict), ov.get("sync_meta")
-    assert ov.get("drive_sync", {}).get("state") in {"disabled", "disabled_by_user"}, ov["drive_sync"]
     assert ov.get("calendar_events") == [] and ov.get("tasks", {}).get("items") == []
     assert isinstance(ov.get("projects"), list)
     print(f"5. LIVE_OVERVIEW_OK elapsed={ov_elapsed:.3f}s projects={len(ov['projects'])}")
@@ -312,7 +303,7 @@ def main() -> int:
             "goal": "WHOLE_GOAL_SENTINEL",
             "action_graph": scope_project["action_graph"],
         })
-        assert st == 200 and up.get("ok") and up.get("drive_sync") == "disabled", up
+        assert st == 200 and up.get("ok"), up
         assert isinstance(up.get("project"), dict) and up["project"].get("id") == temp_pid, up
         state_dir = DATA_DIR / "01_state"
         assert not (state_dir / "ACTIVE_PROJECTS.md").exists(), "no Markdown copy is written on save any more"

@@ -32,11 +32,7 @@ class ReadOnlyGoogleClient:
         # Reuse the credential-scoped reader so this import works in local mode.
         if service not in {"calendar", "tasks"}:
             raise ValueError("Unsupported Google import service")
-        context = google_oauth.CALLBACK_AUTH.set((self._token, {"calendar", "tasks"}))
-        try:
-            return google_oauth.list_items(service, path, params, token=self._token)
-        finally:
-            google_oauth.CALLBACK_AUTH.reset(context)
+        return google_oauth.list_items(service, path, params, token=self._token)
 
 
 def saved_google_client():

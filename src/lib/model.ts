@@ -10,14 +10,6 @@ export interface WechatSessionRow {
   id: string; name: string; kind: "group" | "private";
   action: WechatAction; reason: string; source: "session" | "rule" | "builtin" | "default";
 }
-export interface Source {
-  id: string; summary: string; kind?: "event" | "task"; local?: boolean;
-  date?: string; time?: string; raw_start?: string; raw_end?: string; due_date?: string; sort_ts?: string;
-  end_at?: string; location?: string; description?: string; notes?: string; status?: string;
-  remote_conflict?: { fields?: Record<string, { google: unknown; workbench: unknown }> };
-  cal_id?: string; cal_name?: string; list_id?: string; list_title?: string;
-  bound_project_id?: string | null; category?: string; category_override?: string | null; imported?: boolean;
-}
 export interface Step {
   id: string; text: string; owner: "human" | "agent"; status: "todo" | "in_progress" | "done";
   blocker: string; agents?: string[]; x: number; y: number; w: number; updated_at?: string;
@@ -28,12 +20,8 @@ export interface Project {
   id: string; name: string; category: string; status: string; owners?: string[];
   background?: string; goal?: string; completion_criteria?: string; completed?: string[]; blockers?: string[]; next_actions?: string[];
   attachments?: string[]; workspace_dir?: string; local_file_path?: string; deadline_at?: string;
-  attachment_bindings?: { file_id: string; name: string }[];
-  drive_conflicts?: Record<string, { google: unknown; workbench: unknown; google_missing: boolean; workbench_missing: boolean }>;
   linked_source?: {
     item_id: string; container_id: string; kind: string; local?: boolean; due_at?: string; end_at?: string; location?: string;
-    source_deleted?: boolean; calendar_event_deleted?: boolean; pending_fields?: Record<string, unknown>; write_error?: string;
-    write_conflicts?: Record<string, { google: string | string[]; workbench: string | string[]; reason?: string }>;
   } | null;
   action_graph?: Graph;
 }
@@ -46,12 +34,8 @@ export interface Agent {
 export interface Availability { status?: string; state?: string; available?: boolean; error?: string; reason?: string; ok?: boolean }
 export interface Adapters { local_cli?: { agents?: Record<string, Availability & { structured_chat_state?: string; structured_chat_command?: string; structured_chat_path?: string }> } }
 export interface Overview {
-  deleted_project_ids?: string[];
   candidate_count?: number;
-  projects: Project[]; categories: Category[]; calendar_events: Source[]; tasks: { items: Source[] };
-  google_capabilities: { enabled: boolean; available: boolean; calendar: boolean; tasks: boolean; drive: boolean };
-  google_health?: { actionable?: { code: string; label: string; hint?: string }[]; expiring_soon?: { label: string; hint?: string } | null };
-  drive_sync: { state: string; enabled?: boolean; last_message?: string };
+  projects: Project[]; categories: Category[];
   human_brief?: { filename: string; content: string } | null;
   brief_generation?: { mode: string; error?: string } | null; messages_mode?: string;
   agent_catalog: Agent[]; dispatch_adapters?: Adapters; model_configured?: boolean; time_zone?: string; warnings?: string[];
@@ -72,11 +56,9 @@ export interface GoogleImportReport {
 
 export interface Setup {
   google_import?: GoogleImportReport | null;
-  google_containers?: { calendars: { id: string; name: string }[]; tasklists: { id: string; title: string }[] };
-  google_source_category_map?: Record<string, string>;
   settings: {
     complete?: boolean; step?: number; wechat?: boolean; frequency?: string;
-    google_enabled?: boolean; drive_enabled?: boolean; drive_card_sync?: boolean; schedule_mode?: string; time_zone?: string;
+    time_zone?: string;
     brief_mode?: string; brief_time?: string; assistants?: string[];
     tools?: string[]; custom_mode?: string; custom_hours?: number; custom_times?: number[];
     interval_hours?: number; fixed_times?: string[]; wechat_schedule_mode?: string;
@@ -87,8 +69,6 @@ export interface Setup {
   routing?: Record<string, unknown>;
   wechat_filters?: {
     dynamic_only?: boolean;
-    drive_archive_enabled?: boolean;
-    drive_archive_folder?: string;
     session_rules?: Record<string, "collect" | "archive_only" | "exclude">;
     legacy_archive_names?: string[];
     rules?: WechatRule[];
@@ -96,7 +76,7 @@ export interface Setup {
   };
   assistants_catalog?: Record<string, string>; agent_aliases?: Record<string, string>;
   wechat_schedule?: { schedule_mode?: string; interval_hours?: number; fixed_times?: string[] };
-  model_label?: string; time_zone?: string; wechat_available?: boolean; google_linked?: boolean; google_has_client?: boolean;
+  model_label?: string; time_zone?: string; wechat_available?: boolean;
 }
 export interface Session {
   session_id: string; agent: string; project_id?: string | null; state: string; mode: string;

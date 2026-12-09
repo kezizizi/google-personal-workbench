@@ -6,8 +6,6 @@ import re
 from zoneinfo import ZoneInfoNotFoundError
 from agent_catalog import canonical_agent_name
 from config import (
-    GOOGLE_KERNEL_CONFIG,
-    update_google_flags,
     effective_time_zone,
     named_time_zone,
 )
@@ -18,60 +16,23 @@ def save_step(step, body):
     from onboarding import (
         AI,
         DEMO_WORKSPACE,
-        GOOGLE_PREFERENCE_KEYS,
         LOCK,
         ROLES,
         TEST_MODE,
         ROUTING,
         _legacy_schedule_fields,
         _schedule_from_messages_body,
-        attachment_limit,
         credential,
         custom_endpoint,
         discover_wechat,
-        ensure_drive_layout,
         model_key_optional,
         probe_provider,
         save_credential,
         save_wechat_filters,
         settings,
         update_settings,
-        valid_attachment_limit,
     )
 
-    if step == "google-preferences":
-        changes = {key: body[key] for key in GOOGLE_PREFERENCE_KEYS if key in body}
-        for key in ("drive_upload_attachments", "skip_delete_remote_confirm", "drive_card_sync"):
-            if key in changes and not isinstance(changes[key], bool):
-                raise ValueError("请选择有效的 Google 同步选项。")
-        if "drive_attachment_max_mb" in changes:
-            value = changes["drive_attachment_max_mb"]
-            if not valid_attachment_limit(value):
-                raise ValueError("请输入有效的附件大小上限。")
-            changes["drive_attachment_max_mb"] = attachment_limit(value)
-        if "google_source_category_map" in changes:
-            mapping = changes["google_source_category_map"]
-            if not isinstance(mapping, dict) or not all(
-                isinstance(key, str) and key.strip() and isinstance(value, str) and value.strip()
-                for key, value in mapping.items()
-            ):
-                raise ValueError("请选择有效的 Google 来源分类。")
-            changes["google_source_category_map"] = {key.strip(): value.strip() for key, value in mapping.items()}
-        for key in ("google_enabled", "drive_enabled"):
-            if key in changes and not isinstance(changes[key], bool):
-                raise ValueError(f"{key} must be true or false")
-        if "google_enabled" in changes or "drive_enabled" in changes:
-            from google_oauth import LOCK as google_auth_lock
-            with google_auth_lock:
-                update_google_flags(enabled=changes.get("google_enabled"),
-                                    drive_enabled=changes.get("drive_enabled"))
-            changes["google_enabled"] = GOOGLE_KERNEL_CONFIG["enabled"]
-            changes["drive_enabled"] = GOOGLE_KERNEL_CONFIG["drive"]["enabled"]
-            if changes["drive_enabled"]:
-                ensure_drive_layout()
-        if changes:
-            update_settings(**changes)
-        return changes
     if step == "brief":
         mode = body.get("mode")
         time_value = str(body.get("time") or "").strip()
@@ -100,7 +61,7 @@ def save_step(step, body):
         has_filters = any(k in body for k in ("dynamic_groups", "dynamic_context",
                                               "exclude_group_keywords", "sessions", "dynamic_only",
                                               "scheduled_auto_bind", "schedule_mode",
-                                              "interval_hours", "fixed_times", "drive_archive_enabled",
+                                              "interval_hours", "fixed_times",
                                               "session_rules"))
         # 发行版必须探测外置采集工具；工具缺失时如实降级为手动，并给出明确提示，
         # 不能把用户勾选的开关静默存成 false。
@@ -217,14 +178,7 @@ def save_step(step, body):
             update_settings(**connection)
         return {"connected": True, "saved": bool(value or connection)}
     if step == "schedule":
-        mode = body.get("mode")
-        if mode not in {"local", "google"}:
-            raise ValueError("Invalid schedule mode.")
-        if mode == "google":
-            from google_oauth import linked
-            if not linked():
-                raise ValueError("请先授权全部 Google 服务。")
-        update_settings(step=4, schedule_mode=mode)
+        update_settings(step=4)
         return {}
     if step == "timezone":
         with LOCK:

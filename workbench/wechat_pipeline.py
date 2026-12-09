@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime as dt
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -174,23 +173,6 @@ def run_wechat_follow_up(collection):
         elif not brief.get("ok"):
             collect_runtime.complete("failed", error_detail=brief.get("error"))
     return outcome
-
-
-def _retry_wechat_upload(body):
-    import wechat_drive
-
-    filename = body.get("filename")
-    if not isinstance(filename, str) or filename != Path(filename).name:
-        return 400, {"error": "请选择有效的微信归档。"}
-    filters = onboarding.wechat_filter_config()
-    folder = filters["drive_archive_folder"]
-    if not filters["drive_archive_enabled"] or not folder:
-        return 409, {"error": "请先在消息来源设置中启用 Drive 并选择微信归档目录。"}
-    try:
-        wechat_drive.upload(WECHAT_DIR / filename, folder)
-    except (OSError, ValueError, KeyError):
-        return 502, {"error": "Drive 未确认上传。请检查连接或目录权限后重试。"}
-    return 200, {"ok": True}
 
 
 def _collect_wechat(body: Dict[str, Any], *, require_enabled: bool = False,

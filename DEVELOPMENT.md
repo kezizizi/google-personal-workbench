@@ -35,7 +35,7 @@
 │   ├── timezones.zip        # 打包的 IANA 时区数据
 │   ├── tests/               # 全部后端与浏览器验收测试
 │   └── start_workbench.ps1 / .vbs / register_startup.ps1
-├── scripts/                 # 独立 CLI：微信采集器、Google CLI、打包脚本
+├── scripts/                 # 独立 CLI：微信采集器、打包脚本
 ├── config/                  # 只有 *.example.json 与 dispatch_prompt.md 模板
 ├── 1_state/                 # 只有 ACTIVE_PROJECTS.sample.json 模板
 ├── marketing/               # 落地页与演示媒体
@@ -50,17 +50,17 @@
 
 | 路径 | 内容 |
 | :--- | :--- |
-| `config/` | `workbench.json`、`google.json`、`wechat.json`、`tools.json`、`memory.md`、可选 `.env` |
+| `config/` | `workbench.json`、`wechat.json`、`tools.json`、`memory.md`、可选 `.env` |
 | `00_profile/` | `USER_PROFILE.md`、`AGENT_ROUTING.md`（本机画像，不上传） |
 | `workbench.db` | **唯一的数据库**（SQLite）：卡片、步骤图、分类、日程、候选卡、卡片动态。只有 `Store` 打开它；备份、恢复和导出见 §4.5 |
 | `backups/` | `db/`（每日备份 `daily-*.db`、手动备份 `manual-*.db`、恢复前快照 `pre-restore-*.db`）与 `legacy-<时间戳>/`（首次迁移时移入的旧版 JSON 原文件） |
-| `01_state/` | 账本、缓存与日志：`schedule_requests.json`、`import_source_progress.json`、`source_categories.json`、`chat_history.json`、`manual_sync_receipts.json`、`.remote_cache.json`、`workbench.log`（旧版的 `ACTIVE_PROJECTS.json` / `.md`、`local_schedules.json`、`import_candidates.json`、`card_activity.jsonl` 只在升级时出现一次，迁移后移入 `backups/legacy-*`） |
+| `01_state/` | 账本与日志：`import_source_progress.json`、`chat_history.json`、`workbench.log`（旧版的 `ACTIVE_PROJECTS.json` / `.md`、`local_schedules.json`、`import_candidates.json`、`card_activity.jsonl` 只在升级时出现一次，迁移后移入 `backups/legacy-*`） |
 | `02_inbox/wechat/` | 微信归档（`YYYY-MM-DD_HHMM_wechat_raw.md/json`、附件登记、仅归档子目录）与 `.collector.lock` |
 | `02_inbox/manual_uploads/` | 手工上传的附件原件 |
 | `03_daily_briefs/` | 每日简报 |
 | `04_handoff/` | 外部 Agent 结果归档 |
 | `05_dispatch_logs/` | `dispatch_history.jsonl` 与按月的派单日志 |
-| `runtime/` | `sessions/`、`coordinations/`、`wechat-collect/`、`wechat-drive/`、`dispatches/`、`assistant-accounts.json`、`endpoint-profiles.json`、`brief-generation.lock` |
+| `runtime/` | `sessions/`、`coordinations/`、`wechat-collect/`、`dispatches/`、`assistant-accounts.json`、`endpoint-profiles.json`、`brief-generation.lock` |
 
 模板见 `config/*.example.json`；示例卡片见 `1_state/ACTIVE_PROJECTS.sample.json`（旧版 JSON 形状，放进 `01_state/` 后首次启动会被迁入数据库）。配置加载、校验与迁移只在 `workbench/config.py`（缺文件时按 `DEFAULTS` 生成等价空配置，不报错）。
 
@@ -83,7 +83,7 @@
 | `POST_ROUTES` | 精确路径 → `PostRoute(handler, stage, test_allowed, state_write)` |
 | `GET_PREFIX_ROUTES` / `POST_PREFIX_ROUTES` / `STREAM_PREFIX_ROUTES` | 前缀族：`/api/sessions/`、`/api/wechat/jobs/`、`/api/setup/`、`/ws/` |
 
-`PostRoute.stage` 有三种：空串（普通路由，受 Google 配置检查与隔离测试白名单约束）、`early`（在 Google 校验与测试白名单之前分发：会话/波次、账号、端点档案）、`installation`（安装与设置，请求体上限 64 KiB）。`test_allowed` 决定隔离测试实例是否放行，`state_write` 决定状态写入异常统一映射为 503/500/400。请求处理方法是各 `*_routes.py` 里的 mixin 方法，`WorkbenchHandler` 把它们组合起来。
+`PostRoute.stage` 有三种：空串（普通路由，受隔离测试白名单约束）、`early`（在测试白名单之前分发：会话/波次、账号、端点档案）、`installation`（安装与设置，请求体上限 64 KiB）。`test_allowed` 决定隔离测试实例是否放行，`state_write` 决定状态写入异常统一映射为 503/500/400。请求处理方法是各 `*_routes.py` 里的 mixin 方法，`WorkbenchHandler` 把它们组合起来。
 
 ### 4.3 领域模块对照
 
@@ -95,13 +95,13 @@
 | 存储 | `storage.py` | `atomic_write_json`、`atomic_write_text`、`load_json`、`parse_structured_notes`、`render_projects_markdown` |
 | 统一数据模块 | `store.py`、`store_db.py`、`store_migration.py`、`store_backup.py`、`store_routes.py` | `Store`（卡片、步骤、步骤关系、分类、日程、候选卡的领域读写，唯一打开数据库的模块）、`Actor`、`RevisionConflict`、`ChangeFeed`、`store_runtime`；`store_db` 是 SQLite 持久层，`store_migration` 是旧 JSON 一次性迁移，`store_backup` 是每日备份、恢复与导出 |
 | 卡片 | `action_cards.py`、`action_graph.py` | 卡片增删改、步骤图归一化、下一步与卡点投影 |
-| 日程来源 | `local_schedules.py`、`schedule_sources.py`、`manual_sync.py`、`remote_refresh.py` | 本地日程 CRUD、统一来源视图、手动同步预览/确认、后台远端刷新 |
-| 总览/简报 | `overview.py`、`daily_brief.py` | `build_overview`、`overview_adapters`、`start_brief_schedule`、`start_drive_layout` |
-| 导入 | `import_sources.py` | 候选卡登记与重复合并（粘贴/微信分析共用）；未上板日程进度回写的残留随 #48 删除 |
+| 日程来源 | `local_schedules.py` | 本地日程 CRUD、统一来源视图 |
+| 总览/简报 | `overview.py`、`daily_brief.py` | `build_overview`、`overview_adapters`、`start_brief_schedule` |
+| 导入 | `import_sources.py` | 候选卡登记与重复合并（粘贴/微信分析共用） |
 | 收件箱 | `inbox.py`、`inbox_routes.py`、`candidate_landing.py` | 条目类型登记与队列（`ITEM_TYPES`，本期只有候选卡）、批量确认/忽略、落地默认值与预选建议；落地本身是 `Store.confirm_candidate` |
 | 附件 | `attachments.py`、`attachment_binder.py` | 原路径零拷贝登记与挂卡台账 |
-| Google | `google_oauth.py`、`google_sync.py`、`google_sync_support.py`、`google_health.py`、`google_source_write.py`、`google_card_sync.py`、`google_drive_cards.py`、`google_drive_transfer.py`、`drive_layout.py` | OAuth、Calendar/Tasks/Drive 读写与冲突协调、目录规范 |
-| 微信 | `wechat_collect_runtime.py`、`wechat_jobs.py`、`wechat_pipeline.py`、`wechat_archive.py`、`wechat_landing.py`、`wechat_drive.py`、`wechat_rules.py`、`wechat_collect_query.py`、`wechat_diagnostics.py`、`collect_deadline.py` | 采集轮次与阶段、任务回执、归档、分析、会话规则 |
+| 一次性导入 | `google_import.py`、`google_oauth.py` | 读取升级前保存的凭据，以只读方式导入日历和任务 |
+| 微信 | `wechat_collect_runtime.py`、`wechat_jobs.py`、`wechat_pipeline.py`、`wechat_archive.py`、`wechat_rules.py`、`wechat_collect_query.py`、`wechat_diagnostics.py`、`collect_deadline.py` | 采集轮次与阶段、任务回执、归档、分析、会话规则 |
 | 派单 | `dispatch_routes.py`、`session_manager.py`、`session_process.py`、`session_process_identity.py`、`process_tree.py`、`execution_directory.py`、`dispatch_coordination.py`、`dispatch_history.py`、`dispatch_prompt.py`、`dispatch_adapters.py`、`orca_dispatch.py`、`ws_protocol.py`、`workbench_mcp.py` | 无界面会话、卡内编排、进程树、Orca 派单、MCP |
 | 助手 | `assistant_chat.py`、`llm_service.py`、`llm_protocol.py`、`assistant_accounts.py`、`endpoint_profiles.py`、`antigravity_credentials.py` | 内置助手会话与工具、LLM 统一入口、账号与端点档案 |
 | 设置/迁移 | `settings_routes.py`、`onboarding.py`、`onboarding_preferences.py`、`config_migration.py`、`migrate_private_model.py`、`agent_catalog.py` | 安装向导、偏好读写、旧配置迁移、助手目录 |
@@ -113,7 +113,7 @@
 
 ### 4.4 配置只有一个入口
 
-`workbench/config.py` 是唯一的配置加载入口：四个 JSON 加 `memory.md` 全部经 `load_config` / `save_config` 校验读写，`DEFAULTS` 定义空模板，`reload_runtime_configs()` 在迁移后把新值刷新到按值导入的模块。旧的 `config/google_config.json` 容器映射由 `config_migration.migrate_legacy` 一次性导入 `google.json`，迁移不会打开 Google、不上传旧数据。
+`workbench/config.py` 是唯一的配置加载入口：三个 JSON 加 `memory.md` 全部经 `load_config` / `save_config` 校验读写，`DEFAULTS` 定义空模板，`reload_runtime_configs()` 在迁移后把新值刷新到按值导入的模块。
 
 ### 4.5 统一数据模块（Store）
 
@@ -127,7 +127,7 @@ ADR 0020：`store.py` 提供按领域设计的读写接口，底层是 Data Dir 
 - **首次启动迁移**（`store_migration.py`）：先把旧 `01_state/` 里的 `ACTIVE_PROJECTS.json`、`local_schedules.json`、`import_candidates.json`、`card_activity.jsonl` 读入并逐项校验，再在**单个事务**里建表、写入、核对数量与内容；旧的 `next_actions` / `blockers` 列表在迁移时并入步骤图。成功后把旧文件（含 `ACTIVE_PROJECTS.md`）移入 `backups/legacy-<时间戳>/`。任何一份损坏、结构不对或核对不一致，抛 `StoreDataError`：`server.py` 在绑定端口之前拒绝启动并打印原因，库文件不留痕迹，旧文件原样保留。事务已提交而移动中途失败时，迁移标记里的 SHA-256 保证下次启动只是接着移走（旧文件被改动过则拒绝启动，避免新旧数据分叉）。
 - **备份与恢复**（`store_backup.py`）：经 Runtime 调度器（`workbench_runtime.every`）每小时检查，当天没有就做一份每日备份（SQLite 备份接口，保留最近 14 份）；`POST /api/store/backups` 立即备份，`GET /api/store/backups` 列表，`POST /api/store/restore {"name"}` 校验备份、先留一份恢复前快照再整体替换，并推一条 `resync` 事件。
 - **导出**：`GET /api/store/export` 下载全部数据的 JSON，`GET /api/store/export-card?id=` 下载单张卡片的 Markdown。写入时不再生成 Markdown 副本。
-- **迁移期文档访问**：日程、导入、微信落地、手动同步模块经 `Store.edit(projects=, schedules=, candidates=)` 持锁读-改-写（返回 `Workspace`，用 `save_*` 提交；`save_projects` / `save_schedules_with` 可夹带账本文件步骤），只读用 `read_projects_doc / read_schedule_items / read_candidate_rows / read_categories`。这一节随去 Google 收缩；模块用 `local_schedules.workspace_store()`（即进程共用的 `default_store()`）取 Store。
+- **迁移期文档访问**：日程与导入模块经 `Store.edit(projects=, schedules=, candidates=)` 持锁读-改-写（返回 `Workspace`，用 `save_*` 提交；`save_projects` / `save_schedules_with` 可夹带账本文件步骤），只读用 `read_projects_doc / read_schedule_items / read_candidate_rows / read_categories`。模块用 `local_schedules.workspace_store()`（即进程共用的 `default_store()`）取 Store。
 - **路径**：`config.STORE_DB`、`STATE_DIR`、`BACKUPS_DIR`；测试用 `tests/store_fixtures.py` 的 `isolated_store(root)` 替换，并用 `seed()` / `projects()` / `schedules()` 读写文档，不再碰数据文件。
 - 下一步和卡点从卡片的步骤图计算。旧版卡片更新接口仍接受列表输入，通过步骤图保存变更。
 
@@ -163,7 +163,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\workbench\start_workbe
 Invoke-RestMethod http://127.0.0.1:19065/api/health
 ```
 
-`/api/health` 返回 `{ok, mode, profile, port, port_source, google, drive}`，`port_source` 为 `default`（正式实例）、`env`（显式指定）或 `auto`（自动分配）。
+`/api/health` 返回 `{ok, mode, profile, port, port_source}`，`port_source` 为 `default`（正式实例）、`env`（显式指定）或 `auto`（自动分配）。
 
 ### 隔离测试实例
 

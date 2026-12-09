@@ -38,8 +38,7 @@ class OrcaDispatchTests(unittest.TestCase):
         stack.enter_context(patch.multiple(dispatch, TEST_MODE=False, DISPATCH_ENVELOPES_DIR=self.envelopes,
                                          _IDEMPOTENCY_CACHE={}))
         stack.enter_context(store_fixtures.isolated_store(directory / "store"))
-        stack.enter_context(patch.multiple(history, DISPATCH_LOGS_DIR=directory / "history",
-                                         sync_dispatch_logs_to_drive_async=Mock()))
+        stack.enter_context(patch.multiple(history, DISPATCH_LOGS_DIR=directory / "history"))
         self.cli = stack.enter_context(patch.object(orca.subprocess, "run", side_effect=self.cli_response))
 
     def cli_response(self, command, **_kwargs):

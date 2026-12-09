@@ -2,6 +2,7 @@ GET /
 GET /api/assistant-accounts
 GET /api/attachments/bindings
 GET /api/attachments/candidates
+GET /api/calendar/lunar
 GET /api/dispatch/adapters
 GET /api/dispatch/history
 GET /api/dispatch/orca/options
@@ -22,7 +23,6 @@ GET /api/sessions/{session_id}/conversation
 GET /api/sessions/{session_id}/coordination
 GET /api/settings
 GET /api/setup
-GET /api/setup/google-callback
 GET /api/store/activity
 GET /api/store/backups
 GET /api/store/calendar-entries
@@ -33,8 +33,6 @@ GET /api/store/export
 GET /api/store/export-card
 GET /api/store/relations
 GET /api/store/steps
-GET /api/sync/manual/receipts
-GET /api/sync/status
 GET /api/wechat/archive
 GET /api/wechat/collect/status
 GET /api/wechat/jobs/{path}
@@ -61,7 +59,6 @@ POST /api/local-schedules/upsert
 POST /api/mcp/bindings
 POST /api/memory
 POST /api/migration/legacy
-POST /api/overview/reconcile
 POST /api/projects/upsert
 POST /api/schedules/create
 POST /api/sessions
@@ -74,16 +71,12 @@ POST /api/sessions/{session_id}/coordination/replan
 POST /api/sessions/{session_id}/coordination/retry
 POST /api/sessions/{session_id}/handoff
 POST /api/settings/google-import
-POST /api/settings/google-preferences
 POST /api/setup/ai
 POST /api/setup/brief
 POST /api/setup/complete
 POST /api/setup/credential
 POST /api/setup/demo
 POST /api/setup/detect-agents
-POST /api/setup/google
-POST /api/setup/google-oauth
-POST /api/setup/google-preferences
 POST /api/setup/install-skill
 POST /api/setup/install-wechat-collector
 POST /api/setup/messages
@@ -92,9 +85,6 @@ POST /api/setup/schedule
 POST /api/setup/timezone
 POST /api/setup/update
 POST /api/setup/{subpath}/{step}
-POST /api/source/conflict
-POST /api/source/delete
-POST /api/source/update
 POST /api/store/backups
 POST /api/store/calendar-entries
 POST /api/store/candidates
@@ -103,8 +93,6 @@ POST /api/store/categories
 POST /api/store/relations
 POST /api/store/restore
 POST /api/store/steps
-POST /api/sync/manual/confirm
-POST /api/sync/manual/preview
 POST /api/system/open-path
 POST /api/system/pick-files
 POST /api/system/pick-folder
@@ -115,6 +103,4 @@ POST /api/wechat/analyze/start
 POST /api/wechat/collect
 POST /api/wechat/collect/start
 POST /api/wechat/collect/undo-watermark
-POST /api/wechat/drive/folder
-POST /api/wechat/drive/retry
 WS /ws/events

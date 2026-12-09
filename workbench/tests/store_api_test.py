@@ -443,6 +443,27 @@ class StoreApiTests(unittest.TestCase):
         status, result = read(collection, "start=2032-01-31")
         self.assertEqual(status, 400, result)
 
+    def test_calendar_lunar(self):
+        status, spring = request("GET", "/api/calendar/lunar?start=2026-02-16&end=2026-02-18")
+        self.assertEqual(status, 200, spring)
+        self.assertEqual(spring["days"], {
+            "2026-02-16": "廿九",
+            "2026-02-17": "正月",
+            "2026-02-18": "初二",
+        })
+        status, leap = request("GET", "/api/calendar/lunar?start=2020-05-22&end=2020-05-24")
+        self.assertEqual(status, 200, leap)
+        self.assertEqual(leap["days"], {
+            "2020-05-22": "三十",
+            "2020-05-23": "闰四月",
+            "2020-05-24": "初二",
+        })
+        for query in ("", "start=2026-02-17", "start=2026-02-18&end=2026-02-17",
+                      "start=1899-12-31&end=1900-01-01", "start=2026-02-30&end=2026-03-01"):
+            with self.subTest(query=query):
+                bad_status, bad_body = request("GET", f"/api/calendar/lunar{'?' + query if query else ''}")
+                self.assertEqual(bad_status, 400, bad_body)
+
     def test_candidates(self):
         status, created = write("candidates", op="create", fields={"summary": "下周交报告", "kind": "task"},
                                 actor={"kind": "user", "source": "manual"})

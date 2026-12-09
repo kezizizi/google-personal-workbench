@@ -14,7 +14,7 @@ from workspace_temp import temp_directory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import google_oauth
-from google_import import ReadOnlyGoogleClient, import_google
+from google_import import ReadOnlyGoogleClient, import_google, last_google_import, run_saved_google_import
 from store import Actor, Store
 
 
@@ -27,6 +27,29 @@ def event(id, day="01", rule=None):
 
 
 class GoogleImportTest(unittest.TestCase):
+    def test_retry_uses_saved_bundle_and_persists_its_report(self):
+        bundle = {"client_id": "fixture-client", "client_secret": "fixture-secret",
+                  "refresh_token": "fixture-refresh"}
+        with temp_directory() as scratch:
+            data_dir = Path(scratch)
+            with (
+                patch("google_import.TEST_MODE", False),
+                patch.object(google_oauth, "credential", return_value=json.dumps(bundle)) as credential,
+                patch.object(google_oauth, "_request_body", side_effect=[
+                    b'{"access_token":"fixture-access"}', b'{"items":[]}', b'{"items":[]}',
+                ]) as transport,
+            ):
+                report = run_saved_google_import(Store(data_dir), data_dir)
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(last_google_import(data_dir), report)
+            credential.assert_called_once_with("google:bundle")
+            token, calendar, tasks = (call.args[0] for call in transport.call_args_list)
+            self.assertEqual(token.get_method(), "POST")
+            self.assertEqual(parse_qs(token.data.decode())["grant_type"], ["refresh_token"])
+            self.assertEqual([calendar.get_method(), tasks.get_method()], ["GET", "GET"])
+            self.assertEqual(calendar.get_header("Authorization"), "Bearer fixture-access")
+            self.assertEqual(tasks.get_header("Authorization"), "Bearer fixture-access")
+
     def test_maps_sources_and_retries_without_duplicates_or_google_writes(self):
         requests = []
         failed = True

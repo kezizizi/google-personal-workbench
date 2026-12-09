@@ -105,6 +105,12 @@ class ConfirmLanding(unittest.TestCase):
         self.assertIn(("calendar_entry", "created"), {(item["entity"], item["action"]) for item in trail})
         self.assertIn(("candidate", "confirmed"), {(item["entity"], item["action"]) for item in trail})
 
+    def test_todo_deadline_time_is_preserved_when_landed(self):
+        row = candidate(self.store, summary="递交材料", kind="task", due_at="2030-01-08T16:30", start_at="", end_at="")
+        _, result, _ = self.store.confirm_candidate(row["id"], row["revision"], {"action": "entry"})
+        entry = self.store.get_calendar_entry(result["id"])
+        self.assertTrue(entry["due_at"].startswith("2030-01-08T16:30"), entry["due_at"])
+
     def test_confirm_as_action_card_mounts_attachments_and_logs_activity(self):
         row = candidate(self.store, summary="整理申报材料", kind="", mode="ongoing", background="年度申报",
                         goal="本月提交", attachments=["C:/files/a.docx", "C:/files/b.xlsx"])

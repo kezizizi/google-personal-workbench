@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import type { Health } from "@/lib/apiTypes";
 import type { Overview, Session, Setup } from "@/lib/model";
 
 export function useWorkbench() {
   const [overview, setOverview] = useState<Overview>();
   const [setup, setSetup] = useState<Setup>();
-  const [health, setHealth] = useState<Health>();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [error, setError] = useState("");
   const [live, setLive] = useState(false);
@@ -16,14 +14,13 @@ export function useWorkbench() {
   const refresh = useCallback(async () => {
     const id = ++revision.current;
     const entries = await Promise.allSettled([
-      api.overview(), api.setup(), api.health(),
+      api.overview(), api.setup(),
     ]);
     if (revision.current !== id) return;
-    const [board, preferences, status] = entries;
+    const [board, preferences] = entries;
     if (board.status === "fulfilled") { setOverview(board.value); setError(""); }
     else setError(board.reason.message);
     if (preferences.status === "fulfilled") setSetup(preferences.value);
-    if (status.status === "fulfilled") setHealth(status.value);
   }, []);
   const liveRevision = useRef(0);
   const refreshDispatch = useCallback(async () => {
@@ -95,5 +92,5 @@ export function useWorkbench() {
       socket?.close();
     };
   }, [refresh, refreshDispatch]);
-  return { overview, setup, health, sessions, error, live, liveError, refresh, refreshDispatch, calendarRevision };
+  return { overview, setup, sessions, error, live, liveError, refresh, refreshDispatch, calendarRevision };
 }

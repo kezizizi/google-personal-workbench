@@ -97,283 +97,16 @@ def verify_optional_integrations(root):
     # 但测试态的 DATA_DIR/连接策略会污染安装目录断言，因此先摘掉进程级覆盖。
     for name in ("WORKBENCH_MODE", "WORKBENCH_PROFILE", "WORKBENCH_DATA_DIR"):
         os.environ.pop(name, None)
-    sys.path.insert(0, str(root / "app/workbench"))
-    import google_oauth as google
+    sys.path[:0] = [str(root / "app/workbench"), str(root / "app")]
     import onboarding
-    inventories = {
-        ("calendar", "/users/me/calendarList"): {
-            "items": [{"id": "batch-calendar", "summary": "Fixture Calendar", "accessRole": "owner"}],
-        },
-        ("tasks", "/users/@me/lists"): {"items": [{"id": "preferred-list", "title": "Fixture Tasks"}]},
-    }
+    from scripts import wechat_collector
 
-    def google_inventory(service, method, path, *_args, **_kwargs):
-        assert method == "GET" and (service, path) in inventories, (service, method, path)
-        return inventories[service, path]
-
-    with patch.object(google, "call", side_effect=google_inventory):
-        check_optional_integrations(root, google, onboarding)
-
-
-def check_optional_integrations(root, google, onboarding):
     assert onboarding.CONFIG.resolve() == (root / "data/config").resolve()
-
     with patch.object(onboarding, "probe_provider", return_value=True):
         assert onboarding.save_step("credential", {"provider": "Gemini", "key": "fixture-only"})["saved"]
     assert onboarding.credential("Gemini") == "fixture-only"
     assert b"fixture-only" not in (root / "data/config/credentials.dpapi.json").read_bytes()
     assert "fixture-only" not in json.dumps(onboarding.status())
-    from urllib.parse import parse_qs, urlsplit
-    import config
-    client = {"installed": {"client_id": "fixture.apps.googleusercontent.com", "client_secret": "fixture-only"}}
-
-    config.update_google_flags(enabled=False, drive_enabled=False,
-                               service_enabled={"calendar": False, "tasks": True})
-    config_file = root / "data/config/google.json"
-    before_consent = config_file.read_bytes()
-    opened = google.begin({"enabled": True, "client": client})
-    tasks_only = parse_qs(urlsplit(opened["url"]).query)
-    assert config_file.read_bytes() == before_consent
-    oauth_result = {"refresh_token": "batch-refresh", "access_token": "batch-access"}
-    preferred_task_list = {"id": "preferred-list", "title": "Fixture Tasks"}
-    with (
-        patch.object(google, "form", return_value=oauth_result),
-        patch.object(google, "ensure_calendar") as calendar,
-        patch.object(google, "list_items", return_value=[preferred_task_list]),
-        patch.object(google, "ensure_drive") as drive,
-    ):
-        assert google.finish({"state": tasks_only["state"], "code": ["code"]})
-        calendar.assert_not_called()
-        drive.assert_not_called()
-    assert google.available("tasks") and not google.available("calendar")
-    assert config.GOOGLE_KERNEL_CONFIG["calendar"]["enabled"] is False
-
-    google.disable()
-    onboarding.save_credential("google:bundle", "")
-    config.update_google_flags(drive_enabled=True, service_enabled={"calendar": True})
-
-    def begin_attempt():
-        # A legacy caller requesting one service still receives the full bundle.
-        opened = google.begin({"service": "calendar", "enabled": True, "client": client})
-        params = parse_qs(urlsplit(opened["url"]).query)
-        assert params["code_challenge_method"] == ["S256"]
-        assert params["scope"] == [" ".join(google.SCOPES.values())], params
-        return {"state": params["state"], "code": ["code"]}
-
-    assert not google.finish({"state": ["invalid"], "code": ["code"]})
-    with (
-        patch.object(google, "form", return_value=oauth_result),
-        patch.object(google, "ensure_calendar", return_value="batch-calendar"),
-        patch.object(google, "list_items", return_value=[preferred_task_list]),
-        patch.object(google, "ensure_drive", side_effect=[OSError("fixture failure"), "batch-drive"]),
-    ):
-        assert not google.finish(begin_attempt())
-        assert not onboarding.status()["google_linked"]
-        assert all(not google.available(service) for service in google.SCOPES)
-        assert not onboarding.credential("google:bundle")
-        assert google.finish(begin_attempt())
-    assert onboarding.status()["google_linked"]
-    assert onboarding.settings()["schedule_mode"] == "google"
-    assert all(google.available(service) for service in google.SCOPES)
-    import google_sync
-    from split_patch import patch_google_sync
-
-    remote = {"name": "Fixture event", "linked_source": {
-        "kind": "event", "item_id": "fixture-event", "container_id": "batch-calendar",
-        "due_at": "2030-01-02T09:00:00+08:00", "end_at": "2030-01-02T10:00:00+08:00",
-        "location": "Fixture location", "sync_time_pending": True, "sync_location_pending": True,
-    }}
-    with (
-        patch.object(google_sync.threading, "Thread") as thread,
-        patch_google_sync("_run_source_cmd_with_retry", return_value=(0, "", "")) as command,
-        patch_google_sync("save_remote_cache_to_disk"),
-    ):
-        thread.side_effect = lambda target, **kwargs: Mock(start=target)
-        assert google_sync.sync_source_back_async(remote)
-        args = command.call_args.args[0]
-        assert args[:6] == ["workbench-calendar", "mutate", "update", "fixture-event", "--cal", "batch-calendar"]
-        assert args[args.index("--location") + 1] == "Fixture location"
-        assert args[args.index("--start") + 1] == remote["linked_source"]["due_at"]
-        assert not google_sync.sync_source_back_async(
-            dict(remote, linked_source=dict(remote["linked_source"], local=True)))
-    import server
-    import import_sources  # noqa: E402
-    import local_schedules  # noqa: E402
-    import overview as overview_module  # noqa: E402
-    import wechat_archive  # noqa: E402
-    from split_patch import patch_google_sync, patch_server  # noqa: E402
-    from config import normalize_schedule_time
-
-    onboarding.save_step("timezone", {"browser_time_zone": "Asia/Shanghai"})
-    assert onboarding.status()["time_zone"] == "Asia/Shanghai"
-    onboarding.save_step("timezone", {"time_zone": "America/New_York"})
-    assert onboarding.status()["time_zone"] == "America/New_York"
-    assert normalize_schedule_time("2030-01-02T09:00").endswith("-05:00")
-    assert normalize_schedule_time("2030-07-02T09:00").endswith("-04:00")
-    try:
-        normalize_schedule_time("2030-03-10T02:30")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("A nonexistent DST time was accepted")
-
-    handler = Mock(spec=server.WorkbenchHandler)
-    import store_fixtures
-    original = (store_fixtures.projects(), store_fixtures.schedules())
-    common = {"name": "Calendar fixture", "background": "Context", "goal": "Result"}
-    containers = {
-        "calendars": [{"id": "batch-calendar", "name": "Personal Workbench", "color": "#0284C7"}],
-        "tasklists": [{"id": "preferred-list", "title": "Fixture Tasks"}],
-        "default_calendar_id": "batch-calendar",
-        "preferred_tasklist_id": "preferred-list",
-    }
-    with (
-        patch_server("google_containers", return_value=containers),
-        # The Schedule Source write seam lives in google_sync after the
-        # architecture deepening, so the fake CLI is bound there.
-        patch_google_sync("get_gcalendar_bin", return_value="synthetic-gcalendar"),
-        patch_server("get_gcalendar_bin", return_value="synthetic-gcalendar"),
-        patch_google_sync("run_cmd", side_effect=[
-            (0, '{"id": "created-event"}', ""),
-            (0, '{"id": "created-task", "list_id": "preferred-list", "list_title": "Fixture Tasks"}', ""),
-        ]) as run_cmd,
-    ):
-        server.WorkbenchHandler.handle_schedule_create(handler, dict(
-            common, kind="event", start_at="2030-07-02T09:00", end_at="2030-07-02T10:15", location="Fixture room"))
-        assert handler.send_json.call_args.args[0] == 200, handler.send_json.call_args
-        server.WorkbenchHandler.handle_schedule_create(handler, dict(common, kind="task", deadline_at="2030-07-03"))
-        assert handler.send_json.call_args.args[0] == 200, handler.send_json.call_args
-        event_cmd, task_cmd = (call.args[0] for call in run_cmd.call_args_list)
-        assert event_cmd[:5] == ["synthetic-gcalendar", "mutate", "create", "--cal", "batch-calendar"]
-        assert event_cmd[event_cmd.index("--summary") + 1] == "Calendar fixture"
-        assert event_cmd[event_cmd.index("--start") + 1] == "2030-07-02T09:00:00-04:00"
-        assert event_cmd[event_cmd.index("--end") + 1] == "2030-07-02T10:15:00-04:00"
-        assert event_cmd[event_cmd.index("--description") + 1] == "[背景] Context\n[目标] Result"
-        assert event_cmd[event_cmd.index("--location") + 1] == "Fixture room"
-        assert event_cmd[event_cmd.index("--time-zone") + 1] == "America/New_York"
-        assert task_cmd[:4] == [str(import_sources.PYTHON_EXE), str(import_sources.GTASKS_CLI), "add", "--list"]
-        assert task_cmd[task_cmd.index("--list") + 1] == "preferred-list"
-        assert task_cmd[task_cmd.index("--title") + 1] == "Calendar fixture"
-        assert task_cmd[task_cmd.index("--due") + 1] == "2030-07-03"
-        assert task_cmd[task_cmd.index("--notes") + 1] == "[背景] Context\n[目标] Result"
-        assert task_cmd[-1] == "--existing-list"
-    assert (store_fixtures.projects(), store_fixtures.schedules()) == original
-    events, tasks, _, _ = google_sync.get_cached_google_data()
-    assert any(e["id"] == "created-event" and e["time_label"] == "09:00" for e in events)
-    assert any(t["id"] == "created-task" and t["list_id"] == "preferred-list" for t in tasks["items"])
-    assert any(t["id"] == "created-task" and t["due_date"] == "2030-07-03" for t in tasks["items"])
-    source_notes = "[背景] Context\n[目标] Result\n[进展]\n- Keep progress\n[卡点]\n- Keep blocker"
-    remote_sources = {
-        "calendar": {"id": "created-event", "etag": '"event-v1"'},
-        "tasks": {"id": "created-task", "etag": '"task-v1"', "due": "2030-07-03T00:00:00.000Z"},
-    }
-
-    def remote_source(service, method, _path, *, payload=None, if_match=None):
-        remote_item = remote_sources[service]
-        if method == "PATCH":
-            assert if_match == remote_item["etag"]
-            remote_item.update(payload)
-        else:
-            assert method == "GET"
-        return remote_item.copy()
-
-    with (
-        patch.object(google, "list_items", return_value=[preferred_task_list]),
-        patch.object(google, "call", side_effect=remote_source) as call,
-        patch_server("run_cmd", return_value=(0, "", "")) as complete,
-    ):
-        server.WorkbenchHandler.handle_source_update(handler, {
-            "kind": "event", "item_id": "created-event", "container_id": "batch-calendar",
-            "title": "Updated event", "notes": source_notes, "location": "Updated room",
-            "start_at": "2030-07-04", "end_at": "2030-07-06", "base": {}, "confirm_notes": True,
-        })
-        assert handler.send_json.call_args.args[0] == 200, handler.send_json.call_args
-        assert call.call_args.args == ("calendar", "PATCH", "/calendars/batch-calendar/events/created-event")
-        assert call.call_args.kwargs["payload"] == {
-            "summary": "Updated event", "description": source_notes, "location": "Updated room",
-            "start": {"date": "2030-07-04"}, "end": {"date": "2030-07-06"},
-        }
-        server.WorkbenchHandler.handle_source_update(handler, {
-            "kind": "task", "item_id": "created-task", "container_id": "preferred-list",
-            "title": "Updated task", "notes": source_notes, "due_at": "", "base": {"due_at": "2030-07-03"},
-        })
-        assert handler.send_json.call_args.args[0] == 200
-        assert call.call_args.args == ("tasks", "PATCH", "/lists/preferred-list/tasks/created-task")
-        assert call.call_args.kwargs["payload"] == {"title": "Updated task", "notes": source_notes, "due": None}
-        events, tasks, _, _ = google_sync.get_cached_google_data()
-        assert any(e["id"] == "created-event" and e["raw_end"] == "2030-07-06"
-                   and e["description"] == source_notes for e in events)
-        assert any(t["id"] == "created-task" and t["due_date"] is None
-                   and t["notes"] == source_notes for t in tasks["items"])
-        server.WorkbenchHandler.handle_task_complete(handler, {"list_id": "preferred-list", "task_id": "created-task"})
-        assert handler.send_json.call_args.args[0] == 200
-        assert complete.call_args.args[0][2:] == ["complete", "--list", "preferred-list", "--task-id", "created-task"]
-        assert any(t["id"] == "created-task" and t["status"] == "completed"
-                   for t in google_sync.get_cached_google_data()[1]["items"])
-    print("PORTABLE_GOOGLE_SOURCE_UPDATE_AND_COMPLETE_OK", flush=True)
-    onboarding.save_step("timezone", {"time_zone": "auto"})
-    assert onboarding.status()["time_zone"] == "Asia/Shanghai"
-    print("PORTABLE_GOOGLE_CREATE_AND_TIME_ZONES_OK", flush=True)
-
-    from scripts import wechat_collector
-
-    def collect_fixture(args):
-        wechat_collector.print(json.dumps({"ok": True, "total_messages": 0}))
-        return 0
-
-    collector = Mock(side_effect=collect_fixture)
-    fake_wechat_cli = root / "fixture-wechat-cli.cmd"
-    fake_wechat_cli.write_text("@exit /b 1\n", encoding="ascii")
-    onboarding.wechat_config_path().write_text(
-        json.dumps({"enabled": True, "cli_path": str(fake_wechat_cli)}), encoding="utf-8")
-    with (
-        patch.object(onboarding, "settings", return_value={"wechat": True}),
-        patch.object(wechat_collector, "_run_collection", collector),
-    ):
-        assert not wechat_archive.wechat_collection_start()
-        server.WorkbenchHandler.handle_collect_wechat(handler, {})
-        handler.send_json.assert_called_with(200, {"ok": True, "total_messages": 0})
-        args = collector.call_args.args[0]
-        assert args.hours == 72 and not args.no_advance and not args.since_last
-        archive = overview_module.WECHAT_DIR / "2030-01-08_1200_wechat_raw.json"
-        archive.write_text('{"window":{"end":"2030-01-08 12:00:00"},"errors":[]}', encoding="utf-8")
-        assert wechat_archive.wechat_collection_start() == "2030-01-08 12:00:00"
-        server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "since_last"})
-        handler.send_json.assert_called_with(200, {"ok": True, "total_messages": 0})
-        args = collector.call_args.args[0]
-        assert args.since_last and args.hours is None and not args.no_advance
-        server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 7})
-        handler.send_json.assert_called_with(200, {"ok": True, "total_messages": 0})
-        args = collector.call_args.args[0]
-        assert args.hours == 168 and args.no_advance and not args.since_last
-        for invalid in (0, True, 1.5, "7"):
-            server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": invalid})
-            assert handler.send_json.call_args.args[0] == 400
-        assert collector.call_count == 3
-
-    watermark = root / "collection-window-fixture.json"
-    watermark.write_text('{"last_end_time":"2030-01-08 12:00:00"}', encoding="utf-8")
-    now = dt.datetime(2030, 1, 10, 12)
-    start, _, _ = wechat_collector.compute_window(now, None, 1, 24, watermark, since_last=True)
-    assert start == dt.datetime(2030, 1, 8, 12)
-    start, _, _ = wechat_collector.compute_window(now, 168, 1, 24, watermark)
-    assert start == dt.datetime(2030, 1, 3, 12)
-    print("PORTABLE_WECHAT_COLLECTION_RANGE_OK", flush=True)
-
-    onboarding.save_step("schedule", {"mode": "local"})
-    assert all(not google.available(service) for service in google.SCOPES)
-    assert not google_sync.sync_source_back_async(remote)
-    google.disable()
-    base_settings = onboarding.settings()
-    with patch_server("onboarding_settings", return_value={**base_settings, "wechat": False}):
-        overview = overview_module.build_overview(local_only=True)
-        assert overview["messages_mode"] == "manual"
-        assert overview["wechat_has_collected"] and overview["wechat_last_collected_at"] == "2030-01-08 12:00:00"
-    with patch_server("onboarding_settings", return_value={
-        **base_settings, "wechat": True, "wechat_automation": True, "frequency": "two_hours",
-    }):
-        assert overview_module.build_overview(local_only=True)["messages_mode"] == "auto"
-    print("PORTABLE_DPAPI_AND_MOCK_OAUTH_OK", flush=True)
 
     fixture_message = "Synthetic inbox: schedule a fixture task on Jan 2."
 
@@ -403,12 +136,55 @@ def check_optional_integrations(root, google, onboarding):
             self.wfile.write(payload)
 
     import server
-    import import_sources  # noqa: E402
-    import local_schedules  # noqa: E402
     import overview as overview_module  # noqa: E402
     import wechat_archive  # noqa: E402
-    from split_patch import patch_server  # noqa: E402
     fixture_log = overview_module.WECHAT_DIR / "fixture_wechat_raw.md"
+    fixture_log.parent.mkdir(parents=True, exist_ok=True)
+    handler = Mock(spec=server.WorkbenchHandler)
+
+    def collect_fixture(args):
+        wechat_collector.print(json.dumps({"ok": True, "total_messages": 0}))
+        return 0
+
+    collector = Mock(side_effect=collect_fixture)
+    fake_wechat_cli = root / "fixture-wechat-cli.cmd"
+    fake_wechat_cli.write_text("@exit /b 1\n", encoding="ascii")
+    onboarding.wechat_config_path().write_text(
+        json.dumps({"enabled": True, "cli_path": str(fake_wechat_cli)}), encoding="utf-8")
+    with (
+        patch.object(onboarding, "settings", return_value={"wechat": True}),
+        patch.object(wechat_collector, "_run_collection", collector),
+    ):
+        assert not wechat_archive.wechat_collection_start()
+        server.WorkbenchHandler.handle_collect_wechat(handler, {})
+        handler.send_json.assert_called_with(200, {"ok": True, "total_messages": 0})
+        args = collector.call_args.args[0]
+        assert args.hours == 72 and not args.no_advance and not args.since_last, args
+        archive = overview_module.WECHAT_DIR / "2030-01-08_1200_wechat_raw.json"
+        archive.write_text('{"window":{"end":"2030-01-08 12:00:00"},"errors":[]}', encoding="utf-8")
+        assert wechat_archive.wechat_collection_start() == "2030-01-08 12:00:00"
+        server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "since_last"})
+        handler.send_json.assert_called_with(200, {"ok": True, "total_messages": 0})
+        args = collector.call_args.args[0]
+        assert args.since_last and args.hours is None and not args.no_advance
+        server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 7})
+        handler.send_json.assert_called_with(200, {"ok": True, "total_messages": 0})
+        args = collector.call_args.args[0]
+        assert args.hours == 168 and args.no_advance and not args.since_last
+        for invalid in (0, True, 1.5, "7"):
+            server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": invalid})
+            assert handler.send_json.call_args.args[0] == 400
+        assert collector.call_count == 3
+
+    watermark = root / "collection-window-fixture.json"
+    watermark.write_text('{"last_end_time":"2030-01-08 12:00:00"}', encoding="utf-8")
+    now = dt.datetime(2030, 1, 10, 12)
+    start, _, _ = wechat_collector.compute_window(now, None, 1, 24, watermark, since_last=True)
+    assert start == dt.datetime(2030, 1, 8, 12)
+    start, _, _ = wechat_collector.compute_window(now, 168, 1, 24, watermark)
+    assert start == dt.datetime(2030, 1, 3, 12)
+    print("PORTABLE_WECHAT_COLLECTION_RANGE_OK", flush=True)
+
     fixture_log.write_text(fixture_message, encoding="utf-8")
     onboarding.update_settings(wechat=True, wechat_automation=True, wechat_schedule_mode="fixed_times",
                                wechat_fixed_times=["09:00", "18:00"], brief_mode="wechat")
@@ -510,8 +286,8 @@ def run(artifact):
     from package_release import TEXT_SUFFIXES, sensitive_text_hit
     with zipfile.ZipFile(artifact) as archive:
         names = set(archive.namelist())
-        required_templates = {"config/workbench.example.json", "config/google.example.json",
-                              "config/google_config.example.json", "config/wechat.example.json",
+        required_templates = {"config/workbench.example.json",
+                              "config/wechat.example.json",
                               "config/tools.example.json"}
         assert required_templates <= names, required_templates - names
         if "app/workbench/server.py" in names:
@@ -527,10 +303,8 @@ def run(artifact):
                 continue
             content = archive.read(name).decode("utf-8-sig")
             assert not sensitive_text_hit(content), name
-        for name in required_templates - {"config/google_config.example.json"}:
+        for name in required_templates:
             parsed = json.loads(archive.read(name))
-            if name == "config/google.example.json":
-                assert parsed["enabled"] is False and parsed["drive"]["enabled"] is False
             if name == "config/wechat.example.json":
                 assert parsed["enabled"] is False and parsed["protected_subtrees"] == []
     with tempfile.TemporaryDirectory(prefix="workbench-portable-acceptance-") as tmp, closed_databases():
@@ -596,7 +370,6 @@ def run(artifact):
             assert custom["custom_mode"] == "times" and custom["custom_times"] == [9, 18], custom
             request(selected, "/api/setup/messages", {"wechat": False, "frequency": "manual"})
             request(selected, "/api/setup/schedule", {"mode": "local"})
-            assert request(selected, "/api/setup")["settings"]["schedule_mode"] == "local"
             verify_local_schedules(selected)
             event = request(selected, "/api/projects/upsert", {"action": "create", "id": "LOCAL-EVENT",
                     "name": "Local schedule fixture", "local_schedule": True,
@@ -623,8 +396,6 @@ def run(artifact):
             request(selected, "/api/projects/upsert", {"action": "delete", "id": "LOCAL-EVENT"})
             request(selected, "/api/setup/ai", {"selected": ["DeepSeek"],
                     "routing": {"organize": {"agent": "DeepSeek", "model": "local-fixture"}}})
-            for service in ("calendar", "tasks", "drive"):
-                request(selected, "/api/setup/google", {"service": service, "enabled": False})
             request(selected, "/api/projects/upsert", {"action": "create", "id": "ONBOARDING-SAMPLE",
                     "name": "Portable fixture", "deadline_at": "2030-01-01"})
             generated = request(selected, "/api/llm/generate-prompt", {

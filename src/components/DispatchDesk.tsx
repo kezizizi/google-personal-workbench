@@ -6,7 +6,7 @@ import { Badge, Button } from "@/components/ui";
 
 type Workspace = { id: string; name: string; card?: Project; sessions: Session[]; archived: boolean };
 
-function groupWorkspaces(projects: Project[], deletedCardIds: string[], sessions: Session[]) {
+function groupWorkspaces(projects: Project[], sessions: Session[]) {
   const workspaces = new Map<string, Workspace>(projects.map(card => [card.id, {
     id: card.id, name: card.name, card, sessions: [], archived: closedCardStates.includes(card.status),
   }]));
@@ -22,20 +22,17 @@ function groupWorkspaces(projects: Project[], deletedCardIds: string[], sessions
     }
     workspace.sessions.push(session);
   }
-  for (const id of deletedCardIds) {
-    if (!workspaces.has(id)) workspaces.set(id, { id, name: id, sessions: [], archived: true });
-  }
   return workspaces;
 }
 
-export function DispatchDesk({ projects, deletedCardIds, sessions, agents, cardId, sessionId, open, openCard, reload }: {
-  projects: Project[]; deletedCardIds: string[]; sessions: Session[]; agents: Agent[]; cardId: string; sessionId: string;
+export function DispatchDesk({ projects, sessions, agents, cardId, sessionId, open, openCard, reload }: {
+  projects: Project[]; sessions: Session[]; agents: Agent[]; cardId: string; sessionId: string;
   open: (cardId: string, sessionId?: string) => void;
   openCard: (cardId: string, dispatch?: boolean) => void; reload: () => Promise<void>;
 }) {
   const [showArchive, setShowArchive] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const workspaces = groupWorkspaces(projects, deletedCardIds, sessions);
+  const workspaces = groupWorkspaces(projects, sessions);
   const requested = workspaces.get(cardId);
   const archive = showArchive || !!requested?.archived;
   const visible = [...workspaces.values()].filter(workspace => workspace.archived === archive);

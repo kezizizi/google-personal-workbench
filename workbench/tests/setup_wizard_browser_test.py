@@ -127,16 +127,11 @@ def check_viewport(playwright, name, size, shots):
         assert ai_body["routing"]["code"]["agents"] == ["Codex CLI"], ai_body
         assert "builtin_model" not in ai_body and ai_body["preserve_routes"] is True
 
-        expect(wizard.get_by_role("radio", name="Google 日程", exact=False)).to_be_disabled()
+        expect(wizard.get_by_text("日程和待办保存在本机。")).to_be_visible()
         snap("4-schedule")
-        wizard.get_by_role("button", name="前往 Google 授权").click()
-        settings = page.get_by_role("region", name="设置")
-        expect(settings.get_by_role("tab", name="Google 与同步")).to_have_attribute("data-state", "active")
-        page.get_by_role("button", name="继续设置向导").click()
-        expect(wizard.locator("[aria-current=step]")).to_have_text("日程方式")
         with page.expect_request(lambda r: r.url.endswith("/api/setup/schedule")) as schedule_request:
             wizard.get_by_role("button", name="下一步", exact=True).click()
-        assert schedule_request.value.post_data_json == {"mode": "local"}
+        assert schedule_request.value.post_data_json == {}
         expect(wizard.get_by_text("deepseek-chat", exact=False)).to_be_visible()
         expect(wizard.locator("li").filter(has_text="常用助手")).to_contain_text("Codex")
         snap("5-start")

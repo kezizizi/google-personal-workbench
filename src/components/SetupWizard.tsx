@@ -42,13 +42,13 @@ function Section({ title, detail, children }: { title: string; detail?: string; 
   </section>;
 }
 
-export function SetupWizard({ setup, refresh, openSettings, startWith, initialStep }: {
-  setup?: Setup; refresh: () => Promise<void>; openSettings: (tab: string, resumeStep: number) => void;
-  startWith: (next?: "card" | "schedule") => void; initialStep?: number;
+export function SetupWizard({ setup, refresh, startWith }: {
+  setup?: Setup; refresh: () => Promise<void>;
+  startWith: (next?: "card" | "schedule") => void;
 }) {
   // The backend records the last saved step (messages → 2, ai → 3, schedule → 4); a reload resumes there.
   // Settings saves write the same field, so this is a best-effort resume, not a progress guarantee.
-  const [step, setStep] = useState(() => initialStep ?? Math.min(Math.max(setup?.settings.step || 0, 0), steps.length - 1));
+  const [step, setStep] = useState(() => Math.min(Math.max(setup?.settings.step || 0, 0), steps.length - 1));
   const [notice, setNotice] = useState("");
   const [source, setSource] = useState(setup?.settings.wechat ? "wechat" : "manual");
   const schedules = wechatSchedules(setup);
@@ -59,9 +59,7 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
   });
   const [assistants, setAssistants] = useState(() => initialAssistants(setup));
   const [rules, setRules] = useState(() => initialRules(setup));
-  const [scheduleMode, setScheduleMode] = useState(setup?.settings.schedule_mode === "google" ? "google" : "local");
   const action = useAction();
-  const googleReady = !!setup?.google_linked && setup.settings.google_enabled !== false;
   const go = (next: number, save?: () => Promise<string | void>) => void action.run(async () => {
     const message = save ? await save() : "";
     setNotice(message || "");
@@ -111,23 +109,13 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
         <div className="mt-2"><ModelConnection setup={setup} refresh={refresh} onDraft={setModelDraft} /></div>
       </details>
     </div>,
-    <div key="schedule" className="grid gap-3">
-      <div className="grid gap-2 sm:grid-cols-2">
-        <Choice name="setup-schedule" value="local" current={scheduleMode} onSelect={setScheduleMode} title="本地日程" detail="日程和待办保存在本机" />
-        <Choice name="setup-schedule" value="google" current={scheduleMode} onSelect={setScheduleMode} disabled={!googleReady}
-          title="Google 日程" detail={googleReady ? "与 Google 日历和 Tasks 同步" : "需先在设置中上传凭据并授权 Google"} />
-      </div>
-      {!googleReady && <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
-        <span>想用 Google 日程？先在设置中完成授权，关闭设置后会回到这一步。</span>
-        <Button size="sm" variant="secondary" onClick={() => openSettings("google", 3)}>前往 Google 授权</Button>
-      </div>}
-    </div>,
+    <p key="schedule" className="text-sm text-ink-secondary">日程和待办保存在本机。</p>,
     <div key="start" className="grid gap-3">
       <ul className="grid gap-1.5 text-sm">
         {[["消息来源", setup?.settings.wechat ? "微信自动采集" : "手动建卡与粘贴"],
           ["常用助手", assistants.length ? assistants.map(key => assistantOptions(setup)[key] || key).join("、") : "未选择"],
           ["内置模型", setup?.model_label || "未配置"],
-          ["日程方式", setup?.settings.schedule_mode === "google" ? "Google 日程" : "本地日程"]].map(([label, value]) =>
+          ["日程方式", "本地日程"]].map(([label, value]) =>
           <li key={label} className="flex flex-wrap justify-between gap-2 rounded-md bg-secondary px-3 py-2"><span className="text-ink-secondary">{label}</span><span className="font-medium">{value}</span></li>)}
       </ul>
       <p className="text-xs text-muted-foreground">用行动卡记录要推进的事，用日程记录活动和待办。</p>
@@ -166,8 +154,8 @@ export function SetupWizard({ setup, refresh, openSettings, startWith, initialSt
       })}>下一步，连接 AI</Button>}
       {step === 2 && <Button disabled={action.busy || !setup || Object.values(rules).some(rule => !rule.name.trim())}
         onClick={() => go(3, async () => { await api.saveAi(aiSetupPayload(assistants, rules, modelDraft)); })}>下一步，设置日程</Button>}
-      {step === 3 && <Button disabled={action.busy || !setup || (scheduleMode === "google" && !googleReady)}
-        onClick={() => go(4, async () => { await api.saveScheduleMode({ mode: scheduleMode }); })}>下一步</Button>}
+      {step === 3 && <Button disabled={action.busy || !setup}
+        onClick={() => go(4, async () => { await api.saveScheduleMode(); })}>下一步</Button>}
       {step === 4 && ([["稍后添加", undefined], ["新建日程", "schedule"], ["新建行动卡", "card"]] as const).map(([label, next]) =>
         <Button key={label} variant={next === "card" ? "primary" : "secondary"} disabled={action.busy} onClick={() => finish(next)}>{label}</Button>)}
     </footer>

@@ -9,12 +9,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import config
-import drive_layout
 import orca_dispatch
 from agent_catalog import agent_option_args, canonical_agent_name
 from config import ALLOWED_AGENTS, DATA_DIR, LOCAL_AGENTS, LOGGER, TEST_MODE
-from dispatch_history import is_local_only_dispatch, read_dispatch_history, record_dispatch_history
+from dispatch_history import read_dispatch_history, record_dispatch_history
 import workbench_runtime
 
 DISPATCH_ENVELOPES_DIR = DATA_DIR / "runtime" / "dispatches"
@@ -152,16 +150,10 @@ def build_local_cli_command(
     return [bin_path, *model_flags], prompt
 
 
-def _write_envelope(dispatch_id: str, prompt: str, workspace_dir: str = "", *, project_id: str = "") -> Path:
+def _write_envelope(dispatch_id: str, prompt: str, workspace_dir: str = "") -> Path:
     DISPATCH_ENVELOPES_DIR.mkdir(parents=True, exist_ok=True)
     path = DISPATCH_ENVELOPES_DIR / f"{dispatch_id}.md"
     path.write_text(prompt, encoding="utf-8")
-    if config.GOOGLE_ENABLED and config.DRIVE_ENABLED and not config.TEST_MODE:
-        try:
-            if not is_local_only_dispatch(project_id) and drive_layout.google_oauth.available("drive"):
-                drive_layout.upload(path, "dispatch_logs")
-        except Exception as exc:
-            LOGGER.warning("Dispatch envelope %s could not be uploaded: %s", dispatch_id, exc)
     return path
 
 
@@ -257,7 +249,7 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
 
     pid = str(body.get("project_id") or "").strip()
     dispatch_id = f"DSP-{int(workbench_runtime.clock().time() * 1000) % 10000000}-{uuid.uuid4().hex[:4]}"
-    envelope = _write_envelope(dispatch_id, prompt, workspace["path"], project_id=pid)
+    envelope = _write_envelope(dispatch_id, prompt, workspace["path"])
     result = {"dispatch_id": dispatch_id, "adapter": "orca", "agent": target,
               "workspace_dir": workspace["path"], "envelope_path": str(envelope)}
     try:

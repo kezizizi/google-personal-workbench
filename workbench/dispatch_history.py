@@ -1,4 +1,4 @@
-"""Local dispatch history and optional Drive synchronization."""
+"""Local dispatch history."""
 from __future__ import annotations
 
 import json
@@ -6,23 +6,12 @@ import threading
 from typing import Any, Dict, List, Optional
 
 from config import DISPATCH_LOGS_DIR, workbench_now
-from google_sync import sync_dispatch_logs_to_drive_async
-from store import NotFound, Store
 import workbench_runtime
 
 _DISPATCH_LOG_LOCK = threading.Lock()
 
 
-def is_local_only_dispatch(project_id: str) -> bool:
-    if not project_id:
-        return False
-    try:
-        return bool(Store().get_card_context(project_id).get("local_card_only"))
-    except (NotFound, OSError, ValueError):
-        return False
-
-
-def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> Dict[str, Any]:
+def record_dispatch_history(entry: Dict[str, Any]) -> Dict[str, Any]:
     DISPATCH_LOGS_DIR.mkdir(parents=True, exist_ok=True)
     now = workbench_now()
     gen_p = str(entry.get("generated_prompt") or "").strip()
@@ -52,9 +41,8 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
     if rec["channel"] == "orca":
         rec["orca"] = entry.get("orca") or {}
 
-    local_only = is_local_only_dispatch(rec["project_id"])
     with _DISPATCH_LOG_LOCK:
-        destination = DISPATCH_LOGS_DIR / "local-only" if local_only else DISPATCH_LOGS_DIR
+        destination = DISPATCH_LOGS_DIR
         destination.mkdir(parents=True, exist_ok=True)
         jsonl_path = destination / "dispatch_history.jsonl"
         month_md = destination / f"{now.strftime('%Y-%m')}_dispatch_log.md"
@@ -73,8 +61,6 @@ def record_dispatch_history(entry: Dict[str, Any], sync_drive: bool = True) -> D
         with month_md.open("a", encoding="utf-8") as mf:
             mf.write(md_entry)
 
-    if sync_drive and not local_only:
-        sync_dispatch_logs_to_drive_async([jsonl_path, month_md])
     return rec
 
 

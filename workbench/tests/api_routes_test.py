@@ -81,20 +81,20 @@ class ApiRoutes(unittest.TestCase):
         test_allowed = {
             "/api/settings/google-import",
             "/api/projects/upsert", "/api/categories/upsert",
-            "/api/attachments/upload", "/api/attachments/link-local", "/api/overview/reconcile",
+            "/api/attachments/upload", "/api/attachments/link-local",
             "/api/attachments/bindings/apply", "/api/attachments/bindings/rollback",
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
-            "/api/source/delete", "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
-            "/api/sync/manual/preview", "/api/sync/manual/confirm", "/api/migration/legacy",
+            "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
+            "/api/migration/legacy",
             "/api/llm/chat", "/api/wechat/analyze/start", "/api/inbox/candidates",
             "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
             *STORE_WRITES,
         }
         state_handlers = {
             "/api/settings/google-import",
-            "/api/overview/reconcile", "/api/source/conflict", "/api/attachments/upload",
+            "/api/attachments/upload",
             "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
-            "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete", "/api/source/update",
+            "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete",
             "/api/inbox/candidates", *STORE_WRITES,
         }
         routes = server.POST_ROUTES
@@ -105,7 +105,7 @@ class ApiRoutes(unittest.TestCase):
         early = {path for path, route in routes.items() if route.stage == "early"}
         self.assertEqual(early, {"/api/sessions", "/api/assistant-accounts", "/api/endpoint-profiles"})
         installation = {path for path, route in routes.items() if route.stage == "installation"}
-        self.assertEqual(installation, {"/api/update", "/api/settings/google-preferences"})
+        self.assertEqual(installation, {"/api/update"})
         prefix_stages = {prefix: route.stage for prefix, route in server.POST_PREFIX_ROUTES}
         self.assertEqual(prefix_stages, {"/api/sessions/": "early",
                                          "/api/setup/": "installation"})

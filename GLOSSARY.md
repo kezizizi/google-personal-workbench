@@ -29,8 +29,11 @@ The user-confirmed conditions under which an Action Card or a Dispatch counts as
 _Avoid_: Acceptance notes, definition of done
 
 **Calendar Entry** (日程):
-An Event with a time span or a whole day, or a To-do with an optional due date, owned by the workbench and shown on its calendar in the color of its category; categories are the calendars. It may repeat daily, weekly on chosen weekdays, or monthly on a day of the month, it may be linked to Action Cards without sharing their fields, and it may carry attachments mounted when it was landed from an Import Candidate.
-_Avoid_: Schedule Source, pending schedule, Google event, reminder
+An Event with a time span or a whole day, or a To-do with an optional due date, owned by the workbench and shown on its calendar in the color of its category; categories are the calendars. It may repeat daily, weekly on chosen weekdays, or monthly on a day of the month, and it may be linked to Action Cards without sharing their fields, and it may carry attachments mounted when it was landed from an Import Candidate.
+_Avoid_: Schedule Source, pending schedule, reminder
+
+**One-time Google Import**:
+A read-only copy of Google calendars and task lists into Calendar Entries using authorization saved before the upgrade. The import report records what was copied, skipped or could not be read.
 
 **Calendar Occurrence**:
 A dated instance of a repeating Calendar Entry, identified by the entry ID and the date in the series time zone. Each To-do occurrence has its own completion state.
@@ -242,7 +245,7 @@ _Avoid_: Scraper, crawler, bot
 
 **WeChat Collection Run**:
 One admitted execution of WeChat collection, including the analysis that turns its messages into Import Candidates. A run can end as success, partial success, failure, or interruption.
-_Avoid_: Collection job, sync run, scrape
+_Avoid_: Collection job, scrape
 
 **WeChat Archive Analysis**
 

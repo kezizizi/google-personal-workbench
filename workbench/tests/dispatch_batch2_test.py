@@ -26,40 +26,6 @@ import store_fixtures  # noqa: E402
 
 
 class Batch2Tests(unittest.TestCase):
-    def test_write_envelope_upload_is_best_effort(self):
-        drive = adapters.drive_layout
-        with patch.multiple(adapters.config, GOOGLE_ENABLED=True, DRIVE_ENABLED=True, TEST_MODE=False), \
-             patch.object(drive.google_oauth, "available", return_value=True) as available, \
-             patch.object(drive, "upload") as upload:
-            upload.side_effect = lambda path, folder: self.assertEqual(path.read_text(encoding="utf-8"), "正文")
-            path = adapters._write_envelope("DSP-DRIVE", "正文")
-            available.assert_called_once_with("drive")
-            upload.assert_called_once_with(path, "dispatch_logs")
-            upload.side_effect = OSError("offline")
-            with self.assertLogs(adapters.LOGGER, level="WARNING"):
-                path = adapters._write_envelope("DSP-OFFLINE", "本地保留")
-            self.assertEqual(path.read_text(encoding="utf-8"), "本地保留")
-            upload.reset_mock()
-            available.return_value = False
-            self.assertTrue(adapters._write_envelope("DSP-UNLINKED", "正文").exists())
-            upload.assert_not_called()
-            available.return_value = True
-            with patch.object(adapters, "is_local_only_dispatch", return_value=True):
-                self.assertTrue(adapters._write_envelope("DSP-LOCAL", "正文", project_id="LOCAL-1").exists())
-            upload.assert_not_called()
-
-    def test_write_envelope_stays_local_when_drive_is_disabled_or_in_test_mode(self):
-        drive = adapters.drive_layout
-        for enabled, test_mode in ((False, False), (True, True)):
-            with self.subTest(drive_enabled=enabled, test_mode=test_mode), \
-                 patch.multiple(adapters.config, GOOGLE_ENABLED=True, DRIVE_ENABLED=enabled, TEST_MODE=test_mode), \
-                 patch.object(drive.google_oauth, "available", return_value=True) as available, \
-                 patch.object(drive, "upload") as upload:
-                path = adapters._write_envelope("DSP-ISOLATED", "保留在本地")
-                self.assertEqual(path.read_text(encoding="utf-8"), "保留在本地")
-                available.assert_not_called()
-                upload.assert_not_called()
-
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -72,10 +38,6 @@ class Batch2Tests(unittest.TestCase):
         ))
         stack.enter_context(patch.multiple(
             dispatch_history, DISPATCH_LOGS_DIR=self.root / "history",
-            sync_dispatch_logs_to_drive_async=Mock(),
-        ))
-        stack.enter_context(patch_server_multiple(
-            get_gdrive_bin=Mock(return_value=None),
         ))
 
     def test_probe_local_cli_agents(self):
@@ -169,7 +131,7 @@ class Batch2Tests(unittest.TestCase):
         ]})
         record = dispatch_history.record_dispatch_history({
             "project_id": "P1", "selected_node_ids": ["N1"], "final_prompt": "Inspect",
-        }, sync_drive=False)
+        })
 
         def rpc(method, **params):
             response = mcp.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
