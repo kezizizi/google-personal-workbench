@@ -1,4 +1,7 @@
-"""导入候选存储、日程源匹配与进度回写（无 HTTP 依赖）。"""
+"""导入候选的登记与重复合并（无 HTTP 依赖）。确认与落地见 inbox.py、Store.confirm_candidate。
+
+`sync_import_progress_notes` 等未上板日程进度回写 Google 的残留仍被 Google 对账代码引用，随 #48 一并删除。
+"""
 
 from __future__ import annotations
 
@@ -13,23 +16,19 @@ from config import (
     GTASKS_CLI,
     STATE_DIR,
     PYTHON_EXE,
-    STATE_LOCK,
     get_gcalendar_bin,
     google_tasks_available,
     run_cmd,
     uses_google_oauth,
-    workbench_now,
 )
 from google_sync import (
     fetch_google_data,
-    get_cached_google_data,
     patch_google_cache_item_update,
     save_remote_cache_to_disk,
 )
 from google_card_sync import shared_event_notes
-from storage import atomic_write_json, load_json, normalize_name, parse_structured_notes
-from onboarding import google_containers, settings as onboarding_settings
-from local_schedules import inject_local_schedules, load_local_schedules, load_schedule_requests, workspace_store
+from storage import load_json, normalize_name, parse_structured_notes
+from local_schedules import load_local_schedules, load_schedule_requests, workspace_store
 
 
 IMPORT_CANDIDATE_LOCK = threading.RLock()
@@ -38,10 +37,6 @@ IMPORT_CANDIDATE_LOCK = threading.RLock()
 IMPORT_CANDIDATE_FIELDS = ("summary", "kind", "mode", "category", "container_id",
                            "target_project_id", "target_source_id", "due_at", "start_at", "end_at", "date_type",
                            "location", "background", "goal")
-
-
-def load_import_candidates():
-    return workspace_store().read_candidate_rows()
 
 
 def register_import_candidates(items, source, batch, applied_keys=()):
@@ -82,6 +77,8 @@ def register_import_candidates(items, source, batch, applied_keys=()):
                 "source_day": item.get("source_day", ""),
                 "source_session": session, "evidence_refs": references, "action_key": action_key,
                 "review_reason": item.get("review_reason", ""),
+                "attachments": [path.strip() for path in item.get("attachments") or []
+                                if isinstance(path, str) and path.strip()],
                 "needs_due_confirmation": bool(item.get("needs_due_confirmation")), "revision": 0,
                 "state": "historical" if item.get("source_key") in applied_keys else "pending",
                 "legacy_review": source == "微信" and "category" not in item,
@@ -91,41 +88,8 @@ def register_import_candidates(items, source, batch, applied_keys=()):
         return registered
 
 
-def import_remote_options(kind):
-    containers = google_containers(onboarding_settings())
-    if kind == "event":
-        return [entry for entry in containers.get("calendars", []) if entry.get("writable", True)]
-    return [entry for entry in containers.get("tasklists", []) if entry.get("writable", True)]
-
-
-def import_source_inventory():
-    events, tasks, _, _ = get_cached_google_data()
-    if not get_gcalendar_bin():
-        events = []
-    if not google_tasks_available():
-        tasks = {"items": []}
-    inject_local_schedules(events, tasks)
-    return {"event": events, "task": tasks.get("items", [])}
-
-
 def import_source_key(kind, item_id, container_id, local):
     return json.dumps([kind, item_id, "local" if local else container_id], ensure_ascii=False, separators=(",", ":"))
-
-
-def import_progress_targets(inventory=None, projects=None):
-    inventory = import_source_inventory() if inventory is None else inventory
-    projects = workspace_store().read_projects_doc().get("projects", []) if projects is None else projects
-    bound = {(ref.get("kind"), ref.get("item_id"), bool(ref.get("local")))
-             for card in projects if card.get("status") not in {"archived", "deprecated"}
-             if (ref := card.get("linked_source"))}
-    return [{
-        "key": import_source_key(kind, item["id"], item.get("cal_id") or item.get("list_id"), item.get("local")),
-        "id": item["id"], "kind": kind, "summary": item["summary"],
-        "date": item.get("raw_start") or item.get("due_date") or item.get("date") or "",
-    } for kind, items in inventory.items() for item in items
-        if item.get("id") and item.get("summary")
-        and item.get("status") not in {"done", "archived", "completed", "deprecated", "cancelled"}
-        and (kind, item["id"], bool(item.get("local"))) not in bound]
 
 
 def import_source_progress_path():
@@ -230,54 +194,7 @@ def load_import_source_progress(*, calendar_entries=None):
             for operation, entry in entries.items()}
 
 
-def apply_import_source_progress(row, operation, *, confirm_notes=False):
-    with STATE_LOCK:
-        path = import_source_progress_path()
-        entries = load_import_source_progress()
-        result = entries.get(operation)
-        if result is None:
-            target = next((item for item in import_progress_targets() if item["key"] == row["target_source_id"]), None)
-            if not target or not row["goal"]:
-                raise ValueError("请选择仍未上板的日程或待办并填写进展")
-            line = f"{workbench_now():%m-%d %H:%M:%S} {' '.join(row['goal'].split())}"
-            used_lines = {entry["line"] for entry in entries.values() if entry["source_id"] == target["key"]}
-            base, number = line, 2
-            while line in used_lines:
-                line = f"{base}（{number}）"
-                number += 1
-            result = {"kind": "append", "source_kind": target["kind"], "source_id": target["key"],
-                      "id": target["id"], "line": line}
-            if json.loads(result["source_id"])[2] != "local":
-                result["sync_state"] = "remote_unknown"
-            entries[operation] = result
-            atomic_write_json(path, entries)
-        if result.get("sync_state") == "remote_unknown":
-            sync_import_progress_notes(result, confirm_notes=confirm_notes)
-            result["sync_state"] = "synced"
-            atomic_write_json(path, entries)
-        return result
-
-
 def import_titles_match(left, right):
     title, current = map(normalize_name, (left, right))
     return bool(title and (current == title or
                 (min(len(title), len(current)) >= 5 and SequenceMatcher(None, title, current).ratio() >= 0.85)))
-
-
-def import_source_matches(row, inventory=None):
-    if row.get("mode") != "create" or row.get("kind") not in {"task", "event"}:
-        return []
-    kind = row["kind"]
-    sources = import_source_inventory() if inventory is None else inventory
-
-    return [{"id": item["id"], "kind": kind, "local": bool(item.get("local")),
-             "container_id": item.get("cal_id") or item.get("list_id") or "",
-             "summary": item["summary"],
-             "goal": item.get("goal") or parse_structured_notes(item.get("notes") or item.get("description") or "")["goal"],
-             "start_at": (item.get("raw_start") or "") if kind == "event" else "",
-             "end_at": item.get("raw_end") or "",
-             "due_at": (item.get("raw_start") or item.get("due_date") or "") if kind == "task" else "",
-             "location": item.get("location") or ""}
-            for item in sources[kind]
-            if item.get("id") and item.get("status") not in {"done", "archived", "completed", "deprecated"}
-            and import_titles_match(row["summary"], item.get("summary"))]

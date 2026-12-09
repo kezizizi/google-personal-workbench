@@ -23,13 +23,7 @@ from onboarding import settings as onboarding_settings
 import onboarding
 import wechat_collect_runtime as collect_runtime
 from daily_brief import maybe_generate_brief_from_collection
-from import_sources import (
-    import_progress_targets,
-    import_source_inventory,
-    import_source_matches,
-    import_titles_match,
-    register_import_candidates,
-)
+from import_sources import import_titles_match, register_import_candidates
 from wechat_archive import _archive_text_for_model, run_id_for, wechat_collection_start, wechat_proposals_path
 import workbench_runtime
 
@@ -47,9 +41,7 @@ def analyze_wechat_log(raw_path, *, progress=None):
         raise ValueError("Unknown WeChat collection record.")
     options = {"progress": progress} if progress is not None else {}
     text, excluded, unresolved = _archive_text_for_model(raw_path)
-    inventory = import_source_inventory()
-    targets = import_progress_targets(inventory)
-    analyzed = analyze_text_to_proposals(text, "微信增量采集记录", progress_sources=targets, **options)
+    analyzed = analyze_text_to_proposals(text, "微信增量采集记录", **options)
     analyzed["md_path"] = str(raw_path)
     analyzed["run_id"] = run_id_for(raw_path)
     analyzed["generated_at"] = workbench_now().strftime("%Y-%m-%d %H:%M:%S")
@@ -58,18 +50,27 @@ def analyze_wechat_log(raw_path, *, progress=None):
     if analyzed.get("ok") and analyzed.get("truncated"):
         analyzed["status"] = "partial"
     if analyzed.get("ok"):
-        qualify_wechat_proposals(analyzed, inventory, targets)
+        qualify_wechat_proposals(analyzed)
     for index, proposal in enumerate(analyzed.get("proposals") or []):
         proposal["source_key"] = f"{relative.as_posix()}:{index}"
     return analyzed
 
 
-def qualify_wechat_proposals(result, inventory, targets):
-    projects = [card for card in workspace_store().read_projects_doc().get("projects", [])
+def _entry_matches(row, entries):
+    """与候选标题相近的已有日程（日期不同的不算）。"""
+    anchor = str(row.get("start_at") or row.get("due_at") or "")[:10]
+    return [entry for entry in entries if import_titles_match(entry["title"], row["summary"])
+            and (not anchor or not (entry["start_at"] or entry["due_at"])
+                 or (entry["start_at"] or entry["due_at"])[:10] == anchor)]
+
+
+def qualify_wechat_proposals(result):
+    store = workspace_store()
+    projects = [card for card in store.read_projects_doc().get("projects", [])
                 if card.get("status") not in {"done", "archived", "deprecated"}]
-    by_source = {target["key"]: target["summary"] for target in targets}
+    entries = store.list_calendar_entries()
     by_card = {card["id"]: card.get("name", "") for card in projects}
-    known_titles = [normalize_name(title) for title in (*by_source.values(), *by_card.values())]
+    known_titles = [normalize_name(title) for title in by_card.values()]
     qualified = []
     for row in result.get("proposals") or []:
         if not row.get("evidence") or not row.get("summary") or not row.get("goal"):
@@ -78,7 +79,7 @@ def qualify_wechat_proposals(result, inventory, targets):
         row["evidence_refs"] = sorted(set(evidence))
         row["evidence"] = "\n".join(evidence)
         if row.get("mode") == "append":
-            target_name = by_card.get(row.get("target_project_id")) or by_source.get(row.get("target_source_id"))
+            target_name = by_card.get(row.get("target_project_id"))
             if not target_name:
                 row["review_reason"] = row.get("review_reason") or "请选择进展目标"
             elif (known_titles.count(normalize_name(target_name)) != 1
@@ -91,15 +92,14 @@ def qualify_wechat_proposals(result, inventory, targets):
         elif any(import_titles_match(card.get("name"), row["summary"]) for card in projects):
             row["review_reason"] = row.get("review_reason") or "已有同名行动卡，请核对是否为进展"
         else:
-            matches = import_source_matches(row, inventory)
-            if any(normalize_name(match["summary"]) == normalize_name(row["summary"])
-                   and normalize_name(match["goal"]) == normalize_name(row["goal"])
+            matches = _entry_matches(row, entries)
+            if any(normalize_name(match["title"]) == normalize_name(row["summary"])
                    and all(str(match[field]) == str(row.get(field) or "")
                            for field in ("start_at", "end_at", "due_at", "location"))
                    for match in matches):
                 continue
             if matches:
-                row["review_reason"] = row.get("review_reason") or "请核对与已有日程或待办的关系"
+                row["review_reason"] = row.get("review_reason") or "请核对与已有日程的关系"
         key = (row.get("source_session"), row.get("mode"), row.get("kind"),
                row.get("target_project_id"), row.get("target_source_id"),
                normalize_name(row["summary"]), normalize_name(row["goal"]))

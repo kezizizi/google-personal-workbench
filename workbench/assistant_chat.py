@@ -146,7 +146,7 @@ def _assistant_tool_handlers(question):
             return {"ok": False, "error": "缺少卡片编号"}
         graph = fields.get("action_graph", {})
         state = fields.get("status", "").strip()
-        destructive = (action in {"delete", "dismiss_proposed", "unlink_source"}
+        destructive = (action in {"delete", "dismiss_proposed"}
                        or state in {"archived", "deprecated"}
                        or fields.get("allow_empty_graph") is True or graph.get("allow_empty_graph") is True)
         if destructive:

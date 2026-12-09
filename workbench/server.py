@@ -81,6 +81,7 @@ from sync_routes import SyncRoutes  # noqa: E402
 import workbench_runtime  # noqa: E402
 from schedule_routes import ScheduleRoutes  # noqa: E402
 from wechat_routes import WechatRoutes  # noqa: E402
+from inbox_routes import InboxRoutes  # noqa: E402
 from assistant_routes import AssistantRoutes  # noqa: E402
 from card_dispatch_routes import CardDispatchRoutes  # noqa: E402
 from attachment_routes import AttachmentRoutes  # noqa: E402
@@ -199,7 +200,7 @@ GET_ROUTES: Dict[str, Handler] = {
     "/api/overview": lambda h, parsed, body: SyncRoutes.handle_overview(h),
     "/api/wechat/recent-logs": lambda h, parsed, body: WechatRoutes.handle_wechat_recent_logs(h),
     "/api/wechat/archive": lambda h, parsed, body: WechatRoutes.handle_wechat_archive(h),
-    "/api/wechat/candidates": lambda h, parsed, body: WechatRoutes.handle_wechat_candidates(h),
+    "/api/inbox": lambda h, parsed, body: InboxRoutes.handle_inbox(h, parsed),
     "/api/wechat/sessions": lambda h, parsed, body: WechatRoutes.handle_wechat_sessions(h),
     "/api/attachments/candidates": lambda h, parsed, body: AttachmentRoutes.handle_wechat_attachment_candidates(h, parsed),
     "/api/attachments/bindings": lambda h, parsed, body: AttachmentRoutes.handle_attachment_bindings(h, parsed),
@@ -266,10 +267,8 @@ POST_ROUTES: Dict[str, PostRoute] = {
     "/api/tasks/complete": PostRoute(lambda h, parsed, body: ScheduleRoutes.handle_task_complete(h, body),
                                      test_allowed=True, state_write=True),
     "/api/source/update": PostRoute(lambda h, parsed, body: ScheduleRoutes.handle_source_update(h, body), state_write=True),
-    "/api/wechat/adopt-proposals": PostRoute(lambda h, parsed, body: WechatRoutes.handle_wechat_adopt_proposals(h, body),
-                                             test_allowed=True, state_write=True),
-    "/api/wechat/candidates": PostRoute(lambda h, parsed, body: WechatRoutes.handle_import_candidate(h, body),
-                                        test_allowed=True, state_write=True),
+    "/api/inbox/candidates": PostRoute(lambda h, parsed, body: InboxRoutes.handle_inbox_candidates(h, body),
+                                       test_allowed=True, state_write=True),
     # 本地预览允许直接生成提示词（不写 Drive、不发外部消息）。
     "/api/llm/generate-prompt": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_generate_prompt(h, body),
                                           test_allowed=True),
@@ -329,7 +328,8 @@ def route_test_allowed(route: Optional[PostRoute], body: Dict[str, Any]) -> bool
 
 
 class WorkbenchHandler(DispatchRoutes, SyncRoutes, ScheduleRoutes, WechatRoutes, AssistantRoutes,
-                       CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, StoreRoutes, BaseHTTPRequestHandler):
+                       CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, StoreRoutes, InboxRoutes,
+                       BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 

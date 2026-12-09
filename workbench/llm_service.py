@@ -620,7 +620,7 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
 规则：
 1. {rule_1}
 2. 一件事一张卡，不要把多件独立事项合并到一张卡里。
-3. 只有有新事实的进展才用 append。目标可为行动卡或未上板日程/待办，填写对应 ID，至多填一个。标题尽量沿用目标事项名。已存在且无新增信息就跳过。改期、取消和覆盖信息需要人工确认，在 review_reason 写清原因。新事项用 create。
+3. 只有有新事实的进展才用 append。目标是现有行动卡，填写它的 ID。标题尽量沿用目标事项名。已存在且无新增信息就跳过。改期、取消和覆盖信息需要人工确认，在 review_reason 写清原因。新事项用 create。
    闲聊、仅转发、无本人责任的群通知、重复催办、礼貌确认均不立项。公开通知只有明确适用于本人且本人需要行动时才立项。按同一会话后续消息纠正较早的安排。
    背景记下已明确的材料、前置条件或地点，目标写具体动作或交付物，不补写原文没有的步骤。
 4. 时间识别口径：
@@ -629,8 +629,6 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
    - 若是**跨多日的集中办理/截止窗口**（如“11月24日至11月27日 9:00—17:00”或“某日至某日办理”），优先将 `kind` 设为 `"task"`，`due_at` 取窗口截止日期（如 `YYYY-11-27`），并在 `background` 和 `goal` 中写明每日办理时段与地点、前置条件。
 现有工作台卡片：
 {chr(10).join(sorted(existing_cards, key=lambda card: card.split('] ', 1)[-1].split(' (', 1)[0] not in log_text)[:40]) or '- 暂无'}
-未上板日程与待办（使用 key 作为 target_source_id）：
-{json.dumps(sorted(context.get("progress_sources", []), key=lambda item: item["summary"] not in log_text)[:60], ensure_ascii=False)}
 现有日历日程：
 {chr(10).join(existing_cal) or '- 暂无'}
 现有 Google Tasks：
@@ -642,7 +640,6 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
     {{
       "mode": "create 或 append",
       "target_project_id": "仅当 mode=append 时填写已有卡片ID，否则空字符串",
-      "target_source_id": "仅当 mode=append 且目标未上板时填写对应事项的 key，否则空字符串",
       "review_reason": "确有事项但类型、必填字段或目标不确定，或涉及改期、取消、覆盖时填写，否则空字符串",
       "kind": "task、event 或 unknown（类型确实无法判断）",
       "summary": "简短清晰的任务或活动标题",

@@ -574,7 +574,7 @@ load_memory(DATA_DIR)
 SERVER_MODULES = (
     "server",
     "local_schedules", "remote_refresh", "import_sources", "schedule_sources", "manual_sync", "overview",
-    "wechat_archive", "attachments", "daily_brief", "action_cards", "wechat_landing", "import_candidates",
+    "wechat_archive", "attachments", "daily_brief", "action_cards", "wechat_landing",
     "wechat_pipeline", "assistant_chat", "store",
     "dispatch_routes", "sync_routes", "schedule_routes", "wechat_routes", "assistant_routes",
     "card_dispatch_routes", "attachment_routes", "settings_routes",
