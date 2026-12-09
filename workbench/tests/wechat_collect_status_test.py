@@ -12,6 +12,7 @@ import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -32,6 +33,8 @@ import wechat_collect_runtime as runtime
 import wechat_drive
 import wechat_jobs
 from scripts import wechat_collector as collector
+import workbench_runtime
+from workbench_runtime import FakeClock, Runtime
 
 
 class CollectionStatusTests(unittest.TestCase):
@@ -60,6 +63,35 @@ class CollectionStatusTests(unittest.TestCase):
             replacement = patch_server(name, value)
             replacement.start()
             self.addCleanup(replacement.stop)
+
+    def use_fake_clock(self):
+        """Install a Runtime on a FakeClock for this test and return the clock."""
+        clock = FakeClock()
+        context = workbench_runtime.using(Runtime(clock))
+        context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        return clock
+
+    @contextmanager
+    def fake_clock_runtime(self, ready, jump):
+        """Run on a FakeClock that moves only once ``ready()`` is true, by ``jump`` seconds (#28).
+
+        The run budget is measured on the fake clock, so the watchdog fires when the
+        test says the stage is under way, never because the machine was slow. The loop
+        below only waits for an observable event; its real-time cap is a safety net.
+        """
+        clock = FakeClock()
+        with workbench_runtime.using(Runtime(clock)) as fake_runtime:
+            def advance_when_ready():
+                end = time.monotonic() + 30
+                while time.monotonic() < end and not fake_runtime.stopping:
+                    if ready():
+                        clock.advance(jump)
+                        return
+                    time.sleep(0.01)
+
+            workbench_runtime.spawn("test-clock-advancer", advance_when_ready)
+            yield clock
 
     def get_status(self, query=""):
         handler = Mock(spec=server.WorkbenchHandler)
@@ -295,14 +327,16 @@ class CollectionStatusTests(unittest.TestCase):
             (self.inbox / "_watermark.json").write_text("late write")
             return {}
 
-        with (patch.object(onboarding, "wechat_config_path", return_value=cfg),
+        with (self.fake_clock_runtime(child_pid.exists, 2),
+              patch.object(onboarding, "wechat_config_path", return_value=cfg),
               patch.object(runtime, "RUN_TIMEOUT_SECONDS", 1.5, create=True),
               patch.object(collector, "CLI_TIMEOUT_SECONDS", 4),
               patch.object(collector, "_run_collection", side_effect=collect),
               patch_server("run_wechat_follow_up", side_effect=follow_up)):
             started = time.monotonic()
             server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 1})
-            self.assertLess(time.monotonic() - started, 3.5)
+            # The child sleeps 12 real seconds: finishing early proves the watchdog killed it.
+            self.assertLess(time.monotonic() - started, 8)
             code, body = handler.send_json.call_args.args
             self.assertEqual((code, body["error_code"]), (504, "wechat_collect_timeout"))
             last = self.get_status()[1]["last_run"]
@@ -338,20 +372,22 @@ class CollectionStatusTests(unittest.TestCase):
 
         opener = Mock()
         opener.open.side_effect = blocking_open
-        try:
-            with (patch.object(runtime, "RUN_TIMEOUT_SECONDS", 0.5),
-                  patch.object(collector, "_run_collection", side_effect=collect),
-                  patch.object(onboarding, "provider_opener", return_value=opener),
-                  patch_server("run_wechat_follow_up", side_effect=follow_up)):
+        with (self.fake_clock_runtime(entered.is_set, 1),
+              patch.object(runtime, "RUN_TIMEOUT_SECONDS", 0.5),
+              patch.object(collector, "_run_collection", side_effect=collect),
+              patch.object(onboarding, "provider_opener", return_value=opener),
+              patch_server("run_wechat_follow_up", side_effect=follow_up)):
+            try:
                 started = time.monotonic()
                 server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 1})
                 self.assertTrue(entered.is_set())
-                self.assertLess(time.monotonic() - started, 1.8)
+                # The transport blocks for 2.5 real seconds: returning earlier proves it was cut off.
+                self.assertLess(time.monotonic() - started, 2.4)
                 self.assertEqual(handler.send_json.call_args.args[0], 504)
                 self.assertEqual(self.get_status()[1]["last_run"]["state"], "interrupted")
                 self.assertEqual(onboarding.collect_wechat(allow_in_test=True).code, 0)
-        finally:
-            release.set()
+            finally:
+                release.set()
 
     def test_real_stage_error_is_persisted_and_redacted_before_response(self):
         cfg = self.root / "wechat.json"
@@ -441,10 +477,12 @@ class CollectionStatusTests(unittest.TestCase):
                                     for path in record["artifact_paths"]))
 
     def test_stalled_run_keeps_lock_and_finishes_after_follow_up(self):
+        clock = self.use_fake_clock()
+
         def capture_run(args):
             runtime.begin("history", unit="sessions", total=2)
             runtime.advance(failed=True)
-            with patch.object(runtime.time, "time", return_value=runtime.time.time() + 3600):
+            with patch.object(clock, "time", return_value=clock.time() + 3600):
                 _, status = self.get_status()
             active, = status["active_runs"]
             self.assertEqual(active["state"], "stalled")
@@ -508,8 +546,9 @@ class CollectionStatusTests(unittest.TestCase):
             "watermark": {"end": None, "source": "unset"},
         })
         self.assertFalse(runtime.RUNTIME_DIR.exists())
+        clock = self.use_fake_clock()
         for i in range(22):
-            with patch.object(runtime.time, "time", return_value=1000 + i), runtime.track("cli"):
+            with patch.object(clock, "time", return_value=1000 + i), runtime.track("cli"):
                 pass
         for query, expected in (("", 10), ("?limit=2", 2), ("?limit=99", 20)):
             code, status = self.get_status(query)

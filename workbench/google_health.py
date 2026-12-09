@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 
 import google_oauth
 from config import GTASKS_DATA_DIR, workbench_now
+import workbench_runtime
 
 _LOCK = threading.Lock()
 _LAST: Dict[str, Dict[str, Any]] = {}
@@ -167,7 +168,7 @@ def tasks_token_status(data_dir: Optional[Path] = None) -> Dict[str, Any]:
         payload = json.loads(token_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return status
-    now = dt.datetime.now(dt.timezone.utc)
+    now = workbench_runtime.clock().now(dt.timezone.utc)
     expires_at = float(payload.get("expires_at") or 0)
     status["has_refresh_token"] = bool(payload.get("refresh_token"))
     status["access_token_valid"] = now.timestamp() < expires_at - 60

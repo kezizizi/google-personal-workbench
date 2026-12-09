@@ -6,7 +6,6 @@ import json
 import os
 import re
 import subprocess
-import threading
 from pathlib import Path
 from agent_catalog import agent_option_args
 from execution_directory import validate_workspace
@@ -17,6 +16,7 @@ from dispatch_adapters import (
     structured_chat_command,
 )
 from session_process_identity import process_identity
+import workbench_runtime
 
 
 class SessionProcess:
@@ -134,10 +134,10 @@ class SessionProcess:
             run.stop()
             raise
         finally:
-            threading.Thread(target=self._read_process, args=(session, run), daemon=True).start()
+            workbench_runtime.spawn(f"session-reader-{meta['session_id'][:8]}", self._read_process, session, run)
         self._emit(session, "state", state="running")
         if stdin is not None:
-            threading.Thread(target=self._send_initial_input, args=(session, run, stdin), daemon=True).start()
+            workbench_runtime.spawn(f"session-stdin-{meta['session_id'][:8]}", self._send_initial_input, session, run, stdin)
 
     def _send_initial_input(self, session, run, text):
         try:

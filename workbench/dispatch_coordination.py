@@ -4,10 +4,10 @@ import hashlib
 import json
 import re
 import threading
-import time
 
 from config import LOGGER
 from storage import atomic_write_json, load_json
+import workbench_runtime
 
 
 _IN_FLIGHT = {"starting", "coordinating", "executing"}
@@ -76,8 +76,9 @@ def _protocol_item(item):
 
 
 class DispatchCoordination:
-    def __init__(self, sessions, data_dir):
+    def __init__(self, sessions, data_dir, runtime=None):
         self.sessions = sessions
+        self.runtime = runtime or workbench_runtime.current()
         self.root = data_dir / "runtime" / "coordinations"
         self.lock = threading.RLock()
         for file in self.root.glob("*.json"):
@@ -143,10 +144,11 @@ class DispatchCoordination:
                 job.update(state="blocked", error=str(error))
                 self._save(job)
                 raise
-            job.update(session_id=session["session_id"],
-                       state="awaiting_plan" if plan_mode else "coordinating")
+            # A plan-first job stays "coordinating" until _plan has a validated plan to show,
+            # so nobody sees awaiting_plan without a plan (#27).
+            job.update(session_id=session["session_id"], state="coordinating")
             self._save(job)
-        threading.Thread(target=self._plan if plan_mode else self._run, args=(job,), daemon=True).start()
+        self._spawn(self._plan if plan_mode else self._run, job)
         return session
 
     def approve_plan(self, job_id, instructions=None):
@@ -175,7 +177,7 @@ class DispatchCoordination:
                 task["instruction"] = text
             job.update(state="coordinating", plan=None, plan_summary="")
             self._save(job)
-        threading.Thread(target=self._run, args=(job, None, pending), daemon=True).start()
+        self._spawn(self._run, job, None, pending)
         return job
 
     def replan(self, job_id):
@@ -186,7 +188,7 @@ class DispatchCoordination:
             coordinator = self.sessions.get_session(job["session_id"])
             if not coordinator.get("native_session_id"):
                 raise RuntimeError("现有编排会话无法续接。")
-            job.update(plan=None, plan_summary="")
+            job.update(state="coordinating", plan=None, plan_summary="")
             self._save(job)
             try:
                 self._continue_coordinator(job, self._plan_retry_prompt(job))
@@ -194,7 +196,7 @@ class DispatchCoordination:
                 job.update(state="blocked", error=str(error))
                 self._save(job)
                 raise
-        threading.Thread(target=self._plan, args=(job,), daemon=True).start()
+        self._spawn(self._plan, job)
         return job
 
     def retry(self, job_id, allowed, task_number=None):
@@ -210,7 +212,7 @@ class DispatchCoordination:
             if not coordinator.get("native_session_id"):
                 raise RuntimeError("现有编排会话无法续接。")
             if job.get("plan_mode") and all(not task["session_id"] for task in job["tasks"]):
-                job.update(state="awaiting_plan", error="")
+                job.update(state="coordinating", error="")
                 self._save(job)
                 try:
                     self._continue_coordinator(job, self._plan_retry_prompt(job))
@@ -218,7 +220,7 @@ class DispatchCoordination:
                     job.update(state="blocked", error=str(error))
                     self._save(job)
                     raise
-                threading.Thread(target=self._plan, args=(job,), daemon=True).start()
+                self._spawn(self._plan, job)
                 return job
             if task_number is not None:
                 selected = next((task for task in job["tasks"] if task["number"] == task_number), None)
@@ -247,8 +249,19 @@ class DispatchCoordination:
                 job.update(state="blocked", error=str(error))
                 self._save(job)
                 raise
-        threading.Thread(target=self._run, args=(job, task_number), daemon=True).start()
+        self._spawn(self._run, job, task_number)
         return job
+
+    def _spawn(self, target, job, *args):
+        """Hand the job's next phase to the Runtime scheduler; a stopping Runtime interrupts it."""
+        try:
+            self.runtime.scheduler.spawn(f"coordination-{job['id'][:8]}", target, job, *args)
+        except RuntimeError as error:
+            job.update(state="interrupted", error=str(error))
+            self._save(job)
+
+    def _stopping(self):
+        return self.sessions.stopping or self.runtime.stopping
 
     def session_is_managed(self, session_id):
         for file in self.root.glob("*.json"):
@@ -310,11 +323,11 @@ class DispatchCoordination:
         self.sessions.continue_session(job["session_id"], prompt, plan_mode=bool(job.get("plan_mode")))
 
     def _outcome(self, session_id):
-        while not self.sessions.stopping:
+        while not self._stopping():
             result = self.sessions.get_settled_outcome(session_id)
             if result is not None:
                 return result
-            time.sleep(.25)
+            self.runtime.clock.sleep(.25)
         raise RuntimeError("工作台已停止，已保留原派单状态。")
 
     def _collect_batch(self, job, tasks):
@@ -327,9 +340,9 @@ class DispatchCoordination:
                     self._save(job)
                     remaining.remove(task)
             if remaining:
-                if self.sessions.stopping:
+                if self._stopping():
                     raise RuntimeError("工作台已停止，已保留原派单状态。")
-                time.sleep(.25)
+                self.runtime.clock.sleep(.25)
 
     def _coordinator_reply(self, job):
         outcome = self._outcome(job["session_id"])
@@ -363,7 +376,7 @@ class DispatchCoordination:
             job.update(state="awaiting_plan", error="")
             self._save(job)
         except (KeyError, OSError, RuntimeError, ValueError) as error:
-            job.update(state="interrupted" if self.sessions.stopping else "blocked", error=str(error))
+            job.update(state="interrupted" if self._stopping() else "blocked", error=str(error))
             self._save(job)
             LOGGER.warning("Coordination plan %s stopped: %s", job["id"], type(error).__name__)
 
@@ -471,6 +484,6 @@ class DispatchCoordination:
                 self._save(job)
                 self._continue_coordinator(job, self._status_prompt(job, task_number))
         except (KeyError, OSError, RuntimeError, ValueError) as error:
-            job.update(state="interrupted" if self.sessions.stopping else "blocked", error=str(error))
+            job.update(state="interrupted" if self._stopping() else "blocked", error=str(error))
             self._save(job)
             LOGGER.warning("Coordination %s stopped: %s", job["id"], type(error).__name__)

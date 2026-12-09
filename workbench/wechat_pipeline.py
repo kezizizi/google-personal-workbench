@@ -31,6 +31,7 @@ from import_sources import (
     register_import_candidates,
 )
 from wechat_archive import _archive_text_for_model, run_id_for, wechat_collection_start, wechat_proposals_path
+import workbench_runtime
 
 
 # 保存导入时的默认 run_cmd 引用：测试若替换 server.run_cmd，仍走原来的子进程分支；
@@ -201,7 +202,7 @@ def _collect_wechat(body: Dict[str, Any], *, require_enabled: bool = False,
         return (400, {"ok": False, "error": "no_advance 必须为布尔值"})
     if mode not in ("since_last", "days"):
         return (400, {"ok": False, "error": "请选择采集范围"})
-    if mode == "days" and (type(days) is not int or not 1 <= days < dt.date.today().toordinal()):
+    if mode == "days" and (type(days) is not int or not 1 <= days < workbench_runtime.clock().today().toordinal()):
         return (400, {"ok": False, "error": "请输入有效的采集天数"})
     if require_enabled and (TEST_MODE or not onboarding_settings().get("wechat")):
         return 200, {"ok": False, "skipped": "disabled", "message": "微信采集未启用。"}

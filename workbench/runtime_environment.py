@@ -12,6 +12,7 @@ import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
+import workbench_runtime
 
 LOGGER = logging.getLogger("workbench")
 
@@ -53,7 +54,7 @@ def cleanup_stale_tmp_files(recovery_max_age_days: float = 7.0) -> int:
             removed += 1
         except OSError:
             pass
-    cutoff = time.time() - recovery_max_age_days * 24 * 3600.0
+    cutoff = time.time() - recovery_max_age_days * 24 * 3600.0  # os-time: compared with file mtimes
     for recovery in state_dir.glob("*.recovery.json"):
         try:
             if recovery.is_file() and recovery.stat().st_mtime < cutoff:
@@ -159,7 +160,7 @@ def _apply_proxy_locked() -> Optional[str]:
 def ensure_proxy_env() -> Optional[str]:
     global _PROXY_LAST_CHECK
     with _PROXY_LOCK:
-        _PROXY_LAST_CHECK = time.time()
+        _PROXY_LAST_CHECK = workbench_runtime.clock().time()
         return _apply_proxy_locked()
 
 
@@ -172,7 +173,7 @@ def refresh_proxy_env_if_needed(force: bool = False) -> Optional[str]:
     with _PROXY_LOCK:
         if _USER_SET_PROXY:
             return _current_external_proxy() or None
-        now = time.time()
+        now = workbench_runtime.clock().time()
         if not force and (now - _PROXY_LAST_CHECK) < 15.0:
             return (os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY") or "").strip() or None
         _PROXY_LAST_CHECK = now

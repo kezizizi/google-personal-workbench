@@ -18,7 +18,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -51,6 +50,7 @@ from wechat_collect_query import (
     render_markdown,
     run_wechat_cli,
 )
+import workbench_runtime
 
 
 INBOX_DIR = WECHAT_DIR
@@ -464,7 +464,7 @@ def _run_collection(args: argparse.Namespace) -> int:
         print("ERROR: wechat-cli not found", file=sys.stderr)
         return 2
 
-    now = dt.datetime.now()
+    now = workbench_runtime.clock().now()
     previous_end, _ = collection_watermark(WATERMARK_PATH)
     start_dt, end_dt, window_meta = compute_window(
         now=now,
@@ -791,7 +791,7 @@ def _run_collection(args: argparse.Namespace) -> int:
             WATERMARK_PATH,
             {
                 "last_end_time": end_str,
-                "last_run_at": format_dt(dt.datetime.now()),
+                "last_run_at": format_dt(workbench_runtime.clock().now()),
                 "last_file": md_path.name,
                 "run_id": run_id,
                 "previous_end_time": previous_end,

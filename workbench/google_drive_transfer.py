@@ -5,8 +5,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import tempfile
-import threading
-import time
 from pathlib import Path
 from typing import (
     Any,
@@ -51,6 +49,7 @@ from google_drive_cards import (
 )
 from google_sync_support import LOCAL_SCHEDULES_JSON, _iso_timestamp
 import google_drive_cards
+import workbench_runtime
 
 
 def _upload_handoff_file(gdrive_bin: str, fpath: Path) -> Tuple[int, str]:
@@ -61,7 +60,7 @@ def _upload_handoff_file(gdrive_bin: str, fpath: Path) -> Tuple[int, str]:
         for attempt in range(2):
             if attempt > 0:
                 refresh_proxy_env_if_needed(force=True)
-                time.sleep(1.5)
+                workbench_runtime.clock().sleep(1.5)
             rc_u, out_u, err_u = run_cmd(
                 [gdrive_bin, "mutate", "upload", str(fpath), "--parent", folder_id],
                 timeout=35,
@@ -203,7 +202,7 @@ def sync_dispatch_logs_to_drive_async(files_to_sync: List[Path]) -> None:
                         LOGGER.warning("Dispatch log Drive upload failed (%s): %s", fname, (err_n or out_n)[:120])
             atomic_write_json(ids_path, id_map)
 
-    threading.Thread(target=_worker, daemon=True).start()
+    workbench_runtime.spawn("drive-transfer", _worker)
 
 
 def _pull_projects_file_from_drive_if_newer() -> Optional[str]:
@@ -228,7 +227,7 @@ def _pull_projects_file_from_drive_if_newer() -> Optional[str]:
     for attempt in range(2):
         if attempt > 0:
             refresh_proxy_env_if_needed(force=True)
-            time.sleep(1.5)
+            workbench_runtime.clock().sleep(1.5)
         rc, out, err_i = run_cmd([gdrive_bin, "readonly", "info", file_id, "--json"], timeout=15)
         if rc == 0 and out.strip():
             break
@@ -254,7 +253,7 @@ def _pull_projects_file_from_drive_if_newer() -> Optional[str]:
             for attempt in range(2):
                 if attempt > 0:
                     refresh_proxy_env_if_needed(force=True)
-                    time.sleep(1.5)
+                    workbench_runtime.clock().sleep(1.5)
                 rc_d, out_d, err_d = run_cmd(
                     [gdrive_bin, "readonly", "download", file_id, "--out", str(tmp_path)],
                     timeout=30,
@@ -283,7 +282,7 @@ def _pull_projects_file_from_drive_if_newer() -> Optional[str]:
                 atomic_write_text(PROJECTS_MD, render_projects_markdown(merged_doc))
             DRIVE_SYNC_STATUS.update({
                 "state": "synced",
-                "last_sync_at": dt.datetime.now().strftime("%H:%M:%S"),
+                "last_sync_at": workbench_runtime.clock().now().strftime("%H:%M:%S"),
                 "last_message": "已从 Drive 合并最新状态",
             })
         finally:
@@ -344,7 +343,7 @@ def _pull_local_schedules_from_drive() -> Optional[str]:
     for attempt in range(2):
         if attempt > 0:
             refresh_proxy_env_if_needed(force=True)
-            time.sleep(1.5)
+            workbench_runtime.clock().sleep(1.5)
         rc, out, _err = run_cmd([gdrive_bin, "readonly", "info", file_id, "--json"], timeout=15)
         if rc == 0 and out.strip():
             break
@@ -365,7 +364,7 @@ def _pull_local_schedules_from_drive() -> Optional[str]:
             for attempt in range(2):
                 if attempt > 0:
                     refresh_proxy_env_if_needed(force=True)
-                    time.sleep(1.5)
+                    workbench_runtime.clock().sleep(1.5)
                 rc_d, out_d, _err_d = run_cmd(
                     [gdrive_bin, "readonly", "download", file_id, "--out", str(tmp_path)],
                     timeout=30,

@@ -147,6 +147,7 @@ def main():
 
         # Successful empty authoritative list marks the binding; read/auth failures do not.
         import google_sync
+        import workbench_runtime
         due = (local_schedules.workbench_now().date() + dt.timedelta(days=2)).isoformat()
         tracked_card = {"id": "CARD-EXT", "status": "in_progress", "linked_source": {
             "kind": "event", "item_id": "external-delete", "container_id": "cal-1",
@@ -161,7 +162,7 @@ def main():
                 patch.object(google_sync, "google_tasks_available", return_value=False), \
                 patch.object(google_sync, "CALENDARS", [{"id": "cal-1", "name": "Synthetic", "color": "#fff"}]), \
                 patch.object(google_sync, "refresh_proxy_env_if_needed"), \
-                patch.object(google_sync.time, "sleep"):
+                patch.object(workbench_runtime.clock(), "sleep"):
             for result in ((1, "401 unauthorized", ""), (1, "503 service unavailable", ""),
                            (1, "network timeout", ""), (0, "not-json", ""), (0, capped_list, "")):
                 with schedule_sources.CACHE_LOCK:
@@ -181,7 +182,7 @@ def main():
                 patch.object(google_sync, "google_tasks_available", return_value=False), \
                 patch.object(google_sync, "CALENDARS", [{"id": "cal-1", "name": "Synthetic", "color": "#fff"}]), \
                 patch.object(google_sync, "refresh_proxy_env_if_needed"), \
-                patch.object(google_sync.time, "sleep"), \
+                patch.object(workbench_runtime.clock(), "sleep"), \
                 patch.object(google_sync, "run_cmd", return_value=(0, json.dumps([{
                     "id": "bound-cal", "summary": "stale synthetic row",
                     "start": {"dateTime": f"{due}T10:00:00+08:00"},

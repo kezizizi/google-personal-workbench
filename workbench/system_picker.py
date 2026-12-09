@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import ctypes
 import subprocess
-import threading
 import uuid
 from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Dict, List
+
+import workbench_runtime
 
 _COINIT_APARTMENTTHREADED = 0x2
 _CLSCTX_INPROC_SERVER = 0x1
@@ -191,9 +192,7 @@ def _run_file_dialog(title: str, pick_folders: bool, multiselect: bool) -> Dict[
             if com_inited:
                 ole32.CoUninitialize()
 
-    t = threading.Thread(target=_sta_worker, daemon=True)
-    t.start()
-    t.join(timeout=180)
+    workbench_runtime.spawn("folder-picker", _sta_worker).join(timeout=180)
     return result
 
 

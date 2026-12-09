@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
+import workbench_runtime
 
 try:  # 允许单独复用本模块（无 config 时退化为不过滤）
     from config import ALLOWED_AGENTS
@@ -267,7 +268,7 @@ def reconcile_legacy_updates_into_graph(existing_graph: Any, *, next_actions: Op
                 idx = len(nodes)
                 x, y = _next_position(nodes)
                 nodes.append({"id": "n_%d" % (idx + 1), "text": blocker, "owner": "human", "status": "todo", "blocker": blocker, "x": x, "y": y, "w": 216, "updated_at": ""})
-    graph["updated_at"] = __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds")
+    graph["updated_at"] = workbench_runtime.clock().now().astimezone().isoformat(timespec="seconds")
     return normalize_action_graph(graph)
 
 
@@ -275,7 +276,7 @@ def append_handoff_to_graph(
     graph: Dict[str, Any], next_action: Optional[str], blocker: Optional[str],
 ) -> Dict[str, Any]:
     nodes = graph["nodes"]
-    stamp = __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds")
+    stamp = workbench_runtime.clock().now().astimezone().isoformat(timespec="seconds")
 
     def append_node(text: str, owner: str, block: str = "") -> Dict[str, Any]:
         x, y = _next_position(nodes)
@@ -321,7 +322,7 @@ def apply_node_updates(
     """Patch specific nodes by id without altering or closing unselected nodes."""
     graph = normalize_action_graph(existing_graph, fallback_next, fallback_blockers)
     by_id = {n["id"]: n for n in graph["nodes"]}
-    now_iso = __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds")
+    now_iso = workbench_runtime.clock().now().astimezone().isoformat(timespec="seconds")
     for item in updates or []:
         if not isinstance(item, dict):
             continue

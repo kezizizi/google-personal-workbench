@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
 from config import DRIVE_ENABLED, GOOGLE_ENABLED, LOGGER, REMOTE_REFRESH_STATE, TEST_MODE
 from google_sync import fetch_google_data, pull_projects_from_drive_if_newer, save_remote_cache_to_disk
 from google_oauth import linked as google_oauth_linked
+import workbench_runtime
 
 
 _REMOTE_REFRESH_LOCK = threading.Lock()
@@ -43,7 +43,7 @@ def _execute_remote_refresh_body(include_drive: bool, force: bool) -> List[str]:
 
         save_remote_cache_to_disk()
         REMOTE_REFRESH_STATE["revision"] = int(REMOTE_REFRESH_STATE.get("revision") or 0) + 1
-        REMOTE_REFRESH_STATE["last_refresh_at"] = time.time()
+        REMOTE_REFRESH_STATE["last_refresh_at"] = workbench_runtime.clock().time()
         REMOTE_REFRESH_STATE["last_error"] = warnings[0] if warnings else None
         REMOTE_REFRESH_STATE["warnings"] = list(warnings)
         return warnings
@@ -94,11 +94,15 @@ def trigger_remote_refresh_async(include_drive: bool = False) -> bool:
         REMOTE_REFRESH_STATE["refreshing"] = True
         REMOTE_REFRESH_STATE["last_error"] = None
 
-    threading.Thread(
-        target=_execute_remote_refresh_body,
-        args=(include_drive, True),
-        daemon=True,
-    ).start()
+    try:
+        workbench_runtime.spawn("remote-refresh", _execute_remote_refresh_body, include_drive, True)
+    except RuntimeError:  # Runtime stopping: release the in-flight marker so nobody waits on it
+        with _REMOTE_REFRESH_LOCK:
+            ev, _REMOTE_REFRESH_EVENT = _REMOTE_REFRESH_EVENT, None
+            REMOTE_REFRESH_STATE["refreshing"] = False
+        if ev is not None:
+            ev.set()
+        return False
     return True
 
 

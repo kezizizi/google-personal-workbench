@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from config import LOGGER, PROJECTS_JSON, PROJECTS_MD, WECHAT_DIR, workbench_now, owner_name
 from storage import atomic_write_json, atomic_write_text, load_json, render_projects_markdown
+import workbench_runtime
 
 LEDGER_NAME = "_bindings.json"
 
@@ -97,7 +98,7 @@ def prune_ledger(
     files = ledger.get("files") or {}
     if not files:
         return ledger
-    cutoff = (dt.datetime.now() - dt.timedelta(days=days_keep)).strftime("%Y-%m-%dT%H:%M:%S")
+    cutoff = (workbench_runtime.clock().now() - dt.timedelta(days=days_keep)).strftime("%Y-%m-%dT%H:%M:%S")
     kept: Dict[str, Any] = {}
     for sha, entry in files.items():
         stamp = str(entry.get("last_run_at") or entry.get("first_run_at") or "")
@@ -425,7 +426,7 @@ def run_binding(
 ) -> Dict[str, Any]:
     summary: Dict[str, Any] = {
         "ok": True,
-        "run_id": run_id or dt.datetime.now().strftime("%Y-%m-%d_%H%M"),
+        "run_id": run_id or workbench_runtime.clock().now().strftime("%Y-%m-%d_%H%M"),
         "attempted": 0,
         "auto_bound": 0,
         "pending": 0,

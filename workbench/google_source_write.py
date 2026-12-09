@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import threading
-import time
 from typing import (
     Any,
     Dict,
@@ -35,6 +33,7 @@ from config import (
 )
 from storage import atomic_write_json, format_structured_notes, load_json
 from google_sync_support import _is_retryable_output
+import workbench_runtime
 
 
 def _run_source_cmd_with_retry(cmd: List[str], timeout: int = 25, retries: int = 2) -> Tuple[int, str, str]:
@@ -46,7 +45,7 @@ def _run_source_cmd_with_retry(cmd: List[str], timeout: int = 25, retries: int =
         last_rc, last_out, last_err = rc, out, err
         if attempt < retries and _is_retryable_output(out, err):
             refresh_proxy_env_if_needed(force=True)
-            time.sleep(1.5 * (attempt + 1))
+            workbench_runtime.clock().sleep(1.5 * (attempt + 1))
             continue
         break
     return last_rc, last_out, last_err
@@ -227,13 +226,13 @@ def sync_source_back_async(project: Dict[str, Any]) -> bool:
                     SYNC_ERRORS.pop(f"source_{item_id}", None)
                     if remaining == 0:
                         SOURCE_SYNC_STATUS["state"] = "synced"
-                        SOURCE_SYNC_STATUS["last_sync_at"] = dt.datetime.now().strftime("%H:%M:%S")
+                        SOURCE_SYNC_STATUS["last_sync_at"] = workbench_runtime.clock().now().strftime("%H:%M:%S")
                         SOURCE_SYNC_STATUS["last_message"] = f"已同步「{title or item_id}」至 Google"
                         SOURCE_SYNC_STATUS["last_error"] = None
             if not sync_err:
                 save_remote_cache_to_disk()
 
-    threading.Thread(target=_worker, daemon=True).start()
+    workbench_runtime.spawn("google-source-write", _worker)
     return True
 
 
@@ -315,7 +314,7 @@ def _queue_card_source_write(card_id: str) -> bool:
             with CACHE_LOCK:
                 _QUEUED_CARD_WRITES.discard(card_id)
 
-    threading.Thread(target=worker, daemon=True).start()
+    workbench_runtime.spawn("google-card-write", worker)
     return True
 
 

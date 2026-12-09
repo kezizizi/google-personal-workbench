@@ -79,6 +79,7 @@ from daily_brief import start_brief_schedule, start_drive_layout  # noqa: E402
 from wechat_pipeline import run_wechat_follow_up  # noqa: E402
 from dispatch_routes import _DISPATCH_RUNTIME_LOCK, _dispatch_error, DispatchRoutes  # noqa: E402
 from sync_routes import SyncRoutes  # noqa: E402
+import workbench_runtime  # noqa: E402
 from schedule_routes import ScheduleRoutes  # noqa: E402
 from wechat_routes import WechatRoutes  # noqa: E402
 from assistant_routes import AssistantRoutes  # noqa: E402
@@ -531,7 +532,9 @@ def main() -> None:
             else f"Port {DEFAULT_PORT} belongs to the production instance; run parallel work in a test worktree."
         )
         raise SystemExit(f"Cannot bind {host}:{PORT}: {reason}. {hint}") from exc
-    with server:
+    # A Runtime is created at startup. `with A, B` exits B first: the server closes (dispatch
+    # sessions drain), then the Runtime stops and joins every background thread.
+    with workbench_runtime.using(workbench_runtime.Runtime()), server:
         setup_logging()
         if google_sync_config_error():
             LOGGER.error("%s", google_sync_config_error())

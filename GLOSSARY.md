@@ -85,6 +85,10 @@ _Avoid_: Profile
 The installation-isolated directory holding runtime state, logs, credentials, and preferences outside the source checkout.
 _Avoid_: Workspace root, repo dir
 
+**Runtime**:
+The object created when the server starts that owns the clock, the background Scheduler and the event bus. Every background thread is started and stopped through its Scheduler, and code asks its clock for the time, so tests substitute a fake clock and a manual scheduler. Stopping the Runtime on shutdown joins every background thread.
+_Avoid_: Module-level thread, `time.sleep` in business logic
+
 **Trusted Local**:
 A request verified as originating from the local loopback interface with an expected Host header and same-origin checks. REST mutations also require a per-process CSRF token.
 _Avoid_: Unauthenticated local, open localhost
