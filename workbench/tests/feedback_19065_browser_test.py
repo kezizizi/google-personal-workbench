@@ -1,8 +1,5 @@
 """Browser acceptance for source delete confirmations and responsive drawer layout."""
-import json
-import datetime as dt
 from pathlib import Path
-import re
 from playwright.sync_api import expect, sync_playwright
 from live_server import live_server
 
@@ -17,7 +14,7 @@ def seed_synthetic_preview(port, data_dir):
     import config
     import onboarding
     import server
-    import local_schedules  # noqa: E402
+    from store import Actor, default_store
 
     assert config.TEST_MODE and config.RUNTIME_PROFILE == "public" and config.PORT == port
     assert config.DATA_DIR.resolve() == data_dir
@@ -44,19 +41,10 @@ def seed_synthetic_preview(port, data_dir):
         },
     })
     server.atomic_write_json(config.PROJECTS_JSON, doc)
-    schedules = (server.load_json(local_schedules.LOCAL_SCHEDULES_JSON) if local_schedules.LOCAL_SCHEDULES_JSON.exists()
-                 else {"items": []})
-    items = schedules.setdefault("items", [])
-    items[:] = [item for item in items if item.get("id") != "LS-UI-FIXTURE"]
-    now = local_schedules.workbench_now()
-    date = (now.date() + dt.timedelta(days=1)).isoformat()
-    items.append({
-        "id": "LS-UI-FIXTURE", "kind": "event", "name": "Synthetic source deletion check",
-        "category": "workbench", "status": "in_progress", "start_at": date,
-        "end_at": (now.date() + dt.timedelta(days=2)).isoformat(),
-        "due_at": date, "created_at": now.isoformat(),
-    })
-    server.atomic_write_json(local_schedules.LOCAL_SCHEDULES_JSON, schedules)
+    now = config.workbench_now()
+    default_store().create_calendar_entry({
+        "kind": "event", "title": "Synthetic source deletion check", "start_at": now.date().isoformat(),
+    }, Actor(kind="user"))
     config.BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
     titles = (
         "① 今日与 48h 日程速览", "② 今日行动建议", "③ 需你拍板 / 回复",
@@ -142,18 +130,19 @@ def check_browser(port, artifacts):
 
         # Deleting a local schedule needs a second, explicit confirmation; cancelling keeps it.
         page.set_viewport_size({"width": 1440, "height": 960})
-        row = page.get_by_role("button", name=re.compile("Synthetic source deletion check"))
+        page.get_by_role("link", name="日历", exact=True).click()
+        row = page.get_by_role("button", name="Synthetic source deletion check", exact=True)
         row.click()
         dialog = page.get_by_role("dialog")
         dialog.get_by_role("button", name="删除", exact=True).click()
-        expect(dialog.get_by_role("status").filter(has_text="确认从本机删除此事项")).to_be_visible()
+        expect(dialog.get_by_text("确定删除「Synthetic source deletion check」？")).to_be_visible()
         expect(dialog.get_by_role("button", name="确认删除", exact=True)).to_be_visible()
         no_horizontal_overflow(page, 1440)
         page.screenshot(path=str(artifacts / "source-delete-desktop.png"), full_page=True)
         page.keyboard.press("Escape")
         expect(page.get_by_role("dialog")).to_have_count(0)
         expect(row).to_have_count(1)
-        assert page.request.get(f"{base_url}/api/overview?local_only=1").ok
+        assert page.request.get(f"{base_url}/api/store/calendar-entries").json()["items"]
 
         page.set_viewport_size({"width": 390, "height": 844})
         row.click()
@@ -161,7 +150,8 @@ def check_browser(port, artifacts):
         expect(dialog.get_by_role("button", name="确认删除", exact=True)).to_be_visible()
         no_horizontal_overflow(page, 390)
         page.screenshot(path=str(artifacts / "source-delete-mobile.png"), full_page=True)
-        with page.expect_response(lambda response: response.url.endswith("/api/source/delete") and response.status == 200):
+        with page.expect_response(lambda response: response.url.endswith("/api/store/calendar-entries")
+                                  and response.request.method == "POST" and response.status == 200):
             dialog.get_by_role("button", name="确认删除", exact=True).click()
         expect(page.get_by_role("dialog")).to_have_count(0)
         expect(row).to_have_count(0)

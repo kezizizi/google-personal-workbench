@@ -1,7 +1,7 @@
 import { type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowRight, CalendarDays, CheckCircle2, CircleAlert, GitBranch, GripVertical, Paperclip, Pin, Plus } from "lucide-react";
 import { CategoryIcon, categoryTintToken } from "@/lib/icons";
-import { dateOf, dateRangeLabel, type Overview, type Project, type Source } from "@/lib/model";
+import { dateOf, dateRangeLabel, type Overview, type Project } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import type { ActiveDrag, DragPayload, SectionKind } from "./BoardDrag";
 import { Badge, Button } from "@/components/ui";
@@ -11,8 +11,7 @@ export interface BoardProps {
   overview: Overview; pins: string[]; ordering: string[]; ongoingOrdering: string[];
   category: string; status: string; query: string;
   pin: (id: string) => void; unpin: (id: string) => void; complete: (card: Project) => void;
-  open: (id: string, dispatch?: boolean) => void; newCard: () => void; createSchedule: () => void;
-  editSource: (source: Source) => void;
+  open: (id: string, dispatch?: boolean) => void; newCard: () => void;
   activeDrag?: ActiveDrag;
   beginDrag: (payload: DragPayload, event: ReactPointerEvent<HTMLElement>) => void;
 }
@@ -69,18 +68,16 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
 
   const dragCardProps = (kind: SectionKind, ids: string[], card: Project, index: number) => ({
     "data-drop-card": `${kind}:${index}`,
-    onPointerDown: (event: ReactPointerEvent<HTMLElement>) => beginDrag({ type: "card", kind, index, card, ids }, event),
+    onPointerDown: (event: ReactPointerEvent<HTMLElement>) => beginDrag({ kind, index, card, ids }, event),
   });
 
   const pinIds = activePins.map(p => p.id);
   const datedIds = dated.map(p => p.id);
   const ongoingList = category === "@done" ? projects : ongoing;
   const ongoingIds = ongoingList.map(p => p.id);
-  const canDropToPins = !!activeDrag && (activeDrag.payload.type === "source" || activeDrag.payload.kind !== "pins");
-  const isPinsHot = canDropToPins && activeDrag?.overZone === "pins";
-  const isBoardHot = activeDrag?.payload.type === "source" && activeDrag.overZone === "board";
-
-  return <section data-drop-zone="board" className={cn("grid min-w-0 content-start gap-7 rounded-lg transition-colors", isBoardHot && "ring-2 ring-primary/35 ring-offset-4 ring-offset-transparent")}>
+  const canDropToPins = !!activeDrag && activeDrag.payload.kind !== "pins";
+  const isPinsHot = canDropToPins && activeDrag?.overPins;
+  return <section className="grid min-w-0 content-start gap-7">
     {category !== "@done" && <>
       <section data-drop-zone="pins" className={cn("flow-section rounded-lg transition-all duration-200",
         canDropToPins && "border border-dashed border-primary/45 bg-accent/25 p-4",
@@ -99,7 +96,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
           const nodes = card.action_graph?.nodes || [];
           const step = nodes.find(node => node.status === "in_progress") || nodes.find(node => node.status !== "done");
           const blocker = step?.blocker || card.blockers?.[0];
-          const isDragging = activeDrag?.payload.type === "card" && activeDrag.payload.card.id === card.id;
+          const isDragging = activeDrag?.payload.card.id === card.id;
           const isOver = activeDrag?.overCard?.kind === "pins" && activeDrag.overCard.index === index && !isDragging;
           return <article key={card.id} {...dragCardProps("pins", pinIds, card, index)} {...tiltProps(!!activeDrag)}
             style={{ "--card-tint-rgb": categoryTintToken(cat?.color, Math.max(0, catIdx)) } as CSSProperties}
@@ -140,7 +137,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
             </div>
           </article>;
         })}
-        {!activePins.length && <div className="surface-card flex items-center justify-between gap-2"><p className="text-sm text-ink-secondary">{status || query ? "没有符合筛选条件的置顶卡。" : "点击右上角图钉，或直接把下方卡片、右侧日程拖到这里即可置顶。"}</p>
+        {!activePins.length && <div className="surface-card flex items-center justify-between gap-2"><p className="text-sm text-ink-secondary">{status || query ? "没有符合筛选条件的置顶卡。" : "点击卡片的图钉，或把下方卡片拖到这里即可置顶。"}</p>
           {!overview.projects.length && <Button onClick={newCard}><Plus className="size-4" />新建</Button>}</div>}
       </section>
       <section className="flow-section">
@@ -148,11 +145,11 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
           <h2 className="section-title">近期日程事务</h2>
           {dated.length > 0 && <span className="text-xs text-muted-foreground">可拖动排序，或拖入上方置顶</span>}
         </div>
-        {!dated.length && <p className="text-sm text-muted-foreground">暂无已上板的近期日程。</p>}
+        {!dated.length && <p className="text-sm text-muted-foreground">暂无近期日程事务。</p>}
         <div className="grid gap-4 sm:grid-cols-2">{dated.map((card, index) => {
           const catIdx = overview.categories.findIndex(item => item.id === card.category);
           const cat = catIdx >= 0 ? overview.categories[catIdx] : undefined;
-          const isDragging = activeDrag?.payload.type === "card" && activeDrag.payload.card.id === card.id;
+          const isDragging = activeDrag?.payload.card.id === card.id;
           const isOver = activeDrag?.overCard?.kind === "schedule" && activeDrag.overCard.index === index && !isDragging;
           return <article key={card.id} {...dragCardProps("schedule", datedIds, card, index)} {...tiltProps(!!activeDrag)}
             style={{ "--card-tint-rgb": categoryTintToken(cat?.color, Math.max(0, catIdx)) } as CSSProperties}
@@ -198,7 +195,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
       <div className="grid gap-4 sm:grid-cols-2">{ongoingList.map((card, index) => {
         const catIdx = overview.categories.findIndex(item => item.id === card.category);
         const cat = catIdx >= 0 ? overview.categories[catIdx] : undefined;
-        const isDragging = activeDrag?.payload.type === "card" && activeDrag.payload.card.id === card.id;
+        const isDragging = activeDrag?.payload.card.id === card.id;
         const isOver = activeDrag?.overCard?.kind === "ongoing" && activeDrag.overCard.index === index && !isDragging;
         return <article key={card.id} {...dragCardProps("ongoing", ongoingIds, card, index)} {...tiltProps(!!activeDrag)}
           style={{ "--card-tint-rgb": categoryTintToken(cat?.color, Math.max(0, catIdx)) } as CSSProperties}

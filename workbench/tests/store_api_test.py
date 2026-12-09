@@ -387,6 +387,10 @@ class StoreApiTests(unittest.TestCase):
                                                                        "due_at": "2031-05-07"})
         self.assertEqual(status, 200, todo)
         self.assertEqual(todo["item"]["due_at"], "2031-05-07")
+        status, cleared = write("calendar-entries", op="update", id=todo["item"]["id"],
+                                expected_revision=1, fields={"due_at": "", "status": "done"})
+        self.assertEqual(status, 200, cleared)
+        self.assertEqual((cleared["item"]["due_at"], cleared["item"]["status"]), ("", "done"))
         status, bad = write("calendar-entries", op="create", fields={"kind": "event", "title": "坏时间",
                                                                       "start_at": "2031-05-06T10:00:00",
                                                                       "end_at": "2031-05-06T09:00:00"})
