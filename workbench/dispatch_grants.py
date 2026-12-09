@@ -49,6 +49,14 @@ class Grant:
     agent: str
     expires_at: float
     ended_at: float = 0.0
+    # 内置执行器的一次派单由主导运行与它启动的分工运行组成；dispatch_id 是整个派单，run_id 是持有令牌的那次运行。
+    run_id: str = ""
+    role: str = ""
+
+    @property
+    def call_scope(self) -> str:
+        """工具调用串行化与幂等账本的粒度：同一派单里的不同运行互不阻塞、调用编号互不冲突。"""
+        return self.run_id or self.dispatch_id
 
     def state(self, now: float) -> str:
         if self.ended_at:
@@ -94,12 +102,13 @@ class GrantStore:
     def _grant_of(row: Dict[str, Any]) -> Grant:
         return Grant(dispatch_id=row["dispatch_id"], card_id=row["card_id"], step_ids=tuple(row.get("step_ids") or ()),
                      scopes=tuple(row.get("scopes") or ()), agent=str(row.get("agent") or ""),
-                     expires_at=float(row["expires_at"]), ended_at=float(row.get("ended_at") or 0))
+                     expires_at=float(row["expires_at"]), ended_at=float(row.get("ended_at") or 0),
+                     run_id=str(row.get("run_id") or ""), role=str(row.get("role") or ""))
 
     # ------------------------------------------------------------ 签发与撤销
 
     def mint(self, dispatch_id: str, card_id: str, step_ids=(), *, agent: str = "",
-             ttl: float = DEFAULT_TTL_SECONDS, scopes=DISPATCH_SCOPES) -> str:
+             ttl: float = DEFAULT_TTL_SECONDS, scopes=DISPATCH_SCOPES, run_id: str = "", role: str = "") -> str:
         if not dispatch_id or not card_id:
             raise ValueError("授权需要派单编号和行动卡编号")
         token = TOKEN_PREFIX + secrets.token_urlsafe(32)
@@ -109,18 +118,20 @@ class GrantStore:
             self._prune(data, now)
             data["grants"][_digest(token)] = {
                 "dispatch_id": dispatch_id, "card_id": card_id, "step_ids": list(dict.fromkeys(step_ids)),
-                "scopes": list(scopes), "agent": agent, "issued_at": now, "expires_at": now + ttl, "ended_at": 0}
+                "scopes": list(scopes), "agent": agent, "issued_at": now, "expires_at": now + ttl, "ended_at": 0,
+                "run_id": run_id, "role": role}
             self._save(data)
         return token
 
-    def revoke(self, dispatch_id: str, reason: str = "revoked") -> int:
-        """撤销某次派单的全部授权；返回撤销了几个。已结束的不重复处理。"""
+    def revoke(self, dispatch_id: str, reason: str = "revoked", run_id: str = "") -> int:
+        """撤销某次派单的全部授权（给了 run_id 则只撤销那次运行的）；返回撤销了几个。已结束的不重复处理。"""
         now = self._now()
         count = 0
         with self._lock:
             data = self._load()
             for row in data["grants"].values():
-                if row["dispatch_id"] == dispatch_id and not row.get("ended_at"):
+                if (row["dispatch_id"] == dispatch_id and not row.get("ended_at")
+                        and (not run_id or row.get("run_id") == run_id)):
                     row["ended_at"], row["end_reason"] = now, reason
                     count += 1
             if count:
@@ -163,14 +174,15 @@ class GrantStore:
         arguments, inline_id = split_call_id(arguments)
         call_id = (call_id or inline_id).strip()
         digest = _args_digest(name, arguments)
-        with self.dispatch_lock(grant.dispatch_id):
+        with self.dispatch_lock(grant.call_scope):
             grant = self.lookup(token)
             now = self._now()
             if now >= grant.expires_at:
                 raise ToolError("grant_expired", "派单授权已到期", 401)
+            ledger_key = f"{grant.run_id}:{call_id}" if grant.run_id else call_id
             if call_id:
                 with self._lock:
-                    cached = self._load()["calls"].get(grant.dispatch_id, {}).get(call_id)
+                    cached = self._load()["calls"].get(grant.dispatch_id, {}).get(ledger_key)
                 if cached is not None:
                     if cached["digest"] != digest:
                         raise ToolError("call_id_conflict", "这个调用编号已用于另一个不同的调用", 409)
@@ -180,7 +192,7 @@ class GrantStore:
             ctx = ToolContext(scopes=frozenset(grant.scopes), grant=grant)
             result = call(name, arguments, ctx)
             if call_id and self._is_write(name):
-                self._remember(grant.dispatch_id, call_id, digest, result)
+                self._remember(grant.dispatch_id, ledger_key, digest, result)
             return result
 
     @staticmethod

@@ -8,6 +8,9 @@
   助手自己的会话恢复接口接着跑。Codex 没有运行中追加入口，同样排队等本轮结束再恢复。
 - 计划模式用助手原生参数（Claude --permission-mode plan、Codex 只读沙箱）；默认完整权限。
 - 输入是已经渲染好的派单提示词；本模块不生成简报。
+- 多助手派单（ADR 0022）：必须指定主导助手；主导经工作台工具 start_assignment 启动分工、read_assignments 查询结果。
+  分工是同一派单里的另一次运行（Run.role == "assignment"，dispatch_id 同主导），没有启动分工的授权，所以不能嵌套；
+  同一派单同时运行的分工至多 3 个。派单编号（dispatch_id）就是主导运行的编号，目录占用将按它整体持有（见 _on_dispatch_*）。
 """
 
 from __future__ import annotations
@@ -24,11 +27,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+import time
+
 import workbench_runtime
 from agent_catalog import agent_option_args, canonical_agent_name
 from agent_events import EventParser
 from config import LOGGER, TEST_MODE
 from dispatch_grants import GRANT_PLACEHOLDER, default_grants
+from workbench_tools import DISPATCH_SCOPES, SCOPE_LEAD, SCOPE_READ, SCOPE_WRITE
 from execution_directory import validate_workspace
 from session_process_identity import process_identity, stop_recovered_process, terminate_windows_tree
 import workbench_tool_client as tool_client
@@ -39,6 +45,11 @@ MESSAGE_LIMIT = 8_000
 RESUME_PROMPT = "请从中断的地方继续。"
 ACTIVE_STATES = ("running",)
 SETTLED_STATES = ("done", "failed", "interrupted")
+MAX_ASSIGNMENTS = 3          # 同一派单同时运行的分工上限
+MAX_WAIT_SECONDS = 20        # read_assignments 单次最长等待，低于工具客户端的 30 秒超时
+INSTRUCTION_LIMIT = 4000
+CONCLUSION_LIMIT = 4000
+ROLE_SOLO, ROLE_LEAD, ROLE_ASSIGNMENT = "solo", "lead", "assignment"
 _STDERR_TAIL = 2000
 _CODEX_FULL_ACCESS = ["--dangerously-bypass-approvals-and-sandbox"]
 
@@ -117,6 +128,27 @@ def default_resolver(agent: str) -> List[str]:
         raise RunError(str(exc)) from exc
 
 
+_ACTIVE: Optional["BuiltinRunner"] = None
+
+
+def active_runner() -> Optional["BuiltinRunner"]:
+    """当前进程里的内置执行器；工作台工具（start_assignment 等）经它找到主导运行。"""
+    return _ACTIVE
+
+
+def assignment_prompt(card_name: str, lead_agent: str, instruction: str, step_ids: Sequence[str]) -> str:
+    """分工助手收到的提示词：来源、分工指令、范围与回报要求。工具授权由 MCP 配置带入，这里不含令牌。"""
+    steps = "、".join(step_ids) if step_ids else "（沿用本次派单的范围）"
+    return "\n".join([
+        f"【分工｜{card_name}】",
+        f"你是主导助手 {lead_agent} 在同一次派单里启动的分工助手。只做下面分工指令范围内的事，不要越界。",
+        f"分工指令：\n{instruction}",
+        f"相关步骤：{steps}",
+        "要求：用工作台工具登记进展、卡点和产物（都成为待核验条目）；你没有启动其他分工或结束派单的权限。"
+        "完成后在最终消息里写明结论、产物与卡点，主导助手会读取并核验。",
+    ])
+
+
 def _stop_process(process: subprocess.Popen) -> None:
     if process.poll() is not None:
         return
@@ -159,9 +191,12 @@ class BuiltinRunner:
         self.popen = popen
         self.grants = grants or default_grants()
         self.lock = threading.RLock()
+        self._changed = threading.Condition(self.lock)  # 运行状态变化（read_assignments 的等待）
         self._live: Dict[str, _Live] = {}
         self._closing = False
         self._recover()
+        global _ACTIVE
+        _ACTIVE = self
 
     # ------------------------------------------------------------ 查询
 
@@ -182,8 +217,25 @@ class BuiltinRunner:
     # ------------------------------------------------------------ 启动
 
     def start(self, agent: str, card_id: str, workspace_dir: str, prompt: str, *, step_ids: Sequence[str] = (),
-              plan_mode: bool = False, model: str = "", effort: str = "") -> Dict[str, Any]:
-        agent = canonical_agent_name(agent)
+              plan_mode: bool = False, model: str = "", effort: str = "", team: Sequence[str] = (),
+              lead_agent: str = "") -> Dict[str, Any]:
+        """启动一次派单。team 多于一位助手时是多助手派单：必须指定主导助手，启动的就是主导。"""
+        members = list(dict.fromkeys(canonical_agent_name(name) for name in team))
+        if len(members) > 1:
+            lead = canonical_agent_name(lead_agent) if lead_agent else ""
+            if not lead:
+                raise RunError("多助手派单必须指定主导助手")
+            if lead not in members:
+                raise RunError("主导助手必须是本次派单的成员")
+            if agent and canonical_agent_name(agent) != lead:
+                raise RunError("多助手派单启动的是主导助手")
+            agent, role = lead, ROLE_LEAD
+            for name in members:
+                if name not in SUPPORTED_AGENTS:
+                    raise RunError(f"内置执行器目前支持 {'、'.join(SUPPORTED_AGENTS)}")
+        else:
+            agent, role = canonical_agent_name(agent), ROLE_SOLO
+            members = [agent]
         if agent not in SUPPORTED_AGENTS:
             raise RunError(f"内置执行器目前支持 {'、'.join(SUPPORTED_AGENTS)}")
         if not isinstance(prompt, str) or not prompt.strip():
@@ -196,22 +248,158 @@ class BuiltinRunner:
             raise RunError(f"执行目录不可用：{exc}") from exc
         self.store.get_card(card_id)  # 行动卡不存在时抛 NotFound
         model, effort = str(model or "").strip(), str(effort or "").strip()
-        now = self.store._now()
-        run = {"id": "run-" + uuid.uuid4().hex[:12], "agent": agent, "card_id": card_id,
-               "step_ids": [str(item) for item in step_ids], "workspace_dir": str(workspace),
-               "plan_mode": bool(plan_mode), "model": model, "effort": effort, "state": "running",
-               "native_session_id": "", "turn_index": 0, "pending": [], "awaiting_answer": False, "pid": None,
-               "prompt": prompt, "error": "", "exit_code": None, "created_at": now, "updated_at": now,
-               "finished_at": None}
+        run = self._new_run(agent, card_id, str(workspace), prompt, step_ids, plan_mode, model, effort)
+        run.update(role=role, team=members, dispatch_id=run["id"])
         with self.lock:
             self._check_open()
             self.store.save_run(run)
+            self._on_dispatch_started(run)
             try:
                 self._begin_turn(run, prompt, resume=False)
             except RunError as exc:
                 self._finish(run, "failed", error=str(exc))
                 raise
             return self.get(run["id"])
+
+    def _new_run(self, agent: str, card_id: str, workspace: str, prompt: str, step_ids: Sequence[str],
+                 plan_mode: bool, model: str, effort: str) -> Dict[str, Any]:
+        now = self.store._now()
+        return {"id": "run-" + uuid.uuid4().hex[:12], "agent": agent, "card_id": card_id,
+                "step_ids": [str(item) for item in step_ids], "workspace_dir": workspace,
+                "plan_mode": bool(plan_mode), "model": model, "effort": effort, "state": "running",
+                "native_session_id": "", "turn_index": 0, "pending": [], "awaiting_answer": False, "pid": None,
+                "prompt": prompt, "error": "", "exit_code": None, "created_at": now, "updated_at": now,
+                "finished_at": None, "role": ROLE_SOLO, "team": [agent], "dispatch_id": "", "parent_run_id": "",
+                "instruction": "", "conclusion": ""}
+
+    # ------------------------------------------------------------ 主导分工
+
+    def dispatch_runs(self, dispatch_id: str, card_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """一次派单里的全部运行（主导 + 分工），主导在前。"""
+        if card_id is None:
+            try:
+                card_id = self.store.get_run(dispatch_id)["card_id"]
+            except LookupError:
+                return []
+        rows = [run for run in self.store.list_runs(card_id=card_id)
+                if (run.get("dispatch_id") or run["id"]) == dispatch_id]
+        return sorted(rows, key=lambda run: (run["id"] != dispatch_id, run["created_at"], run["id"]))
+
+    def _running_assignments(self, dispatch_id: str, card_id: str) -> List[Dict[str, Any]]:
+        return [run for run in self.dispatch_runs(dispatch_id, card_id)
+                if run.get("role") == ROLE_ASSIGNMENT and run["state"] == "running"]
+
+    def _lead_of(self, run_id: str) -> Dict[str, Any]:
+        lead = self.store.get_run(run_id)
+        if lead.get("role") != ROLE_LEAD:
+            # 分工（或单助手派单）不能启动分工；工具授权里本来就没有这个范围，这里是第二道防线。
+            raise RunError("只有多助手派单的主导助手可以启动或查询分工；分工不能再启动分工")
+        return lead
+
+    def start_assignment(self, lead_run_id: str, agent: str, instruction: str,
+                         step_ids: Sequence[str] = ()) -> Dict[str, Any]:
+        """主导助手启动一个分工：同一派单、同一执行目录，同时至多 MAX_ASSIGNMENTS 个。"""
+        instruction = (instruction or "").strip() if isinstance(instruction, str) else ""
+        if not instruction:
+            raise RunError("分工必须有分工指令")
+        if len(instruction) > INSTRUCTION_LIMIT:
+            raise RunError("分工指令过长")
+        agent = canonical_agent_name(agent)
+        with self.lock:
+            self._check_open()
+            lead = self._lead_of(lead_run_id)
+            if lead["state"] != "running":
+                raise RunError("主导助手当前没有在运行，不能启动分工")
+            if lead["plan_mode"]:
+                raise RunError("先出方案的派单在用户批准方案前不能启动分工")
+            if agent not in lead["team"]:
+                raise RunError(f"分工助手必须是本次派单的成员：{'、'.join(lead['team'])}")
+            if agent not in SUPPORTED_AGENTS:
+                raise RunError(f"内置执行器目前支持 {'、'.join(SUPPORTED_AGENTS)}")
+            steps = [str(item) for item in step_ids] or list(lead["step_ids"])
+            if lead["step_ids"] and set(steps) - set(lead["step_ids"]):
+                raise RunError("分工的相关步骤必须在本次派单范围内")
+            running = self._running_assignments(lead["dispatch_id"], lead["card_id"])
+            if len(running) >= MAX_ASSIGNMENTS:
+                raise RunError(f"同一派单同时运行的分工最多 {MAX_ASSIGNMENTS} 个，请等其中一个结束（用 read_assignments 查询）")
+            card = self.store.get_card(lead["card_id"])
+            run = self._new_run(agent, lead["card_id"], lead["workspace_dir"],
+                                assignment_prompt(str(card.get("name") or ""), lead["agent"], instruction, steps),
+                                steps, False, "", "")
+            run.update(role=ROLE_ASSIGNMENT, team=list(lead["team"]), dispatch_id=lead["dispatch_id"],
+                       parent_run_id=lead["id"], instruction=instruction)
+            self.store.save_run(run)
+            try:
+                self._begin_turn(run, run["prompt"], resume=False)
+            except RunError as exc:
+                self._finish(run, "failed", error=str(exc))
+                raise
+            self._record(lead, {"kind": "assignment_started", "run_id": run["id"], "agent": agent,
+                                "instruction": instruction[:20000], "step_ids": steps})
+            run["announced"] = True
+            self.store.save_run(run)
+            self._card_activity(lead, "assignment_started", {"assignment_id": run["id"], "agent": agent,
+                                                            "instruction": instruction[:2000], "step_ids": steps})
+            return {"ok": True, "assignment_id": run["id"], "agent": agent, "state": "running",
+                    "running_assignments": len(running) + 1, "limit": MAX_ASSIGNMENTS}
+
+    @staticmethod
+    def _assignment_view(run: Dict[str, Any]) -> Dict[str, Any]:
+        state = run["state"]
+        return {"assignment_id": run["id"], "agent": run["agent"], "state": state,
+                "instruction": run.get("instruction", ""), "step_ids": run["step_ids"],
+                "result": run.get("conclusion", "") if state == "done" else "",
+                "error": run.get("error", "") if state in ("failed", "interrupted") else "",
+                "finished_at": run.get("finished_at")}
+
+    def read_assignments(self, lead_run_id: str, assignment_id: str = "", wait_seconds: float = 0) -> Dict[str, Any]:
+        """主导助手查询分工状态与结果；wait_seconds > 0 时等相关分工都结束（或超时）再返回。"""
+        deadline = time.monotonic() + max(0.0, min(float(wait_seconds or 0), MAX_WAIT_SECONDS))
+        with self.lock:
+            lead = self._lead_of(lead_run_id)
+            while True:
+                rows = [run for run in self.dispatch_runs(lead["dispatch_id"], lead["card_id"])
+                        if run.get("role") == ROLE_ASSIGNMENT and (not assignment_id or run["id"] == assignment_id)]
+                if assignment_id and not rows:
+                    raise RunError("本次派单里没有这个分工")
+                pending = [run for run in rows if run["state"] == "running"]
+                remaining = deadline - time.monotonic()
+                if not pending or remaining <= 0 or self._closing:
+                    break
+                self._changed.wait(remaining)
+            return {"assignments": [self._assignment_view(run) for run in rows], "running": len(pending),
+                    "limit": MAX_ASSIGNMENTS}
+
+    def end_assignments(self, dispatch_id: str) -> None:
+        """主导结束派单时，停下这次派单里还在运行的分工。"""
+        with self.lock:
+            targets = [run["id"] for run in self.dispatch_runs(dispatch_id) if run.get("role") == ROLE_ASSIGNMENT
+                       and run["state"] == "running"]
+        for run_id in targets:
+            try:
+                self.interrupt(run_id)
+            except RunError:
+                pass  # 恰好自己结束了
+
+    def _card_activity(self, run: Dict[str, Any], action: str, extra: Dict[str, Any]) -> None:
+        from store import Actor
+
+        try:
+            self.store.record_dispatch_event(run["card_id"], run["dispatch_id"] or run["id"], action,
+                                             Actor(kind="assistant", name=run["agent"], dispatch_id=run["dispatch_id"] or run["id"],
+                                                   source="tools"), extra)
+        except LookupError:
+            LOGGER.debug("Card of run %s is gone", run["id"])
+
+    # 目录占用的接口（#56）：目录占用属于整个派单（主导 + 它启动的全部分工），而不是单个运行。
+    # 派单的第一个运行启动时调用 _on_dispatch_started；该派单再没有运行中的运行时调用 _on_dispatch_idle。
+    # 现在只是留好位置，排队与持有目录由 #56 实现。
+
+    def _on_dispatch_started(self, lead_run: Dict[str, Any]) -> None:
+        """派单开始（尚未启动助手进程）。#56 在这里获取该派单对执行目录的占用，被占用时排队。"""
+
+    def _on_dispatch_idle(self, dispatch_id: str, card_id: str) -> None:
+        """派单里已经没有运行中的运行。#56 在这里释放目录占用并放行队列里的下一个派单。"""
 
     def _check_open(self) -> None:
         if self._closing:
@@ -231,8 +419,10 @@ class BuiltinRunner:
             if resume and not run.get("native_session_id"):
                 raise RunError("助手没有报告会话编号，无法恢复这次运行")
             executable = self.resolver(agent)
-            token = self.grants.mint(run_id, run["card_id"], run["step_ids"], agent=agent)
-            spec = tool_client.mcp_server_spec(token, self.port)
+            scopes = self._scopes_of(run)
+            token = self.grants.mint(self._dispatch_of(run), run["card_id"], run["step_ids"], agent=agent,
+                                     scopes=scopes, run_id=run_id, role=run.get("role") or ROLE_SOLO)
+            spec = tool_client.mcp_server_spec(token, self.port, scopes)
             flags = agent_option_args(agent, run.get("model") or "", run.get("effort") or "")
             native_id = run["native_session_id"] if resume else ""
             # 简报已渲染好授权说明（令牌占位符）；这里只在送进进程的文本里换入本轮令牌，记录里仍是占位符。
@@ -256,10 +446,10 @@ class BuiltinRunner:
                 process = self.popen(command, cwd=run["workspace_dir"], env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=stderr, **hidden_window_options())
         except RunError:
-            self._revoke(run_id)
+            self._revoke(run)
             raise
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            self._revoke(run_id)
+            self._revoke(run)
             raise RunError(f"无法启动助手：{exc}") from exc
         live = _Live(process, EventParser(agent), stderr_path, mcp_file)
         self._live[run_id] = live
@@ -273,6 +463,20 @@ class BuiltinRunner:
         close_after = agent == "Codex"
         workbench_runtime.spawn(f"run-stdin-{run_id}", self._write_stdin, live, first, close_after)
         workbench_runtime.spawn(f"run-reader-{run_id}", self._pump, run_id, live)
+
+    @staticmethod
+    def _dispatch_of(run: Dict[str, Any]) -> str:
+        return run.get("dispatch_id") or run["id"]
+
+    @staticmethod
+    def _scopes_of(run: Dict[str, Any]):
+        """主导多一个分工范围；分工只读写选定步骤，没有分工范围，也不能提问或结束派单。"""
+        role = run.get("role")
+        if role == ROLE_LEAD:
+            return (*DISPATCH_SCOPES, SCOPE_LEAD)
+        if role == ROLE_ASSIGNMENT:
+            return (SCOPE_READ, SCOPE_WRITE)
+        return DISPATCH_SCOPES
 
     def _touch(self, run: Dict[str, Any]) -> None:
         run["updated_at"] = self.store._now()
@@ -337,6 +541,9 @@ class BuiltinRunner:
                 live.turn_ok = bool(event.get("ok"))
                 if not live.turn_ok:
                     live.last_error = event.get("text") or live.last_error
+                else:
+                    run["conclusion"] = str(event.get("text") or "")[:CONCLUSION_LIMIT]
+                    self.store.save_run(run)
                 if run["agent"] == "Claude" and not self._feed_pending(run, live):
                     self._close_stdin(live)
             return stored
@@ -358,22 +565,24 @@ class BuiltinRunner:
 
     # ------------------------------------------------------------ 进程退出
 
-    def _revoke(self, run_id: str) -> None:
+    def _revoke(self, run: Dict[str, Any]) -> None:
+        """撤销这次运行的授权（只这一次运行；同派单里别的运行不受影响）。"""
         try:
-            self.grants.revoke(run_id, "turn_ended")
+            self.grants.revoke(self._dispatch_of(run), "turn_ended", run_id=run["id"])
         except OSError:
-            LOGGER.exception("Cannot revoke grant of run %s", run_id)
+            LOGGER.exception("Cannot revoke grant of run %s", run["id"])
 
     def _after_exit(self, run_id: str, live: _Live, code: Optional[int]) -> None:
         with self.lock:
             self._live.pop(run_id, None)
-            self._revoke(run_id)
             if live.mcp_file is not None:
                 live.mcp_file.unlink(missing_ok=True)
             try:
                 run = self.store.get_run(run_id)
             except LookupError:
+                self.grants.revoke(run_id, "turn_ended")
                 return
+            self._revoke(run)
             if live.interrupted:
                 self._record(run, {"kind": "turn_ended", "ok": False, "interrupted": True, "text": "已中断"})
                 self._finish(run, "interrupted", code=code, error="")
@@ -415,6 +624,25 @@ class BuiltinRunner:
         self.store.save_run(run)
         if state in {"done", "failed"}:
             self.store.publish_run_notice(run, "finished")
+        if run.get("role") == ROLE_ASSIGNMENT and run.get("announced"):
+            self._announce_assignment_end(run)
+        dispatch_id = self._dispatch_of(run)
+        if not any(item["state"] == "running" for item in self.dispatch_runs(dispatch_id, run["card_id"])):
+            self._on_dispatch_idle(dispatch_id, run["card_id"])
+        with self._changed:
+            self._changed.notify_all()
+
+    def _announce_assignment_end(self, run: Dict[str, Any]) -> None:
+        """分工结束（完成、失败或中断）：在主导的时间线与卡片动态里记一笔，主导据此知道可以去查结果。"""
+        try:
+            lead = self.store.get_run(run["parent_run_id"])
+        except LookupError:
+            return
+        text = run.get("conclusion", "") if run["state"] == "done" else run.get("error", "")
+        self._record(lead, {"kind": "assignment_ended", "run_id": run["id"], "agent": run["agent"],
+                            "state": run["state"], "text": text[:CONCLUSION_LIMIT]})
+        self._card_activity(lead, "assignment_ended", {"assignment_id": run["id"], "agent": run["agent"],
+                                                      "state": run["state"], "summary": text[:500]})
 
     # ------------------------------------------------------------ 中断、追加、恢复
 
@@ -482,11 +710,14 @@ class BuiltinRunner:
                     LOGGER.warning("Cannot stop leftover process of run %s", run["id"])
             self._record(run, {"kind": "turn_ended", "ok": False, "interrupted": True, "text": "工作台重启，运行被中断"})
             self._finish(run, "interrupted", error="工作台重启")
-            self._revoke(run["id"])
+            self._revoke(run)
 
     def shutdown(self) -> None:
         with self.lock:
             self._closing = True
+            global _ACTIVE
+            if _ACTIVE is self:
+                _ACTIVE = None
             live = list(self._live.values())
             for item in live:
                 item.interrupted = True

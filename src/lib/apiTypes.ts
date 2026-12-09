@@ -115,7 +115,7 @@ export type ActivityEntry = {
   id: string; at: string; card_id: string | null; entity: string; entity_id: string; action: string; revision: number | null;
   actor: { kind: "user" | "assistant" | "candidate" | "system"; name: string; dispatch_id: string; candidate_id: string; source: string };
   changes: Record<string, { before: unknown; after: unknown }>;
-  question?: string;
+  question?: string; instruction?: string; state?: string;
   summary?: string; reason?: string; agent?: string; session_id?: string; verification_id?: string; confirmed_by?: string;
   candidate_id?: string; candidate_source?: string; landing?: string; category_name?: string; entries_deleted?: number; moved?: boolean;
 };
@@ -224,13 +224,18 @@ export type AgentRun = {
   id: string; agent: string; card_id: string; step_ids: string[]; workspace_dir: string; plan_mode: boolean;
   state: RunState; native_session_id: string; turn_index: number; pending_count: number; awaiting_answer: boolean;
   error: string; model: string; effort: string; prompt: string; created_at: string; updated_at: string; finished_at: string | null;
+  /** 多助手派单（ADR 0022）：lead 主导、assignment 是主导启动的分工，同一派单共用 dispatch_id（= 主导运行的编号）。 */
+  role?: "solo" | "lead" | "assignment"; team?: string[]; dispatch_id?: string; parent_run_id?: string;
+  instruction?: string; conclusion?: string;
 };
 export type AgentEventKind = "user_message" | "session" | "turn_started" | "thinking" | "message" | "tool_call"
-  | "tool_result" | "file_change" | "test" | "question" | "turn_ended" | "error";
+  | "tool_result" | "file_change" | "test" | "question" | "turn_ended" | "error" | "assignment_started" | "assignment_ended";
 export type AgentEvent = {
   seq: number; at: string; kind: AgentEventKind; turn?: number; text?: string; tool?: string; summary?: string;
   paths?: string[]; action?: string; command?: string; ok?: boolean; interrupted?: boolean; prompt?: boolean;
   queued?: boolean; call_id?: string; run_id?: string;
+  /** 分工事件（出现在主导的时间线里）：哪个助手、分工指令、相关步骤、结束状态。 */
+  agent?: string; instruction?: string; step_ids?: string[]; state?: RunState;
 };
 export type RunStart = { agent: string; card_id: string; workspace_dir: string; prompt: string; step_ids: string[];
   plan_mode: boolean; model?: string; effort?: string };

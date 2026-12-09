@@ -6,6 +6,10 @@
   slow      输出开场后一直睡眠，等被中断
   question  调用 ask_user 提问后结束
   fail      本轮失败（Claude 返回 is_error / Codex turn.failed）
+  lead      （仅 Claude）作为主导：按提示词里的 FAKE_PLAN=[[助手, 分工指令], ...]（缺省两个）经 MCP 配置里的令牌
+            向运行中的工作台调用 start_assignment，再 read_assignments（等待）并汇总结果；
+            提示词带 FAKE_EXTRA 时多启动一个以验证上限；分工指令里带 [[场景]] 标记即可决定分工助手的行为
+  nest      作为分工：尝试调用 start_assignment 与 end_dispatch，把工作台的拒绝原因写进消息
 FAKE_ASSISTANT_RECORD 指向的文件逐行记录每次启动的参数、工作目录与（Claude）MCP 配置内容。
 """
 
@@ -17,7 +21,7 @@ import time
 
 kind, args = sys.argv[1], sys.argv[2:]
 scenario = os.environ.get("FAKE_SCENARIO", "basic")
-MARKER = re.compile(r"\[\[(basic|hold|slow|question|fail)\]\]")
+MARKER = re.compile(r"\[\[(basic|hold|slow|question|fail|lead|nest)\]\]")
 
 
 def pick(prompt):
@@ -41,8 +45,54 @@ if os.environ.get("FAKE_ASSISTANT_RECORD"):
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def tool(name, arguments):
+    """经 MCP 配置里的令牌向运行中的工作台调用工具；返回结果或 {"error", "code"}。"""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    import workbench_tool_client as client
+
+    env = record["mcp_config"]["mcpServers"]["workbench"]["env"]
+    try:
+        return client.call_tool(name, arguments, port=int(env["WORKBENCH_PORT"]), token=env["WORKBENCH_GRANT_TOKEN"])
+    except client.ClientError as exc:
+        return {"error": str(exc), "code": exc.code}
+
+
+def call_event(name, arguments, result):
+    return {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "w-" + name, "name": "mcp__workbench__" + name, "input": arguments}]}}
+
+
+def lead_turn(prompt, session):
+    found = re.search(r"FAKE_PLAN=(\[.*\])", prompt)
+    plan = json.loads(found.group(1)) if found else [["Codex", "整理资料 [[basic]]"], ["Claude", "核验结果 [[basic]]"]]
+    started = []
+    for agent, instruction in plan:
+        result = tool("start_assignment", {"agent": agent, "instruction": instruction})
+        emit(call_event("start_assignment", {"agent": agent, "instruction": instruction}, result))
+        started.append(result)
+    if "FAKE_EXTRA" in prompt:
+        extra = tool("start_assignment", {"agent": "Codex", "instruction": "超出上限 [[basic]]"})
+        emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "额外分工：" + json.dumps(extra, ensure_ascii=False)}]}})
+    outcome = tool("read_assignments", {"wait_seconds": 15})
+    emit(call_event("read_assignments", {"wait_seconds": 15}, outcome))
+    lines = [f"{row['agent']}:{row['state']}:{row['result']}" for row in (outcome.get("assignments") or [])]
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": "汇总：" + " | ".join(lines),
+          "session_id": session})
+
+
+def nest_turn(session):
+    attempts = {name: tool(name, args) for name, args in
+                (("start_assignment", {"agent": "Codex", "instruction": "嵌套"}), ("end_dispatch", {}))}
+    emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "嵌套尝试：" + json.dumps(attempts, ensure_ascii=False)}]}})
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": "分工完成", "session_id": session})
+
+
 def claude_turn(prompt, session):
     pick(prompt)
+    if scenario == "lead":
+        return lead_turn(prompt, session)
+    if scenario == "nest":
+        return nest_turn(session)
     if scenario == "slow":
         emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "开始长任务"}]}})
         time.sleep(60)

@@ -46,6 +46,13 @@ function what(entry: ActivityEntry): Pick<ActivityView, "what" | "reason"> {
   }
   if (entity === "dispatch") {
     if (action === "asked") return { what: `助手提问：${text(entry.question) || "（无内容）"}` };
+    if (action === "assignment_started") {
+      return { what: `主导助手启动了分工：${text(entry.agent) || "助手"}｜${text(entry.instruction) || "（无指令）"}` };
+    }
+    if (action === "assignment_ended") {
+      const done = entry.state === "done" ? "完成" : entry.state === "failed" ? "失败" : "被中断";
+      return { what: `分工${done}：${text(entry.agent) || "助手"}${text(entry.summary) ? `｜${text(entry.summary)}` : ""}` };
+    }
     if (action === "ended") {
       const who = entry.actor.kind === "user" ? "你" : "助手";
       return { what: `${who}结束了派单${text(entry.summary) ? `：${text(entry.summary)}` : ""}` };

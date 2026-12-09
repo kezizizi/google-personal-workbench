@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, BadgeCheck, Brain, CircleHelp, FileEdit, FlaskConical, MessageSquare, Play, RotateCcw, Send, Square, User, Wrench } from "lucide-react";
+import { AlertTriangle, BadgeCheck, Brain, CircleHelp, FileEdit, FlaskConical, GitBranch, MessageSquare, Play, RotateCcw, Send, Square, User, Wrench } from "lucide-react";
 import { api } from "@/lib/api";
 import type { AgentEvent, AgentRun, RunState } from "@/lib/apiTypes";
 import { Badge, Button, Textarea } from "@/components/ui";
@@ -20,10 +20,26 @@ function Row({ icon, label, tone, children, event }: { icon: ReactNode; label: s
 
 const Text = ({ children }: { children: ReactNode }) => <p className="whitespace-pre-wrap break-words">{children}</p>;
 
-/** 一条助手事件的可读渲染：思考、工具调用、改动文件、测试、结论。 */
-export function EventRow({ event }: { event: AgentEvent }) {
+const assignmentStates: Record<string, string> = { done: "已完成", failed: "失败", interrupted: "已中断", running: "运行中" };
+
+/** 一条助手事件的可读渲染：思考、工具调用、改动文件、测试、结论；分工事件可跳到分工的时间线。 */
+export function EventRow({ event, openRun }: { event: AgentEvent; openRun?: (runId: string) => void }) {
   const size = 16;
+  const openAssignment = event.run_id && openRun
+    ? <Button size="sm" variant="ghost" className="h-auto px-1 py-0.5 text-xs" onClick={() => openRun(event.run_id!)}>查看分工时间线</Button> : null;
   switch (event.kind) {
+    case "assignment_started": return <Row event={event} icon={<GitBranch size={size} />}
+      label={`启动分工 · ${event.agent || "助手"}`}>
+      <Text>{event.instruction}</Text>
+      {!!event.step_ids?.length && <p className="text-xs text-muted-foreground">相关步骤：{event.step_ids.join("、")}</p>}
+      {openAssignment}
+    </Row>;
+    case "assignment_ended": return <Row event={event} icon={<GitBranch size={size} />}
+      tone={event.state === "done" ? "text-success" : event.state === "failed" ? "text-danger" : "text-attention"}
+      label={`分工${assignmentStates[event.state || ""] || "结束"} · ${event.agent || "助手"}`}>
+      {event.text && <Text>{event.text}</Text>}
+      {openAssignment}
+    </Row>;
     case "user_message": return <Row event={event} icon={<User size={size} />}
       label={event.prompt ? "派单提示词" : event.queued ? "你追加的话（排队中）" : "你"}>
       {event.prompt
@@ -57,7 +73,9 @@ export function EventRow({ event }: { event: AgentEvent }) {
   }
 }
 
-export function RunTimeline({ run, events, reload }: { run: AgentRun; events: AgentEvent[]; reload: () => Promise<void> }) {
+export function RunTimeline({ run, events, reload, openRun }: {
+  run: AgentRun; events: AgentEvent[]; reload: () => Promise<void>; openRun?: (runId: string) => void;
+}) {
   const [draft, setDraft] = useState("");
   const action = useAction();
   const end = useRef<HTMLLIElement>(null);
@@ -77,6 +95,8 @@ export function RunTimeline({ run, events, reload }: { run: AgentRun; events: Ag
       <h2 className="text-base font-semibold">{run.agent} · 内置执行器</h2>
       <Badge tone={state.tone}>{state.label}</Badge>
       {run.plan_mode && <Badge>先出方案</Badge>}
+      {run.role === "lead" && <Badge tone="info">主导 · {(run.team || []).join("、")}</Badge>}
+      {run.role === "assignment" && <Badge tone="info">分工</Badge>}
       <span className="flex-1" />
       {run.state === "running" && <Button size="sm" variant="secondary" disabled={action.busy}
         onClick={() => action.run(async () => { await api.interruptRun(run.id); await reload(); })}><Square className="size-4" />中断</Button>}
@@ -85,11 +105,16 @@ export function RunTimeline({ run, events, reload }: { run: AgentRun; events: Ag
         {run.state === "interrupted" ? <Play className="size-4" /> : <RotateCcw className="size-4" />}
         {run.state === "interrupted" ? "继续" : "再来一轮"}</Button>}
     </header>
+    {run.role === "assignment" && <div className="grid gap-1 rounded-md bg-muted p-2 text-sm">
+      <p className="text-xs font-semibold text-muted-foreground">分工指令（同一派单，由主导助手启动）</p>
+      <Text>{run.instruction}</Text>
+      {run.parent_run_id && openRun && <Button size="sm" variant="ghost" className="justify-self-start" onClick={() => openRun(run.parent_run_id!)}>回到主导助手的时间线</Button>}
+    </div>}
     <p className="min-w-0 truncate text-xs text-muted-foreground" title={run.workspace_dir}>{run.workspace_dir}</p>
     {run.error && run.state !== "running" && <Notice error>{run.error}</Notice>}
     {action.error && <Notice error>{action.error}</Notice>}
     <ol aria-label="事件时间线" className="max-h-scroll min-w-0 divide-y divide-border overflow-auto">
-      {events.map(event => <EventRow key={event.seq} event={event} />)}
+      {events.map(event => <EventRow key={event.seq} event={event} openRun={openRun} />)}
       {!events.length && <li className="py-2 text-sm text-muted-foreground">等待助手的第一条事件…</li>}
       <li ref={end} aria-hidden />
     </ol>
