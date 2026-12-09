@@ -45,6 +45,9 @@ def isolated_test_port():
     try:
         yield port, data_dir
     finally:
+        store_db = sys.modules.get("store_db")
+        if store_db is not None:
+            store_db.close_all()  # 测试进程里为播种打开过的数据库连接要先放掉，Windows 才删得了文件
         if data_dir.is_dir():
             if data_dir.resolve() != data_dir:
                 raise RuntimeError(f"Unsafe test data directory: {data_dir}")

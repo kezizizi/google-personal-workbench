@@ -384,9 +384,9 @@ class WritePathTest(StoreCase):
         self.assertEqual(len(self.store.list_activity()), 1)
 
     def test_calendar_range_uses_the_date_span(self):
-        for title, start, end in (("早", "2026-12-01T09:00:00+08:00", ""), ("跨", "2026-12-09", "2026-12-12"),
-                                  ("晚", "2026-12-30T09:00:00+08:00", ""), ("跨月", "2026-11-28T09:00:00+08:00",
-                                                                           "2026-12-02T09:00:00+08:00")):
+        # 用纯日期，结果不随显示时区变化
+        for title, start, end in (("早", "2026-12-01", ""), ("跨", "2026-12-09", "2026-12-12"),
+                                  ("晚", "2026-12-30", ""), ("跨月", "2026-11-28", "2026-12-02")):
             fields = {"title": title, "start_at": start}
             if end:
                 fields["end_at"] = end
