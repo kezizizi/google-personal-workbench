@@ -93,6 +93,16 @@ class CollectionStatusTests(unittest.TestCase):
             workbench_runtime.spawn("test-clock-advancer", advance_when_ready)
             yield clock
 
+    def assert_process_exits(self, pid: int, timeout: float = 15.0):
+        """Wait for a terminated child PID to disappear and fail with diagnostics if it lingers."""
+        deadline = time.monotonic() + timeout
+        current = runtime.process_start(pid)
+        while current != "" and time.monotonic() < deadline:
+            time.sleep(0.02)
+            current = runtime.process_start(pid)
+        if current != "":
+            self.fail(f"Process {pid} did not exit within {timeout:.1f}s (process_start={current!r})")
+
     def get_status(self, query=""):
         handler = Mock(spec=server.WorkbenchHandler)
         handler.path = "/api/wechat/collect/status" + query
@@ -313,7 +323,7 @@ class CollectionStatusTests(unittest.TestCase):
         wrapper = self.root / "watchdog-wrapper.py"
         wrapper.write_text(
             "import pathlib, subprocess, sys\n"
-            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(12)'])\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
             "pathlib.Path(sys.argv[1]).write_text(str(child.pid))\n"
             "child.wait()\n", encoding="utf-8")
 
@@ -335,7 +345,7 @@ class CollectionStatusTests(unittest.TestCase):
               patch_server("run_wechat_follow_up", side_effect=follow_up)):
             started = time.monotonic()
             server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 1})
-            # The child sleeps 12 real seconds: finishing early proves the watchdog killed it.
+            # The child sleeps 60 real seconds: finishing early proves the watchdog killed it.
             self.assertLess(time.monotonic() - started, 8)
             code, body = handler.send_json.call_args.args
             self.assertEqual((code, body["error_code"]), (504, "wechat_collect_timeout"))
@@ -345,10 +355,7 @@ class CollectionStatusTests(unittest.TestCase):
             self.assertFalse((self.inbox / "_watermark.json").exists())
             self.assertEqual(onboarding.collect_wechat(allow_in_test=True).code, 0)
         pid = int(child_pid.read_text())
-        deadline = time.monotonic() + 2
-        while runtime.process_start(pid) != "" and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.assertEqual(runtime.process_start(pid), "")
+        self.assert_process_exits(pid)
 
     def test_watchdog_bounds_model_transport_during_follow_up(self):
         handler = Mock(spec=server.WorkbenchHandler)
@@ -776,7 +783,7 @@ class CollectionStatusTests(unittest.TestCase):
         wrapper_py = self.root / "wrapper.py"
         wrapper_py.write_text(
             "import pathlib, subprocess, sys\n"
-            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(12)'])\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
             "pathlib.Path(__file__).with_name('child.pid').write_text(str(child.pid))\n"
             "child.wait()\n", encoding="utf-8")
         wrapper = self.root / "gdrive.cmd"
@@ -789,10 +796,7 @@ class CollectionStatusTests(unittest.TestCase):
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertLess(elapsed, 5)
         pid = int(pid_file.read_text())
-        deadline = time.monotonic() + 2
-        while runtime.process_start(pid) != "" and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.assertEqual(runtime.process_start(pid), "")
+        self.assert_process_exits(pid)
 
     @unittest.skipUnless(os.name == "nt", "Windows command wrapper")
     def test_drive_cmd_preserves_output_and_exit_code(self):
