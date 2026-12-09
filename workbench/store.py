@@ -1290,6 +1290,7 @@ class CardWorkspaceEdit:
                     record["updated_at"] = now
         return changes
 
+
 class Workspace:
     """`Store.edit()` 给出的工作副本（迁移期，见 Store 的“迁移期模块的文档访问”一节）。
 
@@ -1313,7 +1314,7 @@ class Workspace:
 
     @property
     def projects(self) -> Dict[str, Any]:
-        return self._get("projects", lambda: _load_card_document(self.store.projects_path, require_file=True))
+        return self._get("projects", self.store.read_projects_doc)
 
     @property
     def schedules(self) -> List[Dict[str, Any]]:
