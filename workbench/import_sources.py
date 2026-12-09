@@ -215,12 +215,12 @@ def sync_import_progress_notes(entry, *, remove=False, confirm_notes=False):
         raise GoogleProgressSyncError("无法确认 Google 进展同步，请查询或继续原操作") from exc
 
 
-def load_import_source_progress():
+def load_import_source_progress(*, calendar_entries=None):
     path = import_source_progress_path()
     entries = load_json(path) if path.is_file() else {}
     if not entries:
         return entries
-    local_ids = {item.get("id") for item in load_local_schedules()}
+    local_ids = {item.get("id") for item in (calendar_entries or load_local_schedules)()}
     redirects = {
         import_source_key(record["kind"], record["local_id"], "", True):
         {"id": record["item_id"], "source_id": import_source_key(
