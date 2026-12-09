@@ -170,10 +170,11 @@ def apply_verifications(store: Store, action: str, items: Any) -> List[Dict[str,
     return results
 
 
-def apply_proposals(store: Store, action: str, items: Any) -> List[Dict[str, Any]]:
+def apply_proposals(store: Store, action: str, items: Any, runner: Any = None) -> List[Dict[str, Any]]:
     """对助手提议应用、不要或转入收件箱；每条各自处理，逐条返回结果。
 
     apply 可带 `arguments`（用户修改后的参数）；执行失败的提议保持待答复并带原因。
+    runner 是取内置执行器的无参函数，派单提议应用时才会用到。
     defer 是命令面板关闭时调用：不带 items 表示把面板里所有没答复的提议转入收件箱。
     """
     if action not in PROPOSAL_ACTIONS:
@@ -202,7 +203,7 @@ def apply_proposals(store: Store, action: str, items: Any) -> List[Dict[str, Any
                     validate(tool.schema, arguments)
                 except ToolError as exc:
                     raise InvalidInput(str(exc)) from exc
-            proposal = apply_proposal(proposal_id, expected, arguments)
+            proposal = apply_proposal(proposal_id, expected, arguments, runner)
             ok = proposal["state"] == "applied"
             results.append({"id": proposal_id, "ok": ok, "proposal": proposal, **({} if ok else {"error": proposal["error"]})})
         except StoreError as exc:

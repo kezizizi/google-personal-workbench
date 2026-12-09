@@ -224,6 +224,9 @@ _Avoid_: Chatbot, copilot, agent
 A change the Built-in Assistant wants to make, shown to the user with what changes and why, applied only when the user accepts it (Apply, Edit then apply, or Dismiss). A Proposal still unanswered when the command palette closes becomes an Inbox item.
 _Avoid_: Auto action, suggestion card
 
+**Dispatch Co-pilot** (派单副驾驶):
+The Built-in Assistant's dispatch flow for the card open in the command palette: it runs the Readiness Check (a missing Completion Criteria is filled through a Proposal), shows the Dispatch Prompt rendered from the Dispatch Brief on a Proposal, and sends the Dispatch only when the user applies that Proposal. While the Dispatch runs, the assistant's questions are answered in the palette and go straight to the assistant; afterwards it summarises the outcome and walks the user through the Dispatch's pending verifications. It never writes the prompt itself and does not cover Orca Dispatches yet.
+
 **Suggestion** (建议):
 An Inbox item proposing a change to Dispatch Preferences, the Identity Profile, the Collection Scope or User Memory, derived from the user's history and carrying its evidence. A dismissed Suggestion is not raised again.
 _Avoid_: Learned setting, recommendation
