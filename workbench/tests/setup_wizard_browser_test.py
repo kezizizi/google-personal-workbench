@@ -88,6 +88,11 @@ def check_viewport(playwright, name, size, shots):
             wizard.get_by_role("button", name="检测本机助手").click()
         expect(wizard.get_by_text("本机助手", exact=False).first).to_be_visible()
         picker = wizard.locator("section").filter(has_text="常用 AI 助手")
+        # v2 catalog: the picker offers exactly the four execution assistants, even on a
+        # machine whose saved tools or PATH mention a removed one.
+        expect(picker.get_by_role("checkbox")).to_have_count(4)
+        for assistant in ("Codex", "Claude", "Antigravity", "DeepSeek"):
+            expect(picker.get_by_role("checkbox", name=assistant, exact=True)).to_have_count(1)
         for box in picker.get_by_role("checkbox").all():
             if box.get_attribute("data-state") == "checked":
                 box.click()
@@ -157,6 +162,9 @@ def check_viewport(playwright, name, size, shots):
         settings.get_by_role("tab", name="AI 与分工").click()
         expect(settings.get_by_role("button", name="检测本机助手")).to_be_visible()
         expect(settings.get_by_role("checkbox", name="Codex", exact=True).first).to_have_attribute("data-state", "checked")
+        ai_section = settings.locator("section").filter(has_text="外部派单与协作助手")
+        for removed in ("Gemini", "Cursor", "Kimi", "WorkBuddy", "ChatGPT", "Muse"):
+            expect(ai_section.get_by_role("checkbox", name=removed, exact=True)).to_have_count(0)
         snap("7-settings-ai")
         settings.get_by_role("tab", name="本机工具与技能").click()
         expect(settings.get_by_role("button", name="一键安装工作台技能到本机助手")).to_be_visible()

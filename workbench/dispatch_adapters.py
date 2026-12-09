@@ -145,12 +145,6 @@ def build_local_cli_command(
         return [bin_path, *_FULL_ACCESS_FLAGS[canon], *model_flags], prompt
     if canon == "Claude":
         return [bin_path, "-p", "--output-format", "text", *model_flags], prompt
-    if canon == "Gemini":
-        return [bin_path, "--skip-trust", "-p", " ", "-o", "text", *model_flags], prompt
-    if canon == "Cursor":
-        return [bin_path, "--print", f"Please read and execute the task in {envelope_path}"], None
-    if canon == "Kimi":
-        return [bin_path, "--print", *model_flags], prompt
     if canon == "DeepSeek":
         return [bin_path, "--profile", "headless",
                 "--patch", str(_write_access_patch(envelope_path.parent, False)),

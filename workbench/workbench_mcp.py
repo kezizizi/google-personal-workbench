@@ -1,6 +1,6 @@
 """Built-in pure-stdlib MCP Server (stdio JSON-RPC 2.0) for Personal Workbench.
 
-Allows MCP-capable assistants (Cursor, VS Code, Claude Code, Codex, Antigravity)
+Allows MCP-capable assistants (Codex, Claude Code, Antigravity, DeepSeek Harness)
 to pull scoped dispatch context and write back card/step updates without
 handling HTTP or CSRF tokens themselves.
 """

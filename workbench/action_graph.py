@@ -14,21 +14,24 @@ except Exception:  # pragma: no cover
 
 VALID_OWNERS = ("agent", "human")
 MAX_NODE_AGENTS = 5
+MAX_AGENT_NAME_LENGTH = 40
 _AGENT_CANON = {name.lower(): name for name in ALLOWED_AGENTS}
 
 
 def _clean_agents(raw: Any) -> List[str]:
-    """清洗每个步骤指定的 Agent 名单：去空、去重、限长，并只保留清单内的 Agent。"""
+    """清洗每个步骤指定的 Agent 名单：去空、去重、限长。
+
+    目录内的名字归一成规范名；目录外的名字（旧卡片里已被移除的助手，如 Cursor）
+    保留原始文本，让旧卡仍显示当时的指派，而不是在读取时被静默丢弃。
+    """
     out: List[str] = []
     if not isinstance(raw, list):
         return out
     for item in raw:
         name = str(item or "").strip()
-        if not name:
+        if not name or len(name) > MAX_AGENT_NAME_LENGTH or any(ord(char) < 32 for char in name):
             continue
-        canonical = _AGENT_CANON.get(name.lower()) if _AGENT_CANON else name
-        if canonical is None:  # 不在可选清单里，直接丢弃
-            continue
+        canonical = _AGENT_CANON.get(name.lower(), name) if _AGENT_CANON else name
         if canonical not in out:
             out.append(canonical)
     return out[:MAX_NODE_AGENTS]

@@ -32,13 +32,26 @@ class Batch1Tests(unittest.TestCase):
 
         self.assertEqual(config.ALLOWED_AGENTS, agent_catalog.ALLOWED_AGENTS)
         self.assertEqual(config.LOCAL_AGENTS, agent_catalog.LOCAL_AGENTS)
-        for name in ("Codex", "Claude", "Gemini", "Antigravity", "DeepSeek", "Cursor", "Kimi", "WorkBuddy"):
+        # v2 (ADR-0022): the catalog is exactly these four execution assistants.
+        self.assertEqual([entry["name"] for entry in agent_catalog.catalog_for_client()],
+                         ["Codex", "Claude", "Antigravity", "DeepSeek"])
+        for name in ("Codex", "Claude", "Antigravity", "DeepSeek"):
             self.assertIn(name, config.LOCAL_AGENTS)
         self.assertEqual(agent_catalog.canonical_agent_name("Codex CLI"), "Codex")
         self.assertEqual(agent_catalog.canonical_agent_name("Claude Code"), "Claude")
-        self.assertEqual(agent_catalog.canonical_agent_name("Gemini CLI"), "Gemini")
+        # A removed assistant is no longer classified; legacy text passes through untouched.
+        self.assertEqual(agent_catalog.canonical_agent_name("Gemini CLI"), "Gemini CLI")
+        self.assertNotIn("Gemini", config.ALLOWED_AGENTS)
         self.assertIn("DeepSeek", onboarding.AGENT_COMMANDS)
-        self.assertIn("Kimi", onboarding.AGENT_COMMANDS)
+        self.assertNotIn("Kimi", onboarding.AGENT_COMMANDS)
+        # Settings/onboarding read the same four; removed assistant CLIs no longer appear.
+        self.assertEqual(dict(onboarding.SELECTABLE_ASSISTANTS),
+                         {"Codex CLI": "Codex", "Claude": "Claude",
+                          "Antigravity": "Antigravity", "DeepSeek": "DeepSeek"})
+        for removed in ("Gemini CLI", "Cursor", "Claude Code", "Windsurf", "Trae", "OpenCode", "Cline/Roo"):
+            self.assertNotIn(removed, onboarding.AI)
+        self.assertEqual(set(onboarding.PRESET.values()),
+                         {"Codex CLI", "Claude", "Antigravity", "DeepSeek"})
         catalog = {entry["name"]: entry for entry in agent_catalog.catalog_for_client()}
 
     def test_prompt_clean_and_portable_online_uses_main_model(self):

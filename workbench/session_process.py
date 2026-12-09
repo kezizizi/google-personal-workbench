@@ -85,8 +85,6 @@ class SessionProcess:
                 raise ValueError(f"Configure resume_argv for {meta['agent']}")
         elif meta["use_adapter"]:
             envelope = session.directory / "prompt.md"
-            if meta["agent"] == "Cursor":
-                envelope.write_text(session.prompt, encoding="utf-8")
             argv, stdin = build_local_cli_command(
                 meta["agent"], argv[0], meta["workspace_dir"], session.prompt, envelope,
                 model=meta.get("model", ""), effort=meta.get("effort", ""),
