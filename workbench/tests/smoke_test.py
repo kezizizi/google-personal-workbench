@@ -109,7 +109,7 @@ def main() -> int:
         {"id": "E12", "from": "N1", "to": "N2", "style": "arrow", "label": "\u524d\u7f6e"}, {"id": "E23", "from": "N2", "to": "N3", "style": "dashed"}]}}
     scoped, scope_meta, scope_error = build_scoped_dispatch_context(scope_project, ["N1"])
     assert not scope_error and "goal" not in scoped and "write beta report" not in json.dumps(scoped)
-    fallback_scoped = build_fallback_dispatch_prompt(scoped, ["Antigravity"], "Antigravity", "", [], [], "direct_chat", scope_meta)
+    fallback_scoped = build_fallback_dispatch_prompt(scoped, ["Antigravity"], "Antigravity", "", [], [], "local_cli", scope_meta)
     for forbidden in ("write beta report", "pending beta review", "send final to Alex", "WHOLE_GOAL_SENTINEL", "E12"):
         assert forbidden not in json.dumps(scoped, ensure_ascii=False) + fallback_scoped, forbidden
     assert "prepare alpha file" in fallback_scoped and "missing alpha data" in fallback_scoped
@@ -292,7 +292,6 @@ def main() -> int:
 
     # 6. Workspace card + dispatch history (generated vs final prompt) + full cleanup
     temp_pid = "SMOKE-TEST-9991"
-    dispatch_id = None
     copy_id, envelope_path = None, None
     try:
         st, up = post_json("/api/projects/upsert", {
@@ -326,7 +325,7 @@ def main() -> int:
 
         st, scoped_prompt = post_json("/api/llm/generate-prompt", {
             "project_id": temp_pid, "agents": ["Antigravity"], "lead_agent": "Antigravity",
-            "channel": "direct_chat", "objective": "", "selected_node_ids": ["N1"],
+            "channel": "orca", "objective": "", "selected_node_ids": ["N1"],
         })
         assert st == 200 and scoped_prompt.get("scoped") is True, scoped_prompt
         assert scoped_prompt.get("scoped_node_ids") == ["N1"], scoped_prompt
@@ -335,9 +334,10 @@ def main() -> int:
             assert required in prompt, required
         for forbidden in ("write beta report", "pending beta review", "send final to Alex", "WHOLE_GOAL_SENTINEL"):
             assert forbidden not in prompt, forbidden
+        assert "固定格式回执模板" not in prompt
         invalid_req = urllib.request.Request(
             f"{BASE_URL}/api/llm/generate-prompt",
-            data=json.dumps({"project_id": temp_pid, "agents": ["Antigravity"], "channel": "direct_chat", "selected_node_ids": ["NOT_EXIST"]}).encode("utf-8"),
+            data=json.dumps({"project_id": temp_pid, "agents": ["Antigravity"], "channel": "orca", "selected_node_ids": ["NOT_EXIST"]}).encode("utf-8"),
             headers={"Content-Type": "application/json", "X-CSRF-Token": CSRF_TOKEN}, method="POST",
         )
         try:
@@ -348,12 +348,12 @@ def main() -> int:
 
         st, plan_prompt = post_json("/api/llm/generate-prompt", {
             "project_id": temp_pid, "agents": ["Antigravity"], "lead_agent": "Antigravity",
-            "channel": "direct_chat", "objective": "", "selected_node_ids": ["N1"],
+            "channel": "orca", "objective": "", "selected_node_ids": ["N1"],
             "plan_mode": True,
         })
         assert st == 200 and plan_prompt.get("plan_mode") is True, plan_prompt
         assert "先做 Plan" in plan_prompt.get("prompt", "") and "人工审批通过后再正式执行" in plan_prompt.get("prompt", "")
-        print(f"6a. HTTP_SCOPE_AND_RECONCILE_OK mode={scoped_prompt.get('mode')} plan_mode_verified=True")
+        print(f"6a. HTTP_DISPATCH_SCOPE_OK mode={scoped_prompt.get('mode')} plan_mode_verified=True")
 
         st, up2 = post_json("/api/projects/upsert", {
             "action": "update",
@@ -363,58 +363,21 @@ def main() -> int:
         assert st == 200 and up2.get("ok") and isinstance(up2.get("project"), dict), up2
         assert up2["project"].get("status") == "done", up2
 
-        st, dlog = post_json("/api/dispatch/log", {
-            "project_id": temp_pid,
-            "channel": "direct_chat",
-            "agents": ["Antigravity"],
-            "generated_prompt": "AI_DRAFT_PROMPT",
-            "final_prompt": "USER_EDITED_FINAL_PROMPT",
-            "sync_drive": False,
-            "source": "smoke_test",
-        })
-        assert st == 200 and dlog.get("ok") and dlog["item"]["user_edited"] is True, dlog
-        dispatch_id = dlog["item"]["id"]
-
-        st, hist = get_json(f"/api/dispatch/history?project_id={temp_pid}")
-        assert st == 200 and any(it.get("id") == dispatch_id and it.get("user_edited") is True for it in hist.get("items", []))
-
-        st, package = post_json("/api/dispatch/send", {
-            "project_id": temp_pid, "channel": "direct_chat", "agents": ["Codex"],
-            "prompt": "EDITED_COPY_PACKAGE", "generated_prompt": "ORIGINAL_COPY_PACKAGE",
-        })
-        assert st == 200 and package.get("ok"), package
-        copy_id, envelope_path = package["dispatch_id"], Path(package["envelope_path"])
-        assert envelope_path.is_relative_to(state_dir.parent)
-        assert envelope_path.read_text(encoding="utf-8") == "EDITED_COPY_PACKAGE"
-        st, hist = get_json(f"/api/dispatch/history?project_id={temp_pid}")
-        assert st == 200 and any(it["id"] == copy_id and it["user_edited"] for it in hist["items"]), hist
         try:
-            post_json("/api/dispatch/send", {"channel": "local_cli", "agents": ["Codex"], "prompt": "DO NOT RUN"})
-            raise AssertionError("Test preview must keep direct CLI dispatch disabled")
+            post_json("/api/dispatch/send", {"channel": "orca", "agents": ["Codex"], "prompt": "DO NOT RUN"})
+            raise AssertionError("Test preview must keep Orca launch disabled")
         except urllib.error.HTTPError as err:
             assert err.code == 403, err.code
 
         st, del_res = post_json("/api/projects/upsert", {"action": "delete", "id": temp_pid})
         assert st == 200 and del_res.get("ok") and del_res.get("deleted_id") == temp_pid, del_res
-        print("6. WORKSPACE_AND_DISPATCH_LOG_OK")
+        print("6. WORKSPACE_AND_DISPATCH_PREVIEW_OK")
     finally:
         # Clean up test card
         try:
             post_json("/api/projects/upsert", {"action": "delete", "id": temp_pid})
         except Exception:
             pass
-        # Clean up test record from 05_dispatch_logs/
-        d_dir = DATA_DIR / "05_dispatch_logs"
-        jsonl = d_dir / "dispatch_history.jsonl"
-        if jsonl.exists():
-            kept = [ln for ln in jsonl.read_text(encoding="utf-8").splitlines() if temp_pid not in ln and (not dispatch_id or dispatch_id not in ln)]
-            jsonl.write_text(("\n".join(kept) + "\n") if kept else "", encoding="utf-8")
-        month_md = d_dir / f"{dt.datetime.now().strftime('%Y-%m')}_dispatch_log.md"
-        if month_md.exists() and (dispatch_id or copy_id):
-            txt = month_md.read_text(encoding="utf-8")
-            for record_id in filter(None, [dispatch_id, copy_id]):
-                txt = re.sub(rf"## [^\n]*{re.escape(record_id)}[\s\S]*?(?=\n## |\Z)", "", txt)
-            month_md.write_text(txt.strip() + "\n\n", encoding="utf-8")
         if envelope_path and envelope_path.is_relative_to(DATA_DIR):
             envelope_path.unlink(missing_ok=True)
 

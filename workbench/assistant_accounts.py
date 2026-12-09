@@ -198,20 +198,6 @@ class AssistantAccounts:
         self.document.setdefault("antigravity", {"active": "", "accounts": {}})
         self.cache = {}
         self.login_process = None
-        self.runs = {}
-
-    def direct_runs(self, agent=None):
-        return [key for key, run in self.runs.items()
-                if not run.finished.is_set() and (agent is None or getattr(run, "agent", "") == agent)]
-
-    def stop_direct_run(self, key):
-        run = self.runs[key]
-        with run.lock:
-            run.interrupted = True
-            if run.process and run.process.poll() is None:
-                run.terminate(run.process)
-        if not run.finished.wait(5):
-            raise TimeoutError("派单进程尚未退出，请重试切换")
 
     def saved_accounts(self, agent):
         """The saved accounts of one assistant, as ``{id: entry}``."""

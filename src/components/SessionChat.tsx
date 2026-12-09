@@ -1,11 +1,11 @@
 import type { Turn, Coordination } from "@/lib/apiTypes";
 import { useEffect, useState } from "react";
-import { Send, Square, Terminal } from "lucide-react";
+import { Send, Square } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "@/lib/api";
 import { sessionStates, type Agent, type Session } from "@/lib/model";
-import { Badge, Button, Checkbox, Select, Textarea } from "./ui/controls";
+import { Badge, Button, Select, Textarea } from "./ui/controls";
 import { Notice, useAction } from "./shared";
 import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
 
@@ -68,8 +68,8 @@ function visibleTurn(turn: Turn, session: Session, coordination?: Coordination) 
 
 const markdownClass = "min-w-0 [overflow-wrap:anywhere] text-sm leading-relaxed [&_p+p]:mt-3 [&_li]:ml-4 [&_ol]:list-decimal [&_ul]:list-disc [&_pre]:overflow-auto [&_table]:block [&_table]:overflow-auto";
 
-export function SessionChat({ session, terminal, reload, agents, openChat, openSession, stepNames, readOnly }: {
-  session: Session; terminal: () => void; reload: () => Promise<void>; agents: Agent[];
+export function SessionChat({ session, reload, agents, openChat, openSession, stepNames, readOnly }: {
+  session: Session; reload: () => Promise<void>; agents: Agent[];
   openChat: (session: Session) => void; openSession?: (id: string) => void; stepNames: Record<string, string>; readOnly?: boolean;
 }) {
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -77,7 +77,7 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
   const [failure, setFailure] = useState("");
   const [coordination, setCoordination] = useState<Coordination>();
   const [planEdits, setPlanEdits] = useState<Record<number, string>>({});
-  const [handoff, setHandoff] = useState<{ agent: string; summary: string; paths: string[] }>();
+  const [handoff, setHandoff] = useState<{ agent: string; summary: string }>();
   const [selection, setSelection] = useState<{ agent: string; model: string; effort: string }>();
   const [transfer, setTransfer] = useState<{ turn: number; summary: string; history: string; full: boolean }>();
   const [offerNew, setOfferNew] = useState(false);
@@ -181,10 +181,9 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
         await api.cancelSession(session.session_id);
         await reload();
       })}><Square className="size-4" />停止</Button>}
-      {!readOnly && !busy && recipients.length > 0 && (session.last_summary || session.artifacts?.length) &&
+      {!readOnly && !busy && recipients.length > 0 && (session.last_summary) &&
         <Button size="sm" variant="ghost" onClick={() => setHandoff(handoff ? undefined :
-          { agent: "", summary: coordination?.summary || session.last_summary || "", paths: [] })}>交接</Button>}
-      <Button size="sm" variant="ghost" onClick={terminal}><Terminal className="size-4" />终端</Button>
+          { agent: "", summary: coordination?.summary || session.last_summary || "" })}>交接</Button>}
     </header>
     {(failure || action.error || sessionError) && <Notice error>{failure || action.error || sessionError}</Notice>}
     {session.agent === "DeepSeek" && <p className="text-xs text-muted-foreground">DeepSeek Harness · 本机 headless 配置</p>}
@@ -258,9 +257,6 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
         })}
         {busy && <p className="text-sm text-muted-foreground">正在处理，回复仍在生成。</p>}
       </div>}
-    {!!session.artifacts?.length && <details className="min-w-0 text-sm"><summary className="cursor-pointer">产物 {session.artifacts.length}</summary>
-      <ul className="mt-2 grid gap-1">{session.artifacts.map(item => <li className="break-all" key={item.path}>{item.path}</li>)}</ul>
-    </details>}
     {handoff && <form className="grid gap-2 border-t border-input pt-3" onSubmit={event => {
       event.preventDefault();
       void action.run(async () => {
@@ -275,9 +271,7 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
         <option value="">选择接收助手</option>{recipients.map(agent => <option key={agent.id}>{agent.name}</option>)}
       </Select>
       <Textarea aria-label="交接摘要" rows={3} value={handoff.summary} onChange={event => setHandoff({ ...handoff, summary: event.target.value })} />
-      {session.artifacts?.map(artifact => <Checkbox key={artifact.path} label={artifact.path} checked={handoff.paths.includes(artifact.path)}
-        onChange={checked => setHandoff({ ...handoff, paths: checked ? [...handoff.paths, artifact.path] : handoff.paths.filter(path => path !== artifact.path) })} />)}
-      <Button className="justify-self-end" type="submit" disabled={action.busy || !handoff.agent || !(handoff.summary.trim() || handoff.paths.length)}>发送交接</Button>
+      <Button className="justify-self-end" type="submit" disabled={action.busy || !handoff.agent || !handoff.summary.trim()}>发送交接</Button>
     </form>}
     {session.structured_chat && canCompose && <form className="grid gap-2" onSubmit={event => {
       event.preventDefault();

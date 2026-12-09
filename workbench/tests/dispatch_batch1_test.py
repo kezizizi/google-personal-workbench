@@ -40,9 +40,6 @@ class Batch1Tests(unittest.TestCase):
         self.assertIn("DeepSeek", onboarding.AGENT_COMMANDS)
         self.assertIn("Kimi", onboarding.AGENT_COMMANDS)
         catalog = {entry["name"]: entry for entry in agent_catalog.catalog_for_client()}
-        self.assertEqual(catalog["Codex"]["pty_command"], ["codex", "{prompt}"])
-        self.assertEqual(catalog["Claude"]["resume_args"], ["--resume", "{native_session_id}", "{prompt}"])
-        self.assertEqual(catalog["ChatGPT"]["pty_command"], [])
 
     def test_prompt_clean_and_portable_online_uses_main_model(self):
         import llm_service
@@ -61,7 +58,7 @@ class Batch1Tests(unittest.TestCase):
             "workspace_dir": str(ROOT),
         }
         prompt = llm_service.build_fallback_dispatch_prompt(
-            proj, ["Codex"], "Codex", "完成步骤1", [], [], "direct_chat"
+            proj, ["Codex"], "Codex", "完成步骤1", [], [], "orca"
         )
         self.assertNotIn("in_progress", prompt)
         self.assertNotIn("POST /api/projects/upsert", prompt)
@@ -140,7 +137,7 @@ class Batch1Tests(unittest.TestCase):
                     ):
                 handler = Mock()
                 server.WorkbenchHandler.handle_generate_prompt(handler, {
-                    "project_id": "P-FAIL", "agents": ["Codex"], "online": True, "channel": "direct_chat",
+                    "project_id": "P-FAIL", "agents": ["Codex"], "online": True, "channel": "orca",
                 })
         opener.open.assert_called_once()
         request_error.fp.read.assert_not_called()
@@ -217,12 +214,12 @@ class Batch1Tests(unittest.TestCase):
                 model.return_value = (False, "offline", "")
                 with patch_server("channel_blocked_skills", return_value={"blocked"}):
                     server.WorkbenchHandler.handle_generate_prompt(handler, {
-                        **base, "channel": "direct_chat", "agents": ["Codex"],
+                        **base, "channel": "orca", "agents": ["Codex"],
                         "selected_skills": ["manual-only", "BLOCKED"],
                     })
                 response = handler.send_json.call_args.args[1]
-                self.assertEqual(response["matched_skills"], ["manual-only"])
-                self.assertIn("回执｜卡片ID：P-TEST", response["prompt"])
+                self.assertEqual(response["matched_skills"], ["manual-only", "orchestration"])
+                self.assertNotIn("固定格式回执模板", response["prompt"])
                 self.assertTrue(response["notice"])
 
     def test_prompt_accepts_windows_slashes_and_skill_terms_in_task_prose(self):

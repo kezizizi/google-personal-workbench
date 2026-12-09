@@ -1,4 +1,4 @@
-import type { Adapters, Overview, Session, Setup, Wave, WechatSessionRow } from "./model";
+import type { Adapters, Overview, Session, Setup, WechatSessionRow } from "./model";
 import type { DetectedAgent, InstallResult } from "./setup";
 import type {
   AiSettings, Analysis, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
@@ -79,7 +79,6 @@ export const api = {
   setup: (signal?: AbortSignal) => apiGet<Setup>("/api/setup", signal),
   health: (signal?: AbortSignal) => apiGet<Health>("/api/health", signal),
   sessions: (signal?: AbortSignal) => apiGet<{ sessions: Session[] }>("/api/sessions?include_closed=1", signal),
-  waves: (signal?: AbortSignal) => apiGet<{ waves: Wave[] }>("/api/waves", signal),
   saveProject: (body: ProjectUpdate, signal?: AbortSignal) => apiPost<{ id: string }>("/api/projects/upsert", body, signal),
   completeTask: (body: { list_id?: string; task_id: string; local?: boolean; reopen?: boolean }, signal?: AbortSignal) => apiPost<ApiResult>("/api/tasks/complete", body, signal),
   refreshBrief: (signal?: AbortSignal) => apiPost<Pick<Overview, "human_brief" | "brief_generation"> & ApiResult & { skipped?: string }>("/api/brief/refresh", undefined, signal),
@@ -124,7 +123,6 @@ export const api = {
   orcaOptions: (signal?: AbortSignal) => apiGet<OrcaOptions>("/api/dispatch/orca/options", signal),
   generateDispatch: (body: DispatchScope & { online: boolean; selected_skills: string[] }, signal?: AbortSignal) => apiPost<GeneratedDispatch>("/api/llm/generate-prompt", body, signal),
   createSession: (body: SessionRequest, signal?: AbortSignal) => apiPost<Session>("/api/sessions", body, signal),
-  createWave: (body: { project_id: string; steward_agent: string; auto_continue: boolean; stages: { title: string; agent: string; node_ids: string[] }[][] }, signal?: AbortSignal) => apiPost<ApiResult>("/api/waves", body, signal),
   linkAttachments: (body: { project_id: string; files: LocalFile[] }, signal?: AbortSignal) => apiPost<ApiResult>("/api/attachments/link-local", body, signal),
   pickFolder: (signal?: AbortSignal) => apiPost<ApiResult & { path?: string }>("/api/system/pick-folder", undefined, signal),
   openPath: (body: { path: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/system/open-path", body, signal),
@@ -159,15 +157,10 @@ export const api = {
   saveGooglePreferences: (body: GooglePreferences) => apiPost<SettingsResult>("/api/settings/google-preferences", body),
   saveTimezone: (body: { time_zone: string; browser_time_zone: string }) => apiPost<SettingsResult>("/api/setup/timezone", body),
   saveBriefSettings: (body: { mode: string; time: string }) => apiPost<SettingsResult>("/api/setup/brief", body),
-  waveAction: (id: string, action: "advance" | "retry" | "cancel") => apiPost(`/api/waves/${encodeURIComponent(id)}/${action}`),
-  sendDispatch: (body: DispatchRequest) => apiPost<{ ok: boolean; error?: string }>(dispatchSend, body),
   sendOrcaDispatch: (body: DispatchRequest & { orca_worktree: string; orca_focus: boolean; model?: string; effort?: string }) =>
     apiPost<{ agent: string; orca_launch: OrcaLaunch }>(dispatchSend, body),
-  sendSessionInput: (id: string, body: { data: string }) => apiPost(sessionPath(id, "input"), body),
   closeSession: (id: string) => apiPost(sessionPath(id, "close")),
   cancelSession: (id: string) => apiPost(sessionPath(id, "cancel")),
-  attachSessionArtifacts: (id: string, body: { paths: string[]; project_id?: string | null }) =>
-    apiPost(sessionPath(id, "artifacts/attach"), body),
   continueSession: (id: string, body: { prompt: string }) => apiPost(sessionPath(id, "continue"), body),
   retryCoordination: (id: string, body: { task_number?: number }) => apiPost<Coordination>(sessionPath(id, "coordination/retry"), body),
   createContinuation: (id: string, body: { prompt: string; agent: string; model: string; effort: string;
@@ -178,8 +171,7 @@ export const api = {
   replanCoordination: (id: string) => apiPost<Coordination>(sessionPath(id, "coordination/replan")),
   conversation: (id: string) => apiGet<{ turns: Turn[] }>(sessionPath(id, "conversation")),
   coordination: (id: string) => apiGet<Coordination>(sessionPath(id, "coordination")),
-  handoffSession: (id: string, body: { agent: string; summary: string; paths: string[] }) =>
+  handoffSession: (id: string, body: { agent: string; summary: string }) =>
     apiPost<Session>(sessionPath(id, "handoff"), body),
   eventsSocket: () => openSocket("/ws/events"),
-  terminalSocket: (id: string) => openSocket(`/ws/sessions/${encodeURIComponent(id)}?replay=1`),
 };

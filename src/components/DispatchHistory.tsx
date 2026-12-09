@@ -46,13 +46,8 @@ function DispatchLog({ projectId, item }: { projectId: string; item: DispatchRec
       Orca 会话 <span>{status.orca_launch.outcome.handle}</span>
     </p>}
     {status?.orca_launch?.receipt?.detail && <p className="break-words text-xs text-muted-foreground">{status.orca_launch.receipt.detail}</p>}
-    {status?.exit_code != null && <p className="text-xs text-muted-foreground">退出码 {status.exit_code}</p>}
     <h4 className="text-xs font-semibold">派单终稿</h4>
     <LogText label="派单终稿">{item.final_prompt || "暂无终稿"}</LogText>
-    {status?.output && <>
-      <h4 className="text-xs font-semibold">执行输出</h4>
-      <LogText label="执行输出">{status.output}</LogText>
-    </>}
   </div>;
 }
 

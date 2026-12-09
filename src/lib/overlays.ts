@@ -1,4 +1,4 @@
-type Definition = { title: string; kind: "sheet" | "dialog"; wide?: boolean; requires?: "overview" | "terminal" };
+type Definition = { title: string; kind: "sheet" | "dialog"; wide?: boolean; requires?: "overview" };
 
 const definitions = {
   brief: { title: "每日简报", kind: "sheet" },
@@ -10,7 +10,6 @@ const definitions = {
   create: { title: "新建事务", kind: "dialog", requires: "overview" },
   category: { title: "管理分类", kind: "dialog", requires: "overview" },
   schedule: { title: "编辑日程", kind: "dialog", requires: "overview" },
-  terminal: { title: "助手终端", kind: "dialog", wide: true, requires: "terminal" },
   setup: { title: "开始使用个人工作台", kind: "dialog", wide: true },
 } satisfies Record<string, Definition>;
 

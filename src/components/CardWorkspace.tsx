@@ -1,12 +1,11 @@
 import { useCardGraph } from "@/hooks/useCardGraph";
 import type { AttachmentCandidate } from "@/lib/apiTypes";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Activity, AlertTriangle, Check, FileText, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type, X } from "lucide-react";
 import { api } from "@/lib/api";
-import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Overview, type Project, type Session, type Wave } from "@/lib/model";
+import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Overview, type Project, type Session } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
 import { Dispatch } from "./Dispatch";
-import { WavePanel } from "./WavePanel";
 import { DispatchHistory } from "./DispatchHistory";
 import { updateDispatchDraft, useDispatchDraft } from "@/lib/dispatchDrafts";
 import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea } from "./ui/controls";
@@ -14,8 +13,6 @@ import { Dialog, Tabs } from "./ui/overlays";
 import { useToast } from "./ui/toast";
 import { Field, Notice, Status, useAction } from "./shared";
 import { DateTimeField } from "./BoardForms";
-
-const SessionTerminal = lazy(() => import("./SessionTerminal"));
 
 function uploadData(file: File) {
   if (file.size > 8 * 1024 * 1024) return Promise.reject(new Error("附件须在 8 MiB 以内。"));
@@ -46,13 +43,13 @@ const summary = [
 ] as const;
 
 interface CardWorkspaceProps {
-  card: Project; overview: Overview; sessions: Session[]; waves: Wave[]; terminal?: Session;
+  card: Project; overview: Overview; sessions: Session[];
   selectedAssistantKeys?: string[];
   openDesk: (id: string, sessionId?: string) => void;
-  openTerminal: (session: Session | undefined) => void; dispatchFirst?: boolean; pinned: boolean; pinDisabled: boolean;
+  dispatchFirst?: boolean; pinned: boolean; pinDisabled: boolean;
   onPin: (checked: boolean) => void; refresh: () => Promise<void>; refreshDispatch: () => Promise<void>; close: () => void;
 }
-export function CardWorkspace({ card, overview, sessions, waves, terminal, selectedAssistantKeys, openDesk, openTerminal, dispatchFirst, pinned, pinDisabled,
+export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys, openDesk, dispatchFirst, pinned, pinDisabled,
   onPin, refresh, refreshDispatch, close }: CardWorkspaceProps) {
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [workspaceError, setWorkspaceError] = useState("");
@@ -83,14 +80,12 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
   const deleteRemote = !!source && !source.local && !!google?.enabled && !!google.available &&
     (source.kind === "task" ? google.tasks : source.kind === "event" && google.calendar);
   const set = (key: keyof Draft, value: string) => setEdited(current => ({ ...current, [key]: value }));
-  const currentSession = terminal && (sessions.find(item => item.session_id === terminal.session_id) || terminal);
   const reloadDispatch = async () => { await Promise.all([refresh(), refreshDispatch()]); };
 
   useEffect(() => { setDraft(draftFrom(card)); }, [card]);
   useEffect(() => {
     if (dispatchFirst) setView("workspace");
   }, [dispatchFirst]);
-  useEffect(() => { if (currentSession) setView("workspace"); }, [currentSession?.session_id]);
 
   async function save(changes: Partial<Draft> = {}) {
     await waitForSave();
@@ -232,13 +227,9 @@ export function CardWorkspace({ card, overview, sessions, waves, terminal, selec
     </div>
     <Dispatch card={{ ...card, workspace_dir: values.workspace_dir }} graph={graph} selected={selected} agents={selectedAssistants}
       initialAdapters={overview.dispatch_adapters} modelConfigured={overview.model_configured} localSkills={overview.skills}
-      beforeDispatch={beforeDispatch} openTerminal={session => openDesk(card.id, session.session_id)} reload={reloadDispatch} />
+      beforeDispatch={beforeDispatch} openSession={session => openDesk(card.id, session.session_id)} reload={reloadDispatch} />
     <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => openDesk(card.id)}>打开派单工作台</Button>
     <DispatchHistory projectId={card.id} />
-    {currentSession && <><div className="flex justify-end"><Button variant="ghost" size="sm" onClick={() => openTerminal(undefined)}>收起终端</Button></div>
-      <Suspense fallback={<Notice>正在载入终端…</Notice>}><SessionTerminal key={currentSession.session_id} session={currentSession} projectId={card.id} reload={reloadDispatch} /></Suspense></>}
-    <WavePanel card={card} agents={selectedAssistants} waves={waves.filter(wave => wave.project_id === card.id)} sessions={sessions}
-      setTerminal={openTerminal} reload={reloadDispatch} beforeDispatch={beforeDispatch} selected={selected} />
       </div>}
     </Tabs>
     <Separator />

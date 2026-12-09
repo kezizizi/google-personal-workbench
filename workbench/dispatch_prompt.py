@@ -125,9 +125,7 @@ def dispatch_writeback(channel: str, pid: str, lead_agent: str, scope_meta: Opti
         if scope_meta:
             text += "\n- 仅更新本次选定步骤的状态与卡点：" + "、".join(scope_meta["node_ids"])
         return text
-    return (f"【固定格式回执模板】\n[回执｜卡片ID：{pid}｜Agent：{lead_agent}]\n"
-            "- 本次进展：<一句话结论>\n- 下一步：<更新后的动作，无则填暂无>\n"
-            "- 卡点：<具体阻塞，无则填暂无>\n- 产出正文：<关键交付说明>")
+    return ""
 
 
 def orca_coordination_prompt(lead_agent, assignments, plan_mode):

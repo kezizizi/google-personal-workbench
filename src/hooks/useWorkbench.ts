@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import type { Health } from "@/lib/apiTypes";
-import type { Overview, Session, Setup, Wave } from "@/lib/model";
+import type { Overview, Session, Setup } from "@/lib/model";
 
 export function useWorkbench() {
   const [overview, setOverview] = useState<Overview>();
   const [setup, setSetup] = useState<Setup>();
   const [health, setHealth] = useState<Health>();
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [waves, setWaves] = useState<Wave[]>([]);
   const [error, setError] = useState("");
   const [live, setLive] = useState(false);
   const [liveError, setLiveError] = useState("");
@@ -28,14 +27,14 @@ export function useWorkbench() {
   const liveRevision = useRef(0);
   const refreshDispatch = useCallback(async () => {
     const id = ++liveRevision.current;
-    const [sessionData, waveData] = await Promise.allSettled([
-      api.sessions(), api.waves(),
-    ]);
-    if (id !== liveRevision.current) return;
-    if (sessionData.status === "fulfilled") setSessions(sessionData.value.sessions);
-    if (waveData.status === "fulfilled") setWaves(waveData.value.waves);
-    setLiveError(sessionData.status === "rejected" ? sessionData.reason.message :
-      waveData.status === "rejected" ? waveData.reason.message : "");
+    try {
+      const result = await api.sessions();
+      if (id !== liveRevision.current) return;
+      setSessions(result.sessions);
+      setLiveError("");
+    } catch (error) {
+      if (id === liveRevision.current) setLiveError(error instanceof Error ? error.message : String(error));
+    }
   }, []);
   useEffect(() => {
     void refresh();
@@ -61,11 +60,7 @@ export function useWorkbench() {
     const connect = () => {
       socket = api.eventsSocket();
       socket.onopen = () => { setLive(true); read(); };
-      socket.onmessage = event => {
-        const type = JSON.parse(event.data).type;
-        if (type !== "pty_output") read();
-        if (type === "receipt" || type === "resync" || type === "artifacts_found") void refresh();
-      };
+      socket.onmessage = read;
       socket.onclose = () => {
         if (stopped) return;
         setLive(false);
@@ -82,6 +77,6 @@ export function useWorkbench() {
       clearTimeout(pending);
       socket?.close();
     };
-  }, [refresh, refreshDispatch]);
-  return { overview, setup, health, sessions, waves, error, live, liveError, refresh, refreshDispatch };
+  }, [refreshDispatch]);
+  return { overview, setup, health, sessions, error, live, liveError, refresh, refreshDispatch };
 }

@@ -105,6 +105,27 @@ def check_browser(port, artifacts):
             page.get_by_role("banner").get_by_role("button", name="返回聚焦流").click()
             expect(workspace).to_have_count(0)
 
+        old_prompt = (
+            "Draft fixture\n\n【固定格式回执模板】\n[回执｜卡片ID：FIXTURE｜Agent：Codex]\n"
+            "- 本次进展：<一句话结论>\n- 下一步：<更新后的动作，无则填暂无>\n"
+            "- 卡点：<具体阻塞，无则填暂无>\n- 产出正文：<关键交付说明>"
+        )
+        page.evaluate("""prompt => localStorage.setItem(
+            'workbench.dispatchDraft.v1.CARD-UI-19065-CALENDAR-DELETED',
+            JSON.stringify({channel: 'direct_chat', prompt})
+        )""", old_prompt)
+        page.goto(f"{base_url}/#/card/CARD-UI-19065-CALENDAR-DELETED?dispatch", wait_until="networkidle")
+        page.reload(wait_until="networkidle")
+        channels = page.get_by_role("combobox", name="派单通道")
+        expect(channels).to_have_text("卡内会话")
+        expect(page.get_by_role("textbox", name="派单提示词")).to_have_value("Draft fixture")
+        channels.click()
+        expect(page.get_by_role("option")).to_have_text(["卡内会话", "发送到 Orca"])
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("button", name="打开派单工作台")).to_be_visible()
+        expect(page.get_by_text("展开终端", exact=True)).to_have_count(0)
+        page.get_by_role("banner").get_by_role("button", name="返回聚焦流").click()
+
         # The daily brief shows exactly the five structured sections and no detail tab.
         for width, height, name in ((1440, 960, "desktop"), (390, 844, "mobile")):
             page.set_viewport_size({"width": width, "height": height})

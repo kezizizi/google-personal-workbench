@@ -28,10 +28,10 @@ function groupWorkspaces(projects: Project[], deletedCardIds: string[], sessions
   return workspaces;
 }
 
-export function DispatchDesk({ projects, deletedCardIds, sessions, agents, cardId, sessionId, open, openCard, terminal, reload }: {
+export function DispatchDesk({ projects, deletedCardIds, sessions, agents, cardId, sessionId, open, openCard, reload }: {
   projects: Project[]; deletedCardIds: string[]; sessions: Session[]; agents: Agent[]; cardId: string; sessionId: string;
   open: (cardId: string, sessionId?: string) => void;
-  openCard: (cardId: string, dispatch?: boolean) => void; terminal: (session: Session) => void; reload: () => Promise<void>;
+  openCard: (cardId: string, dispatch?: boolean) => void; reload: () => Promise<void>;
 }) {
   const [showArchive, setShowArchive] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -113,7 +113,7 @@ export function DispatchDesk({ projects, deletedCardIds, sessions, agents, cardI
           </Button>
         </footer>
       </aside>
-      {current && workspace ? <SessionChat key={current.session_id} session={current} terminal={() => terminal(current)} reload={reload}
+      {current && workspace ? <SessionChat key={current.session_id} session={current} reload={reload}
         agents={agents} openChat={session => open(workspace.id, session.session_id)} openSession={id => open(workspace.id, id)}
         readOnly={archive || !!current.replaced_by}
         stepNames={Object.fromEntries((card?.action_graph?.nodes || []).map(node => [node.id, node.text]))} />

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, BookOpen, CheckCircle2, CloudDownload, Layers, Leaf, MessagesSquare, Plus, RefreshCw, Search, Settings, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 import { CategoryIcon } from "@/lib/icons";
-import { cardStates, closedCardStates as closedStates, type Project, type Session, type Source } from "@/lib/model";
+import { cardStates, closedCardStates as closedStates, type Project, type Source } from "@/lib/model";
 import type { Overlay } from "@/lib/overlays";
 import { WorkbenchOverlays } from "@/components/WorkbenchOverlays";
 import { useWorkbench } from "@/hooks/useWorkbench";
@@ -43,7 +43,7 @@ function useLocalOrder(key: string) {
 }
 export function App() {
   const data = useWorkbench();
-  const { overview, setup, health, sessions, waves, refresh, refreshDispatch } = data;
+  const { overview, setup, health, sessions, refresh, refreshDispatch } = data;
   const [route, setRoute] = useState(readLocation);
   const [overlay, setOverlay] = useState<Overlay>();
   const [candidateMessage, setCandidateMessage] = useState("");
@@ -52,7 +52,6 @@ export function App() {
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
   const [source, setSource] = useState<Source>();
-  const [terminal, setTerminal] = useState<Session>();
   const [settingsTab, setSettingsTab] = useState("messages");
   const [storedPins, setPins] = useLocalOrder("workbench.view.pins");
   const [ordering, setOrdering] = useLocalOrder("workbench.view.schedule");
@@ -82,23 +81,13 @@ export function App() {
     setOverlay("candidates");
   }
   function openCard(id: string, dispatch = false) {
-    setTerminal(undefined);
     close();
     location.hash = `/card/${encodeURIComponent(id)}${dispatch ? "?dispatch" : ""}`;
   }
-  function home() { setTerminal(undefined); location.hash = "/"; }
+  function home() { location.hash = "/"; }
   function openDesk(id = "", sessionId = "") {
     close();
     location.hash = `/workspace${id ? `/${encodeURIComponent(id)}` : ""}${sessionId ? `/${encodeURIComponent(sessionId)}` : ""}`;
-  }
-  function openTerminal(session: Session) {
-    if (session.project_id && overview?.projects.some(item => item.id === session.project_id)) {
-      location.hash = `/card/${encodeURIComponent(session.project_id)}`;
-      setTerminal(session);
-    } else {
-      setTerminal(session);
-      setOverlay("terminal");
-    }
   }
   function openSettings(value = "messages") { setSettingsTab(value); setOverlay("settings"); }
   async function changed() { await refresh(); close(); }
@@ -222,10 +211,10 @@ export function App() {
       {overview && (route.desk ? <DispatchDesk projects={overview.projects} deletedCardIds={overview.deleted_project_ids || []} sessions={sessions}
         agents={overview.agent_catalog.filter(agent => agent.settings_key && setup?.settings.tools?.includes(agent.settings_key))}
         cardId={route.id} sessionId={route.sessionId} open={openDesk} openCard={openCard}
-        terminal={session => { setTerminal(session); setOverlay("terminal"); }} reload={refreshDispatch} />
-        : route.id ? card ? <CardWorkspace key={card.id} card={card} overview={overview} sessions={sessions} waves={waves} openDesk={openDesk}
+        reload={refreshDispatch} />
+        : route.id ? card ? <CardWorkspace key={card.id} card={card} overview={overview} sessions={sessions} openDesk={openDesk}
         selectedAssistantKeys={setup?.settings.tools}
-        terminal={terminal?.project_id === card.id ? terminal : undefined} openTerminal={setTerminal} dispatchFirst={route.dispatch}
+        dispatchFirst={route.dispatch}
         refresh={refresh} refreshDispatch={refreshDispatch} close={home} pinned={pins.includes(card.id)}
         pinDisabled={pins.length >= 3 || closedStates.includes(card.status)}
         onPin={checked => setPins(checked ? [...pins, card.id] : pins.filter(id => id !== card.id))} />
@@ -239,7 +228,7 @@ export function App() {
             activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} wasJustDragged={boardDrag.wasJustDragged} locatedSource={locatedSource} />
           {data.liveError && <Notice error>{data.liveError}</Notice>}
           <SessionBoard sessions={sessions} projects={overview.projects} agents={overview.agent_catalog} live={data.live}
-            open={openCard} terminal={openTerminal} reload={refreshDispatch} />
+            open={openCard} openSession={session => openDesk(session.project_id || "", session.session_id)} reload={refreshDispatch} />
         </aside>
         <DragOverlay active={boardDrag.active} timeZone={overview.time_zone} />
       </div>)}
@@ -263,8 +252,8 @@ export function App() {
       </Tooltip>)}
     </nav>}
     <WorkbenchOverlays overlay={overlay} setOverlay={setOverlay} close={close} overview={overview} setup={setup}
-      sessions={sessions} terminal={terminal} source={source} candidateMessage={candidateMessage} settingsTab={settingsTab}
-      createTab={createTab} category={category} driveEnabled={driveEnabled} refresh={refresh} refreshDispatch={refreshDispatch}
+      source={source} candidateMessage={candidateMessage} settingsTab={settingsTab}
+      createTab={createTab} category={category} driveEnabled={driveEnabled} refresh={refresh}
       googleAllowed={!!google?.enabled && !!google.available && setup?.settings.schedule_mode === "google"} changed={changed}
       openSettings={openSettings} openCandidates={openCandidates} openCard={openCard} schedule={schedule} openCreate={openCreate}
       setCategory={setCategory} setLocatedSource={setLocatedSource} clearSource={() => setSource(undefined)} />

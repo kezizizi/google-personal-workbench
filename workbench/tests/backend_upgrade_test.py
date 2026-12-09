@@ -76,7 +76,7 @@ class SessionCloseTests(unittest.TestCase):
         self.addCleanup(temporary.__exit__, None, None, None)
         self.workspace = self.root / "workspace"
         self.workspace.mkdir()
-        self.manager = SessionManager(self.root, idle_after=0.2, allow_test_processes=True)
+        self.manager = SessionManager(self.root, allow_test_processes=True)
         self.addCleanup(self.manager.shutdown)
 
     def test_summary_strips_ansi_box_drawing_and_repeated_hints(self):
@@ -103,29 +103,13 @@ class SessionCloseTests(unittest.TestCase):
         self.assertEqual(summary.count("esc to interrupt"), 0)
         self.assertEqual(summary.count("? for shortcuts"), 0)
 
-    def test_close_terminates_live_pty_and_hides_session(self):
-        session = self.manager.start_session(
-            "Example", self.workspace, argv=[PYTHON, "-u", "-c", "import time; time.sleep(60)"],
-        )
-        session_id = session["session_id"]
-        self.assertTrue(any(row["session_id"] == session_id for row in self.manager.list_sessions()))
-        closed = self.manager.close_session(session_id)
-        self.assertEqual(closed["state"], "closed")
-        self.assertTrue(closed["closed"])
-        self.assertFalse(any(row["session_id"] == session_id for row in self.manager.list_sessions()))
-        self.assertTrue(any(row["session_id"] == session_id
-                            for row in self.manager.list_sessions(include_closed=True)))
-        self.assertEqual(self.manager.list_sessions(states=["closed"])[0]["session_id"], session_id)
-        with self.assertRaises(RuntimeError):
-            self.manager.continue_session(session_id, "again")
 
     def start_http_server(self):
         from server import WorkbenchHandler, WorkbenchServer
         from split_patch import patch_server
-        from wave_orchestrator import WaveOrchestrator
 
         httpd = WorkbenchServer(("127.0.0.1", 0), WorkbenchHandler)
-        httpd.dispatch_runtime = self.manager, WaveOrchestrator(self.manager, self.root)
+        httpd.dispatch_runtime = self.manager
         for name, value in (("PORT", httpd.server_port), ("TEST_MODE", False)):
             patcher = patch_server(name, value)
             patcher.start()
@@ -174,24 +158,6 @@ class SessionCloseTests(unittest.TestCase):
         self.assertNotIn(session_id, [row["session_id"] for row in listing["sessions"]])
         status, listing = request("GET", "/api/sessions?include_closed=1")
         self.assertIn(session_id, [row["session_id"] for row in listing["sessions"]])
-
-    def test_multicharacter_input_submits_but_single_keystroke_stays_raw(self):
-        child = Mock(pid=None)
-        child.exit_code.return_value = None
-        child.read.side_effect = lambda size: time.sleep(0.05) or b""
-        written = []
-        child.write.side_effect = lambda data: written.append(data) or len(data)
-        with patch("session_manager.PtyProcess.spawn", return_value=child):
-            session = self.manager.start_session("Example", self.workspace, argv=[PYTHON])
-        session_id = session["session_id"]
-        self.manager.write_input(session_id, b"r")
-        self.manager.write_input(session_id, "继续执行".encode("utf-8"))
-        self.manager.write_input(session_id, b"raw text", submit=False)
-        wanted = "继续执行".encode("utf-8") + (b"\r" if os.name == "nt" else b"\n")
-        self.assertEqual(written[:3], [b"r", wanted, b"raw text"])
-        child.exit_code.return_value = 0
-        child.read.side_effect = None
-        child.read.return_value = b""
 
 
 class WechatScheduleTests(unittest.TestCase):

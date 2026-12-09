@@ -1206,21 +1206,6 @@ class ActionGraphCardInterfaceTests(unittest.TestCase):
         self.assertEqual([n["text"] for n in card["action_graph"]["nodes"]], ["新步骤"])
         self.assertEqual(card["blockers"], ["新卡点"])
 
-        from action_graph import patch_scoped_graph
-        graph = self._graph()
-        result = patch_scoped_graph(graph, blocker="补充资料", next_action="复核",
-                                    selected_ids=["N2"])
-        self.assertTrue(result["touched"])
-        self.assertEqual(result["ignored"], ["next_action"])
-        self.assertEqual(result["updated_nodes"], ["N2"])
-        nodes = {n["id"]: n for n in result["graph"]["nodes"]}
-        self.assertEqual(set(nodes), {"N1", "N2"})
-        self.assertEqual(result["graph"]["edges"],
-                         [{"id": "E1", "from": "N1", "to": "N2", "style": "arrow", "label": ""}])
-        self.assertEqual(nodes["N1"]["blocker"], "")
-        self.assertEqual(nodes["N2"]["blocker"], "等待输入；补充资料")
-
-
 
 class CardDeleteAndUnlinkTests(HandlerHarness):
     def test_unlink_source_keeps_remote_and_records_tombstone(self):
