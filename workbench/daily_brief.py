@@ -154,20 +154,23 @@ def _wechat_brief_lines(excerpt):
 
 
 def _brief_context(now):
-    active_cards = [
-        {
+    active_cards = []
+    for p in Store().list_card_contexts():
+        if p.get("status") in {"done", "archived", "deprecated"}:
+            continue
+        summary = format_graph_summary(p["action_graph"])
+        active_cards.append({
             "id": p.get("id"),
             "name": p.get("name"),
             "status": p.get("status"),
             "goal": p.get("goal", ""),
-            "next": p.get("next_actions", [])[:2],
-            "blockers": p.get("blockers", [])[:2],
-            "steps": format_graph_summary(p["action_graph"])["steps_text"],
-            "relations": format_graph_summary(p["action_graph"])["relations_text"],
-        }
-        for p in Store().list_card_contexts()
-        if p.get("status") not in {"done", "archived", "deprecated"}
-    ][:25]
+            "next": p["next_actions"][:2],
+            "blockers": p["blockers"][:2],
+            "steps": summary["steps_text"],
+            "relations": summary["relations_text"],
+        })
+        if len(active_cards) == 25:
+            break
     events, tasks_data, _ = fetch_google_data(force=True)
     events = list(events)
     tasks_data = {**tasks_data, "items": list(tasks_data.get("items", []))}

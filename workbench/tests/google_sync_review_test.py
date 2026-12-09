@@ -1111,7 +1111,7 @@ class ActionGraphFallbackTests(HandlerHarness):
         self.assertNotIn("allow_empty_graph", card["action_graph"])
 
     def test_invalid_graph_without_existing_nodes_uses_incoming_legacy_fields(self):
-        self._doc(self._card(next_actions=["旧步骤"], blockers=["旧卡点"]))
+        self._doc(self._card())
         handler, responses = self._handler()
         handler.handle_project_upsert({
             "id": "CARD-1", "action_graph": {"nodes": [{"text": " "}]},
@@ -1170,39 +1170,40 @@ class ActionGraphCardInterfaceTests(unittest.TestCase):
             "edges": [{"id": "E1", "from": "N1", "to": "N2", "style": "arrow", "label": ""}],
         }
 
-    def test_store_card_graph_keeps_projected_lists_consistent(self):
-        from action_graph import read_card_graph, store_card_graph
+    def test_store_card_graph_discards_lists_and_projects_on_read(self):
+        from action_graph import card_step_fields, read_card_graph, store_card_graph
         card = {"action_graph": self._graph(),
                 "next_actions": ["旧步骤"], "blockers": ["旧卡点"]}
         graph = read_card_graph(card)
         store_card_graph(card, graph)
-        self.assertEqual(card["next_actions"], ["继续推进"])
-        self.assertEqual(card["blockers"], ["等待输入"])
+        self.assertNotIn("next_actions", card)
+        self.assertNotIn("blockers", card)
+        self.assertEqual(card_step_fields(card), {"next_actions": ["继续推进"], "blockers": ["等待输入"]})
         self.assertIs(card["action_graph"], graph)
 
     def test_edit_explicit_clear_is_not_refilled_from_legacy_lists(self):
-        from action_graph import apply_card_graph_edit
+        from action_graph import apply_card_graph_edit, card_step_fields
         card = {"action_graph": self._graph(),
                 "next_actions": ["旧步骤"], "blockers": ["旧卡点"]}
         apply_card_graph_edit(card, {"action_graph": {"nodes": []}, "allow_empty_graph": True})
         self.assertEqual(card["action_graph"]["nodes"], [])
-        self.assertEqual((card["next_actions"], card["blockers"]), ([], []))
+        self.assertEqual(card_step_fields(card), {"next_actions": [], "blockers": []})
         self.assertNotIn("allow_empty_graph", card["action_graph"])
 
     def test_edit_unreadable_graph_prefers_existing_then_incoming_legacy(self):
-        from action_graph import apply_card_graph_edit
+        from action_graph import apply_card_graph_edit, card_step_fields
         existing = self._graph()
         card = {"action_graph": existing, "next_actions": ["旧步骤"], "blockers": ["旧卡点"]}
         apply_card_graph_edit(card, {"action_graph": {"nodes": []},
                                      "next_actions": ["新步骤"], "blockers": ["新卡点"]})
         self.assertEqual([n["id"] for n in card["action_graph"]["nodes"]], ["N1", "N2"])
-        self.assertEqual(card["next_actions"], ["继续推进"])
+        self.assertEqual(card_step_fields(card)["next_actions"], ["继续推进"])
 
         card = {"next_actions": ["旧步骤"], "blockers": ["旧卡点"]}
         apply_card_graph_edit(card, {"action_graph": {"nodes": [{"text": " "}]},
                                      "next_actions": ["新步骤"], "blockers": ["新卡点"]})
         self.assertEqual([n["text"] for n in card["action_graph"]["nodes"]], ["新步骤"])
-        self.assertEqual(card["blockers"], ["新卡点"])
+        self.assertEqual(card_step_fields(card)["blockers"], ["新卡点"])
 
 
 class CardDeleteAndUnlinkTests(HandlerHarness):

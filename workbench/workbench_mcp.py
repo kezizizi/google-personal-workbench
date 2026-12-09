@@ -92,8 +92,8 @@ def _tool_list_action_cards(args: Dict[str, Any]) -> Dict[str, Any]:
             "status": st,
             "goal": p.get("goal", ""),
             "workspace_dir": p.get("workspace_dir", ""),
-            "next_actions": p.get("next_actions", []),
-            "blockers": p.get("blockers", []),
+            "next_actions": p["next_actions"],
+            "blockers": p["blockers"],
         })
     return {"cards": cards}
 

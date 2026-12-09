@@ -31,6 +31,7 @@ from config import (
     run_cmd,
 )
 from storage import format_structured_notes
+from action_graph import card_step_fields
 from google_sync_support import _is_retryable_output, workspace_store
 import workbench_runtime
 
@@ -116,7 +117,7 @@ def sync_source_back_async(project: Dict[str, Any]) -> bool:
         project.get("background", ""),
         project.get("goal", ""),
         project.get("completed") or [],
-        project.get("blockers") or [],
+        card_step_fields(project)["blockers"],
     )
     complete_remote = bool(ls.get("complete_remote_pending"))
 

@@ -1,7 +1,7 @@
 import { useCardGraph } from "@/hooks/useCardGraph";
 import type { AttachmentCandidate } from "@/lib/apiTypes";
 import { useEffect, useRef, useState } from "react";
-import { Activity, AlertTriangle, Check, FileText, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type } from "lucide-react";
+import { Activity, Check, ClipboardCheck, FileText, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type } from "lucide-react";
 import { api } from "@/lib/api";
 import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Overview, type Project, type Session } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
@@ -24,11 +24,11 @@ function uploadData(file: File) {
 
 type Draft = {
   name: string; category: string; status: string; background: string; goal: string; completed: string;
-  blockers: string; workspace_dir: string; deadline_at: string; due_at: string; start_at: string; end_at: string; location: string;
+  completion_criteria: string; workspace_dir: string; deadline_at: string; due_at: string; start_at: string; end_at: string; location: string;
 };
 function draftFrom(card: Project): Draft {
   return { name: card.name, category: card.category, status: card.status, background: card.background || "", goal: card.goal || "",
-    completed: (card.completed || []).join("\n"), blockers: (card.blockers || []).join("\n"),
+    completed: (card.completed || []).join("\n"), completion_criteria: card.completion_criteria || "",
     workspace_dir: card.workspace_dir || "", deadline_at: card.deadline_at || "",
     due_at: card.linked_source?.due_at || "", start_at: card.linked_source?.due_at || "",
     end_at: card.linked_source?.end_at || "", location: card.linked_source?.location || "" };
@@ -36,8 +36,8 @@ function draftFrom(card: Project): Draft {
 const summary = [
   ["background", "背景", FileText],
   ["goal", "目标", Target],
+  ["completion_criteria", "完成标准", ClipboardCheck],
   ["completed", "进展", TrendingUp],
-  ["blockers", "卡点", AlertTriangle],
 ] as const;
 
 interface CardWorkspaceProps {
@@ -90,10 +90,9 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
     const delta = { ...edited, ...changes };
     if (!Object.keys(delta).length) return;
     if (delta.name !== undefined && !delta.name.trim()) throw new Error("请输入行动卡标题。");
-    const { completed, blockers, ...fields } = delta;
+    const { completed, ...fields } = delta;
     await api.saveProject({ action: "update", id: card.id, ...fields,
       ...(completed !== undefined && { completed: lines(completed) }),
-      ...(blockers !== undefined && { blockers: lines(blockers) }),
     });
     await refresh();
     setEdited(current => Object.fromEntries(Object.entries(current).filter(([key, value]) => delta[key as keyof Draft] !== value)));

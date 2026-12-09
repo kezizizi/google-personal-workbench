@@ -89,7 +89,7 @@ def _assistant_brief():
 
 def _assistant_card_detail(card):
     detail = {key: card.get(key) for key in (
-        "id", "name", "status", "background", "goal", "next_actions", "blockers", "action_graph")}
+        "id", "name", "status", "background", "goal", "completion_criteria", "next_actions", "blockers", "action_graph")}
     completed = card.get("completed")
     detail["completed"] = detail["progress"] = completed if isinstance(completed, list) else []
     return detail

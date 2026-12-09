@@ -22,8 +22,9 @@ import json
 import logging
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
+from action_graph import read_card_graph, store_card_graph
 from store_db import Database, StoreDataError, utc_stamp
 
 LOGGER = logging.getLogger("workbench.store")
@@ -75,6 +76,10 @@ def parse_legacy(state_dir: Path) -> Dict[str, Any]:
         if not isinstance(projects, dict):
             raise StoreDataError(f"{PROJECTS_FILE} 的结构不正确：应为对象")
         _records(projects.get("projects", []), f"{PROJECTS_FILE} 的卡片")
+        for card in projects.get("projects", []):
+            if "next_actions" in card or "blockers" in card:
+                # #40：下一步与卡点只存在步骤图里，旧的两个列表字段在迁移时并入步骤图。
+                store_card_graph(card, read_card_graph(card))
         if "categories" in projects and projects["categories"] is not None:
             _records(projects["categories"], f"{PROJECTS_FILE} 的分类")
         projects.setdefault("projects", [])

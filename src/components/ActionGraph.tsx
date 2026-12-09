@@ -34,13 +34,13 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
   };
   const update = (delta: Partial<Step>) => save(current => ({ ...current,
     nodes: current.nodes.map(node => node.id === active ? { ...node, ...delta } : node) }));
-  const add = (owner: Step["owner"]) => {
+  const add = () => {
     const id = crypto.randomUUID();
     save(current => {
       const last = current.nodes.at(-1);
       const nextX = last ? last.x + pitchX / .86 : 28;
       const wrap = nextX > 900;
-      const node: Step = { id, text: owner === "agent" ? "新助手步骤" : "新人工步骤", owner, status: "todo",
+      const node: Step = { id, text: "新步骤", owner: "agent", status: "todo",
         blocker: "", agents: [], x: wrap ? 28 : nextX, y: (last?.y || 28) + (wrap ? pitchY / .86 : 0), w: baseWidth };
       return { ...current, nodes: [...current.nodes, node] };
     });
@@ -221,15 +221,14 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
         <p className="flex items-center gap-2 text-xs font-medium tabular-nums text-accent-foreground"><GitBranch className="size-4" />
           {graph.nodes.length} 步 · {graph.edges.length} 条关系 · {saving ? "正在保存" : "行动步骤"}</p>
         <div className="flex flex-wrap gap-1">
-          <Button size="sm" variant="ghost" onClick={() => add("agent")}><Plus className="size-3" />助手步骤</Button>
-          <Button size="sm" variant="ghost" onClick={() => add("human")}><Plus className="size-3" />人负责步</Button>
+          <Button size="sm" variant="ghost" onClick={add}><Plus className="size-3" />新建步骤</Button>
           <Button size="sm" variant="ghost" onClick={() => select(graph.nodes.filter(node => node.owner === "agent").map(node => node.id))}>选定助手步骤</Button>
           <Button size="sm" variant="ghost" disabled={graph.nodes.length < 2} onClick={autoLayout}>自动排版</Button>
           {selected.length > 0 && <Button size="sm" onClick={dispatch}>仅派发选定步骤</Button>}
         </div>
       </header>
       {linkFrom && <Notice>选择另一个步骤建立依赖关系，或直接从步骤边缘圆点拖到目标步骤。</Notice>}
-      {!graph.nodes.length && <Notice>暂无步骤。添加助手步骤或人负责步开始编排。</Notice>}
+      {!graph.nodes.length && <Notice>暂无步骤。</Notice>}
       {!!graph.nodes.length && <div ref={canvasWrapRef}><ScrollArea className="max-h-canvas rounded-md">
         <div ref={canvasRef} className="flow-graph relative min-h-[340px] min-w-full select-none touch-pan-x" style={{ width, height }}
           onPointerDown={event => {

@@ -10,7 +10,7 @@ from typing import (
     Optional,
     Tuple,
 )
-from action_graph import normalize_action_graph, select_scoped_subgraph
+from action_graph import project_graph_to_legacy_fields, read_card_graph, select_scoped_subgraph
 from config import (
     AGENT_CAPABILITY_BRIEF,
     LOCAL_AGENTS,
@@ -215,7 +215,8 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
         core = goal or supplement or "推进该事务的下一步并形成可交付结果。"
         if goal and supplement and goal != supplement:
             core += f"\n- 补充交付要求：{supplement}"
-        graph = normalize_action_graph(project.get("action_graph"), project.get("next_actions"), project.get("blockers"))
+        graph = read_card_graph(project)
+        next_actions, active_blockers = project_graph_to_legacy_fields(graph)
         assign_lines = ["- %s \u2192 %s" % (n.get("text", ""), "\u3001".join(n.get("agents") or [])) for n in graph.get("nodes", []) if n.get("owner") == "agent" and (n.get("agents") or [])]
         if assign_lines:
             core += "\n\n" + "\n".join([
@@ -223,7 +224,7 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
                 *assign_lines,
                 "- \u4e0a\u8ff0\u6bcf\u4e00\u6b65\u53ea\u80fd\u7531\u8be5\u6b65\u5217\u51fa\u7684 Agent \u6267\u884c\uff1b\u672a\u88ab\u5217\u51fa\u7684 Agent \u4e0d\u5f97\u4ee3\u505a\u3002",
             ])
-        state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (card_status_label, calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u76ee\u6807\uff1a%s" % (project.get("goal") or "\u65e0"), "- \u5df2\u5b8c\u6210\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u5f85\u63a8\u8fdb\u4e0b\u4e00\u6b65\uff1a%s" % ("\uff1b".join(project.get("next_actions") or []) or "\u65e0"), "- \u5df2\u77e5\u5361\u70b9\uff1a%s" % ("\uff1b".join(project.get("blockers") or []) or "\u65e0")]) + workspace
+        state = "\n".join(["- \u5f53\u524d\u72b6\u6001\uff1a%s%s" % (card_status_label, calendar), "- \u80cc\u666f\uff1a%s" % (project.get("background") or "\u65e0"), "- \u76ee\u6807\uff1a%s" % (project.get("goal") or "\u65e0"), "- \u5df2\u5b8c\u6210\uff1a%s" % ("\uff1b".join(project.get("completed") or []) or "\u65e0"), "- \u5f85\u63a8\u8fdb\u4e0b\u4e00\u6b65\uff1a%s" % ("\uff1b".join(next_actions) or "\u65e0"), "- \u5df2\u77e5\u5361\u70b9\uff1a%s" % ("\uff1b".join(active_blockers) or "\u65e0")]) + workspace
     plan_banner = (
         "\n\n> ⚠️ **【执行约束：Plan 先行模式】**：先做 Plan，人工审批通过后再正式执行；在方案获批前严禁擅自修改文件、提交代码或调用任何产生实际副作用的操作。"
         if plan_mode else ""
@@ -233,8 +234,7 @@ def build_fallback_dispatch_prompt(project: Dict[str, Any], agents: List[str], l
     if local:
         facts = [("背景", project.get("background")), ("已完成", "；".join(project.get("completed") or []))]
         if not scope_meta:
-            facts.extend([("下一步", "；".join(project.get("next_actions") or [])),
-                          ("卡点", "；".join(project.get("blockers") or []))])
+            facts.extend([("下一步", "；".join(next_actions)), ("卡点", "；".join(active_blockers))])
         state = "\n".join([f"- 当前状态：{card_status_label}{calendar}",
                            *(f"- {label}：{value}" for label, value in facts if value)]) + workspace
         if matched_atts:

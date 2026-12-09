@@ -32,6 +32,7 @@ from live_server import live_server  # noqa: E402
 BASE = ""
 CSRF = ""
 PORT = 0
+CARD_FILE: Path
 
 
 def request(method: str, path: str, payload=None):
@@ -133,6 +134,53 @@ def next_ws_json(sock):
 
 
 class StoreApiTests(unittest.TestCase):
+    def test_legacy_lists_migrate_once_and_both_apis_share_the_graph(self):
+        card_id = "LEGACY-GRAPH-FIXTURE"
+        doc = json.loads(CARD_FILE.read_text(encoding="utf-8"))
+        doc["projects"].append({"id": card_id, "name": "迁移样例", "status": "in_progress",
+                                "next_actions": ["提交审核"], "blockers": ["等待材料"]})
+        CARD_FILE.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+        status, response = read("cards", f"id={card_id}")
+        self.assertEqual(status, 200, response)
+        self.assertEqual(response["item"]["next_actions"], ["提交审核"])
+        self.assertEqual(response["item"]["blockers"], ["等待材料"])
+        status, response = read("steps", f"card_id={card_id}")
+        self.assertEqual(status, 200, response)
+        step, = response["items"]
+        self.assertEqual((step["text"], step["owner"]), ("提交审核", "agent"))
+        migrated = CARD_FILE.read_bytes()
+        stored = next(card for card in json.loads(migrated)["projects"] if card["id"] == card_id)
+        self.assertEqual(stored["action_graph"]["nodes"][0]["id"], step["id"])
+        self.assertNotIn("next_actions", stored)
+        self.assertNotIn("blockers", stored)
+        self.assertEqual(read("steps", f"card_id={card_id}")[1]["items"], [step])
+        self.assertEqual(CARD_FILE.read_bytes(), migrated)
+
+        status, response = write("steps", op="update", card_id=card_id, id=step["id"],
+                                 expected_revision=step["revision"], fields={"owner": "human", "blocker": "等待确认"})
+        self.assertEqual(status, 200, response)
+        self.assertEqual(read("cards", f"id={card_id}")[1]["item"]["blockers"], ["等待确认"])
+        status, response = request("POST", "/api/projects/upsert",
+                                   {"action": "update", "id": card_id,
+                                    "next_actions": ["提交审核", "付款"], "blockers": ["等待"]})
+        self.assertEqual(status, 200, response)
+        self.assertEqual(response["project"]["blockers"], ["等待"])
+        self.assertEqual(read("cards", f"id={card_id}")[1]["item"]["next_actions"], ["提交审核", "付款"])
+        steps = read("steps", f"card_id={card_id}")[1]["items"]
+        self.assertEqual([(row["text"], row["owner"]) for row in steps],
+                         [("提交审核", "human"), ("付款", "agent")])
+        stored = next(card for card in json.loads(CARD_FILE.read_bytes())["projects"] if card["id"] == card_id)
+        self.assertNotIn("next_actions", stored)
+        self.assertNotIn("blockers", stored)
+        status, response = request("POST", "/api/projects/upsert",
+                                   {"action": "update", "id": card_id,
+                                    "action_graph": {"nodes": [], "edges": []}, "allow_empty_graph": True})
+        self.assertEqual(status, 200, response)
+        self.assertEqual(read("steps", f"card_id={card_id}")[1]["items"], [])
+        card = read("cards", f"id={card_id}")[1]["item"]
+        self.assertEqual((card["next_actions"], card["blockers"]), ([], []))
+
     def assert_activity(self, entry, *, entity, record_id, action, card_id=None, actor_kind="user"):
         self.assertEqual(entry["entity"], entity)
         self.assertEqual(entry["entity_id"], record_id)
@@ -156,12 +204,14 @@ class StoreApiTests(unittest.TestCase):
         card = self.create_card()
         self.assertEqual(card["revision"], 1)
         self.assertEqual(card["goal"], "验证 Store")
-        self.assertNotIn("next_actions", card)
+        self.assertEqual(card["next_actions"], [])
+        self.assertEqual(card["blockers"], [])
         self.assertNotIn("action_graph", card)
 
         assistant = {"kind": "assistant", "name": "Codex", "dispatch_id": "D-1", "source": "mcp"}
         status, updated = write("cards", op="update", id=card["id"], expected_revision=1,
-                                fields={"background": "新背景", "progress": ["完成第一步"]}, actor=assistant)
+                                fields={"background": "新背景", "progress": ["完成第一步"],
+                                        "completion_criteria": "验收记录已归档"}, actor=assistant)
         self.assertEqual(status, 200, updated)
         self.assertEqual(updated["item"]["revision"], 2)
         entry = updated["activity"]
@@ -181,6 +231,7 @@ class StoreApiTests(unittest.TestCase):
         status, current = read("cards", f"id={card['id']}")
         self.assertEqual(status, 200)
         self.assertEqual(current["item"]["background"], "新背景")
+        self.assertEqual(current["item"]["completion_criteria"], "验收记录已归档")
         self.assertEqual(current["item"]["revision"], 2)
 
         status, missing = write("cards", op="update", id=card["id"], fields={"goal": "x"})
@@ -449,8 +500,9 @@ class StoreApiTests(unittest.TestCase):
 
 
 def main() -> int:
-    global BASE, CSRF, PORT
-    with live_server() as (port, _data_dir, _scratch):
+    global BASE, CSRF, PORT, CARD_FILE
+    with live_server() as (port, data_dir, _scratch):
+        CARD_FILE = data_dir / "01_state" / "ACTIVE_PROJECTS.json"
         PORT = port
         BASE = f"http://127.0.0.1:{port}"
         with urllib.request.urlopen(f"{BASE}/", timeout=10) as resp:

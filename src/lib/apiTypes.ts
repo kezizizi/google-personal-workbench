@@ -166,8 +166,8 @@ export type ApiResult = { ok?: boolean; error?: string };
 export type Health = { google: { enabled: boolean }; drive: { enabled: boolean } };
 export type LocalFile = { local_path: string; filename?: string };
 
-type EditableProject = Pick<Project, "name" | "category" | "status" | "background" | "goal" | "completed" |
-  "blockers" | "workspace_dir" | "deadline_at" | "action_graph"> & {
+type EditableProject = Pick<Project, "name" | "category" | "status" | "background" | "goal" | "completion_criteria" |
+  "completed" | "workspace_dir" | "deadline_at" | "action_graph"> & {
   due_at: string; start_at: string; end_at: string; location: string; add_progress: string;
 };
 export type ProjectUpdate =

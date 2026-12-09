@@ -27,7 +27,7 @@ export interface Edge { id: string; from: string; to: string; style: string; lab
 export interface Graph { version: number; nodes: Step[]; edges: Edge[]; allow_empty_graph?: boolean }
 export interface Project {
   id: string; name: string; category: string; status: string; owners?: string[];
-  background?: string; goal?: string; completed?: string[]; blockers?: string[]; next_actions?: string[];
+  background?: string; goal?: string; completion_criteria?: string; completed?: string[]; blockers?: string[]; next_actions?: string[];
   attachments?: string[]; workspace_dir?: string; local_file_path?: string; deadline_at?: string;
   attachment_bindings?: { file_id: string; name: string }[];
   drive_conflicts?: Record<string, { google: unknown; workbench: unknown; google_missing: boolean; workbench_missing: boolean }>;
