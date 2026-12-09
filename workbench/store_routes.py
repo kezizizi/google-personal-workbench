@@ -51,6 +51,8 @@ def _read(store: Store, collection: str, query: Dict[str, Any]) -> Dict[str, Any
     card_id = _one(query, "card_id")
     if collection == "calendar-entries" and not record_id and ("start" in query or "end" in query):
         return {"items": store.list_calendar_occurrences(_one(query, "start"), _one(query, "end"))}
+    if collection == "calendar-entries" and not record_id and card_id:
+        return {"items": store.list_calendar_entries(card_id=card_id)}
     if collection in _CARD_SCOPED and not card_id:
         raise InvalidInput("缺少 card_id")
     getters = {

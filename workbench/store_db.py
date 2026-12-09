@@ -252,6 +252,10 @@ class Database:
     def load_candidates(self) -> Dict[str, Dict[str, Any]]:
         return {str(row.get("id")): row for row in self._load_rows("candidates")}
 
+    def card_exists(self, card_id: str) -> bool:
+        with self.lock:
+            return self.conn.execute("SELECT 1 FROM cards WHERE id=?", (card_id,)).fetchone() is not None
+
     def card_for_linked_item(self, item_id: str) -> Optional[str]:
         if not item_id:
             return None

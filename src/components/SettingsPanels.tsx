@@ -3,7 +3,7 @@ import type { Report, SettingsResult } from "@/lib/apiTypes";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, ChevronDown, CircleAlert, Copy, ExternalLink, Plus, Trash2, Upload } from "lucide-react";
 import { api } from "@/lib/api";
-import type { Overview, Setup } from "@/lib/model";
+import type { GoogleImportReport, Overview, Setup } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import { Badge, Button, Select, Separator, Switch, TimePicker, Tabs, useToast } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
@@ -12,6 +12,33 @@ import { AssistantAccountSettings } from "./AssistantAccounts";
 import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, ModelConnection, RoutingEditor, SkillInstaller } from "./SetupControls";
 import { aiSetupPayload, type RoutingRule } from "@/lib/setup";
 import { UpdatePanel } from "./UpdatePanel";
+
+function GoogleImportSettings({ lastReport }: { lastReport?: GoogleImportReport | null }) {
+  const action = useAction();
+  const [latest, setLatest] = useState<GoogleImportReport>();
+  const report = latest ?? lastReport;
+  return <section className="grid gap-2" aria-label="Google 一次性导入">
+    <h3 className="text-sm font-semibold">Google 一次性导入</h3>
+    <p className="text-sm text-ink-secondary">从已保存的 Google 授权读取日历与任务，导入本地工作台。</p>
+    <div className="grid gap-2" aria-live="polite">
+      {report ? <>
+        <p className="text-sm text-ink-secondary">
+          上次导入 · {new Date(report.finished_at).toLocaleString()} · {report.errors.length ? "有项目导入失败" : "已完成"}
+        </p>
+        <p className="text-sm text-ink-secondary">
+          读取 {report.calendars} 个日历、{report.task_lists} 个任务列表，新增 {report.entries} 条日程，
+          其中 {report.rules} 条保留重复规则、{report.expanded} 条为展开项，跳过 {report.skipped} 条。
+        </p>
+        {!!report.errors.length && <Notice error>{report.errors.join("；")}</Notice>}
+        {!!report.warnings.length && <Notice>{[...new Set(report.warnings)].join("；")}</Notice>}
+      </> : <p className="text-sm text-ink-muted">暂无导入记录。</p>}
+      {action.error && <Notice error>{action.error}</Notice>}
+    </div>
+    <Button className="justify-self-start" disabled={action.busy} onClick={() => void action.run(async () => {
+      setLatest(await api.retryGoogleImport());
+    })}>{action.busy ? "导入中…" : report ? "重新导入" : "导入 Google 日历与任务"}</Button>
+  </section>;
+}
 
 const tabs = [{ value: "messages", label: "消息来源" }, { value: "ai", label: "AI 与分工" },
   { value: "google", label: "Google 与同步" }, { value: "tools", label: "本机工具与技能" },
@@ -339,6 +366,8 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages", 
         <UpdatePanel />
       </>}
       {tab === "legacy" && <>
+        <GoogleImportSettings lastReport={setup?.google_import} />
+        <Separator />
         <Notice>旧数据迁移用于将旧版本工作台的个人配置、本地日程与微信规则无损导入当前数据目录，不会自动上传云端。</Notice>
         {migration ? <HumanReport data={migration} /> : <Notice>正在读取旧数据迁移预览。</Notice>}
         <Button className="justify-self-start" disabled={action.busy || !migration} onClick={() => void action.run(async () => {

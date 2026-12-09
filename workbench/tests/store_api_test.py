@@ -537,6 +537,49 @@ class StoreApiTests(unittest.TestCase):
             self.assertEqual(ctx3["attachments"], [])
             self.assertEqual(ctx3["revision"], 3)
 
+    def test_calendar_card_link_and_unlink_on_delete(self):
+        card = self.create_card("联调卡")
+        other = self.create_card("对照卡")
+        status, bad = write("calendar-entries", op="create", fields={
+            "kind": "event", "title": "无效关联", "start_at": "2031-05-08T09:00", "card_id": "CARD-MISSING"})
+        self.assertEqual(status, 400, bad)
+
+        status, created = write("calendar-entries", op="create", fields={
+            "kind": "event", "title": "项目例会", "start_at": "2031-05-08T10:00",
+            "end_at": "2031-05-08T11:00", "card_id": card["id"]})
+        self.assertEqual(status, 200, created)
+        entry = created["item"]
+        self.assertEqual((entry["card_id"], entry["card_deleted"]), (card["id"], False))
+
+        status, by_card = read("calendar-entries", f"card_id={card['id']}")
+        self.assertEqual(status, 200, by_card)
+        self.assertEqual([item["id"] for item in by_card["items"]], [entry["id"]])
+        self.assertEqual(read("calendar-entries", f"card_id={other['id']}")[1]["items"], [])
+
+        status, deleted = write("cards", op="delete", id=card["id"], expected_revision=1)
+        self.assertEqual(status, 200, deleted)
+        status, after_delete = read("calendar-entries", f"id={entry['id']}")
+        self.assertEqual(status, 200, after_delete)
+        self.assertEqual((after_delete["item"]["card_id"], after_delete["item"]["card_deleted"]), ("", True))
+
+        status, cleared = write("calendar-entries", op="update", id=entry["id"],
+                                expected_revision=after_delete["item"]["revision"],
+                                fields={"card_id": ""})
+        self.assertEqual(status, 200, cleared)
+        self.assertFalse(cleared["item"]["card_deleted"])
+
+        # Deleting via /api/projects/upsert also unlinks without deleting the entry.
+        status, relinked = write("calendar-entries", op="update", id=entry["id"],
+                                 expected_revision=cleared["item"]["revision"],
+                                 fields={"card_id": other["id"]})
+        self.assertEqual(status, 200, relinked)
+        status, upsert_del = request("POST", "/api/projects/upsert", {
+            "action": "delete", "id": other["id"], "force_local_only": True})
+        self.assertEqual(status, 200, upsert_del)
+        status, after_upsert_del = read("calendar-entries", f"id={entry['id']}")
+        self.assertEqual(status, 200, after_upsert_del)
+        self.assertEqual((after_upsert_del["item"]["card_id"], after_upsert_del["item"]["card_deleted"]), ("", True))
+
 
 def main() -> int:
     global BASE, CSRF, PORT

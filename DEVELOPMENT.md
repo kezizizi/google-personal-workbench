@@ -239,3 +239,13 @@ python workbench\tests\release_acceptance_test.py .\dist\source.zip
 ```
 
 编译包用 `build_compiled_release.ps1 -Packager PyInstaller|Nuitka`。安装、升级、回滚、更新的用户侧说明见 [RELEASE_README.md](RELEASE_README.md)。
+
+## v2 Google 一次性导入接入（#51）
+
+在 v1 绑定字段仍可读取时调用 `legacy_google_bindings(legacy_store)`。核心数据迁移完成、新 Store 可写后，在启动的数据迁移流程中调用 `run_saved_google_import(store, data_dir, progress=callback, legacy_bindings=bindings)`。这会读取已保存的授权，并把旧绑定及上次报告写入 Data Dir，供设置页重试。若新版 Store 移除了旧版读取方法，设置重试传 `legacy_bindings=()` 即可使用已保存的旧绑定。Google 授权及读取错误在报告的 `errors` 中。迁移调用方还应单独处理导入状态文件读写失败，并继续启动。
+
+独立入口为 `import_google(store, client, progress=None, *, legacy_bindings=None)`。客户端提供 `list_items(service, path, params=None)`，回调收到每个来源处理后的报告。导入使用 Store 的分类、日程与动态接口。重试从创建动态中的来源标识识别已导入的记录。OAuth 刷新向令牌端点提交授权请求，Calendar 和 Tasks 数据请求全部为 GET。
+
+复杂且无结束日期的系列从最早发生项展开，到导入日与系列开始日期中较晚的一天之后 366 天为止，报告注明截止日期。有结束的系列使用 Google 返回的全部发生项。Google Tasks API 未提供重复规则字段，任务按 API 返回的记录导入。
+
+设置页通过 `POST /api/settings/google-import` 重试，`GET /api/settings` 与 `GET /api/setup` 返回上次报告。按 ADR-0021，v2.1 删除导入器及设置入口。

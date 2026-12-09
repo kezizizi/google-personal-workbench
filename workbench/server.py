@@ -240,6 +240,8 @@ POST_ROUTES: Dict[str, PostRoute] = {
     "/api/endpoint-profiles": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_endpoint_profiles(h, body), stage="early"),
     "/api/update": PostRoute(_installation, stage="installation"),
     "/api/settings/google-preferences": PostRoute(_installation, stage="installation"),
+    "/api/settings/google-import": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_google_import(h),
+                                            test_allowed=True, state_write=True),
     "/api/mcp/bindings": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_mcp_binding_update(h, body)),
     "/api/sync/manual/preview": PostRoute(lambda h, parsed, body: SyncRoutes.handle_manual_sync_preview(h, body),
                                           test_allowed=True),

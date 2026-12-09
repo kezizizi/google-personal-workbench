@@ -342,6 +342,8 @@ def _entry_view(raw: Dict[str, Any]) -> Dict[str, Any]:
             "all_day": kind == "event" and len(start) == 10,
             "location": str(raw.get("location") or ""), "notes": str(raw.get("notes") or ""),
             "status": status if status in ENTRY_STATUSES else "open",
+            "card_id": str(raw.get("card_id") or ""),
+            "card_deleted": bool(raw.get("card_deleted")),
             "revision": _revision(raw), "updated_at": str(raw.get("updated_at") or ""),
             "recurrence": raw.get("recurrence"), "recurrence_zone": raw.get("recurrence_zone"),
             "completed_occurrence_dates": list(raw.get("completed_occurrence_dates") or [])}
@@ -576,8 +578,17 @@ class Store:
             before = _card_view(card)
             doc["projects"] = [item for item in doc["projects"] if item is not card]
             record_project_deletion(doc, card_id)
-            doc["updated_at"] = self._now()
-            entry = self._commit(projects=doc, entity="card", record_id=card_id,
+            now = self._now()
+            doc["updated_at"] = now
+            schedules = self._db.load_schedules()
+            unlinked = False
+            for item in schedules:
+                if item.get("card_id") == card_id:
+                    item["card_id"] = ""
+                    item["card_deleted"] = True
+                    item.update(revision=_revision(item) + 1, updated_at=now)
+                    unlinked = True
+            entry = self._commit(projects=doc, schedules=schedules if unlinked else None, entity="card", record_id=card_id,
                                  card_id=card_id, action="deleted", before=before, after=None, actor=actor,
                                  )
         return None, entry
@@ -839,8 +850,15 @@ class Store:
 
     # ------------------------------------------------------------ 日程
 
-    def list_calendar_entries(self) -> List[Dict[str, Any]]:
-        return [_entry_view(item) for item in self._db.load_schedules() if item.get("id")]
+    def list_calendar_entries(self, *, card_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        entries = [_entry_view(item) for item in self._db.load_schedules() if item.get("id")]
+        if card_id is not None:
+            return [entry for entry in entries if entry["card_id"] == card_id]
+        return entries
+
+    def list_card_calendar_entries(self, card_id: str) -> List[Dict[str, Any]]:
+        self.get_card(card_id)
+        return self.list_calendar_entries(card_id=card_id)
 
     def list_calendar_occurrences(self, start: str, end: str) -> List[Dict[str, Any]]:
         try:
@@ -891,14 +909,20 @@ class Store:
             raise NotFound("日程不存在")
         return _entry_view(found)
 
-    def _apply_entry_fields(self, item: Dict[str, Any], raw: Any, categories) -> None:
+    def _apply_entry_fields(self, item: Dict[str, Any], raw: Any, categories, card_exists=None) -> None:
         fields = _fields(raw, ("kind", "title", "category", "start_at", "end_at", "due_at", "location",
-                               "notes", "status", "recurrence", "occurrence_completion"))
+                               "notes", "status", "recurrence", "occurrence_completion", "card_id"))
         if "occurrence_completion" in fields:
             if len(fields) != 1:
                 raise InvalidInput("请单独更新本次完成状态")
             self._apply_occurrence_completion(item, fields["occurrence_completion"])
             return
+        if "card_id" in fields:
+            card_id = _text(fields["card_id"], "关联行动卡", limit=_SHORT_LIMIT)
+            if card_id and (card_exists is None or not card_exists(card_id)):
+                raise InvalidInput("关联的行动卡不存在")
+            item["card_id"] = card_id
+            item.pop("card_deleted", None)
         if "kind" in fields:
             item["kind"] = ENTRY_KINDS[_choice(fields["kind"], ENTRY_KINDS, "日程类型")]
         if "title" in fields:
@@ -981,7 +1005,7 @@ class Store:
             if op == "create":
                 entry_id = f"LS-{uuid.uuid4().hex[:10]}"
                 target = {"id": entry_id, "kind": "event", "created_at": now}
-                self._apply_entry_fields(target, fields, categories)
+                self._apply_entry_fields(target, fields, categories, self._db.card_exists)
                 target.update(revision=1, updated_at=now)
                 items.append(target)
                 before = None
@@ -990,13 +1014,14 @@ class Store:
                 _expect("calendar_entry", entry_id, expected_revision, target, _entry_view)
                 before = _entry_view(target)
                 if op == "update":
-                    self._apply_entry_fields(target, fields, categories)
+                    self._apply_entry_fields(target, fields, categories, self._db.card_exists)
                     target.update(revision=_revision(target) + 1, updated_at=now)
                 else:
                     items = [item for item in items if item is not target]
             after = None if op == "delete" else _entry_view(target)
+            linked_card = (after or {}).get("card_id") or (before or {}).get("card_id")                 or self._db.card_for_linked_item(entry_id)
             entry = self._commit(schedules=items, entity="calendar_entry",
-                                 record_id=entry_id, card_id=self._db.card_for_linked_item(entry_id),
+                                 record_id=entry_id, card_id=linked_card,
                                  action={"create": "created", "update": "updated", "delete": "deleted"}[op],
                                  before=before, after=after, actor=actor)
         return after, entry
@@ -1370,6 +1395,10 @@ class CardWorkspaceEdit:
 
     def remove_card(self, card_id: str, *, remember_deletion: bool) -> None:
         self.cards[:] = [card for card in self.cards if card.get("id") != card_id]
+        for entry in self.calendar_entries():
+            if entry.get("card_id") == card_id:
+                entry["card_id"] = ""
+                entry["card_deleted"] = True
         if remember_deletion:
             record_project_deletion(self._doc, card_id, now=self._store.clock())
 

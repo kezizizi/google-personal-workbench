@@ -2,10 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { Check, ChevronLeft, ChevronRight, Circle } from "lucide-react";
 import { Button, Checkbox } from "@/components/ui";
 import { api } from "@/lib/api";
+import { deadlineCardsForDay } from "@/lib/calendarCardLinks";
 import { calendarWeek, DAY_MINUTES, minuteOfDay, shiftDate, timedLayout, weekStart, type CalendarEntry } from "@/lib/calendarWeek";
 import { categoryTintToken } from "@/lib/icons";
-import { scheduleDateTime, type Category } from "@/lib/model";
+import { scheduleDateTime, type Category, type Project } from "@/lib/model";
 import { cn } from "@/lib/utils";
+import { DeadlineCardButton } from "./CalendarCardLinks";
 import { CalendarEntryDialog } from "./CalendarEntryDialog";
 import { Notice } from "./shared";
 
@@ -37,14 +39,16 @@ function EntryButton({ entry, tint, open, time, style }: {
   </Button>;
 }
 
-export function CalendarWeek({ categories, zone, revision, creating, closeCreate, locate, clearLocation }: {
+export function CalendarWeek({ categories, cards, zone, revision, creating, closeCreate, locate, clearLocation, openCard }: {
   categories: Category[];
+  cards?: Project[];
   zone?: string;
   revision: number;
   creating: boolean;
   closeCreate: () => void;
   locate: string;
   clearLocation: () => void;
+  openCard?: (id: string) => void;
 }) {
   const [clock, setClock] = useState(() => new Date());
   const now = scheduleDateTime(clock.toISOString(), zone);
@@ -178,6 +182,9 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
           </div>
           <div className="grid max-h-28 min-h-9 content-start gap-0.5 overflow-auto p-1">
             {allDay.map(entry => <EntryButton key={entry.occurrence_id || entry.id} entry={entry} tint={tints.get(entry.category)} open={openEntry} />)}
+            {deadlineCardsForDay(cards || [], day, hidden, new Set(tints.keys()), zone).map(card => (
+              <DeadlineCardButton key={`card:${card.id}`} card={card} tint={tints.get(card.category)} openCard={id => openCard?.(id)} />
+            ))}
           </div>
         </div>)}
       </div>
@@ -202,6 +209,6 @@ export function CalendarWeek({ categories, zone, revision, creating, closeCreate
     </div>}
     {(creating || editing) && <CalendarEntryDialog key={occurrence?.occurrence_id || editing?.id || "new"} entry={editing}
       occurrence={occurrence} day={days.includes(today) ? today : monday}
-      categories={categories} zone={zone} close={close} changed={() => { setReload(value => value + 1); close(); }} />}
+      categories={categories} cards={cards} zone={zone} openCard={openCard} close={close} changed={() => { setReload(value => value + 1); close(); }} />}
   </section>;
 }

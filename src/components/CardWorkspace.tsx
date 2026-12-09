@@ -5,6 +5,7 @@ import { Activity, Check, ClipboardCheck, FileText, FolderKanban, FolderOpen, Hi
 import { api } from "@/lib/api";
 import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Overview, type Project, type Session } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
+import { CardLinkedSchedules } from "./CalendarCardLinks";
 import { Dispatch } from "./Dispatch";
 import { DispatchHistory } from "./DispatchHistory";
 import { updateDispatchDraft, useDispatchDraft } from "@/lib/dispatchDrafts";
@@ -45,10 +46,11 @@ interface CardWorkspaceProps {
   selectedAssistantKeys?: string[];
   openDesk: (id: string, sessionId?: string) => void;
   dispatchFirst?: boolean; pinned: boolean; pinDisabled: boolean;
+  calendarRevision?: number; openCalendarEntry?: (entryId: string) => void;
   onPin: (checked: boolean) => void; refresh: () => Promise<void>; refreshDispatch: () => Promise<void>; close: () => void;
 }
 export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys, openDesk, dispatchFirst, pinned, pinDisabled,
-  onPin, refresh, refreshDispatch, close }: CardWorkspaceProps) {
+  calendarRevision, openCalendarEntry, onPin, refresh, refreshDispatch, close }: CardWorkspaceProps) {
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [workspaceError, setWorkspaceError] = useState("");
   const toast = useToast();
@@ -178,6 +180,8 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
     <div className="grid gap-3.5 sm:grid-cols-2">{summary.map(([key, label, Icon]) => <Field key={key} label={label} icon={<Icon className="size-3.5 text-primary/80" />}>
       <Textarea className="min-h-[152px] text-base" rows={5} value={values[key]} onChange={event => set(key, event.target.value)} />
     </Field>)}</div>
+    <CardLinkedSchedules cardId={card.id} revision={calendarRevision ?? 0} zone={overview.time_zone}
+      openEntry={entryId => openCalendarEntry?.(entryId)} />
     <Tabs value={view} onChange={setView} items={[{ value: "graph", label: "行动图" }, { value: "workspace", label: "工作区" }]}>
       {view === "graph" ? <div className="grid gap-3">
         <ActionGraph graph={graph} agents={selectedAssistants} selected={selected}
