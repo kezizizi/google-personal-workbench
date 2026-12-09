@@ -204,7 +204,7 @@ In the Built-in Runner, a Run the Lead Assistant starts inside its own Dispatch 
 _Avoid_: Sub-agent, child dispatch
 
 **Directory Lease** (目录占用):
-The claim a running Dispatch, including every assignment it starts, holds on its Execution Directory. Another Dispatch for the same directory waits until the lease is released.
+The claim a running Dispatch, including every assignment it starts, holds on its Execution Directory. Another Dispatch for the same directory is queued (Run state `queued`, with a position) and starts automatically, in order, when the lease is released. An isolated workspace (a git worktree chosen by the user at dispatch time) has its own directory and never queues.
 _Avoid_: Lock file, queue slot
 
 **Plan-first Dispatch** (先出方案):

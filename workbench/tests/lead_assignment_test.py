@@ -58,11 +58,11 @@ class AssignmentTests(unittest.TestCase):
 
     # -- 辅助
 
-    def lead(self, **kw):
+    def lead(self, directory=None, **kw):
         """一个会一直运行的主导（假助手的 slow 场景），成员为 Claude 与 Codex。"""
         kw.setdefault("team", ["Claude", "Codex"])
         kw.setdefault("lead_agent", "Claude")
-        run = self.runner.start("", "P1", str(self.work), "协调 " + SLOW, **kw)
+        run = self.runner.start("", "P1", str(directory or self.work), "协调 " + SLOW, **kw)
         eventually(lambda: "turn_started" in self.kinds(run["id"]))
         return run
 
@@ -200,7 +200,9 @@ class AssignmentTests(unittest.TestCase):
         self.stop_all(lead["id"])
 
     def test_limit_counts_each_dispatch_separately(self):
-        first, second = self.lead(), self.lead()
+        other = self.root / "other"  # 同目录的第二个派单要排队；这里要的是两个都在运行的派单
+        other.mkdir()
+        first, second = self.lead(), self.lead(other)
         for _ in range(3):
             self.assign(first["id"])
         self.assign(second["id"])  # 另一个派单有自己的名额
