@@ -69,6 +69,7 @@ POST /api/sessions/{session_id}/coordination/approve
 POST /api/sessions/{session_id}/coordination/replan
 POST /api/sessions/{session_id}/coordination/retry
 POST /api/sessions/{session_id}/handoff
+POST /api/settings/google-import
 POST /api/settings/google-preferences
 POST /api/setup/ai
 POST /api/setup/brief
