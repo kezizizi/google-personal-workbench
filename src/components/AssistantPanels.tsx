@@ -1,11 +1,10 @@
-import type { ChatHistory } from "@/lib/apiTypes";
-import { useEffect, useRef, useState } from "react";
-import { RefreshCw, Send } from "lucide-react";
+import { useEffect, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "@/lib/api";
 import type { Overview } from "@/lib/model";
-import { Badge, Button, ScrollArea, Separator, Textarea, Tabs } from "@/components/ui";
+import { Badge, Button, Textarea } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 
 const sections = ["① 今日与 48h 日程速览", "② 今日行动建议", "③ 需你拍板 / 回复", "④ 新增硬 DDL / 突发变动", "⑤ 自动执行回执"];
@@ -31,7 +30,7 @@ const markdownComponents: Components = {
   hr: () => <hr className="border-hairline" />,
 };
 
-function Markdown({ content }: { content: string }) {
+export function Markdown({ content }: { content: string }) {
   return <div className="grid gap-2 break-words text-sm leading-relaxed text-ink-secondary">
     <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{content}</ReactMarkdown>
   </div>;
@@ -70,81 +69,21 @@ export function BriefPanel({ overview, refresh }: { overview?: Overview; refresh
   </div>;
 }
 
-export function AssistantPanel() {
-  const [tab, setTab] = useState("chat");
-  const [message, setMessage] = useState("");
-  const [history, setHistory] = useState<ChatHistory>();
+/** 个人记忆：助手只能提议写入，这里是随时可手动整理的完整文本。 */
+export function MemoryPanel() {
   const [memory, setMemory] = useState<string>();
-  const [memoryNotice, setMemoryNotice] = useState("");
-  const [fallback, setFallback] = useState("");
-  const [thinking, setThinking] = useState(false);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const [notice, setNotice] = useState("");
   const action = useAction();
-  useEffect(() => { void action.run(async () => { setHistory(await api.chatHistory()); }); }, []);
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
-  }, [history?.messages.length, thinking]);
-  const openTab = (value: string) => {
-    setTab(value);
-    if (value === "memory" && memory === undefined) void action.run(async () => {
-      setMemory((await api.memory()).content);
-    });
-  };
-  const send = () => {
-    const text = message.trim();
-    if (!text || action.busy) return;
-    setFallback("");
-    setMessage("");
-    setThinking(true);
-    setHistory(current => ({ ...current, messages: [...(current?.messages || []), { role: "user", content: text }] }));
-    void action.run(async () => {
-      try {
-        const result = await api.chat({ message: text });
-        if (result.mode === "unavailable" || !result.ok) throw new Error(result.error || result.reply || "助手暂不可用。");
-        if (result.mode === "context_fallback") setFallback("当前使用上下文降级模式" + (result.fallback_reason ? ` · ${result.fallback_reason}` : ""));
-        setHistory(current => ({ ...current, messages: [...(current?.messages || []), { role: "assistant", content: result.reply }] }));
-      } finally {
-        setThinking(false);
-      }
-    });
-  };
-  return <Tabs items={[{ value: "chat", label: "对话" }, { value: "memory", label: "个人记忆" }]} value={tab} onChange={openTab}>
-    <div className="grid gap-3">
-      {action.error && <Notice error>{action.error}</Notice>}
-      {tab === "memory" ? <>
-        <Field label="个人记忆"><Textarea rows={13} value={memory || ""} disabled={memory === undefined} maxLength={16000} onChange={event => { setMemory(event.target.value); setMemoryNotice(""); }} /></Field>
-        <Button className="justify-self-start" disabled={action.busy || memory === undefined} onClick={() => void action.run(async () => {
-          await api.saveMemory({ content: memory });
-          setMemoryNotice("记忆已保存");
-        })}>保存记忆</Button>
-        {memoryNotice && <Notice>{memoryNotice}</Notice>}
-      </> : <>
-        <div className="flex items-center justify-between gap-2"><Badge tone={history?.model_label ? "success" : "neutral"}>{history?.model_label || "模型未配置"}</Badge>
-          <Button size="sm" variant="ghost" disabled={action.busy || !history?.messages.length} onClick={() => void action.run(async () => {
-            await api.clearChat();
-            setHistory(current => ({ ...current, messages: [] }));
-            setFallback("");
-          })}>清空对话</Button></div>
-        {fallback && <Notice>{fallback}</Notice>}
-        <ScrollArea className="grid max-h-scroll gap-3">
-          {!history?.messages.length && !thinking && <Notice>可以询问行动卡、日程、简报和已采集消息。</Notice>}
-          {history?.messages.slice(-30).map((row, index) => <article className="grid gap-1 rounded-md bg-secondary p-3" key={index}>
-            <span className="text-xs font-semibold text-ink-secondary">{row.role === "user" ? "你" : "助手"}</span>
-            {row.role === "assistant" ? <Markdown content={row.content} /> :
-              <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{row.content}</p>}
-          </article>)}
-          {thinking && <article className="grid gap-1 rounded-md bg-secondary p-3" aria-live="polite">
-            <span className="text-xs font-semibold text-ink-secondary">助手</span>
-            <p className="animate-pulse text-sm leading-relaxed text-ink-secondary">助手正在思考中...</p>
-          </article>}
-          <div ref={bottomRef} />
-        </ScrollArea>
-        <Separator />
-        <form className="grid gap-2" onSubmit={event => { event.preventDefault(); send(); }}>
-          <Textarea value={message} onChange={event => setMessage(event.target.value)} rows={3} maxLength={4000} aria-label="消息" placeholder="给助手发消息…" />
-          <Button type="submit" className="justify-self-end" disabled={action.busy || !message.trim()}><Send className="size-4" />发送</Button>
-        </form>
-      </>}
-    </div>
-  </Tabs>;
+  useEffect(() => { void action.run(async () => { setMemory((await api.memory()).content); }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return <div className="grid gap-3">
+    {action.error && <Notice error>{action.error}</Notice>}
+    <p className="text-xs leading-relaxed text-muted-foreground">助手发现值得记住的内容时会在命令面板里给出提议卡，你确认后才会写到这里；你也可以直接编辑。</p>
+    <Field label="个人记忆"><Textarea rows={13} value={memory || ""} disabled={memory === undefined} maxLength={16000}
+      onChange={event => { setMemory(event.target.value); setNotice(""); }} /></Field>
+    <Button className="justify-self-start" disabled={action.busy || memory === undefined} onClick={() => void action.run(async () => {
+      await api.saveMemory({ content: memory });
+      setNotice("记忆已保存");
+    })}>保存记忆</Button>
+    {notice && <Notice>{notice}</Notice>}
+  </div>;
 }

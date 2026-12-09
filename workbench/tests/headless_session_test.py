@@ -326,6 +326,26 @@ print(json.dumps({'event': 'result', 'result': result}))
             self.assertEqual(conn.getresponse().status, 400)
             launch.assert_not_called()
 
+    def test_dispatch_history_preserves_generated_and_sent_text_with_outcome(self):
+        from dispatch_history import dispatch_records
+
+        record = {"generated_prompt": "original preview", "submitted_prompt": "edited request",
+                  "brief": {"goal": "Inspect fixture"}, "recommended_agents": ["Codex"],
+                  "agents": ["Codex"], "validation": {"task_wording": "accepted"}, "selected_node_ids": ["N1"]}
+        session = self.manager.start_session(
+            "Codex", self.workspace, record["submitted_prompt"], project_id="FIXTURE",
+            argv=[PYTHON, "-c", "import sys; print(sys.stdin.read()); print('Recorded finding')"],
+            node_ids=["N1"], dispatch_record=record,
+        )
+        self.await_state(session["session_id"], "done")
+        (saved,) = dispatch_records("FIXTURE", self.manager)
+        self.assertEqual(saved["generated_prompt"], "original preview")
+        self.assertEqual(saved["final_prompt"], "edited request")
+        self.assertTrue(saved["user_edited"])
+        self.assertEqual(saved["brief"], record["brief"])
+        self.assertEqual(saved["recommended_agents"], ["Codex"])
+        self.assertIn("Recorded finding", saved["outcome"]["last_summary"])
+
 
     def test_headless_settles_without_publishing_receipts_or_scanning_artifacts(self):
         script = """

@@ -104,12 +104,14 @@ class DispatchCoordination:
             return load_json(state_file)
 
     def start(self, workspace, project_id, nodes, coordinator, assignments, prompt, request_id, isolate, *,
-              scope_context="", project_name=None, plan_mode=False, options=None):
+              scope_context="", project_name=None, plan_mode=False, options=None, dispatch_record=None):
         options = options or {}
         args = [str(workspace), project_id, nodes, coordinator, assignments, prompt, isolate,
                 scope_context, bool(plan_mode)]
         if options:
             args.append(options)
+        if dispatch_record is not None:
+            args.append(dispatch_record)
         fingerprint = hashlib.sha256(json.dumps(args, ensure_ascii=False).encode("utf-8")).hexdigest()
         with self.lock:
             try:
@@ -138,7 +140,9 @@ class DispatchCoordination:
                     coordinator, workspace, f"{protocol}\n\n{prompt}\n\n"
                     f"{json.dumps(outline, ensure_ascii=False)}", mode="headless", conversation=True,
                     project_id=project_id, node_ids=nodes, coordination_id=request_id, project_name=project_name,
-                    scope_context=scope_context, plan_mode=bool(plan_mode), **options.get(coordinator, {}),
+                    scope_context=scope_context, plan_mode=bool(plan_mode),
+                    **({"dispatch_record": dispatch_record} if dispatch_record is not None else {}),
+                    **options.get(coordinator, {}),
                 )
             except (OSError, RuntimeError, ValueError) as error:
                 job.update(state="blocked", error=str(error))

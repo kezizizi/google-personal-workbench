@@ -17,6 +17,8 @@ from agent_catalog import CHAT_AGENTS, canonical_agent_name
 from execution_directory import validate_workspace
 from session_manager import SessionManager
 from dispatch_coordination import DispatchCoordination
+from dispatch_brief import readiness
+from dispatch_history import draft_record
 from store import NotFound, Store
 from store_routes import store_runtime
 import onboarding
@@ -327,6 +329,17 @@ class DispatchRoutes:
             configured = {canonical_agent_name(key) for key in onboarding.settings().get("tools", [])}
             if conversation and agent not in configured:
                 raise ValueError("请先在设置中选中此助手")
+            record = None
+            if project and "brief" in body:
+                if readiness(project):
+                    raise ValueError("请先保存卡片目标和完成标准")
+                selected = set(node_ids)
+                nodes = [node for node in project["action_graph"]["nodes"] if not selected or node["id"] in selected]
+                record = {**draft_record(body), "submitted_prompt": text, "lead_agent": agent,
+                          "agents": [agent], "category": project.get("category", ""),
+                          "selected_node_ids": [node["id"] for node in nodes],
+                          "selected_node_texts": [node["text"] for node in nodes],
+                          "selected_skills": _dispatch_strings(body, "selected_skills")}
             if "assignments" in body:
                 rows = body["assignments"]
                 if not conversation or not project_id or not isinstance(rows, list) or not 2 <= len(rows) <= 6:
@@ -351,12 +364,15 @@ class DispatchRoutes:
                     raise ValueError("每位助手须有一项任务，编排助手须来自本次选项")
                 isolate_requested = _dispatch_flag(body, "isolate_worktree")
                 isolate = isolate_requested and _dispatch_in_git_workspace(workspace)
+                if record is not None:
+                    record["agents"] = [worker for worker, _ in assignments]
                 return 201, self.server.dispatch_coordination.start(
                     workspace, project_id, node_ids, agent, assignments, prompt,
                     _dispatch_text(body, "request_id"), isolate, scope_context=scope_context,
                     project_name=project_name,
                     plan_mode=_dispatch_flag(body, "plan_mode"),
                     options=options,
+                    **({"dispatch_record": record} if record is not None else {}),
                 )
             return 201, sessions.start_session(
                 agent, workspace, prompt,
@@ -365,6 +381,7 @@ class DispatchRoutes:
                 model=_dispatch_text(body, "model", "").strip() or None,
                 effort=_dispatch_text(body, "effort", "").strip() or None,
                 conversation=conversation, project_name=project_name, scope_context=scope_context,
+                **({"dispatch_record": record} if record is not None else {}),
             )
         if action == "coordination/retry":
             session = sessions.get_session(session_id)

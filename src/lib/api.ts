@@ -3,7 +3,7 @@ import type { Adapters, GoogleImportReport, Overview, Session, Setup, WechatSess
 import type { DetectedAgent, InstallResult } from "./setup";
 import type {
   AgentEvent, AgentRun, RunStart,
-  AiSettings, Analysis, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
+  AiSettings, Analysis, PaletteContext, AssistantProposal, ProposalAction, ProposalResult, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
   Coordination, DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
   ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
   ProjectUpdate, Report, Runs, ScheduleValues, SessionRequest,
@@ -96,7 +96,9 @@ export const api = {
   refreshBrief: (signal?: AbortSignal) => apiPost<Pick<Overview, "human_brief" | "brief_generation"> & ApiResult & { skipped?: string }>("/api/brief/refresh", undefined, signal),
   chatHistory: (signal?: AbortSignal) => apiGet<ChatHistory>("/api/llm/chat/history", signal),
   memory: (signal?: AbortSignal) => apiGet<{ content: string }>("/api/memory", signal),
-  chat: (body: { message: string }, signal?: AbortSignal) => apiPost<{ ok: boolean; mode: string; reply: string; error?: string; fallback_reason?: string }>("/api/llm/chat", body, signal),
+  chat: (body: { message: string; context?: PaletteContext }, signal?: AbortSignal) => apiPost<{ ok: boolean; mode: string; reply: string; error?: string; fallback_reason?: string; proposals: AssistantProposal[] }>("/api/llm/chat", body, signal),
+  inboxProposals: (body: { action: "apply" | "dismiss" | "defer"; items?: ProposalAction[] }, signal?: AbortSignal) =>
+    apiPost<{ results: ProposalResult[] }>("/api/inbox/proposals", body, signal),
   saveMemory: (body: { content?: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/memory", body, signal),
   clearChat: (signal?: AbortSignal) => apiPost<ApiResult>("/api/llm/chat/clear", undefined, signal),
   wechatRuns: (signal?: AbortSignal) => apiGet<Runs>("/api/wechat/collect/status?limit=10", signal),
@@ -128,7 +130,7 @@ export const api = {
   migrateLegacy: (body: { dry_run: boolean }, signal?: AbortSignal) => apiPost<Report>("/api/migration/legacy", body, signal),
   dispatchAdapters: (signal?: AbortSignal) => apiGet<Adapters>("/api/dispatch/adapters", signal),
   orcaOptions: (signal?: AbortSignal) => apiGet<OrcaOptions>("/api/dispatch/orca/options", signal),
-  generateDispatch: (body: DispatchScope & { online: boolean; selected_skills: string[] }, signal?: AbortSignal) => apiPost<GeneratedDispatch>("/api/llm/generate-prompt", body, signal),
+  generateDispatch: (body: DispatchScope & { online: boolean; selected_skills: string[]; draft_criteria?: boolean }, signal?: AbortSignal) => apiPost<GeneratedDispatch>("/api/llm/generate-prompt", body, signal),
   createSession: (body: SessionRequest, signal?: AbortSignal) => apiPost<Session>("/api/sessions", body, signal),
   linkAttachments: (body: { project_id: string; files: LocalFile[] }, signal?: AbortSignal) => apiPost<ApiResult>("/api/attachments/link-local", body, signal),
   pickFolder: (signal?: AbortSignal) => apiPost<ApiResult & { path?: string }>("/api/system/pick-folder", undefined, signal),

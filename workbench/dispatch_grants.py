@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import threading
 from dataclasses import dataclass
@@ -22,6 +23,19 @@ DEFAULT_TTL_SECONDS = 24 * 3600
 KEEP_ENDED_SECONDS = 7 * 24 * 3600
 MAX_CALLS_PER_DISPATCH = 500
 TOKEN_PREFIX = "pwg_"
+GRANT_PLACEHOLDER = "<WORKBENCH_GRANT_TOKEN>"
+_GRANT_TOKEN = re.compile(TOKEN_PREFIX + r"[A-Za-z0-9_-]{43}")
+
+
+def redact_grant_tokens(value):
+    """Remove grant secrets from structured records and CLI replies."""
+    if isinstance(value, str):
+        return _GRANT_TOKEN.sub(GRANT_PLACEHOLDER, value)
+    if isinstance(value, list):
+        return [redact_grant_tokens(item) for item in value]
+    if isinstance(value, dict):
+        return {redact_grant_tokens(key): redact_grant_tokens(item) for key, item in value.items()}
+    return value
 
 
 @dataclass(frozen=True)

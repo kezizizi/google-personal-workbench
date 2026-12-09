@@ -200,6 +200,17 @@ class RunnerTests(unittest.TestCase):
             self.assertIn(expected, kinds)
         self.assertTrue(self.runner.get(run["id"])["plan_mode"])
 
+    def test_brief_placeholder_is_swapped_for_the_turn_token_only_in_the_process(self):
+        for agent in ("Claude", "Codex"):
+            run = self.runner.start(agent, "P1", str(self.work), f"{dispatch_grants.GRANT_PLACEHOLDER} 简报正文")
+            self.settled(run["id"])
+            events = self.runner.events(run["id"])
+            echoed = next(e["text"] for e in events if e["kind"] == "message")
+            self.assertIn(dispatch_grants.TOKEN_PREFIX, echoed)
+            sent = next(e["text"] for e in events if e["kind"] == "user_message")
+            self.assertTrue(sent.startswith(dispatch_grants.GRANT_PLACEHOLDER))
+            self.assertNotIn(dispatch_grants.TOKEN_PREFIX + "x", sent)
+
     def test_plan_mode_for_claude(self):
         run = self.start("Claude", plan_mode=True)
         self.settled(run["id"])

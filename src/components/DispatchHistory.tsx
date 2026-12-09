@@ -12,6 +12,7 @@ const channelNames: Record<string, string> = {
 const dispatchStates: Record<string, string> = {
   ...sessionStates, launched: "已启动", manual: "手动派单", unknown: "未知",
   working: "运行中", blocked: "受阻", waiting: "等待输入",
+  coordinating: "编排中", awaiting_plan: "待确认方案", awaiting_review: "待验收",
 };
 
 function LogText({ label, children }: { label: string; children: ReactNode }) {
@@ -46,6 +47,14 @@ function DispatchLog({ projectId, item }: { projectId: string; item: DispatchRec
       Orca 会话 <span>{status.orca_launch.outcome.handle}</span>
     </p>}
     {status?.orca_launch?.receipt?.detail && <p className="break-words text-xs text-muted-foreground">{status.orca_launch.receipt.detail}</p>}
+    {!!item.recommended_agents?.length && <p className="text-xs text-muted-foreground">
+      建议助手 · {item.recommended_agents.join("、")}
+    </p>}
+    {item.outcome?.last_summary && <LogText label="派单结论">{item.outcome.last_summary}</LogText>}
+    {item.generated_prompt && <>
+      <h4 className="text-xs font-semibold">生成稿</h4>
+      <LogText label="派单生成稿">{item.generated_prompt}</LogText>
+    </>}
     <h4 className="text-xs font-semibold">派单终稿</h4>
     <LogText label="派单终稿">{item.final_prompt || "暂无终稿"}</LogText>
   </div>;

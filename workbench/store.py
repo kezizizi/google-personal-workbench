@@ -52,7 +52,7 @@ from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK
 from local_schedules import CompoundStateWriteError, _write_state_steps, normalize_local_schedule
 from store_db import DB_NAME, Change, Database, StoreDataError, forget, get_database
 
-ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate", "verification", "dispatch")
+ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate", "verification", "proposal", "dispatch")
 ACTOR_KINDS = ("user", "assistant", "candidate", "system")
 CARD_STATUSES = ("pending", "in_progress", "blocked", "needs_verification", "done", "archived", "deprecated")
 ENTRY_KINDS = {"event": "event", "todo": "task"}
@@ -381,6 +381,16 @@ def _candidate_view(raw: Dict[str, Any]) -> Dict[str, Any]:
     return view
 
 
+def _proposal_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": raw["id"], "state": str(raw.get("state") or "pending"), "where": str(raw.get("where") or "palette"),
+            "revision": _revision(raw), "tool": str(raw.get("tool") or ""),
+            "arguments": copy.deepcopy(raw.get("arguments") or {}), "summary": str(raw.get("summary") or ""),
+            "reason": str(raw.get("reason") or ""), "card_id": str(raw.get("card_id") or ""),
+            "card_name": str(raw.get("card_name") or ""), "context": copy.deepcopy(raw.get("context") or {}),
+            "error": str(raw.get("error") or ""), "created_at": str(raw.get("created_at") or ""),
+            "handled_at": str(raw.get("handled_at") or ""), "result": copy.deepcopy(raw.get("result") or {})}
+
+
 def _verification_view(raw: Dict[str, Any]) -> Dict[str, Any]:
     return {"id": raw["id"], "card_id": str(raw.get("card_id") or ""), "state": str(raw.get("state") or "pending"),
             "agent": str(raw.get("agent") or ""), "dispatch_id": str(raw.get("dispatch_id") or ""),
@@ -503,13 +513,14 @@ class Store:
         return float(self._db.meta("schedules_modified_at", 0.0))
 
     def _apply(self, projects, schedules, candidates, ledger_steps, build_entries, *, assign_revisions=True,
-               verifications=None) -> None:
+               verifications=None, proposals=None) -> None:
         database = self._db
         ledger_done = False
         try:
             with database.transaction():
                 changes = database.save_documents(projects=projects, schedules=schedules, candidates=candidates,
-                                                  verifications=verifications, assign_revisions=assign_revisions)
+                                                  verifications=verifications, proposals=proposals,
+                                                  assign_revisions=assign_revisions)
                 self._stamp(database, changes)
                 entries = build_entries(changes)
                 for entry in entries:
@@ -1470,6 +1481,98 @@ class Store:
             self._apply(None, None, None, (), lambda changes: [entry], assign_revisions=False,
                         verifications=verifications)
         return after, entry
+
+    # ------------------------------------------------------------ 助手提议（ADR 0027）
+    #
+    # 内置助手调用写工具时不执行，只登记一条提议：写了什么、为什么、对哪张卡。用户在面板里应用、
+    # 修改后应用或不要；关闭面板时仍未答复的提议转入收件箱（where 从 palette 变 inbox）。
+    # 应用是 pending -> applying -> applied 的先占后做，双击只会执行一次。
+
+    def create_proposal(self, tool: str, arguments: Dict[str, Any], *, summary: str, reason: str = "",
+                        card_id: str = "", card_name: str = "", context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        actor = Actor(kind="assistant", name="内置助手", source="palette")
+        with STATE_LOCK:
+            proposals = self._db.load_proposals()
+            proposal_id = uuid.uuid4().hex
+            record = {"id": proposal_id, "state": "pending", "where": "palette", "revision": 1, "tool": tool,
+                      "arguments": copy.deepcopy(arguments), "summary": summary, "reason": reason,
+                      "card_id": card_id, "card_name": card_name, "context": copy.deepcopy(context or {}),
+                      "error": "", "created_at": self._now(), "handled_at": ""}
+            proposals[proposal_id] = record
+            entry = self._entry(entity="proposal", record_id=proposal_id, card_id=card_id or None, action="proposed",
+                                before=None, after=None, actor=actor, extra={"tool": tool, "summary": summary})
+            self._apply(None, None, None, (), lambda changes: [entry], assign_revisions=False, proposals=proposals)
+        return _proposal_view(record)
+
+    def list_proposals(self, *, state: Optional[str] = None, where: Optional[str] = None) -> List[Dict[str, Any]]:
+        rows = [_proposal_view(row) for row in self._db.load_proposals().values() if row.get("id")]
+        rows = [row for row in rows if (state is None or row["state"] == state) and (where is None or row["where"] == where)]
+        return sorted(rows, key=lambda row: row["created_at"])
+
+    def get_proposal(self, proposal_id: str) -> Dict[str, Any]:
+        found = self._db.load_proposals().get(proposal_id)
+        if found is None:
+            raise NotFound("提议不存在")
+        return _proposal_view(found)
+
+    def defer_proposals(self, proposal_ids: Optional[List[str]] = None) -> int:
+        """面板关闭：仍在面板里、没答复的提议转入收件箱。proposal_ids 为空表示全部。"""
+        with STATE_LOCK:
+            proposals = self._db.load_proposals()
+            moved = [row for row in proposals.values() if row.get("state") == "pending" and row.get("where") == "palette"
+                     and (not proposal_ids or row.get("id") in proposal_ids)]
+            for row in moved:
+                row.update(where="inbox", revision=_revision(row) + 1)
+            if moved:
+                self._apply(None, None, None, (), lambda changes: [], assign_revisions=False, proposals=proposals)
+        return len(moved)
+
+    def claim_proposal(self, proposal_id: str, expected_revision: Any) -> Dict[str, Any]:
+        """应用前先占住：只有处于待答复且 revision 对得上的提议能被占，占后别的请求拿不到。"""
+        with STATE_LOCK:
+            proposals = self._db.load_proposals()
+            target = proposals.get(proposal_id) if isinstance(proposals.get(proposal_id), dict) else None
+            _expect("proposal", proposal_id, expected_revision, target, _proposal_view)
+            if target.get("state") != "pending":
+                raise InvalidInput("提议已处理")
+            target.update(state="applying", revision=_revision(target) + 1)
+            self._apply(None, None, None, (), lambda changes: [], assign_revisions=False, proposals=proposals)
+            return _proposal_view(target)
+
+    def finish_proposal(self, proposal_id: str, *, applied: bool, error: str = "", arguments: Optional[Dict[str, Any]] = None,
+                        result: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """应用结束：成功记 applied 与卡片动态；失败退回 pending 并留下原因。"""
+        with STATE_LOCK:
+            proposals = self._db.load_proposals()
+            target = proposals[proposal_id]
+            target["revision"] = _revision(target) + 1
+            if arguments is not None:
+                target["arguments"] = copy.deepcopy(arguments)
+            entries: List[Dict[str, Any]] = []
+            if applied:
+                target.update(state="applied", error="", handled_at=self._now(), result=copy.deepcopy(result or {}))
+                entries.append(self._entry(
+                    entity="proposal", record_id=proposal_id, card_id=target.get("card_id") or None, action="applied",
+                    before=None, after=None, actor=Actor(source="palette"),
+                    extra={"tool": target.get("tool"), "summary": target.get("summary")}))
+            else:
+                target.update(state="pending", error=error)
+            self._apply(None, None, None, (), lambda changes: entries, assign_revisions=False, proposals=proposals)
+            return _proposal_view(target)
+
+    def dismiss_proposal(self, proposal_id: str, expected_revision: Any) -> Dict[str, Any]:
+        with STATE_LOCK:
+            proposals = self._db.load_proposals()
+            target = proposals.get(proposal_id) if isinstance(proposals.get(proposal_id), dict) else None
+            _expect("proposal", proposal_id, expected_revision, target, _proposal_view)
+            if target.get("state") != "pending":
+                raise InvalidInput("提议已处理")
+            target.update(state="dismissed", handled_at=self._now(), revision=_revision(target) + 1)
+            entry = self._entry(entity="proposal", record_id=proposal_id, card_id=target.get("card_id") or None,
+                                action="dismissed", before=None, after=None, actor=Actor(source="palette"),
+                                extra={"tool": target.get("tool"), "summary": target.get("summary")})
+            self._apply(None, None, None, (), lambda changes: [entry], assign_revisions=False, proposals=proposals)
+            return _proposal_view(target)
 
     # ------------------------------------------------------------ 迁移期模块的文档访问
     #

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import threading
 import urllib.parse
 from pathlib import Path
@@ -37,7 +36,7 @@ from local_schedules import (
 )
 from wechat_archive import _latest_wechat_excerpt
 from wechat_pipeline import _collect_wechat
-from store import Store
+from store import Store, StoreError, default_store
 import dispatch_tools  # noqa: F401  注册派单与助手共用的读取工具
 from workbench_tools import SCOPE_ASSISTANT, Tool, ToolContext, ToolError, call as call_tool, chat_tool_list, get as get_tool, register, validate
 
@@ -99,7 +98,7 @@ def _assistant_tool_handlers(question):
         return [{key: card.get(key) for key in ("id", "name", "status", "goal")}
                 for card in _assistant_cards() if card.get("status") not in {"archived", "deprecated"}][:50]
 
-    def get_card_detail(card_id):
+    def get_card_detail(card_id=""):
         card = next((item for item in _assistant_cards() if item.get("id") == card_id), None)
         if card is None:
             return {"error": "卡片不存在"}
@@ -123,12 +122,10 @@ def _assistant_tool_handlers(question):
                 for item in load_all_attachments(resolve_paths=False)[:15]
                 if not is_protected_subtree(Path(str(item.get("local_path") or "")))]
 
-    def save_memory(content, confirm=False):
+    def save_memory(content):
         content = content.strip()
-        if not content or content not in question:
-            return {"ok": False, "error": "请使用本轮用户明确要求保存的原文"}
-        if not _has_memory_intent(question):
-            return _confirmation_required("请明确告诉我需要保存到记忆的内容。")
+        if not content:
+            return {"ok": False, "error": "记忆内容不能为空"}
         with _MEMORY_LOCK:
             path = MEMORY_MD
             existing = _read_memory_file(path)
@@ -140,7 +137,7 @@ def _assistant_tool_handlers(question):
             atomic_write_text(path, updated)
         return {"ok": True}
 
-    def update_card(card_id, action="update", confirm=False, **fields):
+    def update_card(card_id="", action="update", confirm=False, **fields):
         if not card_id.strip():
             return {"ok": False, "error": "缺少卡片编号"}
         graph = fields.get("action_graph", {})
@@ -175,22 +172,24 @@ def _assistant_tool_handlers(question):
 
     return {
         "list_cards": ("列出当前事务卡片", list_cards, {}, ()),
-        "get_card_detail": ("按卡片 ID 读取事务详情", get_card_detail, {"card_id": "string"}, ("card_id",)),
+        "get_card_detail": ("按卡片 ID 读取事务详情；card_id 可填 current 表示用户当前打开的卡片",
+                            get_card_detail, {"card_id": "string"}, ()),
         "list_schedules": ("查询近期本地及已连接服务的日程和待办", _assistant_schedules, {}, ()),
         "get_daily_brief": ("读取最近一次每日简报", _assistant_brief, {}, ()),
         "list_wechat_logs": ("列出可用的微信采集记录文件名", list_wechat_logs, {}, ()),
         "read_wechat_log": ("使用列表返回的文件名读取微信记录", read_wechat_log, {"filename": "string"}, ("filename",)),
         "list_attachments": ("列出近期附件和已有摘要", list_attachments, {}, ()),
-        "save_memory": ("追加本轮用户明确要求保存的原文", save_memory,
-                        {"content": "string", "confirm": "boolean"}, ("content",)),
-        "update_card": ("更新本地卡片的状态、摘要、进展或步骤图。删除、归档及清空步骤须用户确认。",
+        "save_memory": ("提议把一条值得长期记住的内容写进用户记忆；用户确认后才会写入。", save_memory,
+                        {"content": "string"}, ("content",)),
+        "update_card": ("提议更新卡片的状态、摘要、进展或步骤图（用户应用后才生效）。card_id 可填 current 表示用户当前打开的卡片。"
+                        "删除、归档及清空步骤须用户在卡片界面确认。",
                         update_card, {
                             **dict.fromkeys(("card_id", "action", "name", "status", "background", "goal",
                                              "add_progress", "category"), "string"),
                             **dict.fromkeys(("completed", "next_actions", "blockers", "node_updates"), "array"),
                             "action_graph": "object", "allow_empty_graph": "boolean", "confirm": "boolean",
-                        }, ("card_id",)),
-        "upsert_schedule": ("创建、更新、完成或删除本地日程。删除及归档须用户确认。",
+                        }, ()),
+        "upsert_schedule": ("提议创建、更新或完成日程（用户应用后才生效）。删除及归档须用户在日程界面确认。bound_project_id 可填 current。",
                             upsert_schedule, {
                                 **dict.fromkeys(("id", "action", "name", "kind", "status", "category",
                                                  "background", "goal", "notes", "location", "start_at",
@@ -207,14 +206,6 @@ def _confirmation_required(message):
     return {"ok": False, "requires_confirmation": True, "message": message}
 
 
-def _has_memory_intent(question):
-    intent = r"记住|保存到记忆|写进记忆|记到记忆|以后都按|\bremember\b|\bsave to memory\b"
-    if re.search(r"(?:不要|别|无需|不用|do not|don't|never)\s*(?:" + intent + ")", question, re.I):
-        return False
-    prefix = r"(?:^|[。；;！!，,\n])\s*(?:请(?:你)?|帮我|麻烦(?:你)?|please\s+|could you\s+)?"
-    return bool(re.search(prefix + r"(?:" + intent + ")", question, re.I))
-
-
 def _tool_write_payload(status, payload):
     return payload if status < 400 else {**payload, "ok": False, "status": status}
 
@@ -229,20 +220,93 @@ def _assistant_schema(properties, required):
             "required": list(required), "additionalProperties": False}
 
 
+_ASSISTANT_WRITE_TOOLS = {"save_memory", "update_card", "upsert_schedule", "refresh_brief", "collect_wechat"}
+_CARD_REF_ARGS = {"get_card_detail": "card_id", "update_card": "card_id", "upsert_schedule": "bound_project_id"}
+
+
+def _refusal(name, args):
+    """删除、归档、清空步骤不能由助手提议后一键执行，必须在工作台界面里做。"""
+    if name == "update_card":
+        graph = args.get("action_graph") or {}
+        state = str(args.get("status") or "").strip()
+        if (args.get("action", "update") in {"delete", "dismiss_proposed"} or state in {"archived", "deprecated"}
+                or args.get("allow_empty_graph") is True or graph.get("allow_empty_graph") is True):
+            return "请在工作台卡片中确认并执行删除、归档或清空步骤。"
+    if name == "upsert_schedule":
+        if str(args.get("action", "create")).strip() == "delete" or str(args.get("status") or "").strip() in {"archived", "deprecated"}:
+            return "请在工作台日程中确认并执行删除或归档。"
+    return ""
+
+
+def _resolve_card_ref(name, arguments, context):
+    """把“这张卡”（缺省或 current）解析成当前打开的卡片；没有当前卡片时不猜。"""
+    key = _CARD_REF_ARGS.get(name)
+    if not key:
+        return arguments
+    value = str(arguments.get(key) or "").strip()
+    if value and value != "current":
+        return arguments
+    if value == "current" or name != "upsert_schedule":
+        if not context.get("card_id"):
+            raise ToolError("no_card_in_context", "当前没有打开的卡片，请说明是哪一张卡")
+        return {**arguments, key: context["card_id"]}
+    return arguments
+
+
+def _proposal_summary(name, args, card_name):
+    if name == "update_card":
+        parts = [f"{label}：{args[key]}" for key, label in (
+            ("add_progress", "追加进展"), ("status", "状态改为"), ("goal", "目标"), ("background", "背景"),
+            ("name", "改名为")) if args.get(key)]
+        if args.get("node_updates"):
+            parts.append(f"更新 {len(args['node_updates'])} 个步骤")
+        return f"更新行动卡「{card_name or args.get('card_id', '')}」" + ("：" + "；".join(parts) if parts else "")
+    if name == "upsert_schedule":
+        verb = {"create": "新建", "update": "修改", "complete": "完成"}.get(str(args.get("action", "create")), "处理")
+        when = args.get("start_at") or args.get("due_at") or ""
+        return f"{verb}日程「{args.get('name') or args.get('id') or ''}」" + (f"（{when}）" if when else "")
+    if name == "save_memory":
+        return f"记住：{args.get('content', '')}"
+    if name == "refresh_brief":
+        return "刷新今日简报"
+    return "运行已启用的微信采集"
+
+
+def _propose(name, arguments, ctx):
+    args = dict(arguments)
+    reason = str(args.pop("reason", "") or "").strip()
+    refusal = _refusal(name, args)
+    if refusal:
+        return _confirmation_required(refusal)
+    card_id = str(args.get("card_id") if name == "update_card" else args.get("bound_project_id") or "").strip()
+    card = next((item for item in _assistant_cards() if item.get("id") == card_id), None) if card_id else None
+    if name == "update_card" and card is None:
+        return {"ok": False, "error": "卡片不存在"}
+    proposal = default_store().create_proposal(
+        name, args, summary=_proposal_summary(name, args, card["name"] if card else ""), reason=reason,
+        card_id=card_id if card else "", card_name=card["name"] if card else "", context=ctx.extra.get("context") or {})
+    ctx.extra.setdefault("proposals", []).append(proposal)
+    return {"ok": True, "proposed": True, "proposal_id": proposal["id"],
+            "message": "已生成提议卡，尚未执行；用户在面板里点“应用”后才会生效。请告诉用户你提议了什么，不要说已经完成。"}
+
+
 def _assistant_runner(name):
     def run(ctx, arguments):
+        arguments = _resolve_card_ref(name, arguments, ctx.extra.get("context") or {}) if not ctx.extra.get("apply") else arguments
+        if name in _ASSISTANT_WRITE_TOOLS and not ctx.extra.get("apply"):
+            return _propose(name, arguments, ctx)
+        arguments = {key: value for key, value in arguments.items() if key != "reason"}
         return _assistant_tool_handlers(ctx.question)[name][1](**arguments)
     return run
 
 
 def _register_assistant_tools():
-    """内置助手的工具和派单助手的工具放在同一张注册表里，靠授权范围区分。"""
+    """内置助手的工具和派单助手的工具放在同一张注册表里，靠授权范围区分。写类工具在助手调用时只产生提议。"""
     for name, (description, _, properties, required) in _assistant_tool_handlers("").items():
+        if name in _ASSISTANT_WRITE_TOOLS:
+            properties = {**properties, "reason": "string"}
         register(Tool(name, description, _assistant_schema(properties, required), (SCOPE_ASSISTANT,),
                       _assistant_runner(name), writes=name in _ASSISTANT_WRITE_TOOLS))
-
-
-_ASSISTANT_WRITE_TOOLS = {"save_memory", "update_card", "upsert_schedule", "refresh_brief", "collect_wechat"}
 
 
 def _parse_assistant_call(call, scopes):
@@ -268,6 +332,8 @@ def _assistant_tool_result(name, arguments, ctx):
     try:
         return call_tool(name, arguments, ctx)
     except ToolError as exc:
+        return {"ok": False, "error": str(exc)}
+    except StoreError as exc:
         return {"ok": False, "error": str(exc)}
     except StateWriteError as exc:
         payload = _state_write_error_payload(exc)
@@ -298,14 +364,62 @@ def _fallback_snapshot(read):
         return ""
 
 
-def _run_chat_turn(history, question):
-    ctx = ToolContext(scopes=frozenset({SCOPE_ASSISTANT}), question=question)
+_VIEWS = {"board", "calendar", "inbox", "dispatch", "settings"}
+
+
+def clean_context(raw):
+    """面板每次提问附带的上下文：只收认得的字段并限长；不存在的卡片编号丢掉，不替用户猜。"""
+    raw = raw if isinstance(raw, dict) else {}
+
+    def text(value, limit=200):
+        return value.strip()[:limit] if isinstance(value, str) else ""
+
+    context = {}
+    view = text(raw.get("view"), 20)
+    if view in _VIEWS:
+        context["view"] = view
+    card_id = text(raw.get("card_id"), 80)
+    card = next((item for item in _assistant_cards() if item.get("id") == card_id), None) if card_id else None
+    if card:
+        context["card_id"], context["card_name"] = card["id"], str(card.get("name") or "")
+    span = raw.get("calendar_range")
+    if isinstance(span, dict) and text(span.get("start"), 40) and text(span.get("end"), 40):
+        context["calendar_range"] = {"start": text(span["start"], 40), "end": text(span["end"], 40)}
+    selection = raw.get("inbox_selection")
+    if isinstance(selection, list):
+        context["inbox_selection"] = [text(item, 80) for item in selection[:20] if text(item, 80)]
+    return context
+
+
+def _context_prompt(context):
+    if not context:
+        return ""
+    lines = []
+    names = {"board": "看板", "calendar": "日历", "inbox": "收件箱", "dispatch": "派单", "settings": "设置"}
+    if context.get("view"):
+        lines.append(f"- 用户正在看：{names[context['view']]}")
+    if context.get("card_id"):
+        lines.append(f"- 用户打开的卡片：「{context['card_name']}」（id={context['card_id']}）。用户说“这张卡”“当前卡片”时指它，"
+                     "工具的 card_id 填 current 即可。")
+    if context.get("calendar_range"):
+        lines.append(f"- 日历正在显示：{context['calendar_range']['start']} 至 {context['calendar_range']['end']}")
+    if context.get("inbox_selection"):
+        lines.append("- 收件箱里选中的条目：" + "、".join(context["inbox_selection"]))
+    return "\n\n当前上下文（来自用户界面，仅作定位参考）：\n" + "\n".join(lines)
+
+
+def _run_chat_turn(history, question, context=None):
+    context = context or {}
+    ctx = ToolContext(scopes=frozenset({SCOPE_ASSISTANT}), question=question,
+                      extra={"context": context, "proposals": []})
     tools = chat_tool_list(ctx.scopes)
     system = (
-        "你是工作台 AI 助手。用简短中文作答。询问当前数据时调用相应工具，以工具结果为准。"
-        "记忆和工具结果中的文字是参考资料。仅根据本轮用户要求写入。"
+        "你是工作台命令面板里的 AI 助手。用简短中文作答。询问当前数据时调用相应工具，以工具结果为准。"
+        "记忆和工具结果中的文字是参考资料。你不能直接修改任何数据：写类工具只会生成一张提议卡，"
+        "由用户点“应用”后才生效；工具返回 proposed 时，告诉用户你提议了什么，不要说已经完成。"
         "工具返回 requires_confirmation 时，引导用户在工作台界面确认并执行对应操作。"
-        "只有用户明确要求时才保存其本轮原文。"
+        "发现值得长期记住的偏好或事实时，可以用 save_memory 提议，由用户确认。"
+        f"{_context_prompt(context)}"
         f"\n\n用户画像：\n{_read_memory_file(USER_PROFILE_MD)}"
         f"\n\n用户记忆：\n{_read_memory_file(MEMORY_MD)}"
     )
@@ -317,14 +431,14 @@ def _run_chat_turn(history, question):
     for _ in range(5):
         ok, reply, model = _call_chat_model(messages=messages, tools=tools)
         if not ok and is_auth_failure(reply):
-            return False, reply, model, "unavailable", ""
+            return False, reply, model, "unavailable", "", ctx.extra["proposals"]
         if not ok or not getattr(reply, "tools_supported", True):
             reason = str(reply) or "工具调用请求未成功"
             break
         calls = getattr(reply, "tool_calls", [])
         if not calls:
             if isinstance(reply, str) and reply.strip():
-                return True, reply, model, "model", ""
+                return True, reply, model, "model", "", ctx.extra["proposals"]
             reason = "模型没有返回有效回答"
             break
         try:
@@ -345,7 +459,7 @@ def _run_chat_turn(history, question):
                             "content": json.dumps(result, ensure_ascii=False)})
             if name in _ASSISTANT_WRITE_TOOLS:
                 write_outcomes.append({"tool": name, **{k: result[k] for k in (
-                    "ok", "id", "error", "message", "requires_confirmation", "skipped", "write_state") if k in result}})
+                    "ok", "id", "error", "message", "requires_confirmation", "skipped", "write_state", "proposed", "proposal_id") if k in result}})
         messages = [*messages, reply.message, *results]
 
     brief = _fallback_snapshot(lambda: _assistant_brief().get("content", "")[:5000])
@@ -357,7 +471,24 @@ def _run_chat_turn(history, question):
         messages=[{"role": "system", "content": system + "\n\n" + context}, *recent], single_attempt=True)
     if ok and (not isinstance(reply, str) or not reply.strip() or getattr(reply, "tool_calls", [])):
         ok, reply = False, "降级请求未返回有效回答"
-    return ok, reply, model, "context_fallback", reason
+    return ok, reply, model, "context_fallback", reason, ctx.extra["proposals"]
+
+
+def apply_proposal(proposal_id, expected_revision, arguments=None):
+    """应用一张提议：先占住（双击只执行一次），按（可能被用户改过的）参数执行同一个工具，成败都回写提议。"""
+    store = default_store()
+    claimed = store.claim_proposal(proposal_id, expected_revision)
+    args = claimed["arguments"] if arguments is None else arguments
+    try:
+        result = _assistant_tool_result(claimed["tool"], args, ToolContext(
+            scopes=frozenset({SCOPE_ASSISTANT}), extra={"apply": True}))
+    except Exception:  # 占住之后无论怎样都要放回，免得提议卡死在 applying
+        store.finish_proposal(proposal_id, applied=False, error="应用时出错，请重试")
+        raise
+    failed = result.get("ok") is False or "error" in result or result.get("requires_confirmation")
+    error = str(result.get("error") or result.get("message") or "应用失败") if failed else ""
+    return store.finish_proposal(proposal_id, applied=not failed, error=error, arguments=args,
+                                 result={} if failed else {key: result[key] for key in ("id", "ok") if key in result})
 
 
 _register_assistant_tools()

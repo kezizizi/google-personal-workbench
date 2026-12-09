@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import json
-import re
 import urllib.parse
+from http.server import HTTPServer
 from typing import Any, Dict
 
 from config import (
@@ -13,15 +12,13 @@ from config import (
     channel_blocked_skills,
 )
 from llm_service import (
-    build_fallback_dispatch_prompt,
     build_scoped_dispatch_context,
     call_llm_with_meta,
-    dispatch_skill_lines,
-    dispatch_writeback,
     prefilter_skills,
 )
 from dispatch_adapters import dispatch_unified, get_adapters_snapshot, read_dispatch_status
-from dispatch_history import read_dispatch_history
+from dispatch_brief import build_brief, model_fields, readiness, refine_brief, render_brief, text_suggestion
+from dispatch_history import dispatch_records, latest_step_outcomes
 from storage import (
     load_all_attachments,
     load_local_skills,
@@ -45,7 +42,8 @@ class CardDispatchRoutes:
     def handle_dispatch_history(self, parsed) -> None:
         qs = urllib.parse.parse_qs(parsed.query)
         pid = (qs.get("project_id", [""])[0] or "").strip() or None
-        self.send_json(200, {"ok": True, "items": read_dispatch_history(project_id=pid)})
+        self.send_json(200, {"ok": True, "items": dispatch_records(
+            pid, _dispatch_runtime(self.server), getattr(self.server, "dispatch_coordination", None))[:50]})
 
     def handle_dispatch_adapters(self) -> None:
         self.send_json(200, get_adapters_snapshot())
@@ -66,6 +64,23 @@ class CardDispatchRoutes:
             self.send_json(400, {"error": "project_id and dispatch_id are required"})
             return
         status, payload = read_dispatch_status(pid, dispatch_id)
+        if status == 404:
+            sessions = _dispatch_runtime(self.server)
+            try:
+                session = sessions.get_session(dispatch_id)
+            except KeyError:
+                session = {}
+            if session.get("project_id") == pid and session.get("dispatch_record"):
+                outcome = session["dispatch_record"].get("outcome") or {}
+                if session.get("coordination_id"):
+                    try:
+                        job = self.server.dispatch_coordination.get(session["coordination_id"])
+                    except KeyError:
+                        pass
+                    else:
+                        outcome = {"state": job["state"], "error": job.get("error", "")}
+                status, payload = 200, {"ok": True, "state": outcome.get("state") or session["state"],
+                                        "warning": outcome.get("error", "")}
         self.send_json(status, payload)
 
     def handle_dispatch_send(self, body) -> None:
@@ -75,7 +90,9 @@ class CardDispatchRoutes:
 
     def handle_generate_prompt(self, body: Dict[str, Any]) -> None:
         pid = body.get("project_id")
-        agents = [a for a in (body.get("agents") or []) if a in ALLOWED_AGENTS]
+        requested = body.get("agents")
+        agents = (list(dict.fromkeys(a for a in requested if isinstance(a, str) and a in ALLOWED_AGENTS))
+                  if isinstance(requested, list) else [])
         if not agents:
             self.send_json(400, {"error": "请至少选择一个 Agent"})
             return
@@ -86,24 +103,45 @@ class CardDispatchRoutes:
 
         channel = normalize_dispatch_channel(body.get("channel"))
         objective = body.get("objective") or ""
+        if not isinstance(objective, str):
+            self.send_json(400, {"error": "objective must be text"})
+            return
         blocked_skill_names = {n.lower() for n in channel_blocked_skills(channel)}
 
-        project = default_store().get_card_workspace(pid)
+        store = default_store()
+        card = store.get_card_workspace(pid)
+        project = card
         if not project:
             self.send_json(404, {"error": f"Project not found: {pid}"})
             return
 
         raw_selected_ids = body.get("selected_node_ids")
-        if raw_selected_ids is not None and not isinstance(raw_selected_ids, list):
-            self.send_json(400, {"error": "selected_node_ids must be a list"})
+        if raw_selected_ids is not None and (not isinstance(raw_selected_ids, list)
+                or any(not isinstance(item, str) or not item.strip() for item in raw_selected_ids)):
+            self.send_json(400, {"error": "selected_node_ids must be a list of non-empty strings"})
             return
-        selected_ids = [str(x).strip() for x in (raw_selected_ids or []) if str(x).strip()]
+        selected_ids = [item.strip() for item in (raw_selected_ids or [])]
         plan_mode = bool(body.get("plan_mode"))
         project, scope_meta, scope_error = build_scoped_dispatch_context(project, selected_ids)
         if scope_error:
             self.send_json(400, {"error": scope_error})
             return
         assert project is not None
+        missing = readiness(card)
+        if missing:
+            proposal, notice = "", ""
+            if body.get("draft_criteria") is True and missing == ["completion_criteria"]:
+                context = {key: card.get(key) for key in ("goal", "background", "name")}
+                context["steps"] = (scope_meta or {}).get("nodes") or (card.get("action_graph") or {}).get("nodes", [])
+                data, _, notice = model_fields(call_llm_with_meta, context, {"completion_criteria": "string"})
+                value = data.get("completion_criteria")
+                if not notice:
+                    notice = text_suggestion(value, str(context), limit=2000)
+                    if not notice:
+                        proposal = value.strip()
+            self.send_json(200, {"ok": True, "missing": missing, "completion_criteria_draft": proposal,
+                                 "notice": notice})
+            return
 
         raw_manual_skills = body.get("selected_skills", [])
         if not isinstance(raw_manual_skills, list) or any(not isinstance(name, str) for name in raw_manual_skills):
@@ -116,11 +154,6 @@ class CardDispatchRoutes:
         candidate_skills, fallback_skills = prefilter_skills(
             project, objective, all_skills, limit=14, channel=channel, scope_meta=scope_meta,
         )
-        candidate_names = {skill["name"] for skill in candidate_skills}
-
-        def skill_objects(names):
-            return [skill_by_name.get(name, {"name": name}) for name in names]
-
         fallback_names = list(dict.fromkeys([*manual_names, *(skill["name"] for skill in fallback_skills)]))
         if isinstance(body.get("workspace_dir"), str):
             project["workspace_dir"] = body["workspace_dir"].strip()
@@ -132,141 +165,49 @@ class CardDispatchRoutes:
         att_refs = [{key: attachment.get(key, "") for key in ("filename", "chat", "time", "local_path")}
                     for attachment in matched_atts]
 
-        local = channel == "local_cli"
-        installed = False  # 工具授权随派单签发，不再检测助手配置里的 MCP（ADR 0023）
-        fallback = build_fallback_dispatch_prompt(
-            project, agents, lead_agent, objective, att_refs, skill_objects(fallback_names), channel,
-            scope_meta=scope_meta, plan_mode=plan_mode, mcp_installed=installed,
+        nodes = scope_meta["nodes"] if scope_meta else card["action_graph"]["nodes"]
+        if not scope_meta:
+            _, full_scope, _ = build_scoped_dispatch_context(card, [node["id"] for node in nodes])
+        else:
+            full_scope = scope_meta
+        scope = {**(full_scope or {"node_ids": [], "nodes": [], "edges": [], "relations_text": ""}),
+                 "selected": bool(scope_meta)}
+        preferences = onboarding.dispatch_routing_preferences(
+            agents, str(body.get("task_type") or ""), bool(scope_meta),
         )
-        nodes = (scope_meta or {}).get("nodes") or (project.get("action_graph") or {}).get("nodes") or []
-        local_assignments = {}
-        if len(agents) > 1:
-            for agent in agents:
-                owned = [node["text"] for node in nodes if node.get("text")
-                         and any(canonical_agent_name(name) == agent for name in node.get("agents") or [])]
-                local_assignments[agent] = ("负责以下选定步骤：" + "；".join(owned)) if owned else (
-                    f"从分工角度核对本次任务的结果与缺漏，并交给 {lead_agent} 汇总。"
-                    if agent != lead_agent else "协调执行、验收各项交付并汇总结果。"
-                )
-
-        online = body.get("local") is not True and body.get("online") is True
-        prompt, selected_skills, assignments = fallback, fallback_names, local_assignments
-        model_used, notice = "", ""
-        if online:
-            preferences = onboarding.dispatch_routing_preferences(agents, str(body.get("task_type") or ""), bool(scope_meta))
-            catalog = [{"name": skill["name"], "description": skill["description"][:180]}
-                       for skill in candidate_skills]
-            structure = (
-                "正文仅写「一、核心目标」和「二、必要背景与资料」，包含必要的工作区与附件路径。"
-                if local else
-                "保留「一、核心目标」「二、事务当前状态与背景」「三、工作要求与执行权限」「五、参考原件与附件路径」。"
-                "写成自包含任务包，列出附件与路径。对外发送、付款、正式提交须经用户确认。"
+        excerpts = list(dict.fromkeys(entry["evidence"] for entry in store.list_activity(card_id=pid)
+                                     if entry.get("evidence")))
+        server = getattr(self, "server", None)
+        sessions = _dispatch_runtime(server) if isinstance(server, HTTPServer) else None
+        history = latest_step_outcomes(
+            dispatch_records(pid, sessions, getattr(server, "dispatch_coordination", None)),
+            scope["node_ids"], store.list_verifications(card_id=pid),
+        )
+        enabled = {canonical_agent_name(name) for name in onboarding.settings().get("tools", [])}
+        brief = build_brief({**project, "goal": card["goal"], "completion_criteria": card["completion_criteria"]},
+                            scope, agents, lead_agent, objective, att_refs, fallback_names, channel, plan_mode,
+                            preferences, excerpts, history, enabled)
+        model_used, validation, notice = "", {}, ""
+        if body.get("local") is not True and body.get("online") is True:
+            selected = set(scope["node_ids"])
+            outside_scope = [node for node in card["action_graph"]["nodes"] if node["id"] not in selected]
+            model_used, validation, notice = refine_brief(
+                brief, call_llm_with_meta, candidate_skills, manual_names, outside_scope,
             )
-            if local:
-                context = fallback.split("\n\n三、关联 Skills", 1)[0]
-            else:
-                before_skills, _, rest = fallback.partition("\n\n四、关联 Skills")
-                _, _, attachments = rest.partition("\n\n五、参考原件与附件路径")
-                context = before_skills + "\n\n五、参考原件与附件路径" + attachments
-            meta_prompt = f"""你是个人工作台任务编排助手。仅输出 JSON 对象，包含 prompt（可直接发给助手的任务正文）与 selected_skills（Skill 名称数组）。
-{structure}
-沿用下方任务草案的标题、真实路径与范围边界。只围绕本次目标组织任务，保留附件名称、来源及已有路径；不得编造。
-结合具体任务有机融合已选助手的分工偏好，严禁直接复制或原样搬运偏好原文，也不要单独堆砌「分工偏好」板块。
-从候选中选择 0～4 个确实相关的 Skill，允许为空。手选 Skill 由工作台优先加入。
-关联 Skills 及卡内权限边界由工作台补齐。正文不重复这些内容，也不要编写 MCP 工具说明或群聊唤醒流程。
-选定助手：{json.dumps(agents, ensure_ascii=False)}。主导助手：{lead_agent}。
-任务草案：
-{context}
-
-本次相关分工依据：
-{json.dumps(preferences, ensure_ascii=False)}
-
-手选 Skills：
-{json.dumps(manual_names, ensure_ascii=False)}
-
-候选 Skills：
-{json.dumps(catalog, ensure_ascii=False)}"""
-            if len(agents) > 1:
-                meta_prompt += ("\n另外返回 assignments 数组，每位已选助手一项（agent 和 task），"
-                                "写清任务与交付物，沿用已选步骤的负责人。")
-            ok, output, provider = call_llm_with_meta(meta_prompt, timeout=None, single_attempt=True)
-            if ok:
-                cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", output.strip(), flags=re.MULTILINE).strip()
-                try:
-                    obj = json.loads(cleaned)
-                except ValueError:
-                    obj = None
-                rendered = obj.get("prompt") if isinstance(obj, dict) else None
-                rendered = rendered if isinstance(rendered, str) else ""
-                auto = obj.get("selected_skills") if isinstance(obj, dict) else None
-                if isinstance(auto, list):
-                    selected_skills = list(dict.fromkeys([*manual_names, *[
-                        name for name in auto[:4] if isinstance(name, str) and name in candidate_names
-                    ]]))
-                normalized = rendered.replace("\\", "/")
-                required_paths = [project.get("workspace_dir"), *(att["local_path"] for att in att_refs)]
-                # Match section headings and boilerplate at line boundaries so task prose can
-                # mention the same terms without invalidating otherwise usable model output.
-                duplicate_sections = re.search(
-                    r"^[ \t]*(?=#{1,6}[ \t]+|(?:\*\*)?[一二三四五六七八九十]+、)"
-                    r"(?:#{1,6}[ \t]+)?(?:\*\*)?(?:[一二三四五六七八九十]+、[ \t]*)?"
-                    r"(?:建议)?关联 Skills(?:\*\*)?[：:]?[ \t]*$"
-                    r"|^[ \t]*(?:[-*>][ \t]+)?(?:\[回执｜卡片ID：|面向本机 Agent 聊天框"
-                    r"|不得出现群聊\s*@\s*唤醒流程|(?:完成后(?:优先)?通过)?工作台 MCP.*回写)",
-                    rendered, re.I | re.M,
-                )
-                if ("固定格式回执模板" not in rendered and "一、" in rendered and "二、" in rendered
-                        and (local or "五、参考原件与附件路径" in rendered)
-                        and not duplicate_sections
-                        and (not scope_meta or all(node["text"].replace("\\", "/") in normalized for node in nodes))
-                        and all(path.replace("\\", "/") in normalized for path in required_paths if path)):
-                    prompt = rendered.strip()
-                    if plan_mode and "人工审批通过后再正式执行" not in prompt:
-                        banner = fallback.split("\n\n")[1]
-                        prompt = banner + "\n\n" + prompt
-                    skill_block = "关联 Skills\n" + dispatch_skill_lines(skill_objects(selected_skills))
-                    writeback = dispatch_writeback(channel, pid, lead_agent, scope_meta, installed)
-                    if local:
-                        permission = "四、权限边界\n- 对外发送、付款、正式提交须先经用户确认。"
-                        prompt = "\n\n".join(filter(None, [prompt, "三、" + skill_block, permission, writeback]))
-                    else:
-                        prompt = prompt.replace("五、参考原件与附件路径",
-                                                "四、" + skill_block + "\n\n五、参考原件与附件路径", 1)
-                        if writeback:
-                            prompt += "\n\n" + writeback
-                    model_used = provider or "LLM"
-                    if isinstance(obj.get("assignments"), list):
-                        assignments = dict(local_assignments)
-                        for row in obj["assignments"]:
-                            if (isinstance(row, dict) and row.get("agent") in agents
-                                    and isinstance(row.get("task"), str) and row["task"].strip()):
-                                assignments[row["agent"]] = row["task"].strip()[:8000]
-                else:
-                    notice = "模型结果缺少必要的任务结构或资料，已使用可编辑的本地模板。"
-                    prompt = build_fallback_dispatch_prompt(
-                        project, agents, lead_agent, objective, att_refs, skill_objects(selected_skills), channel,
-                        scope_meta=scope_meta, plan_mode=plan_mode, mcp_installed=installed,
-                    )
-            else:
-                from wechat_diagnostics import redact_error
-
-                reason = redact_error(output)
-                notice = f"已使用可编辑的本地模板。模型返回：{reason}" if reason else "主力模型暂不可用，已使用可编辑的本地模板。"
-
-        if channel == "orca":
-            from llm_service import orca_coordination_prompt
-
-            prompt += "\n\n" + orca_coordination_prompt(lead_agent, assignments, plan_mode)
-            selected_skills = list(dict.fromkeys([*selected_skills, "orchestration"]))
-
+        fields = brief["fields"]
+        if channel == "orca" and brief["template"] == "lead" and "orchestration" not in fields["selected_skills"]:
+            fields["selected_skills"].append("orchestration")
+        prompt = render_brief(brief, skill_by_name)
         self.send_json(200, {
             "ok": True,
             "mode": "gemini_cli" if model_used else "fallback",
             "model_used": model_used,
-            "matched_skills": selected_skills,
+            "matched_skills": fields["selected_skills"],
             "matched_attachments": att_refs,
             "prompt": prompt,
-            "assignments": assignments,
+            "brief": brief,
+            "validation": validation,
+            "assignments": fields["assignments"],
             "plan_mode": plan_mode,
             "scoped": bool(scope_meta),
             "scoped_node_ids": scope_meta["node_ids"] if scope_meta else [],

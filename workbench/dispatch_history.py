@@ -6,17 +6,19 @@ import threading
 from typing import Any, Dict, List, Optional
 
 from config import DISPATCH_LOGS_DIR, workbench_now
+from dispatch_grants import redact_grant_tokens
 import workbench_runtime
 
 _DISPATCH_LOG_LOCK = threading.Lock()
 
 
 def record_dispatch_history(entry: Dict[str, Any]) -> Dict[str, Any]:
+    entry = redact_grant_tokens(entry)
     DISPATCH_LOGS_DIR.mkdir(parents=True, exist_ok=True)
     now = workbench_now()
-    gen_p = str(entry.get("generated_prompt") or "").strip()
-    fin_p = str(entry.get("final_prompt") or "").strip()
-    user_edited = bool(gen_p and fin_p and gen_p != fin_p)
+    gen_p = str(entry.get("generated_prompt") or "")
+    fin_p = str(entry.get("final_prompt") or "")
+    user_edited = bool(gen_p and gen_p != entry.get("submitted_prompt", fin_p))
     rec = {
         "id": entry.get("id") or f"DSP-{int(workbench_runtime.clock().time() * 1000) % 10000000}",
         "timestamp": entry.get("timestamp") or now.isoformat(timespec="seconds"),
@@ -35,11 +37,19 @@ def record_dispatch_history(entry: Dict[str, Any]) -> Dict[str, Any]:
         "selected_node_texts": list(entry.get("selected_node_texts") or []),
         "generated_prompt": gen_p,
         "final_prompt": fin_p,
+        "submitted_prompt": entry.get("submitted_prompt", fin_p),
         "user_edited": user_edited,
         "source": str(entry.get("source") or "workbench").strip(),
+        "brief": entry.get("brief") or {},
+        "validation": entry.get("validation") or {},
+        "recommended_agents": entry.get("recommended_agents") or [],
+        "outcome": entry.get("outcome"),
     }
     if rec["channel"] == "orca":
         rec["orca"] = entry.get("orca") or {}
+        transport = entry.get("transport_prompt")
+        if transport and transport != fin_p:
+            rec["transport_prompt"] = transport
 
     with _DISPATCH_LOG_LOCK:
         destination = DISPATCH_LOGS_DIR
@@ -79,3 +89,64 @@ def read_dispatch_history(project_id: Optional[str] = None, limit: Optional[int]
                 rows.append(obj)
     rows = sorted(reversed(rows), key=lambda row: str(row.get("timestamp") or ""), reverse=True)
     return rows[:limit]
+
+
+def draft_record(body):
+    """Read the preview retained by the card workspace, including generated text."""
+    brief = body.get("brief")
+    brief = brief if isinstance(brief, dict) else {}
+    validation = body.get("validation")
+    generated = body.get("generated_prompt")
+    return redact_grant_tokens({
+        "brief": brief,
+        "validation": validation if isinstance(validation, dict) else {},
+        "recommended_agents": brief.get("recommended_agents") or [],
+        "generated_prompt": generated if isinstance(generated, str) else "",
+    })
+
+
+def dispatch_records(project_id, sessions, coordination=None):
+    from session_manager import SETTLED_STATES
+
+    rows = read_dispatch_history(project_id=project_id, limit=None)
+    if sessions is not None:
+        for session in sessions.list_sessions(include_closed=True):
+            if (not project_id or session.get("project_id") == project_id) and session.get("dispatch_record"):
+                record = session["dispatch_record"]
+                outcome = record.get("outcome")
+                if outcome is None and session["state"] in SETTLED_STATES:
+                    outcome = {key: session.get(key, "") for key in ("state", "last_summary", "error")}
+                if coordination is not None and session.get("coordination_id"):
+                    try:
+                        job = coordination.get(session["coordination_id"])
+                    except KeyError:
+                        job = None
+                    if job:
+                        outcome = {"state": job["state"], "last_summary": job.get("summary", ""),
+                                   "error": job.get("error", "")}
+                rows.append({**record, "id": session["session_id"], "timestamp": session["created_at"],
+                             "channel": "local_cli", "workspace_dir": session["workspace_dir"],
+                             "project_id": session["project_id"], "project_name": session.get("project_name"),
+                             "user_edited": record["generated_prompt"] != record.get("submitted_prompt"),
+                             "outcome": outcome})
+    return sorted(rows, key=lambda row: str(row.get("timestamp") or ""), reverse=True)
+
+
+def latest_step_outcomes(rows, node_ids, verifications):
+    results = []
+    for node_id in node_ids:
+        previous = next((row for row in rows if node_id in row.get("selected_node_ids", [])
+                         and (row.get("outcome") or {}).get("state") in
+                         {"done", "failed", "interrupted", "closed", "cancelled", "blocked", "awaiting_review"}), None)
+        if previous:
+            outcome = previous["outcome"]
+            reports = [item for item in verifications if previous["id"] in (item["session_id"], item["dispatch_id"])
+                       and item["state"] != "returned"]
+            blockers = [step["blocker"] for item in reports for step in item["changes"].get("steps", [])
+                        if step["id"] == node_id and step.get("blocker")]
+            failures = [row["outcome"].get("error") for row in rows
+                        if node_id in row.get("selected_node_ids", []) and (row.get("outcome") or {}).get("error")]
+            results.append({"step_id": node_id, "dispatch_id": previous["id"], "state": outcome["state"],
+                            "summary": outcome.get("last_summary", ""), "blocker": "；".join(dict.fromkeys(blockers)),
+                            "previous_error": failures[0] if failures else ""})
+    return results

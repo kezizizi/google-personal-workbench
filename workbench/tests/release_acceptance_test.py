@@ -397,7 +397,8 @@ def run(artifact):
             request(selected, "/api/setup/ai", {"selected": ["DeepSeek"],
                     "routing": {"organize": {"agent": "DeepSeek", "model": "local-fixture"}}})
             request(selected, "/api/projects/upsert", {"action": "create", "id": "ONBOARDING-SAMPLE",
-                    "name": "Portable fixture", "deadline_at": "2030-01-01"})
+                    "name": "Portable fixture", "deadline_at": "2030-01-01",
+                    "goal": "Review fixture", "completion_criteria": "Record findings"})
             generated = request(selected, "/api/llm/generate-prompt", {
                 "project_id": "ONBOARDING-SAMPLE", "agents": ["Codex"], "local": True, "channel": "orca",
             })

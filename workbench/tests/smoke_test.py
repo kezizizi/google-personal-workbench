@@ -90,7 +90,7 @@ def main() -> int:
         materialize_graph_from_legacy, project_graph_to_legacy_fields,
         reconcile_legacy_updates_into_graph,
     )
-    from llm_service import build_scoped_dispatch_context, build_fallback_dispatch_prompt
+    from llm_service import build_scoped_dispatch_context
     migrated = materialize_graph_from_legacy(["prepare alpha", "review beta"], ["missing alpha data"])
     assert len(migrated["nodes"]) == 2 and migrated["edges"][0]["to"] == "n_2"
     assert migrated["nodes"][0]["blocker"] == "missing alpha data"
@@ -107,10 +107,10 @@ def main() -> int:
         {"id": "E12", "from": "N1", "to": "N2", "style": "arrow", "label": "\u524d\u7f6e"}, {"id": "E23", "from": "N2", "to": "N3", "style": "dashed"}]}}
     scoped, scope_meta, scope_error = build_scoped_dispatch_context(scope_project, ["N1"])
     assert not scope_error and "goal" not in scoped and "write beta report" not in json.dumps(scoped)
-    fallback_scoped = build_fallback_dispatch_prompt(scoped, ["Antigravity"], "Antigravity", "", [], [], "local_cli", scope_meta)
     for forbidden in ("write beta report", "pending beta review", "send final to Alex", "WHOLE_GOAL_SENTINEL", "E12"):
-        assert forbidden not in json.dumps(scoped, ensure_ascii=False) + fallback_scoped, forbidden
-    assert "prepare alpha file" in fallback_scoped and "missing alpha data" in fallback_scoped
+        assert forbidden not in json.dumps(scoped, ensure_ascii=False), forbidden
+    assert scope_meta["nodes"][0]["text"] == "prepare alpha file"
+    assert scope_meta["nodes"][0]["blocker"] == "missing alpha data"
     _, two_meta, _ = build_scoped_dispatch_context(scope_project, ["N1", "N2"])
     assert len(two_meta["edges"]) == 1 and two_meta["edges"][0]["from_text"] == "prepare alpha file"
     assert "\uff08\u524d\u7f6e\uff09" in two_meta["relations_text"]
@@ -172,6 +172,7 @@ def main() -> int:
             "category": "workbench",
             "workspace_dir": str(BASE_DIR),
             "goal": "WHOLE_GOAL_SENTINEL",
+            "completion_criteria": "Provide a reviewable result",
             "action_graph": scope_project["action_graph"],
         })
         assert st == 200 and up.get("ok"), up
@@ -205,7 +206,7 @@ def main() -> int:
         prompt = scoped_prompt.get("prompt", "")
         for required in ("prepare alpha file", "missing alpha data", "\u4e00\u3001\u6838\u5fc3\u76ee\u6807", "\u4e8c\u3001\u4e8b\u52a1\u5f53\u524d\u72b6\u6001\u4e0e\u80cc\u666f", "\u4e09\u3001", "\u56db\u3001", "\u4e94\u3001"):
             assert required in prompt, required
-        for forbidden in ("write beta report", "pending beta review", "send final to Alex", "WHOLE_GOAL_SENTINEL"):
+        for forbidden in ("write beta report", "pending beta review", "send final to Alex"):
             assert forbidden not in prompt, forbidden
         assert "固定格式回执模板" not in prompt
         invalid_req = urllib.request.Request(

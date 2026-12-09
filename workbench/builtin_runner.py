@@ -28,7 +28,7 @@ import workbench_runtime
 from agent_catalog import agent_option_args, canonical_agent_name
 from agent_events import EventParser
 from config import LOGGER, TEST_MODE
-from dispatch_grants import default_grants
+from dispatch_grants import GRANT_PLACEHOLDER, default_grants
 from execution_directory import validate_workspace
 from session_process_identity import process_identity, stop_recovered_process, terminate_windows_tree
 import workbench_tool_client as tool_client
@@ -235,6 +235,8 @@ class BuiltinRunner:
             spec = tool_client.mcp_server_spec(token, self.port)
             flags = agent_option_args(agent, run.get("model") or "", run.get("effort") or "")
             native_id = run["native_session_id"] if resume else ""
+            # 简报已渲染好授权说明（令牌占位符）；这里只在送进进程的文本里换入本轮令牌，记录里仍是占位符。
+            sent = text.replace(GRANT_PLACEHOLDER, token)
             directory = self._run_dir(run_id)
             mcp_file = None
             if agent == "Claude":
@@ -243,11 +245,11 @@ class BuiltinRunner:
                 command = claude_command(executable, mcp_config=mcp_file, plan_mode=run["plan_mode"],
                                          resume_id=native_id, flags=flags)
                 first = json.dumps({"type": "user", "message": {"role": "user", "content": [
-                    {"type": "text", "text": text}]}}, ensure_ascii=False) + "\n"
+                    {"type": "text", "text": sent}]}}, ensure_ascii=False) + "\n"
             else:
                 command = codex_command(executable, mcp_spec=spec, plan_mode=run["plan_mode"],
                                         resume_id=native_id, flags=flags)
-                first = text
+                first = sent
             env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
             stderr_path = directory / "stderr.log"
             with stderr_path.open("wb") as stderr:

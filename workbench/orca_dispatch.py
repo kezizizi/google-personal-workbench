@@ -141,7 +141,7 @@ def validate_options(agent, model, effort, accounts=None):
     return resolve_agent_options(agent, model, effort)
 
 
-def launch(agent, selector, model, effort, focus, prompt, envelope):
+def launch(agent, selector, model, effort, focus, prompt, envelope, *, envelope_instruction=""):
     args = ["agent", "launch", "--agent", AGENT_IDS[agent], "--worktree", selector]
     if model:
         args += ["--model", model]
@@ -154,11 +154,20 @@ def launch(agent, selector, model, effort, focus, prompt, envelope):
     # POSIX also limits individual arguments, even when total argv fits.
     if (len(subprocess.list2cmdline(command).encode("utf-16-le")) >= 64000 if os.name == "nt"
             else len(prompt.encode("utf-8")) >= 120000):
-        command = _command([*args, "--prompt", f"请先完整读取本地任务信封并按其中的指令执行：{envelope}"])
-    result = _run(command)
+        prompt = f"请先完整读取本地任务信封并按其中的指令执行：{envelope}"
+        if envelope_instruction:
+            prompt += "\n" + envelope_instruction
+        command = _command([*args, "--prompt", prompt])
+    try:
+        result = _run(command)
+    except OrcaError as error:
+        error.sent_prompt = prompt
+        raise
     launch_result = result.get("launch", result)
     outcome = launch_result.get("outcome") if isinstance(launch_result, dict) else None
     if not isinstance(outcome, dict) or not outcome.get("kind") or not outcome.get("handle"):
-        raise OrcaError("Orca 回执缺少启动类型或会话标识。")
+        error = OrcaError("Orca 回执缺少启动类型或会话标识。")
+        error.sent_prompt = prompt
+        raise error
     receipt = launch_result.get("receipt")
-    return {"outcome": outcome, "receipt": receipt if isinstance(receipt, dict) else {}}
+    return {"outcome": outcome, "receipt": receipt if isinstance(receipt, dict) else {}}, prompt
