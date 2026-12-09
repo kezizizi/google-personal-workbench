@@ -66,10 +66,10 @@ export function DispatchDesk({ projects, deletedCardIds, sessions, agents, cardI
 
   return <section className="grid min-w-0 gap-4" aria-label="派单工作台">
     {card && !archive && <Button className="justify-self-start" variant="secondary" size="sm" onClick={() => openCard(card.id, true)}>回行动卡派单<ArrowUpRight className="size-4" /></Button>}
-    <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
-      <aside className="flex min-w-0 flex-col rounded-md border border-strong bg-card lg:min-h-[60vh]" aria-label="工作区列表">
+    <div className="grid min-w-0 items-start gap-4 lg:grid-cols-desk">
+      <aside className="flex min-w-0 flex-col rounded-md border border-strong bg-card lg:min-h-scroll" aria-label="工作区列表">
         <h2 className="px-3 pt-3 text-xs font-semibold text-muted-foreground">{archive ? "已归档工作区" : "工作区"}</h2>
-        <div className="grid max-h-[36vh] min-w-0 content-start gap-1 overflow-auto p-2 lg:max-h-[67vh]">
+        <div className="grid max-h-64 min-w-0 content-start gap-1 overflow-auto p-2 lg:max-h-scroll">
           {visible.map(item => {
             const selected = workspace?.id === item.id;
             const isOpen = expanded[item.id] ?? selected;

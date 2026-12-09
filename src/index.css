@@ -64,14 +64,20 @@
   --shadow-overlay: 0 0.8px 2.925px rgba(0, 0, 0, 0.02), 0 2.025px 7.847px rgba(0, 0, 0, 0.027),
     0 4px 18px rgba(0, 0, 0, 0.04), 0 11px 28px rgba(0, 0, 0, 0.045), 0 23px 52px rgba(0, 0, 0, 0.05); /* Level 2：末档取自源文件，中间档推导 */
 
-  /* === 间距（8px 基准；对应 Tailwind 刻度 1/2/3/4/6/7/8） === */
-  --space-xxs: 4px;
-  --space-xs: 8px;
-  --space-sm: 12px;
-  --space-md: 16px;
-  --space-lg: 24px;
-  --space-xl: 28px;
-  --space-xxl: 32px;
+  /* === 字号阶梯（Notion）：xs eyebrow · sm caption · base body-sm · md body-md · lg title · xl heading-3 · 2xl heading-2 === */
+  --text-xs: 12px;   --leading-xs: 1.4;
+  --text-sm: 14px;   --leading-sm: 1.5;
+  --text-base: 15px; --leading-base: 1.6;
+  --text-md: 16px;   --leading-md: 1.6;
+  --text-lg: 20px;   --leading-lg: 1.4;
+  --text-xl: 22px;   --leading-xl: 1.3;
+  --text-2xl: 26px;  --leading-2xl: 1.25;
+
+  /* === 层级：导航与页头用 z-30 / z-40，永远低于浮层 === */
+  --z-overlay: 50;
+  --z-popover: 60;
+  --z-toast: 70;
+  --z-drag: 80;
 
   /* === 骨架尺寸 === */
   --sidebar-width: 240px;
@@ -79,6 +85,10 @@
   --page-narrow: 880px;
   --aside-width: 400px;             /* 看板、收件箱右栏 */
   --tabbar-height: 64px;
+  --desk-list-width: 280px;         /* 派单工作区列表 */
+  --scroll-height: 60dvh;           /* 内嵌滚动区的最大高度 */
+  --canvas-height: 75dvh;           /* 行动图画布 */
+  --dialog-height: 90dvh;           /* 对话框 */
 
   /* === 字体：只用系统字体，不加载网页字体 === */
   --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "MiSans",
@@ -108,7 +118,7 @@
   /* 白底面板 / 卡片：默认只靠描边，不靠投影（Level 0） */
   .surface-panel { @apply rounded-lg border border-hairline bg-card p-4 sm:p-6; }
   .surface-card { @apply min-w-0 rounded-lg border border-hairline bg-card p-4 transition-shadow duration-150 hover:shadow-raised sm:p-5; }
-  .section-title { @apply text-lg font-semibold; }
+  .section-title { @apply text-md font-semibold; }
   .page-title { @apply text-2xl font-bold; }
   .flow-graph { background-image: radial-gradient(rgb(var(--c-hairline)) 1px, transparent 1px); background-size: 24px 24px; }
   /* 分类色只上图标与圆点：父元素通过 style 注入 --card-tint-rgb */

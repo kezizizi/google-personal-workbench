@@ -66,7 +66,7 @@ export function DispatchSkillField({ label, placeholder, value, onChange, onSkil
   };
   return <div className={multiline ? "relative min-w-0" : "relative min-w-0 flex-1 basis-48"}>
     {multiline ? <Textarea {...props} ref={node => { field.current = node; }} rows={8}
-      className="min-h-48 max-h-[65vh] [field-sizing:content]" />
+      className="min-h-48 max-h-scroll [field-sizing:content]" />
       : <Input {...props} ref={node => { field.current = node; }} className="bg-card" />}
     {open && <ul id={listId} role="listbox" aria-label="本地 Skills"
       className="absolute z-20 mt-1 max-h-60 w-full overflow-auto rounded-md border border-strong bg-card p-1 shadow-raised">

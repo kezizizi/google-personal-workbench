@@ -9,7 +9,7 @@ export function Status({ value }: { value: string }) {
   return <Badge tone={tone}>{cardStates[value] || value}</Badge>;
 }
 export function Notice({ children, error }: { children: ReactNode; error?: boolean }) {
-  return <p role={error ? "alert" : "status"} className={error ? "flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger" : "rounded-md bg-secondary px-3 py-2 text-sm text-ink-secondary"}>
+  return <p role={error ? "alert" : "status"} className={error ? "flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger" : "rounded-md bg-fill px-3 py-2 text-sm text-ink-secondary"}>
     {error && <AlertCircle className="mt-0.5 size-4 shrink-0" />}{typeof children === "string" ? uiText(children) : children}
   </p>;
 }

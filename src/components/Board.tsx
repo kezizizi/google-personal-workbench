@@ -113,7 +113,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
               {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), card.linked_source?.end_at, overview.time_zone)}{card.linked_source?.location && ` · ${card.linked_source.location}`}</Badge>}
               <div className="ml-auto flex items-center gap-1">
                 <Button variant="ghost" size="icon" aria-label={`标记完成 ${card.name}`} title="快捷标记完成" onClick={() => complete(card)}>
-                  <CheckCircle2 className="size-3.5 text-primary" />
+                  <CheckCircle2 className="size-3.5 text-ink-muted" />
                 </Button>
                 <Button variant="secondary" size="sm" aria-label={`取消置顶 ${card.name}`} onClick={() => unpin(card.id)}>
                   <Pin className="size-3 text-primary" />已置顶
@@ -167,7 +167,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
               <div className="flex items-center gap-1">
                 <Status value={card.status} />
                 <Button variant="ghost" size="icon" aria-label={`标记完成 ${card.name}`} title="快捷标记完成" onClick={() => complete(card)}>
-                  <CheckCircle2 className="size-3.5 text-primary" />
+                  <CheckCircle2 className="size-3.5 text-ink-muted" />
                 </Button>
                 <Button variant="ghost" size="icon" aria-label={`置顶 ${card.name}`} title="一键置顶到此刻聚焦" onClick={() => pin(card.id)}>
                   <Pin className="size-3.5 text-ink-secondary" />
@@ -214,7 +214,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
               <Status value={card.status} />
               {!closed(card) && <>
                 <Button variant="ghost" size="icon" aria-label={`标记完成 ${card.name}`} title="快捷标记完成" onClick={() => complete(card)}>
-                  <CheckCircle2 className="size-3.5 text-primary" />
+                  <CheckCircle2 className="size-3.5 text-ink-muted" />
                 </Button>
                 <Button variant="ghost" size="icon" aria-label={`置顶 ${card.name}`} title="一键置顶到此刻聚焦" onClick={() => pin(card.id)}>
                   <Pin className="size-3.5 text-ink-secondary" />

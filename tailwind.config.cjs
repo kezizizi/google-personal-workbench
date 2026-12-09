@@ -28,20 +28,16 @@ module.exports = {
     },
     boxShadow: { none: "none", raised: "var(--shadow-raised)", overlay: "var(--shadow-overlay)" },
     // 字号阶梯（Notion）：xs eyebrow · sm caption · base body-sm · md body-md · lg title · xl heading-3 · 2xl heading-2
-    fontSize: {
-      xs: ["12px", { lineHeight: "1.4" }],
-      sm: ["14px", { lineHeight: "1.5" }],
-      base: ["15px", { lineHeight: "1.6" }],
-      md: ["16px", { lineHeight: "1.6" }],
-      lg: ["20px", { lineHeight: "1.4" }],
-      xl: ["22px", { lineHeight: "1.3" }],
-      "2xl": ["26px", { lineHeight: "1.25" }],
-    },
+    fontSize: Object.fromEntries(["xs", "sm", "base", "md", "lg", "xl", "2xl"].map(step =>
+      [step, [`var(--text-${step})`, { lineHeight: `var(--leading-${step})` }]])),
     fontFamily: { sans: ["var(--font-ui)"], mono: ["var(--font-mono)"] },
     extend: {
-      zIndex: { overlay: "50", popover: "60", toast: "70", drag: "80" },
+      zIndex: { overlay: "var(--z-overlay)", popover: "var(--z-popover)", toast: "var(--z-toast)", drag: "var(--z-drag)" },
+      minHeight: { scroll: "var(--scroll-height)" },
+      maxHeight: { scroll: "var(--scroll-height)", canvas: "var(--canvas-height)", dialog: "var(--dialog-height)" },
       maxWidth: { page: "var(--page-max)", narrow: "var(--page-narrow)" },
       width: { sidebar: "var(--sidebar-width)" },
+      gridTemplateColumns: { desk: "var(--desk-list-width) minmax(0, 1fr)", aside: "minmax(0, 1fr) var(--aside-width)", shell: "var(--sidebar-width) minmax(0, 1fr)" },
       spacing: { tabbar: "var(--tabbar-height)" },
     },
   },

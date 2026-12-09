@@ -8,7 +8,7 @@ The v1 shell was a focus stream with a floating dock of seven buttons that opene
 
 ## Decision
 
-- **Design system.** The look is derived from a Notion extraction (warm paper canvas, white panels, hairline borders, one blue for the primary action and the current place, soft green/orange/purple for status). `src/index.css` `:root` is the only token layer; `tailwind.config.cjs` exposes only those tokens, so a value that is not in the system produces no style rather than a default. No web fonts and no dark theme. `STYLE.md` is the written contract.
+- **Design system.** The look is derived from a Notion extraction (warm paper canvas, white panels, hairline borders, one blue for the primary action and the current place, soft green/orange/purple for status). `src/index.css` `:root` is the only token layer (colour, radius, shadow, type scale, z-index, layout sizes); `tailwind.config.cjs` exposes only those tokens, so a value that is not in the system produces no style rather than a default. No web fonts and no dark theme. `STYLE.md` is the written contract.
 - **Five fixed regions:** Board, Calendar, Inbox, Dispatch, Settings, reached from a left sidebar (a bottom tab bar on narrow screens). The address is the only navigation state, so reload and back/forward return to the same place.
 - **Card Workspace is a page.** An Action Card opens as a detail page under Board, with a single way back.
 - **Dialogs are for short confirmations and short forms only.** Creating a card, editing a Calendar Entry, managing categories and the first-run wizard stay dialogs; the daily brief and the Built-in Assistant stay side sheets openable from any page. Import, candidates, sync and settings become regions or parts of regions.

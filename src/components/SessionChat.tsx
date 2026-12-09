@@ -227,7 +227,7 @@ export function SessionChat({ session, reload, agents, openChat, openSession, st
       </div>}
     </div>}
     {!session.structured_chat ? <p className="text-sm text-muted-foreground">{session.last_summary || "此会话可在终端查看和回复。"}</p>
-      : <div role="log" aria-label="对话" className="grid max-h-[60vh] min-w-0 gap-4 overflow-auto py-2">
+      : <div role="log" aria-label="对话" className="grid max-h-scroll min-w-0 gap-4 overflow-auto py-2">
         {turns.map((turn, index) => {
           const { prompt, reply, background } = visibleTurn(turn, session, coordination);
           const running = busy && index === turns.length - 1;

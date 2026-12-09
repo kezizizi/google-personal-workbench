@@ -230,7 +230,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
       </header>
       {linkFrom && <Notice>选择另一个步骤建立依赖关系，或直接从步骤边缘圆点拖到目标步骤。</Notice>}
       {!graph.nodes.length && <Notice>暂无步骤。添加助手步骤或人负责步开始编排。</Notice>}
-      {!!graph.nodes.length && <div ref={canvasWrapRef}><ScrollArea className="max-h-[75dvh] rounded-md">
+      {!!graph.nodes.length && <div ref={canvasWrapRef}><ScrollArea className="max-h-canvas rounded-md">
         <div ref={canvasRef} className="flow-graph relative min-h-[340px] min-w-full select-none touch-pan-x" style={{ width, height }}
           onPointerDown={event => {
             if (event.target !== event.currentTarget || event.button !== 0 || event.pointerType === "touch") return;

@@ -223,7 +223,7 @@ export function App() {
           </Button>
           <Button variant="ghost" size="sm" className="text-ink-muted" onClick={() => setOverlay("category")}><Plus className="size-3.5" />分类</Button>
         </nav>
-        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_var(--aside-width)]">
+        <div className="grid items-start gap-5 lg:grid-cols-aside">
           <Board overview={overview} pins={pins} ordering={ordering} ongoingOrdering={ongoingOrdering} category={category} status={boardStatus} query={search} open={openCard}
             pin={pinCard} unpin={unpinCard} complete={card => void completeCard(card)}
             newCard={() => openCreate("card")} createSchedule={() => openCreate("schedule")} editSource={schedule}
@@ -235,7 +235,7 @@ export function App() {
         <Notice>日、周、月视图将在日历工单中提供。在此之前，这里列出待处理的日程与待办。</Notice>
         {scheduleList}
       </div>;
-      case "inbox": return <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_var(--aside-width)]">
+      case "inbox": return <div className="grid items-start gap-5 lg:grid-cols-aside">
         <section className="surface-panel grid min-w-0 gap-4" aria-label="候选卡" id="inbox-candidates">
           <h2 className="section-title">待确认候选{overview.candidate_count ? ` · ${overview.candidate_count}` : ""}</h2>
           <ImportCandidates overview={overview} message={candidateMessage} refresh={refresh} openCard={id => openCard(id)} locateSource={(id, kind) => {
@@ -277,7 +277,7 @@ export function App() {
     }
   }
 
-  return <div className="min-h-dvh md:grid md:grid-cols-[var(--sidebar-width)_minmax(0,1fr)]">
+  return <div className="min-h-dvh md:grid md:grid-cols-shell">
     <aside className="md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:gap-4 md:border-r md:border-hairline md:px-3 md:py-4">
       <a href="#/" className="hidden items-center gap-2 rounded-sm px-2 py-1 text-md font-semibold md:flex">
         <Leaf className="size-5 text-primary" />个人工作台

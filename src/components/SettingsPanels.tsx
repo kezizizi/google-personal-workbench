@@ -97,7 +97,7 @@ function HumanReport({ data, onGoLegacy }: { data: Report; onGoLegacy?: () => vo
 
 export function SettingsPanel({ setup, overview, refresh, initial = "messages", extra = {} }: { setup?: Setup; overview?: Overview; refresh: () => Promise<void>; initial?: string;
   /** 区域页在某个标签末尾追加的内容，例如「Google 与同步」下的手动同步。 */ extra?: Partial<Record<string, ReactNode>> }) {
-  const [tab, setTab] = useState(initial);
+  const [tab, setTab] = useState(tabs.some(item => item.value === initial) ? initial : "messages");
   const [message, setMessage] = useState("");
   const [report, setReport] = useState<Report>();
   const [migration, setMigration] = useState<Report>();

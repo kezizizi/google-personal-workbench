@@ -104,8 +104,8 @@ export function ImportCandidates({ overview, message, refresh, openCard, locateS
 
   return <div className="grid gap-4">
     <div className="flex flex-wrap items-center gap-2" aria-label="候选状态">
-      <Button size="sm" variant={tab === "pending" ? "primary" : "ghost"} onClick={() => setTab("pending")}>待审</Button>
-      <Button size="sm" variant={tab === "done" ? "primary" : "ghost"} onClick={() => setTab("done")}>已处理</Button>
+      <Button size="sm" variant="ghost" aria-pressed={tab === "pending"} className={tab === "pending" ? "bg-fill font-semibold" : "text-ink-muted"} onClick={() => setTab("pending")}>待审</Button>
+      <Button size="sm" variant="ghost" aria-pressed={tab === "done"} className={tab === "done" ? "bg-fill font-semibold" : "text-ink-muted"} onClick={() => setTab("done")}>已处理</Button>
       {!!picked.length && <Button size="sm" disabled={action.busy} onClick={() => void run("accept", picked.map(row => row.id), undefined,
         Object.fromEntries(picked.map(row => [row.id, row.revision])))}>接纳所选 {picked.length} 项</Button>}
     </div>

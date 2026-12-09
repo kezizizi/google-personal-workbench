@@ -126,7 +126,7 @@ export function AssistantPanel() {
             setFallback("");
           })}>清空对话</Button></div>
         {fallback && <Notice>{fallback}</Notice>}
-        <ScrollArea className="grid max-h-[60dvh] gap-3">
+        <ScrollArea className="grid max-h-scroll gap-3">
           {!history?.messages.length && !thinking && <Notice>可以询问行动卡、日程、简报和已采集消息。</Notice>}
           {history?.messages.slice(-30).map((row, index) => <article className="grid gap-1 rounded-md bg-secondary p-3" key={index}>
             <span className="text-xs font-semibold text-ink-secondary">{row.role === "user" ? "你" : "助手"}</span>

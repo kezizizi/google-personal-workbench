@@ -21,7 +21,7 @@ function Overlay({ title, onClose, children, sheet, wide }: OverlayProps) {
           if (document.activeElement === document.body && opener.current?.isConnected) opener.current.focus();
         }}
         className={cn("fixed z-overlay flex flex-col border border-hairline bg-popover text-foreground shadow-overlay outline-none",
-          sheet ? "inset-y-0 right-0 w-full max-w-xl animate-sheet-in" : "left-1/2 top-1/2 max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-lg rounded-xl animate-dialog-in",
+          sheet ? "inset-y-0 right-0 w-full max-w-xl animate-sheet-in" : "left-1/2 top-1/2 max-h-dialog w-[calc(100%_-_2rem)] max-w-lg rounded-xl animate-dialog-in",
           wide && "max-w-3xl")}>
         <header className="flex shrink-0 items-center justify-between gap-4 px-6 py-4">
           <DialogPrimitive.Title className="text-lg font-semibold">{title}</DialogPrimitive.Title>

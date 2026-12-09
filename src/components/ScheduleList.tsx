@@ -89,7 +89,7 @@ export function ScheduleList({ overview, open, createSchedule, editSource, refre
           onPointerDown={event => beginDrag({ type: "source", source }, event)}
           className={cn(
             "group flex cursor-grab items-center gap-3 rounded-md border p-3 transition-all duration-200 hover:-translate-y-0.5 hover:bg-card active:cursor-grabbing",
-            overdue ? "border-destructive/35 bg-danger-soft/45" : isTask ? "border-hairline bg-attention-soft/35" : "border-hairline bg-secondary/75",
+            overdue ? "border-danger-dot/40 bg-card" : "border-hairline bg-card",
             isDragging && "border-dashed border-primary/45 opacity-35 shadow-none",
           )}>
           <div className="flex w-12 shrink-0 flex-col items-center justify-center overflow-hidden rounded-md border border-hairline bg-card text-center">
