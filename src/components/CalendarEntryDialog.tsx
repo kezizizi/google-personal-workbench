@@ -2,17 +2,19 @@ import { useState, type FormEvent } from "react";
 import { Button, Checkbox, Dialog, Input, Select, Textarea } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { shiftDate, type CalendarEntry, type CalendarWrite, type Recurrence } from "@/lib/calendarWeek";
-import { scheduleDateTime, type Category } from "@/lib/model";
+import { scheduleDateTime, type Category, type Project } from "@/lib/model";
 import { Notice } from "./shared";
 
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
-export function CalendarEntryDialog({ entry, occurrence, day, categories, zone, close, changed }: {
+export function CalendarEntryDialog({ entry, occurrence, day, categories, cards, zone, openCard, close, changed }: {
   entry?: CalendarEntry;
   occurrence?: CalendarEntry;
   day: string;
   categories: Category[];
+  cards?: Project[];
   zone?: string;
+  openCard?: (id: string) => void;
   close: () => void;
   changed: () => void;
 }) {
@@ -22,6 +24,7 @@ export function CalendarEntryDialog({ entry, occurrence, day, categories, zone, 
   const [kind, setKind] = useState(entry?.kind ?? "event");
   const [title, setTitle] = useState(entry?.title ?? "");
   const [category, setCategory] = useState(entry?.category ?? "");
+  const [cardId, setCardId] = useState(entry?.card_id ?? "");
   const [allDay, setAllDay] = useState(entry?.all_day ?? false);
   const [start, setStart] = useState(startLocal || day + "T09:00");
   const [end, setEnd] = useState(entry?.all_day && endLocal > startLocal ? shiftDate(endLocal, -1) : endLocal);
@@ -82,6 +85,7 @@ export function CalendarEntryDialog({ entry, occurrence, day, categories, zone, 
       kind,
       title: title.trim(),
       ...(category !== entry?.category ? { category } : {}),
+      ...(cardId !== (entry?.card_id ?? "") || entry?.card_deleted ? { card_id: cardId } : {}),
       notes,
       ...(recurrence || entry?.recurrence ? { recurrence } : {}),
       ...(kind === "event" ? {
@@ -168,6 +172,24 @@ export function CalendarEntryDialog({ entry, occurrence, day, categories, zone, 
           <Input type="date" value={until} onChange={event => setUntil(event.target.value)} />
         </label>}
         <label className="grid gap-1">备注<Textarea rows={2} value={notes} onChange={event => setNotes(event.target.value)} /></label>
+        <div className="grid min-w-0 gap-1">
+          <div className="flex items-center justify-between gap-2">
+            <span>关联行动卡</span>
+            {cardId && cards?.some(item => item.id === cardId) && openCard && (
+              <Button type="button" variant="ghost" size="sm" className="h-auto px-1.5 py-0.5 text-xs text-primary"
+                onClick={() => { close(); openCard(cardId); }}>
+                查看行动卡
+              </Button>
+            )}
+          </div>
+          <Select aria-label="关联行动卡" value={cardId} onChange={event => setCardId(event.target.value)}>
+            <option value="">不关联</option>
+            {(cards || []).filter(item => (item.status !== "archived" && item.status !== "deprecated") || item.id === cardId)
+              .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            {cardId && !cards?.some(item => item.id === cardId) && <option value={cardId}>原行动卡已删除</option>}
+          </Select>
+          {entry?.card_deleted && !cardId && <Notice>原关联的行动卡已删除，此日程已失去关联。</Notice>}
+        </div>
       </fieldset>
       {error && <Notice error>{error}</Notice>}
       <div className="flex justify-end gap-2">
