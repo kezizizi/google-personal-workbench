@@ -7,7 +7,7 @@ the switch, not the Codex or Antigravity CLI.
 
     $env:WORKBENCH_MODE = "production"
     $env:WORKBENCH_DATA_DIR = "$env:TEMP\wb-switch-check"
-    python3.12 workbench/tests/assistant_account_switch_test.py
+    python3.15 workbench/tests/assistant_account_switch_test.py
 
 Exits non-zero and prints FAIL lines when any check regresses.
 """

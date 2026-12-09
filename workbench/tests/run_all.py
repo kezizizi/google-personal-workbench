@@ -1,4 +1,4 @@
-"""Build React and run every backend and acceptance script under Python 3.12."""
+"""Build React and run every backend and acceptance script under Python 3.15."""
 
 import os
 from pathlib import Path
@@ -14,8 +14,8 @@ ROOT = TESTS.parents[1]
 
 
 def main():
-    if sys.version_info[:2] != (3, 12):
-        raise SystemExit("Run this suite with Python 3.12.")
+    if sys.version_info[:2] != (3, 15):
+        raise SystemExit("Run this suite with Python 3.15.")
     tests = sorted(TESTS.glob("*_test.py"))
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
     if not npm:

@@ -1,6 +1,6 @@
 # 个人工作台 Windows 发行版
 
-解压 ZIP 到独立目录，双击 `初始化配置.bat`。启动器要求 Python 3.10 及以上版本（开发、测试与 CI 统一使用 3.12），自动检查端口、创建 `data/` 和 `data/.env`，并打开只监听本机回环地址的工作台；界面是随包附带的 React 构建产物，不需要另行构建。关闭启动器中的工作台进程后可重新运行同一脚本。可传入 `--initialize-only` 仅初始化，或传入 `--port 端口号` 优先尝试指定端口。
+解压 ZIP 到独立目录，双击 `初始化配置.bat`。启动器要求 Python 3.10 及以上版本（开发、测试与 CI 统一使用 3.15），自动检查端口、创建 `data/` 和 `data/.env`，并打开只监听本机回环地址的工作台；界面是随包附带的 React 构建产物，不需要另行构建。关闭启动器中的工作台进程后可重新运行同一脚本。可传入 `--initialize-only` 仅初始化，或传入 `--port 端口号` 优先尝试指定端口。
 
 ## 首次配置
 
@@ -35,7 +35,7 @@
 使用隔离 venv。源码发行包不需要 pip 或 npm 运行时依赖。
 
 ```powershell
-py -3.12 -m venv .venv
+py -3.15 -m venv .venv
 $releasePython = (Resolve-Path .venv/Scripts/python.exe).Path
 ./build_release.ps1 -Python $releasePython -OutputPath dist/workbench-source.zip
 & $releasePython -m pip install 'PyInstaller==6.22.3'

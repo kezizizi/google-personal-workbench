@@ -7,7 +7,7 @@ The interface is a single React app (`src/`), built into `workbench/static/dist`
 ## Run
 
 - Windows release: download and extract the ZIP, then run `launcher.py` or `初始化配置.bat`.
-- Source checkout: run `npm ci && npm run build` once, then `python workbench/server.py` from the repository root (Python 3.12).
+- Source checkout: run `npm ci && npm run build` once, then `python workbench/server.py` from the repository root (Python 3.15).
 - The server listens on loopback at `http://127.0.0.1:19065/` by default. `WORKBENCH_DATA_DIR` selects an isolated data directory; a source checkout otherwise uses `~/.personal-workbench`.
 - Without a frontend build, `/` shows a Chinese build hint instead of a second interface.
 

@@ -6,7 +6,7 @@
 - 后端 `server.py` 拆为显式路由表 + 领域模块，HTTP/WS 的路径、方法、请求与响应保持不变。路由清单由 `workbench/tests/api_routes.snapshot` 冻结。
 - 配置收敛到 `workbench/config.py` 单一入口，运行时只有 `public` 档位；`WORKBENCH_PROFILE` 等档位变量只在一次性迁移读取处出现。
 - 删除 `POST /api/handoff/save` 及其前端入口。
-- Python 统一 3.12（`pyproject.toml` 与 CI）；全部后端测试入口为 `python workbench/tests/run_all.py`。
+- Python 统一 3.15（`pyproject.toml` 与 CI）；全部后端测试入口为 `python workbench/tests/run_all.py`。
 - 文档统一：删除历史计划与版本文档，重写 `DEVELOPMENT.md` 与 `STYLE.md`；ADR 去掉重复编号，新增 0018（Orca 派单渠道）与 0019（仅 React 前端与 API 冻结拆分）。
 
 ## 0.3.0

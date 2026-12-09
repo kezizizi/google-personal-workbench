@@ -8,7 +8,7 @@
 
 - **后端**：纯 Python 3 标准库（无 pip 运行时依赖），入口 `workbench/server.py`，默认监听 `http://127.0.0.1:19065/`。
 - **前端**：**只有 React 一套界面**（Vite 8 + Tailwind 3 + Radix 原语，shadcn 风格组件）。源码在 `src/`，构建产物输出到 `workbench/static/dist/`，由 `server.py` 在 `/` 与 `/dist/*` 下托管。旧原生前端已删除；构建产物缺失时 `/` 返回中文构建提示页，**不存在第二套回退界面**（见 ADR 0019）。
-- **Python 版本**：统一 3.12（`pyproject.toml` 的 `requires-python`、`.github/workflows/ci.yml`、`workbench/tests/run_all.py` 都要求 3.12）。
+- **Python 版本**：统一 3.15（`pyproject.toml` 的 `requires-python`、`.github/workflows/ci.yml`、`workbench/tests/run_all.py` 都要求 3.15）。
 - **数据**：运行期只读写 `Data Dir`；源码树只含代码、示例配置与模板。
 - **API**：HTTP/WS 形态冻结，由 `workbench/tests/api_routes.snapshot` 快照守住（见 ADR 0017）。
 - **运行时有且只有一个档位**：`public`（`workbench/config.py` 的 `RUNTIME_PROFILE`）。环境变量 `WORKBENCH_PROFILE` / `WORKBENCH_PRIVATE` / `WORKBENCH_COMMERCIAL` 只在一次性迁移读取处出现，不决定路径、端口或功能。
@@ -172,7 +172,7 @@ python workbench/server.py
 python workbench/tests/run_all.py
 ```
 
-`run_all.py` 的硬约束：必须 Python 3.12；必须能在 PATH 找到 `npm`；给子进程注入 `WORKBENCH_MODE=test`、`PYTHONUTF8=1` 并把回环地址加进 `NO_PROXY`；`assistant_account_switch_test.py` 单独用生产语义与临时数据目录；`release_acceptance_test.py` 接收当次生成的源码 ZIP。
+`run_all.py` 的硬约束：必须 Python 3.15；必须能在 PATH 找到 `npm`；给子进程注入 `WORKBENCH_MODE=test`、`PYTHONUTF8=1` 并把回环地址加进 `NO_PROXY`；`assistant_account_switch_test.py` 单独用生产语义与临时数据目录；`release_acceptance_test.py` 接收当次生成的源码 ZIP。
 
 只跑冒烟测试（自行启动/清理隔离实例，末行 `SMOKE_TEST_ALL_PASSED`）：
 
@@ -199,7 +199,7 @@ python workbench/tests/smoke_test.py
 
 ## 8. 红线与坑点
 
-1. **Python 3.12**：默认 PATH 上的 `python` 可能是 3.9，命令一律显式用 3.12 解释器；`run_all.py` 会直接拒绝其他版本。
+1. **Python 3.15**：默认 PATH 上的 `python` 可能是其他版本，命令一律显式用 3.15 解释器；`run_all.py` 会直接拒绝其他版本。
 2. **不新增依赖**：pip 与 npm 都不加运行时依赖（Playwright 是既有的测试期依赖）。
 3. **不改 main 检出**：本机正式实例跑在 main 检出目录，只在本 worktree 内改动，不直接重启正式实例。
 4. **Trusted Local + CSRF**：所有 REST 变更必须走本机地址并带 `X-CSRF-Token`；不要绕过安全校验做调试后门。

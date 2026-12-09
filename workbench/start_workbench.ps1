@@ -18,15 +18,15 @@ $python = $null
 foreach ($candidate in $candidates) {
     if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
     $launcherArgs = @()
-    if ((Split-Path -Leaf $candidate) -eq 'py.exe') { $launcherArgs = @('-3') }
-    $detected = & $candidate @launcherArgs -c 'import sys; print(sys.executable) if sys.version_info >= (3, 9) else sys.exit(1)'
+    if ((Split-Path -Leaf $candidate) -eq 'py.exe') { $launcherArgs = @('-3.15') }
+    $detected = & $candidate @launcherArgs -c 'import sys; print(sys.executable) if sys.version_info >= (3, 15) else sys.exit(1)'
     if ($LASTEXITCODE -eq 0 -and $detected) {
         $python = $detected
         break
     }
 }
 if (-not $python) {
-    throw "Python 3.9+ required. Install Python or provide runtime\python\python.exe."
+    throw "Python 3.15+ required. Install Python 3.15 (py install 3.15) or provide runtime\python\python.exe."
 }
 
 Push-Location -LiteralPath $PSScriptRoot

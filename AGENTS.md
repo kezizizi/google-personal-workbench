@@ -2,7 +2,7 @@
 
 ## Repository facts
 
-- Python 3.12 only. Run every backend and acceptance test with `python workbench/tests/run_all.py` (it also builds the frontend); do not trust the default `python` on PATH, which may be 3.9.
+- Python 3.15 only. Run every backend and acceptance test with `python workbench/tests/run_all.py` (it also builds the frontend); do not trust the default `python` on PATH, which may be an older version.
 - One frontend: React in `src/`, built to `workbench/static/dist`. There is no native fallback interface. `npm run typecheck` and `npm run build` must pass before delivery.
 - The HTTP/WS API is frozen by `workbench/tests/api_routes.snapshot`. Update the snapshot only for a deliberate, reviewed route change.
 - Runtime state lives in the `Data Dir` (`~/.personal-workbench` by default), never in the source checkout.
