@@ -90,7 +90,7 @@ _Avoid_: Flavor, build type
 The local user identity and configuration used by an execution assistant, including that assistant's settings and native conversations. It is separate from the Workbench Profile and its Data Dir.
 
 **Active Assistant Account**:
-The single saved account currently in use for an execution assistant across the Workbench. Changing it applies to every session for that assistant.
+The single saved account currently in use for an execution assistant across the Workbench. Changing it stops that assistant's running Runs after the user confirms.
 _Avoid_: Default account
 
 **Assistant Account Status**:
@@ -104,9 +104,6 @@ _Avoid_: Antigravity profile, account file
 **Endpoint Profile**:
 A platform an execution assistant's requests are billed to, described by a label, a platform, a base URL, an optional default model and an API key sealed on this machine. It is not an Assistant Account: it carries no identity and is not a login. It exists for assistants whose adapter exposes no account interface, so that the user can move between the official API, Bohrium and similar platforms and read each one's real balance.
 _Avoid_: DeepSeek account, provider setting
-
-**Conversation Continuation**:
-A follow-up to a Dispatch Session. It can resume the assistant's native conversation or, with user confirmation, open a new session using the selected visible conversation text and the pending message.
 
 **Update Channel**:
 A feed of updates for one installation format, either source or compiled.
@@ -181,15 +178,6 @@ A Card Workspace whose Action Card is closed or deleted, with its existing assis
 **Execution Directory** (执行目录):
 The local directory where an execution assistant works. Action Cards can share an Execution Directory while each retains its own Card Workspace.
 
-**Dispatch Session** (派单会话):
-A durable headless conversation with one execution assistant, spanning an initial Dispatch and any follow-up turns. A session dispatched from an Action Card belongs to that card's Card Workspace.
-
-**Execution Attempt** (执行尝试):
-A Dispatch Session that runs one assignment. Retrying a failed assignment may create a new attempt while retaining the earlier conversation.
-
-**Handoff** (交接):
-A transfer of selected results or artifacts to another execution assistant within the same Card Workspace. A scoped Handoff carries forward the Dispatch scope.
-
 **Lead Assistant** (主导助手):
 The assistant that receives a multi-assistant Dispatch, starts the other assistants' assignments when the work calls for it, writes each one's Assignment Instruction, and verifies and summarizes their results. It can also do an assignment itself.
 In the Built-in Runner it is the one Run the workbench launches for a multi-assistant Dispatch; it starts assignments with the `start_assignment` Workbench Tool and reads their outcomes with `read_assignments`. Naming a Lead is mandatory when more than one assistant is selected.
@@ -211,8 +199,8 @@ _Avoid_: Lock file, queue slot
 A Dispatch in which the Lead Assistant runs in its own read-only or plan mode and starts nothing until the user approves its plan.
 
 **Settled Outcome**:
-The result derived once a Dispatch Session reaches a terminal state, carrying its summary and any registered Workspace Artifacts. An active session has no settled outcome, so `idle` can never stand in for completion.
-_Avoid_: Session snapshot, raw result
+The result derived once a Run reaches a terminal state, carrying its summary and any registered Workspace Artifacts. A running Run has no settled outcome.
+_Avoid_: Run snapshot, raw result
 
 **Workspace Artifact**:
 A file an assistant registers through a Workbench Tool as a deliverable of a Dispatch.

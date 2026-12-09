@@ -46,13 +46,12 @@ test("cancel preserves old text and a late response cannot overwrite the next ge
   assert.equal(getDispatchDraft("cancel").controller, undefined);
 });
 
-test("without an open card the response still saves the generated draft and assignments", async () => {
+test("without an open card the response still saves the generated draft", async () => {
   await generateDispatchDraft("background", async () => ({
-    prompt: "finished in background", assignments: { Codex: "review" }, promptScope: "scope",
+    prompt: "finished in background", promptScope: "scope",
   }));
   const persisted = JSON.parse(saved.get("workbench.dispatchDraft.v1.background"));
   assert.equal(persisted.prompt, "finished in background");
-  assert.deepEqual(persisted.assignments, { Codex: "review" });
   assert.equal(persisted.promptScope, "scope");
   assert.equal("controller" in persisted, false);
 });

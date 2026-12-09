@@ -88,7 +88,10 @@ class AssignmentTests(unittest.TestCase):
     def stop_all(self, lead_id):
         for run in self.runner.dispatch_runs(lead_id):
             if run["state"] == "running":
-                self.runner.interrupt(run["id"])
+                try:
+                    self.runner.interrupt(run["id"])
+                except builtin_runner.RunError:
+                    pass  # 主导先停时，分工已被自动停止
 
     # -- 多助手派单必须指定主导
 
@@ -184,6 +187,40 @@ class AssignmentTests(unittest.TestCase):
         with self.assertRaisesRegex(builtin_runner.RunError, "批准"):
             self.assign(lead["id"])
         self.stop_all(lead["id"])
+
+    # -- 主导结束，分工自动停止（#73）
+
+    def test_interrupting_the_lead_stops_running_assignments_and_records_why(self):
+        lead = self.lead()
+        running = self.assign(lead["id"])["assignment_id"]
+        quick = self.assign(lead["id"], "Codex", "快 [[basic]]")["assignment_id"]
+        self.settled(quick)
+        self.runner.interrupt(lead["id"])
+        stopped = self.settled(running, "interrupted")
+        self.assertEqual(stopped["state"], "interrupted")
+        self.settled(lead["id"], "interrupted")
+        end = eventually(lambda: next((e for e in self.runner.events(running) if e["kind"] == "turn_ended" and e.get("interrupted")), None))
+        self.assertIn("主导助手被中断", end["text"])
+        note = eventually(lambda: next((e for e in self.runner.events(lead["id"]) if e["kind"] == "assignments_stopped"), None))
+        self.assertEqual(note["run_ids"], [running])  # 已完成的分工不受影响
+        self.assertEqual(self.runner.get(quick)["state"], "done")
+        self.assertIn("1 个未结束的分工已自动停止", note["text"])
+
+    def test_lead_exiting_by_itself_stops_assignments_too(self):
+        lead = self.runner.start("", "P1", str(self.work), "收尾 [[basic]]", team=["Claude", "Codex"], lead_agent="Claude")
+        self.settled(lead["id"])
+        # 主导自行结束时手头没有分工：不留多余记录
+        self.assertNotIn("assignments_stopped", self.kinds(lead["id"]))
+        resumed = self.lead()
+        child = self.assign(resumed["id"])["assignment_id"]
+        # 主导进程自行退出（崩溃）：状态为失败，分工同样停止
+        with self.runner.lock:
+            live = self.runner._live[resumed["id"]]
+        live.process.kill()
+        self.settled(resumed["id"], "failed")
+        self.settled(child, "interrupted")
+        note = eventually(lambda: next((e for e in self.runner.events(resumed["id"]) if e["kind"] == "assignments_stopped"), None))
+        self.assertEqual((note["state"], note["run_ids"]), ("failed", [child]))
 
     # -- 上限 3
 

@@ -16,10 +16,6 @@ GET /api/migration/legacy
 GET /api/overview
 GET /api/runs
 GET /api/runs/events
-GET /api/sessions
-GET /api/sessions/{session_id}
-GET /api/sessions/{session_id}/conversation
-GET /api/sessions/{session_id}/coordination
 GET /api/settings
 GET /api/setup
 GET /api/store/activity
@@ -45,6 +41,7 @@ POST /api/attachments/upload
 POST /api/brief/refresh
 POST /api/categories/upsert
 POST /api/collect/wechat
+POST /api/dispatch/orca/answer
 POST /api/dispatch/orca/end
 POST /api/dispatch/send
 POST /api/endpoint-profiles
@@ -61,15 +58,6 @@ POST /api/migration/legacy
 POST /api/projects/upsert
 POST /api/runs
 POST /api/schedules/create
-POST /api/sessions
-POST /api/sessions/{session_id}/cancel
-POST /api/sessions/{session_id}/close
-POST /api/sessions/{session_id}/continuation
-POST /api/sessions/{session_id}/continue
-POST /api/sessions/{session_id}/coordination/approve
-POST /api/sessions/{session_id}/coordination/replan
-POST /api/sessions/{session_id}/coordination/retry
-POST /api/sessions/{session_id}/handoff
 POST /api/settings/google-import
 POST /api/setup/ai
 POST /api/setup/brief

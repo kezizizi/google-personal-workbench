@@ -137,7 +137,7 @@ def default_resolver(agent: str) -> List[str]:
             return [sys.executable, str(TEST_FAKE_ASSISTANT), agent.lower()]
         raise RunError("隔离测试实例不启动真实助手")
     from dispatch_adapters import _resolve_cli_binary
-    from session_manager import _native_argv
+    from assistant_runtime import native_argv as _native_argv
 
     _, path = _resolve_cli_binary(agent, structured=True)
     if not path:
@@ -196,6 +196,7 @@ class _Live:
     mcp_file: Optional[Path] = None
     acp: Optional[AgyTurn] = None
     interrupted: bool = False
+    stop_reason: str = ""  # 非用户中断的原因（例如主导结束），写进时间线
     stdin_open: bool = True
     turn_ok: Optional[bool] = None
     last_error: str = ""
@@ -393,16 +394,29 @@ class BuiltinRunner:
             return {"assignments": [self._assignment_view(run) for run in rows], "running": len(pending),
                     "limit": MAX_ASSIGNMENTS}
 
-    def end_assignments(self, dispatch_id: str) -> None:
-        """主导结束派单时，停下这次派单里还在运行的分工。"""
+    def end_assignments(self, dispatch_id: str, reason: str = "") -> List[str]:
+        """主导结束派单时，停下这次派单里还在运行的分工；返回被停下的分工运行号。"""
         with self.lock:
             targets = [run["id"] for run in self.dispatch_runs(dispatch_id) if run.get("role") == ROLE_ASSIGNMENT
                        and run["state"] == "running"]
+        stopped = []
         for run_id in targets:
             try:
-                self.interrupt(run_id)
+                self.interrupt(run_id, reason=reason)
+                stopped.append(run_id)
             except RunError:
                 pass  # 恰好自己结束了
+        return stopped
+
+    def _stop_assignments_of(self, lead: Dict[str, Any]) -> None:
+        """主导进程退出（完成、失败或被中断）后，同一派单里还没结束的分工自动停止，并在主导时间线记下原因。"""
+        if self._closing:
+            return
+        cause = {"done": "主导助手已结束", "failed": "主导助手已失败", "interrupted": "主导助手被中断"}.get(lead["state"], "主导助手已结束")
+        stopped = self.end_assignments(self._dispatch_of(lead), reason=f"{cause}，未结束的分工自动停止")
+        if stopped:
+            self._record(lead, {"kind": "assignments_stopped", "run_ids": stopped, "state": lead["state"],
+                                "text": f"{cause}，{len(stopped)} 个未结束的分工已自动停止"})
 
     def _card_activity(self, run: Dict[str, Any], action: str, extra: Dict[str, Any]) -> None:
         from store import Actor
@@ -642,7 +656,7 @@ class BuiltinRunner:
                 return
             self._revoke(run)
             if live.interrupted:
-                self._record(run, {"kind": "turn_ended", "ok": False, "interrupted": True, "text": "已中断"})
+                self._record(run, {"kind": "turn_ended", "ok": False, "interrupted": True, "text": live.stop_reason or "已中断"})
                 self._finish(run, "interrupted", code=code, error="")
                 return
             if live.turn_ok and code == 0:
@@ -684,6 +698,8 @@ class BuiltinRunner:
             self.store.publish_run_notice(run, "finished")
         if run.get("role") == ROLE_ASSIGNMENT and run.get("announced"):
             self._announce_assignment_end(run)
+        if run.get("role") == ROLE_LEAD:
+            self._stop_assignments_of(run)
         dispatch_id = self._dispatch_of(run)
         if not any(item["state"] == "running" for item in self.dispatch_runs(dispatch_id, run["card_id"])):
             self._on_dispatch_idle(dispatch_id, run["card_id"])
@@ -704,13 +720,14 @@ class BuiltinRunner:
 
     # ------------------------------------------------------------ 中断、追加、恢复
 
-    def interrupt(self, run_id: str) -> Dict[str, Any]:
+    def interrupt(self, run_id: str, reason: str = "") -> Dict[str, Any]:
         with self.lock:
             live = self._live.get(run_id)
             run = self.store.get_run(run_id)
             if live is None or run["state"] != "running":
                 raise RunError("这次运行没有在进行")
             live.interrupted = True
+            live.stop_reason = reason
         try:
             _stop_process(live.process)
         except (OSError, subprocess.SubprocessError) as exc:

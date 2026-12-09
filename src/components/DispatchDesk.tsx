@@ -1,7 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Archive, ArrowUpRight, ChevronDown, ChevronRight, Folder } from "lucide-react";
-import { cardStates, closedCardStates, sessionStates, type Agent, type Project, type Session } from "@/lib/model";
-import { coordinationStates, SessionChat } from "./SessionChat";
+import { cardStates, closedCardStates, type Project } from "@/lib/model";
 import { Badge, Button } from "@/components/ui";
 import type { AgentRun } from "@/lib/apiTypes";
 import { useRuns } from "@/hooks/useRuns";
@@ -18,69 +17,43 @@ function orderRuns(runs: AgentRun[]) {
     .flatMap(run => [run, ...children(run.id)]);
 }
 
-type Workspace = { id: string; name: string; card?: Project; sessions: Session[]; runs: AgentRun[]; archived: boolean };
+type Workspace = { id: string; name: string; card?: Project; runs: AgentRun[]; archived: boolean };
 
-function groupWorkspaces(projects: Project[], sessions: Session[], runs: AgentRun[]) {
+function groupWorkspaces(projects: Project[], runs: AgentRun[]) {
   const workspaces = new Map<string, Workspace>(projects.map(card => [card.id, {
-    id: card.id, name: card.name, card, sessions: [], runs: [], archived: closedCardStates.includes(card.status),
+    id: card.id, name: card.name, card, runs: [], archived: closedCardStates.includes(card.status),
   }]));
   for (const run of runs) {
-    const workspace = workspaces.get(run.card_id) ?? { id: run.card_id, name: run.card_id, sessions: [], runs: [], archived: true };
+    const workspace = workspaces.get(run.card_id) ?? { id: run.card_id, name: run.card_id, runs: [], archived: true };
     workspaces.set(run.card_id, workspace);
     workspace.runs.push(run);
-  }
-  for (const session of sessions) {
-    const id = session.project_id;
-    if (!id) continue;
-    let workspace = workspaces.get(id);
-    if (!workspace) {
-      workspace = { id, name: session.project_name || id, sessions: [], runs: [], archived: true };
-      workspaces.set(id, workspace);
-    } else if (!workspace.card && workspace.name === id && session.project_name) {
-      workspace.name = session.project_name;
-    }
-    workspace.sessions.push(session);
   }
   return workspaces;
 }
 
-export function DispatchDesk({ projects, sessions, agents, cardId, sessionId, open, openCard, reload }: {
-  projects: Project[]; sessions: Session[]; agents: Agent[]; cardId: string; sessionId: string;
-  open: (cardId: string, sessionId?: string) => void;
-  openCard: (cardId: string, dispatch?: boolean) => void; reload: () => Promise<void>;
+export function DispatchDesk({ projects, cardId, runId, open, openCard }: {
+  projects: Project[]; cardId: string; runId: string;
+  open: (cardId: string, runId?: string) => void;
+  openCard: (cardId: string, dispatch?: boolean) => void;
 }) {
   const [showArchive, setShowArchive] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const { runs, events, reload: reloadRuns } = useRuns(sessionId);
-  const workspaces = groupWorkspaces(projects, sessions, runs);
+  const [fallback, setFallback] = useState("");  // 地址里没有运行号时默认展示的那次（主导优先），它的事件也要读
+  const { runs, events, error, reload: reloadRuns } = useRuns(runId || fallback);
+  const workspaces = groupWorkspaces(projects, runs);
   const requested = workspaces.get(cardId);
   const archive = showArchive || !!requested?.archived;
   const visible = [...workspaces.values()].filter(workspace => workspace.archived === archive);
   const workspace = (requested?.archived === archive ? requested : undefined)
-    || visible.find(item => item.sessions.length > 0 || item.runs.length > 0) || visible[0];
-  const conversations = workspace?.sessions || [];
-  const currentRun = workspace?.runs.find(run => run.id === sessionId)
-    || (!sessionId && !conversations.length ? workspace?.runs[0] : undefined);
-  const current = currentRun ? undefined : conversations.find(session => session.session_id === sessionId)
-    || conversations.find(session => session.coordination_id)
-    || conversations.find(session => !session.replaced_by);
+    || visible.find(item => item.runs.length > 0) || visible[0];
+  const currentRun = workspace?.runs.find(run => run.id === runId) || (!runId ? orderRuns(workspace?.runs || [])[0] : undefined);
   const card = workspace?.card;
+  const currentId = !runId ? currentRun?.id || "" : "";
+  useEffect(() => { setFallback(currentId); }, [currentId]);
 
   function toggleArchive() {
     setShowArchive(!archive);
     if (archive && requested?.archived) open("");
-  }
-
-  function sessionButton(session: Session, id: string, historical = false) {
-    const selected = current?.session_id === session.session_id;
-    return <Button key={session.session_id} size="sm" aria-pressed={selected} variant={selected ? "secondary" : "ghost"}
-      className="h-auto w-full min-w-0 flex-wrap justify-between gap-1 px-2 py-1.5 text-left"
-      onClick={() => open(id, session.session_id)}>
-      <span>{session.agent} <span className="text-xs text-muted-foreground">
-        {historical ? `第 ${session.attempt} 次尝试` : session.coordination_id ? "编排" : "执行"}
-      </span></span>
-      <Badge>{(session.coordination_state && coordinationStates[session.coordination_state]) || sessionStates[session.state] || "状态未知"}</Badge>
-    </Button>;
   }
 
   return <section className="grid min-w-0 gap-4" aria-label="派单工作台">
@@ -104,19 +77,7 @@ export function DispatchDesk({ projects, sessions, agents, cardId, sessionId, op
                 <span className="min-w-0 flex-1 truncate" title={item.name}>{item.name}</span>
                 {archive && <span className="shrink-0 text-xs text-muted-foreground">{item.card ? cardStates[item.card.status] : "卡片已删除"}</span>}
               </Button>
-              {isOpen && <div className="ml-4 mt-1 grid gap-1 border-l border-strong pl-2" aria-label={`${item.name}的会话`}>
-                {item.sessions.filter(session => !session.replaced_by).map(session => {
-                  const attempts = item.sessions.filter(attempt => attempt.replaced_by === session.session_id);
-                  return <div key={session.session_id} className="min-w-0">
-                    {sessionButton(session, item.id)}
-                    {!!attempts.length && <details key={current?.session_id}
-                      open={attempts.some(attempt => attempt.session_id === current?.session_id) || undefined} className="ml-2">
-                      <summary className="cursor-pointer px-1 py-1 text-xs text-muted-foreground">重试记录（{attempts.length}）</summary>
-                      <p className="px-1 py-1 text-xs text-muted-foreground">当前为第 {session.attempt} 次尝试，以下是此前的会话。</p>
-                      {attempts.map(attempt => sessionButton(attempt, item.id, true))}
-                    </details>}
-                  </div>;
-                })}
+              {isOpen && <div className="ml-4 mt-1 grid gap-1 border-l border-strong pl-2" aria-label={`${item.name}的运行`}>
                 {orderRuns(item.runs).map(run => <Button key={run.id} size="sm" aria-pressed={currentRun?.id === run.id}
                   variant={currentRun?.id === run.id ? "secondary" : "ghost"}
                   className={`h-auto w-full min-w-0 flex-wrap justify-between gap-1 px-2 py-1.5 text-left${run.role === "assignment" ? " ml-3 w-[calc(100%-0.75rem)]" : ""}`}
@@ -125,7 +86,7 @@ export function DispatchDesk({ projects, sessions, agents, cardId, sessionId, op
                     {run.role === "lead" ? "内置执行 · 主导" : run.role === "assignment" ? "分工" : "内置执行"}</span></span>
                   <Badge>{runStateLabels[run.state] || "状态未知"}</Badge>
                 </Button>)}
-                {!item.sessions.length && !item.runs.length && <p className="px-2 py-2 text-xs text-muted-foreground">暂无助手会话</p>}
+                {!item.runs.length && <p className="px-2 py-2 text-xs text-muted-foreground">暂无助手运行</p>}
               </div>}
             </div>;
           })}
@@ -138,13 +99,9 @@ export function DispatchDesk({ projects, sessions, agents, cardId, sessionId, op
         </footer>
       </aside>
       {currentRun ? <RunTimeline key={currentRun.id} run={currentRun} events={events} reload={reloadRuns}
-        openRun={runId => open(currentRun.card_id, runId)} />
-        : current && workspace ? <SessionChat key={current.session_id} session={current} reload={reload}
-        agents={agents} openChat={session => open(workspace.id, session.session_id)} openSession={id => open(workspace.id, id)}
-        readOnly={archive || !!current.replaced_by}
-        stepNames={Object.fromEntries((card?.action_graph?.nodes || []).map(node => [node.id, node.text]))} />
+        openRun={id => open(currentRun.card_id, id)} />
         : <div className="rounded-md border border-strong p-6 text-sm text-muted-foreground">
-          {archive ? "没有可查看的会话。" : workspace ? "派单后，会话会显示在这里。" : "创建行动卡后即可发起派单。"}
+          {error ? error : archive ? "没有可查看的运行。" : workspace ? "派单后，运行时间线会显示在这里。" : "创建行动卡后即可发起派单。"}
         </div>}
     </div>
   </section>;

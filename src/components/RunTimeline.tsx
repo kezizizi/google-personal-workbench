@@ -40,6 +40,9 @@ export function EventRow({ event, openRun }: { event: AgentEvent; openRun?: (run
       {event.text && <Text>{event.text}</Text>}
       {openAssignment}
     </Row>;
+    case "assignments_stopped": return <Row event={event} icon={<Square size={size} />} tone="text-attention" label="分工已自动停止">
+      <Text>{event.text}</Text>
+    </Row>;
     case "user_message": return <Row event={event} icon={<User size={size} />}
       label={event.prompt ? "派单提示词" : event.queued ? "你追加的话（排队中）" : "你"}>
       {event.prompt

@@ -120,6 +120,19 @@ class LeadAssignmentLive(unittest.TestCase):
         for run in self.dispatch(lead["id"]):
             self.assertNotEqual(self.finished(run["id"])["state"], "running")
 
+    def test_interrupting_the_lead_over_http_stops_running_assignments(self):
+        plan = json.dumps([["Codex", "慢 [[slow]]"], ["Claude", "慢 [[slow]]"]], ensure_ascii=False)
+        status, body = self.start(f"[[lead]] 并行\nFAKE_PLAN={plan}")
+        lead = body["run"]
+        eventually(lambda: len([run for run in self.dispatch(lead["id"]) if run["role"] == "assignment"]) == 2)
+        status, _ = request("POST", "/api/runs", {"action": "interrupt", "run_id": lead["id"]})
+        self.assertEqual(status, 200)
+        for run in self.dispatch(lead["id"]):
+            self.assertEqual(self.finished(run["id"])["state"], "interrupted", run)
+        stopped = next(e for e in self.events(lead["id"]) if e["kind"] == "assignments_stopped")
+        self.assertEqual(len(stopped["run_ids"]), 2)
+        self.assertIn("自动停止", stopped["text"])
+
     def test_assignment_cannot_nest_or_end_the_dispatch(self):
         plan = json.dumps([["Claude", "试图嵌套 [[nest]]"]], ensure_ascii=False)
         status, body = self.start(f"[[lead]] 嵌套\nFAKE_PLAN={plan}")

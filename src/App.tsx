@@ -12,7 +12,6 @@ import { Board } from "@/components/Board";
 import { CalendarWeek } from "@/components/CalendarWeek";
 import { DragOverlay, useBoardDrag } from "@/components/BoardDrag";
 import { CardWorkspace } from "@/components/CardWorkspace";
-import { SessionBoard } from "@/components/Sessions";
 import { DispatchDesk } from "@/components/DispatchDesk";
 import { InboxQueue } from "@/components/InboxQueue";
 import { ImportPanel } from "@/components/ImportPanel";
@@ -56,7 +55,7 @@ function PageHeader({ title, back, children, openTool }: { title?: string; back?
 
 export function App() {
   const data = useWorkbench();
-  const { overview, setup, sessions, refresh, refreshDispatch } = data;
+  const { overview, setup, refresh, refreshDispatch } = data;
   const [route, setRoute] = useState(() => parseRoute(location.hash));
   const [overlay, setOverlay] = useState<Overlay>();
   const [candidateMessage, setCandidateMessage] = useState("");
@@ -102,7 +101,7 @@ export function App() {
   }
   function go(hash: string) { setOverlay(undefined); location.hash = hash; }
   function openCard(id: string, dispatch = false) { go(routeHash({ region: "board", cardId: id, dispatch })); }
-  function openDesk(id = "", sessionId = "") { go(routeHash({ region: "dispatch", cardId: id, sessionId })); }
+  function openDesk(id = "", runId = "") { go(routeHash({ region: "dispatch", cardId: id, runId })); }
   async function changed() { await refresh(); close(); }
   function openCreate(tab: "card" | "schedule" = "card") { setCreateTab(tab); setOverlay("create"); }
   function pinCard(id: string) {
@@ -209,12 +208,8 @@ export function App() {
         </section>
       </div>;
       case "dispatch": return <div className="grid gap-5">
-        <DispatchDesk projects={overview.projects} sessions={sessions}
-          agents={overview.agent_catalog.filter(agent => agent.settings_key && setup?.settings.tools?.includes(agent.settings_key))}
-          cardId={route.cardId || ""} sessionId={route.sessionId || ""} open={openDesk} openCard={openCard} reload={refreshDispatch} />
-        {data.liveError && <Notice error>{data.liveError}</Notice>}
-        <SessionBoard sessions={sessions} projects={overview.projects} agents={overview.agent_catalog} live={data.live}
-          open={openCard} openSession={session => openDesk(session.project_id || "", session.session_id)} reload={refreshDispatch} />
+        <DispatchDesk projects={overview.projects} cardId={route.cardId || ""} runId={route.runId || ""}
+          open={openDesk} openCard={openCard} />
       </div>;
       case "settings": return <div className="grid max-w-narrow gap-4">
         <section className="surface-panel min-w-0" aria-label="设置">

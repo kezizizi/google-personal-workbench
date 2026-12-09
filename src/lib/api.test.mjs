@@ -13,18 +13,21 @@ test("dispatch history serializes filters and forwards cancellation", async t =>
   assert.deepEqual(await api.dispatchHistory({ project_id: "a/b &", limit: "10" }, signal), { items: [] });
 });
 
-test("session actions encode the session id and send a JSON body with CSRF", async t => {
+test("run actions send a JSON body with CSRF to the runs endpoint", async t => {
   globalThis.document = { querySelector: () => ({ content: "fixture-token" }) };
   t.after(() => { delete globalThis.document; });
   t.mock.method(globalThis, "fetch", async (path, options) => {
-    assert.equal(path, "/api/sessions/session%2Fa%3F/continue");
+    assert.equal(path, "/api/runs");
     assert.equal(options.method, "POST");
     assert.equal(options.headers["X-CSRF-Token"], "fixture-token");
     assert.equal(options.headers["Content-Type"], "application/json");
-    assert.deepEqual(JSON.parse(options.body), { prompt: "hello" });
-    return Response.json({ ok: true });
+    assert.deepEqual(JSON.parse(options.body), { action: "start", agent: "Claude", card_id: "C1", workspace_dir: "w",
+      prompt: "p", step_ids: [], plan_mode: false, agents: ["Claude", "Codex"], lead_agent: "Claude" });
+    return Response.json({ run: { id: "run-1" } });
   });
-  assert.deepEqual(await api.continueSession("session/a?", { prompt: "hello" }), { ok: true });
+  const started = await api.startRun({ agent: "Claude", card_id: "C1", workspace_dir: "w", prompt: "p", step_ids: [],
+    plan_mode: false, agents: ["Claude", "Codex"], lead_agent: "Claude" });
+  assert.deepEqual(started, { run: { id: "run-1" } });
 });
 
 test("the client exposes the HTTP status and backend error code", async t => {

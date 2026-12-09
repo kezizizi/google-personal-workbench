@@ -92,8 +92,13 @@ def _read_card(ctx: ToolContext, args: Dict[str, Any]):
         card, _, error = build_scoped_dispatch_context(card, list(grant.step_ids))
         if error:
             raise ToolError("invalid_scope", str(error), 400)
+    answers = [{"answer": entry.get("answer", ""), "at": entry["at"]}
+               for entry in reversed(store.list_activity(card_id=grant.card_id, entity="dispatch",
+                                                         entity_id=grant.dispatch_id, limit=200))
+               if entry["action"] == "answered"]
     return {"dispatch_id": grant.dispatch_id, "card": card, "selected_step_ids": list(grant.step_ids),
-            "verifications": store.list_verifications(dispatch_id=grant.dispatch_id)}
+            "verifications": store.list_verifications(dispatch_id=grant.dispatch_id),
+            "user_answers": answers}
 
 
 @_store_errors
@@ -182,8 +187,9 @@ def _ask_user(ctx: ToolContext, args: Dict[str, Any]):
     grant = _grant(ctx)
     default_store().record_dispatch_event(
         grant.card_id, grant.dispatch_id, "asked", _actor(ctx), {"question": args["question"]})
-    return {"ok": True, "asked": True,
-            "message": "问题已记到卡片动态。请先继续不依赖答复的工作，用户的答复会在后续消息里给你。"}
+    later = ("用户的答复会在后续消息里给你。" if grant.run_id
+             else "用户的答复会出现在 read_card 返回的 user_answers 里，请在做完不依赖答复的部分后读取。")
+    return {"ok": True, "asked": True, "message": "问题已记到卡片动态。请先继续不依赖答复的工作，" + later}
 
 
 @_store_errors
@@ -247,7 +253,7 @@ def _read_assignments(ctx: ToolContext, args: Dict[str, Any]):
 _READ = (SCOPE_READ, SCOPE_ASSISTANT)
 
 register(Tool("read_card", "读取本次派单的行动卡（若派单选定了步骤，只含这些步骤）以及本次派单已提交的待核验条目；"
-              "被退回的条目带 return_reason，请阅读并处理。",
+              "被退回的条目带 return_reason，请阅读并处理。user_answers 是用户对你提问的回答（Orca 里的助手经它收到答复）。",
               object_schema({}), (SCOPE_READ,), _read_card))
 register(Tool("read_schedule", "读取日历日程。默认从今天起 14 天。",
               object_schema({"start": {"type": "string", "description": "起始日期 YYYY-MM-DD"},

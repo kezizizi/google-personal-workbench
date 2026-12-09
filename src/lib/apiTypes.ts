@@ -115,7 +115,7 @@ export type ActivityEntry = {
   id: string; at: string; card_id: string | null; entity: string; entity_id: string; action: string; revision: number | null;
   actor: { kind: "user" | "assistant" | "candidate" | "system"; name: string; dispatch_id: string; candidate_id: string; source: string };
   changes: Record<string, { before: unknown; after: unknown }>;
-  question?: string; instruction?: string; state?: string;
+  question?: string; answer?: string; instruction?: string; state?: string;
   summary?: string; reason?: string; agent?: string; session_id?: string; verification_id?: string; confirmed_by?: string;
   candidate_id?: string; candidate_source?: string; landing?: string; category_name?: string; entries_deleted?: number; moved?: boolean;
 };
@@ -168,13 +168,6 @@ export type Collection = { md_path?: string; total_messages?: number; watermark_
 
 export type Job<T> = { job_id: string; state: "running" | "finished"; archive?: string; elapsed_seconds: number; progress?: Progress; result?: T };
 
-export type Turn = { turn: number; prompt: string; reply: string; prompt_author?: string; updates?: string[] };
-
-export type CoordinationTask = { number: number; agent: string; task: string; state: string; session_id?: string; instruction?: string };
-
-export type Coordination = { state: string; summary?: string; error?: string; plan_summary?: string;
-  plan?: CoordinationTask[]; tasks: CoordinationTask[] };
-
 export type Report = Record<string, unknown>;
 
 
@@ -207,11 +200,6 @@ export type DispatchScope = { project_id: string; project_name: string; category
   selected_node_ids: string[]; plan_mode: boolean };
 export type DispatchRequest = DispatchScope & DispatchEvidence & { client_key: string; prompt: string; selected_node_texts: (string | undefined)[];
   selected_skills: string[]; generated_prompt: string };
-export type SessionRequest = DispatchEvidence & { project_id: string; workspace_dir?: string; agent: string; node_ids: string[]; prompt: string;
-  selected_skills?: string[];
-  mode: "headless" | "pty"; conversation: boolean; plan_mode: boolean; model?: string; effort?: string;
-  request_id?: string; isolate_worktree?: boolean; assignments?: { task: string; agent: string; model?: string; effort?: string }[] };
-
 export type SettingsResult = Report & ApiResult & { warning?: string; message?: string };
 export type AiSettings = ReturnType<typeof aiSetupPayload>;
 export type MessageSettings = { wechat?: boolean; schedule_mode?: string; interval_hours?: number;
@@ -229,13 +217,15 @@ export type AgentRun = {
   instruction?: string; conclusion?: string;
 };
 export type AgentEventKind = "user_message" | "session" | "turn_started" | "thinking" | "message" | "tool_call"
-  | "tool_result" | "file_change" | "test" | "question" | "turn_ended" | "error" | "assignment_started" | "assignment_ended";
+  | "tool_result" | "file_change" | "test" | "question" | "turn_ended" | "error" | "assignment_started" | "assignment_ended" | "assignments_stopped";
 export type AgentEvent = {
   seq: number; at: string; kind: AgentEventKind; turn?: number; text?: string; tool?: string; summary?: string;
   paths?: string[]; action?: string; command?: string; ok?: boolean; interrupted?: boolean; prompt?: boolean;
-  queued?: boolean; call_id?: string; run_id?: string;
+  queued?: boolean; call_id?: string; run_id?: string; run_ids?: string[];
   /** 分工事件（出现在主导的时间线里）：哪个助手、分工指令、相关步骤、结束状态。 */
   agent?: string; instruction?: string; step_ids?: string[]; state?: RunState;
 };
 export type RunStart = { agent: string; card_id: string; workspace_dir: string; prompt: string; step_ids: string[];
-  plan_mode: boolean; model?: string; effort?: string };
+  plan_mode: boolean; model?: string; effort?: string;
+  /** 多助手派单：全部成员与主导（必须同时给出，主导是 agents 之一）。 */
+  agents?: string[]; lead_agent?: string };

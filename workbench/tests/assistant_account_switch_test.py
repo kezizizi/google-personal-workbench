@@ -1,12 +1,13 @@
-r"""Verify the active-account switch contract against a real SessionManager.
+r"""Verify the active-account switch contract against the real AssistantRuntime.
 
 Runs with production semantics (TEST_MODE off) in an isolated data dir, so the
-account document, session metadata and dispatch run records never touch the
-installed Workbench data. Provider probing is stubbed: the subject under test is
-the switch, not the Codex or Antigravity CLI.
+account document and endpoint profiles never touch the installed Workbench data.
+Provider probing is stubbed, and running assistants are a fake runner: the subject
+under test is the switch (preview, confirmation, stopping the affected runs), not
+the Codex or Antigravity CLI.
 
     $env:WORKBENCH_MODE = "production"
-    $env:WORKBENCH_DATA_DIR = "$env:TEMP\wb-switch-check"
+    $env:WORKBENCH_DATA_DIR = "$env:TEMP\\wb-switch-check"
     python3.15 workbench/tests/assistant_account_switch_test.py
 
 Exits non-zero and prints FAIL lines when any check regresses.
@@ -28,11 +29,33 @@ import config  # noqa: E402
 assert not config.TEST_MODE, "run this check with WORKBENCH_MODE=production"
 
 import assistant_accounts as aa  # noqa: E402
-from session_manager import SessionManager  # noqa: E402
+from assistant_runtime import AssistantRuntime  # noqa: E402
 
 FAILURES = []
 
 
+class FakeRunner:
+    """The two things the runtime asks of the built-in runner: list runs and interrupt one."""
+
+    def __init__(self):
+        self.runs = {}
+        self.reasons = {}
+
+    def add(self, agent, turn=1):
+        run_id = f"run-{len(self.runs) + 1:012d}"
+        self.runs[run_id] = {"id": run_id, "agent": agent, "state": "running", "turn_index": turn}
+        return run_id
+
+    def list(self, card_id=None):
+        return [dict(run) for run in self.runs.values()]
+
+    def get(self, run_id):
+        return dict(self.runs[run_id])
+
+    def interrupt(self, run_id, reason=""):
+        self.runs[run_id]["state"] = "interrupted"
+        self.reasons[run_id] = reason
+        return self.get(run_id)
 
 
 def echoed(response):
@@ -46,12 +69,18 @@ def check(name, ok, detail=""):
         FAILURES.append(name)
 
 
+def _raises(kind, work):
+    try:
+        work()
+    except kind:
+        return True
+    return False
+
+
 def main():
     scratch = Path(tempfile.mkdtemp(prefix="wb-switch-"))
-    workspace = scratch / "workspace"
-    workspace.mkdir(parents=True)
-
-    manager = SessionManager(scratch, allow_test_processes=True)
+    runner = FakeRunner()
+    manager = AssistantRuntime(scratch, runner=lambda: runner)
     manager.endpoints.balance = lambda *_args, **_kwargs: {"available": False, "lines": [], "error": "fixture"}
     accounts = manager.accounts
     accounts.document = {"active": "", "accounts": {"acctA": "账号 A", "acctB": "账号 B"}, "identity": ""}
@@ -79,36 +108,27 @@ def main():
                 "models": {}, "models_known": True, "quota": []}
 
     aa._codex_status = codex_status
-    sleeper = [sys.executable, "-c",
-               "import sys,time;sys.stdout.write('PARTIAL-OUTPUT-MARKER\\n');sys.stdout.flush();time.sleep(90)"]
 
     try:
-        session = manager.start_session("Codex", str(workspace), "turn one", argv=sleeper, mode="headless")
-        session_id = session["session_id"]
-        time.sleep(1.5)
-        row = manager.get_session(session_id)
-        check("running Codex session is active", row["state"] in {"running", "idle"}, row["state"])
+        run_id = runner.add("Codex", turn=2)
+        check("running Codex run is active", runner.get(run_id)["state"] == "running")
 
         # 1. Without confirmation the switch only reports the affected set.
         preview = manager.switch_account("Codex", "acctB")
         check("without confirmation the switch is not applied", preview.get("switched") is False, preview)
-        check("preview reports the affected session and turn",
-              [session_id, row["turn_index"]] in preview["affected"], preview["affected"])
+        check("preview reports the affected run and turn",
+              [run_id, 2] in preview["affected"], preview["affected"])
         check("active account is unchanged before confirmation",
               accounts.active("Codex") == "", repr(accounts.active("Codex")))
-        check("affected session keeps running before confirmation",
-              manager.get_session(session_id)["state"] in {"running", "idle"})
+        check("affected run keeps running before confirmation", runner.get(run_id)["state"] == "running")
 
         # 2. A confirmation whose affected set no longer matches is rejected.
-        stale = {**preview, "affected": [[session_id, 0]]}
+        stale = {**preview, "affected": [[run_id, 0]]}
         result = manager.switch_account("Codex", "acctB", stale)
         check("stale confirmation is rejected", result.get("switched") is False, result["affected"])
         check("stale confirmation does not switch", accounts.active("Codex") == "")
 
-        # Echo the preview back without the server's own `switched` marker, so
-        # this keeps matching whatever the confirmation is bound to.
         confirmation = echoed(preview)
-
         confirmed_preview = echoed(preview)
 
         # 3. An unverifiable target fails before anything is stopped.
@@ -118,43 +138,29 @@ def main():
             check("logged-out target is refused", False, "no error raised")
         except ValueError as exc:
             check("logged-out target is refused", "浏览器登录" in str(exc), exc)
-        check("refused switch leaves the session running",
-              manager.get_session(session_id)["state"] in {"running", "idle"},
-              manager.get_session(session_id)["state"])
+        check("refused switch leaves the run running", runner.get(run_id)["state"] == "running")
         login["signed_in"] = True
 
-        # 4. A confirmed switch interrupts the session and preserves its output.
-        before_log = manager.read_log_tail(session_id).decode("utf-8", errors="replace")
-        check("session wrote output before the switch", "PARTIAL-OUTPUT-MARKER" in before_log)
+        # 4. A confirmed switch interrupts the run, with the reason on record.
         result = manager.switch_account("Codex", "acctB", confirmation)
         check("confirmed switch is applied", result.get("switched") is True, result)
         check("target account becomes active", accounts.active("Codex") == "acctB", accounts.active("Codex"))
         check("identity is recorded", accounts.document.get("identity") == "acctB@example.com",
               accounts.document.get("identity"))
-        after = manager.get_session(session_id)
-        check("running session was interrupted", after["state"] == "interrupted", after["state"])
-        after_log = manager.read_log_tail(session_id).decode("utf-8", errors="replace")
-        check("earlier output is preserved", "PARTIAL-OUTPUT-MARKER" in after_log)
+        check("running run was interrupted", runner.get(run_id)["state"] == "interrupted")
+        check("the interruption names the switch", "切换账号" in runner.reasons.get(run_id, ""), runner.reasons)
 
         # 5. Re-confirming the active account changes nothing.
         check("re-confirming the active account reports no change",
               manager.switch_account("Codex", "acctB", {**confirmed_preview, "active": "acctB",
                                                           "account": "acctB", "affected": []})["switched"] is True)
+        other = runner.add("Claude")
+        check("another assistant's runs are not affected", runner.get(other)["state"] == "running")
+        check("only Codex and Antigravity switch accounts",
+              _raises(ValueError, lambda: manager.switch_account("Claude", "acctB")))
 
-        # 6. New sessions bind to the new account; the old session cannot continue.
-        fresh = manager.start_session("Codex", str(workspace), "turn two", argv=sleeper, mode="headless")
-        check("new session records the active account",
-              manager.get_session(fresh["session_id"])["assistant_account"] == "acctB",
-              manager.get_session(fresh["session_id"]).get("assistant_account"))
-        try:
-            manager.continue_session(session_id, "follow up")
-            check("continuing a session bound to the old account is refused", False, "no error raised")
-        except ValueError as exc:
-            check("continuing a session bound to the old account is refused", "账号" in str(exc), exc)
-
-        # 7. Direct local-cli runs are affected and report an interrupted state.
-        # 8. A slow provider probe must not hold the lock that admits turns,
-        #    otherwise opening Settings freezes every send for the probe duration.
+        # 8. A slow provider probe must not hold the lock that admits switches,
+        #    otherwise opening Settings freezes every switch for the probe duration.
         release = threading.Event()
         original = aa._codex_status
         aa._codex_status = lambda *a, **k: (release.wait(15),
@@ -171,69 +177,6 @@ def main():
         prober.join(20)
         aa._codex_status = original
         check("slow provider probe does not hold the admission lock", waited < 0.5, f"waited {waited:.3f}s")
-
-        # 9. A launch reads the provider before it takes admission. Otherwise a
-        #    cold cache would freeze every other launch and every switch for the
-        #    duration of the probe.
-        def admission_free_during_probe(label, action):
-            entered = threading.Event()
-            release = threading.Event()
-            original = aa._codex_status
-
-            def blocking_probe(*a, **k):
-                entered.set()
-                release.wait(20)
-                return {"identity": "", "signed_in": True, "models": {}, "models_known": True, "quota": []}
-
-            aa._codex_status = blocking_probe
-            accounts.cache.clear()
-            outcome = []
-
-            def run():
-                try:
-                    action()
-                except Exception as exc:  # the probe returns no usable model, so the launch stops
-                    outcome.append(exc)
-
-            worker = threading.Thread(target=run, daemon=True)
-            worker.start()
-            started_probe = entered.wait(20)
-            free = False
-            if started_probe:
-                for _ in range(3):
-                    if accounts.lock.acquire(timeout=0.3):
-                        accounts.lock.release()
-                        free = True
-                        break
-            release.set()
-            worker.join(30)
-            aa._codex_status = original
-            check(label, started_probe and free,
-                  f"probe_started={started_probe} admission_free={free} "
-                  f"outcome={type(outcome[0]).__name__ if outcome else 'completed'}")
-
-        admission_free_during_probe(
-            "start_session reads the provider before admission",
-            lambda: manager.start_session("Codex", str(workspace), "probe", mode="headless",
-                                          conversation=True, model="probe-only-model"))
-
-        quick = manager.start_session("Codex", str(workspace), "one",
-                                      argv=[sys.executable, "-c", "print('ok')"], mode="headless")
-        # Catalog-launched sessions run through the adapter, which is what makes a
-        # continuation consult the active account. Mirror that shape here.
-        manager._find(quick["session_id"]).meta["use_adapter"] = True
-        for _ in range(60):
-            if manager.get_session(quick["session_id"])["state"] not in {"running", "idle", "waiting_input"}:
-                break
-            time.sleep(0.2)
-        check("quick session finished for the continuation check",
-              manager.get_session(quick["session_id"])["state"] not in {"running", "idle", "waiting_input"},
-              manager.get_session(quick["session_id"])["state"])
-        admission_free_during_probe(
-            "continue_session reads the provider before admission",
-            lambda: manager.continue_session(quick["session_id"], "again"))
-
-
 
         # 10. A provider that cannot be read says so and is logged. An empty
         #     "unknown" with no trace is exactly the silent degradation the ADR
@@ -290,24 +233,20 @@ def main():
             check("antigravity keeps the first save active until switched",
                   view["active"] == first, view["active"])
 
-            agy_session = manager.start_session("Antigravity", str(workspace), "turn",
-                                                argv=sleeper, mode="headless")
-            time.sleep(1.5)
+            agy_run = runner.add("Antigravity")
             preview = manager.switch_account("Antigravity", second)
             check("antigravity switch asks for confirmation", preview["switched"] is False, preview)
             check("antigravity preview names the assistant and the native slot",
                   preview["agent"] == "Antigravity" and preview["slot_digest"] == slot["digest"], preview)
-            check("antigravity preview lists that assistant's running session",
-                  [agy_session["session_id"], 1] in preview["affected"], preview["affected"])
+            check("antigravity preview lists that assistant's running run",
+                  [agy_run, 1] in preview["affected"], preview["affected"])
 
             slot.update(contents=login_a, digest=module.digest(login_a))
             moved = manager.switch_account("Antigravity", second,
                                            {key: value for key, value in preview.items() if key != "switched"})
             check("a moved native slot invalidates the confirmation",
                   moved["switched"] is False and moved["slot_digest"] == slot["digest"], moved)
-            check("refused antigravity switch keeps the session running",
-                  manager.get_session(agy_session["session_id"])["state"] in {"running", "idle"},
-                  manager.get_session(agy_session["session_id"])["state"])
+            check("refused antigravity switch keeps the run running", runner.get(agy_run)["state"] == "running")
             try:
                 accounts.antigravity_activate(second, preview["slot_digest"])
                 check("antigravity refuses a slot that moved before the write", False, "no error raised")
@@ -320,9 +259,7 @@ def main():
             check("antigravity switch applies", result.get("switched") is True, result)
             check("antigravity wrote the saved login into the native slot",
                   slot["contents"] == login_b, module.identity(slot["contents"]))
-            check("antigravity interrupted the running session",
-                  manager.get_session(agy_session["session_id"])["state"] == "interrupted",
-                  manager.get_session(agy_session["session_id"])["state"])
+            check("antigravity interrupted the running run", runner.get(agy_run)["state"] == "interrupted")
             check("antigravity records the new active account",
                   accounts.active("Antigravity") == second, accounts.active("Antigravity"))
 
@@ -351,14 +288,11 @@ def main():
               injected.get("DEEPSEEK_API_KEY") == "sk-test"
               and manager.endpoints.environment({}).get("BOHRIUM_API_KEY") is None, sorted(injected))
 
-        ds_session = manager.start_session("DeepSeek", str(workspace), "turn",
-                                           argv=sleeper, mode="headless")
-        time.sleep(1.5)
+        ds_run = runner.add("DeepSeek")
         preview = manager.switch_endpoint(second)
         check("endpoint switch asks for confirmation", preview["switched"] is False, preview)
         check("endpoint preview lists DeepSeek runs only",
-              [ds_session["session_id"], 1] in preview["affected"]
-              and all(item[0] == ds_session["session_id"] for item in preview["affected"]),
+              [ds_run, 1] in preview["affected"] and all(item[0] == ds_run for item in preview["affected"]),
               preview["affected"])
         retried = manager.switch_endpoint(second, {**echoed(preview), "affected": []})
         check("endpoint switch hands back a fresh preview for a stale confirmation",
@@ -367,9 +301,7 @@ def main():
         check("endpoint switch applies", result.get("switched") is True, result)
         check("endpoint switch moves the active platform",
               manager.endpoints.active() == second, manager.endpoints.active())
-        check("endpoint switch interrupted the DeepSeek session",
-              manager.get_session(ds_session["session_id"])["state"] == "interrupted",
-              manager.get_session(ds_session["session_id"])["state"])
+        check("endpoint switch interrupted the DeepSeek run", runner.get(ds_run)["state"] == "interrupted")
         swapped = manager.endpoints.environment({})
         check("the new endpoint stops supplying the old key",
               swapped.get("DEEPSEEK_API_KEY") is None, sorted(swapped))
@@ -377,8 +309,7 @@ def main():
         check("removing an endpoint forgets it",
               [item["id"] for item in manager.endpoints.snapshot()["profiles"]] == [first])
 
-        check("DeepSeek is switchable even though it reads no account",
-              manager.switchable("DeepSeek") and not manager.needs_provider_read("DeepSeek"))
+        check("DeepSeek is switchable even though it reads no account", manager.switchable("DeepSeek"))
         manager.endpoints.set_active(first)
         #     c) An unsaved platform cannot become the active endpoint.
         silicon = manager.endpoints.save("硅基流动", "siliconflow")

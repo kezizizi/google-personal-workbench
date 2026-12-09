@@ -370,6 +370,31 @@ def end_orca_dispatch(project_id: str, dispatch_id: str) -> Tuple[int, Dict[str,
         return 200, {"ok": True, "state": state}
 
 
+ANSWER_LIMIT = 2000
+
+
+def answer_orca_dispatch(project_id: str, dispatch_id: str, text: str) -> Tuple[int, Dict[str, Any]]:
+    """用户回答 Orca 里助手的提问：记入卡片动态（助手经回写通道的 read_card 读到 user_answers），不经过任何模型。"""
+    from store import Actor, NotFound, default_store
+
+    text = text.strip()
+    if not text or len(text) > ANSWER_LIMIT:
+        return 400, {"error": f"回答需要 1 到 {ANSWER_LIMIT} 个字。"}
+    with default_grants().dispatch_lock(dispatch_id):
+        record = _dispatch_record(project_id, dispatch_id)
+        if not record or record["channel"] != "orca":
+            return 404, {"error": "找不到该卡片的 Orca 派单。"}
+        if _orca_state(record) not in {"launched", "unknown"}:
+            return 409, {"error": "该派单已结束，回答无法送达助手。"}
+        try:
+            entry = default_store().record_dispatch_event(
+                project_id, dispatch_id, "answered", Actor(kind="user", dispatch_id=dispatch_id, source="ui"),
+                {"answer": text})
+        except NotFound as exc:
+            return 404, {"error": str(exc)}
+    return 200, {"ok": True, "id": entry["id"]}
+
+
 def read_dispatch_status(project_id: str, dispatch_id: str) -> Tuple[int, Dict[str, Any]]:
     """Read the recorded Orca outcome or identify a historical dispatch."""
     rec = _dispatch_record(project_id, dispatch_id)
