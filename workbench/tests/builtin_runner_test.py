@@ -93,7 +93,7 @@ class ParserTests(unittest.TestCase):
 
     def test_unsupported_agent(self):
         with self.assertRaises(ValueError):
-            agent_events.EventParser("DeepSeek")
+            agent_events.EventParser("Unknown")
 
 
 class CommandTests(unittest.TestCase):
@@ -217,6 +217,80 @@ class RunnerTests(unittest.TestCase):
         argv = self.records()[0]["argv"]
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "plan")
 
+    def test_dsh_plan_queues_follow_up_with_a_fresh_grant(self):
+        gate = self.root / "release-first-turn"
+        os.environ["FAKE_ASSISTANT_GATE"] = str(gate)
+        run_id = self.start("dsh", plan_mode=True)["id"]
+        eventually(lambda: "turn_started" in self.kinds(run_id))
+        self.runner.send(run_id, "继续核查")
+        self.assertTrue(self.runner.events(run_id)[-1]["queued"])
+        gate.touch()
+        done = self.settled(run_id)
+        self.assertEqual(done["native_session_id"], "dsh-session")
+        self.assertEqual(done["turn_index"], 2)
+        first, second = self.records()
+        for record in (first, second):
+            argv = record["argv"]
+            self.assertLess(argv.index("--patch"), argv.index("--json"))
+            self.assertEqual(argv[argv.index("--permission-mode") + 1], "read-only")
+            self.assertEqual(argv[argv.index("--approval-policy") + 1], "never")
+            self.assertEqual(argv[-2:], ["--", "-"])
+        self.assertEqual(second["argv"][second["argv"].index("--session-id") + 1], "dsh-session")
+        self.assertEqual(second["prompt"], "继续核查")
+        self.assert_grants_cleaned(run_id, first["server"]["env"], second["server"]["env"])
+        self.assertEqual([e["text"] for e in self.runner.events(run_id) if e["kind"] == "turn_ended"],
+                         ["完成", "完成"])
+        self.assertTrue({"thinking", "tool_call", "tool_result", "message"} <= set(self.kinds(run_id)))
+
+    def test_dsh_reports_structured_credential_error(self):
+        os.environ["FAKE_SCENARIO"] = "fail"
+        run_id = self.start("dsh")["id"]
+        failed = self.settled(run_id, "failed")
+        self.assertIn("MISSING_CREDENTIAL", failed["error"])
+        self.assertEqual(self.kinds(run_id).count("turn_ended"), 1)
+
+    def test_agy_plan_streams_events_and_resumes_queued_follow_up(self):
+        gate = self.root / "release-first-turn"
+        os.environ["FAKE_ASSISTANT_GATE"] = str(gate)
+        run_id = self.start("agy", plan_mode=True)["id"]
+        eventually(lambda: "message" in self.kinds(run_id))
+        self.runner.send(run_id, "继续核查")
+        self.assertTrue(self.runner.events(run_id)[-1]["queued"])
+        gate.touch()
+        self.assertEqual(self.settled(run_id)["native_session_id"], "agy-session")
+        first, second = self.records()
+        for record in (first, second):
+            self.assertEqual(record["argv"], ["acp", "--stdio", "--sandbox"])
+            self.assertEqual(record["mode"], "plan")
+            self.assertEqual(record["session"]["cwd"], record["cwd"])
+        self.assertEqual(first["method"], "session/new")
+        self.assertEqual(second["method"], "session/load")
+        self.assertEqual(second["session"]["sessionId"], "agy-session")
+        self.assertEqual(second["prompt"], "继续核查")
+        self.assert_grants_cleaned(run_id, *({entry["name"]: entry["value"] for entry in
+                                              record["session"]["mcpServers"][0]["env"]}
+                                             for record in (first, second)))
+        events = self.runner.events(run_id)
+        self.assertEqual([e["text"] for e in events if e["kind"] == "turn_ended"], ["完成", "完成"])
+        self.assertIn("thinking", self.kinds(run_id))
+        self.assertIn("tool_call", self.kinds(run_id))
+        self.assertIn("tool_result", self.kinds(run_id))
+        self.assertNotIn("历史消息", [e.get("text") for e in events])
+
+    def assert_grants_cleaned(self, run_id, first, second):
+        self.assertNotEqual(first["WORKBENCH_GRANT_TOKEN"], second["WORKBENCH_GRANT_TOKEN"])
+        for env in (first, second):
+            self.assertEqual(env["WORKBENCH_PORT"], "45123")
+            token = env["WORKBENCH_GRANT_TOKEN"]
+            self.assertEqual(dispatch_grants.default_grants().lookup(token).state(time.time()), "ended")
+            self.assertNotIn(token, json.dumps(self.store.get_run(run_id)))
+        self.assertFalse(list((self.root / "data" / "runtime" / "runs" / run_id).glob("mcp.*")))
+        for launch in self.popen_calls:
+            if os.name == "nt":
+                self.assertTrue(launch["creationflags"] & subprocess.CREATE_NO_WINDOW)
+            else:
+                self.assertTrue(launch["start_new_session"])
+
     def test_interrupt_then_resume(self):
         os.environ["FAKE_SCENARIO"] = "slow"
         run = self.start("Codex")
@@ -312,7 +386,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_rejects_bad_input(self):
         with self.assertRaises(builtin_runner.RunError):
-            self.runner.start("DeepSeek", "P1", str(self.work), "x")
+            self.runner.start("Unknown", "P1", str(self.work), "x")
         with self.assertRaises(builtin_runner.RunError):
             self.runner.start("Claude", "P1", str(self.work), "  ")
         with self.assertRaises(builtin_runner.RunError):

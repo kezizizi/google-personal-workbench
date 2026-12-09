@@ -33,3 +33,9 @@ Issue #31 removes Waves, clipboard and deeplink dispatch, untracked local CLI di
 ## v2.1 implementation notes (Claude Code and Codex)
 
 A **Run** is one launch. Agent Events and the Run record live in the Store (`agent_events`, `runs`) and are pushed on the existing event stream. Claude Code is launched with `-p --input-format stream-json --output-format stream-json`, so a follow-up sentence goes straight into the running process; Codex has no live input, so a follow-up is queued and delivered with `exec resume` once the turn ends. The MCP configuration is passed per launch (Claude: a file in the run directory, removed when the process exits; Codex: `-c mcp_servers.*`) and the Dispatch Grant token is minted per turn and revoked when that process exits; it is never stored in the Run record. On restart, Runs still marked running become interrupted and can be resumed.
+
+## v2.1 implementation notes (Antigravity and DeepSeek Harness)
+
+Antigravity uses [ACP v1 over stdio](https://agentclientprotocol.com/protocol/v1/prompt-turn). Each turn starts a process and shares the Workbench MCP server through `session/new` or `session/load`. A follow-up queues until the current prompt ends, then loads the same native session with a fresh Dispatch Grant. Plan-first enables ACP's `--sandbox`, declines permission requests, and selects the native `plan` mode when the session advertises it. The ACP subcommand accepts `--sandbox`; the probe's `--mode plan` flag applies to print mode.
+
+DeepSeek Harness reads a one-shot task from stdin and emits structured events via its headless profile. The runner injects MCP through a temporary `--patch` file and removes it when the process exits. Plan-first selects the `read-only` permission preset with approval policy `never`. A queued follow-up starts a new process with `--session-id` and a fresh Dispatch Grant.
