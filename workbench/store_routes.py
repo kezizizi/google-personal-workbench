@@ -20,6 +20,7 @@ import urllib.parse
 from typing import Any, Dict, Optional
 
 from config import LOGGER
+from lunar_calendar import lunar_texts_for_range
 from store import Actor, InvalidInput, Store, StoreError, default_store
 from store_db import StoreDataError
 
@@ -172,3 +173,17 @@ class StoreRoutes:
             self.send_json(500, {"error": f"恢复失败：{exc}", "code": "restore_failed"})
             return
         self.send_json(200, {"ok": True, **result})
+
+    def handle_calendar_lunar(self, parsed: urllib.parse.ParseResult) -> None:
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        start = _one(query, "start")
+        end = _one(query, "end")
+        if not start or not end:
+            self.send_json(400, {"error": "缺少 start 或 end 参数", "code": "invalid_input"})
+            return
+        try:
+            days = lunar_texts_for_range(start, end)
+        except (ValueError, TypeError) as exc:
+            self.send_json(400, {"error": str(exc), "code": "invalid_input"})
+            return
+        self.send_json(200, {"ok": True, "days": days})

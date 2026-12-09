@@ -64,12 +64,13 @@ function AllDayCell({ column, tints, open, cards, cardButton }: {
   </div>;
 }
 
-export function CalendarTimeGrid({ columns, today, now, zone, tints, label, scroller, timeline, todayHeader, open, create, change, notify, deadlines, deadlineButton }: {
+export function CalendarTimeGrid({ columns, today, now, lunar, zone, tints, label, scroller, timeline, todayHeader, open, create, change, notify, deadlines, deadlineButton }: {
   deadlines: (day: string) => Project[];
   deadlineButton: (card: Project) => React.ReactNode;
   columns: DayColumn[];
   today: string;
   now: string;
+  lunar?: Record<string, string>;
   zone?: string;
   tints: Map<string, string>;
   label: string;
@@ -156,11 +157,15 @@ export function CalendarTimeGrid({ columns, today, now, zone, tints, label, scro
         const weekday = (new Date(column.day + "T00:00:00Z").getUTCDay() + 6) % 7;
         return <div key={column.day} ref={column.day === today ? todayHeader : undefined}
           className={cn("min-w-0 border-l border-hairline", column.day === today && "bg-primary-soft/50")}>
-          <div className="flex items-center justify-center gap-1.5 border-b border-hairline px-1 py-2 text-xs">
-            <span className="text-ink-muted">{WEEKDAYS[weekday]}</span>
-            <time dateTime={column.day} aria-current={column.day === today ? "date" : undefined}
-              className={cn("grid size-7 place-items-center rounded-full text-sm font-semibold tabular-nums",
-                column.day === today && "bg-primary text-primary-foreground")}>{Number(column.day.slice(8))}</time>
+          <div className="flex flex-col items-center justify-center gap-0.5 border-b border-hairline px-1 py-1 text-xs">
+            <div className="flex items-center justify-center gap-1.5">
+              <span className="text-ink-muted">{WEEKDAYS[weekday]}</span>
+              <time dateTime={column.day} aria-current={column.day === today ? "date" : undefined}
+                className={cn("grid size-7 place-items-center rounded-full text-sm font-semibold tabular-nums",
+                  column.day === today && "bg-primary text-primary-foreground")}>{Number(column.day.slice(8))}</time>
+            </div>
+            <span data-lunar-date={lunar?.[column.day] ? column.day : undefined}
+              className="max-w-full truncate text-xs leading-none text-ink-muted">{lunar?.[column.day] || "\u00A0"}</span>
           </div>
           <AllDayCell column={column} tints={tints} open={open} cards={deadlines(column.day)} cardButton={deadlineButton} />
         </div>;

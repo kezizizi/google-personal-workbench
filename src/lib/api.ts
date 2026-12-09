@@ -81,6 +81,8 @@ export const api = {
     apiGet<{ items: CalendarEntry[] }>(`/api/store/calendar-entries?${new URLSearchParams({ card_id: cardId })}`, signal),
   calendarOccurrences: (start: string, end: string, signal?: AbortSignal) =>
     apiGet<{ items: CalendarEntry[] }>(`/api/store/calendar-entries?${new URLSearchParams({ start, end })}`, signal),
+  calendarLunar: (start: string, end: string, signal?: AbortSignal) =>
+    apiGet<{ days: Record<string, string> }>(`/api/calendar/lunar?${new URLSearchParams({ start, end })}`, signal),
   calendarEntry: (id: string, signal?: AbortSignal) =>
     apiGet<{ item: CalendarEntry }>(`/api/store/calendar-entries?${new URLSearchParams({ id })}`, signal),
   writeCalendarEntry: (body: CalendarWrite) =>
