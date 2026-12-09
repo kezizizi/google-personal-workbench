@@ -12,6 +12,8 @@ import subprocess
 import sys
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -305,6 +307,24 @@ class ToolSurfaceTests(unittest.TestCase):
             self.assertEqual(post({"Authorization": f"Bearer {self.token}"}), 200)
             self.assertEqual(post({"Authorization": f"Bearer {self.token}"}, {"arguments": {}}), 400)
             self.assertEqual(post({"Authorization": f"Bearer {self.token}", "Origin": "http://evil.example"}), 403)
+
+    def test_rejected_post_with_unread_body_still_gets_its_status(self):
+        # 回归 #74：拒绝路径先回应、没读请求体就关连接，Windows 上客户端会收到连接中止而非状态码。
+        big = {"name": "read_memory", "arguments": {"pad": "x" * 400_000}}
+        with self.service() as port:
+            for _ in range(40):
+                for headers, want in (({"Origin": "http://evil.example", "Authorization": f"Bearer {self.token}"}, 403),
+                                      ({}, 401), ({"X-CSRF-Token": "bad"}, 401)):
+                    request = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/tools/call", method="POST", data=json.dumps(big).encode(),
+                        headers={"Content-Type": "application/json", **headers})
+                    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                    try:
+                        opener.open(request, timeout=10)
+                        self.fail("expected rejection")
+                    except urllib.error.HTTPError as exc:
+                        exc.close()
+                        self.assertEqual(exc.code, want)
 
     def test_offline_errors_clearly_and_writes_nothing(self):
         port = free_port()
