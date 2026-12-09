@@ -14,4 +14,4 @@ The Built-in Assistant and external assistants used two different tool sets (the
 
 ## Consequences
 
-Supersedes ADR-0010 (MCP Bindings) and the In-Process Tool definitions of ADR-0005. Orca's launch command takes no per-launch MCP configuration, so how an Orca-launched assistant reaches Workbench Tools is decided in the v2 spec (see the open question there); the Dispatch Grant rule applies either way.
+Supersedes ADR-0010 (MCP Bindings) and the In-Process Tool definitions of ADR-0005. Orca's launch command takes no per-launch MCP configuration, so an Orca-launched assistant reaches the same Workbench Tools through a small internal tool command that it runs inside its own session, with the Dispatch Grant given in its prompt. The command opens no window and edits no config. Every process the workbench itself starts (assistants, the MCP server, the collector) is started without a visible console window.
