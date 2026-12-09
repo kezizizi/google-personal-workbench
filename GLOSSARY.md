@@ -29,7 +29,7 @@ The user-confirmed conditions under which an Action Card or a Dispatch counts as
 _Avoid_: Acceptance notes, definition of done
 
 **Category** (分类):
-A named, colored group that organises Action Cards on the board and is the calendar an entry belongs to; there is no separate calendar object. Deleting a Category never deletes its items: they become Uncategorized in the same transaction.
+A named, colored group that organises Action Cards on the board and is the calendar an entry belongs to; there is no separate calendar object. Deleting a Category never deletes its Action Cards: they become Uncategorized in the same transaction, as do its Calendar Entries unless the user also chooses to delete them.
 _Avoid_: Calendar, folder, tag, label
 
 **Uncategorized** (未分类):
