@@ -27,11 +27,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from action_graph import (
+    card_step_fields,
     MAX_NODE_WIDTH,
     MIN_NODE_WIDTH,
     VALID_EDGE_STYLES,
     VALID_NODE_STATUSES,
     VALID_OWNERS,
+    project_graph_to_legacy_fields,
     normalize_action_graph,
     read_card_graph,
     store_card_graph,
@@ -283,7 +285,25 @@ def _card_view(raw: Dict[str, Any]) -> Dict[str, Any]:
     for field, key in _CARD_MAP.items():
         value = raw.get(key)
         view[field] = (list(value) if isinstance(value, list) else []) if field == "progress" else str(value or "")
-    return {**view, "revision": _revision(raw), "updated_at": str(raw.get("updated_at") or "")}
+    return {**view, **card_step_fields(raw), "revision": _revision(raw),
+            "updated_at": str(raw.get("updated_at") or "")}
+
+
+def load_card_document(path: Path) -> Dict[str, Any]:
+    """Load the card document under STATE_LOCK and persist legacy graphs once."""
+    doc = load_json(path) if path.is_file() else {"version": "2.0"}
+    if not isinstance(doc, dict):
+        raise OSError("Invalid projects file")
+    if not isinstance(doc.get("projects"), list):
+        doc["projects"] = []
+    migrated = False
+    for card in doc["projects"]:
+        if isinstance(card, dict) and ("next_actions" in card or "blockers" in card):
+            store_card_graph(card, read_card_graph(card))
+            migrated = True
+    if migrated:
+        atomic_write_json(path, doc)
+    return doc
 
 
 def _step_view(card_id: str, node: Dict[str, Any]) -> Dict[str, Any]:
@@ -347,12 +367,7 @@ class Store:
         return self.clock().isoformat(timespec="seconds")
 
     def _load_projects(self) -> Dict[str, Any]:
-        doc = load_json(self.projects_path) if self.projects_path.is_file() else {"version": "2.0"}
-        if not isinstance(doc, dict):
-            raise OSError("Invalid projects file")
-        if not isinstance(doc.get("projects"), list):
-            doc["projects"] = []
-        return doc
+        return load_card_document(self.projects_path)
 
     def _load_schedules(self) -> List[Dict[str, Any]]:
         if not self.schedules_path.is_file():
@@ -451,7 +466,7 @@ class Store:
                 raise InvalidInput("卡片名称不能为空")
             now = self._now()
             card = {"id": f"CARD-{uuid.uuid4().hex[:10]}", "category": categories[0]["id"], "status": "in_progress",
-                    "background": "", "goal": "", "completed": [], "next_actions": [], "blockers": [],
+                    "background": "", "goal": "", "completed": [],
                     "created_at": now}
             card.update({_CARD_MAP[field]: value for field, value in clean.items()})
             store_card_graph(card, normalize_action_graph({"nodes": [], "edges": [], "updated_at": now},
@@ -935,7 +950,14 @@ class Store:
     def get_card_workspace(self, card_id: str) -> Optional[Dict[str, Any]]:
         """Read the card with its graph, dispatch metadata and source link."""
         with STATE_LOCK:
-            return self._find_card(self._load_projects(), card_id)
+            card = self._find_card(self._load_projects(), card_id)
+            return self.card_workspace_view(card) if card is not None else None
+
+    @staticmethod
+    def card_workspace_view(card: Dict[str, Any]) -> Dict[str, Any]:
+        graph = read_card_graph(card)
+        next_actions, blockers = project_graph_to_legacy_fields(graph)
+        return {**card, "action_graph": graph, "next_actions": next_actions, "blockers": blockers}
 
     @contextmanager
     def edit_card_workspace(self, actor: Actor) -> Iterator[CardWorkspaceEdit]:

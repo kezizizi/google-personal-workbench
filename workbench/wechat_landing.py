@@ -29,7 +29,7 @@ from google_sync import patch_google_cache_item_add, save_remote_cache_to_disk, 
 from google_card_sync import stage_card_source_write
 from collect_deadline import bounded_lock, checkpoint, deadline
 from storage import format_structured_notes, get_categories, load_json, map_source_to_category
-from action_graph import initialize_card_graph, update_card_blockers
+from action_graph import card_step_fields, initialize_card_graph, update_card_blockers
 from google_oauth import linked as google_oauth_linked
 import wechat_collect_runtime as collect_runtime
 from local_schedules import (
@@ -329,7 +329,7 @@ def apply_wechat_proposals(items: List[Dict[str, Any]]) -> Dict[str, Any]:
                             tcard.get("background", ""),
                             tcard.get("goal", ""),
                             tcard.get("completed") or [],
-                            tcard.get("blockers") or [],
+                            card_step_fields(tcard)["blockers"],
                             local_file_path=eff_lp,
                             always_include_local_path=bool(eff_lp),
                         )

@@ -200,6 +200,8 @@ class ProposalTests(unittest.TestCase):
         self.assertIn("学院通知", call.call_args.args[0])
 
     def test_append_preserves_existing_blockers_and_adds_new_ones(self):
+        from action_graph import card_step_fields
+
         with temp_directory() as temp, ExitStack() as stack:
             path = Path(temp) / "projects.json"
             server.atomic_write_json(path, {"projects": [{
@@ -210,9 +212,11 @@ class ProposalTests(unittest.TestCase):
             stack.enter_context(patch_server("sync_source_back_async"))
             item = {"mode": "append", "target_project_id": "fixture", "goal": "议程已起草"}
             wechat_landing.apply_wechat_proposals([{**item, "blockers": []}])
-            self.assertEqual(server.load_json(path)["projects"][0]["blockers"], ["等待审批"])
+            self.assertEqual(card_step_fields(server.load_json(path)["projects"][0])["blockers"], ["等待审批"])
             wechat_landing.apply_wechat_proposals([{**item, "blockers": ["等待回执"]}])
-            self.assertEqual(server.load_json(path)["projects"][0]["blockers"], ["等待审批", "等待回执"])
+            card = server.load_json(path)["projects"][0]
+            self.assertNotIn("blockers", card)
+            self.assertEqual(card_step_fields(card)["blockers"], ["等待审批", "等待回执"])
 
 
 class AssistantTests(unittest.TestCase):
@@ -357,7 +361,9 @@ class AssistantTests(unittest.TestCase):
             collect.assert_not_called()
             card = server.load_json(server.PROJECTS_JSON)["projects"][0]
             self.assertEqual(card["status"], "in_progress")
-            self.assertEqual(card["next_actions"], ["原有步骤"])
+            from action_graph import card_step_fields
+            self.assertNotIn("next_actions", card)
+            self.assertEqual(card_step_fields(card)["next_actions"], ["原有步骤"])
             self.assertTrue(any("新增进展" in item for item in card["completed"]))
             results, _ = self._chat_tools([
                 ("upsert_schedule", {"id": "fixture-task", "action": "complete"}),

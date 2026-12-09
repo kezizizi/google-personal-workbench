@@ -48,13 +48,13 @@ from workbench_mcp import mcp_client_config
 from storage import (
     get_categories,
     load_all_attachments,
-    load_json,
     load_local_skills,
     parse_structured_notes,
     prune_deleted_projects,
     read_latest_matching,
 )
-from action_graph import read_card_graph, update_card_blockers
+from action_graph import card_step_fields, update_card_blockers
+from store import Store, load_card_document
 from agent_catalog import assistant_to_agent_map, catalog_for_client
 from onboarding import google_containers, settings as onboarding_settings
 from google_oauth import linked as google_oauth_linked
@@ -228,7 +228,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                 due_at = str(record.get("due_at") or "")
                 if record.get("kind") == "task" and len(due_at) >= 16 and due_at[:10] == str(remote.get("due_date") or "")[:10]:
                     remote["raw_start"] = due_at
-        proj_doc = load_json(PROJECTS_JSON)
+        proj_doc = load_card_document(PROJECTS_JSON)
         categories = get_categories(proj_doc)
         projects = proj_doc.get("projects", [])
         with CACHE_LOCK:
@@ -374,7 +374,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
                     if item not in comp:
                         comp.append(item)
                         dirty = True
-                local_blockers = [str(b).strip() for b in (p.get("blockers") or []) if str(b).strip()]
+                local_blockers = card_step_fields(p)["blockers"]
                 remote_blockers = [str(b).strip() for b in (parsed["blockers"] or []) if str(b).strip()]
                 if remote_blockers and remote_blockers != local_blockers:
                     if not local_blockers or remote_newer:
@@ -435,8 +435,7 @@ def build_overview(force_refresh: bool = False, local_only: bool = False, *,
     tasks_fetch_ok = google_tasks_available() and (google_ts > 0.0) and (not any("Google Tasks" in w for w in warnings))
     out_projects: List[Dict[str, Any]] = []
     for p in projects:
-        p_copy = dict(p)
-        p_copy["action_graph"] = read_card_graph(p_copy)
+        p_copy = Store.card_workspace_view(p)
         ls = p_copy.get("linked_source")
         if (
             tasks_fetch_ok

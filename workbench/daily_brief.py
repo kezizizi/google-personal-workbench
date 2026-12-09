@@ -31,7 +31,7 @@ from google_sync import fetch_google_data
 from llm_service import call_llm_with_meta
 from collect_deadline import bounded_lock, checkpoint, remaining
 from storage import atomic_write_text, load_json
-from action_graph import format_graph_summary, read_card_graph
+from action_graph import format_graph_summary, project_graph_to_legacy_fields, read_card_graph
 from onboarding import settings as onboarding_settings
 from local_schedules import inject_local_schedules
 from wechat_archive import _latest_wechat_excerpt
@@ -155,20 +155,25 @@ def _wechat_brief_lines(excerpt):
 
 def _brief_context(now):
     doc = load_json(PROJECTS_JSON)
-    active_cards = [
-        {
+    active_cards = []
+    for p in doc.get("projects", []):
+        if p.get("status") in {"done", "archived", "deprecated"}:
+            continue
+        graph = read_card_graph(p)
+        next_actions, blockers = project_graph_to_legacy_fields(graph)
+        summary = format_graph_summary(graph)
+        active_cards.append({
             "id": p.get("id"),
             "name": p.get("name"),
             "status": p.get("status"),
             "goal": p.get("goal", ""),
-            "next": p.get("next_actions", [])[:2],
-            "blockers": p.get("blockers", [])[:2],
-            "steps": format_graph_summary(read_card_graph(p))["steps_text"],
-            "relations": format_graph_summary(read_card_graph(p))["relations_text"],
-        }
-        for p in doc.get("projects", [])
-        if p.get("status") not in {"done", "archived", "deprecated"}
-    ][:25]
+            "next": next_actions[:2],
+            "blockers": blockers[:2],
+            "steps": summary["steps_text"],
+            "relations": summary["relations_text"],
+        })
+        if len(active_cards) == 25:
+            break
     events, tasks_data, _ = fetch_google_data(force=True)
     events = list(events)
     tasks_data = {**tasks_data, "items": list(tasks_data.get("items", []))}

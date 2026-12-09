@@ -56,10 +56,19 @@ def check(page, url, width, shots):
     card.get_by_role("button", name="展开").click()
     workspace = page.get_by_role("article", name="行动卡编排")
     expect(workspace.get_by_role("heading", name="冒烟验收卡")).to_be_visible()
+    criteria = workspace.get_by_role("textbox", name="完成标准")
+    value = f"验收记录已归档 {width}"
+    criteria.fill(value)
+    workspace.get_by_role("button", name="保存修改").click()
+    expect(workspace.get_by_text("已保存", exact=True)).to_be_visible()
     no_overflow(page)
     page.screenshot(path=str(shots / f"card-{width}.png"), full_page=True)
     page.get_by_role("banner").get_by_role("link", name="返回看板").click()
     expect(workspace).to_have_count(0)
+    page.reload(wait_until="networkidle")
+    card.get_by_role("button", name="展开").click()
+    expect(criteria).to_have_value(value)
+    page.get_by_role("banner").get_by_role("link", name="返回看板").click()
 
     # Calendar, Inbox and Dispatch are pages of their own, not dialogs.
     for label in ("日历", "收件箱", "派单"):

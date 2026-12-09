@@ -28,7 +28,7 @@ from google_sync import (
 )
 from google_card_sync import NOTE_FIELDS, patch_note_fields
 from storage import atomic_write_json, atomic_write_text, get_categories, load_json, render_projects_markdown
-from action_graph import update_card_blockers
+from action_graph import apply_card_graph_edit, update_card_blockers
 from action_cards import _upsert_project
 from local_schedules import (
     SCHEDULE_CREATE_LOCK,
@@ -129,6 +129,8 @@ class ScheduleRoutes:
                 if choice == "google":
                     if field == "attachment_bindings":
                         apply_drive_attachment_bindings(card, conflict.get("google") or [])
+                    elif field in {"next_actions", "blockers"}:
+                        apply_card_graph_edit(card, {field: conflict.get("google") or []})
                     elif conflict.get("google_missing"):
                         card.pop(field, None)
                     else:

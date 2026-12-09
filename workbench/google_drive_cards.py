@@ -16,6 +16,7 @@ from typing import (
     Tuple,
 )
 import google_oauth
+from action_graph import read_card_graph, store_card_graph
 from config import (
     CACHE_LOCK,
     DRIVE_ENABLED,
@@ -164,6 +165,8 @@ def _shareable_card(card):
     local_fields = {"workspace_dir", "local_file_path", "local_schedule", "attachments", "drive_conflicts", "drive_resolutions",
                     "import_progress", "last_wechat_auto", "wechat_auto"}
     exported = {key: value for key, value in card.items() if key not in local_fields}
+    if "next_actions" in exported or "blockers" in exported:
+        store_card_graph(exported, read_card_graph(exported))
     cloud_files = [row for row in (card.get("drive_attachments") or []) if isinstance(row, dict) and row.get("file_id")]
     if cloud_files:
         by_ref = {row["local_ref"]: row for row in cloud_files if row.get("local_ref")}
@@ -251,7 +254,7 @@ def _drive_shareable_snapshot(doc):
 def _merge_drive_card_snapshot(local, remote, baseline):
     local_cards = {card["id"]: card for card in local.get("projects", [])}
     remote_cards = {card["id"]: card for card in _drive_shareable_snapshot(remote)["projects"]}
-    bases = {card["id"]: card for card in baseline.get("projects", [])}
+    bases = {card["id"]: _shareable_card(card) for card in baseline.get("projects", [])}
     remote_deleted = prune_deleted_projects(remote.get("deleted_projects"))
     local_deleted = prune_deleted_projects(local.get("deleted_projects"))
     deleted = dict(remote_deleted)
@@ -298,7 +301,8 @@ def _merge_drive_card_snapshot(local, remote, baseline):
                 fields, conflicts = reconcile_drive_card_fields(visible, other, bases.get(card_id, {}))
                 resolutions = card.get("drive_resolutions") or {}
                 conflicts = {key: value for key, value in conflicts.items() if resolutions.get(key) != value}
-                fields.update({key: value for key, value in card.items() if key not in visible and key != "drive_conflicts"})
+                fields.update({key: value for key, value in card.items()
+                               if key not in visible and key not in {"drive_conflicts", "next_actions", "blockers"}})
                 link = fields.get("linked_source")
                 local_link = card.get("linked_source")
                 if (isinstance(link, dict) and isinstance(local_link, dict)

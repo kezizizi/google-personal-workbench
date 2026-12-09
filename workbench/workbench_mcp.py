@@ -80,6 +80,8 @@ TOOLS = [
 
 
 def _tool_list_action_cards(args: Dict[str, Any]) -> Dict[str, Any]:
+    from action_graph import card_step_fields
+
     include_done = bool(args.get("include_done"))
     doc = load_json(PROJECTS_JSON) if PROJECTS_JSON.exists() else {"projects": []}
     cards = []
@@ -93,8 +95,7 @@ def _tool_list_action_cards(args: Dict[str, Any]) -> Dict[str, Any]:
             "status": st,
             "goal": p.get("goal", ""),
             "workspace_dir": p.get("workspace_dir", ""),
-            "next_actions": p.get("next_actions", []),
-            "blockers": p.get("blockers", []),
+            **card_step_fields(p),
         })
     return {"cards": cards}
 
