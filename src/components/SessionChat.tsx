@@ -5,7 +5,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "@/lib/api";
 import { sessionStates, type Agent, type Session } from "@/lib/model";
-import { Badge, Button, Select, Textarea } from "./ui/controls";
+import { Badge, Button, Select, Textarea } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
 
@@ -173,7 +173,7 @@ export function SessionChat({ session, reload, agents, openChat, openSession, st
     return () => { mounted = false; window.clearInterval(timer); };
   }, [session.session_id, coordinationActive, session.coordination_id]);
 
-  return <section aria-label={`${session.agent} 的会话`} className="grid min-w-0 gap-3 rounded-node border border-input p-4">
+  return <section aria-label={`${session.agent} 的会话`} className="grid min-w-0 gap-3 rounded-md border border-strong p-4">
     <header className="flex flex-wrap items-center gap-2">
       <h3 className="mr-auto font-semibold">{session.agent} · {session.coordination_id ? "编排助手" : "执行会话"}</h3>
       <Badge>{coordination ? coordinationStates[coordination.state] || "状态未知" : sessionStates[session.state] || "状态未知"}</Badge>
@@ -193,10 +193,10 @@ export function SessionChat({ session, reload, agents, openChat, openSession, st
       </p>
       <AssistantQuota status={statuses[choice.agent]} pending={statusLoading} />
     </div>
-    {coordination && <div className="grid gap-2 border-b border-input pb-3 text-sm">
+    {coordination && <div className="grid gap-2 border-b border-strong pb-3 text-sm">
       <p className="text-muted-foreground">编排会话负责为每项任务写执行指令、启动、跟进和汇总。它名下的执行任务会开在另一段会话里。</p>
       {coordination.error && <Notice error>{coordination.error}</Notice>}
-      {coordination.state === "awaiting_plan" && !!planTasks.length && <div className="grid gap-2 rounded-node border border-input bg-card p-3">
+      {coordination.state === "awaiting_plan" && !!planTasks.length && <div className="grid gap-2 rounded-md border border-strong bg-card p-3">
         <p className="text-xs font-semibold text-muted-foreground">{session.agent} · 编排计划</p>
         {coordination.plan_summary && <p className="whitespace-pre-wrap text-sm">{coordination.plan_summary}</p>}
         <div className="grid gap-2">{planTasks.map(task => <label key={task.number} className="grid gap-1 text-sm">
@@ -221,7 +221,7 @@ export function SessionChat({ session, reload, agents, openChat, openSession, st
           <p className="mt-1 whitespace-pre-wrap break-words">{displayedPrompt(task.task)}</p>
         </details>
       </li>)}</ol>
-      {coordination.summary && <div className={`rounded-node border border-input bg-card p-3 ${markdownClass}`}>
+      {coordination.summary && <div className={`rounded-md border border-strong bg-card p-3 ${markdownClass}`}>
         <p className="mb-2 text-xs font-semibold text-muted-foreground">{session.agent} · 任务汇总</p>
         <Markdown remarkPlugins={[remarkGfm]}>{coordination.summary}</Markdown>
       </div>}
@@ -235,21 +235,21 @@ export function SessionChat({ session, reload, agents, openChat, openSession, st
           const updates = session.coordination_id ? [] : [...turn.updates || [], ...(running && reply ? [reply] : [])];
           if (!prompt && !reply && !updates.length) return null;
           return <div key={turn.turn} className="grid min-w-0 gap-3">
-            {prompt && <div className="min-w-0 max-w-[92%] justify-self-end rounded-node border border-input bg-secondary p-3 sm:max-w-[82%]">
+            {prompt && <div className="min-w-0 max-w-[92%] justify-self-end rounded-md border border-strong bg-secondary p-3 sm:max-w-[82%]">
               <p className="mb-1 text-xs font-semibold text-muted-foreground">{coordinator ? `${coordinator} · 编排助手` : "你"}</p>
               <p className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed">{prompt}</p>
             </div>}
-            {background && <details className="min-w-0 max-w-[92%] justify-self-end rounded-node border border-dashed border-input px-3 py-2 sm:max-w-[82%]">
+            {background && <details className="min-w-0 max-w-[92%] justify-self-end rounded-md border border-dashed border-strong px-3 py-2 sm:max-w-[82%]">
               <summary className="cursor-pointer text-xs text-muted-foreground">派单背景</summary>
-              <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-xs leading-relaxed text-slate">{background}</p>
+              <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-xs leading-relaxed text-ink-secondary">{background}</p>
             </details>}
-            {!!updates.length && <details className="min-w-0 max-w-[92%] justify-self-start rounded-node border border-dashed border-input px-3 py-2">
+            {!!updates.length && <details className="min-w-0 max-w-[92%] justify-self-start rounded-md border border-dashed border-strong px-3 py-2">
               <summary className="cursor-pointer text-xs text-muted-foreground">{session.agent} · 执行过程</summary>
               <div className={`mt-2 grid gap-2 ${markdownClass}`}>
                 {updates.map((update, i) => <div key={i}><Markdown remarkPlugins={[remarkGfm]}>{update}</Markdown></div>)}
               </div>
             </details>}
-            {reply && !running && <div className={`max-w-[92%] justify-self-start rounded-node border border-input bg-card p-3 ${markdownClass}`}>
+            {reply && !running && <div className={`max-w-[92%] justify-self-start rounded-md border border-strong bg-card p-3 ${markdownClass}`}>
               <p className="mb-2 text-xs font-semibold text-muted-foreground">{session.agent} · {session.coordination_id ? "编排回复" : "助手回复"}</p>
               <Markdown remarkPlugins={[remarkGfm]}>{reply}</Markdown>
             </div>}
@@ -257,7 +257,7 @@ export function SessionChat({ session, reload, agents, openChat, openSession, st
         })}
         {busy && <p className="text-sm text-muted-foreground">正在处理，回复仍在生成。</p>}
       </div>}
-    {handoff && <form className="grid gap-2 border-t border-input pt-3" onSubmit={event => {
+    {handoff && <form className="grid gap-2 border-t border-strong pt-3" onSubmit={event => {
       event.preventDefault();
       void action.run(async () => {
         const next = await api.handoffSession(session.session_id, handoff);
@@ -300,7 +300,7 @@ export function SessionChat({ session, reload, agents, openChat, openSession, st
       </div>
       {composing && <p className="text-xs text-muted-foreground">当前回复结束后可发送，模型和强度在下一条消息生效。</p>}
       {invalidChoice && <p className="text-xs text-muted-foreground">当前账号无法核实所选模型或强度，请重新选择。</p>}
-      {transfer && <div role="group" aria-label="确认另开续聊" className="grid gap-2 rounded-node border border-input p-3">
+      {transfer && <div role="group" aria-label="确认另开续聊" className="grid gap-2 rounded-md border border-strong p-3">
         <p className="text-sm">另开会话将发送下方历史和待发送消息，附件不会随同发送。</p>
         <Select aria-label="续聊历史范围" value={transfer.full ? "full" : "summary"}
           onChange={event => setTransfer({ ...transfer, full: event.target.value === "full" })}>

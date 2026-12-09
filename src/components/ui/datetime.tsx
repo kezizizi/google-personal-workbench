@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { CalendarDays, ChevronLeft, ChevronRight, Clock } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Button } from "./controls";
+import { Button } from "./button";
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 const QUICK_TIMES = ["08:00", "08:30", "09:00", "09:30", "10:00", "10:30", "11:00", "12:00", "14:00", "14:30", "15:00", "16:00", "17:00", "18:00", "19:30", "21:00"];
@@ -47,20 +47,20 @@ export function DatePicker({ value, onChange, ariaLabel = "选择日期", placeh
   }}>
     <PopoverPrimitive.Trigger asChild>
       <button type="button" aria-label={ariaLabel}
-        className="flex h-9 w-full items-center justify-between gap-2 rounded-input border border-[var(--border-hairline)] bg-input px-3 text-left text-sm transition-all hover:border-[var(--border-subtle)] focus-visible:ring-2 focus-visible:ring-ring">
+        className="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-hairline bg-input px-3 text-left text-sm transition-all hover:border-strong focus-visible:ring-2 focus-visible:ring-ring">
         <span className={cn("tabular-nums", !value && "text-muted-foreground")}>{value || placeholder}</span>
-        <CalendarDays className="size-4 shrink-0 text-slate" />
+        <CalendarDays className="size-4 shrink-0 text-ink-secondary" />
       </button>
     </PopoverPrimitive.Trigger>
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content align="start" sideOffset={6}
-        className="z-[75] w-72 rounded-card border border-[var(--border-subtle)] bg-popover p-3 shadow-dock backdrop-blur-md animate-pop-in">
+        className="z-popover w-72 rounded-lg border border-strong bg-popover p-3 shadow-overlay animate-pop-in">
         <div className="mb-2 flex items-center justify-between">
           <Button variant="ghost" size="icon" aria-label="上个月" onClick={() => shiftMonth(-1)}><ChevronLeft className="size-4" /></Button>
           <span className="text-sm font-semibold tabular-nums">{view.year} 年 {view.month + 1} 月</span>
           <Button variant="ghost" size="icon" aria-label="下个月" onClick={() => shiftMonth(1)}><ChevronRight className="size-4" /></Button>
         </div>
-        <div className="mb-1 grid grid-cols-7 text-center text-[11px] font-medium text-muted-foreground">
+        <div className="mb-1 grid grid-cols-7 text-center text-xs font-medium text-muted-foreground">
           {WEEKDAYS.map(w => <span key={w} className="py-1">{w}</span>)}
         </div>
         <div className="grid grid-cols-7 gap-1">
@@ -71,13 +71,13 @@ export function DatePicker({ value, onChange, ariaLabel = "选择日期", placeh
             const isToday = iso === todayStr;
             return <button key={iso} type="button" onClick={() => { onChange(iso); setOpen(false); }}
               className={cn(
-                "flex h-8 w-full items-center justify-center rounded-input text-xs font-medium tabular-nums transition-all active:scale-95",
-                active ? "bg-primary text-primary-foreground shadow-paper" :
+                "flex h-8 w-full items-center justify-center rounded-md text-xs font-medium tabular-nums transition-all active:scale-95",
+                active ? "bg-primary text-primary-foreground" :
                   isToday ? "bg-accent text-accent-foreground" : "hover:bg-secondary",
               )}>{day}</button>;
           })}
         </div>
-        <div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-hairline)] pt-2">
+        <div className="mt-2.5 flex items-center justify-between border-t border-hairline pt-2">
           <Button variant="ghost" size="sm" onClick={() => { onChange(todayStr); setOpen(false); }}>今天</Button>
           {value && <Button variant="ghost" size="sm" onClick={() => { onChange(""); setOpen(false); }}>清除</Button>}
         </div>
@@ -96,33 +96,33 @@ export function TimePicker({ value, onChange, ariaLabel = "选择时间", placeh
   return <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
     <PopoverPrimitive.Trigger asChild>
       <button type="button" aria-label={ariaLabel}
-        className="flex h-9 w-full items-center justify-between gap-2 rounded-input border border-[var(--border-hairline)] bg-input px-3 text-left text-sm transition-all hover:border-[var(--border-subtle)] focus-visible:ring-2 focus-visible:ring-ring">
+        className="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-hairline bg-input px-3 text-left text-sm transition-all hover:border-strong focus-visible:ring-2 focus-visible:ring-ring">
         <span className={cn("tabular-nums", !value && "text-muted-foreground")}>{value || placeholder}</span>
-        <Clock className="size-4 shrink-0 text-slate" />
+        <Clock className="size-4 shrink-0 text-ink-secondary" />
       </button>
     </PopoverPrimitive.Trigger>
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content align="start" sideOffset={6}
-        className="z-[75] w-72 rounded-card border border-[var(--border-subtle)] bg-popover p-3 shadow-dock backdrop-blur-md animate-pop-in">
+        className="z-popover w-72 rounded-lg border border-strong bg-popover p-3 shadow-overlay animate-pop-in">
         <div className="mb-2.5 flex items-center gap-2">
-          <label className="grid flex-1 gap-1 text-xs text-slate">时
+          <label className="grid flex-1 gap-1 text-xs text-ink-secondary">时
             <select aria-label="小时" value={hour} onChange={e => setPart(e.target.value, minute)}
-              className="h-8 rounded-input bg-input px-2 text-sm tabular-nums">
+              className="h-8 rounded-md bg-input px-2 text-sm tabular-nums">
               {Array.from({ length: 24 }, (_, i) => pad(i)).map(h => <option key={h} value={h}>{h} 时</option>)}
             </select>
           </label>
-          <label className="grid flex-1 gap-1 text-xs text-slate">分
+          <label className="grid flex-1 gap-1 text-xs text-ink-secondary">分
             <select aria-label="分钟" value={minute} onChange={e => setPart(hour, e.target.value)}
-              className="h-8 rounded-input bg-input px-2 text-sm tabular-nums">
+              className="h-8 rounded-md bg-input px-2 text-sm tabular-nums">
               {["00", "05", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55"].map(m => <option key={m} value={m}>{m} 分</option>)}
             </select>
           </label>
         </div>
-        <p className="mb-1.5 text-[11px] font-medium text-muted-foreground">常用时间点</p>
+        <p className="mb-1.5 text-xs font-medium text-muted-foreground">常用时间点</p>
         <div className="grid grid-cols-4 gap-1.5">
           {QUICK_TIMES.map(t => <button key={t} type="button" onClick={() => { onChange(t); setOpen(false); }}
-            className={cn("rounded-input py-1.5 text-xs font-medium tabular-nums transition-all active:scale-95",
-              value === t ? "bg-primary text-primary-foreground shadow-paper" : "bg-secondary hover:bg-accent hover:text-accent-foreground")}>
+            className={cn("rounded-md py-1.5 text-xs font-medium tabular-nums transition-all active:scale-95",
+              value === t ? "bg-primary text-primary-foreground" : "bg-secondary hover:bg-accent hover:text-accent-foreground")}>
             {t}
           </button>)}
         </div>

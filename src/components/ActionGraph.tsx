@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEv
 import { Bot, Check, GitBranch, Pencil, Plus, Trash2, UserRound } from "lucide-react";
 import { stepStates, type Agent, type Graph, type Step } from "@/lib/model";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Input, ScrollArea, Select, Textarea } from "./ui/controls";
+import { Badge, Button, Input, ScrollArea, Select, Textarea } from "@/components/ui";
 import { Notice } from "./shared";
 
 interface ActionGraphProps {
@@ -216,7 +216,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
   };
 
   return <section className="grid gap-4">
-    <div className="rounded-panel bg-secondary p-3 sm:p-4">
+    <div className="rounded-lg bg-secondary p-3 sm:p-4">
       <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <p className="flex items-center gap-2 text-xs font-medium tabular-nums text-accent-foreground"><GitBranch className="size-4" />
           {graph.nodes.length} 步 · {graph.edges.length} 条关系 · {saving ? "正在保存" : "行动步骤"}</p>
@@ -230,7 +230,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
       </header>
       {linkFrom && <Notice>选择另一个步骤建立依赖关系，或直接从步骤边缘圆点拖到目标步骤。</Notice>}
       {!graph.nodes.length && <Notice>暂无步骤。添加助手步骤或人负责步开始编排。</Notice>}
-      {!!graph.nodes.length && <div ref={canvasWrapRef}><ScrollArea className="max-h-[75dvh] rounded-node">
+      {!!graph.nodes.length && <div ref={canvasWrapRef}><ScrollArea className="max-h-[75dvh] rounded-md">
         <div ref={canvasRef} className="flow-graph relative min-h-[340px] min-w-full select-none touch-pan-x" style={{ width, height }}
           onPointerDown={event => {
             if (event.target !== event.currentTarget || event.button !== 0 || event.pointerType === "touch") return;
@@ -258,7 +258,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
             const { w, h } = nodeSize(node);
             const isEdgeHover = dragEdge?.hoverId === node.id;
             return <button key={node.id} type="button" data-step-node={node.id} aria-pressed={selected.includes(node.id)}
-              className={cn("group absolute flex cursor-grab select-none flex-col items-start gap-1.5 rounded-node border border-[var(--border-hairline)] bg-card p-3 text-left shadow-paper transition-all hover:shadow-paper-hover active:cursor-grabbing",
+              className={cn("group absolute flex cursor-grab select-none flex-col items-start gap-1.5 rounded-md border border-hairline bg-card p-3 text-left transition-all hover:shadow-raised active:cursor-grabbing",
                 node.status === "done" && "opacity-50 hover:opacity-80",
                 selected.includes(node.id) && "ring-2 ring-ring",
                 isEdgeHover && "ring-2 ring-primary bg-accent/30",
@@ -294,26 +294,26 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
                 if (event.detail === 0) chooseNode(node, event.shiftKey || event.ctrlKey || event.metaKey);
               }}>
               <span className="flex w-full items-center justify-between gap-1">
-                <Badge tone={node.status === "todo" ? "neutral" : "sage"}>{node.owner === "human" ? "人" : node.agents?.[0] || "助手"} · {stepStates[node.status]}</Badge>
-                {node.blocker ? <Badge tone="clay">卡点</Badge> : node.status === "done" ? <Check className="size-3" /> : node.owner === "human" ? <UserRound className="size-3" /> : <Bot className="size-3" />}
+                <Badge tone={node.status === "todo" ? "neutral" : "success"}>{node.owner === "human" ? "人" : node.agents?.[0] || "助手"} · {stepStates[node.status]}</Badge>
+                {node.blocker ? <Badge tone="danger">卡点</Badge> : node.status === "done" ? <Check className="size-3" /> : node.owner === "human" ? <UserRound className="size-3" /> : <Bot className="size-3" />}
               </span>
               <span className="line-clamp-4 w-full whitespace-normal break-words text-xs font-medium leading-relaxed">{node.text}</span>
               <span data-port="top" title="拖到其他步骤完成连线"
                 onPointerDown={e => startPortDrag(node.id, x + w / 2, y, e)}
-                className="absolute -top-1.5 left-1/2 z-20 size-3 -translate-x-1/2 cursor-crosshair rounded-pill border border-primary bg-card opacity-0 shadow-paper transition-all group-hover:opacity-100 hover:scale-125 hover:bg-primary" />
+                className="absolute -top-1.5 left-1/2 z-20 size-3 -translate-x-1/2 cursor-crosshair rounded-full border border-primary bg-card opacity-0 transition-all group-hover:opacity-100 hover:scale-125 hover:bg-primary" />
               <span data-port="right" title="拖到其他步骤完成连线"
                 onPointerDown={e => startPortDrag(node.id, x + w, y + h / 2, e)}
-                className="absolute -right-1.5 top-1/2 z-20 size-3 -translate-y-1/2 cursor-crosshair rounded-pill border border-primary bg-card opacity-0 shadow-paper transition-all group-hover:opacity-100 hover:scale-125 hover:bg-primary" />
+                className="absolute -right-1.5 top-1/2 z-20 size-3 -translate-y-1/2 cursor-crosshair rounded-full border border-primary bg-card opacity-0 transition-all group-hover:opacity-100 hover:scale-125 hover:bg-primary" />
               <span data-port="bottom" title="拖到其他步骤完成连线"
                 onPointerDown={e => startPortDrag(node.id, x + w / 2, y + h, e)}
-                className="absolute -bottom-1.5 left-1/2 z-20 size-3 -translate-x-1/2 cursor-crosshair rounded-pill border border-primary bg-card opacity-0 shadow-paper transition-all group-hover:opacity-100 hover:scale-125 hover:bg-primary" />
+                className="absolute -bottom-1.5 left-1/2 z-20 size-3 -translate-x-1/2 cursor-crosshair rounded-full border border-primary bg-card opacity-0 transition-all group-hover:opacity-100 hover:scale-125 hover:bg-primary" />
               <span data-port="left" title="拖到其他步骤完成连线"
                 onPointerDown={e => startPortDrag(node.id, x, y + h / 2, e)}
-                className="absolute -left-1.5 top-1/2 z-20 size-3 -translate-y-1/2 cursor-crosshair rounded-pill border border-primary bg-card opacity-0 shadow-paper transition-all group-hover:opacity-100 hover:scale-125 hover:bg-primary" />
+                className="absolute -left-1.5 top-1/2 z-20 size-3 -translate-y-1/2 cursor-crosshair rounded-full border border-primary bg-card opacity-0 transition-all group-hover:opacity-100 hover:scale-125 hover:bg-primary" />
             </button>;
           })}
           <svg className="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-visible" aria-hidden="true">
-            <defs><marker id={arrow} viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent-forest)" /></marker></defs>
+            <defs><marker id={arrow} viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="rgb(var(--c-primary))" /></marker></defs>
             {graph.edges.map(edge => {
               const from = graph.nodes.find(node => node.id === edge.from), to = graph.nodes.find(node => node.id === edge.to);
               if (!from || !to) return null;
@@ -328,7 +328,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
                   onClick={e => { e.stopPropagation(); setSelectedEdge(edge.id); setActive(""); }} />
                 <path d={d}
                   fill="none"
-                  stroke={isSelected ? "var(--accent-clay)" : "var(--accent-forest)"}
+                  stroke={isSelected ? "rgb(var(--c-danger-dot))" : "rgb(var(--c-primary))"}
                   strokeWidth={isSelected ? "2.5" : "1.75"}
                   opacity={isSelected || selected.includes(edge.from) || selected.includes(edge.to) ? 1 : .68}
                   strokeDasharray={edge.style === "dashed" ? "4 4" : undefined}
@@ -337,7 +337,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
               </g>;
             })}
             {dragEdge && <path d={`M ${dragEdge.fromX} ${dragEdge.fromY} C ${(dragEdge.fromX + dragEdge.toX) / 2} ${dragEdge.fromY} ${(dragEdge.fromX + dragEdge.toX) / 2} ${dragEdge.toY} ${dragEdge.toX} ${dragEdge.toY}`}
-              fill="none" stroke="var(--accent-forest)" strokeWidth="2" strokeDasharray="5 4" markerEnd={`url(#${arrow})`} />}
+              fill="none" stroke="rgb(var(--c-primary))" strokeWidth="2" strokeDasharray="5 4" markerEnd={`url(#${arrow})`} />}
           </svg>
           {box && <div className="pointer-events-none absolute z-30 border border-ring bg-accent/50" style={{ left: Math.min(box.x, box.toX),
             top: Math.min(box.y, box.toY), width: Math.abs(box.toX - box.x), height: Math.abs(box.toY - box.y) }} />}
@@ -349,15 +349,15 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
       if (!edge) return null;
       const fromText = graph.nodes.find(n => n.id === edge.from)?.text || "步骤";
       const toText = graph.nodes.find(n => n.id === edge.to)?.text || "步骤";
-      return <div className="flex flex-wrap items-center justify-between gap-2 rounded-node bg-secondary p-3 text-xs">
+      return <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-secondary p-3 text-xs">
         <span className="font-medium text-foreground">已选连线 · {fromText} → {toText}</span>
         <div className="flex items-center gap-1.5">
           <Button size="sm" variant="ghost" onClick={() => setSelectedEdge("")}>取消选择</Button>
-          <Button size="sm" variant="secondary" onClick={() => removeEdge(edge.id)}><Trash2 className="size-3.5 text-clay" />删除连线</Button>
+          <Button size="sm" variant="secondary" onClick={() => removeEdge(edge.id)}><Trash2 className="size-3.5 text-danger" />删除连线</Button>
         </div>
       </div>;
     })()}
-    {step && <div className="flex flex-wrap items-center gap-2 rounded-node bg-secondary p-3">
+    {step && <div className="flex flex-wrap items-center gap-2 rounded-md bg-secondary p-3">
       <span className="flex shrink-0 items-center gap-1 text-xs font-semibold text-accent-foreground"><Pencil className="size-4" />编辑步骤</span>
       <Textarea className="w-full basis-full [field-sizing:content]" rows={3} style={{ minHeight: "6rem" }}
         key={step.id + step.text} aria-label="步骤内容" defaultValue={step.text}

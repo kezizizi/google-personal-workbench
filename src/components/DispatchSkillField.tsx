@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type KeyboardEvent } from "react";
 import type { LocalSkill } from "@/lib/model";
-import { Input, Textarea } from "./ui/controls";
+import { Input, Textarea } from "@/components/ui";
 
 export function DispatchSkillField({ label, placeholder, value, onChange, onSkill, skills, multiline, disabled }: {
   label: string; placeholder?: string; value: string; onChange: (value: string) => void;
@@ -69,9 +69,9 @@ export function DispatchSkillField({ label, placeholder, value, onChange, onSkil
       className="min-h-48 max-h-[65vh] [field-sizing:content]" />
       : <Input {...props} ref={node => { field.current = node; }} className="bg-card" />}
     {open && <ul id={listId} role="listbox" aria-label="本地 Skills"
-      className="absolute z-20 mt-1 max-h-60 w-full overflow-auto rounded-node border border-input bg-card p-1 shadow-md">
+      className="absolute z-20 mt-1 max-h-60 w-full overflow-auto rounded-md border border-strong bg-card p-1 shadow-raised">
       {matches.map((skill, index) => <li id={`${listId}-${index}`} key={skill.name} role="option" aria-selected={index === active}
-        className={`cursor-pointer break-all rounded-input px-3 py-2 text-sm ${index === active ? "bg-secondary" : "hover:bg-secondary"}`}
+        className={`cursor-pointer break-all rounded-md px-3 py-2 text-sm ${index === active ? "bg-secondary" : "hover:bg-secondary"}`}
         onMouseDown={event => event.preventDefault()} onClick={() => pick(skill)}>{skill.name}</li>)}
     </ul>}
   </div>;

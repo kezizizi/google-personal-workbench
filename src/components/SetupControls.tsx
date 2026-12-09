@@ -3,8 +3,7 @@ import { CheckCircle2, Plus, Search, Trash2, Wrench } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Setup } from "@/lib/model";
 import { assistantKeys, collectorInstallOutcome, detectedAssistantKeys, normalizedRules, routingRules, skillInstallOutcome, type ModelDraft, type RoutingRule } from "@/lib/setup";
-import { Badge, Button, Checkbox, Input, Textarea } from "./ui/controls";
-import { useToast } from "./ui/toast";
+import { Badge, Button, Checkbox, Input, Textarea, useToast } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 
 /** Selectable assistant keys with display names; saved keys outside the catalog stay visible so saving never drops them. */
@@ -40,7 +39,7 @@ export function AssistantPicker({ setup, selected, onChange }: { setup?: Setup; 
         const current = latest.current; // the user may have changed boxes while detection ran
         if (keys.length) onChange([...current, ...keys.filter(key => !current.includes(key))]);
       })}><Search className="size-3.5" />{detect.busy ? "正在检测…" : "检测本机助手"}</Button>
-      {detected && <span role="status" className="text-xs text-slate">{detected.length
+      {detected && <span role="status" className="text-xs text-ink-secondary">{detected.length
         ? `检测到 ${detected.length} 个本机助手：${detected.map(key => options[key] || key).join("、")}，已自动勾选`
         : "未检测到本机命令行助手，可直接勾选常用助手"}</span>}
     </div>
@@ -48,7 +47,7 @@ export function AssistantPicker({ setup, selected, onChange }: { setup?: Setup; 
     <div className="flex flex-wrap gap-x-4 gap-y-2">{Object.entries(options).map(([key, label]) => <span key={key} className="inline-flex items-center gap-1.5">
       <Checkbox label={label} checked={selected.includes(key)}
         onChange={checked => onChange(checked ? [...selected, key] : selected.filter(item => item !== key))} />
-      {detected?.includes(key) && <Badge tone="sage" className="px-2 py-0.5">本机已安装</Badge>}
+      {detected?.includes(key) && <Badge tone="success" className="px-2 py-0.5">本机已安装</Badge>}
     </span>)}</div>
   </div>;
 }
@@ -61,7 +60,7 @@ export function RoutingEditor({ rules, agents, labels, onChange, instructions = 
   // randomUUID exists only in secure contexts; a LAN http:// address still needs unique ids.
   const newId = () => `custom_${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
   return <div className="grid gap-3">
-    {Object.entries(rules).map(([id, rule]) => <div key={id} className="grid gap-2 border-t border-input pt-3 first:border-t-0 first:pt-0">
+    {Object.entries(rules).map(([id, rule]) => <div key={id} className="grid gap-2 border-t border-strong pt-3 first:border-t-0 first:pt-0">
       {id.startsWith("custom_") ? <div className="flex items-center gap-1.5">
         <Input aria-label="任务类别" placeholder="任务名称（必填）" value={rule.name} onChange={event => onChange(id, { ...rule, name: event.target.value })} />
         <Button size="icon" variant="ghost" aria-label="删除任务类别" onClick={() => onChange(id)}><Trash2 className="size-3.5" /></Button>
@@ -75,7 +74,7 @@ export function RoutingEditor({ rules, agents, labels, onChange, instructions = 
     </div>)}
     <Button className="justify-self-start" size="sm" variant="secondary"
       onClick={() => onChange(newId(), { name: "", agents: [], model: "", instruction: "" })}><Plus className="size-4" />添加任务类别</Button>
-    {Object.values(rules).some(rule => !rule.name.trim()) && <p className="text-xs text-clay">请填写新任务类别的名称，或删除它后再保存。</p>}
+    {Object.values(rules).some(rule => !rule.name.trim()) && <p className="text-xs text-danger">请填写新任务类别的名称，或删除它后再保存。</p>}
   </div>;
 }
 
@@ -93,8 +92,8 @@ export function SkillInstaller() {
     </div>
     <p className="text-xs leading-relaxed text-muted-foreground">安装 workbench-ops 技能到本机助手的技能目录（依次使用已存在的 ~/.agents、~/.claude 或 ~/.codex 技能目录），本地助手即可直接操作卡片与日程。</p>
     {action.error && <Notice error>{action.error}</Notice>}
-    {result && <div role="status" className="grid gap-1.5 rounded-node bg-secondary p-3 text-sm">
-      <p className="flex flex-wrap items-center gap-2"><Badge tone={result.tone}>{result.tone === "sage" ? "已完成" : result.canOverwrite ? "待确认" : "未完成"}</Badge>{result.text}</p>
+    {result && <div role="status" className="grid gap-1.5 rounded-md bg-secondary p-3 text-sm">
+      <p className="flex flex-wrap items-center gap-2"><Badge tone={result.tone}>{result.tone === "success" ? "已完成" : result.canOverwrite ? "待确认" : "未完成"}</Badge>{result.text}</p>
       {result.target && <p className="break-all text-xs text-muted-foreground">目标目录 · {result.target}</p>}
       {result.canOverwrite && <Button size="sm" className="justify-self-start" disabled={action.busy} onClick={() => install(true)}>覆盖升级技能</Button>}
     </div>}
@@ -104,10 +103,10 @@ export function SkillInstaller() {
 export function CollectorInstaller({ setup, refresh }: { setup?: Setup; refresh: () => Promise<void> }) {
   const [outcome, setOutcome] = useState<ReturnType<typeof collectorInstallOutcome>>();
   const action = useAction();
-  if (setup?.wechat_available) return <p className="flex items-center gap-1.5 text-sm text-slate"><CheckCircle2 className="size-4 text-primary" />微信采集工具已就绪</p>;
+  if (setup?.wechat_available) return <p className="flex items-center gap-1.5 text-sm text-ink-secondary"><CheckCircle2 className="size-4 text-primary" />微信采集工具已就绪</p>;
   return <div className="grid gap-2">
     <div className="flex flex-wrap items-center gap-2">
-      <Badge tone="amber">未安装微信采集工具</Badge>
+      <Badge tone="attention">未安装微信采集工具</Badge>
       <Button size="sm" variant="secondary" disabled={action.busy || !setup} onClick={() => void action.run(async () => {
         const result = collectorInstallOutcome(await api.installWechatCollector());
         setOutcome(result);
@@ -138,13 +137,13 @@ export function ModelConnection({ setup, refresh, onDraft }: {
   }, [setup?.settings.custom_api, setup?.settings.builtin_model]);
   const pending = model.trim() !== (setup?.settings.builtin_model || "") || customApi.trim() !== (setup?.settings.custom_api || "");
   useEffect(() => { onDraft?.(pending ? { customApi, model } : undefined); }, [pending, customApi, model]);
-  return <section className="grid gap-3 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-4">
+  return <section className="grid gap-3 rounded-md border border-hairline bg-secondary/70 p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="grid gap-0.5">
         <h3 className="text-sm font-semibold text-foreground">内置工作台模型</h3>
         <p className="text-xs text-muted-foreground">驱动内置 AI 助手、每日简报与智能整理，支持任意 OpenAI 兼容接口</p>
       </div>
-      <Badge tone={setup?.model_label ? "sage" : "neutral"}>{setup?.model_label || "未配置"}</Badge>
+      <Badge tone={setup?.model_label ? "success" : "neutral"}>{setup?.model_label || "未配置"}</Badge>
     </div>
     <Field label="接口地址 Base URL"><Input value={customApi} placeholder="https://api.siliconflow.cn/v1" onChange={event => setCustomApi(event.target.value)} /></Field>
     <div className="flex flex-wrap items-center gap-1.5">

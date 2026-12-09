@@ -1,14 +1,11 @@
 import { McpBindings } from "./McpBindings";
 import type { Report, SettingsResult } from "@/lib/apiTypes";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, ChevronDown, CircleAlert, Copy, ExternalLink, Plus, Trash2, Upload } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Overview, Setup } from "@/lib/model";
 import { cn } from "@/lib/utils";
-import { Badge, Button, Select, Separator, Switch } from "./ui/controls";
-import { TimePicker } from "./ui/datetime";
-import { Tabs } from "./ui/overlays";
-import { useToast } from "./ui/toast";
+import { Badge, Button, Select, Separator, Switch, TimePicker, Tabs, useToast } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 import { WechatSessionRules } from "./WechatSessionRules";
 import { AssistantAccountSettings } from "./AssistantAccounts";
@@ -38,29 +35,29 @@ const timeZones = [
 function HumanReport({ data, onGoLegacy }: { data: Report; onGoLegacy?: () => void }) {
   const installed = Array.isArray(data.installed) ? (data.installed as InstalledTool[]) : null;
   if (installed) {
-    return <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary p-4 text-sm">
+    return <div className="grid gap-2 rounded-md border border-hairline bg-secondary p-4 text-sm">
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold">本机助手探测结果</span>
-        <Badge tone="sage">已探测 {installed.length} 项</Badge>
+        <Badge tone="success">已探测 {installed.length} 项</Badge>
       </div>
-      {!installed.length ? <p className="text-slate">未检测到已安装的命令行助手，可先安装后重新探测。</p> :
-        <div className="grid gap-2 sm:grid-cols-2">{installed.map((item, idx) => <div key={idx} className="flex items-center justify-between gap-2 rounded-input bg-card px-3 py-2 shadow-paper">
+      {!installed.length ? <p className="text-ink-secondary">未检测到已安装的命令行助手，可先安装后重新探测。</p> :
+        <div className="grid gap-2 sm:grid-cols-2">{installed.map((item, idx) => <div key={idx} className="flex items-center justify-between gap-2 rounded-md bg-card px-3 py-2">
           <div className="min-w-0">
             <p className="truncate font-medium">{item.label || item.command || "本机助手"}</p>
             {item.command && <p className="truncate text-xs text-muted-foreground">命令 · {item.command}</p>}
           </div>
-          <Badge tone="sage"><CheckCircle2 className="size-3" />已就绪</Badge>
+          <Badge tone="success"><CheckCircle2 className="size-3" />已就绪</Badge>
         </div>)}</div>}
     </div>;
   }
   if ("available" in data && "ready" in data) {
     const ready = data.ready === true;
-    return <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary p-4 text-sm">
+    return <div className="grid gap-2 rounded-md border border-hairline bg-secondary p-4 text-sm">
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold">微信采集工具状态</span>
-        <Badge tone={ready ? "sage" : "amber"}>{ready ? "已就绪" : "未配置完成"}</Badge>
+        <Badge tone={ready ? "success" : "attention"}>{ready ? "已就绪" : "未配置完成"}</Badge>
       </div>
-      <p className="text-slate">{typeof data.reason === "string" && data.reason ? data.reason : ready ? "微信采集工具可正常使用。" : "尚未检测到可用的微信采集工具。"}</p>
+      <p className="text-ink-secondary">{typeof data.reason === "string" && data.reason ? data.reason : ready ? "微信采集工具可正常使用。" : "尚未检测到可用的微信采集工具。"}</p>
       {!ready && <div className="grid gap-1.5 pt-1">
         <p className="text-xs text-muted-foreground">若此前已在旧版或其他数据目录配置过微信采集，可核对当前实例的数据目录，或前往「旧数据迁移」导入。</p>
         {onGoLegacy && <div className="flex flex-wrap items-center gap-2">
@@ -75,21 +72,21 @@ function HumanReport({ data, onGoLegacy }: { data: Report; onGoLegacy?: () => vo
     const dryRun = data.dry_run === true;
     const applied = typeof data.applied === "number" ? data.applied : 0;
     const skipped = typeof data.skipped === "number" ? data.skipped : 0;
-    return <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary p-4 text-sm">
+    return <div className="grid gap-2 rounded-md border border-hairline bg-secondary p-4 text-sm">
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold">{dryRun ? "迁移预览结果" : "迁移执行结果"}</span>
-        <Badge tone={failures.length ? "clay" : applied || actions.length ? "sage" : "neutral"}>
+        <Badge tone={failures.length ? "danger" : applied || actions.length ? "success" : "neutral"}>
           {failures.length ? `失败 ${failures.length} 项` : dryRun ? (actions.length ? `待写入 ${actions.length} 项` : "无需迁移")
             : applied ? `已写入 ${applied} 项` : "无需迁移"}
         </Badge>
       </div>
-      {!dryRun && <p className="text-slate">
+      {!dryRun && <p className="text-ink-secondary">
         {applied ? `本次实际写入或合并 ${applied} 项文件` : "本次没有写入任何文件"}
         {skipped ? ` · 已跳过 ${skipped} 项（目标已有内容，保持不动）` : ""}
       </p>}
-      {dryRun && !actions.length && !failures.length && <p className="text-slate">当前数据目录已是干净或最新状态，没有检测到需要导入的旧版配置。</p>}
-      {actions.map((item, idx) => <p key={idx} className="flex items-center gap-1.5 text-slate"><CheckCircle2 className="size-3.5 shrink-0 text-primary" />{typeof item === "string" ? item : JSON.stringify(item)}</p>)}
-      {failures.map((item, idx) => <p key={idx} className="flex items-center gap-1.5 text-clay"><CircleAlert className="size-3.5 shrink-0" />{typeof item === "string" ? item : JSON.stringify(item)}</p>)}
+      {dryRun && !actions.length && !failures.length && <p className="text-ink-secondary">当前数据目录已是干净或最新状态，没有检测到需要导入的旧版配置。</p>}
+      {actions.map((item, idx) => <p key={idx} className="flex items-center gap-1.5 text-ink-secondary"><CheckCircle2 className="size-3.5 shrink-0 text-primary" />{typeof item === "string" ? item : JSON.stringify(item)}</p>)}
+      {failures.map((item, idx) => <p key={idx} className="flex items-center gap-1.5 text-danger"><CircleAlert className="size-3.5 shrink-0" />{typeof item === "string" ? item : JSON.stringify(item)}</p>)}
     </div>;
   }
   const summary = typeof data.message === "string" ? data.message :
@@ -98,7 +95,8 @@ function HumanReport({ data, onGoLegacy }: { data: Report; onGoLegacy?: () => vo
   return <Notice>{summary}</Notice>;
 }
 
-export function SettingsPanel({ setup, overview, refresh, initial = "messages" }: { setup?: Setup; overview?: Overview; refresh: () => Promise<void>; initial?: string }) {
+export function SettingsPanel({ setup, overview, refresh, initial = "messages", extra = {} }: { setup?: Setup; overview?: Overview; refresh: () => Promise<void>; initial?: string;
+  /** 区域页在某个标签末尾追加的内容，例如「Google 与同步」下的手动同步。 */ extra?: Partial<Record<string, ReactNode>> }) {
   const [tab, setTab] = useState(initial);
   const [message, setMessage] = useState("");
   const [report, setReport] = useState<Report>();
@@ -164,15 +162,15 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
       {tab === "messages" && <>
         <Switch checked={wechat} onCheckedChange={setWechat} label="启用微信采集" />
         <p className="pl-12 text-xs leading-relaxed text-muted-foreground">微信采集后会自动分析，识别结果进入收件箱候选，由你确认后才写入卡片或日程。</p>
-        {typeof setup?.wechat_filters?.drive_archive_enabled === "boolean" && <section className="grid gap-2 rounded-node bg-secondary p-3">
+        {typeof setup?.wechat_filters?.drive_archive_enabled === "boolean" && <section className="grid gap-2 rounded-md bg-secondary p-3">
           <Field label="微信聊天原文归档"><Select value={archiveToDrive ? "drive" : "local"} onChange={event => setArchiveToDrive(event.target.value === "drive")}>
             <option value="local">仅保存在本机</option>
             <option value="drive">同时上传聊天原文到 Google Drive</option>
           </Select></Field>
-          <p className="text-xs text-slate">上传文件含未脱敏的会话名、发送者、时间和消息正文。仅归档会话保存在本机。选择后点「保存消息来源」生效。</p>
+          <p className="text-xs text-ink-secondary">上传文件含未脱敏的会话名、发送者、时间和消息正文。仅归档会话保存在本机。选择后点「保存消息来源」生效。</p>
           {archiveToDrive && <>
-            <p className="text-xs text-slate">{overview?.google_capabilities?.drive ? "Drive 已连接" : "请先在「Google 与同步」连接并启用 Drive"} · {folderSaved ? "归档目录已就绪" : "尚未创建归档目录"}</p>
-            <p className="text-xs text-slate">上传位置固定为 <code>Personal_Workbench/02_inbox/wechat</code>，不需要另选文件夹。</p>
+            <p className="text-xs text-ink-secondary">{overview?.google_capabilities?.drive ? "Drive 已连接" : "请先在「Google 与同步」连接并启用 Drive"} · {folderSaved ? "归档目录已就绪" : "尚未创建归档目录"}</p>
+            <p className="text-xs text-ink-secondary">上传位置固定为 <code>Personal_Workbench/02_inbox/wechat</code>，不需要另选文件夹。</p>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
                 const result = await api.createWechatFolder();
@@ -194,9 +192,9 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
             {[1, 2, 3, 4, 6, 8, 12, 24].map(h => <option key={h} value={String(h)}>每 {h} 小时</option>)}
           </Select>
         </Field>}
-        {scheduleMode === "fixed_times" && <div className="grid gap-2 rounded-node bg-secondary p-3">
+        {scheduleMode === "fixed_times" && <div className="grid gap-2 rounded-md bg-secondary p-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate">每日定点时间</span>
+            <span className="text-xs font-medium text-ink-secondary">每日定点时间</span>
             <Button size="sm" variant="secondary" disabled={!wechat || fixedTimes.length >= 6} onClick={() => setFixedTimes(cur => [...cur, "12:00"])}>
               <Plus className="size-3" />添加时间点
             </Button>
@@ -221,7 +219,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
       </>}
       {tab === "ai" && <div className="grid gap-4">
         <AssistantAccountSettings refresh={refresh} />
-        <section className="grid gap-3 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-4">
+        <section className="grid gap-3 rounded-md border border-hairline bg-secondary/70 p-4">
           <div className="grid gap-0.5">
             <h3 className="text-sm font-semibold text-foreground">外部派单与协作助手</h3>
             <p className="text-xs text-muted-foreground">勾选你常用的 AI 工具，用于行动卡步骤分配与一键派单</p>
@@ -267,23 +265,23 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
           </div>
         </details>}
         <Field label="OAuth 客户端配置">
-          <div className="flex flex-wrap items-center gap-2 rounded-input border border-[var(--border-hairline)] bg-secondary/70 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-secondary/70 px-3 py-2">
             <input ref={oauthFileRef} type="file" accept=".json,application/json" className="hidden" aria-label="OAuth 客户端 JSON 文件"
               onChange={event => setClient(event.target.files?.[0])} />
             <Button type="button" size="sm" variant="secondary" onClick={() => oauthFileRef.current?.click()}>
               <Upload className="size-3.5" />选择 JSON 文件
             </Button>
-            <span className="min-w-0 flex-1 truncate text-xs text-slate">{client ? client.name : setup?.google_has_client ? "已保存客户端凭据，可直接授权或重新选择" : "未选择文件"}</span>
+            <span className="min-w-0 flex-1 truncate text-xs text-ink-secondary">{client ? client.name : setup?.google_has_client ? "已保存客户端凭据，可直接授权或重新选择" : "未选择文件"}</span>
           </div>
         </Field>
-        <div className="grid gap-2.5 rounded-node border border-[var(--border-hairline)] bg-secondary p-3.5 text-sm">
+        <div className="grid gap-2.5 rounded-md border border-hairline bg-secondary p-3.5 text-sm">
           <button type="button" onClick={() => setOauthGuide(!oauthGuide)} aria-expanded={oauthGuide}
             className="flex items-center justify-between gap-2 text-left font-medium text-accent-foreground">
             <span>配置引导与避免 7 日凭证失效说明</span>
             <ChevronDown className={cn("size-4 transition-transform", oauthGuide && "rotate-180")} />
           </button>
           {oauthGuide && <div className="grid gap-3">
-            <ol className="grid list-decimal gap-2 pl-5 text-xs leading-relaxed text-slate">
+            <ol className="grid list-decimal gap-2 pl-5 text-xs leading-relaxed text-ink-secondary">
               <li>打开 <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 font-medium text-primary underline underline-offset-2">Google Cloud 创建项目 <ExternalLink className="size-3" /></a>，新建一个专属项目。</li>
               <li>依次启用三个接口：<a href="https://console.cloud.google.com/apis/library/calendar-json.googleapis.com" target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline underline-offset-2">Google Calendar API</a>、<a href="https://console.cloud.google.com/apis/library/tasks.googleapis.com" target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline underline-offset-2">Google Tasks API</a>、<a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline underline-offset-2">Google Drive API</a>。</li>
               <li>关键防过期：进入 <a href="https://console.cloud.google.com/apis/credentials/consent" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 font-medium text-primary underline underline-offset-2">OAuth 同意屏幕 <ExternalLink className="size-3" /></a>，选择外部用户类型并填写应用名称后，点击「发布应用」将状态切换为「已发布 · 生产环境」，否则刷新令牌会在 7 天后自动失效。</li>
@@ -354,6 +352,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
           await refresh();
         })}>确认迁移</Button>
       </>}
+      {extra[tab]}
       {report && <HumanReport data={report} onGoLegacy={() => { setTab("legacy"); setReport(undefined); setMessage(""); }} />}
     </div>
   </Tabs>;

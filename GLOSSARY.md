@@ -28,6 +28,10 @@ _Avoid_: Acceptance notes, definition of done
 An Event with a time span or a whole day, or a To-do with an optional due date, owned by the workbench and shown on its calendar in the color of its category; categories are the calendars. It may repeat daily, weekly on chosen weekdays, or monthly on a day of the month, and it may be linked to Action Cards without sharing their fields.
 _Avoid_: Schedule Source, Google event, reminder
 
+**Region** (区域):
+One of the five fixed top-level places of the workbench: Board, Calendar, Inbox, Dispatch, Settings. Each is a page with its own address; the Card Workspace is the detail page under Board, not a region. Dialogs are only for short confirmations and short forms.
+_Avoid_: Tab, panel, dock item
+
 **Inbox** (收件箱):
 The single review queue for everything awaiting the user's confirmation: Import Candidates from every source (WeChat, pasted text, the Built-in Assistant, manual capture) and Suggestions.
 _Avoid_: Pending list, auto apply

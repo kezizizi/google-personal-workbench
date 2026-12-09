@@ -2,8 +2,7 @@ import { Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { McpBindingRow } from "@/lib/apiTypes";
-import { Badge, Button } from "./ui/controls";
-import { useToast } from "./ui/toast";
+import { Badge, Button, useToast } from "@/components/ui";
 import { Notice } from "./shared";
 
 export function McpBindings() {
@@ -46,7 +45,7 @@ export function McpBindings() {
       setPending("");
     }
   };
-  return <section className="grid grid-cols-1 gap-2.5 rounded-node border border-[var(--border-hairline)] bg-secondary p-3.5 text-sm">
+  return <section className="grid grid-cols-1 gap-2.5 rounded-md border border-hairline bg-secondary p-3.5 text-sm">
     <div className="flex items-center justify-between gap-2">
       <span className="font-semibold">给 Agent 装载工作台 MCP</span>
       {server?.name && <Badge tone="neutral">{server.name}</Badge>}
@@ -63,12 +62,12 @@ export function McpBindings() {
       </Button>
       <span className="text-xs text-muted-foreground">粘给任意支持 MCP 的助手（Codex / Claude / Gemini / Cursor / DSH…），它就能自己接上同样的工具（路径已按本机写好）。</span>
     </div>
-    {showPrompt && <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-input bg-card p-3 text-xs leading-relaxed text-slate">{prompt}</pre>}
+    {showPrompt && <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-md bg-card p-3 text-xs leading-relaxed text-ink-secondary">{prompt}</pre>}
     {error && <Notice error>{error}</Notice>}
-    {!rows ? <p className="text-xs text-slate">正在读取各助手的 MCP 配置…</p> : <div className="grid grid-cols-1 gap-1.5">
-      {rows.map(row => <div key={row.agent} className="flex items-center justify-between gap-3 rounded-input bg-card px-3 py-2 shadow-paper">
+    {!rows ? <p className="text-xs text-ink-secondary">正在读取各助手的 MCP 配置…</p> : <div className="grid grid-cols-1 gap-1.5">
+      {rows.map(row => <div key={row.agent} className="flex items-center justify-between gap-3 rounded-md bg-card px-3 py-2">
         <div className="min-w-0">
-          <p className="flex flex-wrap items-center gap-2 font-medium">{row.agent}{row.installed && <Badge tone="sage">已装载</Badge>}</p>
+          <p className="flex flex-wrap items-center gap-2 font-medium">{row.agent}{row.installed && <Badge tone="success">已装载</Badge>}</p>
           <p className="truncate text-xs text-muted-foreground">{row.available ? row.path : row.note || row.path}</p>
         </div>
         {row.available

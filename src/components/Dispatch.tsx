@@ -3,9 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Send, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Adapters, Agent, Graph, LocalSkill, Project, Session } from "@/lib/model";
-import { Badge, Button, Checkbox, Input, Select, Switch } from "./ui/controls";
-import { Tooltip } from "./ui/overlays";
-import { useToast } from "./ui/toast";
+import { Badge, Button, Checkbox, Input, Select, Switch, Tooltip, useToast } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 import { DispatchSkillField } from "./DispatchSkillField";
 import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
@@ -219,14 +217,14 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
     update({ dispatchRequest: request });
     return request;
   }
-  return <section id="dispatch-panel" className="grid scroll-m-3 gap-3 rounded-panel bg-secondary p-4" aria-label="派单工作区">
+  return <section id="dispatch-panel" className="grid scroll-m-3 gap-3 rounded-lg bg-secondary p-4" aria-label="派单工作区">
     <div className="flex flex-wrap items-center gap-2">
-      <Badge tone="sage">{selected.length ? `已选 ${selected.length} 步${scope.length === 1 ? ` · ${scope[0]}` : ""}` : "整卡派单"}</Badge>
+      <Badge tone="success">{selected.length ? `已选 ${selected.length} 步${scope.length === 1 ? ` · ${scope[0]}` : ""}` : "整卡派单"}</Badge>
       <details className="relative" ref={recipientPicker}>
-        <summary className="cursor-pointer rounded-input bg-card px-3 py-2 text-sm">
+        <summary className="cursor-pointer rounded-md bg-card px-3 py-2 text-sm">
           {recipients.length ? `已选 ${recipients.length} 位助手` : "选择执行助手"}
         </summary>
-        <div className="absolute z-10 mt-1 grid min-w-48 gap-2 rounded-node border border-input bg-card p-3 shadow-md">
+        <div className="absolute z-10 mt-1 grid min-w-48 gap-2 rounded-md border border-strong bg-card p-3 shadow-raised">
           {agents.map(item => <Checkbox key={item.id} checked={recipients.includes(item.name)}
             disabled={busy} label={orca ? item.name : `${item.name} · ${availability[available(item.name, !!item.structured_chat)] || "无法确认"}`}
             onChange={checked => update({ recipients: checked ? [...recipients, item.name] : recipients.filter(name => name !== item.name) })} />)}
@@ -236,10 +234,10 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
         <option value="local_cli">卡内会话</option><option value="orca">发送到 Orca</option>
       </Select>
       <Tooltip label={coordinating ? "开启后编排助手先给出每项的执行计划，你确认后再启动执行助手" : "开启后助手先输出执行计划，待你确认后再改代码或文件"}>
-        <span className="text-xs text-slate"><Switch checked={planPreference} disabled={action.busy} onCheckedChange={checked => update({ planPreference: checked })} label="先出方案" /></span>
+        <span className="text-xs text-ink-secondary"><Switch checked={planPreference} disabled={action.busy} onCheckedChange={checked => update({ planPreference: checked })} label="先出方案" /></span>
       </Tooltip>
       <Tooltip label="开启后调用已配置的大模型润色派单指令，关闭则使用本地模板">
-        <span className="text-xs text-slate"><Switch checked={online} disabled={action.busy} onCheckedChange={checked => update({ onlinePreference: checked })} label="使用内置助手生成" /></span>
+        <span className="text-xs text-ink-secondary"><Switch checked={online} disabled={action.busy} onCheckedChange={checked => update({ onlinePreference: checked })} label="使用内置助手生成" /></span>
       </Tooltip>
     </div>
     {orca && <div className="flex flex-wrap items-center gap-2">
@@ -293,7 +291,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
         {hasAssistantStatus(target.name) && <AssistantQuota status={statuses[target.name]} pending={statusLoading} />}
       </li>;})}
     </ul>}
-    {coordinating && <div className="grid gap-3 border-t border-input pt-3">
+    {coordinating && <div className="grid gap-3 border-t border-strong pt-3">
       <label className="grid gap-1 text-sm">编排助手
         <Select aria-label="编排助手" value={leadAgent} disabled={action.busy} onChange={event => update({ lead: event.target.value })}>
           {targets.map(target => <option key={target.id}>{target.name}</option>)}
@@ -328,7 +326,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
     {(prompt || promptScope) && <>
       <DispatchSkillField label="派单提示词" multiline skills={localSkills} value={prompt} disabled={busy}
         onChange={prompt => update({ prompt })} onSkill={(value, name) => selectSkill("prompt", value, name)} />
-      <p className="text-xs text-slate">{promptMeta ? `${promptMeta} · ` : ""}
+      <p className="text-xs text-ink-secondary">{promptMeta ? `${promptMeta} · ` : ""}
         {channel === "local_cli" ? "确认或修改指令后，点击「发给助手」。"
           : "确认或修改指令后，点击「发送到 Orca」。"}
       </p>

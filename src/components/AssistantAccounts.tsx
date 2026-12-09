@@ -1,7 +1,7 @@
 import type { AssistantStatus, SwitchPreview } from "@/lib/apiTypes";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { Button, Input } from "./ui/controls";
+import { Button, Input } from "@/components/ui";
 import { DeepSeekEndpoints } from "./EndpointProfiles";
 import { Notice, useAction } from "./shared";
 
@@ -44,10 +44,10 @@ export function useAssistantStatus(agents: string[], channel?: "orca") {
 const date = (value?: string) => value ? new Date(value).toLocaleString() : "未知";
 
 export function AssistantQuota({ status, pending }: { status?: AssistantStatus; pending?: boolean }) {
-  if (pending && !status) return <div className="text-xs text-slate">
+  if (pending && !status) return <div className="text-xs text-ink-secondary">
     <p>正在核实额度…</p>
   </div>;
-  return <div className="text-xs text-slate">
+  return <div className="text-xs text-ink-secondary">
     {status?.quota.length ? <ul className="grid gap-1">
       {status.quota.map((quota, index) => <li key={index}>
         {quota.label} · 剩余 {Math.round(quota.remaining)}% · 重置 {date(quota.reset_at)}
@@ -117,19 +117,19 @@ export function AssistantAccountSettings({ refresh }: { refresh: () => Promise<v
     </div>);
 
   const confirmDialog = (agent: string, status?: AssistantStatus) => pending?.agent === agent &&
-    <div role="group" aria-label={`确认切换 ${agent} 账号`} className="grid gap-2 rounded-node border border-input p-3">
+    <div role="group" aria-label={`确认切换 ${agent} 账号`} className="grid gap-2 rounded-md border border-strong p-3">
       <p className="text-sm">
         {pending.affected.length
           ? `启用 ${status?.accounts.find(account => account.id === pending.account)?.label || "该账号"} 将中断以下 ${pending.affected.length} 个运行，保留已有输出：`
           : `启用 ${status?.accounts.find(account => account.id === pending.account)?.label || "该账号"} 当前没有正在运行的会话，切换会立即生效。`}
       </p>
-      <p className="text-xs text-slate">
+      <p className="text-xs text-ink-secondary">
         目标助手 {agent}
         {pending.account && status?.accounts.find(account => account.id === pending.account)?.email
           ? ` · ${status?.accounts.find(account => account.id === pending.account)?.email}` : ""}
         {slotName(pending.slot_source) ? ` · 写入 ${slotName(pending.slot_source)}` : ""}
       </p>
-      {pending.affected.length > 0 && <ul className="grid gap-0.5 text-xs text-slate">
+      {pending.affected.length > 0 && <ul className="grid gap-0.5 text-xs text-ink-secondary">
         {pending.affected.map(([id, turn]) => <li key={id}>
           {turn === 0 ? "直发派单 · " : `第 ${turn} 回合 · `}<span className="tabular-nums">{id}</span>
         </li>)}
@@ -140,7 +140,7 @@ export function AssistantAccountSettings({ refresh }: { refresh: () => Promise<v
       </div>
     </div>;
 
-  return <section aria-label="助手账号与额度" className="grid gap-4 border-t border-input pt-3">
+  return <section aria-label="助手账号与额度" className="grid gap-4 border-t border-strong pt-3">
     <h3 className="font-semibold">助手账号与额度</h3>
     {(action.error || notice) && <Notice error={!!action.error}>{action.error || notice}</Notice>}
     {providers.map(agent => <div key={agent} className="grid gap-2">

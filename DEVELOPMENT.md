@@ -18,7 +18,7 @@
 ```text
 /
 ├── src/                     # 唯一前端：React + TypeScript
-│   ├── App.tsx              # 应用外壳、Dock、hash 路由与覆盖层
+│   ├── App.tsx              # 应用外壳：五个固定区域、hash 路由（lib/routes.ts）与覆盖层
 │   ├── components/          # 界面组件（含 ui/ 基础控件）
 │   ├── hooks/               # useWorkbench / useCardGraph
 │   ├── lib/                 # api.ts（唯一 API 客户端）、model.ts、apiTypes.ts、overlays.ts 等
@@ -116,9 +116,9 @@
 
 ## 5. 前端结构
 
-- `src/App.tsx`：应用外壳。底部 Dock 打开每日简报 / AI 助手 / 智能导入 / 手动同步 / 派单工作台 / 候选卡 / 设置；`#/card/<id>` 打开卡内工作区，`#/workspace/...` 打开派单工作台。
+- `src/App.tsx`：应用外壳，五个固定区域：看板 `#/`、日历 `#/calendar`、收件箱 `#/inbox`、派单 `#/dispatch`、设置 `#/settings[/标签]`；`#/card/<id>` 是卡片详情页，`#/workspace/...` 是派单的旧地址别名。简报与 AI 助手是页头里随处可开的抽屉，对话框只用于短确认与短表单（`src/lib/overlays.ts`）。
 - `src/lib/api.ts`：**唯一**的类型化 API 客户端，统一处理 CSRF（从页面 `<meta name="workbench-csrf">` 读取，403 时刷新一次重试）与错误。新增请求一律加在这里，不要在组件里裸写 `fetch`。
-- `src/components/`：界面组件；`src/components/ui/` 是基础控件（button、dialog、select、toast 等）。组件保持小而聚焦。
+- `src/components/`：界面组件；`src/components/ui/` 是基础控件，每个控件一个文件，从 `@/components/ui` 引用；取值规范见 `STYLE.md`。组件保持小而聚焦。
 - `src/index.css`：唯一样式来源，`@tailwind` 三行之上是 `:root` 设计 token；`tailwind.config.cjs` 把这些变量映射成 `bg-card`、`rounded-card`、`shadow-paper` 等工具类。改视觉先看 [STYLE.md](STYLE.md)。
 - 开发服务器 `npm run dev` 把 `/api` 与 `/ws` 代理到 `http://127.0.0.1:${WORKBENCH_PORT||19065}`，直接从运行中的后端拉 CSRF token。
 

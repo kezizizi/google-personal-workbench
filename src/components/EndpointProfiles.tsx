@@ -1,7 +1,7 @@
 import type { BalanceLine, Snapshot, Preview } from "@/lib/apiTypes";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { Button, Input, Select } from "./ui/controls";
+import { Button, Input, Select } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 
 const when = (value?: string) => value ? new Date(value).toLocaleString() : "未知";
@@ -69,10 +69,10 @@ export function DeepSeekEndpoints() {
             onClick={() => run(() => api.removeEndpointProfile({ action: "remove", profile: profile.id }))}>删除</Button>
         </>}
       </div>
-      <p className="text-xs text-slate">
+      <p className="text-xs text-ink-secondary">
         {profile.base_url}{profile.model ? ` · ${profile.model}` : ""}{profile.has_key ? "" : " · 未保存密钥"}
       </p>
-      <p className="text-xs text-slate">
+      <p className="text-xs text-ink-secondary">
         {profile.balance.available
           ? profile.balance.lines.map(money).join(" · ")
           : `余额未知${profile.balance.error ? ` · ${profile.balance.error}` : ""}`}
@@ -80,13 +80,13 @@ export function DeepSeekEndpoints() {
       </p>
     </div>)}
     {pending?.agent === "DeepSeek" && <div role="group" aria-label="确认切换 DeepSeek 平台"
-      className="grid gap-2 rounded-node border border-input p-3">
+      className="grid gap-2 rounded-md border border-strong p-3">
       <p className="text-sm">
         {pending.affected.length
           ? `启用 ${snapshot?.profiles.find(item => item.id === pending.account)?.label || "该平台"} 将中断以下 ${pending.affected.length} 个运行，保留已有输出：`
           : `启用 ${snapshot?.profiles.find(item => item.id === pending.account)?.label || "该平台"} 当前没有正在运行的会话，切换会立即生效。`}
       </p>
-      {pending.affected.length > 0 && <ul className="grid gap-0.5 text-xs text-slate">
+      {pending.affected.length > 0 && <ul className="grid gap-0.5 text-xs text-ink-secondary">
         {pending.affected.map(([id, turn]) => <li key={id}>
           {turn === 0 ? "直发派单 · " : `第 ${turn} 回合 · `}<span className="tabular-nums">{id}</span>
         </li>)}

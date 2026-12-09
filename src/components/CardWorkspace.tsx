@@ -1,16 +1,14 @@
 import { useCardGraph } from "@/hooks/useCardGraph";
 import type { AttachmentCandidate } from "@/lib/apiTypes";
 import { useEffect, useRef, useState } from "react";
-import { Activity, AlertTriangle, Check, FileText, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type, X } from "lucide-react";
+import { Activity, AlertTriangle, Check, FileText, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type } from "lucide-react";
 import { api } from "@/lib/api";
 import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Overview, type Project, type Session } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
 import { Dispatch } from "./Dispatch";
 import { DispatchHistory } from "./DispatchHistory";
 import { updateDispatchDraft, useDispatchDraft } from "@/lib/dispatchDrafts";
-import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea } from "./ui/controls";
-import { Dialog, Tabs } from "./ui/overlays";
-import { useToast } from "./ui/toast";
+import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea, Dialog, Tabs, useToast } from "@/components/ui";
 import { Field, Notice, Status, useAction } from "./shared";
 import { DateTimeField } from "./BoardForms";
 
@@ -129,13 +127,13 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
   };
   const conflicts = Object.entries(card.linked_source?.write_conflicts || {});
 
-  return <article className="paper-panel grid gap-5 sm:p-8" aria-label="行动卡编排">
+  return <article className="surface-panel grid gap-5 sm:p-8" aria-label="行动卡编排">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <h1 className="break-words text-2xl font-semibold tracking-tight sm:text-3xl">{card.name}</h1>
+        <h1 className="break-words text-2xl font-bold">{card.name}</h1>
         <Status value={card.status} />
         {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), card.linked_source?.end_at, overview.time_zone)}{card.linked_source?.location && ` · ${card.linked_source.location}`}</Badge>}
-        {pinned && <Badge tone="sage"><Pin className="size-3" />置顶聚焦</Badge>}
+        {pinned && <Badge tone="success"><Pin className="size-3" />置顶聚焦</Badge>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <form className="flex min-w-0 items-center gap-2" onSubmit={event => {
@@ -151,7 +149,6 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
           <Input aria-label="记录进展" placeholder="输入进展，按回车保存" value={progress} onChange={event => setProgress(event.target.value)} />
           <Button type="submit" variant="secondary" disabled={action.busy || !progress.trim()}>记录</Button>
         </form>
-        <Button size="icon" variant="ghost" aria-label="返回聚焦流" onClick={close}><X className="size-5" /></Button>
       </div>
     </header>
     <div className="grid gap-3 sm:grid-cols-3">
@@ -180,7 +177,7 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
       </>}
     </div>
     <div className="grid gap-3.5 sm:grid-cols-2">{summary.map(([key, label, Icon]) => <Field key={key} label={label} icon={<Icon className="size-3.5 text-primary/80" />}>
-      <Textarea className="min-h-[152px] text-[15px]" rows={5} value={values[key]} onChange={event => set(key, event.target.value)} />
+      <Textarea className="min-h-[152px] text-base" rows={5} value={values[key]} onChange={event => set(key, event.target.value)} />
     </Field>)}</div>
     <Tabs value={view} onChange={setView} items={[{ value: "graph", label: "行动图" }, { value: "workspace", label: "工作区" }]}>
       {view === "graph" ? <div className="grid gap-3">
@@ -188,7 +185,7 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
           select={selected => updateDispatchDraft(card.id, { selected })} save={saveGraph} saving={saving} dispatch={() => setView("workspace")} />
         {graphError && <Notice error>{graphError}</Notice>}
       </div> : <div className="grid gap-3">
-    <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary/70 p-3.5">
+    <div className="grid gap-2 rounded-md border border-hairline bg-secondary/70 p-3.5">
       <div className="flex flex-wrap items-end gap-2">
         <div className="min-w-[220px] flex-1">
           <Field label="执行目录" icon={<FolderOpen className="size-3.5 text-primary/80" />}>
@@ -243,20 +240,20 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
       <Switch checked={pinned} disabled={!pinned && pinDisabled} onCheckedChange={onPin} label="置顶焦点" />
       {!pinned && pinDisabled && <span className="text-xs text-muted-foreground">最多置顶 3 张</span>}
     </div>
-    {progressOpen && <div className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary/80 p-4 text-sm">
+    {progressOpen && <div className="grid gap-2 rounded-md border border-hairline bg-secondary/80 p-4 text-sm">
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold text-foreground">历史进展记录</span>
         <span className="text-xs text-muted-foreground">共 {card.completed?.length || 0} 条</span>
       </div>
-      {!card.completed?.length ? <p className="text-xs text-slate">暂无进展记录，可在右上角输入框快速追加。</p> :
+      {!card.completed?.length ? <p className="text-xs text-ink-secondary">暂无进展记录，可在右上角输入框快速追加。</p> :
         <ol className="grid gap-2">
-          {card.completed.map((entry, idx) => <li key={idx} className="flex items-start gap-2.5 rounded-input border border-[var(--border-hairline)] bg-card px-3 py-2 text-sm leading-relaxed shadow-paper">
-            <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-pill bg-accent text-[11px] font-semibold tabular-nums text-accent-foreground">{idx + 1}</span>
+          {card.completed.map((entry, idx) => <li key={idx} className="flex items-start gap-2.5 rounded-md border border-hairline bg-card px-3 py-2 text-sm leading-relaxed">
+            <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-semibold tabular-nums text-accent-foreground">{idx + 1}</span>
             <span className="min-w-0 flex-1 break-words text-foreground">{entry}</span>
           </li>)}
         </ol>}
     </div>}
-    {attachmentsOpen && <div className="grid gap-3 rounded-node bg-secondary p-4">
+    {attachmentsOpen && <div className="grid gap-3 rounded-md bg-secondary p-4">
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => fileInput.current?.click()}><Plus className="size-4" />上传附件</Button>
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
@@ -296,7 +293,7 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
     {card.linked_source?.write_error && <Notice error>Google 写入失败 · {card.linked_source.write_error}</Notice>}
     {!!Object.keys(card.linked_source?.pending_fields || {}).length && !conflicts.length && !card.linked_source?.write_error &&
       <Notice>改动已保存到工作台，等待 Google 确认。</Notice>}
-    {conflicts.map(([field, conflict]) => <section className="grid gap-2 rounded-node border p-3 text-sm" key={field}>
+    {conflicts.map(([field, conflict]) => <section className="grid gap-2 rounded-md border p-3 text-sm" key={field}>
       <strong>{conflict.reason === "shared_notes" ? "共享活动的参与者可能看到这段内容" : `${sourceFields[field] || field}存在同步冲突`}</strong>
       <div>工作台 · {sourceValue(conflict.workbench, field)}</div>
       <div>Google · {sourceValue(conflict.google, field)}</div>
@@ -308,7 +305,7 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
           }, "conflict")}>{action.operation === "conflict" ? "正在处理…" : choice === "google" ? "保留 Google" : conflict.reason === "shared_notes" ? "确认写入共享活动" : "保留工作台"}</Button>)}
       </div>
     </section>)}
-    {Object.entries(card.drive_conflicts || {}).map(([field, conflict]) => <section className="grid gap-2 rounded-node border p-3 text-sm" key={field}>
+    {Object.entries(card.drive_conflicts || {}).map(([field, conflict]) => <section className="grid gap-2 rounded-md border p-3 text-sm" key={field}>
       <strong>Drive 同步冲突 · {sourceFields[field] || field}</strong>
       <pre className="max-h-40 overflow-auto whitespace-pre-wrap">{JSON.stringify({
         工作台: field === "status" && typeof conflict.workbench === "string" ? sourceValue(conflict.workbench, field) : conflict.workbench,
@@ -338,7 +335,7 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
       </Button>
     </footer>
     {deleteConfirm && <Dialog title="删除行动卡" onClose={() => setDeleteConfirm(false)}>
-      <p className="mb-4 text-sm text-slate">确认删除「{card.name}」？{deleteRemote && "对应的 Google 日程或待办也会删除。"}</p>
+      <p className="mb-4 text-sm text-ink-secondary">确认删除「{card.name}」？{deleteRemote && "对应的 Google 日程或待办也会删除。"}</p>
       {action.error && <Notice error>{action.error}</Notice>}
       <div className="mt-3 flex justify-end gap-2"><Button variant="ghost" onClick={() => setDeleteConfirm(false)}>取消</Button>
         <Button disabled={action.busy} onClick={() => void action.run(async () => {
@@ -350,11 +347,11 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
         }, "delete")}>{action.operation === "delete" ? "删除中…" : "确认删除"}</Button></div>
     </Dialog>}
     {pickerOpen && <Dialog title="从微信原件中选择" onClose={() => setPickerOpen(false)} wide>
-      <p className="mb-3 text-xs text-slate">这些是微信采集时登记过的文件，仍留在微信自己的目录里，工作台只记住路径。勾选后加入本卡的「参考原件」。</p>
+      <p className="mb-3 text-xs text-ink-secondary">这些是微信采集时登记过的文件，仍留在微信自己的目录里，工作台只记住路径。勾选后加入本卡的「参考原件」。</p>
       <Input className="mb-3" placeholder="搜索文件名、会话或发送人" aria-label="搜索微信原件" value={pickerQuery} onChange={event => setPickerQuery(event.target.value)} />
-      {!candidates ? <p className="text-sm text-slate">读取中…</p> : !visibleCandidates.length ? <p className="text-sm text-slate">没有登记过的原件。先在「消息来源」里跑一次微信采集。</p> :
+      {!candidates ? <p className="text-sm text-ink-secondary">读取中…</p> : !visibleCandidates.length ? <p className="text-sm text-ink-secondary">没有登记过的原件。先在「消息来源」里跑一次微信采集。</p> :
         <div className="grid max-h-80 gap-1 overflow-auto">
-          {visibleCandidates.map(row => <label key={row.local_path} className="flex items-start gap-3 rounded-input border border-[var(--border-hairline)] bg-card px-3 py-2">
+          {visibleCandidates.map(row => <label key={row.local_path} className="flex items-start gap-3 rounded-md border border-hairline bg-card px-3 py-2">
             <span className="pt-0.5"><Checkbox checked={picked.has(row.local_path)} label={row.filename} onChange={next => setPicked(previous => {
               const copy = new Set(previous);
               if (next) copy.add(row.local_path); else copy.delete(row.local_path);
@@ -365,8 +362,8 @@ export function CardWorkspace({ card, overview, sessions, selectedAssistantKeys,
               <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <span>{row.chat}{row.sender ? ` · ${row.sender}` : ""}{row.time ? ` · ${row.time}` : ""}</span>
                 {row.size_bytes != null && <span className="tabular-nums">{Math.max(1, Math.round(row.size_bytes / 1024))} KB</span>}
-                {!row.exists && <Badge tone="clay">文件已不在本机</Badge>}
-                {!!row.bound_cards.length && <Badge tone="sage">已挂 {row.bound_cards.length} 张卡</Badge>}
+                {!row.exists && <Badge tone="danger">文件已不在本机</Badge>}
+                {!!row.bound_cards.length && <Badge tone="success">已挂 {row.bound_cards.length} 张卡</Badge>}
               </span>
             </span>
           </label>)}

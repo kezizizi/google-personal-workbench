@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { scheduleDateTime, type Overview } from "@/lib/model";
 import { DateTimeField } from "./BoardForms";
-import { Badge, Button, Checkbox, Input, Select, Textarea } from "./ui/controls";
+import { Badge, Button, Checkbox, Input, Select, Textarea } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 
 const typeNames: Record<string, string> = {
@@ -134,7 +134,7 @@ export function ImportCandidates({ overview, message, refresh, openCard, locateS
             },
           };
         }
-        return <article key={row.id} className="grid gap-2 rounded-node border border-[var(--border-hairline)] bg-secondary/55 p-3">
+        return <article key={row.id} className="grid gap-2 rounded-md border border-hairline bg-secondary/55 p-3">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 break-words font-semibold">
               {batchable(row) ? <Checkbox checked={selected.includes(row.id)}
@@ -146,20 +146,20 @@ export function ImportCandidates({ overview, message, refresh, openCard, locateS
           </div>
           {target && <p className="text-sm">目标卡片 · {target.name}</p>}
           {sourceTarget && <p className="text-sm">目标{sourceTarget.kind === "event" ? "活动" : "待办"} · {sourceTarget.summary}</p>}
-          {row.state === "pending" && row.review_reason && <p className="text-xs text-slate">{row.review_reason}</p>}
-          {row.goal && <p className="break-words text-sm text-slate">{row.goal}</p>}
-          {(type === "event" || type === "task") && <p className="text-xs text-slate">
+          {row.state === "pending" && row.review_reason && <p className="text-xs text-ink-secondary">{row.review_reason}</p>}
+          {row.goal && <p className="break-words text-sm text-ink-secondary">{row.goal}</p>}
+          {(type === "event" || type === "task") && <p className="text-xs text-ink-secondary">
             {type === "event" ? [row.start_at, row.end_at].filter(Boolean).map(value => scheduleDateTime(value, timeZone).replace("T", " ")).join(" — ") || "活动时间待补充"
               : row.due_at ? `${scheduleDateTime(row.due_at, timeZone).replace("T", " ")}${row.date_from_message ? " · 来自聊天日期" : ""}`
                 : row.needs_due_confirmation ? "截止日期待确认" : "无截止日期"}
           </p>}
-          {row.evidence && <details className="text-xs text-slate"><summary className="cursor-pointer">来源消息{row.source_day && ` · ${row.source_day}`}</summary><p className="mt-1 whitespace-pre-wrap break-words">{row.evidence}</p></details>}
+          {row.evidence && <details className="text-xs text-ink-secondary"><summary className="cursor-pointer">来源消息{row.source_day && ` · ${row.source_day}`}</summary><p className="mt-1 whitespace-pre-wrap break-words">{row.evidence}</p></details>}
           {row.result && <p className="text-sm">{resultNames[row.result.kind]}{row.result.sync_state ? ` · ${syncNames[row.result.sync_state] || ""}` : ""}</p>}
           {row.withdraw_pending && <Notice error>撤回待核对。请先检查原来的 Google 事项，再确认是否继续撤回。</Notice>}
           {row.state === "historical" && <p className="text-sm">已有历史处理记录</p>}
-          {row.state === "pending" && row.legacy_review && <p className="text-xs text-slate">旧归档缺少逐条处理记录，请先核对是否已接纳。</p>}
+          {row.state === "pending" && row.legacy_review && <p className="text-xs text-ink-secondary">旧归档缺少逐条处理记录，请先核对是否已接纳。</p>}
           {errors[row.id] && <Notice error>{errors[row.id]}</Notice>}
-          {row.state === "pending" && !row.applying && !!row.matches?.length && <div className="grid gap-2 rounded-input bg-card p-2 text-sm">
+          {row.state === "pending" && !row.applying && !!row.matches?.length && <div className="grid gap-2 rounded-md bg-card p-2 text-sm">
             <label className="grid gap-1">疑似重复事项<Select value={matches[row.id] || ""} onChange={event => setMatches(current => ({ ...current, [row.id]: event.target.value }))}>
               <option value="">选择已有事项</option>{row.matches.map(match => {
                 const timing = match.start_at
@@ -176,7 +176,7 @@ export function ImportCandidates({ overview, message, refresh, openCard, locateS
               <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => void run("accept", [row.id], { duplicate_choice: "create" }, row.revision)}>仍然另建</Button>
             </div>
           </div>}
-          {row.state === "pending" && editing === row.id && <fieldset disabled={action.busy} className="grid gap-3 border-t border-[var(--border-hairline)] pt-3 sm:grid-cols-2">
+          {row.state === "pending" && editing === row.id && <fieldset disabled={action.busy} className="grid gap-3 border-t border-hairline pt-3 sm:grid-cols-2">
             <label className="grid gap-1 text-sm">标题<Input key={row.revision} {...draftField("summary")} /></label>
             <label className="grid gap-1 text-sm">类型<Select aria-label="候选类型" value={type} onChange={event => {
               const value = event.target.value;

@@ -1,215 +1,192 @@
 # STYLE.md · 个人工作台前端风格规范
 
-> 这份文档是**所有在本仓库改前端的 Agent 的共识基准**：它描述的是当前 React 前端（`src/`）里已经落地的取值与写法。写新组件前先查这里，照抄 token 与组件，不要重新发明。
-> 权威实现在 [`src/index.css`](src/index.css) 的 `:root`（唯一 token 层）与 [`tailwind.config.cjs`](tailwind.config.cjs)（token → 工具类映射）；基础控件在 [`src/components/ui/`](src/components/ui)。
+> 这份文档是**所有在本仓库改前端的 Agent 的共识基准**，描述当前 React 前端（`src/`）已经落地的取值与写法。写新组件前先查这里，照抄 token 与组件，不要另起一套。
+>
+> 权威实现：[`src/index.css`](src/index.css) 的 `:root`（唯一 token 层）、[`tailwind.config.cjs`](tailwind.config.cjs)（token → 工具类映射，且**只暴露设计体系里的档位**）、[`src/components/ui/`](src/components/ui/)（基础控件，每个控件一个文件，统一从 `@/components/ui` 引用）。
+>
+> 设计方向是 **Notion**：暖纸画布、白色面板、发丝描边、一档蓝色。取值来自设计来源文件的提取，source 里没有而我们需要的档位在 `index.css` 中标注为「推导」。
 
 ---
 
 ## 0. 四条硬规矩
 
-1. **只做构建型前端**：样式是 Tailwind 工具类 + `src/index.css` 的 CSS 变量；不新增 `.css` 文件、不引 Web 字体、不加 npm 依赖（见 AGENTS.md 与工单约定）。
-2. **只用 token**：颜色、圆角、投影一律走 CSS 变量或 `tailwind.config.cjs` 里映射好的工具类；除 `src/index.css` 的 `:root` 段外，组件里不写裸 hex。token 没被映射成工具类时，用任意值写法 `bg-[var(--surface-stone)]`，而不是就地取色。
-3. **先复用 `ui/` 控件**：按钮、输入、下拉、开关、勾选、对话框、抽屉、提示、Tabs、Toast 都已封装在 `src/components/ui/`；不要为单个页面手搓第二套。
-4. **少即是多**：能靠留白和字重解决的，不要加边框、加图标、加色块。任何"看起来更丰富"的加法，先问一句它是否承担了信息。
+1. **只做构建型前端**：样式是 Tailwind 工具类 + `src/index.css` 的 CSS 变量；不新增 `.css` 文件、**不引网页字体**、**不做深色主题**、不加 npm 依赖。
+2. **只用 token**：颜色、圆角、字号、投影、骨架尺寸一律走 CSS 变量或 `tailwind.config.cjs` 暴露的工具类。组件里不写裸 hex / rgba；写了不存在的档位（如 `text-3xl`、`rounded-2xl`、`bg-sage`）不会悄悄生成默认值，而是直接没有样式——这是有意的。
+3. **先复用 `ui/` 控件**：按钮、输入、下拉、开关、勾选、对话框、抽屉、提示、Tabs、Toast 都在 `src/components/ui/`；不要为单个页面手搓第二套。
+4. **少即是多**：能靠留白和字重解决的，不要加边框、加图标、加色块。一屏里只有一个蓝色主操作。
 
 ---
 
 ## 1. 风格定位
 
-**Soft Sage & Warm Paper**：鼠尾草晨雾的画布、暖沙的次级面、暖雪花石膏的纸面卡片，配一档低饱和森林绿强调色。落到四条：
-
 | 原则 | 具体表现 |
 |---|---|
-| 纸面打底 | 主卡片是暖白 `--surface-paper`，浮层是纯白 `--surface-paper-elevated`，画布是鼠尾草→暖沙的渐变 |
-| 描边极轻 | 分隔靠 `--border-hairline`（约 8% 深色），不靠粗线、不靠阴影堆叠 |
-| 强调色克制 | 森林绿 `--accent-forest` **只**给主操作、激活态、焦点环、进行中徽章 |
-| 主按钮用绿、不用高饱和 | 主按钮是 `--accent-forest` 实底 + 白字，悬停转 `--accent-forest-hover` |
+| 暖纸打底 | 页面与侧栏是 `canvas`（`#f6f5f4`），卡片、面板、输入框、浮层是纯白 `card` |
+| 描边而不是阴影 | 静置面板只有 1px `hairline` 描边；投影只有两档（`shadow-raised` 卡片悬停、`shadow-overlay` 浮层） |
+| 蓝色只给动作与位置 | `primary`（`#0075de`）只用于**一屏唯一的主操作**、链接、移动端当前区域和焦点环；状态不用蓝色 |
+| 状态用「软底 + 深字」 | 进行中/完成 = 绿，阻塞/出错 = 橙，待拍板/待核验 = 紫，其余中性灰 |
+| 分类色只上图标与圆点 | 卡片不再整片染色，分类用 `category-ink` 给图标和小圆点着色 |
 
-一句话判断标准：**界面里最亮的那块应该是内容，不是装饰。**
+判断标准：**界面里最亮的那块应该是内容，不是装饰。**
 
 ---
 
-## 2. 颜色 token
+## 2. 颜色
 
-全部定义在 `src/index.css` 的 `:root`。组件请优先用 `tailwind.config.cjs` 映射出的工具类（见 2.6）。
+全部写成 RGB 分量（`--c-*: r g b`），工具类是 `rgb(var(--c-x) / <alpha-value>)`，所以 `bg-primary/10` 这类透明度写法有效。
 
-### 2.1 画布与表面层级
+### 2.1 表面与墨色
 
-| token | 值 | 用途 | 工具类 |
+| 工具类 | token | 值 | 用途 |
 |---|---|---|---|
-| `--bg-canvas-start` | `#eef2ee` | 页面渐变起点（鼠尾草晨雾） | — |
-| `--bg-canvas-end` | `#f4f1ea` | 页面渐变终点、`--background`（暖沙丝绸） | `bg-background` |
-| `--surface-paper` | `#fcfbf8` | 主卡片 / 面板（暖雪花石膏） | `bg-card` |
-| `--surface-paper-elevated` | `#ffffff` | 浮层 / 弹窗 / 输入聚焦底 | `bg-popover` |
-| `--surface-sand` | `#f4f1ea` | 次级内嵌区、Tabs 底、悬停底 | `bg-secondary` |
-| `--surface-stone` | `#eceae3` | 输入框默认底 | `bg-muted` / `bg-input` |
-| `--surface-dock` | `rgba(252,251,248,.88)` | 底部 Dock 毛玻璃底 | `bg-dock` |
+| `bg-canvas` / `bg-background` | `--c-canvas` | `#f6f5f4` | 页面、侧栏、嵌入块底色 |
+| `bg-card` / `bg-popover` / `bg-input` | `--c-surface` | `#ffffff` | 卡片、面板、输入框、浮层 |
+| `bg-fill` | `--c-fill` | 推导 | 悬停行、选中导航行、中性徽章底 |
+| `text-foreground` / `text-ink` | `--c-ink` | `#000000` | 标题与正文（`body` 以 95% 呈现） |
+| `text-ink-secondary` | `--c-ink-secondary` | `#31302e` | 次要正文 |
+| `text-ink-muted` / `text-muted-foreground` | `--c-ink-muted` | `#615d59` | 辅助说明、时间戳（白底 6.5:1） |
+| `text-ink-faint` | `--c-ink-faint` | `#a39e98` | **只用于占位文字与禁用态，不承载信息** |
+| `border-hairline` | `--c-hairline` | `#e6e6e6` | 面板描边、分隔线 |
+| `border-strong` | `--c-input-border` | `#dddddd` | 输入框描边、悬停描边 |
 
-`body` 的背景是 `linear-gradient(145deg, var(--bg-canvas-start), var(--bg-canvas-end) 55%) fixed`，写在 `@layer base` 里，不要在组件里重复设置页面底色。
+墨色只有三档可读灰（`ink` / `ink-secondary` / `ink-muted`），不要自造第四种。
 
-### 2.2 品牌与强调色
+### 2.2 蓝色与语义色
 
-| token | 值 | 用途 | 工具类 |
-|---|---|---|---|
-| `--accent-forest-rgb` | `62 107 88` | 森林绿分量，供 `rgb(... / <alpha>)` 使用 | `ring`、`accent`(浅底) |
-| `--accent-forest` | `rgb(62 107 88)` | 主操作底、激活态描边、进度 | `bg-primary` / `text-primary` |
-| `--accent-forest-hover` | `#315646` | 主按钮悬停 | `hover:bg-primary-hover` |
-| `--accent-forest-fg` | `#ffffff` | 主按钮文字 | `text-primary-foreground` |
-| `--accent-sage-soft` | `rgb(226 237 231)` | 选中底、柔和徽章底、进行中 | `bg-accent` |
-| `--accent-sage-text` | `#2a4d3e` | 进行中徽章文字 | `text-accent-foreground` |
+| 工具类 | 值 | 用途 |
+|---|---|---|
+| `bg-primary` / `text-primary` / `hover:bg-primary-hover` / `bg-primary-soft` | `#0075de` / `#005bab` | 主操作、链接、焦点环（`ring`）、选中与拖放目标底色 |
+| `text-success` / `bg-success-soft` / `bg-success-dot` | 加深绿 / 浅绿 / `#1aae39` | 进行中、已完成 |
+| `text-danger` / `bg-danger-soft` / `bg-danger-dot` | 加深橙 / 浅橙 / `#dd5b00` | 阻塞、错误、删除 |
+| `text-attention` / `bg-attention-soft` / `bg-attention-dot` | `#391c57` / 浅紫 / `#d6b6f6` | 待拍板、待核验、提示 |
 
-**禁止**：整片绿色背景、彩色渐变按钮、把绿色当装饰画在标题上。
+规则：**soft 打底 + 深色写字**是默认组合；圆点用 `*-dot`。不要用主色做整条背景。
 
-### 2.3 语义色
+### 2.3 分类色
 
-| 语义 | token | 值 | 工具类 |
-|---|---|---|---|
-| 卡点 / 阻塞 / 危险 | `--accent-clay` / `--accent-clay-soft` / `--accent-clay-text` | `#c86d4b` / `#fbeee9` / `#96482c` | `text-destructive` / `bg-clay-soft` / `text-clay` |
-| 待拍板 / 待核验 / 提示 | `--accent-amber-soft` / `--accent-amber-text` / `--accent-amber-dot` | `#f7f0dc` / `#7a5c1e` / `#d4a437` | `bg-amber-soft` / `text-amber` / `bg-amber` |
-
-规则：**soft 打底 + 深色写字**是默认组合。不要用主色做整条背景。
-
-### 2.4 文字层级
-
-| token | 值 | 场景 | 工具类 |
-|---|---|---|---|
-| `--text-moss` | `#1f2a24` | 主标题 / 正文 | `text-foreground` |
-| `--text-slate` | `#4c5750` | 次要信息 / 负责人 / 说明 | `text-slate` |
-| `--text-muted` | `#6f7a73` | 辅助说明 / 时间戳 / 占位文案 | `text-muted-foreground` |
-
-三档之外不要自造第四种灰。输入占位统一 `placeholder:text-muted-foreground`。
-
-### 2.5 分类柔和梯度
-
-分类卡片的浅色底来自一组 RGB 分量 token（`--cat-sage-rgb`、`--cat-moss-rgb`、`--cat-mist-rgb`、`--cat-amber-rgb`、`--cat-sand-rgb`、`--cat-clay-rgb`、`--cat-lavender-rgb`、`--cat-rose-rgb`）。可选分类色与默认值在 [`src/lib/icons.ts`](src/lib/icons.ts) 的 `CATEGORY_COLORS` / `categoryTintToken`，组件通过 `--card-tint-rgb` 注入后由 `.card-tint` / `.focus-spotlight` 使用。不要手工挑颜色。
-
-### 2.6 Tailwind 映射（`tailwind.config.cjs`）
-
-`tailwind.config.cjs` 只把上面这些变量映射成工具类，本身不再定义任何数值：
-
-- 颜色：`background` `foreground` `card` `popover` `primary` `primary-foreground` `primary-hover` `secondary` `muted` `muted-foreground` `accent-foreground` `destructive` `destructive-foreground` `border` `input` `slate` `clay` `clay-soft` `amber` `amber-soft` `dock`；`accent` 与 `ring` 走带透明度分量的 `rgb(var(--…) / <alpha-value>)`。
-- 圆角：`rounded-panel` `rounded-card` `rounded-node` `rounded-input` `rounded-pill`，取值见第 4 节。
-- 投影：`shadow-paper` `shadow-paper-hover` `shadow-dock`。
-- 字体：`font-sans` → `--font-ui`，`font-mono` → `--font-terminal`。
-
-新增一个视觉取值时，先加进 `src/index.css` 的 `:root`，必要时再在 `tailwind.config.cjs` 映射；不要只在某个组件里写死。
+八个分类 id（`sage` `moss` `mist` `amber` `sand` `clay` `lavender` `rose`）存在用户数据里，**id 不改**，只改 `--cat-*-rgb` 指向的取值。它们只通过 `CategoryIcon`、`category-ink`、`categoryTintToken` 使用。`icons.ts` 里的这些字符串是分类 id，不是色名。
 
 ---
 
 ## 3. 形状、投影与动效
 
-| 类别 | token | 值 |
+| 类别 | 工具类 | 值 | 用途 |
+|---|---|---|---|
+| 圆角 | `rounded-xs`（默认 `rounded`） | 4px | 输入框、勾选框、行内标签 |
+| | `rounded-sm` | 5px | 菜单项、列表行、侧栏导航行 |
+| | `rounded-md` | 8px | 按钮、小卡片、内嵌块 |
+| | `rounded-lg` | 12px | 卡片、面板（`surface-panel` / `surface-card`） |
+| | `rounded-xl` | 16px | 大容器、对话框 |
+| | `rounded-full` | 9999px | 徽章、开关、圆形图标按钮 |
+| 投影 | `shadow-raised` | Level 1 | 卡片悬停 |
+| | `shadow-overlay` | Level 2 | 下拉、对话框、抽屉、Toast |
+| 层级 | `z-overlay` 50 / `z-popover` 60 / `z-toast` 70 / `z-drag` 80 | | 导航与页头用 `z-30` / `z-40`，永远低于浮层 |
+
+动效在 `src/index.css`：`animate-pop-in`(180ms) `animate-dialog-in`(200ms) `animate-sheet-in`(220ms) `animate-toast-in`(200ms) `animate-page-in`(200ms)，缓动统一 `cubic-bezier(0.22, 1, 0.36, 1)`；`prefers-reduced-motion` 下全部关闭。
+
+---
+
+## 4. 文字与间距
+
+- **字体**：只用系统字体（`--font-ui`，含 PingFang SC / HarmonyOS Sans SC / MiSans / Microsoft YaHei UI / Noto Sans SC），等宽用 `--font-mono`。不加载网页字体（`Inter` 只是优先尝试本机已有的字体）。
+- **字号阶梯**（`tailwind.config.cjs` 整体替换，只有这些档）：
+
+| 工具类 | 大小 / 行高 | 用途 |
 |---|---|---|
-| 圆角 | `--radius-panel` | 24px（大面板 / 右侧栏模块） |
-| | `--radius-card` | 20px（行动卡 / 日程卡片） |
-| | `--radius-node` | 14px（Action Graph 节点 / 内嵌焦点条） |
-| | `--radius-input` | 12px（输入框 / 次级按钮 / 下拉项） |
-| | `--radius-pill` | 9999px（胶囊标签 / Dock / 主按钮） |
-| 投影 | `--shadow-paper` | 卡片静置的轻投影 |
-| | `--shadow-paper-hover` | 卡片悬停的抬升投影 |
-| | `--shadow-dock` | 浮层 / 下拉内容 / Dock 的重投影 |
+| `text-xs` | 12 / 1.4 | 徽章、辅助说明、窄屏导航标签 |
+| `text-sm` | 14 / 1.5 | 控件与列表基准 |
+| `text-base` | 15 / 1.6 | 正文（`body`） |
+| `text-md` | 16 / 1.6 | 品牌名、强调正文 |
+| `text-lg` | 20 / 1.4 | 区块标题（`section-title`）、页面标题 |
+| `text-xl` | 22 / 1.3 | 页面一级标题 |
+| `text-2xl` | 26 / 1.25 | 卡片详情页标题（`page-title`） |
 
-**禁止**再出现 5px / 7px / 9px 这类随手圆角，或自造第四档阴影。
-
-动效由 `src/index.css` 定义：`animate-pop-in`(180ms)、`animate-dialog-in`(200ms)、`animate-sheet-in`(220ms)、`animate-toast-in`(200ms)，缓动统一 `cubic-bezier(0.22, 1, 0.36, 1)`。`@media (prefers-reduced-motion: reduce)` 会把动画与过渡压到 0.01ms，并关掉 `.tilt-card` 的 3D 变换。新增位移动画时**不要绕过这条媒体查询**。
-
----
-
-## 4. 文字与排版
-
-- 字体：`--font-ui`（`HarmonyOS Sans SC` / `MiSans` / `PingFang SC` / `Microsoft YaHei UI` / `Noto Sans SC` …），等宽终端用 `--font-terminal`（`JetBrains Mono` / `Cascadia Code` / `Consolas`）。
-- 字号用 Tailwind 档位，不新建档：
-  - `text-lg font-semibold tracking-tight`：弹窗/区块标题。
-  - `text-sm`：正文与控件基准（按钮 `default`、输入、列表）。
-  - `text-xs`：徽章、辅助说明、面板内联标签；按钮 `sm` 也是 `text-xs`。
-  - `text-[11px]`：只用于极简元信息（底部 Dock 在窄屏下的标签、卡片工作区的步骤序号徽章、右栏分组的计数与来源行、日期时间选择器的辅助标签，见 `App.tsx` / `CardWorkspace.tsx` / `Inbox.tsx` / `ui/datetime.tsx`），不要用于正文或按钮。
+  不要写 `text-[13px]` 这类一次性字号；真需要新档位，先加进 `tailwind.config.cjs` 并更新本表。
+- **间距**：8px 基准，用 Tailwind 刻度 `1/2/3/4/6/7/8`，对应 `--space-*`；不写 `p-[13px]`。
 - 数字用 `tabular-nums`（计数、时间、ID）。
-- 标题可用 `tracking-tight`；正文按需 `tracking-[0.01em]`、`leading-[1.7]`（见 `Textarea`）。
-- **对比度**：正文与说明文字不得压在彩色软底上用更浅的同色系字；软底一律配深色文字（如 `bg-clay-soft text-clay`、`bg-amber-soft text-amber`）。
+- **对比度**：软底一律配深色文字（`bg-danger-soft text-danger`），不用同色系浅字。
 
 ---
 
-## 5. 图标
+## 5. 信息架构：五个固定区域
 
-图标统一用 [lucide-react](https://lucide.dev)（已在依赖里），不要手写 SVG、不要把图标当装饰。
+地址是唯一的导航状态（哈希路由，见 [`src/lib/routes.ts`](src/lib/routes.ts)，由 `routes.test.mjs` 覆盖）：
 
-- 分类图标走 [`src/lib/icons.ts`](src/lib/icons.ts) 的 `CategoryIcon`：按 `category.icon` 取 lucide 图标，缺失时按 `categoryId` / 名称回退，仍无匹配用 `Leaf`。
-- 常规图标按 `size-3.5`（内联）、`size-4`（常规）取；按钮里图标与文字间距由 `Button` 的 `gap-2` 统一。
-- 规则：**有文字的按钮不必再加图标**；**同一屏不重复用同一个图标**；纯装饰图标加 `aria-hidden`。
+| 区域 | 地址 | 内容 |
+|---|---|---|
+| 看板 | `#/` | 行动卡与分类筛选；右栏是待处理日程（拖到看板即上板） |
+| 日历 | `#/calendar` | 占位：日、周、月视图由日历工单提供，目前列出待处理日程与待办 |
+| 收件箱 | `#/inbox` | 待确认候选卡 + 智能导入 |
+| 派单 | `#/dispatch[/卡片/会话]` | 派单工作台与助手实时看台（旧地址 `#/workspace/…` 保留为别名） |
+| 设置 | `#/settings[/标签]` | 设置各标签页；「Google 与同步」标签末尾是手动同步 |
+
+- **卡片详情页**：`#/card/<id>[?dispatch]`，属于看板；页头只有「返回看板」，页面主体是卡片工作区，不是浮层。
+- **导航**：宽屏是左侧栏（`w-sidebar`，品牌、五个区域、连接状态），窄屏变成底部标签栏（`h-tabbar`，五个图标 + 标签）。同一个 `<nav aria-label="工作台区域">`，只靠响应式类切换，不渲染两份。收件箱的待确认数量在区域名旁。
+- **页头**：左侧区域标题（`h1`），右侧是本区域的操作（看板：搜索、状态、新建；日历：新建日程），最右是「每日简报」「AI 助手」两个图标按钮——它们在任何页面都能打开。
+- **版心**：`max-w-page`（1200px）居中；单栏内容页用 `max-w-narrow`（880px）；右栏用 `--aside-width`。
+- **对话框只用于短确认与短表单**（新建事务、管理分类、编辑日程、首次设置向导）；侧边抽屉用于简报与助手；其余内容都是区域页面。覆盖层在 [`src/lib/overlays.ts`](src/lib/overlays.ts) 登记（`kind`、`wide`、`requires`），**页面不是覆盖层**，不要往里登记。
+- 空状态、载入态用 `Notice`，不要留白屏。窄屏（约 390px）不横向溢出，两栏塌成单列。
 
 ---
 
 ## 6. 组件清单（`src/components/ui/`）
 
-| 组件 | 关键取值 | 备注 |
+每个控件一个文件，`index.ts` 是唯一入口。
+
+| 文件 | 组件 | 关键取值 |
 |---|---|---|
-| `Button` | `rounded-pill`；`primary`/`secondary`/`ghost`；`default`(min-h-9 text-sm) / `sm`(min-h-8 text-xs) / `icon`(h-8 w-8) | 统一 `focus-visible:ring-2 ring-ring`、`active:scale-[0.98]`、`disabled:opacity-50` |
-| `Input` | `h-9 rounded-input bg-input px-3 text-sm` | 聚焦 `ring-2 ring-ring` |
-| `Textarea` | `rounded-input border bg-[--surface-paper-elevated] shadow-paper` | 悬停转 `--border-subtle`，聚焦转 `--border-focus` |
-| `Select` | `h-9 rounded-input bg-input` | 单选用 Radix 弹层、多选/optgroup 回退原生 select；弹层 `rounded-input shadow-dock` |
-| `Switch` / `Checkbox` | `rounded-pill` / `rounded` | 选中态 `data-[state=checked]:bg-primary` |
-| `Badge` | `rounded-pill px-2.5 py-1 text-xs`；tone `neutral`/`sage`/`clay`/`amber` | 状态徽章见第 8 节 |
-| `Separator` / `ScrollArea` | `bg-border` / `rounded-pill` 滚动条 | |
-| `Dialog` / `Sheet` | 遮罩 `bg-[color-mix(...foreground 22%...,transparent)] backdrop-blur-[2px]`；对话框居中 `rounded-panel max-w-lg`，`wide` 时 `max-w-3xl`；Sheet 右侧 `max-w-xl animate-sheet-in` | 关闭按钮 `Button size="icon" variant="ghost"`；关闭后焦点归还触发元素 |
-| `Tooltip` | 深底浅字 `rounded-input bg-foreground text-xs` | 无延迟（`delayDuration={0}`） |
-| `Tabs` | 列表底 `rounded-input bg-secondary p-1`，触发项复用 `Button` | |
-| `Toast` | `rounded-card bg-[--surface-dock] shadow-dock backdrop-blur-md` | 三种 tone：success/info/error；3.2 秒自消 |
+| `button.tsx` | `Button` / `buttonVariants` | `rounded-md`；`primary`（蓝底白字，一屏一个）/`secondary`（白底描边）/`ghost`；`default`(min-h-9 text-sm) / `sm`(min-h-8 text-xs) / `icon`(size-8) |
+| `input.tsx` `textarea.tsx` `select.tsx` | `Input` `Textarea` `Select` | 共用 `field-styles.ts`：白底、`border-strong`、`rounded`，聚焦转蓝描边 + 淡蓝光圈；`Select` 单选走 Radix 弹层 |
+| `switch.tsx` `checkbox.tsx` | `Switch` `Checkbox` | 选中态 `data-[state=checked]:bg-primary` |
+| `badge.tsx` | `Badge` | `rounded-full text-xs`；tone：`neutral` `info` `success` `attention` `danger` |
+| `separator.tsx` `scroll-area.tsx` | `Separator` `ScrollArea` | `bg-hairline` |
+| `dialog.tsx` | `Dialog` `Sheet` | 居中对话框 `rounded-xl`，`wide` 时更宽；Sheet 右侧滑入；Esc 关闭并归还焦点 |
+| `tooltip.tsx` | `Tooltip` | 深底浅字，无延迟 |
+| `tabs.tsx` | `Tabs` | 下划线式：当前项墨色字 + 墨色下划线 |
+| `toast.tsx` | `ToastProvider` `useToast` | 三种 tone：success / info / error；3.2 秒自消 |
+| `datetime.tsx` | `DatePicker` `TimePicker` | 弹层 `z-popover` |
 
-页面级复用件在 [`src/components/shared.tsx`](src/components/shared.tsx)：`Status`（卡片状态徽章）、`Notice`（错误/提示条）、`Field`（带标签的表单行）、`useAction`（busy/operation/error 的异步动作封装，按钮文案要跟 busy 态一起改）。
-
-`src/index.css` 里还有几个语义类，按用途直接用：`.paper-panel`（大面板）、`.paper-card`（卡片）、`.focus-spotlight`（聚焦卡放大光晕）、`.card-tint`（分类浅梯度）、`.tilt-card`（3D 倾斜 + 高光，配合 `data-tilting`）、`.flow-graph`（步骤图点阵底）。
+页面级复用件在 [`src/components/shared.tsx`](src/components/shared.tsx)：`Status`（卡片状态徽章）、`Notice`、`Field`、`useAction`。`src/index.css` 的语义类：`surface-panel`、`surface-card`、`section-title`、`page-title`、`flow-graph`、`category-ink`。
 
 ---
 
-## 7. 布局语言
+## 7. 状态与文案
 
-- 顶栏 + `<main className="mx-auto max-w-[1440px] px-4 pb-28 pt-5 sm:px-7">`：主体两栏 `lg:grid-cols-[minmax(0,1fr)_430px] xl:grid-cols-[minmax(0,1fr)_480px]`，左栏行动卡、右栏日程待办与会话。
-- 底部 Dock 是固定浮层：`fixed bottom-6 left-1/2 -translate-x-1/2 rounded-pill bg-dock shadow-dock backdrop-blur-md`；窄屏只留图标，宽屏图标 + 文字。
-- 覆盖层不是页面：用 `Dialog` / `Sheet`，标题与结构由 [`src/lib/overlays.ts`](src/lib/overlays.ts) 的 `overlayDefinition` 声明（`kind`、`wide`、`requires`），新增覆盖层先登记再实现，不要在组件里散写。
-- 空状态、载入态用 `Notice`，不要留白屏。
-- 窄屏（约 390px）：卡片不横向溢出，Dock 左右各留安全边距，两栏塌成单列。
-
----
-
-## 8. 状态与文案
-
-- 永远不要把状态 key 直接显示成英文。中文映射在 [`src/lib/model.ts`](src/lib/model.ts)：
-  - 卡片状态 `cardStates`（`pending` 待启动、`in_progress` 进行中、`needs_decision` 待拍板、`needs_verification` 待核验、`blocked` 阻塞、`done` 已完成、`archived` 已归档、`deprecated` 已停用）。
-  - 会话状态 `sessionStates`、步骤状态 `stepStates` 同理。
-- 状态徽章颜色（`Status`）：`blocked` → clay，`needs_*` → amber，`in_progress`/`done` → sage，其余 neutral。
-- 文案：中文全角标点；按钮用动词短语（"新建""保存""删除"）；提示写具体对象，不写"操作成功"这种空话；不用感叹号、不用 emoji、不用语气词。
+- 不把状态 key 直接显示成英文；中文映射在 [`src/lib/model.ts`](src/lib/model.ts)（`cardStates`、`sessionStates`、`stepStates`）。
+- 状态徽章（`Status`）：`blocked` → danger，`needs_*` → attention，`in_progress`/`done` → success，其余 neutral。
+- 文案：中文全角标点；按钮用动词短语（「新建」「保存」「删除」）；提示写具体对象；不用感叹号、emoji、语气词。
+- 图标统一用 lucide-react：内联 `size-3.5`，常规 `size-4`；有文字的按钮不必再加图标；纯装饰图标加 `aria-hidden`。
 
 ---
 
-## 9. 反模式（都是真实踩过的）
+## 8. 反模式
 
-1. 颜色/圆角/投影写裸值 → 一律走 token 或映射工具类。
-2. 新增第二个 `.css` 文件或手写一套组件 → 样式进 `index.css` 的 token，控件用 `ui/`。
-3. 有文字还加装饰图标 / 同屏重复同图标。
-4. 直接显示英文状态 key。
-5. 彩色软底配同色系浅字 → 对比度不足。
-6. 同一功能两个入口 → 只留一个。
-7. 为"更好看"给面板/卡片叠多层阴影或加渐变装饰。
-8. 忘了 `prefers-reduced-motion`：新位移动画要确认被全局媒体查询覆盖。
-9. 在组件里裸写 `fetch` → 一律走 `src/lib/api.ts`（它负责 CSRF 与错误）。
-10. 引用从未定义过的 CSS 变量（`var(--x)` 无兜底）→ 整条声明静默失效，界面只是悄悄变错。
+1. 颜色/圆角/投影/字号写裸值，或写设计体系里没有的档位。
+2. 新增第二个 `.css` 文件、引网页字体、做深色主题。
+3. 一屏出现第二个蓝色主按钮，或用蓝色表示状态。
+4. 把页面做成对话框（设置、导入、候选卡都是区域页面）。
+5. 同一功能两个入口 → 只留一个。
+6. 为「更好看」叠多层阴影、加渐变装饰、给卡片整片染分类色。
+7. 直接显示英文状态 key。
+8. 在组件里裸写 `fetch` → 一律走 `src/lib/api.ts`。
+9. 引用从未定义的 CSS 变量（`var(--x)` 无兜底）。
 
 ---
 
-## 10. 新组件自检清单
+## 9. 新组件自检清单
 
-- [ ] 颜色、圆角、投影全部来自 `src/index.css` 的 token 或 `tailwind.config.cjs` 映射，没有裸 hex。
-- [ ] 复用了 `src/components/ui/` 的控件，没有手搓第二套按钮/弹窗/输入。
-- [ ] 覆盖层已登记进 `src/lib/overlays.ts`。
-- [ ] 状态显示中文，颜色符合第 8 节映射。
+- [ ] 颜色、圆角、字号、投影都来自 token 工具类，没有裸 hex 和 `[Npx]`（骨架尺寸除外，且走 `var(--…)`）。
+- [ ] 复用了 `@/components/ui` 的控件；新控件一个文件并在 `ui/index.ts` 导出。
+- [ ] 新内容属于五个区域之一；只有短确认/短表单才登记为覆盖层。
+- [ ] 一屏只有一个 `primary` 按钮。
 - [ ] 交互态齐全：hover / focus-visible / disabled / active；异步按钮有 busy 文案。
-- [ ] 键盘可达：Tab 能到、Enter/Space 能触发、Esc 关浮层；对话框关闭后焦点归还触发元素。
-- [ ] 空数据/载入有 `Notice`，不是白屏。
+- [ ] 键盘可达：Tab 能到、Enter/Space 能触发、Esc 关浮层。
 - [ ] 窄屏（约 390px）不横向溢出。
-- [ ] 跑过 `npm run typecheck` 与 `npm run build`，两者均通过。
+- [ ] 跑过 `npm run typecheck`、`npm test`、`npm run build`，均通过。
 
 ```powershell
 npm run typecheck
+npm test
 npm run build
 ```
 
