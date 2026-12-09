@@ -10,10 +10,11 @@ The Google Calendar, Tasks and Drive integration is deleted: OAuth, background r
 
 - A Calendar Entry is either an Event (start/end or all-day) or a To-do (optional due date, done/not done). It is stored as structured fields, never as text encoded into a notes field.
 - Recurrence supports exactly three rules: daily, weekly on chosen weekdays, monthly on a day of the month, with an optional end date and per-occurrence completion for to-dos. Anything richer is out of scope.
+- Categories are the calendars: each category has a color and a visibility toggle in the calendar, and the same categories organise the board. There is no separate calendar object.
 - An Action Card may link to Calendar Entries. Linking never copies the card's fields into the entry, and an Action Card with a deadline appears on the calendar without becoming an entry.
 - Board Promotion, Unlink Source and Tombstone are retired as concepts; they only existed to protect cards from a remote merge.
 - Lunar dates come from a bundled 1900–2100 table, not a dependency.
 
 ## Consequences
 
-Supersedes ADR-0006 and ADR-0016 and the Google parts of ADR-0008 and ADR-0004. Before the integration is removed, a one-time read-only import copies the user's Google calendars and task lists into Calendar Entries (one workbench calendar per Google calendar, recurring items mapped when they fit the three rules and otherwise expanded); nothing is written to Google.
+Supersedes ADR-0006 and ADR-0016 and the Google parts of ADR-0008 and ADR-0004. The first start of v2 runs a one-time read-only import, as part of the data migration, that copies the user's Google calendars and task lists into Calendar Entries using the saved authorization (one category per Google calendar or task list, recurring items mapped when they fit the three rules and otherwise expanded); nothing is written to Google. The importer is the only Google code left in v2 and is removed in the following release.

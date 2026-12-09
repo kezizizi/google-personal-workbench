@@ -25,7 +25,7 @@ The user-confirmed conditions under which an Action Card or a Dispatch counts as
 _Avoid_: Acceptance notes, definition of done
 
 **Calendar Entry** (日程):
-An Event with a time span or a whole day, or a To-do with an optional due date, owned by the workbench and shown on its calendar. It may repeat daily, weekly on chosen weekdays, or monthly on a day of the month, and it may be linked to Action Cards without sharing their fields.
+An Event with a time span or a whole day, or a To-do with an optional due date, owned by the workbench and shown on its calendar in the color of its category; categories are the calendars. It may repeat daily, weekly on chosen weekdays, or monthly on a day of the month, and it may be linked to Action Cards without sharing their fields.
 _Avoid_: Schedule Source, Google event, reminder
 
 **Inbox** (收件箱):

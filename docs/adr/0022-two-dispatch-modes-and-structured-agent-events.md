@@ -15,6 +15,8 @@ Both modes write back only through workbench tools over MCP.
 
 - Assistant state comes only from structured Agent Events (turn started, tool call, file change, message, turn ended). Terminal text is never parsed for status. The terminal view is removed.
 - A multi-assistant Dispatch names one Lead Assistant. In the Built-in Runner the Lead starts the other assistants itself through a workbench tool (`start_assignment`) and collects their results; in Orca it uses Orca's own orchestration. Waves are deleted; the former workbench-owned coordination protocol is replaced by this Lead-driven flow.
+- Only the Lead Assistant can start assignments; an assignment cannot start further assignments, and at most three assignments of one Dispatch run at once.
+- If the workbench restarts while a Built-in Runner Dispatch is running, its sessions are marked interrupted and offered for resumption through the assistant's native session; the queue survives the restart.
 - Dispatches run in the Execution Directory by default; a git worktree is optional. A Directory Lease is held by a whole Dispatch (Lead and the assignments it starts); a second Dispatch for the same directory waits in a queue.
 - Assistants get full permissions by default. Plan-first uses each assistant's native read-only or plan mode rather than a text instruction.
 - The Agent Catalog shrinks to the four assistants above. Claude Code and Codex already offer the needed structured output, per-launch MCP configuration and plan/read-only modes; Antigravity and DeepSeek Harness are verified in a spike before the runner is built on them.
