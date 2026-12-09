@@ -1,5 +1,7 @@
 # Import candidates and user-controlled board promotion
 
+> v2 (2026-12): Acceptance-then-promotion flow superseded by ADR-0024 and ADR-0021.
+
 Status: accepted
 
 Manual import and WeChat collection share durable candidate outcomes. Workbench collection analyzes eligible messages by default. The Automatic Organization setting authorizes application after complete collection and analysis. Incomplete runs and proposals that need confirmation enter review. Accepting a new event or task creates a Schedule Source and, when the corresponding integration is configured, sends the creation to Google.

@@ -1,5 +1,7 @@
 # 10. MCP bindings write into each assistant's own config
 
+> v2 (2026-12): Superseded by ADR-0023.
+
 Status: accepted
 
 The workbench exposes one stdio MCP server, and a Dispatch to an external assistant only gets its tools if that assistant's own config lists it. Asking the user to paste a snippet into every assistant was the alternative, but it fails silently: the snippet carries absolute paths, the workbench moves, and the assistant keeps starting a server that no longer exists. Settings now owns that write. For each assistant in the Agent Catalog with a known MCP config location, "本机工具与技能" offers one switch that adds or removes a single server entry and nothing else.

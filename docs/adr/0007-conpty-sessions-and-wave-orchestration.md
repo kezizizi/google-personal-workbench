@@ -1,5 +1,7 @@
 # ConPTY sessions and Wave orchestration
 
+> v2 (2026-12): Superseded by ADR-0022 (Waves and the terminal surface removed).
+
 Status: accepted
 
 Dispatch Sessions give the Workbench a durable record of local agent conversations. A PTY supports interactive agents, and a headless process supports agents that consume a prompt and exit. Both backends expose the same session lifecycle. This decision extends [dispatch adapters](0004-agent-catalog-and-pluggable-dispatch-adapters.md).

@@ -1,5 +1,7 @@
 # 5. In-process assistant tools and one WeChat collection entry point
 
+> v2 (2026-12): In-Process Tools superseded by ADR-0023.
+
 Status: accepted
 
 The built-in assistant runs inside the workbench process and queries the user's own data through tool calls: the model receives the user's native multi-turn `messages` plus a catalogue of local tools, and the server loops a bounded number of tool rounds before answering. When the model rejects `tools`, the assistant falls back to a single request whose system prompt carries a bounded snapshot of the latest brief and collected messages. Manual and scheduled WeChat collection both go through `onboarding.collect_wechat()`, which selects the installation's directory and configuration and calls the shared WeChat Collection Run module.

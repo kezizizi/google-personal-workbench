@@ -1,0 +1,19 @@
+---
+status: accepted (v2, not yet implemented)
+---
+
+# 21. Remove the Google integration entirely and build a local calendar
+
+The Google Calendar, Tasks and Drive integration is deleted: OAuth, background refresh, field-level reconciliation, tombstones, remote caches, manual sync, the Drive card mirror, the Drive dispatch-log mirror and the collector's Drive upload. Around a fifth of the commit history went into keeping that two-way sync correct, and the user needs none of what only Google provides (native mobile app, reminders, invitations, ICS subscriptions). In its place the workbench owns Calendar Entries and shows them in a Google-Calendar-like day/week/month view with lunar dates, colored calendars per category, an all-day row for to-dos, and drag to create, move and resize.
+
+## Decision
+
+- A Calendar Entry is either an Event (start/end or all-day) or a To-do (optional due date, done/not done). It is stored as structured fields, never as text encoded into a notes field.
+- Recurrence supports exactly three rules: daily, weekly on chosen weekdays, monthly on a day of the month, with an optional end date and per-occurrence completion for to-dos. Anything richer is out of scope.
+- An Action Card may link to Calendar Entries. Linking never copies the card's fields into the entry, and an Action Card with a deadline appears on the calendar without becoming an entry.
+- Board Promotion, Unlink Source and Tombstone are retired as concepts; they only existed to protect cards from a remote merge.
+- Lunar dates come from a bundled 1900–2100 table, not a dependency.
+
+## Consequences
+
+Supersedes ADR-0006 and ADR-0016 and the Google parts of ADR-0008 and ADR-0004. Existing Google-linked items are migrated as local Calendar Entries carrying their last known values; nothing is written back to Google during migration.

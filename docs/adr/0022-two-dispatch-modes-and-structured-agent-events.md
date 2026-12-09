@@ -1,0 +1,24 @@
+---
+status: accepted (v2, not yet implemented)
+---
+
+# 22. Exactly two dispatch modes, structured agent events, no terminal view
+
+Dispatch had seven paths (fire-and-forget CLI, deeplink/clipboard, Orca, PTY and headless sessions, Waves, coordination, card chat) and three ways of writing results back (MCP, parsed receipt text, artifact scanning). v2 keeps two modes and one write-back path:
+
+- **Orca Dispatch**, when Orca is installed: the workbench sends one task package to the Lead Assistant in an Orca workspace; Orca owns worktrees, processes and monitoring.
+- **Built-in Runner**, with nothing extra installed: the workbench starts the four supported assistants (Antigravity, DeepSeek Harness, Codex, Claude Code) in their headless structured-output modes, records their Agent Events, and renders them as a readable timeline.
+
+Both modes write back only through workbench tools over MCP.
+
+## Decision
+
+- Assistant state comes only from structured Agent Events (turn started, tool call, file change, message, turn ended). Terminal text is never parsed for status. The terminal view is removed.
+- A multi-assistant Dispatch names one Lead Assistant. In the Built-in Runner the Lead starts the other assistants itself through a workbench tool (`start_assignment`) and collects their results; in Orca it uses Orca's own orchestration. Waves are deleted; the former workbench-owned coordination protocol is replaced by this Lead-driven flow.
+- Dispatches run in the Execution Directory by default; a git worktree is optional. A Directory Lease is held by a whole Dispatch (Lead and the assignments it starts); a second Dispatch for the same directory waits in a queue.
+- Assistants get full permissions by default. Plan-first uses each assistant's native read-only or plan mode rather than a text instruction.
+- The Agent Catalog shrinks to the four assistants above.
+
+## Consequences
+
+Supersedes ADR-0007 (Waves and ConPTY sessions as a user surface), ADR-0012 and the non-Orca adapters of ADR-0004. Dispatch Receipts, receipt ledgers and artifact discovery are deleted; artifacts are registered by the assistant through a tool.

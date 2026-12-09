@@ -1,5 +1,7 @@
 # 9. Public WeChat archive destinations and operation status
 
+> v2 (2026-12): Auto apply superseded by ADR-0024.
+
 Status: accepted
 
 The collection endpoint used by the UI returns an operation ID immediately. The collection journal uses the same ID and records stage progress and outcomes. Analysis of an existing archive has its own operation and never writes the collection journal. Completed manual analysis results are cached on disk for the archive, while operation receipts live in server memory with a bounded retention: a receipt is served for one hour after it finishes and at most twenty finished receipts are kept, so an old operation ID reads as unknown rather than pinning results in memory for the life of the process.

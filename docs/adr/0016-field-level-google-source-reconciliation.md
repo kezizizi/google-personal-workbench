@@ -1,5 +1,7 @@
 # 16. Reconcile Google-linked Action Cards by field
 
+> v2 (2026-12): Superseded by ADR-0021.
+
 Status: accepted
 
 ## Context
