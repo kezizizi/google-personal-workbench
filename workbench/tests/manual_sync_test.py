@@ -15,6 +15,7 @@ import local_schedules  # noqa: E402
 import manual_sync  # noqa: E402
 import schedule_sources  # noqa: E402
 from split_patch import patch_server  # noqa: E402
+from store import Store  # noqa: E402
 import config
 import google_oauth
 import google_sync
@@ -236,8 +237,8 @@ class ManualSyncTest(unittest.TestCase):
             with (patch_server("GOOGLE_ENABLED", True),
                   patch_server("DRIVE_ENABLED", False),
                   patch_server("MANUAL_SYNC_RECEIPTS", Path(temporary) / "receipts.json"),
-                  patch_server("load_local_schedules", return_value=[dict(local_row), conflicted_row]),
-                  patch_server("save_local_schedules", side_effect=lambda items: stored.append(copy.deepcopy(items))),
+                  patch.object(Store, "read_schedule_items", lambda self, rows=[dict(local_row), conflicted_row]: rows),
+                  patch.object(Store, "save_schedule_items", lambda self, items: stored.append(copy.deepcopy(items))),
                   patch_server("get_gcalendar_bin", return_value="synthetic-gcalendar"),
                   patch_server("google_tasks_available", return_value=False),
                   patch_server("resolve_schedule_target",
@@ -283,8 +284,8 @@ class ManualSyncTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             with (patch_server("GOOGLE_ENABLED", True),
                   patch_server("MANUAL_SYNC_RECEIPTS", Path(temporary) / "receipts.json"),
-                  patch_server("load_local_schedules", return_value=[dict(local_row)]),
-                  patch_server("save_local_schedules", side_effect=lambda items: stored.append(copy.deepcopy(items))),
+                  patch.object(Store, "read_schedule_items", lambda self, rows=[dict(local_row)]: rows),
+                  patch.object(Store, "save_schedule_items", lambda self, items: stored.append(copy.deepcopy(items))),
                   patch_server("get_gcalendar_bin", return_value="synthetic-gcalendar"),
                   patch.object(google_sync, "patch_google_cache_item_add"),
                   patch.object(google_sync, "get_gcalendar_bin", return_value="synthetic-gcalendar"),
@@ -332,8 +333,8 @@ class ManualSyncTest(unittest.TestCase):
             try:
                 with (patch_server("GOOGLE_ENABLED", True),
                       patch_server("MANUAL_SYNC_RECEIPTS", Path(temporary) / "receipts.json"),
-                      patch_server("load_local_schedules", return_value=[dict(row) for row in rows]),
-                      patch_server("save_local_schedules", side_effect=stored.append),
+                      patch.object(Store, "read_schedule_items", lambda self, rows=[dict(row) for row in rows]: rows),
+                      patch.object(Store, "save_schedule_items", lambda self, items: stored.append(items)),
                       patch_server("fetch_google_data", return_value=(remote, {"items": []}, [])),
                       patch_server("run_remote_refresh", return_value=[])):
                     handler.handle_manual_sync_preview({"direction": "pull"})

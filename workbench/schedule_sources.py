@@ -40,7 +40,6 @@ from google_card_sync import NOTE_FIELDS, patch_note_fields, write_source_fields
 from storage import (
     atomic_write_json,
     configured_source_category,
-    get_categories,
     load_json,
     map_source_to_category,
     parse_structured_notes,
@@ -55,20 +54,16 @@ from import_sources import (
     sync_import_progress_notes,
 )
 from local_schedules import (
-    LOCAL_SCHEDULES_JSON,
     SCHEDULE_REQUESTS_JSON,
     _normalize_iso_datetime,
-    _write_project_state,
-    _write_state_steps,
+    workspace_store,
     load_local_schedules,
     load_schedule_requests,
     normalize_local_schedule,
-    save_local_schedules,
     save_schedule_requests,
     schedule_local_id,
     schedule_notes,
     schedule_write_request,
-    write_schedule_and_projects,
 )
 from remote_refresh import trigger_remote_refresh_async
 import workbench_runtime
@@ -285,9 +280,8 @@ def _reconcile_calendar_binding_deletions(projects, events, calendar_fetch_statu
 def store_schedule_fallback(item: Dict[str, Any], client_key: str,
                             previous: Dict[str, Any], sync_state: str) -> Dict[str, Any]:
     """Retain the local Schedule Source until a Google write is acknowledged."""
-    with STATE_LOCK:
-        items = load_local_schedules()
-        previous_items = [dict(item) for item in items]
+    with workspace_store().edit(schedules=True) as ws:
+        items = ws.schedules
         local_id = previous.get("local_id") or schedule_local_id(client_key)
         target = next((x for x in items if x.get("id") == local_id), None)
         if target is None:
@@ -301,11 +295,8 @@ def store_schedule_fallback(item: Dict[str, Any], client_key: str,
             "kind": item["kind"], "name": item["name"], "local_id": local_id,
             "sync_state": sync_state,
         }
-        _write_state_steps([
-            ("schedules", LOCAL_SCHEDULES_JSON, lambda: save_local_schedules(items),
-             lambda: save_local_schedules(previous_items)),
-            ("schedule_requests", SCHEDULE_REQUESTS_JSON, lambda: save_schedule_requests(ledger), None),
-        ])
+        ws.save_schedules_with(
+            ("schedule_requests", SCHEDULE_REQUESTS_JSON, lambda: save_schedule_requests(ledger), None))
         return target
 
 
@@ -313,8 +304,8 @@ def finish_schedule_fallback(record: Dict[str, Any]) -> None:
     local_id = record.get("local_id")
     if not local_id:
         return
-    with STATE_LOCK:
-        items = load_local_schedules()
+    with workspace_store().edit(schedules=True, projects=True) as ws:
+        items = ws.schedules
         local = next((item for item in items if item.get("id") == local_id), None)
         if not local:
             return
@@ -325,8 +316,8 @@ def finish_schedule_fallback(record: Dict[str, Any]) -> None:
                     for key in ("name", "kind", "category", "due_at", "end_at", "location")) or
                 schedule_notes(local) != request.get("notes", "")):
             return
-        remaining = [item for item in items if item.get("id") != local_id]
-        doc = load_json(PROJECTS_JSON)
+        ws.schedules = [item for item in items if item.get("id") != local_id]
+        doc = ws.projects
         bound = False
         for project in doc.get("projects", []):
             source = project.get("linked_source") or {}
@@ -338,9 +329,9 @@ def finish_schedule_fallback(record: Dict[str, Any]) -> None:
                 project.pop("local_schedule", None)
                 bound = True
         if bound:
-            write_schedule_and_projects(remaining, items, doc)
+            ws.save_schedules_and_projects()
         else:
-            save_local_schedules(remaining)
+            ws.save_schedules()
         entries = load_import_source_progress()
         key = import_source_key(record["kind"], record["item_id"], record["container_id"], False)
         pending = [entry for entry in entries.values()
@@ -405,7 +396,7 @@ def create_schedule_once(responder, body, item, client_key, ledger, retry_local_
         container_name = "" if retry_local_id else str(body.get("container_name") or "").strip()
         target = resolve_schedule_target(kind, item["category"], container_name, container_id)
         if (retry_local_id and target and map_source_to_category(
-                target["name"], get_categories(load_json(PROJECTS_JSON)),
+                target["name"], workspace_store().read_categories(),
                 container_id=target["id"], kind=kind) != item["category"]):
             responder.send_json(409, {"error": "请先核对原分类对应的 Google 写入目标"})
             return
@@ -474,7 +465,7 @@ def apply_source_update(responder, body: Dict[str, Any]) -> None:
     due_at = (body.get("due_at") or "").strip()
     has_task_due = kind == "task" and body.get("due_at") is not None
     category = str(body.get("category") or "").strip()
-    if category and category not in {row["id"] for row in get_categories(load_json(PROJECTS_JSON))}:
+    if category and category not in {row["id"] for row in workspace_store().read_categories()}:
         responder.send_json(400, {"error": "请选择有效的工作台分类"})
         return
     start_at = (body.get("start_at") or "").strip()
@@ -557,8 +548,8 @@ def apply_source_update(responder, body: Dict[str, Any]) -> None:
 
     updated_cards: List[str] = []
     updated_projects: List[Dict[str, Any]] = []
-    with STATE_LOCK:
-        doc = load_json(PROJECTS_JSON)
+    with workspace_store().edit(projects=True) as ws:
+        doc = ws.projects
         if "category" in body:
             category_path = source_category_path()
             overrides = load_json(category_path) if category_path.is_file() else {}
@@ -604,7 +595,7 @@ def apply_source_update(responder, body: Dict[str, Any]) -> None:
                 updated_projects.append(json.loads(json.dumps(p, ensure_ascii=False)))
         if updated_cards:
             doc["updated_at"] = workbench_now().isoformat(timespec="seconds")
-            _write_project_state(doc)
+            ws.save_projects()
     patch_google_cache_item_update(
         kind,
         item_id,

@@ -15,7 +15,6 @@ from config import (
     DRIVE_ENABLED,
     GOOGLE_CACHE,
     HANDOFF_DIR,
-    PROJECTS_JSON,
     STATE_LOCK,
     TEST_MODE,
     get_gcalendar_bin,
@@ -38,10 +37,9 @@ from local_schedules import (
     load_local_schedules,
     load_schedule_requests,
     normalize_local_schedule,
-    save_local_schedules,
     schedule_source_fields,
     schedule_write_request,
-    write_schedule_and_projects,
+    workspace_store,
 )
 from schedule_sources import delete_google_source, remove_cached_google_source, resolve_schedule_target
 
@@ -242,7 +240,7 @@ def _schedule_conflicts(local: List[Dict[str, Any]],
 
 def _card_push_snapshot() -> Dict[str, int]:
     try:
-        projects = [p for p in (load_json(PROJECTS_JSON).get("projects") or [])
+        projects = [p for p in (workspace_store().read_projects_doc().get("projects") or [])
                     if isinstance(p, dict) and p.get("status") not in {"archived", "deprecated"}]
     except (OSError, ValueError):
         projects = []
@@ -265,7 +263,7 @@ def build_manual_sync_snapshot(direction: str, local=None, remote_data=None) -> 
             except (OSError, RuntimeError, ValueError, KeyError):
                 return None, {"error": "无法读取 Drive 卡片状态。", "code": "google_failed"}
             snapshot["remote_count"] = len(snapshot["remote_revision"])
-            snapshot["local_revision"] = (PROJECTS_JSON.stat().st_mtime_ns if PROJECTS_JSON.exists() else 0)
+            snapshot["local_revision"] = workspace_store().projects_stamp()
         return snapshot, None
     local = _active_local_schedules() if local is None else local
     if direction == "push":
@@ -310,9 +308,10 @@ def sync_bound_local_schedules():
                 kind, item, container = row["kind"], mapping["item_id"], mapping["container_id"]
                 _, error = delete_google_source(kind, item, container)
                 if not error:
-                    with STATE_LOCK:
-                        items = load_local_schedules()
-                        save_local_schedules([item for item in items if item.get("id") != row["id"] or not item.get("pending_delete")])
+                    with workspace_store().edit(schedules=True) as ws:
+                        ws.schedules = [item for item in ws.schedules
+                                        if item.get("id") != row["id"] or not item.get("pending_delete")]
+                        ws.save_schedules()
                     remove_cached_google_source(kind, item, container)
                 continue
             if (not row.get("remote_primary") or not row.get("pending_push")
@@ -349,13 +348,13 @@ def push_local_schedule_row(row: Dict[str, Any], key: str,
     write = {"sync_state": "remote_unknown", "item_id": remote_id, "idempotency_key": key,
              "container_id": target["id"], "container_name": target["name"]}
     staged = {**original, "google_write": write}
-    with STATE_LOCK:
-        items = load_local_schedules()
+    with workspace_store().edit(schedules=True) as ws:
+        items = ws.schedules
         local = next((x for x in items if x.get("id") == local_id), None)
         if local != original:
             return {**outcome, "state": "failed", "error": "本地日程已变化"}
         local["google_write"] = write
-        save_local_schedules(items)
+        ws.save_schedules()
 
     desired = schedule_source_fields(row, request)
     baseline = mapping.get("fields")
@@ -376,15 +375,15 @@ def push_local_schedule_row(row: Dict[str, Any], key: str,
                       if conflicts else GoogleScheduleWriteResult("synced", remote_id, target["id"], target["name"]))
     else:
         result = write_google_schedule(request, remote_id=remote_id, timeout=30)
-    with STATE_LOCK:
-        items = load_local_schedules()
+    with workspace_store().edit(schedules=True, projects=True) as ws:
+        items = ws.schedules
         local = next((x for x in items if x.get("id") == local_id), None)
         if result.sync_state != "synced":
             if local is not None and result.sync_state != write["sync_state"]:
                 local["google_write"] = {**write, "sync_state": result.sync_state}
                 if conflicts:
                     local["remote_conflict"] = {"fields": conflicts, "detected_at": workbench_now().isoformat()}
-                save_local_schedules(items)
+                ws.save_schedules()
             return {**outcome, "state": "failed", "sync_state": result.sync_state, "error": result.error}
         if local is None:
             return {**outcome, "state": "failed", "error": "本地日程已变化"}
@@ -405,7 +404,7 @@ def push_local_schedule_row(row: Dict[str, Any], key: str,
         else:
             local["updated_at"] = now
         if not TEST_MODE and uses_google_oauth() and not edited:
-            doc = load_json(PROJECTS_JSON)
+            doc = ws.projects
             linked = [
                 card for card in doc.get("projects", [])
                 if (card.get("linked_source") or {}).get("local")
@@ -424,11 +423,11 @@ def push_local_schedule_row(row: Dict[str, Any], key: str,
                 stage_card_source_write(card, before)
             if linked:
                 doc["updated_at"] = now
-                write_schedule_and_projects(items, [dict(x) if x is not local else staged for x in items], doc)
+                ws.save_schedules_and_projects()
             else:
-                save_local_schedules(items)
+                ws.save_schedules()
         else:
-            save_local_schedules(items)
+            ws.save_schedules()
     project_google_schedule_write({**request, "item_id": result.item_id, "container_id": result.container_id,
                                    "container_name": result.container_name,
                                    "status": desired.get("status") if isinstance(baseline, dict) else None},
@@ -449,8 +448,8 @@ def merge_pulled_schedules(remote_items: List[Dict[str, Any]], key: str) -> List
         deleted = {str(item) for item in GOOGLE_CACHE.get("deleted_calendar_ids") or []}
     outcomes: List[Dict[str, Any]] = []
     now = workbench_now().isoformat(timespec="seconds")
-    with STATE_LOCK:
-        items = load_local_schedules()
+    with workspace_store().edit(schedules=True) as ws:
+        items = ws.schedules
         changed = False
         for row in items:
             if not isinstance(row, dict):
@@ -505,7 +504,7 @@ def merge_pulled_schedules(remote_items: List[Dict[str, Any]], key: str) -> List
                 outcomes.append({"id": local_id, "name": row.get("name"), "remote_id": remote_id,
                                  "state": "conflict", "error": "两侧更新时间相同，已保留双方待选择"})
         if changed:
-            save_local_schedules(items)
+            ws.save_schedules()
     return outcomes
 
 

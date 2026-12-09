@@ -254,8 +254,9 @@ class SecurityHardeningTest(unittest.TestCase):
         current, previous = [{"id": "new"}], [{"id": "old"}]
         write_error = server.StateWriteError(self.projects, 1, "fixture card lock")
         rollback_error = server.StateWriteError(self.projects.with_name("schedule.json"), 1, "fixture schedule lock")
-        with patch_server_multiple(render_projects_markdown=lambda doc: "", atomic_write_json=Mock(side_effect=write_error),
-                            save_local_schedules=Mock(side_effect=[None, rollback_error])):
+        # 写入顺序：日程成功、卡片失败，随后回滚日程时再失败。
+        with patch_server_multiple(render_projects_markdown=lambda doc: "",
+                                   atomic_write_json=Mock(side_effect=[None, write_error, rollback_error])):
             with self.assertRaises(OSError) as caught:
                 server.write_schedule_and_projects(current, previous, {"projects": []})
         details = caught.exception.write_state
