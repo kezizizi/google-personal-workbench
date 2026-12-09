@@ -8,7 +8,7 @@ import threading
 from difflib import SequenceMatcher
 
 from config import (
-    PROJECTS_JSON,
+    STATE_DIR,
     STATE_LOCK,
     workbench_now,
 )
@@ -22,10 +22,6 @@ IMPORT_CANDIDATE_LOCK = threading.RLock()
 IMPORT_CANDIDATE_FIELDS = ("summary", "kind", "mode", "category",
                            "target_project_id", "target_source_id", "due_at", "start_at", "end_at", "date_type",
                            "location", "background", "goal")
-
-
-def import_candidate_path():
-    return PROJECTS_JSON.parent / "import_candidates.json"
 
 
 def load_import_candidates():
@@ -104,7 +100,7 @@ def import_progress_targets(inventory=None, projects=None):
 
 
 def import_source_progress_path():
-    return PROJECTS_JSON.parent / "import_source_progress.json"
+    return STATE_DIR / "import_source_progress.json"
 
 
 def load_import_source_progress():

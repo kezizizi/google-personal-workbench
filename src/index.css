@@ -45,6 +45,8 @@
   --calendar-hour-height: 3rem;
   --calendar-axis-width: 3.5rem;
   --calendar-day-min-width: 6rem;
+  --calendar-month-cell-height: 6.5rem;
+  --calendar-side-width: 15rem;
 
   /* === 分类色：贴纸色板，只画分类图标和圆点，不画结构 === */
   --cat-sage-rgb: 42 157 153;       /* #2a9d99 teal */
@@ -130,11 +132,14 @@
   /* 分类色只上图标与圆点：父元素通过 style 注入 --card-tint-rgb */
   .category-ink { color: rgb(var(--card-tint-rgb, var(--c-ink-muted))); }
   .calendar-grid {
-    min-width: calc(var(--calendar-axis-width) + 7 * var(--calendar-day-min-width));
-    grid-template-columns: var(--calendar-axis-width) repeat(7, minmax(var(--calendar-day-min-width), 1fr));
+    min-width: calc(var(--calendar-axis-width) + var(--calendar-columns, 7) * var(--calendar-day-min-width));
+    grid-template-columns: var(--calendar-axis-width) repeat(var(--calendar-columns, 7), minmax(var(--calendar-day-min-width), 1fr));
   }
   .calendar-hour { height: var(--calendar-hour-height); }
-  .calendar-now { border-color: rgb(var(--c-calendar-now)); }
+  .calendar-month-cell { min-height: var(--calendar-month-cell-height); }
+  /* 当前时间线：2px 红线加左端圆点；不用 border 工具类，避免被发丝色覆盖 */
+  .calendar-now { height: 2px; margin-top: -1px; background: rgb(var(--c-calendar-now)); }
+  .calendar-now::before { content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 9999px; background: rgb(var(--c-calendar-now)); }
 }
 
 @keyframes popIn {

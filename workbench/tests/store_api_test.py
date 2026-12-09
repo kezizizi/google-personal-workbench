@@ -32,7 +32,6 @@ from live_server import live_server  # noqa: E402
 BASE = ""
 CSRF = ""
 PORT = 0
-CARD_FILE: Path
 
 
 def request(method: str, path: str, payload=None):
@@ -134,13 +133,12 @@ def next_ws_json(sock):
 
 
 class StoreApiTests(unittest.TestCase):
-    def test_legacy_lists_migrate_once_and_both_apis_share_the_graph(self):
-        card_id = "LEGACY-GRAPH-FIXTURE"
-        doc = json.loads(CARD_FILE.read_text(encoding="utf-8"))
-        doc["projects"].append({"id": card_id, "name": "迁移样例", "status": "in_progress",
-                                "next_actions": ["提交审核"], "blockers": ["等待材料"]})
-        CARD_FILE.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-
+    def test_legacy_list_edits_and_the_step_graph_share_one_store(self):
+        status, response = request("POST", "/api/projects/upsert",
+                                   {"action": "create", "name": "旧列表样例", "category": "work",
+                                    "next_actions": ["提交审核"], "blockers": ["等待材料"]})
+        self.assertEqual(status, 200, response)
+        card_id = response["project"]["id"]
         status, response = read("cards", f"id={card_id}")
         self.assertEqual(status, 200, response)
         self.assertEqual(response["item"]["next_actions"], ["提交审核"])
@@ -149,13 +147,7 @@ class StoreApiTests(unittest.TestCase):
         self.assertEqual(status, 200, response)
         step, = response["items"]
         self.assertEqual((step["text"], step["owner"]), ("提交审核", "agent"))
-        migrated = CARD_FILE.read_bytes()
-        stored = next(card for card in json.loads(migrated)["projects"] if card["id"] == card_id)
-        self.assertEqual(stored["action_graph"]["nodes"][0]["id"], step["id"])
-        self.assertNotIn("next_actions", stored)
-        self.assertNotIn("blockers", stored)
         self.assertEqual(read("steps", f"card_id={card_id}")[1]["items"], [step])
-        self.assertEqual(CARD_FILE.read_bytes(), migrated)
 
         status, response = write("steps", op="update", card_id=card_id, id=step["id"],
                                  expected_revision=step["revision"], fields={"owner": "human", "blocker": "等待确认"})
@@ -170,9 +162,6 @@ class StoreApiTests(unittest.TestCase):
         steps = read("steps", f"card_id={card_id}")[1]["items"]
         self.assertEqual([(row["text"], row["owner"]) for row in steps],
                          [("提交审核", "human"), ("付款", "agent")])
-        stored = next(card for card in json.loads(CARD_FILE.read_bytes())["projects"] if card["id"] == card_id)
-        self.assertNotIn("next_actions", stored)
-        self.assertNotIn("blockers", stored)
         status, response = request("POST", "/api/projects/upsert",
                                    {"action": "update", "id": card_id,
                                     "action_graph": {"nodes": [], "edges": []}, "allow_empty_graph": True})
@@ -499,8 +488,9 @@ class StoreApiTests(unittest.TestCase):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from store import Actor, NotFound, Store
 
-        with tempfile.TemporaryDirectory() as tmp:
-            store = Store(state_dir=Path(tmp))
+        import contextlib
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.closing(Store(data_dir=Path(tmp))) as store:
             card, _ = store.create_card({"name": "上下文卡", "goal": "测试上下文"}, Actor())
             step, _ = store.create_step(card["id"], {"text": "第一步"}, Actor())
 
@@ -592,9 +582,8 @@ class StoreApiTests(unittest.TestCase):
 
 
 def main() -> int:
-    global BASE, CSRF, PORT, CARD_FILE
+    global BASE, CSRF, PORT
     with live_server() as (port, data_dir, _scratch):
-        CARD_FILE = data_dir / "01_state" / "ACTIVE_PROJECTS.json"
         PORT = port
         BASE = f"http://127.0.0.1:{port}"
         with urllib.request.urlopen(f"{BASE}/", timeout=10) as resp:

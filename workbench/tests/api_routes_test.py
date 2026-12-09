@@ -13,7 +13,7 @@ import server  # noqa: E402
 
 DISPATCH_PREFIXES = {"/api/sessions/"}
 STORE_WRITES = {f"/api/store/{name}" for name in (
-    "cards", "steps", "relations", "categories", "calendar-entries", "candidates")}
+    "cards", "steps", "relations", "categories", "calendar-entries", "candidates", "backups", "restore")}
 
 
 def parse(filename):

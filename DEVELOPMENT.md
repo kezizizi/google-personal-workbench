@@ -52,7 +52,9 @@
 | :--- | :--- |
 | `config/` | `workbench.json`、`wechat.json`、`tools.json`、`memory.md`、可选 `.env` |
 | `00_profile/` | `USER_PROFILE.md`、`AGENT_ROUTING.md`（本机画像，不上传） |
-| `01_state/` | `ACTIVE_PROJECTS.json` / `.md`、`local_schedules.json`、`import_candidates.json`、`card_activity.jsonl`（卡片动态，Store 追加）、`chat_history.json`、`workbench.log` |
+| `workbench.db` | **唯一的数据库**（SQLite）：卡片、步骤图、分类、日程、候选卡、卡片动态。只有 `Store` 打开它；备份、恢复和导出见 §4.5 |
+| `backups/` | `db/`（每日备份 `daily-*.db`、手动备份 `manual-*.db`、恢复前快照 `pre-restore-*.db`）与 `legacy-<时间戳>/`（首次迁移时移入的旧版 JSON 原文件） |
+| `01_state/` | 账本与日志：`import_source_progress.json`、`chat_history.json`、`workbench.log`（旧版的 `ACTIVE_PROJECTS.json` / `.md`、`local_schedules.json`、`import_candidates.json`、`card_activity.jsonl` 只在升级时出现一次，迁移后移入 `backups/legacy-*`） |
 | `02_inbox/wechat/` | 微信归档（`YYYY-MM-DD_HHMM_wechat_raw.md/json`、附件登记、仅归档子目录）与 `.collector.lock` |
 | `02_inbox/manual_uploads/` | 手工上传的附件原件 |
 | `03_daily_briefs/` | 每日简报 |
@@ -60,7 +62,7 @@
 | `05_dispatch_logs/` | `dispatch_history.jsonl` 与按月的派单日志 |
 | `runtime/` | `sessions/`、`coordinations/`、`wechat-collect/`、`dispatches/`、`assistant-accounts.json`、`endpoint-profiles.json`、`brief-generation.lock` |
 
-模板见 `config/*.example.json`；示例卡片见 `1_state/ACTIVE_PROJECTS.sample.json`。配置加载、校验与迁移只在 `workbench/config.py`（缺文件时按 `DEFAULTS` 生成等价空配置，不报错）。
+模板见 `config/*.example.json`；示例卡片见 `1_state/ACTIVE_PROJECTS.sample.json`（旧版 JSON 形状，放进 `01_state/` 后首次启动会被迁入数据库）。配置加载、校验与迁移只在 `workbench/config.py`（缺文件时按 `DEFAULTS` 生成等价空配置，不报错）。
 
 ## 4. 后端分层
 
@@ -91,7 +93,7 @@
 | 运行时 | `workbench_runtime.py` | `Runtime`（时钟、后台调度器、事件总线）；`clock()`、`spawn()`、`every()`、`wait()`；测试用 `FakeClock`、`ManualScheduler`、`using()`。后台线程一律经 `spawn`/`every` 启动，业务代码取时间一律用 `clock()`（真实操作系统时间的比较要写 `# os-time:` 注释） |
 | 运行时环境 | `runtime_environment.py` | `setup_logging`、`ensure_proxy_env`、`run_cmd`、`test_data_root` |
 | 存储 | `storage.py` | `atomic_write_json`、`atomic_write_text`、`load_json`、`parse_structured_notes`、`render_projects_markdown` |
-| 统一数据模块 | `store.py`、`store_routes.py` | `Store`（卡片、步骤、步骤关系、分类、日程、候选卡的领域读写）、`Actor`、`RevisionConflict`、`ChangeFeed`、`store_runtime` |
+| 统一数据模块 | `store.py`、`store_db.py`、`store_migration.py`、`store_backup.py`、`store_routes.py` | `Store`（卡片、步骤、步骤关系、分类、日程、候选卡的领域读写，唯一打开数据库的模块）、`Actor`、`RevisionConflict`、`ChangeFeed`、`store_runtime`；`store_db` 是 SQLite 持久层，`store_migration` 是旧 JSON 一次性迁移，`store_backup` 是每日备份、恢复与导出 |
 | 卡片 | `action_cards.py`、`action_graph.py` | 卡片增删改、步骤图归一化、下一步与卡点投影 |
 | 日程来源 | `local_schedules.py` | 本地日程 CRUD、统一来源视图 |
 | 总览/简报 | `overview.py`、`daily_brief.py` | `build_overview`、`overview_adapters`、`start_brief_schedule` |
@@ -114,16 +116,18 @@
 
 ### 4.5 统一数据模块（Store）
 
-ADR 0020 的扩展步骤：`store.py` 提供按领域设计的读写接口，调用方只看到领域字段、`id` 与 `revision`，不接触 JSON 文档形状；#39 换成 SQLite 时保持同一接口。
+ADR 0020：`store.py` 提供按领域设计的读写接口，底层是 Data Dir 里的单个 SQLite 数据库 `workbench.db`（标准库 `sqlite3`，进程内每个文件只有一个写连接，`store_db.Database`）。调用方只看到领域字段、`id` 与 `revision`，不接触存储形状。
 
-- 每条记录带 `revision`，新建为 1；更新、删除必须带 `expected_revision`，不符抛 `RevisionConflict`（HTTP 409，`code=revision_conflict`，附当前记录）。
-- 每次写入在 `STATE_LOCK` 内同时写数据并向 `01_state/card_activity.jsonl` 追加一条卡片动态（`actor` 说明是谁、从哪来，`changes` 记录字段前后值）；动态写失败时回滚数据。候选卡先取 `IMPORT_CANDIDATE_LOCK` 再取 `STATE_LOCK`，与旧写法的锁顺序一致。
-- 写入成功后经 `ChangeFeed` 发布 `store_change` 事件，`/api/events/stream` 与 `/ws/events` 把它推给前端，`useWorkbench` 收到后刷新总览。
-- HTTP：`GET /api/store/{cards,steps,relations,categories,calendar-entries,candidates}`（`?id=` 取单条，步骤与关系需 `card_id`）、`GET /api/store/activity`，`POST /api/store/<集合>`（`op`、`id`、`card_id`、`expected_revision`、`fields`、`actor`）。
-- 日历区间查询使用 `GET /api/store/calendar-entries?start=YYYY-MM-DD&end=YYYY-MM-DD`，包含开始日期，排除结束日期，返回与区间相交的日程及无截止日期的待办。重复发生额外带有 `occurrence_id` 和 `occurrence_date`。`op=update` 单独提交 `fields.occurrence_completion={date, done}` 可修改重复待办指定日期的完成状态，沿用系列的版本检查。
-- 旧的直接读写方式暂时保留，由 #36/#37/#38 分批迁到 Store。迁移完成前，旧写法不递增 revision（但会保留它）。
-- 下一步和卡点从卡片的步骤图计算。Store 首次读取旧卡片时优先保留已有步骤图，以旧列表补缺，并移除存储中的列表字段。旧版卡片更新接口仍接受列表输入，通过步骤图保存变更。
-- 迁移期文档访问（#37）：日程与导入模块经 `Store.edit(projects=, schedules=, candidates=)` 持锁读-改-写（返回 `Workspace`，用 `save_*` 提交），只读用 `read_projects_doc / read_schedule_items / read_candidate_rows / read_categories`；复合写入经 `write_steps`，失败时补偿。这一节不递增 revision、不写卡片动态，随 #39 收缩。模块用 `local_schedules.workspace_store()` 取 Store，路径取自模块当前可见的常量，测试替换路径常量即可生效。
+- **表**：`cards`、`categories`、`schedules`、`candidates`（每行 `id`、`position`、`revision`、整条记录的 JSON `body`，外加只为查询服务的索引列，例如日程的 `start_day/end_day`）、`activity`（卡片动态）、`meta`（看板级字段、迁移标记、版本）。步骤图仍嵌在卡片记录里（#40）。
+- **revision**：每条记录带 `revision`，新建为 1（迁移来的旧数据缺省为 0）；更新、删除必须带 `expected_revision`，不符抛 `RevisionConflict`（HTTP 409，`code=revision_conflict`，附当前记录）。
+- **一条写路径**：所有写入（领域方法、`Store.edit()` 工作副本的 `save_*`、卡片工作区命令）都在一个 SQLite 事务里完成：写数据、追加卡片动态、需要时执行账本类文件步骤，任一步失败整体回滚；提交后经 `ChangeFeed` 发布 `store_change` 事件，`/api/events/stream` 与 `/ws/events` 把它推给前端。领域方法自己管理 revision（改步骤不改卡片 revision）；`commit_documents`（迁移期模块用）把整份文档与库里现状比较，内容变了而 revision 没变的记录统一加一、各记一条动态。进程内写者仍先取 `STATE_LOCK`（候选卡先取 `IMPORT_CANDIDATE_LOCK`），再进入数据库事务；读不需要锁。数据库写入失败以 `CompoundStateWriteError`（`failed_step: "database"`）报告。
+- **HTTP**：`GET /api/store/{cards,steps,relations,categories,calendar-entries,candidates}`（`?id=` 取单条，步骤与关系需 `card_id`；`calendar-entries?start=&end=`（YYYY-MM-DD，含开始、不含结束）取区间内的发生：数据库先按日期预筛，再按重复规则展开，重复发生带 `occurrence_id` / `occurrence_date`；`op=update` 单独提交 `fields.occurrence_completion={date, done}` 修改重复待办某天的完成状态）、`GET /api/store/activity`，`POST /api/store/<集合>`（`op`、`id`、`card_id`、`expected_revision`、`fields`、`actor`）。
+- **首次启动迁移**（`store_migration.py`）：先把旧 `01_state/` 里的 `ACTIVE_PROJECTS.json`、`local_schedules.json`、`import_candidates.json`、`card_activity.jsonl` 读入并逐项校验，再在**单个事务**里建表、写入、核对数量与内容；旧的 `next_actions` / `blockers` 列表在迁移时并入步骤图。成功后把旧文件（含 `ACTIVE_PROJECTS.md`）移入 `backups/legacy-<时间戳>/`。任何一份损坏、结构不对或核对不一致，抛 `StoreDataError`：`server.py` 在绑定端口之前拒绝启动并打印原因，库文件不留痕迹，旧文件原样保留。事务已提交而移动中途失败时，迁移标记里的 SHA-256 保证下次启动只是接着移走（旧文件被改动过则拒绝启动，避免新旧数据分叉）。
+- **备份与恢复**（`store_backup.py`）：经 Runtime 调度器（`workbench_runtime.every`）每小时检查，当天没有就做一份每日备份（SQLite 备份接口，保留最近 14 份）；`POST /api/store/backups` 立即备份，`GET /api/store/backups` 列表，`POST /api/store/restore {"name"}` 校验备份、先留一份恢复前快照再整体替换，并推一条 `resync` 事件。
+- **导出**：`GET /api/store/export` 下载全部数据的 JSON，`GET /api/store/export-card?id=` 下载单张卡片的 Markdown。写入时不再生成 Markdown 副本。
+- **迁移期文档访问**：日程与导入模块经 `Store.edit(projects=, schedules=, candidates=)` 持锁读-改-写（返回 `Workspace`，用 `save_*` 提交；`save_projects` / `save_schedules_with` 可夹带账本文件步骤），只读用 `read_projects_doc / read_schedule_items / read_candidate_rows / read_categories`。模块用 `local_schedules.workspace_store()`（即进程共用的 `default_store()`）取 Store。
+- **路径**：`config.STORE_DB`、`STATE_DIR`、`BACKUPS_DIR`；测试用 `tests/store_fixtures.py` 的 `isolated_store(root)` 替换，并用 `seed()` / `projects()` / `schedules()` 读写文档，不再碰数据文件。
+- 下一步和卡点从卡片的步骤图计算。旧版卡片更新接口仍接受列表输入，通过步骤图保存变更。
 
 ### 4.6 派单运行时
 

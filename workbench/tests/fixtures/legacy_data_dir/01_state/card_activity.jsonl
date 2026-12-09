@@ -1,0 +1,4 @@
+{"id":"a1","at":"2026-11-01T09:00:00+08:00","card_id":"CARD-fx0002","entity":"card","entity_id":"CARD-fx0002","action":"created","revision":1,"actor":{"kind":"user","name":"","dispatch_id":"","candidate_id":"","source":"ui"},"changes":{"name":{"before":null,"after":"季度报告初稿"}}}
+{"id":"a2","at":"2026-11-02T10:00:00+08:00","card_id":"CARD-fx0002","entity":"card","entity_id":"CARD-fx0002","action":"updated","revision":4,"actor":{"kind":"assistant","name":"示例助手","dispatch_id":"d1","candidate_id":"","source":"mcp"},"changes":{"status":{"before":"in_progress","after":"blocked"}}}
+{"id":"broken","at":"2026-11-02T10:0
+{"id":"a3","at":"2026-11-02T10:05:00+08:00","card_id":"CARD-fx0003","entity":"calendar_entry","entity_id":"LS-fx0001","action":"updated","revision":3,"actor":{"kind":"user","name":"","dispatch_id":"","candidate_id":"","source":"ui"},"changes":{}}

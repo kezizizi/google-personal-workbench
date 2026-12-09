@@ -120,7 +120,7 @@ def _agent_lines(targets: Dict[str, Dict[str, Any]]) -> str:
 
 def agent_prompt() -> str:
     """给任意 Agent 的提示词：让它按自己的方式接上工作台 MCP，路径按本机实际解析。"""
-    from config import PROJECTS_JSON
+    from config import STORE_DB
     from workbench_mcp import TOOLS
 
     payload = server_payload()
@@ -142,7 +142,7 @@ def agent_prompt() -> str:
 - 启动参数：{_quoted_list(args)}
 - 环境变量：
 {env_lines}
-- 数据文件：{PROJECTS_JSON}（工具直接读它，不依赖工作台 REST 后端是否在跑）
+- 数据库文件：{STORE_DB}（工具直接读它，不依赖工作台 REST 后端是否在跑）
 - 它提供 {len(TOOLS)} 个工具：{tools}
   工具名会按你自己的命名规则带前缀（例如 mcp__{SERVER_NAME}__list_action_cards、
   {SERVER_NAME}.list_action_cards），能调用到其中一个就是接通了。

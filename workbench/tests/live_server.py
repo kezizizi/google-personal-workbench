@@ -45,6 +45,9 @@ def isolated_test_port():
     try:
         yield port, data_dir
     finally:
+        store_db = sys.modules.get("store_db")
+        if store_db is not None:
+            store_db.close_all()  # 测试进程里为播种打开过的数据库连接要先放掉，Windows 才删得了文件
         if data_dir.is_dir():
             if data_dir.resolve() != data_dir:
                 raise RuntimeError(f"Unsafe test data directory: {data_dir}")
@@ -52,9 +55,12 @@ def isolated_test_port():
 
 
 @contextmanager
-def live_server():
+def live_server(prepare=None):
+    """`prepare(data_dir)` runs before the server starts (seed fixtures, never touches a running instance)."""
     with temp_directory() as scratch, isolated_test_port() as (port, data_dir):
         scratch = Path(scratch)
+        if prepare is not None:
+            prepare(data_dir)
         python = os.environ.get("WORKBENCH_SERVER_PYTHON") or sys.executable
         command = [python, str(ROOT / "workbench/server.py")]
         env = {

@@ -1,4 +1,4 @@
-import { scheduleDateTime } from "./model";
+import { scheduleDateTime } from "./model.ts";
 
 export type Recurrence = { until?: string } & (
   | { frequency: "daily" }
@@ -114,4 +114,77 @@ export function timedLayout(segments: Segment[]) {
   }
   finishGroup();
   return positioned;
+}
+
+export type CalendarView = "day" | "week" | "month";
+
+export const SNAP_MINUTES = 15;
+export const ALL_DAY_LIMIT = 3;
+
+export const snapMinute = (minute: number) => Math.round(minute / SNAP_MINUTES) * SNAP_MINUTES;
+
+export function monthStart(day: string) {
+  return day.slice(0, 7) + "-01";
+}
+
+// Whole-month arithmetic clamps to the target month's length, so Jan 31 plus one month is Feb 28.
+export function shiftMonth(day: string, offset: number) {
+  const total = Number(day.slice(0, 4)) * 12 + Number(day.slice(5, 7)) - 1 + offset;
+  const first = `${Math.floor(total / 12)}-${String(total % 12 + 1).padStart(2, "0")}-01`;
+  const last = Number(shiftDate(shiftDate(first, 31).slice(0, 8) + "01", -1).slice(8));
+  return first.slice(0, 8) + String(Math.min(Number(day.slice(8)), last)).padStart(2, "0");
+}
+
+// Six-row-free month grid: whole weeks from the Monday on or before the 1st to the Sunday on or after the last day.
+export function monthWeeks(day: string) {
+  const first = monthStart(day);
+  const next = shiftDate(shiftDate(first, 31).slice(0, 8) + "01", 0);
+  const start = weekStart(first);
+  const weeks: string[][] = [];
+  for (let cursor = start; cursor < next; cursor = shiftDate(cursor, 7)) {
+    weeks.push(Array.from({ length: 7 }, (_, index) => shiftDate(cursor, index)));
+  }
+  return weeks;
+}
+
+// A minute at or past 24:00 rolls over to 00:00 of the next day.
+export function localStamp(day: string, minute: number) {
+  const date = minute >= DAY_MINUTES ? shiftDate(day, 1) : day;
+  const rest = minute >= DAY_MINUTES ? minute - DAY_MINUTES : minute;
+  return `${date}T${String(Math.floor(rest / 60)).padStart(2, "0")}:${String(rest % 60).padStart(2, "0")}`;
+}
+
+export function isRepeating(entry: CalendarEntry) {
+  const loose = entry as unknown as { recurrence?: unknown; occurrence_id?: unknown };
+  return !!loose.recurrence || !!loose.occurrence_id;
+}
+
+// Only a single-day, timed event can be dragged; the others are edited in the dialog.
+export function dragSpan(entry: CalendarEntry, zone?: string) {
+  if (entry.kind !== "event" || entry.all_day) return undefined;
+  const start = scheduleDateTime(entry.start_at, zone);
+  const end = scheduleDateTime(entry.end_at, zone);
+  if (!start) return undefined;
+  const day = start.slice(0, 10);
+  const startMinute = minuteOfDay(start);
+  if (!end) return { day, start: startMinute, end: startMinute + 30, hasEnd: false };
+  if (end.slice(0, 10) !== day || end <= start) return undefined;
+  return { day, start: startMinute, end: minuteOfDay(end), hasEnd: true };
+}
+
+export type DragMode = "create" | "move" | "resize";
+
+// Pure geometry for one drag step so it can be tested without a browser.
+export function dragRange(mode: DragMode, origin: { start: number; end: number }, anchor: number, pointer: number) {
+  if (mode === "create") {
+    const a = snapMinute(anchor);
+    const b = Math.min(DAY_MINUTES, Math.max(0, snapMinute(pointer)));
+    return { start: Math.min(a, b), end: Math.max(a, b) };
+  }
+  if (mode === "resize") {
+    return { start: origin.start, end: Math.min(DAY_MINUTES, Math.max(origin.start + SNAP_MINUTES, snapMinute(pointer))) };
+  }
+  const length = origin.end - origin.start;
+  const start = Math.min(DAY_MINUTES - length, Math.max(0, origin.start + snapMinute(pointer - anchor)));
+  return { start, end: start + length };
 }

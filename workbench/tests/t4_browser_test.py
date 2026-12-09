@@ -16,17 +16,19 @@ EMPTY_CARD = "T4-EMPTY"
 
 def seed(data_dir):
     sys.path.insert(0, str(ROOT / "workbench"))
-    from config import DATA_DIR, PROJECTS_JSON
+    from config import DATA_DIR
     from dispatch_history import record_dispatch_history
     from onboarding import update_settings
-    from storage import atomic_write_json
+    sys.path.insert(0, str(ROOT / "workbench" / "tests"))
+    import store_fixtures
 
     assert DATA_DIR == data_dir
     update_settings(complete=True)
-    atomic_write_json(PROJECTS_JSON, {"projects": [
+    store_fixtures.seed(projects={"projects": [
         {"id": CARD, "name": "发布准备验收卡", "category": "workbench", "status": "in_progress"},
         {"id": EMPTY_CARD, "name": "空历史验收卡", "category": "workbench", "status": "in_progress"},
     ]})
+    store_fixtures.default_store().close()
     record_dispatch_history({
         "id": "DSP-T4-ORCA", "project_id": CARD, "channel": "orca", "agents": ["Codex"],
         "timestamp": "2026-12-08T12:30:00+08:00",

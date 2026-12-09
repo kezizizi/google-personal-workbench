@@ -101,7 +101,7 @@ class DefaultProfile(unittest.TestCase):
                     self.assertNotRegex(body.decode("utf-8"), PERSONAL_IDENTIFIER)
                     data_dir = home / ".personal-workbench"
                     self.assertEqual(Path(setup["data"]), data_dir)
-                    self.assertTrue((data_dir / "01_state/ACTIVE_PROJECTS.json").is_file())
+                    self.assertTrue((data_dir / "workbench.db").is_file())
                     status, body = request(port, "/")
                     self.assertEqual(status, 200)
                     if react_built:

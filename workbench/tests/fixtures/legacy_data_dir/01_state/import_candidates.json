@@ -1,0 +1,59 @@
+{
+  "c0a1": {
+    "id": "c0a1",
+    "summary": "周五前提交周报",
+    "kind": "task",
+    "mode": "create",
+    "category": "work",
+    "container_id": "",
+    "target_project_id": "",
+    "target_source_id": "",
+    "due_at": "2026-12-11",
+    "start_at": "",
+    "end_at": "",
+    "date_type": "",
+    "location": "",
+    "background": "",
+    "goal": "",
+    "source": "微信",
+    "evidence": "同事消息：周五前交周报",
+    "state": "pending",
+    "revision": 0,
+    "source_day": "2026-12-08",
+    "evidence_refs": [
+      "archive-1:0"
+    ]
+  },
+  "c0a2": {
+    "id": "c0a2",
+    "summary": "补充季度报告的基线数据",
+    "kind": "card",
+    "mode": "append",
+    "category": "work",
+    "container_id": "",
+    "target_project_id": "CARD-fx0002",
+    "target_source_id": "",
+    "due_at": "",
+    "start_at": "",
+    "end_at": "",
+    "date_type": "",
+    "location": "",
+    "background": "",
+    "goal": "向财务索取上季度基线",
+    "source": "微信",
+    "evidence": "财务回复了基线表",
+    "state": "applied",
+    "revision": 3
+  },
+  "c0a3": {
+    "id": "c0a3",
+    "summary": "取消周末聚餐",
+    "kind": "event",
+    "mode": "create",
+    "category": "life",
+    "source": "manual",
+    "evidence": "",
+    "state": "ignored",
+    "revision": 1
+  }
+}

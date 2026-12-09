@@ -25,8 +25,8 @@ from store import Actor, NotFound, Store
 import workbench_runtime
 
 
-def _store_for(projects_json: Optional[Path]) -> Store:
-    return Store(state_dir=Path(projects_json).parent) if projects_json else Store()
+def _store_for(data_dir: Optional[Path]) -> Store:
+    return Store(data_dir=Path(data_dir)) if data_dir else Store()
 
 LEDGER_NAME = "_bindings.json"
 
@@ -418,8 +418,7 @@ def run_binding(
     tiers: Optional[Sequence[Tuple[str, List[Dict[str, Any]]]]] = None,
     *,
     inbox_dir: Optional[Path] = None,
-    projects_json: Optional[Path] = None,
-    projects_md: Optional[Path] = None,
+    data_dir: Optional[Path] = None,
     ledger_path: Optional[Path] = None,
     run_id: Optional[str] = None,
     min_confidence: float = MIN_CONFIDENCE,
@@ -471,11 +470,11 @@ def run_binding(
 
     target_ledger = Path(ledger_path) if ledger_path else ledger_path_for(inbox_dir)
 
-    store = _store_for(projects_json)
+    store = _store_for(data_dir)
     try:
         cards_list = store.list_card_contexts()
     except Exception as exc:
-        summary.update({"ok": False, "failed": len(eligible), "errors": [f"读取 ACTIVE_PROJECTS 失败: {exc}"]})
+        summary.update({"ok": False, "failed": len(eligible), "errors": [f"读取卡片数据失败: {exc}"]})
         return summary
 
     status_by_id = {str(p.get("id")): p.get("status") for p in cards_list}
@@ -645,8 +644,7 @@ def rollback_run(
     run_id: str = "",
     *,
     inbox_dir: Optional[Path] = None,
-    projects_json: Optional[Path] = None,
-    projects_md: Optional[Path] = None,
+    data_dir: Optional[Path] = None,
     ledger_path: Optional[Path] = None,
     preview: bool = False,
 ) -> Dict[str, Any]:
@@ -685,7 +683,7 @@ def rollback_run(
             if is_manual or sha not in entries:
                 keep.add((str(binding.get("project_id")), path))
 
-    store = _store_for(projects_json)
+    store = _store_for(data_dir)
     by_id = {str(p.get("id")): p for p in store.list_card_contexts()}
 
     changed_cards: set = set()
@@ -793,8 +791,7 @@ def apply_manual_binding(
     sha256: str = "",
     local_path: str = "",
     inbox_dir: Optional[Path] = None,
-    projects_json: Optional[Path] = None,
-    projects_md: Optional[Path] = None,
+    data_dir: Optional[Path] = None,
     ledger_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     pid = (project_id or "").strip()
@@ -818,7 +815,7 @@ def apply_manual_binding(
     if entry is None:
         return {"ok": False, "error": "该文件不在绑定台账中，请先执行一次采集"}
 
-    store = _store_for(projects_json)
+    store = _store_for(data_dir)
     try:
         proj = store.get_card_context(pid)
     except NotFound:

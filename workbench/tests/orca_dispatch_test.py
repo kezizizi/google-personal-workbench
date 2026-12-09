@@ -16,6 +16,7 @@ os.environ.setdefault("WORKBENCH_MODE", "test")
 
 from workspace_temp import temp_directory
 from split_patch import patch_server
+import store_fixtures
 import dispatch_adapters as dispatch
 import dispatch_history as history
 import orca_dispatch as orca
@@ -36,7 +37,7 @@ class OrcaDispatchTests(unittest.TestCase):
         stack.enter_context(patch.object(orca.shutil, "which", return_value="orca.exe"))
         stack.enter_context(patch.multiple(dispatch, TEST_MODE=False, DISPATCH_ENVELOPES_DIR=self.envelopes,
                                          _IDEMPOTENCY_CACHE={}))
-        stack.enter_context(patch_server("PROJECTS_JSON", directory / "projects.json"))
+        stack.enter_context(store_fixtures.isolated_store(directory / "store"))
         stack.enter_context(patch.multiple(history, DISPATCH_LOGS_DIR=directory / "history"))
         self.cli = stack.enter_context(patch.object(orca.subprocess, "run", side_effect=self.cli_response))
 
@@ -181,11 +182,9 @@ class OrcaDispatchTests(unittest.TestCase):
         import server
         from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
-        project = self.envelopes.parent / "project.json"
-        project.write_text(json.dumps({"projects": [{"id": "TEST", "name": "Card", "goal": "Goal"}]}),
-                           encoding="utf-8")
+        store_fixtures.seed(projects={"projects": [{"id": "TEST", "name": "Card", "goal": "Goal"}]})
         rewritten = "一、核心目标\nGoal\n\n二、事务当前状态与背景\n背景\n\n五、参考原件与附件路径\n无"
-        with patch_server_multiple(PROJECTS_JSON=project, load_local_skills=lambda: [], load_all_attachments=lambda: []), \
+        with patch_server_multiple(load_local_skills=lambda: [], load_all_attachments=lambda: []), \
                 patch_server("call_llm_with_meta", return_value=(True, json.dumps({"prompt": rewritten}), "mock")):
             for online in (False, True):
                 handler = Mock()

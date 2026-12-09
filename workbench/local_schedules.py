@@ -13,8 +13,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from config import (
     effective_time_zone,
     LOGGER,
-    PROJECTS_JSON,
-    PROJECTS_MD,
     normalize_schedule_time,
     workbench_now,
 )
@@ -25,24 +23,15 @@ from storage import (
 )
 
 
-LOCAL_SCHEDULES_JSON = PROJECTS_JSON.parent / "local_schedules.json"
-
-
 def workspace_store():
-    """本批模块使用的 Store，路径取自此刻本模块可见的（测试可替换的）路径常量。"""
-    from store import Store
+    """本批模块使用的 Store：整个进程共用的默认 Store（同一个数据库连接）。"""
+    from store import default_store
 
-    return Store(projects_path=PROJECTS_JSON, projects_md=PROJECTS_MD, schedules_path=LOCAL_SCHEDULES_JSON,
-                 candidates_path=PROJECTS_JSON.parent / "import_candidates.json")
+    return default_store()
 
 
 def load_local_schedules() -> List[Dict[str, Any]]:
     return workspace_store().read_schedule_items()
-
-
-def save_local_schedules(items: List[Dict[str, Any]]) -> None:
-    """调用方已持有状态锁。"""
-    workspace_store().save_schedule_items(items)
 
 
 def normalize_local_schedule(item: Dict[str, Any]) -> None:
@@ -139,33 +128,9 @@ def _write_state_steps(steps, *, export=None):
             LOGGER.warning("Project Markdown export failed after state commit: %s", type(exc).__name__)
 
 
-def _write_project_state(doc):
+def write_schedule_and_projects(items: List[Dict[str, Any]], doc: Dict[str, Any]) -> None:
     """调用方已持有状态锁。"""
-    workspace_store().write_project_state(doc)
-
-
-def write_schedule_and_projects(
-    items: List[Dict[str, Any]], previous_items: List[Dict[str, Any]], doc: Dict[str, Any],
-) -> None:
-    """调用方已持有状态锁。"""
-    workspace_store().write_schedule_and_projects(items, previous_items, doc)
-
-
-def _write_attachment_and_projects(idx_path, previous_index, items, doc, *, upload=None):
-    store = workspace_store()
-    index = {**(previous_index or {}), "items": items}
-
-    def restore_index():
-        if previous_index is None:
-            idx_path.unlink(missing_ok=True)
-        else:
-            atomic_write_json(idx_path, previous_index)
-
-    steps = [upload] if upload else []
-    steps.append(("attachment_index", idx_path, lambda: atomic_write_json(idx_path, index), restore_index))
-    if doc is not None:
-        steps.append(store.projects_write_step(doc))
-    store.write_steps(steps, export_projects=doc)
+    workspace_store().write_schedule_and_projects(items, doc)
 
 
 def detach_legacy_schedule(card: Dict[str, Any], items: List[Dict[str, Any]]) -> bool:
@@ -198,7 +163,7 @@ def schedule_local_id(client_key: str) -> str:
     return "LS-" + hashlib.sha256(client_key.encode()).hexdigest()[:24]
 
 
-def _compute_event_time_fields(raw_start: str) -> Tuple[str, str, str]:
+def _compute_event_time_fields(raw_start: str, zone) -> Tuple[str, str, str]:
     s = (raw_start or "").strip()
     if not s:
         return "", "全天", ""
@@ -209,7 +174,7 @@ def _compute_event_time_fields(raw_start: str) -> Tuple[str, str, str]:
     sort_ts = date_key
     try:
         parsed = dt.datetime.fromisoformat(normalize_schedule_time(s))
-        local_dt = parsed.astimezone(effective_time_zone())
+        local_dt = parsed.astimezone(zone)
         date_key = local_dt.strftime("%Y-%m-%d")
         local_time_label = local_dt.strftime("%H:%M")
         sort_ts = local_dt.isoformat()
@@ -222,6 +187,7 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
                            today: Optional[dt.date] = None) -> None:
     """把独立持久化的本地日程并入左栏日历与待办，绝不创建事务卡。"""
     today = today or workbench_now().date()
+    zone = effective_time_zone()
     local_events: List[Dict[str, Any]] = []
     local_tasks: List[Dict[str, Any]] = []
     for schedule in load_local_schedules():
@@ -265,7 +231,7 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
                 "bound_project_id": None,
             })
         else:
-            date, time_label, sort_ts = _compute_event_time_fields(start_at or date)
+            date, time_label, sort_ts = _compute_event_time_fields(start_at or date, zone)
             local_events.append({
                 "id": str(schedule.get("id") or ""), "kind": "event", "date": date,
                 "time_label": time_label, "summary": str(schedule.get("name") or ""),

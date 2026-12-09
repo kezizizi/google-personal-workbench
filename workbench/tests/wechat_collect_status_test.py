@@ -28,6 +28,7 @@ import attachments  # noqa: E402
 import wechat_archive  # noqa: E402
 import wechat_pipeline  # noqa: E402
 from split_patch import patch_server  # noqa: E402
+import store_fixtures  # noqa: E402
 import wechat_collect_runtime as runtime
 import wechat_jobs
 from scripts import wechat_collector as collector
@@ -42,8 +43,9 @@ class CollectionStatusTests(unittest.TestCase):
         self.root.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, self.root)
         self.inbox = self.root / "inbox"
-        projects = self.root / "ACTIVE_PROJECTS.json"
-        projects.write_text('{"projects": []}', encoding="utf-8")
+        isolated = store_fixtures.isolated_store(self.root / "store", projects={"projects": []})
+        isolated.__enter__()
+        self.addCleanup(isolated.__exit__, None, None, None)
         cfg = self.root / "default-wechat.json"
         cfg.write_text(json.dumps({"enabled": True, "cli_path": FIXTURE_CLI}), encoding="utf-8")
         patcher = patch.object(onboarding, "wechat_config_path", return_value=cfg)
@@ -57,7 +59,7 @@ class CollectionStatusTests(unittest.TestCase):
             replacement = patch.object(module, name, value)
             replacement.start()
             self.addCleanup(replacement.stop)
-        for name, value in (("WECHAT_DIR", self.inbox), ("PROJECTS_JSON", projects)):
+        for name, value in (("WECHAT_DIR", self.inbox),):
             replacement = patch_server(name, value)
             replacement.start()
             self.addCleanup(replacement.stop)
@@ -775,11 +777,8 @@ class CollectionStatusTests(unittest.TestCase):
                  "time": "2031-05-01 11:01", "size_bytes": None, "eligible": False},
             ],
         }, ensure_ascii=False), encoding="utf-8")
-        projects = self.root / "projects.json"
-        projects.write_text(json.dumps({"projects": [{"id": "CARD-1", "attachments": [str(target)]}]},
-                                       ensure_ascii=False), encoding="utf-8")
-        with (patch_server("WECHAT_DIR", self.inbox),
-              patch_server("PROJECTS_JSON", projects)):
+        store_fixtures.seed(projects={"projects": [{"id": "CARD-1", "attachments": [str(target)]}]})
+        with patch_server("WECHAT_DIR", self.inbox):
             payload = attachments.wechat_attachment_candidates()
             self.assertEqual([row["filename"] for row in payload["candidates"]], ["原件.docx"])
             self.assertEqual(payload["candidates"][0]["bound_cards"], ["CARD-1"])

@@ -145,6 +145,8 @@ def main() -> int:
 
     # 4b. 采集文件 → 事务卡绑定：全部进入待审，不自动写卡；人工确认才挂卡；LLM 失败不阻塞
     import attachment_binder as ab  # noqa: WPS433
+    import store_fixtures  # noqa: WPS433
+    from store import Store  # noqa: WPS433
 
     d_pending = ab.decide([{"project_id": "A", "confidence": 0.92}, {"project_id": "B", "confidence": 0.81}, {"project_id": "C", "confidence": 0.62}])
     assert d_pending["status"] == "pending" and d_pending["accepted"] == [] and len(d_pending["recommended"]) == 2 and len(d_pending["below"]) == 1, d_pending
@@ -154,15 +156,14 @@ def main() -> int:
     assert d_cap["status"] == "pending" and d_cap["accepted"] == [] and len(d_cap["recommended"]) == 3 and len(d_cap["overflow"]) == 1, d_cap
 
     bind_root = Path(tempfile.mkdtemp(prefix="wb_bind_"))
-    bind_proj = bind_root / "ACTIVE_PROJECTS.json"
-    bind_md = bind_root / "ACTIVE_PROJECTS.md"
+    bind_store = Store(data_dir=bind_root / "store")
     bind_ledger = bind_root / "inbox" / "_bindings.json"
     bind_ledger.parent.mkdir(parents=True, exist_ok=True)
-    bind_proj.write_text(json.dumps({"version": "2.0", "projects": [
+    store_fixtures.seed(projects={"version": "2.0", "projects": [
         {"id": "BIND-A", "name": "A 卡", "status": "in_progress", "attachments": []},
         {"id": "BIND-B", "name": "B 卡", "status": "in_progress", "attachments": []},
         {"id": "BIND-OLD", "name": "归档卡", "status": "archived"},
-    ]}, ensure_ascii=False), encoding="utf-8")
+    ]}, store=bind_store)
     bind_f1 = bind_root / "f1.xlsx"
     bind_f2 = bind_root / "f2.xlsx"
     bind_f1.write_text("x", encoding="utf-8")
@@ -182,10 +183,10 @@ def main() -> int:
             {"file_ref": "F2", "candidates": [{"project_id": "BIND-B", "confidence": 0.50, "reason": "只算主题相近"}]},
         ]}, ensure_ascii=False)
 
-    bind_kw = dict(projects_json=bind_proj, projects_md=bind_md, ledger_path=bind_ledger, llm_call=_fake_bind_llm, run_id="R1")
+    bind_kw = dict(data_dir=bind_root / "store", ledger_path=bind_ledger, llm_call=_fake_bind_llm, run_id="R1")
     s_bind = ab.run_binding(bind_recs, [], **bind_kw)
     assert s_bind["auto_bound"] == 0 and s_bind["changed_cards"] == 0 and s_bind["pending"] == 2 and s_bind["failed"] == 0, s_bind
-    bind_doc = json.loads(bind_proj.read_text(encoding="utf-8"))
+    bind_doc = store_fixtures.projects(bind_store)
     bind_by_id = {p["id"]: p for p in bind_doc["projects"]}
     assert not bind_by_id["BIND-A"].get("attachments"), bind_by_id["BIND-A"]
     assert not bind_by_id["BIND-OLD"].get("attachments"), bind_by_id["BIND-OLD"]
@@ -195,9 +196,9 @@ def main() -> int:
     assert bind_ledger_doc["files"]["2" * 64]["status"] == "pending", bind_ledger_doc["files"]
 
     # 用户确认后才挂卡
-    manual_res = ab.apply_manual_binding("BIND-A", sha256="1" * 64, projects_json=bind_proj, projects_md=bind_md, ledger_path=bind_ledger)
+    manual_res = ab.apply_manual_binding("BIND-A", sha256="1" * 64, data_dir=bind_root / "store", ledger_path=bind_ledger)
     assert manual_res["ok"] and manual_res["applied"] == ["BIND-A"], manual_res
-    bind_doc = json.loads(bind_proj.read_text(encoding="utf-8"))
+    bind_doc = store_fixtures.projects(bind_store)
     bind_by_id = {p["id"]: p for p in bind_doc["projects"]}
     assert str(bind_f1) in bind_by_id["BIND-A"]["attachments"], bind_by_id["BIND-A"]
 
@@ -206,12 +207,12 @@ def main() -> int:
     assert s_bind2["attempted"] == 0 and s_bind2["skipped"] == 2 and len(bind_calls) == calls_before, s_bind2
 
     bind_doc["projects"][0]["status"] = "archived"
-    bind_proj.write_text(json.dumps(bind_doc, ensure_ascii=False), encoding="utf-8")
+    store_fixtures.seed(projects=bind_doc, store=bind_store)
     s_bind3 = ab.run_binding([bind_recs[0]], [], **bind_kw)
     assert s_bind3["attempted"] == 1, s_bind3
 
     bind_ledger.unlink()
-    s_bind4 = ab.run_binding(bind_recs, [], projects_json=bind_proj, projects_md=bind_md, ledger_path=bind_ledger,
+    s_bind4 = ab.run_binding(bind_recs, [], data_dir=bind_root / "store", ledger_path=bind_ledger,
                              llm_call=lambda _p: (False, "timeout"), run_id="R4")
     assert s_bind4["failed"] == 2 and s_bind4["llm_ok"] is False, s_bind4
     assert not json.loads(bind_ledger.read_text(encoding="utf-8"))["files"]
@@ -219,16 +220,15 @@ def main() -> int:
 
     # 4c. 回退本期自动绑定：只撤 auto，保留 manual；重复回退幂等
     rb_root = Path(tempfile.mkdtemp(prefix="wb_rb_"))
-    rb_proj = rb_root / "ACTIVE_PROJECTS.json"
-    rb_md = rb_root / "ACTIVE_PROJECTS.md"
+    rb_store = Store(data_dir=rb_root / "store")
     rb_ledger = rb_root / "inbox" / "_bindings.json"
     rb_ledger.parent.mkdir(parents=True, exist_ok=True)
     rb_file = rb_root / "rb.docx"
     rb_file.write_text("x", encoding="utf-8")
-    rb_proj.write_text(json.dumps({"projects": [
+    store_fixtures.seed(projects={"projects": [
         {"id": "RB-A", "name": "A", "status": "in_progress", "attachments": [str(rb_file)]},
         {"id": "RB-B", "name": "B", "status": "in_progress", "attachments": [str(rb_file)]},
-    ]}, ensure_ascii=False), encoding="utf-8")
+    ]}, store=rb_store)
     rb_sha = "a" * 64
     rb_ledger.write_text(json.dumps({
         "version": "1.0",
@@ -243,15 +243,15 @@ def main() -> int:
             ],
         }},
     }, ensure_ascii=False), encoding="utf-8")
-    rb_kw = dict(projects_json=rb_proj, projects_md=rb_md, ledger_path=rb_ledger)
+    rb_kw = dict(data_dir=rb_root / "store", ledger_path=rb_ledger)
     rb_prev = ab.rollback_run(preview=True, **rb_kw)
     assert rb_prev["ok"] and rb_prev["files"] == 1 and rb_prev["bindings"] == 1, rb_prev
-    rb_preview_doc = json.loads(rb_proj.read_text(encoding="utf-8"))
+    rb_preview_doc = store_fixtures.projects(rb_store)
     assert str(rb_file) in {p["id"]: p for p in rb_preview_doc["projects"]}["RB-A"]["attachments"], rb_preview_doc
 
     rb_res = ab.rollback_run(**rb_kw)
     assert rb_res["files"] == 1 and rb_res["cards"] == 1 and rb_res["bindings"] == 1, rb_res
-    rb_doc = json.loads(rb_proj.read_text(encoding="utf-8"))
+    rb_doc = store_fixtures.projects(rb_store)
     rb_by_id = {p["id"]: p for p in rb_doc["projects"]}
     assert rb_by_id["RB-A"]["attachments"] == [], rb_by_id["RB-A"]
     assert str(rb_file) in rb_by_id["RB-B"]["attachments"], rb_by_id["RB-B"]
@@ -306,9 +306,11 @@ def main() -> int:
         assert st == 200 and up.get("ok"), up
         assert isinstance(up.get("project"), dict) and up["project"].get("id") == temp_pid, up
         state_dir = DATA_DIR / "01_state"
-        markdown = (state_dir / "ACTIVE_PROJECTS.md").read_text(encoding="utf-8")
-        assert "[Agent|" in markdown and "[\u4eba|" in markdown, markdown
-        assert "- **\u6b65\u9aa4\u5173\u7cfb**\uff1a" in markdown and "- **\u5361\u70b9**\uff1a" in markdown, markdown
+        assert not (state_dir / "ACTIVE_PROJECTS.md").exists(), "no Markdown copy is written on save any more"
+        with urllib.request.urlopen(f"{BASE_URL}/api/store/export-card?id={temp_pid}", timeout=30) as resp:
+            markdown = resp.read().decode("utf-8")
+        assert "## \u6b65\u9aa4" in markdown and "## \u5361\u70b9" in markdown, markdown
+        assert up["project"]["action_graph"]["nodes"][0]["text"] in markdown, markdown
 
         original_n1 = next(n for n in up["project"]["action_graph"]["nodes"] if n["id"] == "N1")
         st, legacy_update = post_json("/api/projects/upsert", {

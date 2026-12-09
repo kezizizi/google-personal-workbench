@@ -19,7 +19,8 @@ def seed_synthetic_preview(port, data_dir):
     assert config.TEST_MODE and config.RUNTIME_PROFILE == "public" and config.PORT == port
     assert config.DATA_DIR.resolve() == data_dir
     onboarding.save_step("complete", {})
-    doc = server.load_json(config.PROJECTS_JSON)
+    import store_fixtures
+    doc = store_fixtures.projects()
     projects = doc.setdefault("projects", [])
     fixture_id = "CARD-UI-19065-CALENDAR-DELETED"
     projects[:] = [project for project in projects if project.get("id") != fixture_id]
@@ -40,11 +41,12 @@ def seed_synthetic_preview(port, data_dir):
             "local": False, "calendar_event_deleted": True,
         },
     })
-    server.atomic_write_json(config.PROJECTS_JSON, doc)
+    store_fixtures.seed(projects=doc)
     now = config.workbench_now()
     default_store().create_calendar_entry({
         "kind": "event", "title": "Synthetic source deletion check", "start_at": now.date().isoformat(),
     }, Actor(kind="user"))
+    default_store().close()
     config.BRIEFS_DIR.mkdir(parents=True, exist_ok=True)
     titles = (
         "① 今日与 48h 日程速览", "② 今日行动建议", "③ 需你拍板 / 回复",

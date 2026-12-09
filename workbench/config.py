@@ -547,9 +547,12 @@ SERVER_MODULES = (
 
 
 
-PROJECTS_JSON = DATA_DIR / "01_state" / "ACTIVE_PROJECTS.json"
+# 卡片、日程、候选卡与卡片动态只存在 STORE_DB 这一个 SQLite 数据库里（见 store.py）；
+# STATE_DIR 里只剩账本、缓存和日志类文件。首次启动时旧版的 JSON 文件由 store_migration 迁入。
+STATE_DIR = DATA_DIR / "01_state"
+STORE_DB = DATA_DIR / "workbench.db"
+BACKUPS_DIR = DATA_DIR / "backups"
 PROJECTS_SAMPLE_JSON = BASE_DIR / "1_state" / "ACTIVE_PROJECTS.sample.json"
-PROJECTS_MD = DATA_DIR / "01_state" / "ACTIVE_PROJECTS.md"
 LOG_FILE = DATA_DIR / "01_state" / "workbench.log"
 REMOTE_CACHE_JSON = DATA_DIR / "01_state" / ".remote_cache.json"
 USER_PROFILE_MD = DATA_DIR / "00_profile" / "USER_PROFILE.md"

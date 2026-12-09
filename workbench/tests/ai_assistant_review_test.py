@@ -26,6 +26,7 @@ import assistant_chat  # noqa: E402
 import local_schedules  # noqa: E402
 import overview  # noqa: E402
 from split_patch import patch_server, patch_server_multiple  # noqa: E402
+import store_fixtures  # noqa: E402
 
 
 class ProviderTests(unittest.TestCase):
@@ -204,18 +205,19 @@ class AssistantTests(unittest.TestCase):
         self.data = Path(stack.enter_context(temp_directory()))
         for name, path in {
             "DATA_DIR": self.data, "BRIEFS_DIR": self.data / "briefs",
-            "WECHAT_DIR": self.data / "wechat", "PROJECTS_JSON": self.data / "projects.json",
+            "WECHAT_DIR": self.data / "wechat",
             "USER_PROFILE_MD": self.data / "00_profile" / "USER_PROFILE.md",
             "CHAT_HISTORY_JSON": self.data / "01_state" / "chat_history.json",
             "MEMORY_MD": self.data / "00_profile" / "MEMORY.md",
         }.items():
             stack.enter_context(patch_server(name, path))
+        stack.enter_context(store_fixtures.isolated_store(self.data / "store"))
         settings = self.data / "settings.json"
         stack.enter_context(patch.object(onboarding, "SETTINGS", settings))
         self.handler = Mock(spec=server.WorkbenchHandler)
 
     def test_chat_tool_round_trip_persists_visible_turns_and_uses_history(self):
-        server.atomic_write_json(server.PROJECTS_JSON, {"projects": [{"id": "fixture", "name": "示例事项"}]})
+        store_fixtures.seed(projects={"projects": [{"id": "fixture", "name": "示例事项"}]})
         tool = {"id": "c1", "type": "function", "function": {"name": "list_cards", "arguments": "{}"}}
         native = llm.ModelReply("", message={"role": "assistant", "content": None, "tool_calls": [tool]})
         with patch_server("call_llm_with_meta", side_effect=[
@@ -308,13 +310,11 @@ class AssistantTests(unittest.TestCase):
         return [json.loads(message["content"]) for message in messages if message["role"] == "tool"], call
 
     def test_controlled_write_tools_and_completed_alias(self):
-        server.atomic_write_json(server.PROJECTS_JSON, {"projects": [{
+        store_fixtures.seed(projects={"projects": [{
             "id": "fixture", "name": "示例卡片", "status": "in_progress",
             "completed": ["原有进展"], "next_actions": ["原有步骤"], "blockers": ["原有卡点"],
         }]})
-        with patch_server_multiple(PROJECTS_MD=self.data / "projects.md",
-                            LOCAL_SCHEDULES_JSON=self.data / "schedules.json"), \
-                patch_server("_brief_context", return_value=([], [], {"items": []}, [], [], "")), \
+        with patch_server("_brief_context", return_value=([], [], {"items": []}, [], [], "")), \
                 patch.object(onboarding, "collect_wechat") as collect:
             results, _ = self._chat_tools([
                 ("get_card_detail", {"card_id": "fixture"}),
@@ -337,7 +337,7 @@ class AssistantTests(unittest.TestCase):
             self.assertTrue(created["ok"])
             self.assertEqual(disabled["skipped"], "disabled")
             collect.assert_not_called()
-            card = server.load_json(server.PROJECTS_JSON)["projects"][0]
+            card = store_fixtures.projects()["projects"][0]
             self.assertEqual(card["status"], "in_progress")
             from action_graph import card_step_fields
             self.assertNotIn("next_actions", card)
@@ -365,7 +365,7 @@ class AssistantTests(unittest.TestCase):
             ])
             self.assertEqual(results, [])
             self.assertEqual(self.handler.send_json.call_args.args[1]["mode"], "context_fallback")
-            self.assertEqual(server.load_json(server.PROJECTS_JSON)["projects"][0]["status"], "in_progress")
+            self.assertEqual(store_fixtures.projects()["projects"][0]["status"], "in_progress")
             with patch_server("generate_daily_brief", return_value={"ok": True}) as refresh:
                 results, _ = self._chat_tools([("refresh_brief", {})])
                 self.assertTrue(results[0]["ok"])
@@ -446,7 +446,7 @@ class AssistantTests(unittest.TestCase):
         self.assertTrue(result["ok"])
 
     def test_manual_brief_refresh_replaces_today_keeps_source_and_is_debounced(self):
-        server.atomic_write_json(server.PROJECTS_JSON, {"projects": []})
+        store_fixtures.seed(projects={"projects": []})
         onboarding.update_settings(brief_mode="off")
         overview.BRIEFS_DIR.mkdir()
         filename = local_schedules.workbench_now().date().isoformat() + "_human.md"

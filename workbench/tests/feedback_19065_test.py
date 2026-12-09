@@ -53,14 +53,14 @@ def main():
     import local_schedules  # noqa: E402
     import overview  # noqa: E402
     from split_patch import patch_server  # noqa: E402
+    import store_fixtures  # noqa: E402
 
     assert config.TEST_MODE and config.RUNTIME_PROFILE == "public"
     assert config.DATA_DIR == config.TEST_DATA_ROOT / str(config.PORT)
-    config.PROJECTS_JSON.parent.mkdir(parents=True, exist_ok=True)
-    write_json(config.PROJECTS_JSON, {"projects": []})
-    write_json(local_schedules.LOCAL_SCHEDULES_JSON, {"version": "1.0", "items": [
+    store_fixtures.seed(projects={"projects": []})
+    store_fixtures.seed(schedules=[
         {"id": "fixture-local", "kind": "event", "name": "synthetic local", "start_at": "2031-01-01"},
-    ]})
+    ])
 
     # Local deletion succeeds; a bound local source is rejected without mutation.
     handler = Mock(spec=server.WorkbenchHandler)
@@ -73,10 +73,10 @@ def main():
 
     assert call_delete({"kind": "event", "item_id": "fixture-local", "local": True})[0] == 200
     assert not any(row["id"] == "fixture-local" for row in server.load_local_schedules())
-    write_json(local_schedules.LOCAL_SCHEDULES_JSON, {"items": [
+    store_fixtures.seed(schedules=[
         {"id": "fixture-bound-local", "kind": "event", "name": "synthetic bound"},
-    ]})
-    write_json(config.PROJECTS_JSON, {"projects": [{"id": "CARD-L", "status": "active", "linked_source": {
+    ])
+    store_fixtures.seed(projects={"projects": [{"id": "CARD-L", "status": "active", "linked_source": {
         "local": True, "kind": "event", "item_id": "fixture-bound-local",
     }}]})
     code, rejected = call_delete({"kind": "event", "item_id": "fixture-bound-local", "local": True})
