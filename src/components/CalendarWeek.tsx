@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
 import { Button, Checkbox } from "@/components/ui";
+import { CategoryDeleteDialog } from "./CategoryDeleteDialog";
 import { api, ApiError } from "@/lib/api";
 import { deadlineCardsForDay } from "@/lib/calendarCardLinks";
 import {
@@ -22,7 +23,7 @@ const VIEWS: { value: CalendarView; label: string; name: string; step: string }[
   { value: "month", label: "月", name: "月视图", step: "月" },
 ];
 
-export function CalendarWeek({ categories, cards, zone, revision, creating, closeCreate, locate, clearLocation, openCard }: {
+export function CalendarWeek({ categories, cards, zone, revision, creating, closeCreate, locate, clearLocation, openCard, categoryDeleted }: {
   categories: Category[];
   cards?: Project[];
   zone?: string;
@@ -32,7 +33,9 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
   locate: string;
   clearLocation: () => void;
   openCard?: (id: string) => void;
+  categoryDeleted?: () => void | Promise<void>;
 }) {
+  const [deleting, setDeleting] = useState<Category>();
   const [clock, setClock] = useState(() => new Date());
   const now = scheduleDateTime(clock.toISOString(), zone);
   const today = now.slice(0, 10);
@@ -105,6 +108,10 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
     }).catch(() => { /* Out-of-range or transient lunar lookup errors should not block the calendar. */ });
     return () => controller.abort();
   }, [rangeStart, rangeEnd]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { // 已删除分类的 id 不再留在隐藏列表里（无论从哪里删的）
+    const known = new Set(["", ...categories.map(item => item.id)]);
+    setHidden(list => list.some(id => !known.has(id)) ? list.filter(id => known.has(id)) : list);
+  }, [categories]);
   useEffect(() => {
     try { localStorage.setItem("workbench.calendar.hidden", JSON.stringify(hidden)); } catch { /* Storage can be disabled. */ }
   }, [hidden]);
@@ -227,10 +234,18 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
             <CalendarDot tint={tints.get(category.id)} />
             <Checkbox label={category.name} checked={!hidden.includes(category.id)}
               onChange={checked => setHidden(list => checked ? list.filter(id => id !== category.id) : [...list, category.id])} />
+            {category.id && <Button variant="ghost" size="icon" className="ml-auto size-6 text-ink-muted" aria-label={`删除分类 ${category.name}`}
+              onClick={() => setDeleting(category)}><Trash2 aria-hidden="true" className="size-3.5" /></Button>}
           </div>)}
         </div>
       </aside>
     </div>
+    {deleting && <CategoryDeleteDialog category={deleting} close={() => setDeleting(undefined)} deleted={async id => {
+      setDeleting(undefined);
+      setHidden(list => list.filter(item => item !== id));
+      await categoryDeleted?.();
+      setReload(value => value + 1);
+    }} />}
     {(creating || editing || draft) && <CalendarEntryDialog key={occurrence?.occurrence_id || editing?.id || draft?.start || "new"} entry={editing} occurrence={occurrence} initial={draft}
       day={days.includes(today) ? today : anchor} categories={categories} cards={cards} zone={zone} openCard={openCard} close={close}
       changed={() => { setReload(value => value + 1); close(); }} />}

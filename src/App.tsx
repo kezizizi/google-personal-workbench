@@ -167,6 +167,9 @@ export function App() {
             className={pill(category === item.id)} onClick={() => setCategory(item.id)}>
             <CategoryIcon icon={item.icon} categoryId={item.id} />{item.name}
           </Button>)}
+          <Button aria-pressed={category === "@none"} variant="ghost" size="sm" className={pill(category === "@none")} onClick={() => setCategory("@none")}>
+            <CategoryIcon categoryId="" />未分类
+          </Button>
           <Button aria-pressed={category === "@done"} variant="ghost" size="sm" className={pill(category === "@done")} onClick={() => setCategory("@done")}>
             <CheckCircle2 className="size-3.5" />已完成
           </Button>
@@ -178,7 +181,8 @@ export function App() {
       </div>;
       case "calendar": return <CalendarWeek categories={overview.categories} cards={overview.projects} zone={overview.time_zone}
         revision={data.calendarRevision} creating={creatingEntry} closeCreate={() => setCreatingEntry(false)}
-        locate={locatedSource} clearLocation={() => setLocatedSource("")} openCard={id => openCard(id)} />;
+        locate={locatedSource} clearLocation={() => setLocatedSource("")} openCard={id => openCard(id)}
+        categoryDeleted={async () => { setCategory("@all"); await refresh(); }} />;
       case "inbox": return <div className="grid items-start gap-5 lg:grid-cols-aside">
         <section className="surface-panel grid min-w-0 gap-4" aria-label="候选卡" id="inbox-candidates">
           <h2 className="section-title">待我处理{overview.candidate_count ? ` · ${overview.candidate_count}` : ""}</h2>

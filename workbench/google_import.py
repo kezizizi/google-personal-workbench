@@ -171,6 +171,7 @@ def import_google(store, client, progress=None, *, legacy_bindings=None):
 
 def _import_sources(store, client, progress, legacy_bindings, report):
     categories = {row["name"]: row["id"] for row in store.list_categories()}
+    deleted_names = set(store.deleted_category_names())  # 用户删除过的分类名：整体跳过（ADR-0030）
     seen = {row["actor"]["source"] for row in store.list_activity(entity="calendar_entry", limit=sys.maxsize)
             if row["action"] == "created" and row["actor"]["kind"] == "system"
             and row["actor"]["source"].startswith(_ACTOR_PREFIX)}
@@ -217,6 +218,10 @@ def _import_sources(store, client, progress, legacy_bindings, report):
                 continue
             label = str(source.get("summaryOverride") or source.get("summary") or source.get("title")
                         or "未命名").strip()[:64] or "未命名"
+            if label in deleted_names and label not in categories:
+                report["warnings"].append(
+                    f"「{label}」的分类已被你删除，已跳过这个{'日历' if service == 'calendar' else '任务列表'}，没有导入它的条目")
+                continue
             try:
                 if label not in categories:
                     fields = {"name": label}

@@ -217,6 +217,13 @@ class Database:
             row = self.conn.execute("SELECT body FROM cards WHERE id=?", (card_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def category_usage(self, category_id: str) -> Dict[str, int]:
+        with self.lock:
+            cards = self.conn.execute("SELECT count(*) FROM cards WHERE category=?", (category_id,)).fetchone()[0]
+            entries = self.conn.execute("SELECT count(*) FROM schedules WHERE json_extract(body, '$.category')=?",
+                                        (category_id,)).fetchone()[0]
+        return {"cards": cards, "entries": entries}
+
     def load_categories(self) -> List[Dict[str, Any]]:
         return self._load_rows("categories")
 

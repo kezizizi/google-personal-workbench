@@ -65,6 +65,8 @@ def _read(store: Store, collection: str, query: Dict[str, Any]) -> Dict[str, Any
         "candidates": (store.list_candidates, store.get_candidate),
     }
     list_all, get_one = getters[collection]
+    if record_id and collection == "categories" and _one(query, "usage"):
+        return {"item": get_one(record_id), "usage": store.category_usage(record_id)}
     return {"item": get_one(record_id)} if record_id else {"items": list_all()}
 
 
@@ -88,6 +90,11 @@ def _write(store: Store, collection: str, body: Dict[str, Any]):
         return method(*scope, fields, actor)
     if op == "update":
         return method(*scope, record_id, fields, expected, actor)
+    if collection == "categories":
+        choice = body.get("delete_entries", False)
+        if not isinstance(choice, bool):
+            raise InvalidInput("delete_entries 必须是 true 或 false")
+        return method(record_id, expected, actor, delete_entries=choice)
     return method(*scope, record_id, expected, actor)
 
 
