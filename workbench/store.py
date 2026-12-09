@@ -37,8 +37,8 @@ from action_graph import (
     store_card_graph,
 )
 from config import PROJECTS_JSON, PROJECTS_MD, STATE_LOCK, workbench_now
-from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK
-from local_schedules import _write_state_steps, normalize_local_schedule
+from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK, load_import_source_progress
+from local_schedules import LOCAL_SCHEDULES_JSON, _write_state_steps, normalize_local_schedule
 from storage import (
     atomic_write_json,
     atomic_write_text,
@@ -57,6 +57,26 @@ ENTRY_STATUSES = ("open", "done", "archived")
 CANDIDATE_STATES = ("pending", "ignored", "applied", "historical")
 _TEXT_LIMIT = 20000
 _SHORT_LIMIT = 200
+_DEFAULT_STORE_LOCK = threading.Lock()
+_default_store = None
+
+
+def _store_paths(state_dir: Optional[Path]) -> Tuple[Path, Path, Path]:
+    if state_dir is None:
+        return PROJECTS_JSON, PROJECTS_MD, LOCAL_SCHEDULES_JSON
+    state_dir = Path(state_dir)
+    return state_dir / "ACTIVE_PROJECTS.json", state_dir / "ACTIVE_PROJECTS.md", state_dir / "local_schedules.json"
+
+
+def default_store() -> Store:
+    """Share the configured Store between HTTP and in-process card commands."""
+    global _default_store
+    with _DEFAULT_STORE_LOCK:
+        if _default_store is None or (
+            _default_store.projects_path, _default_store.projects_md, _default_store.schedules_path
+        ) != _store_paths(None):
+            _default_store = Store()
+        return _default_store
 
 
 # ---------------------------------------------------------------- 错误
@@ -316,15 +336,9 @@ class Store:
 
     def __init__(self, state_dir: Optional[Path] = None, *, clock: Callable[[], Any] = workbench_now,
                  changes: Optional[ChangeFeed] = None) -> None:
-        if state_dir is None:
-            self.projects_path = Path(PROJECTS_JSON)
-            self.projects_md = Path(PROJECTS_MD)
-            state_dir = self.projects_path.parent
-        else:
-            state_dir = Path(state_dir)
-            self.projects_path = state_dir / "ACTIVE_PROJECTS.json"
-            self.projects_md = state_dir / "ACTIVE_PROJECTS.md"
-        self.schedules_path = state_dir / "local_schedules.json"
+        paths = _store_paths(state_dir)
+        self.projects_path, self.projects_md, self.schedules_path = paths
+        state_dir = self.projects_path.parent
         self.candidates_path = state_dir / "import_candidates.json"
         self.activity_path = state_dir / "card_activity.jsonl"
         self.clock = clock
@@ -1073,3 +1087,117 @@ class Store:
                 extra={"attachments_unbound_cards": list(changed_cards)},
             )
             return changed_cards
+
+    # ------------------------------------------------------------ 卡片工作区（旧路由兼容）
+
+    def get_card_workspace(self, card_id: str) -> Optional[Dict[str, Any]]:
+        """Read the card with its graph, dispatch metadata and source link."""
+        with STATE_LOCK:
+            return self._find_card(self._load_projects(), card_id)
+
+    @contextmanager
+    def edit_card_workspace(self, actor: Actor) -> Iterator[CardWorkspaceEdit]:
+        """Keep card, graph and linked calendar edits in a single commit."""
+        with STATE_LOCK:
+            yield CardWorkspaceEdit(self, actor, self._load_projects())
+
+
+class CardWorkspaceEdit:
+    """The records used by a board command, loaded and saved under the Store lock."""
+
+    def __init__(self, store: Store, actor: Actor, doc: Dict[str, Any]):
+        self._store = store
+        self._actor = actor
+        self._doc = doc
+        self._previous_doc = copy.deepcopy(doc)
+        self.cards = doc["projects"]
+        self.categories = get_categories(doc)
+        self._calendar_entries: Optional[List[Dict[str, Any]]] = None
+        self._previous_entries: List[Dict[str, Any]] = []
+
+    def find_card(self, card_id: str) -> Optional[Dict[str, Any]]:
+        return self._store._find_card(self._doc, card_id)
+
+    def calendar_entries(self) -> List[Dict[str, Any]]:
+        if self._calendar_entries is None:
+            self._calendar_entries = self._store._load_schedules()
+            self._previous_entries = copy.deepcopy(self._calendar_entries)
+        return self._calendar_entries
+
+    def source_progress(self):
+        return load_import_source_progress(calendar_entries=self.calendar_entries)
+
+    def insert_card(self, card: Dict[str, Any], *, clear_deletion: bool = False) -> None:
+        if clear_deletion and isinstance(self._doc.get("deleted_projects"), dict):
+            self._doc["deleted_projects"].pop(card["id"], None)
+        self.cards.insert(0, card)
+
+    def remove_card(self, card_id: str, *, remember_deletion: bool) -> None:
+        self.cards[:] = [card for card in self.cards if card.get("id") != card_id]
+        if remember_deletion:
+            record_project_deletion(self._doc, card_id, now=self._store.clock())
+
+    def commit(self, card_id: str, *, deleted: bool = False) -> str:
+        now = self._store._now()
+        self._doc.update(updated_at=now, categories=self.categories)
+        before = self._store._find_card(self._previous_doc, card_id)
+        after = self.find_card(card_id)
+        card_changes = self._revise_cards(card_id, now)
+        steps = []
+        if self._calendar_entries is not None and self._calendar_entries != self._previous_entries:
+            entry_changes = self._revise_records(self._previous_entries, self._calendar_entries, now)
+            steps.append(self._store._schedules_step(self._calendar_entries, self._previous_entries))
+        else:
+            entry_changes = {}
+        steps.append(self._store._projects_step(self._doc, self._previous_doc))
+        self._store._commit(
+            steps, entity="card", card_id=card_id, record_id=card_id,
+            action="deleted" if deleted else ("created" if before is None else "updated"),
+            before=before, after=after, actor=self._actor, export_doc=self._doc,
+            extra={"related_changes": {"cards": card_changes, "calendar_entries": entry_changes}},
+        )
+        return now
+
+    def _revise_cards(self, primary_id: str, now: str) -> Dict[str, Any]:
+        previous = {card["id"]: card for card in self._previous_doc["projects"]
+                    if isinstance(card, dict) and card.get("id")}
+        related = {}
+        for card in self.cards:
+            if not isinstance(card, dict) or not card.get("id"):
+                continue
+            card_id = card["id"]
+            before = previous.get(card_id)
+            if card_id != primary_id and before == card:
+                continue
+            graph = card.get("action_graph")
+            if isinstance(graph, dict) and graph != (before or {}).get("action_graph"):
+                old_graph = read_card_graph(before or {}, allow_empty_graph=True)
+                self._revise_records(old_graph["nodes"], graph["nodes"])
+                self._revise_records(old_graph["edges"], graph["edges"])
+            card.update(revision=_revision(before) + 1, updated_at=now)
+            if card_id != primary_id:
+                related[card_id] = _changes(before, card)
+        return related
+
+    @staticmethod
+    def _revise_records(previous: List[Dict[str, Any]], records: List[Dict[str, Any]],
+                        now: Optional[str] = None) -> Dict[str, Any]:
+        old_by_id = {record["id"]: record for record in previous if record.get("id")}
+        changes = {}
+        for record in records:
+            if not (record_id := record.get("id")):
+                continue
+            before = old_by_id.get(record_id)
+            changed = _changes(before, record)
+            revision = _revision(before)
+            if changed or before is None:
+                revision += 1
+            if revision:
+                record["revision"] = revision
+            else:
+                record.pop("revision", None)
+            if changed:
+                changes[record_id] = changed
+                if now is not None:
+                    record["updated_at"] = now
+        return changes

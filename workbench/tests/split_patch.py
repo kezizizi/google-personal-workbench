@@ -12,7 +12,7 @@ from unittest.mock import DEFAULT, MagicMock, patch
 
 from config import SERVER_MODULES
 
-SPLIT_MODULES = SERVER_MODULES
+SPLIT_MODULES = (*SERVER_MODULES, "store")
 
 
 def split_modules():

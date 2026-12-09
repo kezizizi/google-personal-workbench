@@ -173,6 +173,8 @@ class Batch1Tests(unittest.TestCase):
             path = Path(tmp)
             profile = path / "USER_PROFILE.md"
             profile.write_text("PROFILE_SENTINEL", encoding="utf-8")
+            projects = path / "ACTIVE_PROJECTS.json"
+            projects.write_text(json.dumps({"projects": [project]}), encoding="utf-8")
             routing = path / "routing.json"
             routing.write_text(json.dumps({"_roles": {"mixed": "混合规则", "ignored": "无关规则",
                                                      "single": "单助手规则", "disabled": "禁用规则"},
@@ -182,9 +184,9 @@ class Batch1Tests(unittest.TestCase):
                                            "ignored": {"agent": "Cursor", "instruction": "CURSOR_SENTINEL"},
                                            "disabled": {"agent": "Codex", "instruction": "DISABLED_SENTINEL"}}),
                                encoding="utf-8")
-            with patch_server_multiple(USER_PROFILE_MD=profile,
+            with patch_server_multiple(USER_PROFILE_MD=profile, PROJECTS_JSON=projects,
                                 load_local_skills=lambda: [{"name": "unrelated", "description": "oceanography"}],
-                                load_all_attachments=lambda: []), patch("store.Store.get_card_context", return_value=project), \
+                                load_all_attachments=lambda: []), \
                  patch.object(onboarding, "ROUTING", routing), \
                  patch.object(mcp_bindings, "binding_status", return_value=[
                      {"agent": "Claude", "installed": True}
@@ -253,9 +255,9 @@ class Batch1Tests(unittest.TestCase):
             f"一、核心目标\n- {normalized_step}\n"
             "二、必要背景与资料\n- 工作区 C:/workspace\n- 原件 D:/资料/notes.md"
         )
-        with patch_server_multiple(load_local_skills=lambda: [],
+        with patch("store.Store.get_card_workspace", return_value=project), \
+             patch_server_multiple(load_local_skills=lambda: [],
                             load_all_attachments=lambda: [attachment], dispatch_mcp_installed=lambda _: False), \
-             patch("store.Store.get_card_context", return_value=project), \
              patch_server("call_llm_with_meta") as model:
             args = {"project_id": "P-PATH", "agents": ["Codex"], "online": True, "channel": "local_cli",
                     "selected_node_ids": ["N1"]}

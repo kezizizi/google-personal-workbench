@@ -15,7 +15,7 @@ import urllib.parse
 from typing import Any, Dict, Optional
 
 from config import LOGGER
-from store import Actor, InvalidInput, Store, StoreError
+from store import Actor, InvalidInput, Store, StoreError, default_store
 
 _STORE_LOCK = threading.Lock()
 
@@ -28,7 +28,7 @@ def store_runtime(http_server) -> Store:
     with _STORE_LOCK:
         existing = getattr(http_server, "store", None)
         if not isinstance(existing, Store):
-            existing = Store()
+            existing = default_store()
             try:
                 http_server.store = existing
             except Exception:

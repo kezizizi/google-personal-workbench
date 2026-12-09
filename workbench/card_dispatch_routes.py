@@ -31,8 +31,7 @@ from storage import (
 from agent_catalog import canonical_agent_name
 import onboarding
 from dispatch_routes import _dispatch_runtime
-from store import NotFound
-from store_routes import store_runtime
+from store import default_store
 
 
 def normalize_dispatch_channel(value: Any) -> str:
@@ -90,9 +89,8 @@ class CardDispatchRoutes:
         objective = body.get("objective") or ""
         blocked_skill_names = {n.lower() for n in channel_blocked_skills(channel)}
 
-        try:
-            project = store_runtime(getattr(self, "server", None)).get_card_context(str(pid or ""))
-        except NotFound:
+        project = default_store().get_card_workspace(pid)
+        if not project:
             self.send_json(404, {"error": f"Project not found: {pid}"})
             return
 
