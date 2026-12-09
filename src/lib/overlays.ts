@@ -1,9 +1,9 @@
 type Definition = { title: string; kind: "sheet" | "dialog"; wide?: boolean; requires?: "overview" };
 
-/** 浮层只剩两类：随手打开的侧边面板（简报、助手），以及短表单与确认对话框。其余内容都是固定区域里的页面。 */
+/** 浮层只剩两类：随手打开的面板（简报侧栏、命令面板），以及短表单与确认对话框。其余内容都是固定区域里的页面。 */
 const definitions = {
   brief: { title: "每日简报", kind: "sheet" },
-  assistant: { title: "AI 助手", kind: "sheet" },
+  palette: { title: "命令面板", kind: "dialog", wide: true },
   create: { title: "新建事务", kind: "dialog", requires: "overview" },
   category: { title: "管理分类", kind: "dialog", requires: "overview" },
   setup: { title: "开始使用个人工作台", kind: "dialog", wide: true },

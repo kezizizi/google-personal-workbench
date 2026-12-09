@@ -12,7 +12,13 @@ from config import (
 from storage import atomic_write_json, load_json
 
 
+GOOGLE_CREDENTIAL = "google:bundle"
+
+
 def save_step(step, body):
+    if step == "model-sources":
+        from model_sources import save_sources
+        return save_sources(body)
     from onboarding import (
         AI,
         DEMO_WORKSPACE,
@@ -33,6 +39,15 @@ def save_step(step, body):
         update_settings,
     )
 
+    if step == "remove-google-credential":
+        # 只由用户在设置页确认后调用；旧版保存的 Google 授权已不再被使用（#63），这里只删这一个条目。
+        from onboarding import credential_names
+
+        with LOCK:
+            removed = GOOGLE_CREDENTIAL in credential_names()
+            if removed:
+                save_credential(GOOGLE_CREDENTIAL, "")
+        return {"removed": removed}
     if step == "brief":
         mode = body.get("mode")
         time_value = str(body.get("time") or "").strip()

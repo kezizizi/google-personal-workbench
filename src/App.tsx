@@ -12,7 +12,6 @@ import { Board } from "@/components/Board";
 import { CalendarWeek } from "@/components/CalendarWeek";
 import { DragOverlay, useBoardDrag } from "@/components/BoardDrag";
 import { CardWorkspace } from "@/components/CardWorkspace";
-import { SessionBoard } from "@/components/Sessions";
 import { DispatchDesk } from "@/components/DispatchDesk";
 import { InboxQueue } from "@/components/InboxQueue";
 import { ImportPanel } from "@/components/ImportPanel";
@@ -47,7 +46,7 @@ function PageHeader({ title, back, children, openTool }: { title?: string; back?
         {children}
         <span className="flex items-center gap-0.5">
           <Tooltip label="每日简报"><Button variant="ghost" size="icon" aria-label="每日简报" aria-haspopup="dialog" onClick={() => openTool("brief")}><BookOpen className="size-4" /></Button></Tooltip>
-          <Tooltip label="AI 助手"><Button variant="ghost" size="icon" aria-label="AI 助手" aria-haspopup="dialog" onClick={() => openTool("assistant")}><Sparkles className="size-4" /></Button></Tooltip>
+          <Tooltip label="命令面板 (Ctrl+K)"><Button variant="ghost" size="icon" aria-label="命令面板" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={() => openTool("palette")}><Sparkles className="size-4" /></Button></Tooltip>
         </span>
       </div>
     </div>
@@ -56,7 +55,7 @@ function PageHeader({ title, back, children, openTool }: { title?: string; back?
 
 export function App() {
   const data = useWorkbench();
-  const { overview, setup, sessions, refresh, refreshDispatch } = data;
+  const { overview, setup, refresh, refreshDispatch } = data;
   const [route, setRoute] = useState(() => parseRoute(location.hash));
   const [overlay, setOverlay] = useState<Overlay>();
   const [candidateMessage, setCandidateMessage] = useState("");
@@ -82,6 +81,15 @@ export function App() {
     window.addEventListener("hashchange", navigate);
     return () => window.removeEventListener("hashchange", navigate);
   }, []);
+  useEffect(() => { // 全局快捷键：任何页面 Ctrl/⌘+K 唤出或收起命令面板
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      setOverlay(current => current === "palette" ? undefined : "palette");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   useEffect(() => {
     if (!setup || setupSeen || cardId || setup.settings.complete || overlay || !overview) return;
     setSetupSeen(true);
@@ -93,7 +101,7 @@ export function App() {
   }
   function go(hash: string) { setOverlay(undefined); location.hash = hash; }
   function openCard(id: string, dispatch = false) { go(routeHash({ region: "board", cardId: id, dispatch })); }
-  function openDesk(id = "", sessionId = "") { go(routeHash({ region: "dispatch", cardId: id, sessionId })); }
+  function openDesk(id = "", runId = "") { go(routeHash({ region: "dispatch", cardId: id, runId })); }
   async function changed() { await refresh(); close(); }
   function openCreate(tab: "card" | "schedule" = "card") { setCreateTab(tab); setOverlay("create"); }
   function pinCard(id: string) {
@@ -152,6 +160,7 @@ export function App() {
     if (cardId) return card ? <CardWorkspace key={card.id} card={card} overview={overview} openDesk={openDesk}
       selectedAssistantKeys={setup?.settings.tools} dispatchFirst={route.region === "board" && route.dispatch}
       calendarRevision={data.calendarRevision}
+      dispatchRevision={data.dispatchRevision}
       openCalendarEntry={entryId => { setLocatedSource(entryId); go(routeHash({ region: "calendar" })); }}
       refresh={refresh} refreshDispatch={refreshDispatch} close={() => go("#/")} pinned={pins.includes(card.id)}
       pinDisabled={pins.length >= 3 || closedStates.includes(card.status)}
@@ -199,12 +208,8 @@ export function App() {
         </section>
       </div>;
       case "dispatch": return <div className="grid gap-5">
-        <DispatchDesk projects={overview.projects} sessions={sessions}
-          agents={overview.agent_catalog.filter(agent => agent.settings_key && setup?.settings.tools?.includes(agent.settings_key))}
-          cardId={route.cardId || ""} sessionId={route.sessionId || ""} open={openDesk} openCard={openCard} reload={refreshDispatch} />
-        {data.liveError && <Notice error>{data.liveError}</Notice>}
-        <SessionBoard sessions={sessions} projects={overview.projects} agents={overview.agent_catalog} live={data.live}
-          open={openCard} openSession={session => openDesk(session.project_id || "", session.session_id)} reload={refreshDispatch} />
+        <DispatchDesk projects={overview.projects} cardId={route.cardId || ""} runId={route.runId || ""}
+          open={openDesk} openCard={openCard} />
       </div>;
       case "settings": return <div className="grid max-w-narrow gap-4">
         <section className="surface-panel min-w-0" aria-label="设置">
@@ -244,6 +249,6 @@ export function App() {
     <WorkbenchOverlays overlay={overlay} close={close} overview={overview} setup={setup}
       createTab={createTab} category={category} refresh={refresh}
       changed={changed}
-      openCard={openCard} openCreate={openCreate} setCategory={setCategory} />
+      openCard={openCard} openCreate={openCreate} setCategory={setCategory} view={route.region} cardId={cardId} />
   </div>;
 }

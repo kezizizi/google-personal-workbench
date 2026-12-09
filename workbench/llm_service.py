@@ -55,12 +55,8 @@ from llm_protocol import (
     tools_rejected,
 )
 from dispatch_prompt import (
-    build_fallback_dispatch_prompt,
     build_scoped_dispatch_context,
-    dispatch_mcp_installed,
     dispatch_skill_lines,
-    dispatch_writeback,
-    orca_coordination_prompt,
     prefilter_skills,
 )
 import workbench_runtime
@@ -121,6 +117,10 @@ def effective_model_label() -> str:
     from onboarding import credential_names, model_key_optional, settings
 
     preferences = settings()
+    from model_sources import selected, SUBSCRIPTIONS
+    source = selected(preferences, conversation=True)
+    if source != "api":
+        return SUBSCRIPTIONS[source][1] if source in SUBSCRIPTIONS else ""
     provider = str(preferences.get("builtin_provider") or preferences.get("provider") or "").strip()
     model = str(preferences.get("builtin_model") or "").strip()
     if provider and model and (TEST_MODE or provider in credential_names()
@@ -372,6 +372,8 @@ def call_llm_with_meta(
     tools=None,
     single_attempt=False,
     no_reasoning=False,
+    source=None,
+    callback=None,
 ) -> Tuple[bool, str, str]:
     """Call the configured model. Tool turns and capability errors use ModelReply."""
     global _last_llm_status
@@ -385,8 +387,15 @@ def call_llm_with_meta(
     if no_reasoning:
         options["no_reasoning"] = True
     try:
-        ok, output, label = _route_llm(prompt_text, timeout, prefer_model, target,
-                                      single_attempt=single_attempt, **options)
+        from model_sources import selected, subscription_reply
+        from onboarding import settings
+        source = selected(settings()) if source is None else source
+        if source == "api":
+            ok, output, label = _route_llm(prompt_text, timeout, prefer_model, target,
+                                          single_attempt=single_attempt, **options)
+        else:
+            target["provider"] = source
+            ok, output, label = subscription_reply(source, prompt_text, timeout, messages=messages, callback=callback)
     except (OSError, ValueError):
         ok, output, label = False, "无法读取模型配置或凭据，请检查设置", ""
     checkpoint()
@@ -400,9 +409,36 @@ def call_llm_with_meta(
     return ok, output, label
 
 
+_SCRIPT_LOCK = threading.Lock()
+_SCRIPT: Dict[str, Any] = {"path": "", "replies": []}
+
+
+def _scripted_reply():
+    """假模型夹具（只在测试模式生效）：环境变量 WORKBENCH_FAKE_MODEL_SCRIPT 指向一个 JSON 文件，
+    内容是按顺序给出的回复列表，每项是 {"text": ...} 或 {"tool_calls": [{"name", "arguments"}]}。
+    用完后返回固定文字。浏览器验收和助手测试靠它验证“写操作只产生提议”，从不调用真实模型。"""
+    path = os.environ.get("WORKBENCH_FAKE_MODEL_SCRIPT", "")
+    if not path:
+        return None
+    with _SCRIPT_LOCK:
+        if _SCRIPT["path"] != path:
+            _SCRIPT.update(path=path, replies=list(json.loads(Path(path).read_text(encoding="utf-8"))), count=0)
+        if not _SCRIPT["replies"]:
+            return True, "（假模型脚本已用完）", "假模型 · fixture"
+        reply = _SCRIPT["replies"].pop(0)
+        _SCRIPT["count"] += 1
+    if "tool_calls" in reply:
+        calls = [{"id": f"fake-{_SCRIPT['count']}-{index}", "type": "function",
+                  "function": {"name": call["name"], "arguments": json.dumps(call.get("arguments") or {}, ensure_ascii=False)}}
+                 for index, call in enumerate(reply["tool_calls"])]
+        return True, ModelReply("", message={"role": "assistant", "content": None, "tool_calls": calls}), "假模型 · fixture"
+    return True, str(reply.get("text") or ""), "假模型 · fixture"
+
+
 def _route_llm(prompt_text, timeout, prefer_model, target, *, single_attempt=False, **options):
     if TEST_MODE:
-        return False, "使用隔离实例的本地模板", ""
+        scripted = _scripted_reply()
+        return scripted if scripted is not None else (False, "使用隔离实例的本地模板", "")
     from onboarding import credential_names, generate_for_provider, model_key_optional, settings
     preferences = settings()
     chosen = preferences.get("builtin_provider") or preferences.get("provider")

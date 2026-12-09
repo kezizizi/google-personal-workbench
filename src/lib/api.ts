@@ -1,12 +1,13 @@
 import type { CalendarEntry, CalendarWrite } from "./calendarWeek";
-import type { Adapters, GoogleImportReport, Overview, Session, Setup, WechatSessionRow } from "./model";
+import type { Adapters, Overview, Setup, WechatSessionRow } from "./model";
 import type { DetectedAgent, InstallResult } from "./setup";
 import type {
-  AiSettings, Analysis, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
-  Coordination, DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
-  ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, McpBindingRow, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
-  ProjectUpdate, Report, Runs, ScheduleValues, SessionRequest,
-  SettingsResult, Snapshot, SwitchPreview, SwitchResult, Turn,
+  AgentEvent, AgentRun, RunStart,
+  AiSettings, Analysis, PaletteContext, AssistantProposal, ProposalAction, ProposalResult, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
+  DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
+  ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
+  ProjectUpdate, Report, Runs, ScheduleValues,
+  SettingsResult, Snapshot, SwitchPreview, SwitchResult,
   UpdateResult,
 } from "./apiTypes";
 
@@ -73,7 +74,6 @@ const openSocket = (path: string) => new WebSocket(`${location.protocol === "htt
 const assistantAccounts = "/api/assistant-accounts";
 const endpointProfiles = "/api/endpoint-profiles";
 const dispatchSend = "/api/dispatch/send";
-const sessionPath = (id: string, action: string) => `/api/sessions/${encodeURIComponent(id)}/${action}`;
 
 export const api = {
   calendarEntries: (signal?: AbortSignal) => apiGet<{ items: CalendarEntry[] }>("/api/store/calendar-entries", signal),
@@ -89,13 +89,13 @@ export const api = {
     apiPost<{ item: CalendarEntry | null }>("/api/store/calendar-entries", { ...body, actor: { kind: "user", source: "ui" } }),
   overview: (signal?: AbortSignal) => apiGet<Overview>("/api/overview", signal),
   setup: (signal?: AbortSignal) => apiGet<Setup>("/api/setup", signal),
-  retryGoogleImport: () => apiPost<GoogleImportReport>("/api/settings/google-import"),
-  sessions: (signal?: AbortSignal) => apiGet<{ sessions: Session[] }>("/api/sessions?include_closed=1", signal),
   saveProject: (body: ProjectUpdate, signal?: AbortSignal) => apiPost<{ id: string }>("/api/projects/upsert", body, signal),
   refreshBrief: (signal?: AbortSignal) => apiPost<Pick<Overview, "human_brief" | "brief_generation"> & ApiResult & { skipped?: string }>("/api/brief/refresh", undefined, signal),
   chatHistory: (signal?: AbortSignal) => apiGet<ChatHistory>("/api/llm/chat/history", signal),
   memory: (signal?: AbortSignal) => apiGet<{ content: string }>("/api/memory", signal),
-  chat: (body: { message: string }, signal?: AbortSignal) => apiPost<{ ok: boolean; mode: string; reply: string; error?: string; fallback_reason?: string }>("/api/llm/chat", body, signal),
+  chat: (body: { message: string; context?: PaletteContext }, signal?: AbortSignal) => apiPost<{ ok: boolean; mode: string; reply: string; error?: string; fallback_reason?: string; proposals: AssistantProposal[] }>("/api/llm/chat", body, signal),
+  inboxProposals: (body: { action: "apply" | "dismiss" | "defer"; items?: ProposalAction[] }, signal?: AbortSignal) =>
+    apiPost<{ results: ProposalResult[] }>("/api/inbox/proposals", body, signal),
   saveMemory: (body: { content?: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/memory", body, signal),
   clearChat: (signal?: AbortSignal) => apiPost<ApiResult>("/api/llm/chat/clear", undefined, signal),
   wechatRuns: (signal?: AbortSignal) => apiGet<Runs>("/api/wechat/collect/status?limit=10", signal),
@@ -123,14 +123,11 @@ export const api = {
   installWechatCollector: (signal?: AbortSignal) => apiPost<InstallResult>("/api/setup/install-wechat-collector", undefined, signal),
   saveCredential: (body: { provider: string; key: string; builtin_model: string; custom_api: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/setup/credential", body, signal),
   checkUpdate: (body?: { stage?: boolean }, signal?: AbortSignal) => apiPost<UpdateResult>("/api/update", body, signal),
-  mcpBindings: (signal?: AbortSignal) => apiGet<{ server?: { name: string; command?: string }; bindings?: McpBindingRow[]; unsupported?: string[]; prompt?: string }>("/api/mcp/bindings", signal),
-  saveMcpBinding: (body: { agent: string; enabled: boolean }, signal?: AbortSignal) => apiPost<{ binding: McpBindingRow }>("/api/mcp/bindings", body, signal),
   legacyReport: (signal?: AbortSignal) => apiGet<Report>("/api/migration/legacy", signal),
   migrateLegacy: (body: { dry_run: boolean }, signal?: AbortSignal) => apiPost<Report>("/api/migration/legacy", body, signal),
   dispatchAdapters: (signal?: AbortSignal) => apiGet<Adapters>("/api/dispatch/adapters", signal),
   orcaOptions: (signal?: AbortSignal) => apiGet<OrcaOptions>("/api/dispatch/orca/options", signal),
-  generateDispatch: (body: DispatchScope & { online: boolean; selected_skills: string[] }, signal?: AbortSignal) => apiPost<GeneratedDispatch>("/api/llm/generate-prompt", body, signal),
-  createSession: (body: SessionRequest, signal?: AbortSignal) => apiPost<Session>("/api/sessions", body, signal),
+  generateDispatch: (body: DispatchScope & { online: boolean; selected_skills: string[]; draft_criteria?: boolean }, signal?: AbortSignal) => apiPost<GeneratedDispatch>("/api/llm/generate-prompt", body, signal),
   linkAttachments: (body: { project_id: string; files: LocalFile[] }, signal?: AbortSignal) => apiPost<ApiResult>("/api/attachments/link-local", body, signal),
   pickFolder: (signal?: AbortSignal) => apiPost<ApiResult & { path?: string }>("/api/system/pick-folder", undefined, signal),
   openPath: (body: { path: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/system/open-path", body, signal),
@@ -139,6 +136,9 @@ export const api = {
   uploadAttachment: (body: { project_id: string; filename: string; content_base64: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/attachments/upload", body, signal),
   completeSetup: (signal?: AbortSignal) => apiPost<ApiResult>("/api/setup/complete", undefined, signal),
   saveAi: (body: AiSettings, signal?: AbortSignal) => apiPost<SettingsResult>("/api/setup/ai", body, signal),
+  saveModelSources: (body: Required<Pick<Setup["settings"], "conversation_model_source" | "background_model_source">>) =>
+    apiPost<SettingsResult>("/api/setup/model-sources", body),
+  removeGoogleCredential: () => apiPost<{ ok: boolean; removed: boolean }>("/api/setup/remove-google-credential", {}),
   saveScheduleMode: () => apiPost<SettingsResult>("/api/setup/schedule", {}),
 
   wechatArchive: (path: string, signal?: AbortSignal) =>
@@ -149,6 +149,10 @@ export const api = {
     apiGet<{ items: DispatchRecord[] }>(`/api/dispatch/history?${new URLSearchParams(filters)}`, signal),
   dispatchStatus: (filters: { project_id: string; dispatch_id: string }) =>
     apiGet<DispatchStatus>(`/api/dispatch/status?${new URLSearchParams(filters)}`),
+  endOrcaDispatch: (body: { project_id: string; dispatch_id: string }) =>
+    apiPost<{ state: string }>("/api/dispatch/orca/end", body),
+  answerOrcaDispatch: (body: { project_id: string; dispatch_id: string; text: string }) =>
+    apiPost<{ id: string }>("/api/dispatch/orca/answer", body),
   assistantStatus: (query: string) => apiGet<Record<string, AssistantStatus>>(`${assistantAccounts}?${query}`),
   loginAssistantAccount: (body: { action: "login"; agent: string; account: string; label: string }) => apiPost(assistantAccounts, body),
   saveAssistantAccount: (body: { action: "save"; agent: string; label: string }) => apiPost(assistantAccounts, body),
@@ -166,19 +170,12 @@ export const api = {
   saveBriefSettings: (body: { mode: string; time: string }) => apiPost<SettingsResult>("/api/setup/brief", body),
   sendOrcaDispatch: (body: DispatchRequest & { orca_worktree: string; orca_focus: boolean; model?: string; effort?: string }) =>
     apiPost<{ agent: string; orca_launch: OrcaLaunch }>(dispatchSend, body),
-  closeSession: (id: string) => apiPost(sessionPath(id, "close")),
-  cancelSession: (id: string) => apiPost(sessionPath(id, "cancel")),
-  continueSession: (id: string, body: { prompt: string }) => apiPost(sessionPath(id, "continue"), body),
-  retryCoordination: (id: string, body: { task_number?: number }) => apiPost<Coordination>(sessionPath(id, "coordination/retry"), body),
-  createContinuation: (id: string, body: { prompt: string; agent: string; model: string; effort: string;
-    confirmed?: boolean; turn_index?: number; history?: string }) =>
-    apiPost<{ confirmation_required?: boolean; session?: Session; created?: boolean }>(sessionPath(id, "continuation"), body),
-  approveCoordination: (id: string, body: { instructions: Record<string, string> }) =>
-    apiPost<Coordination>(sessionPath(id, "coordination/approve"), body),
-  replanCoordination: (id: string) => apiPost<Coordination>(sessionPath(id, "coordination/replan")),
-  conversation: (id: string) => apiGet<{ turns: Turn[] }>(sessionPath(id, "conversation")),
-  coordination: (id: string) => apiGet<Coordination>(sessionPath(id, "coordination")),
-  handoffSession: (id: string, body: { agent: string; summary: string }) =>
-    apiPost<Session>(sessionPath(id, "handoff"), body),
+  runs: (signal?: AbortSignal) => apiGet<{ runs: AgentRun[] }>("/api/runs", signal),
+  runEvents: (runId: string, after = 0, signal?: AbortSignal) =>
+    apiGet<{ events: AgentEvent[] }>(`/api/runs/events?run_id=${encodeURIComponent(runId)}&after=${after}`, signal),
+  startRun: (body: RunStart) => apiPost<{ run: AgentRun }>("/api/runs", { action: "start", ...body }),
+  interruptRun: (runId: string) => apiPost<{ run: AgentRun }>("/api/runs", { action: "interrupt", run_id: runId }),
+  messageRun: (runId: string, text: string) => apiPost<{ run: AgentRun }>("/api/runs", { action: "message", run_id: runId, text }),
+  resumeRun: (runId: string, text = "") => apiPost<{ run: AgentRun }>("/api/runs", { action: "resume", run_id: runId, text }),
   eventsSocket: () => openSocket("/ws/events"),
 };

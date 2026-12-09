@@ -20,9 +20,11 @@ HANDLED_STATES = ("applied", "ignored", "historical")
 CANDIDATE_ACTIONS = ("confirm", "ignore", "restore")
 
 # 条目类型：(id, 中文名)。新增类型时在这里登记并在 `_items_of` 里补一个分支。
-ITEM_TYPES = (("candidate", "候选卡"), ("verification", "待核验"))
+ITEM_TYPES = (("candidate", "候选卡"), ("verification", "待核验"), ("proposal", "未答复提议"))
 VERIFICATION_ACTIONS = ("confirm", "return")
 VERIFICATION_HANDLED = ("confirmed", "returned")
+PROPOSAL_ACTIONS = ("apply", "dismiss", "defer")
+PROPOSAL_HANDLED = ("applied", "dismissed")
 
 
 def _candidate_items(store: Store, state: str) -> List[Dict[str, Any]]:
@@ -51,11 +53,23 @@ def _verification_items(store: Store, state: str) -> List[Dict[str, Any]]:
     return items
 
 
+def _proposal_items(store: Store, state: str) -> List[Dict[str, Any]]:
+    """收件箱里的提议：面板里已答复的不算；只有关闭面板时没答复的（where=inbox）才在这里等用户处理。"""
+    if state == "pending":
+        rows = store.list_proposals(state="pending", where="inbox")
+    else:
+        rows = [row for row in store.list_proposals() if row["state"] in PROPOSAL_HANDLED]
+    return [{"type": "proposal", "id": row["id"], "state": row["state"], "title": row["summary"],
+             "source": "命令面板", "proposal": row} for row in reversed(rows)]
+
+
 def _items_of(store: Store, item_type: str, state: str) -> List[Dict[str, Any]]:
     if item_type == "candidate":
         return _candidate_items(store, state)
     if item_type == "verification":
         return _verification_items(store, state)
+    if item_type == "proposal":
+        return _proposal_items(store, state)
     return []
 
 
@@ -77,6 +91,8 @@ def _pending_of(store: Store, item_type: str) -> int:
         return sum(row["state"] == "pending" for row in store.list_candidates())
     if item_type == "verification":
         return len(store.list_verifications(state="pending"))
+    if item_type == "proposal":
+        return len(store.list_proposals(state="pending", where="inbox"))
     return 0
 
 
@@ -151,4 +167,45 @@ def apply_verifications(store: Store, action: str, items: Any) -> List[Dict[str,
                 results.append({"id": verification_id, "ok": True, "verification": verification})
         except StoreError as exc:
             results.append({"id": verification_id, "ok": False, "error": str(exc), "code": exc.code})
+    return results
+
+
+def apply_proposals(store: Store, action: str, items: Any, runner: Any = None) -> List[Dict[str, Any]]:
+    """对助手提议应用、不要或转入收件箱；每条各自处理，逐条返回结果。
+
+    apply 可带 `arguments`（用户修改后的参数）；执行失败的提议保持待答复并带原因。
+    runner 是取内置执行器的无参函数，派单提议应用时才会用到。
+    defer 是命令面板关闭时调用：不带 items 表示把面板里所有没答复的提议转入收件箱。
+    """
+    if action not in PROPOSAL_ACTIONS:
+        raise InvalidInput("操作必须是 apply、dismiss 或 defer")
+    if action == "defer":
+        ids = [item.get("id") for item in items or [] if isinstance(item, dict) and isinstance(item.get("id"), str)]
+        return [{"ok": True, "moved": store.defer_proposals(ids or None)}]
+    if not isinstance(items, list) or not items or len(items) > MAX_BATCH:
+        raise InvalidInput(f"items 必须是 1 到 {MAX_BATCH} 条")
+    from assistant_chat import apply_proposal  # 延后导入：助手模块依赖较重
+    from workbench_tools import validate, get as get_tool, ToolError
+
+    results: List[Dict[str, Any]] = []
+    for item in items:
+        proposal_id = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(proposal_id, str) or not proposal_id:
+            raise InvalidInput("每条都需要提议 id")
+        expected, arguments = item.get("expected_revision"), item.get("arguments")
+        try:
+            if action == "dismiss":
+                results.append({"id": proposal_id, "ok": True, "proposal": store.dismiss_proposal(proposal_id, expected)})
+                continue
+            if arguments is not None:
+                tool = get_tool(store.get_proposal(proposal_id)["tool"])
+                try:
+                    validate(tool.schema, arguments)
+                except ToolError as exc:
+                    raise InvalidInput(str(exc)) from exc
+            proposal = apply_proposal(proposal_id, expected, arguments, runner)
+            ok = proposal["state"] == "applied"
+            results.append({"id": proposal_id, "ok": ok, "proposal": proposal, **({} if ok else {"error": proposal["error"]})})
+        except StoreError as exc:
+            results.append({"id": proposal_id, "ok": False, "error": str(exc), "code": exc.code})
     return results

@@ -153,6 +153,8 @@ def check_viewport(playwright, name, size, shots):
         page.get_by_role("navigation", name="工作台区域").get_by_role("link", name="设置").click()
         settings = page.get_by_role("region", name="设置")
         expect(settings.get_by_text("未安装微信采集工具")).to_be_visible()
+        settings.get_by_role("tab", name="模型", exact=True).click()
+        expect(settings.get_by_role("region", name="助手账号与额度")).to_be_visible()
         settings.get_by_role("tab", name="AI 与分工").click()
         expect(settings.get_by_role("button", name="检测本机助手")).to_be_visible()
         expect(settings.get_by_role("checkbox", name="Codex", exact=True).first).to_have_attribute("data-state", "checked")

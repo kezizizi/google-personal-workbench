@@ -29,7 +29,6 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import card_verification
 import store_backup
-import google_cutover
 import store_migration
 import workbench_runtime
 from action_graph import (
@@ -52,7 +51,7 @@ from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK
 from local_schedules import CompoundStateWriteError, _write_state_steps, normalize_local_schedule
 from store_db import DB_NAME, Change, Database, StoreDataError, forget, get_database
 
-ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate", "verification")
+ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate", "verification", "proposal", "dispatch")
 ACTOR_KINDS = ("user", "assistant", "candidate", "system")
 CARD_STATUSES = ("pending", "in_progress", "blocked", "needs_verification", "done", "archived", "deprecated")
 ENTRY_KINDS = {"event": "event", "todo": "task"}
@@ -381,6 +380,16 @@ def _candidate_view(raw: Dict[str, Any]) -> Dict[str, Any]:
     return view
 
 
+def _proposal_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": raw["id"], "state": str(raw.get("state") or "pending"), "where": str(raw.get("where") or "palette"),
+            "revision": _revision(raw), "tool": str(raw.get("tool") or ""),
+            "arguments": copy.deepcopy(raw.get("arguments") or {}), "summary": str(raw.get("summary") or ""),
+            "reason": str(raw.get("reason") or ""), "card_id": str(raw.get("card_id") or ""),
+            "card_name": str(raw.get("card_name") or ""), "context": copy.deepcopy(raw.get("context") or {}),
+            "error": str(raw.get("error") or ""), "created_at": str(raw.get("created_at") or ""),
+            "handled_at": str(raw.get("handled_at") or ""), "result": copy.deepcopy(raw.get("result") or {})}
+
+
 def _verification_view(raw: Dict[str, Any]) -> Dict[str, Any]:
     return {"id": raw["id"], "card_id": str(raw.get("card_id") or ""), "state": str(raw.get("state") or "pending"),
             "agent": str(raw.get("agent") or ""), "dispatch_id": str(raw.get("dispatch_id") or ""),
@@ -391,6 +400,16 @@ def _verification_view(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------- Store
+
+
+_RUN_PRIVATE = {"pending", "announced", "queued_text", "queued_resume", "queued_at"}
+
+
+def run_view(run: Dict[str, Any]) -> Dict[str, Any]:
+    """推送与接口里的运行视图：不含内部排队字段，只给出排队条数。"""
+    view = {key: value for key, value in run.items() if key not in _RUN_PRIVATE}
+    view["pending_count"] = len(run.get("pending") or [])
+    return view
 
 
 class Store:
@@ -415,14 +434,6 @@ class Store:
 
     def _bootstrap(self, database: Database) -> None:
         store_migration.prepare(database, self.state_dir, self.backup_root, self.clock())
-        google_cutover.prepare(database, self.clock())
-
-    def google_cutover(self) -> Optional[Dict[str, Any]]:
-        """v2 首次启动的 Google 切换状态（见 google_cutover.py）。"""
-        return self._db.meta(google_cutover.META_KEY)
-
-    def set_google_cutover(self, state: Dict[str, Any]) -> None:
-        self._db.set_meta(google_cutover.META_KEY, state)
 
     def _now(self) -> str:
         return self.clock().isoformat(timespec="seconds")
@@ -493,13 +504,14 @@ class Store:
         return float(self._db.meta("schedules_modified_at", 0.0))
 
     def _apply(self, projects, schedules, candidates, ledger_steps, build_entries, *, assign_revisions=True,
-               verifications=None) -> None:
+               verifications=None, proposals=None) -> None:
         database = self._db
         ledger_done = False
         try:
             with database.transaction():
                 changes = database.save_documents(projects=projects, schedules=schedules, candidates=candidates,
-                                                  verifications=verifications, assign_revisions=assign_revisions)
+                                                  verifications=verifications, proposals=proposals,
+                                                  assign_revisions=assign_revisions)
                 self._stamp(database, changes)
                 entries = build_entries(changes)
                 for entry in entries:
@@ -576,6 +588,13 @@ class Store:
         doc["projects"].append(card)
         doc["updated_at"] = now
         return card
+
+    def check_card(self, fields: Any) -> None:
+        """只校验一张新卡的字段，不写入；不合法抛 InvalidInput。"""
+        with STATE_LOCK:
+            doc = self._db.load_projects_doc()
+            if not self._clean_card_fields(fields, get_categories(doc)).get("name"):
+                raise InvalidInput("卡片名称不能为空")
 
     def create_card(self, fields: Any, actor: Actor) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         with STATE_LOCK:
@@ -868,7 +887,7 @@ class Store:
                 self.forget_deleted_category_name(clean["name"])
         return after, entry
 
-    # 被用户删除的分类名：Google 导入据此不再重建（ADR-0030）。
+    # 被用户删除的分类名：删除后再次创建同名分类时据此解除记录（ADR-0030）。
     _DELETED_NAMES_KEY = "deleted_category_names"
 
     def deleted_category_names(self) -> List[str]:
@@ -1157,6 +1176,11 @@ class Store:
                                  action={"create": "created", "update": "updated", "delete": "deleted"}[op],
                                  before=before, after=after, actor=actor)
         return after, entry
+
+    def check_calendar_entry(self, fields: Any) -> None:
+        """只校验一条新日程的字段（含重复规则与关联卡片），不写入；不合法抛 InvalidInput。"""
+        with STATE_LOCK:
+            self._new_entry(fields, self._categories(), self._now())
 
     def create_calendar_entry(self, fields: Any, actor: Actor):
         return self._write_entry(None, fields, None, actor, op="create")
@@ -1461,6 +1485,98 @@ class Store:
                         verifications=verifications)
         return after, entry
 
+    # ------------------------------------------------------------ 助手提议（ADR 0027）
+    #
+    # 内置助手调用写工具时不执行，只登记一条提议：写了什么、为什么、对哪张卡。用户在面板里应用、
+    # 修改后应用或不要；关闭面板时仍未答复的提议转入收件箱（where 从 palette 变 inbox）。
+    # 应用是 pending -> applying -> applied 的先占后做，双击只会执行一次。
+
+    def create_proposal(self, tool: str, arguments: Dict[str, Any], *, summary: str, reason: str = "",
+                        card_id: str = "", card_name: str = "", context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        actor = Actor(kind="assistant", name="内置助手", source="palette")
+        with STATE_LOCK:
+            proposals = self._db.load_proposals()
+            proposal_id = uuid.uuid4().hex
+            record = {"id": proposal_id, "state": "pending", "where": "palette", "revision": 1, "tool": tool,
+                      "arguments": copy.deepcopy(arguments), "summary": summary, "reason": reason,
+                      "card_id": card_id, "card_name": card_name, "context": copy.deepcopy(context or {}),
+                      "error": "", "created_at": self._now(), "handled_at": ""}
+            proposals[proposal_id] = record
+            entry = self._entry(entity="proposal", record_id=proposal_id, card_id=card_id or None, action="proposed",
+                                before=None, after=None, actor=actor, extra={"tool": tool, "summary": summary})
+            self._apply(None, None, None, (), lambda changes: [entry], assign_revisions=False, proposals=proposals)
+        return _proposal_view(record)
+
+    def list_proposals(self, *, state: Optional[str] = None, where: Optional[str] = None) -> List[Dict[str, Any]]:
+        rows = [_proposal_view(row) for row in self._db.load_proposals().values() if row.get("id")]
+        rows = [row for row in rows if (state is None or row["state"] == state) and (where is None or row["where"] == where)]
+        return sorted(rows, key=lambda row: row["created_at"])
+
+    def get_proposal(self, proposal_id: str) -> Dict[str, Any]:
+        found = self._db.load_proposals().get(proposal_id)
+        if found is None:
+            raise NotFound("提议不存在")
+        return _proposal_view(found)
+
+    def defer_proposals(self, proposal_ids: Optional[List[str]] = None) -> int:
+        """面板关闭：仍在面板里、没答复的提议转入收件箱。proposal_ids 为空表示全部。"""
+        with STATE_LOCK:
+            proposals = self._db.load_proposals()
+            moved = [row for row in proposals.values() if row.get("state") == "pending" and row.get("where") == "palette"
+                     and (not proposal_ids or row.get("id") in proposal_ids)]
+            for row in moved:
+                row.update(where="inbox", revision=_revision(row) + 1)
+            if moved:
+                self._apply(None, None, None, (), lambda changes: [], assign_revisions=False, proposals=proposals)
+        return len(moved)
+
+    def claim_proposal(self, proposal_id: str, expected_revision: Any) -> Dict[str, Any]:
+        """应用前先占住：只有处于待答复且 revision 对得上的提议能被占，占后别的请求拿不到。"""
+        with STATE_LOCK:
+            proposals = self._db.load_proposals()
+            target = proposals.get(proposal_id) if isinstance(proposals.get(proposal_id), dict) else None
+            _expect("proposal", proposal_id, expected_revision, target, _proposal_view)
+            if target.get("state") != "pending":
+                raise InvalidInput("提议已处理")
+            target.update(state="applying", revision=_revision(target) + 1)
+            self._apply(None, None, None, (), lambda changes: [], assign_revisions=False, proposals=proposals)
+            return _proposal_view(target)
+
+    def finish_proposal(self, proposal_id: str, *, applied: bool, error: str = "", arguments: Optional[Dict[str, Any]] = None,
+                        result: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """应用结束：成功记 applied 与卡片动态；失败退回 pending 并留下原因。"""
+        with STATE_LOCK:
+            proposals = self._db.load_proposals()
+            target = proposals[proposal_id]
+            target["revision"] = _revision(target) + 1
+            if arguments is not None:
+                target["arguments"] = copy.deepcopy(arguments)
+            entries: List[Dict[str, Any]] = []
+            if applied:
+                target.update(state="applied", error="", handled_at=self._now(), result=copy.deepcopy(result or {}))
+                entries.append(self._entry(
+                    entity="proposal", record_id=proposal_id, card_id=target.get("card_id") or None, action="applied",
+                    before=None, after=None, actor=Actor(source="palette"),
+                    extra={"tool": target.get("tool"), "summary": target.get("summary")}))
+            else:
+                target.update(state="pending", error=error)
+            self._apply(None, None, None, (), lambda changes: entries, assign_revisions=False, proposals=proposals)
+            return _proposal_view(target)
+
+    def dismiss_proposal(self, proposal_id: str, expected_revision: Any) -> Dict[str, Any]:
+        with STATE_LOCK:
+            proposals = self._db.load_proposals()
+            target = proposals.get(proposal_id) if isinstance(proposals.get(proposal_id), dict) else None
+            _expect("proposal", proposal_id, expected_revision, target, _proposal_view)
+            if target.get("state") != "pending":
+                raise InvalidInput("提议已处理")
+            target.update(state="dismissed", handled_at=self._now(), revision=_revision(target) + 1)
+            entry = self._entry(entity="proposal", record_id=proposal_id, card_id=target.get("card_id") or None,
+                                action="dismissed", before=None, after=None, actor=Actor(source="palette"),
+                                extra={"tool": target.get("tool"), "summary": target.get("summary")})
+            self._apply(None, None, None, (), lambda changes: [entry], assign_revisions=False, proposals=proposals)
+            return _proposal_view(target)
+
     # ------------------------------------------------------------ 迁移期模块的文档访问
     #
     # 日程与导入模块使用按文档形状读写的接口。它读写的是同一个 SQLite 数据库：写入经 `commit_documents`，与领域方法走同
@@ -1550,10 +1666,50 @@ class Store:
 
     # ------------------------------------------------------------ 卡片动态
 
+    def record_dispatch_event(self, card_id: str, dispatch_id: str, action: str, actor: Actor,
+                              extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """把派单里的一次事件（助手提问、结束派单等）记入卡片动态；不改任何业务数据。"""
+        with STATE_LOCK:
+            if self._db.load_card(card_id) is None:
+                raise NotFound("行动卡不存在")
+            entry = self._entry(entity="dispatch", record_id=dispatch_id, card_id=card_id, action=action,
+                                before=None, after=None, actor=actor, extra=extra)
+            self._apply(None, None, None, (), lambda changes: [entry], assign_revisions=False)
+        return entry
+
     def list_activity(self, *, card_id: Optional[str] = None, entity: Optional[str] = None,
                       entity_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
         """按时间倒序返回动态；可按卡片、实体类型或记录筛选。"""
         return self._db.list_activity(card_id=card_id, entity=entity, entity_id=entity_id, limit=limit)
+
+    # ------------------------------------------------------------ 内置执行器的运行与助手事件
+
+    def save_run(self, run: Dict[str, Any]) -> None:
+        self._db.save_run(run)
+        self.changes.publish({"type": "run_state", "run": run_view(run)})
+
+    def get_run(self, run_id: str) -> Dict[str, Any]:
+        run = self._db.load_run(run_id)
+        if run is None:
+            raise NotFound("运行不存在")
+        return run
+
+    def list_runs(self, *, card_id: Optional[str] = None, states=None) -> List[Dict[str, Any]]:
+        return self._db.list_runs(card_id=card_id, states=states)
+
+    def append_agent_event(self, run_id: str, event: Dict[str, Any]) -> Dict[str, Any]:
+        at = self._now()
+        seq = self._db.append_agent_event(run_id, at, event)
+        stored = {**event, "seq": seq, "at": at}
+        self.changes.publish({"type": "agent_event", "run_id": run_id, "event": stored})
+        return stored
+
+    def list_agent_events(self, run_id: str, *, after: int = 0) -> List[Dict[str, Any]]:
+        return self._db.list_agent_events(run_id, after=after)
+
+    def publish_run_notice(self, run: Dict[str, Any], notice: str) -> None:
+        """浏览器通知的触发点：派单结束或助手提问（notice = finished / question）。"""
+        self.changes.publish({"type": "run_notice", "notice": notice, "run": run_view(run)})
 
     # ------------------------------------------------------------ 卡片上下文与附件绑定
 

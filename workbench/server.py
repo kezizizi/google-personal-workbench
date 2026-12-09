@@ -76,7 +76,8 @@ from assistant_routes import AssistantRoutes  # noqa: E402
 from card_dispatch_routes import CardDispatchRoutes  # noqa: E402
 from attachment_routes import AttachmentRoutes  # noqa: E402
 from settings_routes import SettingsRoutes  # noqa: E402
-import google_cutover  # noqa: E402
+from tool_routes import ToolRoutes  # noqa: E402
+from run_routes import RUNNER_LOCK, RunRoutes, builtin_runner  # noqa: E402
 from store import default_store  # noqa: E402
 from store_db import StoreDataError  # noqa: E402
 from store_routes import COLLECTIONS as STORE_COLLECTIONS, StoreRoutes  # noqa: E402
@@ -148,17 +149,15 @@ Handler = Callable[[Any, urllib.parse.ParseResult, Optional[Dict[str, Any]]], No
 
 class PostRoute(NamedTuple):
     handler: Handler
-    # early：在安装路由与测试实例白名单之前分发（会话/波次、账号、端点）。
+    # early：在安装路由与测试实例白名单之前分发（账号、端点）。
     # installation：安装与设置路由，请求体上限为 MAX_SETTINGS_BODY_BYTES，且不受测试实例白名单约束。
     stage: str = ""
     # 隔离测试实例是否放行：True / False，或按请求体判断的函数。
     test_allowed: Any = False
     # 状态写入路由：StateWriteError、读写失败与输入错误统一映射为 503/500/400。
     state_write: bool = False
-
-
-def _dispatch_rest(h, parsed, body):
-    DispatchRoutes.handle_dispatch_rest(h, parsed.path, body)
+    # 认证方式：空 = 网页防伪令牌（CSRF）；"grant" = 派单授权令牌（Authorization: Bearer），用于助手的工具调用。
+    auth: str = ""
 
 
 def _installation(h, parsed, body):
@@ -174,7 +173,8 @@ STREAM_PREFIX_ROUTES = (
 )
 
 GET_ROUTES: Dict[str, Handler] = {
-    "/api/sessions": lambda h, parsed, body: DispatchRoutes.handle_dispatch_rest(h, parsed.path),
+    "/api/runs": lambda h, parsed, body: RunRoutes.handle_runs(h, parsed),
+    "/api/runs/events": lambda h, parsed, body: RunRoutes.handle_runs(h, parsed),
     "/api/assistant-accounts": lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h),
     "/api/endpoint-profiles": lambda h, parsed, body: DispatchRoutes.handle_endpoint_profiles(h),
     "/api/setup": lambda h, parsed, body: SettingsRoutes.handle_setup_status(h),
@@ -194,8 +194,6 @@ GET_ROUTES: Dict[str, Handler] = {
     "/api/dispatch/history": lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_history(h, parsed),
     "/api/dispatch/adapters": lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_adapters(h),
     "/api/dispatch/orca/options": lambda h, parsed, body: CardDispatchRoutes.handle_orca_options(h),
-    "/api/mcp/config": lambda h, parsed, body: SettingsRoutes.handle_mcp_config(h),
-    "/api/mcp/bindings": lambda h, parsed, body: SettingsRoutes.handle_mcp_bindings(h),
     "/api/dispatch/status": lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_status(h, parsed),
 }
 
@@ -218,18 +216,16 @@ GET_ROUTES.update({
     "/api/store/backups": lambda h, parsed, body: StoreRoutes.handle_store_backups(h),
 })
 GET_PREFIX_ROUTES = (
-    ("/api/sessions/", lambda h, parsed, body: DispatchRoutes.handle_dispatch_rest(h, parsed.path)),
     ("/api/wechat/jobs/", lambda h, parsed, body: WechatRoutes.handle_wechat_job(h, parsed)),
 )
 
 POST_ROUTES: Dict[str, PostRoute] = {
-    "/api/sessions": PostRoute(_dispatch_rest, stage="early"),
+    "/api/runs": PostRoute(lambda h, parsed, body: RunRoutes.handle_runs(h, parsed, body), test_allowed=True),
     "/api/assistant-accounts": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h, body), stage="early"),
     "/api/endpoint-profiles": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_endpoint_profiles(h, body), stage="early"),
     "/api/update": PostRoute(_installation, stage="installation"),
-    "/api/settings/google-import": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_google_import(h),
-                                            test_allowed=True, state_write=True),
-    "/api/mcp/bindings": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_mcp_binding_update(h, body)),
+    "/api/tools/call": PostRoute(lambda h, parsed, body: ToolRoutes.handle_tool_call(h, body),
+                                 test_allowed=True, state_write=True, auth="grant"),
     "/api/migration/legacy": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_migration(h, body), test_allowed=True),
     "/api/attachments/upload": PostRoute(lambda h, parsed, body: AttachmentRoutes.handle_attachment_upload(h, body),
                                          test_allowed=True, state_write=True),
@@ -249,6 +245,8 @@ POST_ROUTES: Dict[str, PostRoute] = {
                                        test_allowed=True, state_write=True),
     "/api/inbox/verifications": PostRoute(lambda h, parsed, body: InboxRoutes.handle_inbox_verifications(h, body),
                                           test_allowed=True, state_write=True),
+    "/api/inbox/proposals": PostRoute(lambda h, parsed, body: InboxRoutes.handle_inbox_proposals(h, body),
+                                      test_allowed=True, state_write=True),
     # 本地预览允许直接生成提示词（不发外部消息）。
     "/api/llm/generate-prompt": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_generate_prompt(h, body),
                                           test_allowed=True),
@@ -259,6 +257,10 @@ POST_ROUTES: Dict[str, PostRoute] = {
     "/api/llm/parse-text-proposals": PostRoute(lambda h, parsed, body: WechatRoutes.handle_parse_text_proposals(h, body),
                                                test_allowed=True),
     "/api/dispatch/send": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_send(h, body)),
+    "/api/dispatch/orca/end": PostRoute(
+        lambda h, parsed, body: CardDispatchRoutes.handle_orca_dispatch_end(h, body), test_allowed=True, state_write=True),
+    "/api/dispatch/orca/answer": PostRoute(
+        lambda h, parsed, body: CardDispatchRoutes.handle_orca_dispatch_answer(h, body), test_allowed=True, state_write=True),
     "/api/brief/refresh": PostRoute(lambda h, parsed, body: AssistantRoutes.handle_brief_refresh(h, body), test_allowed=True),
     "/api/system/pick-folder": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_system_pick_folder(h)),
     "/api/system/pick-files": PostRoute(lambda h, parsed, body: SettingsRoutes.handle_system_pick_files(h)),
@@ -280,7 +282,6 @@ POST_ROUTES.update({
                                     test_allowed=True, state_write=True),
 })
 POST_PREFIX_ROUTES = (
-    ("/api/sessions/", PostRoute(_dispatch_rest, stage="early")),
     ("/api/setup/", PostRoute(_installation, stage="installation")),
 )
 
@@ -300,7 +301,7 @@ def route_test_allowed(route: Optional[PostRoute], body: Dict[str, Any]) -> bool
 
 
 class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRoutes,
-                       CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, StoreRoutes, InboxRoutes,
+                       CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, StoreRoutes, InboxRoutes, ToolRoutes, RunRoutes,
                        BaseHTTPRequestHandler):
     def handle_overview(self) -> None:
         try:
@@ -319,8 +320,29 @@ class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRo
             self.send_header(name, value)
         super().end_headers()
 
+    def discard_unread_body(self) -> None:
+        """Drain a rejected POST's body so closing the socket doesn't RST the client before it reads the reply."""
+        if self.command != "POST" or getattr(self, "_body_consumed", False):
+            return
+        self._body_consumed = True
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or not lengths[0].strip().isdigit():
+            return
+        remaining = int(lengths[0])
+        if remaining > MAX_JSON_BODY_BYTES:
+            return
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
+
     def send_json(self, status: int, payload: Any) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.discard_unread_body()
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -332,6 +354,7 @@ class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRo
             LOGGER.debug("Client disconnected during send_json: %s", self.path)
 
     def read_body_json(self, max_bytes: int = MAX_JSON_BODY_BYTES) -> Dict[str, Any]:
+        self._body_consumed = True
         lengths = self.headers.get_all("Content-Length", [])
         if "Transfer-Encoding" in self.headers or len(lengths) != 1:
             raise ValueError("Expected one Content-Length and no Transfer-Encoding")
@@ -426,12 +449,18 @@ class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRo
         if self.headers.get_content_type() != "application/json":
             self.send_json(415, {"error": "Expected application/json."})
             return
-        token = self.headers.get("X-CSRF-Token", "")
-        if not secrets.compare_digest(token.encode("latin-1"), CSRF_TOKEN.encode("ascii")):
-            self.send_json(403, {"error": "Invalid CSRF token."})
-            return
         parsed = urllib.parse.urlparse(self.path)
         route = find_route(POST_ROUTES, POST_PREFIX_ROUTES, parsed.path)
+        if route is not None and route.auth == "grant":
+            # 助手的工具调用不带网页防伪令牌，改凭派单授权令牌；令牌在处理函数里校验。
+            if not self.headers.get("Authorization", "").lower().startswith("bearer "):
+                self.send_json(401, {"ok": False, "code": "invalid_grant", "error": "缺少派单授权令牌"})
+                return
+        else:
+            token = self.headers.get("X-CSRF-Token", "")
+            if not secrets.compare_digest(token.encode("latin-1"), CSRF_TOKEN.encode("ascii")):
+                self.send_json(403, {"error": "Invalid CSRF token."})
+                return
         installation_route = route is not None and route.stage == "installation"
         try:
             body = self.read_body_json(MAX_SETTINGS_BODY_BYTES if installation_route else MAX_JSON_BODY_BYTES)
@@ -510,6 +539,12 @@ class WorkbenchServer(ThreadingHTTPServer):
                 runtime = getattr(self, "dispatch_runtime", None)
             if runtime is not None:
                 runtime.shutdown()
+            with RUNNER_LOCK:
+                runner = getattr(self, "builtin_runner", None)
+            if runner is not None:
+                runner.shutdown()
+            from model_sources import shutdown as shutdown_model_sources
+            shutdown_model_sources()
 
     def shutdown(self):
         super().shutdown()
@@ -527,6 +562,10 @@ def main() -> None:
         import workbench_mcp
 
         raise SystemExit(workbench_mcp.main())
+    if "--tool" in sys.argv:
+        import workbench_tool
+
+        raise SystemExit(workbench_tool.main(sys.argv[sys.argv.index("--tool") + 1:]))
     host = "127.0.0.1"
     try:
         store = default_store()  # 首次启动在这里迁移旧数据；失败则拒绝启动，旧文件原样保留
@@ -565,7 +604,10 @@ def main() -> None:
         except (OSError, StoreDataError):
             LOGGER.exception("Could not migrate legacy local schedules")
         store.start_daily_backups()
-        google_cutover.start_pending_import(store, DATA_DIR)  # 后台一次性只读导入；失败只记录，不影响启动
+        try:
+            builtin_runner(server)  # 启动时就把上次遗留的“运行中”标为已中断，并结束残留的助手进程
+        except Exception:  # noqa: BLE001 - 内置执行器不可用不应阻止工作台启动
+            LOGGER.exception("Built-in Runner could not start")
         proxy_used = None if TEST_MODE else ensure_proxy_env()
         msg = (
             f"Personal Workbench running at http://{host}:{PORT}/ "

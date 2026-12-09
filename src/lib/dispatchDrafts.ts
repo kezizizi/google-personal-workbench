@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { DispatchEvidence } from "./apiTypes";
 
 type AgentOptions = { model?: string; effort?: string };
 type DispatchRequest = { fingerprint: string; key: string };
@@ -11,15 +12,15 @@ export type DispatchDraft = {
   objective: string;
   prompt: string;
   generatedPrompt?: string;
+  evidence?: DispatchEvidence;
   promptScope: string;
   promptMeta: string;
   manualSkills: string[];
   matchedSkills: string[];
   planPreference: boolean;
   onlinePreference?: boolean;
-  assignments: Record<string, string>;
   lead: string;
-  isolate: boolean;
+  isolate?: boolean;
   notice: string;
   selected: string[];
   dispatchRequest?: DispatchRequest;
@@ -28,8 +29,8 @@ export type DispatchDraft = {
 type Snapshot = DispatchDraft & { controller?: AbortController; error?: string };
 const defaults: DispatchDraft = {
   recipients: [], options: {}, channel: "local_cli", objective: "", prompt: "", promptScope: "",
-  promptMeta: "", manualSkills: [], matchedSkills: [], planPreference: false, assignments: {},
-  lead: "", isolate: true, notice: "", selected: [],
+  promptMeta: "", manualSkills: [], matchedSkills: [], planPreference: false,
+  lead: "", notice: "", selected: [],
 };
 const drafts = new Map<string, Snapshot>();
 const listeners = new Set<() => void>();

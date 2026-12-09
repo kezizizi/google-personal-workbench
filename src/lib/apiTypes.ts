@@ -31,7 +31,11 @@ export type AttachmentCandidate = {
   size_bytes: number | null; bound_cards: string[]; exists: boolean;
 };
 
-export type GeneratedDispatch = { prompt: string; matched_skills: string[]; model_used?: string; notice?: string; assignments?: Record<string, string> };
+export type DispatchEvidence = { brief?: Record<string, unknown>; validation?: Record<string, string>; generated_prompt?: string };
+export type GeneratedDispatch =
+  | { missing: ("goal" | "completion_criteria")[]; completion_criteria_draft?: string; notice?: string }
+  | { prompt: string; matched_skills: string[]; model_used?: string; notice?: string; assignments?: Record<string, string>;
+      brief: Record<string, unknown>; validation: Record<string, string> };
 
 export type OrcaOptions = { worktrees: { selector: string; name: string; path: string; branch: string }[]; agents: string[] };
 
@@ -43,7 +47,11 @@ export interface DispatchRecord {
   channel: string;
   group_name?: string;
   agents?: string[];
+  recommended_agents?: string[];
+  generated_prompt?: string;
   final_prompt?: string;
+  validation?: Record<string, string>;
+  outcome?: { state?: string; last_summary?: string; error?: string };
   user_edited?: boolean;
 }
 
@@ -89,7 +97,17 @@ export type Verification = {
 };
 export type VerificationItem = { type: "verification"; id: string; state: string; title: string; source: string;
   verification: Verification; card: { id: string; name: string; status: string } | null };
-export type InboxItem = CandidateItem | VerificationItem;
+/** 命令面板里助手的提议（ADR 0027）：应用才执行；关闭面板时没答复的转入收件箱。 */
+export type AssistantProposal = {
+  id: string; state: "pending" | "applied" | "dismissed"; where: "palette" | "inbox"; revision: number; tool: string;
+  arguments: Record<string, unknown>; summary: string; reason: string; card_id: string; card_name: string;
+  error: string; created_at: string; handled_at: string;
+};
+export type ProposalItem = { type: "proposal"; id: string; state: string; title: string; source: string; proposal: AssistantProposal };
+export type ProposalAction = { id: string; expected_revision: number; arguments?: Record<string, unknown> };
+export type ProposalResult = { id: string; ok: boolean; error?: string; proposal?: AssistantProposal };
+export type PaletteContext = { view?: string; card_id?: string; calendar_range?: { start: string; end: string }; inbox_selection?: string[] };
+export type InboxItem = CandidateItem | VerificationItem | ProposalItem;
 export type VerificationAction = { id: string; expected_revision: number; reason?: string };
 export type VerificationResult = { id: string; ok: boolean; error?: string; verification?: Verification };
 /** 卡片动态：一次变更是谁、因为什么、从哪来。额外字段（候选、待核验、会话）随条目带回。 */
@@ -97,6 +115,7 @@ export type ActivityEntry = {
   id: string; at: string; card_id: string | null; entity: string; entity_id: string; action: string; revision: number | null;
   actor: { kind: "user" | "assistant" | "candidate" | "system"; name: string; dispatch_id: string; candidate_id: string; source: string };
   changes: Record<string, { before: unknown; after: unknown }>;
+  question?: string; answer?: string; instruction?: string; state?: string;
   summary?: string; reason?: string; agent?: string; session_id?: string; verification_id?: string; confirmed_by?: string;
   candidate_id?: string; candidate_source?: string; landing?: string; category_name?: string; entries_deleted?: number; moved?: boolean;
 };
@@ -149,16 +168,8 @@ export type Collection = { md_path?: string; total_messages?: number; watermark_
 
 export type Job<T> = { job_id: string; state: "running" | "finished"; archive?: string; elapsed_seconds: number; progress?: Progress; result?: T };
 
-export type Turn = { turn: number; prompt: string; reply: string; prompt_author?: string; updates?: string[] };
-
-export type CoordinationTask = { number: number; agent: string; task: string; state: string; session_id?: string; instruction?: string };
-
-export type Coordination = { state: string; summary?: string; error?: string; plan_summary?: string;
-  plan?: CoordinationTask[]; tasks: CoordinationTask[] };
-
 export type Report = Record<string, unknown>;
 
-export type McpBindingRow = { agent: string; format: string; path: string; available: boolean; installed: boolean; note?: string; changed?: boolean };
 
 
 
@@ -187,14 +198,37 @@ export type ScheduleValues = { kind: "event" | "task"; name: string; category: s
 export type DispatchScope = { project_id: string; project_name: string; category: string; workspace_dir: string;
   agents: string[]; lead_agent: string; channel: "local_cli" | "orca"; objective: string;
   selected_node_ids: string[]; plan_mode: boolean };
-export type DispatchRequest = DispatchScope & { client_key: string; prompt: string; selected_node_texts: (string | undefined)[];
+export type DispatchRequest = DispatchScope & DispatchEvidence & { client_key: string; prompt: string; selected_node_texts: (string | undefined)[];
   selected_skills: string[]; generated_prompt: string };
-export type SessionRequest = { project_id: string; workspace_dir?: string; agent: string; node_ids: string[]; prompt: string;
-  mode: "headless" | "pty"; conversation: boolean; plan_mode: boolean; model?: string; effort?: string;
-  request_id?: string; isolate_worktree?: boolean; assignments?: { task: string; agent: string; model?: string; effort?: string }[] };
-
 export type SettingsResult = Report & ApiResult & { warning?: string; message?: string };
 export type AiSettings = ReturnType<typeof aiSetupPayload>;
 export type MessageSettings = { wechat?: boolean; schedule_mode?: string; interval_hours?: number;
   fixed_times?: string[]; rules?: WechatRule[]; sources?: { groups: boolean; private: boolean };
   session_rules?: Record<string, string> };
+
+/** 内置执行器的一次运行与它的助手事件（ADR 0022）。 */
+export type RunState = "queued" | "running" | "done" | "failed" | "interrupted";
+export type AgentRun = {
+  id: string; agent: string; card_id: string; step_ids: string[]; workspace_dir: string; plan_mode: boolean;
+  state: RunState; native_session_id: string; turn_index: number; pending_count: number; awaiting_answer: boolean;
+  error: string; model: string; effort: string; prompt: string; created_at: string; updated_at: string; finished_at: string | null;
+  /** 多助手派单（ADR 0022）：lead 主导、assignment 是主导启动的分工，同一派单共用 dispatch_id（= 主导运行的编号）。 */
+  role?: "solo" | "lead" | "assignment"; team?: string[]; dispatch_id?: string; parent_run_id?: string;
+  instruction?: string; conclusion?: string;
+  /** 同目录排队（#56）：state 为 queued 时 queue_position 是位次（1 = 下一个开始）、queue_holder 是占用目录的派单；
+   *  isolated 为真时运行在隔离工作区（origin_dir 是原目录）；restart_interrupted 表示工作台重启时被中断，可一键恢复。 */
+  queue_position?: number; queue_holder?: string; isolated?: boolean; origin_dir?: string; restart_interrupted?: boolean;
+};
+export type AgentEventKind = "user_message" | "session" | "turn_started" | "thinking" | "message" | "tool_call"
+  | "tool_result" | "file_change" | "test" | "question" | "turn_ended" | "error" | "assignment_started" | "assignment_ended" | "assignments_stopped" | "queued";
+export type AgentEvent = {
+  seq: number; at: string; kind: AgentEventKind; turn?: number; text?: string; tool?: string; summary?: string;
+  paths?: string[]; action?: string; command?: string; ok?: boolean; interrupted?: boolean; prompt?: boolean;
+  queued?: boolean; call_id?: string; run_id?: string; run_ids?: string[];
+  /** 分工事件（出现在主导的时间线里）：哪个助手、分工指令、相关步骤、结束状态。 */
+  agent?: string; instruction?: string; step_ids?: string[]; state?: RunState;
+};
+export type RunStart = { agent: string; card_id: string; workspace_dir: string; prompt: string; step_ids: string[];
+  plan_mode: boolean; model?: string; effort?: string; isolate?: boolean;
+  /** 多助手派单：全部成员与主导（必须同时给出，主导是 agents 之一）。 */
+  agents?: string[]; lead_agent?: string };

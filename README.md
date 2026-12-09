@@ -25,7 +25,7 @@ Cards, calendar entries, candidates and card activity live in `<Data Dir>/workbe
 
 ### Upgrading from v1
 
-The first start of v2 migrates the old JSON files into the database (the originals move to `backups/legacy-<timestamp>/`), then runs a one-time, read-only import of Google Calendar and Tasks in the background if an authorization was saved before the upgrade. Nothing is ever written to Google, a missing authorization or a failed import never blocks startup, and Settings → Legacy Migration shows the latest report and can re-run the import. The importer is removed in the release after v2.0.
+The first start of v2 migrates the old JSON files into the database (the originals move to `backups/legacy-<timestamp>/`). v2.0 once imported Google Calendar and Tasks one time; since v2.1 the workbench contains no Google code. A Google authorization saved earlier stays in the credential store, is no longer used, and can be removed with the "Remove saved Google authorization" button in Settings → Legacy Migration.
 
 ## Docs
 

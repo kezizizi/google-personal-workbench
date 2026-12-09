@@ -1,4 +1,4 @@
-"""Backend contracts for model/effort, session close, summaries, and schedule."""
+"""Backend contracts for model/effort options and schedule."""
 
 from __future__ import annotations
 
@@ -65,99 +65,6 @@ class CatalogOptionTests(unittest.TestCase):
         )
         self.assertIn("--model", with_flags)
         self.assertIn("model_reasoning_effort=medium", with_flags)
-
-
-class SessionCloseTests(unittest.TestCase):
-    def setUp(self):
-        from session_manager import SessionManager
-
-        temporary = temp_directory()
-        self.root = temporary.__enter__()
-        self.addCleanup(temporary.__exit__, None, None, None)
-        self.workspace = self.root / "workspace"
-        self.workspace.mkdir()
-        self.manager = SessionManager(self.root, allow_test_processes=True)
-        self.addCleanup(self.manager.shutdown)
-
-    def test_summary_strips_ansi_box_drawing_and_repeated_hints(self):
-        from session_manager import _clean_summary
-
-        raw = (
-            "\x1b[32m任务完成\x1b[0m\r\n"
-            "╭──────────────────────────╮\r\n"
-            "│ 已完成文件核对           │\r\n"
-            "╰──────────────────────────╯\r\n"
-            "\r\n\r\n"
-            "esc to interrupt\r\n"
-            "esc to interrupt\r\n"
-            "? for shortcuts\r\n"
-            "? for shortcuts\r\n"
-            "下一步：提交审核\r\n"
-        )
-        summary = _clean_summary(raw)
-        self.assertIn("任务完成", summary)
-        self.assertIn("已完成文件核对", summary)
-        self.assertIn("下一步：提交审核", summary)
-        self.assertNotIn("╭", summary)
-        self.assertNotIn("\x1b", summary)
-        self.assertEqual(summary.count("esc to interrupt"), 0)
-        self.assertEqual(summary.count("? for shortcuts"), 0)
-
-
-    def start_http_server(self):
-        from server import WorkbenchHandler, WorkbenchServer
-        from split_patch import patch_server
-
-        httpd = WorkbenchServer(("127.0.0.1", 0), WorkbenchHandler)
-        httpd.dispatch_runtime = self.manager
-        for name, value in (("PORT", httpd.server_port), ("TEST_MODE", False)):
-            patcher = patch_server(name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        thread.start()
-
-        def cleanup():
-            httpd.shutdown()
-            httpd.server_close()
-            thread.join(2)
-
-        self.addCleanup(cleanup)
-        return httpd
-
-    def test_http_close_and_model_validation(self):
-        from server import CSRF_TOKEN
-
-        httpd = self.start_http_server()
-
-        def request(method, path, body=None):
-            conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
-            try:
-                headers = {"X-CSRF-Token": CSRF_TOKEN, "Content-Type": "application/json"}
-                conn.request(method, path, json.dumps(body) if body is not None else None, headers)
-                with conn.getresponse() as response:
-                    return response.status, json.loads(response.read())
-            finally:
-                conn.close()
-
-        status, payload = request("POST", "/api/sessions", {
-            "agent": "Codex", "workspace_dir": str(self.workspace), "model": "gpt-6.2-sol",
-        })
-        self.assertEqual(status, 400, payload)
-        self.assertEqual(payload["code"], "invalid_request")
-
-        session = self.manager.start_session(
-            "Example", self.workspace, argv=[PYTHON, "-u", "-c", "import time; time.sleep(60)"],
-        )
-        session_id = session["session_id"]
-        status, closed = request("POST", f"/api/sessions/{session_id}/close", {})
-        self.assertEqual(status, 200, closed)
-        self.assertEqual(closed["state"], "closed")
-        status, listing = request("GET", "/api/sessions")
-        self.assertEqual(status, 200)
-        self.assertNotIn(session_id, [row["session_id"] for row in listing["sessions"]])
-        status, listing = request("GET", "/api/sessions?include_closed=1")
-        self.assertIn(session_id, [row["session_id"] for row in listing["sessions"]])
 
 
 class WechatScheduleTests(unittest.TestCase):

@@ -733,7 +733,7 @@ def status():
             "model_label": effective_model_label(),
             "time_zone": getattr(effective_time_zone(preferences), "key", None),
             "roles": ROLES, "preset": PRESET, "routing": routing,
-            "keys": [key for key in credentials if key != "google:bundle"], "wechat_available": bool(discover_wechat()),
+            "keys": list(credentials), "wechat_available": bool(discover_wechat()),
             "wechat_filters": wechat_filter_config(),
             "wechat_schedule": wechat_schedule_config(),
             "wechat_last_schedule": preferences.get("wechat_last_schedule"),

@@ -1,4 +1,4 @@
-"""安装与设置、健康检查、迁移、MCP 绑定与系统对话框的 HTTP 处理。"""
+"""安装与设置、健康检查、迁移与系统对话框的 HTTP 处理。"""
 
 from __future__ import annotations
 
@@ -19,15 +19,6 @@ from config import (
     WORKBENCH_MODE,
     reload_runtime_configs,
 )
-from workbench_mcp import mcp_client_config
-from mcp_bindings import (
-    SERVER_NAME,
-    agent_prompt,
-    binding_status,
-    server_payload,
-    set_binding,
-    unsupported_agents,
-)
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog
 from config_migration import migrate_legacy
 from onboarding import (
@@ -38,20 +29,13 @@ from onboarding import (
     save_step,
     status as onboarding_status,
 )
-from google_cutover import bindings_of
-from google_import import last_google_import, run_saved_google_import
-from store import default_store
 
 
 class SettingsRoutes:
     """WorkbenchHandler 的路由处理方法：只做参数解析与响应。"""
 
     def handle_setup_status(self) -> None:
-        self.send_json(200, {**onboarding_status(), "google_import": last_google_import(DATA_DIR)})
-
-    def handle_google_import(self) -> None:
-        store = default_store()
-        self.send_json(200, run_saved_google_import(store, DATA_DIR, legacy_bindings=bindings_of(store)))
+        self.send_json(200, onboarding_status())
 
     def handle_health(self) -> None:
         self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "profile": RUNTIME_PROFILE,
@@ -68,33 +52,6 @@ class SettingsRoutes:
                 report = migrate_legacy(DATA_DIR, APP_DIR, dry_run=False)
                 reload_runtime_configs()
             self.send_json(200, report)
-
-    def handle_mcp_config(self) -> None:
-        self.send_json(200, {"ok": True, **mcp_client_config()})
-
-    def handle_mcp_bindings(self) -> None:
-        try:
-            server = {"name": SERVER_NAME, **server_payload()}
-            bindings = binding_status()
-            unsupported = unsupported_agents()
-            prompt = agent_prompt()
-        except (OSError, ValueError) as exc:
-            self.send_json(400, {"error": str(exc)})
-            return
-        self.send_json(200, {"ok": True, "server": server, "bindings": bindings,
-                             "unsupported": unsupported, "prompt": prompt})
-
-    def handle_mcp_binding_update(self, body) -> None:
-        enabled = body.get("enabled")
-        if not isinstance(enabled, bool):
-            self.send_json(400, {"error": "enabled 必须是 true 或 false。"})
-            return
-        try:
-            binding = set_binding(str(body.get("agent") or ""), enabled)
-        except (OSError, ValueError) as exc:
-            self.send_json(400, {"error": str(exc)})
-            return
-        self.send_json(200, {"ok": True, "binding": binding})
 
     def handle_installation_request(self, path: str, body: Dict[str, Any]) -> None:
         try:

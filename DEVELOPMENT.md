@@ -60,7 +60,7 @@
 | `03_daily_briefs/` | 每日简报 |
 | `04_handoff/` | 外部 Agent 结果归档 |
 | `05_dispatch_logs/` | `dispatch_history.jsonl` 与按月的派单日志 |
-| `runtime/` | `sessions/`、`coordinations/`、`wechat-collect/`、`dispatches/`、`assistant-accounts.json`、`endpoint-profiles.json`、`brief-generation.lock` |
+| `runtime/` | `wechat-collect/`、`dispatches/`、`assistant-accounts.json`、`endpoint-profiles.json`、`brief-generation.lock` |
 
 模板见 `config/*.example.json`；示例卡片见 `1_state/ACTIVE_PROJECTS.sample.json`（旧版 JSON 形状，放进 `01_state/` 后首次启动会被迁入数据库）。配置加载、校验与迁移只在 `workbench/config.py`（缺文件时按 `DEFAULTS` 生成等价空配置，不报错）。
 
@@ -81,7 +81,7 @@
 | :--- | :--- |
 | `GET_ROUTES` / `STREAM_ROUTES` | 精确路径 → 处理函数；`/api/events/stream` 是 SSE |
 | `POST_ROUTES` | 精确路径 → `PostRoute(handler, stage, test_allowed, state_write)` |
-| `GET_PREFIX_ROUTES` / `POST_PREFIX_ROUTES` / `STREAM_PREFIX_ROUTES` | 前缀族：`/api/sessions/`、`/api/wechat/jobs/`、`/api/setup/`、`/ws/` |
+| `GET_PREFIX_ROUTES` / `POST_PREFIX_ROUTES` / `STREAM_PREFIX_ROUTES` | 前缀族：`/api/wechat/jobs/`、`/api/setup/`、`/ws/` |
 
 `PostRoute.stage` 有三种：空串（普通路由，受隔离测试白名单约束）、`early`（在测试白名单之前分发：会话/波次、账号、端点档案）、`installation`（安装与设置，请求体上限 64 KiB）。`test_allowed` 决定隔离测试实例是否放行，`state_write` 决定状态写入异常统一映射为 503/500/400。请求处理方法是各 `*_routes.py` 里的 mixin 方法，`WorkbenchHandler` 把它们组合起来。
 
@@ -100,10 +100,11 @@
 | 导入 | `import_sources.py` | 候选卡登记与重复合并（粘贴/微信分析共用） |
 | 收件箱 | `inbox.py`、`inbox_routes.py`、`candidate_landing.py` | 条目类型登记与队列（`ITEM_TYPES`，本期只有候选卡）、批量确认/忽略、落地默认值与预选建议；落地本身是 `Store.confirm_candidate` |
 | 附件 | `attachments.py` | 原路径零拷贝登记与挂卡台账 |
-| 一次性导入 | `google_cutover.py`、`google_import.py`、`google_oauth.py` | 首次启动：捕获旧绑定、清理遗留字段、后台只读导入日历和任务 |
 | 微信 | `wechat_collect_runtime.py`、`wechat_jobs.py`、`wechat_pipeline.py`、`wechat_archive.py`、`wechat_rules.py`、`wechat_collect_query.py`、`wechat_diagnostics.py`、`collect_deadline.py` | 采集轮次与阶段、任务回执、归档、分析、会话规则 |
-| 派单 | `dispatch_routes.py`、`session_manager.py`、`session_process.py`、`session_process_identity.py`、`process_tree.py`、`execution_directory.py`、`dispatch_coordination.py`、`dispatch_history.py`、`dispatch_prompt.py`、`dispatch_adapters.py`、`orca_dispatch.py`、`ws_protocol.py`、`workbench_mcp.py` | 无界面会话、卡内编排、进程树、Orca 派单、MCP |
-| 助手 | `assistant_chat.py`、`llm_service.py`、`llm_protocol.py`、`assistant_accounts.py`、`endpoint_profiles.py`、`antigravity_credentials.py` | 内置助手会话与工具、LLM 统一入口、账号与端点档案 |
+| 工具 | `workbench_tools.py`（工具注册表与参数校验）、`dispatch_tools.py`（派单与内置助手共用的工具定义）、`dispatch_grants.py`（派单授权令牌与调用幂等账本）、`tool_routes.py`（`POST /api/tools/call`，凭 Bearer 令牌）、`workbench_tool_client.py` / `workbench_mcp.py` / `workbench_tool.py`（回环客户端、MCP 服务器、内部工具命令；不导入存储，工作台未运行时报错） |
+| 内置执行器 | `builtin_runner.py`（后台以结构化输出启动 Claude Code、Codex、Antigravity 和 DeepSeek Harness：隐藏窗口、临时 MCP 配置、中断/追加/恢复、计划模式、重启恢复、同目录排队与隔离工作区 `isolate`）、`agy_acp.py`（Antigravity ACP 握手与提示词输入）、`agent_events.py`（各助手逐行 JSON → 统一助手事件）、`run_routes.py`（`/api/runs`、`/api/runs/events`）；多助手派单由主导经 `start_assignment` / `read_assignments` 工具启动分工（`builtin_runner.start_assignment`，分工是同一派单里的另一次运行，上限 3、不可嵌套；ADR 0022）；事件与运行记录存在 Store 的 `agent_events`、`runs` 表，经 `/ws/events` 推送 `agent_event` / `run_state` / `run_notice` | 假助手夹具 `tests/fixtures/fake_assistant.py`；测试实例只在 `WORKBENCH_TEST_FAKE_ASSISTANT=1` 时使用它，绝不启动真实助手 |
+| 派单 | `dispatch_routes.py`（账号、端点与 `/ws/events` 推送）、`assistant_runtime.py`（账号与端点的切换，切换时停下受影响的运行）、`session_process_identity.py`、`process_tree.py`、`execution_directory.py`、`dispatch_history.py`、`dispatch_prompt.py`、`dispatch_adapters.py`、`orca_dispatch.py`、`ws_protocol.py`、`workbench_mcp.py` | 进程树、Orca 派单（含助手提问的回答）、MCP |
+| 助手 | `assistant_chat.py`、`assistant_skills.py`（一句话记录 `create_entry`/`create_card`、收件箱整理 `triage_inbox`/`inbox_batch`、解释 `explain_why`、检索 `search_workbench`；检索与整份读取都只经过采集范围内允许分析的微信会话）、`llm_service.py`、`llm_protocol.py`、`assistant_accounts.py`、`endpoint_profiles.py`、`antigravity_credentials.py` | 内置助手会话与工具（写工具只产生 `Store` 里的提议，`apply_proposal` 才执行）、LLM 统一入口（测试模式下可用 `WORKBENCH_FAKE_MODEL_SCRIPT` 指向脚本化假模型）、账号与端点档案 |
 | 设置/迁移 | `settings_routes.py`、`onboarding.py`、`onboarding_preferences.py`、`config_migration.py`、`migrate_private_model.py`、`agent_catalog.py` | 安装向导、偏好读写、旧配置迁移、助手目录 |
 | 系统 | `system_picker.py` | Windows 原生文件/文件夹选择器与资源管理器定位 |
 
@@ -124,7 +125,7 @@ ADR 0020：`store.py` 提供按领域设计的读写接口，底层是 Data Dir 
 - **一条写路径**：所有写入（领域方法、`Store.edit()` 工作副本的 `save_*`、卡片工作区命令）都在一个 SQLite 事务里完成：写数据、追加卡片动态、需要时执行账本类文件步骤，任一步失败整体回滚；提交后经 `ChangeFeed` 发布 `store_change` 事件，`/api/events/stream` 与 `/ws/events` 把它推给前端。领域方法自己管理 revision（改步骤不改卡片 revision）；`commit_documents`（迁移期模块用）把整份文档与库里现状比较，内容变了而 revision 没变的记录统一加一、各记一条动态。进程内写者仍先取 `STATE_LOCK`（候选卡先取 `IMPORT_CANDIDATE_LOCK`），再进入数据库事务；读不需要锁。数据库写入失败以 `CompoundStateWriteError`（`failed_step: "database"`）报告。
 - **候选一步落地**（ADR 0024，#49）：`Store.confirm_candidate(id, expected_revision, landing)` 在一个事务里完成“建日程 / 建行动卡 / 追加进展 + 附件挂到落地的卡或日程 + 候选置为已处理 + 卡片动态（写入者 `Actor(kind="candidate")`）+ `store_change`”，先校验后写，任何一步失败整体回滚、不发布事件；`ignore_candidate` / `restore_candidate` 是仅有的另外两个改变候选状态的入口（通用 `update` 不再接受 `state`，已处理的候选不能再编辑）。批量时每条候选各自一个事务。接口：`GET /api/inbox?type=&state=pending|handled`、`POST /api/inbox/candidates {action: confirm|ignore|restore, items}`。预选建议只来自卡片与日程（`candidate_landing.suggest_landing`），绝不自行落地。
 - **HTTP**：`GET /api/store/{cards,steps,relations,categories,calendar-entries,candidates}`（`?id=` 取单条，步骤与关系需 `card_id`；`calendar-entries?start=&end=`（YYYY-MM-DD，含开始、不含结束）取区间内的发生：数据库先按日期预筛，再按重复规则展开，重复发生带 `occurrence_id` / `occurrence_date`；`op=update` 单独提交 `fields.occurrence_completion={date, done}` 修改重复待办某天的完成状态）、`GET /api/store/activity`，`POST /api/store/<集合>`（`op`、`id`、`card_id`、`expected_revision`、`fields`、`actor`）。
-- **删除分类**（ADR 0030）：`Store.delete_category(id, expected_revision, actor, *, delete_entries=False)` 在单事务内把该分类下卡片的 `category` 置空（revision+1、卡片写一条 `category_deleted` 动态、发 `store_change`），日程默认同样置空；`delete_entries=True` 时日程整条删除（重复系列一起删，卡片 `linked_source` 指向它们的一并清除），卡片仍只转入未分类。没有“至少保留一个分类”或“分类仍被使用”的拒绝规则。`POST /api/store/categories` 的 `op=delete` 接受布尔 `delete_entries`；删除前统计用 `GET /api/store/categories?id=&usage=1`（返回 `usage: {cards, entries}`）。被删分类名记在 `meta.deleted_category_names`，`google_import` 遇到同名日历或任务列表整体跳过并写入报告警告；手动新建同名分类会把名字移出该列表。
+- **删除分类**（ADR 0030）：`Store.delete_category(id, expected_revision, actor, *, delete_entries=False)` 在单事务内把该分类下卡片的 `category` 置空（revision+1、卡片写一条 `category_deleted` 动态、发 `store_change`），日程默认同样置空；`delete_entries=True` 时日程整条删除（重复系列一起删，卡片 `linked_source` 指向它们的一并清除），卡片仍只转入未分类。没有“至少保留一个分类”或“分类仍被使用”的拒绝规则。`POST /api/store/categories` 的 `op=delete` 接受布尔 `delete_entries`；删除前统计用 `GET /api/store/categories?id=&usage=1`（返回 `usage: {cards, entries}`）。被删分类名记在 `meta.deleted_category_names`；手动新建同名分类会把名字移出该列表。
 - **首次启动迁移**（`store_migration.py`）：先把旧 `01_state/` 里的 `ACTIVE_PROJECTS.json`、`local_schedules.json`、`import_candidates.json`、`card_activity.jsonl` 读入并逐项校验，再在**单个事务**里建表、写入、核对数量与内容；旧的 `next_actions` / `blockers` 列表在迁移时并入步骤图。成功后把旧文件（含 `ACTIVE_PROJECTS.md`）移入 `backups/legacy-<时间戳>/`。任何一份损坏、结构不对或核对不一致，抛 `StoreDataError`：`server.py` 在绑定端口之前拒绝启动并打印原因，库文件不留痕迹，旧文件原样保留。事务已提交而移动中途失败时，迁移标记里的 SHA-256 保证下次启动只是接着移走（旧文件被改动过则拒绝启动，避免新旧数据分叉）。
 - **备份与恢复**（`store_backup.py`）：经 Runtime 调度器（`workbench_runtime.every`）每小时检查，当天没有就做一份每日备份（SQLite 备份接口，保留最近 14 份）；`POST /api/store/backups` 立即备份，`GET /api/store/backups` 列表，`POST /api/store/restore {"name"}` 校验备份、先留一份恢复前快照再整体替换，并推一条 `resync` 事件。
 - **导出**：`GET /api/store/export` 下载全部数据的 JSON，`GET /api/store/export-card?id=` 下载单张卡片的 Markdown。写入时不再生成 Markdown 副本。
@@ -134,7 +135,7 @@ ADR 0020：`store.py` 提供按领域设计的读写接口，底层是 Data Dir 
 
 ### 4.6 派单运行时
 
-无界面会话通过 `/api/sessions` 由 `SessionManager` 管理，元数据与进程日志保存在 `runtime/sessions/<id>/`。`DispatchCoordination` 管理卡内多助手编排，Orca 派单走 `/api/dispatch/send`。详见 [派单 API](docs/api-dispatch-v2.md)。
+派单只有两种方式（ADR 0022）：内置执行器经 `/api/runs`（单助手，或多助手时必须指定主导，其余成员的分工由主导经工具启动；主导进程退出或被中断时，同一派单里未结束的分工自动停止并在时间线记下原因），Orca 经 `/api/dispatch/send`（助手提问由用户在命令面板回答，`POST /api/dispatch/orca/answer`，助手经回写通道 `read_card` 的 `user_answers` 读取）。旧的无界面会话与卡内编排（`/api/sessions`、`SessionManager`、`DispatchCoordination`）已在 #73 删除。详见 [派单 API](docs/api-dispatch-v2.md)。
 
 ## 5. 前端结构
 
@@ -212,12 +213,18 @@ python workbench/tests/smoke_test.py
 | `server_split_config_test.py` | 拆分后各模块绑定同一套配置 |
 | `default_profile_test.py` / `public_config_test.py` / `private_profile_test.py` | 空 `Data Dir` 以 `public` 启动、模板可启动、旧 `private` 迁移 |
 | `react_entry_test.py` / `react_shell_browser_test.py` / 各 `*_browser_test.py` | 根路径只提供 React（缺构建时是提示页）与浏览器实测；需要 Playwright |
-| `orca_dispatch_test.py` | Orca 派单渠道 |
+| `orca_dispatch_test.py` | 假 Orca 回执、内部工具回写、手动结束、授权到期 |
 | `release_acceptance_test.py` | 发行包验收 |
 
 浏览器测试依赖已有的 Python Playwright（`python -m pip install playwright` 与 `python -m playwright install chromium`），不新增 npm 依赖。所有测试通过 HTTP/WS + 隔离 `Data Dir` 验证外部行为，不为内部函数补单测替代端到端。
 
 **API 冻结**：任何路由增删都会让 `api_routes_test.py` 变红，必须显式更新 `api_routes.snapshot` 才能通过。本仓库整改期间不允许改名或合并路由。
+
+### Orca 手动验收
+
+使用临时 `WORKBENCH_DATA_DIR` 和空闲的非默认 `WORKBENCH_PORT`。真实 Orca 启动需要生产模式，自动测试始终使用假回执。建一张带目标、完成标准和步骤的样例卡，在 Orca 模式用本地模板生成简报，然后发给主导助手。让主导助手用内部工具命令提交一条样例进展，再用 `end_dispatch` 提交结论。
+
+核对卡片动态和派单日志会显示结束与结论，进展出现在该卡的待核验条目里。再发一单，从派单日志手动结束，核对旧授权被拒绝。手动结束操作只影响工作台派单，Orca 会话由 Orca 管理。
 
 ## 8. 红线与坑点
 
@@ -243,21 +250,8 @@ python workbench\tests\release_acceptance_test.py .\dist\source.zip
 
 编译包用 `build_compiled_release.ps1 -Packager PyInstaller|Nuitka`。安装、升级、回滚、更新的用户侧说明见 [RELEASE_README.md](RELEASE_README.md)。
 
-## v2 首次启动的 Google 切换（#51）
+## 已移除的 Google 一次性导入（#63）
 
-接线在 `google_cutover.py`，状态在数据库 `meta` 的 `google_cutover`（`state`：`pending` 待自动导入 / `imported` / `failed` / `skipped` 无授权 / `not_applicable` 全新安装；`bindings` 旧绑定）。顺序固定：
+v2.0 曾一次性导入 Google 日历与任务；v2.1 起工作台不再含任何 Google 代码。升级前保存的 Google 授权凭据条目（`google:bundle`）留在凭据库里，已不再被使用，可在设置「旧数据迁移」页点击“移除已保存的 Google 授权”（需二次确认，只删除这一条凭据）。
 
-1. `Store` 打开数据库时先跑 `store_migration.prepare`（旧 JSON 迁入）。
-2. 紧接着 `google_cutover.prepare(database, now)`，在**同一个事务**里：用 `legacy_google_bindings` 从迁移后的记录捕获旧绑定（日程 `remote`、卡片 `linked_source` 的 `kind/container_id/item_id`）写进 meta，再清除遗留字段。meta 记号存在后不再执行，所以重复启动幂等；任何一步失败整体回滚，下次启动重来。已有 `legacy_migration` 记号而没有 `google_cutover` 的库（迁移后、切换前就退出）同样按此处理。
-3. `server.main` 在备份调度之后调用 `google_cutover.start_pending_import(store, DATA_DIR)`，经 Runtime 起后台线程执行 `run_pending_import`：只在 `state=pending` 时执行；没有已保存的授权（或测试实例）记为 `skipped` 并写日志；否则调用 `run_saved_google_import(..., legacy_bindings=<meta 里的绑定>)`，结果记为 `imported`（无错误）或 `failed`。任何异常都只记录，不抛到启动流程。自动导入只尝试一次，`failed` 与 `skipped` 都不会在下次启动自动重来。
-4. 设置页 `POST /api/settings/google-import` 随时可手动重试，传入 meta 里的绑定，去重依据不丢；`GET /api/setup`、`GET /api/settings` 返回上次报告（`google_import.json`）。
-
-**清理的字段**（清理前确认全仓库没有任何代码读取；不递增 `revision`、不写动态）：卡片 `drive_conflicts`、`attachment_bindings`；看板级 `deleted_projects`（存在 `meta.board` 里，没有单独的表）；`linked_source` 下的 `pending_fields`、`write_conflicts`、`write_error`、`last_synced_at`、`remote_completed`、`reopen_remote_pending`、`calendar_event_deleted`、`source_deleted`、`attachment_bindings`；日程的 `remote_primary`、`pending_push`、`remote_conflict`、`google_write`、`google_retryable`。`linked_source` 的身份与本地关联、日程的 `remote` 标识保留，去重用。
-
-测试：`workbench/tests/google_cutover_test.py`，夹具 `fixtures/legacy_google_data_dir`，用假的 Google 客户端，不连接 Google。
-
-独立入口为 `import_google(store, client, progress=None, *, legacy_bindings=None)`。客户端提供 `list_items(service, path, params=None)`，回调收到每个来源处理后的报告。导入使用 Store 的分类、日程与动态接口。重试从创建动态中的来源标识识别已导入的记录。OAuth 刷新向令牌端点提交授权请求，Calendar 和 Tasks 数据请求全部为 GET。
-
-复杂且无结束日期的系列从最早发生项展开，到导入日与系列开始日期中较晚的一天之后 366 天为止，报告注明截止日期。有结束的系列使用 Google 返回的全部发生项。Google Tasks API 未提供重复规则字段，任务按 API 返回的记录导入。
-
-设置页通过 `POST /api/settings/google-import` 重试，`GET /api/settings` 与 `GET /api/setup` 返回上次报告。按 ADR-0021，v2.1 删除导入器及设置入口。
+数据库 `meta.google_cutover` 与数据目录里的 `google_import.json` 是 v2.0 遗留标记：新代码不再读写，也不删除，它们存在不影响启动（`legacy_google_markers_test.py` 覆盖）。按 ADR-0021，导入器、设置页入口与 `POST /api/settings/google-import` 已在 v2.1 删除。

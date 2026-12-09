@@ -2,8 +2,9 @@ import type { OrcaOptions } from "@/lib/apiTypes";
 import { useEffect, useRef, useState } from "react";
 import { Send, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
-import type { Adapters, Agent, Graph, LocalSkill, Project, Session } from "@/lib/model";
-import { Badge, Button, Checkbox, Input, Select, Switch, Tooltip, useToast } from "@/components/ui";
+import type { Adapters, Agent, Graph, LocalSkill, Project } from "@/lib/model";
+import { Badge, Button, Checkbox, Input, Select, Switch, Textarea, Tooltip, useToast } from "@/components/ui";
+import { requestNoticePermission } from "@/lib/runNotice";
 import { Notice, useAction } from "./shared";
 import { DispatchSkillField } from "./DispatchSkillField";
 import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
@@ -11,23 +12,28 @@ import { cancelDispatchGeneration, clearDispatchDraft, generateDispatchDraft, ge
 
 const availability: Record<string, string> = { available: "可用", not_installed: "未安装", unsupported: "未接入", unavailable: "不可用", unknown: "无法确认" };
 
+/** 内置执行器（ADR 0022）能运行的助手；其余助手只能经 Orca 派单。 */
+const builtinAgents = ["Claude", "Codex", "Antigravity", "DeepSeek"];
+
 const orcaPath = (path: string) => {
   const normalized = path.trim().replaceAll("\\", "/").replace(/\/+$/, "");
   return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
 };
 
-export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSession, reload, initialAdapters, modelConfigured, localSkills = [] }: {
+export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRun, reload, initialAdapters, modelConfigured, localSkills = [] }: {
   card: Project; graph: Graph; selected: string[]; agents: Agent[]; initialAdapters?: Adapters;
   modelConfigured?: boolean; localSkills?: LocalSkill[];
-  beforeDispatch: () => Promise<void>; openSession: (session: Session) => void; reload: () => Promise<void>;
+  beforeDispatch: () => Promise<void>; openRun: (runId: string) => void;
+  reload: () => Promise<void>;
 }) {
   const draft = useDispatchDraft(card.id);
   const { recipients, options, channel, objective, prompt, promptScope, promptMeta, manualSkills,
-    planPreference, onlinePreference, assignments, lead, isolate, controller } = draft;
+    planPreference, onlinePreference, lead, isolate = false, controller } = draft;
   const update = (fields: Partial<DispatchDraft>) => updateDispatchDraft(card.id, fields);
   const [adapters, setAdapters] = useState(initialAdapters);
   const [adapterError, setAdapterError] = useState("");
   const [notice, setNotice] = useState("");
+  const [readiness, setReadiness] = useState<{ goal: string; completion_criteria: string }>();
   const [orcaOptions, setOrcaOptions] = useState<OrcaOptions>();
   const [orcaError, setOrcaError] = useState("");
   const recipientPicker = useRef<HTMLDetailsElement>(null);
@@ -58,21 +64,22 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
     return (structured ? agent?.structured_chat_state : agent?.state) || "unknown";
   };
   const targets = recipients.flatMap(name => agents.find(item => item.name === name) ?? []);
-  const coordinating = channel === "local_cli" && targets.length > 1;
-  const plan = planPreference && !coordinating;
+  const multi = !orca && targets.length > 1;  // 多助手派单：必须有主导助手，主导经工作台工具启动其余成员的分工
   const online = onlinePreference ?? Boolean(modelConfigured);
   const leadAgent = targets.some(agent => agent.name === lead) ? lead : recipients[0];
-  const modelTargets = orca ? targets.filter(target => target.name === leadAgent) : targets;
+  const modelTargets = orca || multi ? targets.filter(target => target.name === leadAgent) : targets;
+  const leadMissing = multi && !targets.some(target => target.name === leadAgent);
+  const unsupported = orca ? undefined : targets.find(target => !builtinAgents.includes(target.name));
   const { statuses, loading: statusLoading } = useAssistantStatus(
     modelTargets.map(target => target.name), orca ? "orca" : undefined);
   const scope = selected.map(id => graph.nodes.find(node => node.id === id)?.text).filter(Boolean);
-  const scopeKey = JSON.stringify([recipients, channel, plan, online, objective, selected, leadAgent, manualSkills, options, isolate,
-    orca ? orcaDirectory : card.workspace_dir, card.attachments, card.name, card.goal, card.background, card.status, card.completed, card.blockers,
+  const scopeKey = JSON.stringify([recipients, channel, planPreference, online, objective, selected, leadAgent, manualSkills, options,
+    orca ? orcaDirectory : card.workspace_dir, card.attachments, card.name, card.goal, card.completion_criteria, card.deadline_at, card.background, card.status, card.completed, card.blockers,
     graph.nodes.filter(node => !selected.length || selected.includes(node.id)),
     graph.edges.filter(edge => !selected.length || (selected.includes(edge.from) && selected.includes(edge.to)))]);
   const args = () => ({ project_id: card.id, project_name: card.name, category: card.category,
     workspace_dir: (orca ? orcaDirectory : card.workspace_dir) || "", agents: recipients, lead_agent: leadAgent,
-    channel, objective: objective.trim(), selected_node_ids: selected, plan_mode: plan });
+    channel, objective: objective.trim(), selected_node_ids: selected, plan_mode: planPreference });
   const choose = (name: string, choice: { model?: string; effort?: string }) =>
     update({ options: { ...options, [name]: { ...options[name], ...choice } } });
   const canChooseModel = (target: Agent) => orca || target.structured_model_supported === true;
@@ -116,6 +123,10 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
       setNotice("选中的步骤已变化，请回到行动图重新选择。");
       return false;
     }
+    if (leadMissing) {
+      setNotice("多助手派单必须指定一位主导助手。");
+      return false;
+    }
     if (orca && (!orcaDirectory || !orcaOptions?.agents.includes(leadAgent))) {
       setNotice("请设置执行目录或选择 Orca 工作区，并选择 Orca 已安装的首发助手。");
       return false;
@@ -123,24 +134,32 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
     return true;
   }
 
-  function generate() {
+  function generate(draftCriteria = false) {
     if (!validate()) return;
     setNotice("");
     return generateDispatchDraft(card.id, async signal => {
       await beforeDispatch();
       signal.throwIfAborted();
-      const result = await api.generateDispatch({ ...args(), online, selected_skills: manualSkills }, signal);
+      const result = await api.generateDispatch({ ...args(), online, selected_skills: manualSkills,
+        draft_criteria: draftCriteria }, signal);
+      signal.throwIfAborted();
+      if ("missing" in result) {
+        setReadiness(previous => ({ goal: previous?.goal ?? card.goal ?? "",
+          completion_criteria: result.completion_criteria_draft || previous?.completion_criteria || card.completion_criteria || "" }));
+        return { notice: result.notice || "" };
+      }
       return {
         prompt: result.prompt, generatedPrompt: result.prompt, promptScope: scopeKey,
-        matchedSkills: result.matched_skills, assignments: result.assignments || {},
+        evidence: { brief: result.brief, validation: result.validation, generated_prompt: result.prompt },
+        matchedSkills: result.matched_skills,
         promptMeta: result.model_used || "本地模板", notice: result.notice || "",
       };
     });
   }
 
   function send() {
-    const session = !orca;
-    if (!prompt.trim()) return generate();
+    const local = !orca;
+    if (!prompt.trim() || !draft.evidence || promptScope !== scopeKey) return generate();
     if (draft.error) updateDispatchDraft(card.id, { error: undefined });
     setNotice("");
     if (!validate()) return;
@@ -152,50 +171,37 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
       setNotice(`${invalidOptions.name} 的模型或推理强度已不可用，请重新选择。`);
       return;
     }
-    if (session) {
+    if (local) {
       if (!card.workspace_dir?.trim()) {
         setNotice("请先为卡片设置工作区目录。");
         return;
       }
-      const unavailable = targets.find(target => !target.structured_chat || available(target.name, true) !== "available");
-      if (unavailable) {
-        setNotice(unavailable.structured_chat
-          ? `${unavailable.name} 当前${availability[available(unavailable.name, true)] || "不可用"}，请选择可用的助手。`
-          : `${unavailable.name} 暂不支持卡内会话。`);
+      if (unsupported) {
+        setNotice(`${unsupported.name} 暂不支持内置执行器，请改选其他助手，或发送到 Orca。`);
         return;
       }
     }
     return action.run(async () => {
       await beforeDispatch();
       const finalPrompt = prompt;
-      if (session) {
-        const request = { project_id: card.id, workspace_dir: card.workspace_dir, agent: leadAgent,
-          node_ids: selected, prompt: finalPrompt };
-        let result: Session;
-        if (coordinating) {
-          const tasks = targets.map(target => ({ agent: target.name,
-            ...launchOptions(target),
-            task: assignments[target.name]?.trim() || "按当前选定范围完成你的分工，并汇报产出。" }));
-          const coordinated = { ...request, mode: "headless" as const, conversation: true, isolate_worktree: isolate,
-            plan_mode: planPreference, assignments: tasks };
-          result = await api.createSession({ ...coordinated, request_id: dispatchRequest(coordinated).key });
-        } else {
-          const target = targets[0];
-          result = await api.createSession({
-            ...request, mode: "headless", conversation: true, plan_mode: plan,
-            ...launchOptions(target),
-          });
-        }
-        if (result.state !== "failed") {
-          clearDispatchDraft(card.id);
-          toast("已发给助手");
-        }
-        openSession(result);
+      const evidence = draft.evidence;
+      const selected_skills = [...new Set([...manualSkills, ...draft.matchedSkills])];
+      if (local) {
+        // 发给内置执行器的就是简报渲染好的发出稿；授权说明已在简报里，执行器只在启动时换入令牌。
+        // 多助手派单带全部成员与主导：启动的是主导，其余成员由主导按需启动分工。
+        requestNoticePermission();
+        const { model, effort } = launchOptions(targets.find(target => target.name === leadAgent) ?? targets[0]) as { model?: string; effort?: string };
+        const { run } = await api.startRun({ agent: leadAgent, card_id: card.id, workspace_dir: card.workspace_dir || "",
+          prompt: finalPrompt, step_ids: selected, plan_mode: planPreference, model, effort, ...(isolate ? { isolate: true } : {}),
+          ...(multi ? { agents: targets.map(target => target.name), lead_agent: leadAgent } : {}) });
+        clearDispatchDraft(card.id);
+        toast("已交给内置执行器");
         await reload();
+        openRun(run.id);
         return;
       }
       const payload = { ...args(), prompt: finalPrompt, selected_node_texts: scope,
-        selected_skills: [...new Set([...manualSkills, ...draft.matchedSkills])], generated_prompt: draft.generatedPrompt || "" };
+        ...evidence, selected_skills, generated_prompt: draft.generatedPrompt || "" };
       const launch = { ...payload, ...launchOptions(modelTargets[0]), orca_worktree: orcaWorkspace?.selector || "",
         orca_focus: draft.orcaFocus ?? false };
       const request = dispatchRequest(launch);
@@ -206,7 +212,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
       setNotice(`Orca 已启动 ${result.agent} · ${kind} · ${outcome.handle}${receipt.detail ? ` · ${receipt.detail}` : ""}`);
       toast("已发送到 Orca");
       await reload();
-    }, session ? "session" : "send");
+    }, local ? "session" : "send");
   }
 
   function dispatchRequest(payload: object): NonNullable<DispatchDraft["dispatchRequest"]> {
@@ -231,11 +237,14 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
         </div>
       </details>
       <Select aria-label="派单通道" value={channel} disabled={busy} onChange={event => update({ channel: event.target.value as DispatchDraft["channel"] })}>
-        <option value="local_cli">卡内会话</option><option value="orca">发送到 Orca</option>
+        <option value="local_cli">内置执行器</option><option value="orca">发送到 Orca</option>
       </Select>
-      <Tooltip label={coordinating ? "开启后编排助手先给出每项的执行计划，你确认后再启动执行助手" : "开启后助手先输出执行计划，待你确认后再改代码或文件"}>
+      <Tooltip label={multi ? "开启后主导助手先给出计划，你确认后它才会启动分工" : "开启后助手先输出执行计划，待你确认后再改代码或文件"}>
         <span className="text-xs text-ink-secondary"><Switch checked={planPreference} disabled={action.busy} onCheckedChange={checked => update({ planPreference: checked })} label="先出方案" /></span>
       </Tooltip>
+      {!orca && <Tooltip label="开启后在目录旁建一个隔离的 Git 工作区运行，不与其他派单抢同一目录；产物需自行合并回来">
+        <span className="text-xs text-ink-secondary"><Switch checked={isolate} disabled={action.busy} onCheckedChange={checked => update({ isolate: checked })} label="隔离工作区" /></span>
+      </Tooltip>}
       <Tooltip label="开启后调用已配置的大模型润色派单指令，关闭则使用本地模板">
         <span className="text-xs text-ink-secondary"><Switch checked={online} disabled={action.busy} onCheckedChange={checked => update({ onlinePreference: checked })} label="使用内置助手生成" /></span>
       </Tooltip>
@@ -291,24 +300,44 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
         {hasAssistantStatus(target.name) && <AssistantQuota status={statuses[target.name]} pending={statusLoading} />}
       </li>;})}
     </ul>}
-    {coordinating && <div className="grid gap-3 border-t border-strong pt-3">
-      <label className="grid gap-1 text-sm">编排助手
-        <Select aria-label="编排助手" value={leadAgent} disabled={action.busy} onChange={event => update({ lead: event.target.value })}>
+    {multi && <div className="grid gap-2 border-t border-strong pt-3">
+      <label className="grid gap-1 text-sm">主导助手
+        <Select aria-label="主导助手" value={leadAgent} disabled={busy} onChange={event => update({ lead: event.target.value })}>
           {targets.map(target => <option key={target.id}>{target.name}</option>)}
         </Select>
       </label>
-      <p className="text-xs text-muted-foreground">编排助手为每项任务写执行指令、按序启动并汇总结果，也可以有自己的执行会话；开启「先出方案」时它会先给出计划，你确认后再启动。</p>
-      {targets.map(target => <label className="grid gap-1 text-sm" key={target.id}>{target.name} 的任务
-        <Input maxLength={8000} disabled={busy} placeholder="留空时按当前范围执行" value={assignments[target.name] || ""}
-          onChange={event => update({ assignments: { ...assignments, [target.name]: event.target.value } })} />
-      </label>)}
-      <Switch checked={isolate} onCheckedChange={checked => update({ isolate: checked })} disabled={action.busy} label="各执行任务使用独立 Git 工作树" />
-      <p className="text-xs text-muted-foreground">{isolate ? "每个执行任务在自己的 Git 工作树里，产物需合并后才能看到。" : "普通目录共用同一目录，多个任务可能同时写入。"}</p>
-      {targets.some(target => !target.structured_chat) && <Notice>
-        {targets.filter(target => !target.structured_chat).map(target => target.name).join("、")} 暂不支持卡内编排。
-      </Notice>}
+      <p className="text-xs text-muted-foreground">主导助手负责拆分任务、启动其余成员的分工（同时最多 3 个）并核验汇总；分工与主导同属一次派单，
+        主导结束或被中断时尚未结束的分工会自动停止。开启「先出方案」时，主导先给出计划，你确认后才会启动分工。</p>
     </div>}
+    {unsupported && <Notice>{unsupported.name} 暂不支持内置执行器，请改选其他助手，或发送到 Orca。</Notice>}
     {adapterError && <Notice error>{adapterError}</Notice>}
+    {readiness && <form className="grid gap-2 border-t border-hairline pt-3" onSubmit={event => {
+      event.preventDefault();
+      void action.run(async () => {
+        await beforeDispatch();
+        await api.saveProject({ action: "update", id: card.id, goal: readiness.goal.trim(),
+          completion_criteria: readiness.completion_criteria.trim() });
+        await reload();
+        if (readiness.completion_criteria.trim()) setReadiness(undefined);
+        else setNotice("目标已保存。请补齐完成标准。");
+      });
+    }}>
+      <p className="text-sm">派单前请确认目标和完成标准。</p>
+      <label className="grid gap-1 text-sm">目标
+        <Input value={readiness.goal} disabled={busy} required onChange={event => setReadiness({ ...readiness, goal: event.target.value })} />
+      </label>
+      <label className="grid gap-1 text-sm">完成标准
+        <Textarea rows={3} value={readiness.completion_criteria}
+          disabled={busy} onChange={event => setReadiness({ ...readiness, completion_criteria: event.target.value })} />
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={busy || !readiness.goal.trim()}>
+          {readiness.completion_criteria.trim() ? "确认并保存" : "保存目标"}
+        </Button>
+        {modelConfigured && card.goal?.trim() && <Button type="button" variant="secondary" disabled={busy}
+          onClick={() => void generate(true)}>起草完成标准</Button>}
+      </div>
+    </form>}
     <div className="flex flex-wrap gap-2">
       <DispatchSkillField label="补充交付要求" placeholder="补充本步交付要求" skills={localSkills}
         value={objective} disabled={action.busy} onChange={objective => update({ objective })}
@@ -317,7 +346,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
         {controller ? "生成中…" : prompt ? "重新生成" : "生成指令"}
       </Button>
       {controller && <Button variant="secondary" onClick={() => cancelDispatchGeneration(card.id)}>取消生成</Button>}
-      <Button disabled={busy || (orca && (!orcaDirectory || !orcaOptions?.agents.includes(leadAgent)))} onClick={() => void send()}>
+      <Button disabled={busy || leadMissing || (orca && (!orcaDirectory || !orcaOptions?.agents.includes(leadAgent)))} onClick={() => void send()}>
         <Send className="size-4" />
         {channel === "local_cli" ? (action.operation === "session" ? "发送中…" : "发给助手")
           : (action.operation === "send" ? "发送中…" : "发送到 Orca")}
@@ -336,7 +365,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
         onClick={() => update({ manualSkills: manualSkills.filter(skill => skill !== name),
           matchedSkills: draft.matchedSkills.filter(skill => skill !== name) })}>{name} ×</Button>)}
     </div>}
-    {prompt && promptScope !== scopeKey && <Notice>派单条件已变更，可重新生成。</Notice>}
+    {prompt && promptScope !== scopeKey && <Notice>派单条件已变更，请重新生成。</Notice>}
     {draft.notice && <Notice>{draft.notice}</Notice>}
     {(action.error || draft.error || notice) && <Notice error={!!(action.error || draft.error)}>{action.error || draft.error || notice}</Notice>}
   </section>;

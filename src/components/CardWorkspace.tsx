@@ -45,13 +45,14 @@ const summary = [
 interface CardWorkspaceProps {
   card: Project; overview: Overview;
   selectedAssistantKeys?: string[];
-  openDesk: (id: string, sessionId?: string) => void;
+  openDesk: (id: string, runId?: string) => void;
   dispatchFirst?: boolean; pinned: boolean; pinDisabled: boolean;
   calendarRevision?: number; openCalendarEntry?: (entryId: string) => void;
+  dispatchRevision: number;
   onPin: (checked: boolean) => void; refresh: () => Promise<void>; refreshDispatch: () => Promise<void>; close: () => void;
 }
 export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk, dispatchFirst, pinned, pinDisabled,
-  calendarRevision, openCalendarEntry, onPin, refresh, refreshDispatch, close }: CardWorkspaceProps) {
+  calendarRevision, dispatchRevision, openCalendarEntry, onPin, refresh, refreshDispatch, close }: CardWorkspaceProps) {
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [workspaceError, setWorkspaceError] = useState("");
   const toast = useToast();
@@ -215,11 +216,11 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
       {workspaceError && <Notice error>{workspaceError}</Notice>}
       {workspaceNotice && <p className="text-xs text-accent-foreground">{workspaceNotice}</p>}
     </div>
-    <Dispatch card={{ ...card, workspace_dir: values.workspace_dir }} graph={graph} selected={selected} agents={selectedAssistants}
+    <Dispatch card={{ ...card, ...values, completed: lines(values.completed) }} graph={graph} selected={selected} agents={selectedAssistants}
       initialAdapters={overview.dispatch_adapters} modelConfigured={overview.model_configured} localSkills={overview.skills}
-      beforeDispatch={beforeDispatch} openSession={session => openDesk(card.id, session.session_id)} reload={reloadDispatch} />
+      beforeDispatch={beforeDispatch} openRun={runId => openDesk(card.id, runId)} reload={reloadDispatch} />
     <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => openDesk(card.id)}>打开派单工作台</Button>
-    <DispatchHistory projectId={card.id} />
+    <DispatchHistory projectId={card.id} revision={dispatchRevision} />
       </div>}
     </Tabs>
     <Separator />
@@ -249,7 +250,8 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
           </li>)}
         </ol>}
     </div>}
-    {activityOpen && <CardActivity cardId={card.id} revision={(calendarRevision ?? 0) + (card.completed?.length ?? 0)} />}
+    {activityOpen && <CardActivity cardId={card.id}
+      revision={(calendarRevision ?? 0) + dispatchRevision + (card.completed?.length ?? 0)} />}
     {attachmentsOpen && <div className="grid gap-3 rounded-md bg-secondary p-4">
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => fileInput.current?.click()}><Plus className="size-4" />上传附件</Button>

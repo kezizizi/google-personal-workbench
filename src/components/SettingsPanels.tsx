@@ -1,46 +1,41 @@
-import { McpBindings } from "./McpBindings";
 import type { Report, SettingsResult } from "@/lib/apiTypes";
 import { useEffect, useState } from "react";
 import { CheckCircle2, CircleAlert, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
-import type { GoogleImportReport, Setup } from "@/lib/model";
+import type { Setup } from "@/lib/model";
+import { MemoryPanel } from "./AssistantPanels";
 import { Badge, Button, Select, Separator, Switch, TimePicker, Tabs, useToast } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 import { WechatSessionRules } from "./WechatSessionRules";
-import { AssistantAccountSettings } from "./AssistantAccounts";
-import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, ModelConnection, RoutingEditor, SkillInstaller } from "./SetupControls";
+import { ModelSettings } from "./ModelSettings";
+import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, RoutingEditor, SkillInstaller } from "./SetupControls";
 import { aiSetupPayload, type RoutingRule } from "@/lib/setup";
 import { UpdatePanel } from "./UpdatePanel";
 
-function GoogleImportSettings({ lastReport }: { lastReport?: GoogleImportReport | null }) {
+function GoogleCredentialSettings({ present, refresh }: { present: boolean; refresh: () => Promise<void> }) {
   const action = useAction();
-  const [latest, setLatest] = useState<GoogleImportReport>();
-  const report = latest ?? lastReport;
-  return <section className="grid gap-2" aria-label="Google 一次性导入">
-    <h3 className="text-sm font-semibold">Google 一次性导入</h3>
-    <p className="text-sm text-ink-secondary">从升级前保存的凭据读取日历和任务，导入本地工作台。</p>
-    <div className="grid gap-2" aria-live="polite">
-      {report ? <>
-        <p className="text-sm text-ink-secondary">
-          上次导入 · {new Date(report.finished_at).toLocaleString()} · {report.errors.length ? "有项目导入失败" : "已完成"}
-        </p>
-        <p className="text-sm text-ink-secondary">
-          读取 {report.calendars} 个日历、{report.task_lists} 个任务列表，新增 {report.entries} 条日程，
-          其中 {report.rules} 条保留重复规则、{report.expanded} 条为展开项，跳过 {report.skipped} 条。
-        </p>
-        {!!report.errors.length && <Notice error>{report.errors.join("；")}</Notice>}
-        {!!report.warnings.length && <Notice>{[...new Set(report.warnings)].join("；")}</Notice>}
-      </> : <p className="text-sm text-ink-muted">暂无导入记录。</p>}
-      {action.error && <Notice error>{action.error}</Notice>}
-    </div>
-    <Button className="justify-self-start" disabled={action.busy} onClick={() => void action.run(async () => {
-      setLatest(await api.retryGoogleImport());
-    })}>{action.busy ? "导入中…" : report ? "重新导入" : "导入 Google 日历与任务"}</Button>
+  const toast = useToast();
+  const [confirming, setConfirming] = useState(false);
+  if (!present) return null;
+  return <section className="grid gap-2" aria-label="已保存的 Google 授权">
+    <h3 className="text-sm font-semibold">已保存的 Google 授权</h3>
+    <p className="text-sm text-ink-secondary">升级前保存的 Google 授权已不再被使用，可以移除。只删除这条凭据，不影响已有的日程与任务。</p>
+    {action.error && <Notice error>{action.error}</Notice>}
+    {confirming ? <div className="flex flex-wrap items-center gap-2" role="group" aria-label="确认移除 Google 授权">
+      <span className="text-sm">确定移除已保存的 Google 授权吗？此操作不能撤销。</span>
+      <Button disabled={action.busy} onClick={() => void action.run(async () => {
+        await api.removeGoogleCredential();
+        setConfirming(false);
+        toast("已移除 Google 授权", "success");
+        await refresh();
+      })}>确认移除</Button>
+      <Button variant="secondary" disabled={action.busy} onClick={() => setConfirming(false)}>取消</Button>
+    </div> : <Button className="justify-self-start" variant="secondary" onClick={() => setConfirming(true)}>移除已保存的 Google 授权</Button>}
   </section>;
 }
 
-const tabs = [{ value: "messages", label: "消息来源" }, { value: "ai", label: "AI 与分工" },
-  { value: "tools", label: "本机工具与技能" },
+const tabs = [{ value: "messages", label: "消息来源" }, { value: "models", label: "模型" }, { value: "ai", label: "AI 与分工" },
+  { value: "tools", label: "本机工具与技能" }, { value: "memory", label: "个人记忆" },
   { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }];
 
 type InstalledTool = { label?: string; command?: string; path?: string };
@@ -179,6 +174,8 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
   return <Tabs items={tabs} value={tab} onChange={value => { setTab(value); setReport(undefined); setMessage(""); }}>
     <div className="grid gap-3">
       {(action.error || message) && <Notice error={!!action.error}>{action.error || message}</Notice>}
+      {tab === "memory" && <MemoryPanel />}
+      {tab === "models" && <ModelSettings setup={setup} refresh={refresh} />}
       {tab === "messages" && <>
         <Switch checked={wechat} onCheckedChange={setWechat} label="启用微信采集" />
         <p className="pl-12 text-xs leading-relaxed text-muted-foreground">微信采集后会自动分析，识别结果进入收件箱候选，由你确认后才写入卡片或日程。</p>
@@ -218,7 +215,6 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
         <CollectorInstaller setup={setup} refresh={refresh} />
       </>}
       {tab === "ai" && <div className="grid gap-4">
-        <AssistantAccountSettings refresh={refresh} />
         <section className="grid gap-3 rounded-md border border-hairline bg-secondary/70 p-4">
           <div className="grid gap-0.5">
             <h3 className="text-sm font-semibold text-foreground">外部派单与协作助手</h3>
@@ -232,15 +228,12 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
           <Button className="justify-self-start" disabled={action.busy || Object.values(rules).some(rule => !rule.name.trim())}
             onClick={() => void saveSetting(api.saveAi, aiSetupPayload(agents, rules))}>保存助手与分工</Button>
         </section>
-        <ModelConnection setup={setup} refresh={refresh} />
       </div>}
       {tab === "tools" && <>
         <div className="flex flex-wrap gap-2">
           <Button disabled={action.busy} onClick={() => void saveSetting(() => api.detectAgents(), undefined, true)}>检测本机助手</Button>
         </div>
         <SkillInstaller />
-        <Separator />
-        <McpBindings />
       </>}
       {tab === "time" && <>
         <Field label="时区"><Select value={timezone} onChange={event => setTimezone(event.target.value)}>
@@ -260,8 +253,7 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
         <UpdatePanel />
       </>}
       {tab === "legacy" && <>
-        <GoogleImportSettings lastReport={setup?.google_import} />
-        <Separator />
+        <GoogleCredentialSettings present={!!setup?.keys?.includes("google:bundle")} refresh={refresh} />
         <Notice>旧数据迁移用于将旧版本工作台的个人配置、本地日程与微信规则无损导入当前数据目录，不会自动上传云端。</Notice>
         {migration ? <HumanReport data={migration} /> : <Notice>正在读取旧数据迁移预览。</Notice>}
         <Button className="justify-self-start" disabled={action.busy || !migration} onClick={() => void action.run(async () => {

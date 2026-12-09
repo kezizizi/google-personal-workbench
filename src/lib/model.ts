@@ -42,28 +42,20 @@ export interface Overview {
   skills?: LocalSkill[];
 }
 export type LocalSkill = { name: string; description: string };
-export interface GoogleImportReport {
-  calendars: number;
-  task_lists: number;
-  entries: number;
-  rules: number;
-  expanded: number;
-  skipped: number;
-  errors: string[];
-  warnings: string[];
-  finished_at: string;
-}
+export type ModelSource = "api" | "claude" | "codex";
 
 export interface Setup {
-  google_import?: GoogleImportReport | null;
   settings: {
     complete?: boolean; step?: number; wechat?: boolean; frequency?: string;
     time_zone?: string;
     brief_mode?: string; brief_time?: string; assistants?: string[];
     tools?: string[]; custom_mode?: string; custom_hours?: number; custom_times?: number[];
     interval_hours?: number; fixed_times?: string[]; wechat_schedule_mode?: string;
-    builtin_model?: string; custom_api?: string;
+    builtin_model?: string; builtin_provider?: string; provider?: string; custom_api?: string;
+    conversation_model_source?: ModelSource;
+    background_model_source?: ModelSource | "follow";
   };
+  keys?: string[];
   catalog?: Record<string, boolean>;
   roles?: Record<string, string>;
   routing?: Record<string, unknown>;
@@ -78,21 +70,14 @@ export interface Setup {
   wechat_schedule?: { schedule_mode?: string; interval_hours?: number; fixed_times?: string[] };
   model_label?: string; time_zone?: string; wechat_available?: boolean;
 }
-export interface Session {
-  session_id: string; agent: string; project_id?: string | null; state: string; mode: string;
-  project_name?: string; coordinated_by?: string; attempt?: number; replaced_by?: string; coordination_state?: string;
-  managed_by_coordination?: boolean;
-  assistant_account?: string; model?: string; effort?: string;
-  error?: string; last_summary?: string; native_session_id?: string | null;
-  turn_index: number; orphaned?: boolean; structured_chat?: boolean; coordination_id?: string; node_ids?: string[];
-}
 export const cardStates: Record<string, string> = {
   pending: "待启动", in_progress: "进行中", needs_decision: "待拍板", needs_verification: "待核验",
   blocked: "阻塞", done: "已完成", archived: "已归档", deprecated: "已停用",
 };
 export const closedCardStates = ["done", "archived", "deprecated"];
 export const stepStates = { todo: "待办", in_progress: "进行中", done: "已完成" };
-export const sessionStates: Record<string, string> = {
+/** 一次派单或运行的结果状态（历史记录里的旧记录也用这些词）。 */
+export const outcomeStates: Record<string, string> = {
   running: "运行中", waiting_input: "待反馈", idle: "空闲", done: "已完成", failed: "失败", interrupted: "已中断", closed: "已关闭",
 };
 export const dateOf = (card: Project) => card.linked_source?.due_at || card.deadline_at || "";

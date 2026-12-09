@@ -321,10 +321,11 @@ class AssistantAccounts:
             active = section.get("active", "")
             saved = [(key, dict(value)) for key, value in section.get("accounts", {}).items()]
         slot = error = None
-        try:
-            slot = antigravity_credentials.read()
-        except antigravity_credentials.AntigravityCredentialError as exc:
-            error = str(exc)
+        if not TEST_MODE:
+            try:
+                slot = antigravity_credentials.read()
+            except antigravity_credentials.AntigravityCredentialError as exc:
+                error = str(exc)
         return {
             "active": active,
             "accounts": [{"id": key, "label": value.get("label", ""), "email": value.get("email", "")}
