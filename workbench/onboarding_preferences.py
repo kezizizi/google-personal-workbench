@@ -95,7 +95,6 @@ def save_step(step, body):
         schedule = _schedule_from_messages_body(body)
         custom_mode = "times" if schedule["schedule_mode"] == "fixed_times" else "hours"
         requested = body.get("wechat") is True
-        wants_automation = body.get("automation") is True
         warning = ""
         cli = None
         has_filters = any(k in body for k in ("dynamic_groups", "dynamic_context",
@@ -104,15 +103,14 @@ def save_step(step, body):
                                               "interval_hours", "fixed_times", "drive_archive_enabled",
                                               "session_rules"))
         # 发行版必须探测外置采集工具；工具缺失时如实降级为手动，并给出明确提示，
-        # 不能把用户勾选的自动化静默存成 false。
+        # 不能把用户勾选的开关静默存成 false。
         cli = discover_wechat() if requested else None
         wechat_enabled = bool(cli)
-        automation = bool(cli and wants_automation)
         # 即使工具尚未安装，也保留用户填写的过滤配置，安装后可直接生效。
         if "wechat" in body or has_filters:
             save_wechat_filters(body, cli_path=cli, schedule=schedule)
         if requested and not cli:
-            warning = "未找到本机微信采集工具，已改为手动建卡；安装采集工具后可重新开启自动整理。"
+            warning = "未找到本机微信采集工具，已改为手动建卡；安装采集工具后可开启微信采集。"
         filter_updates = {}
         if "scheduled_auto_bind" in body:
             filter_updates["scheduled_auto_bind"] = body.get("scheduled_auto_bind") is True
@@ -127,10 +125,9 @@ def save_step(step, body):
                         wechat_fixed_times=schedule["fixed_times"],
                         interval_hours=schedule["interval_hours"],
                         fixed_times=schedule["fixed_times"],
-                        wechat_automation=automation, **filter_updates)
+                        **filter_updates)
         result = {
             "wechat": wechat_enabled,
-            "automation": automation,
             "fallback": bool(requested and not cli),
             **schedule,
         }

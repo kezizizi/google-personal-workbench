@@ -116,7 +116,6 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
     if (setup?.settings.custom_times?.length) return setup.settings.custom_times.map(h => `${String(h).padStart(2, "0")}:00`);
     return ["09:00", "21:00"];
   });
-  const [automation, setAutomation] = useState(!!setup?.settings.wechat_automation);
   const [archiveToDrive, setArchiveToDrive] = useState(!!setup?.wechat_filters?.drive_archive_enabled);
   const [folderSaved, setFolderSaved] = useState(setup?.wechat_filters?.drive_archive_folder || "");
   const [timezone, setTimezone] = useState(setup?.settings.time_zone || setup?.time_zone || "auto");
@@ -164,10 +163,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
       {(action.error || message) && <Notice error={!!action.error}>{action.error || message}</Notice>}
       {tab === "messages" && <>
         <Switch checked={wechat} onCheckedChange={setWechat} label="启用微信采集" />
-        <div className="grid gap-1">
-          <Switch checked={automation} onCheckedChange={setAutomation} disabled={!wechat} label="开启自动整理" />
-          <p className="pl-12 text-xs leading-relaxed text-muted-foreground">微信采集后会自动分析。开启后，符合条件的日程、待办和进展会直接保存。关闭时，结果进入候选卡待审。</p>
-        </div>
+        <p className="pl-12 text-xs leading-relaxed text-muted-foreground">微信采集后会自动分析，识别结果进入收件箱候选，由你确认后才写入卡片或日程。</p>
         {typeof setup?.wechat_filters?.drive_archive_enabled === "boolean" && <section className="grid gap-2 rounded-node bg-secondary p-3">
           <Field label="微信聊天原文归档"><Select value={archiveToDrive ? "drive" : "local"} onChange={event => setArchiveToDrive(event.target.value === "drive")}>
             <option value="local">仅保存在本机</option>
@@ -213,7 +209,7 @@ export function SettingsPanel({ setup, overview, refresh, initial = "messages" }
           </div>
         </div>}
         <div className="flex flex-wrap gap-2"><Button disabled={action.busy} onClick={() => void saveSetting(api.saveMessages, {
-          wechat, automation,
+          wechat,
           ...(typeof setup?.wechat_filters?.drive_archive_enabled === "boolean" ? { drive_archive_enabled: archiveToDrive } : {}),
           schedule_mode: scheduleMode,
           ...(scheduleMode === "interval" ? { interval_hours: Number(intervalHours) || 2 } : {}),

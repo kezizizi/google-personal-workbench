@@ -145,15 +145,15 @@ def main() -> int:
     assert bad_rc != 0 and bad_err and "启动失败" in bad_err, (bad_rc, bad_out, bad_err)
     print("4. WECHAT_LOCK_OK")
 
-    # 4b. 采集文件 → 事务卡绑定：阈值判定、幂等、重新判定、LLM 失败不阻塞
+    # 4b. 采集文件 → 事务卡绑定：全部进入待审，不自动写卡；人工确认才挂卡；LLM 失败不阻塞
     import attachment_binder as ab  # noqa: WPS433
 
-    d_auto = ab.decide([{"project_id": "A", "confidence": 0.92}, {"project_id": "B", "confidence": 0.81}, {"project_id": "C", "confidence": 0.62}])
-    assert d_auto["status"] == "auto" and len(d_auto["accepted"]) == 2 and len(d_auto["below"]) == 1, d_auto
+    d_pending = ab.decide([{"project_id": "A", "confidence": 0.92}, {"project_id": "B", "confidence": 0.81}, {"project_id": "C", "confidence": 0.62}])
+    assert d_pending["status"] == "pending" and d_pending["accepted"] == [] and len(d_pending["recommended"]) == 2 and len(d_pending["below"]) == 1, d_pending
     assert ab.decide([{"project_id": "A", "confidence": 0.71}])["status"] == "pending"
     assert ab.decide([])["status"] == "unmatched"
     d_cap = ab.decide([{"project_id": "K%d" % i, "confidence": 0.9} for i in range(4)])
-    assert len(d_cap["accepted"]) == 3 and len(d_cap["overflow"]) == 1, d_cap
+    assert d_cap["status"] == "pending" and d_cap["accepted"] == [] and len(d_cap["recommended"]) == 3 and len(d_cap["overflow"]) == 1, d_cap
 
     bind_root = Path(tempfile.mkdtemp(prefix="wb_bind_"))
     bind_proj = bind_root / "ACTIVE_PROJECTS.json"
@@ -186,14 +186,22 @@ def main() -> int:
 
     bind_kw = dict(projects_json=bind_proj, projects_md=bind_md, ledger_path=bind_ledger, llm_call=_fake_bind_llm, run_id="R1")
     s_bind = ab.run_binding(bind_recs, [], **bind_kw)
-    assert s_bind["auto_bound"] == 1 and s_bind["pending"] == 1 and s_bind["failed"] == 0, s_bind
+    assert s_bind["auto_bound"] == 0 and s_bind["changed_cards"] == 0 and s_bind["pending"] == 2 and s_bind["failed"] == 0, s_bind
     bind_doc = json.loads(bind_proj.read_text(encoding="utf-8"))
     bind_by_id = {p["id"]: p for p in bind_doc["projects"]}
-    assert str(bind_f1) in bind_by_id["BIND-A"]["attachments"], bind_by_id["BIND-A"]
+    assert not bind_by_id["BIND-A"].get("attachments"), bind_by_id["BIND-A"]
     assert not bind_by_id["BIND-OLD"].get("attachments"), bind_by_id["BIND-OLD"]
     assert "workspace_dir" not in bind_by_id["BIND-A"]
     bind_ledger_doc = json.loads(bind_ledger.read_text(encoding="utf-8"))
+    assert bind_ledger_doc["files"]["1" * 64]["status"] == "pending", bind_ledger_doc["files"]
     assert bind_ledger_doc["files"]["2" * 64]["status"] == "pending", bind_ledger_doc["files"]
+
+    # 用户确认后才挂卡
+    manual_res = ab.apply_manual_binding("BIND-A", sha256="1" * 64, projects_json=bind_proj, projects_md=bind_md, ledger_path=bind_ledger)
+    assert manual_res["ok"] and manual_res["applied"] == ["BIND-A"], manual_res
+    bind_doc = json.loads(bind_proj.read_text(encoding="utf-8"))
+    bind_by_id = {p["id"]: p for p in bind_doc["projects"]}
+    assert str(bind_f1) in bind_by_id["BIND-A"]["attachments"], bind_by_id["BIND-A"]
 
     calls_before = len(bind_calls)
     s_bind2 = ab.run_binding(bind_recs, [], **bind_kw)

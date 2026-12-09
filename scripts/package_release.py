@@ -23,7 +23,7 @@ MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistan
            "google_drive_cards", "google_drive_transfer", "google_source_write", "google_sync_support",
            "dispatch_prompt", "onboarding_preferences", "session_process", "wechat_collect_query",
            "session_manager", "wave_orchestrator", "ws_protocol", "server", "storage",
-           "system_picker", "wechat_auto_apply", "wechat_collect_runtime", "wechat_diagnostics",
+           "system_picker", "wechat_collect_runtime", "wechat_diagnostics",
            "wechat_drive", "wechat_jobs", "wechat_rules", "workbench_mcp",
            # Domain and route modules split out of server.py.
            "local_schedules", "remote_refresh", "import_sources", "schedule_sources", "manual_sync", "overview",

@@ -27,9 +27,8 @@ from google_sync import (
     save_remote_cache_to_disk,
 )
 from google_card_sync import shared_event_notes
-from storage import atomic_write_json, load_json, parse_structured_notes
+from storage import atomic_write_json, load_json, normalize_name, parse_structured_notes
 from onboarding import google_containers, settings as onboarding_settings
-import wechat_auto_apply
 from local_schedules import inject_local_schedules, load_local_schedules, load_schedule_requests
 
 
@@ -56,7 +55,7 @@ def register_import_candidates(items, source, batch, applied_keys=()):
         registered = []
         for item in items:
             identity = [item.get("kind"), item.get("mode"), item.get("target_project_id"),
-                        wechat_auto_apply.normalize_name(item.get("summary")),
+                        normalize_name(item.get("summary")),
                         item.get("due_at"), item.get("start_at"), item.get("end_at"), item.get("location"),
                         item.get("goal") if item.get("mode") == "append" else ""]
             evidence = str(item.get("evidence") or "").strip()
@@ -68,7 +67,7 @@ def register_import_candidates(items, source, batch, applied_keys=()):
             if session:
                 origin.append(session)
             candidate_id = hashlib.sha256(json.dumps([origin, identity], ensure_ascii=False).encode()).hexdigest()[:32]
-            action_key = [*identity[:3], wechat_auto_apply.normalize_name(item.get("goal"))]
+            action_key = [*identity[:3], normalize_name(item.get("goal"))]
             if references and action_key[-1]:
                 for existing in rows.values():
                     if (existing.get("source") == source and existing.get("source_session") == session
@@ -265,7 +264,7 @@ def apply_import_source_progress(row, operation, *, confirm_notes=False):
 
 
 def import_titles_match(left, right):
-    title, current = map(wechat_auto_apply.normalize_name, (left, right))
+    title, current = map(normalize_name, (left, right))
     return bool(title and (current == title or
                 (min(len(title), len(current)) >= 5 and SequenceMatcher(None, title, current).ratio() >= 0.85)))
 

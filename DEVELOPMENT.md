@@ -96,7 +96,7 @@
 | 导入 | `import_sources.py`、`import_candidates.py` | 粘贴/微信候选的持久化与逐项应用（含 `revision` 乐观锁） |
 | 附件 | `attachments.py`、`attachment_binder.py` | 原路径零拷贝登记与挂卡台账 |
 | Google | `google_oauth.py`、`google_sync.py`、`google_sync_support.py`、`google_health.py`、`google_source_write.py`、`google_card_sync.py`、`google_drive_cards.py`、`google_drive_transfer.py`、`drive_layout.py` | OAuth、Calendar/Tasks/Drive 读写与冲突协调、目录规范 |
-| 微信 | `wechat_collect_runtime.py`、`wechat_jobs.py`、`wechat_pipeline.py`、`wechat_archive.py`、`wechat_auto_apply.py`、`wechat_landing.py`、`wechat_drive.py`、`wechat_rules.py`、`wechat_collect_query.py`、`wechat_diagnostics.py`、`collect_deadline.py` | 采集轮次与阶段、任务回执、归档、分析、自动落地、会话规则 |
+| 微信 | `wechat_collect_runtime.py`、`wechat_jobs.py`、`wechat_pipeline.py`、`wechat_archive.py`、`wechat_landing.py`、`wechat_drive.py`、`wechat_rules.py`、`wechat_collect_query.py`、`wechat_diagnostics.py`、`collect_deadline.py` | 采集轮次与阶段、任务回执、归档、分析、会话规则 |
 | 派单 | `dispatch_routes.py`、`session_manager.py`、`session_process.py`、`pty_backend.py`、`process_tree.py`、`artifact_discovery.py`、`wave_orchestrator.py`、`dispatch_coordination.py`、`dispatch_history.py`、`dispatch_prompt.py`、`dispatch_adapters.py`、`receipt_publication.py`、`orca_dispatch.py`、`ws_protocol.py`、`workbench_mcp.py` | 会话/波次/编排、PTY 与进程树、产物发现、回执去重、通道适配器、Orca 派单、MCP |
 | 助手 | `assistant_chat.py`、`llm_service.py`、`llm_protocol.py`、`assistant_accounts.py`、`endpoint_profiles.py`、`antigravity_credentials.py` | 内置助手会话与工具、LLM 统一入口、账号与端点档案 |
 | 设置/迁移 | `settings_routes.py`、`onboarding.py`、`onboarding_preferences.py`、`config_migration.py`、`migrate_private_model.py`、`agent_catalog.py` | 安装向导、偏好读写、旧配置迁移、助手目录 |

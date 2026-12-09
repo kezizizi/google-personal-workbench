@@ -33,8 +33,7 @@ from config import (
 )
 from google_sync import fetch_google_data
 from config import TEST_MODE
-from storage import get_categories, load_json
-from wechat_auto_apply import failure_kind, normalize_name
+from storage import get_categories, load_json, normalize_name
 import collect_deadline
 from collect_deadline import (
     CollectionTimeout,
@@ -67,6 +66,15 @@ from dispatch_prompt import (
     orca_coordination_prompt,
     prefilter_skills,
 )
+
+
+_TIMEOUT_HINTS = ("超时", "timeout", "timed out")
+
+
+def failure_kind(reason: Any) -> str:
+    """把失败原因归成 timeout / other，供分析状态与界面区分展示。"""
+    text = str(reason or "").lower()
+    return "timeout" if any(hint in text for hint in _TIMEOUT_HINTS) else "other"
 
 
 def _get_env_or_hkcu(var_names: Tuple[str, ...]) -> Optional[str]:

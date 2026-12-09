@@ -28,7 +28,6 @@ import attachments  # noqa: E402
 import wechat_archive  # noqa: E402
 import wechat_pipeline  # noqa: E402
 from split_patch import patch_server  # noqa: E402
-import wechat_auto_apply
 import wechat_collect_runtime as runtime
 import wechat_drive
 import wechat_jobs
@@ -236,13 +235,11 @@ class CollectionStatusTests(unittest.TestCase):
         self.assertFalse((self.root / "outside").exists())
         self.assertEqual(list(self.inbox.glob("*_wechat_raw.*")), [])
 
-    def test_reparse_point_is_rejected_by_config_and_receipt_reader(self):
+    def test_reparse_point_is_rejected_by_config(self):
         from config import ConfigError, save_config
 
         outside = self.root / "outside"
         outside.mkdir()
-        receipt = outside / "fixture_auto_apply.json"
-        receipt.write_text('{"status":"success"}', encoding="utf-8")
         redirected = self.root / "02_inbox" / "wechat"
         redirected.parent.mkdir()
         if os.name == "nt":
@@ -256,8 +253,6 @@ class CollectionStatusTests(unittest.TestCase):
             redirected.symlink_to(outside, target_is_directory=True)
         with self.assertRaisesRegex(ConfigError, "protected_subtrees"):
             save_config(self.root, "wechat.json", {"protected_subtrees": ["restricted"]})
-        with patch.object(wechat_auto_apply, "WECHAT_DIR", redirected):
-            self.assertIsNone(wechat_auto_apply.latest_receipt())
 
     def test_manual_admission_and_lock_conflicts_leave_no_run(self):
         cfg = self.root / "wechat.json"
@@ -411,7 +406,6 @@ class CollectionStatusTests(unittest.TestCase):
                 "kind": "task", "evidence": "- synthetic message",
             }]}
 
-        apply = Mock(return_value={"results": [{"idx": 0, "inserted": True, "card": {"id": "fixture"}}]})
         with (patch.object(onboarding, "wechat_config_path", return_value=cfg),
               patch.object(onboarding, "DRIVE_ENABLED", False),
               patch.object(collector, "compute_window",
@@ -423,16 +417,11 @@ class CollectionStatusTests(unittest.TestCase):
               patch.object(collector, "collect_attachments_for_tiers", return_value=[{"eligible": True}]),
               patch.object(collector, "render_attachments_markdown", return_value="synthetic attachment"),
               patch_server("WECHAT_DIR", self.inbox),
-              patch_server("onboarding_settings", return_value={"wechat_automation": True}),
               patch_server("maybe_generate_brief_from_collection", return_value={"ok": True}),
-              patch_server("_auto_apply_items", apply),
-              patch.object(wechat_auto_apply, "WECHAT_DIR", self.inbox),
-              patch.object(wechat_auto_apply, "active_cards", return_value=[]),
               patch_server("analyze_text_to_proposals", side_effect=analyze)):
             first, second = collect(), collect()
             self.assertNotEqual(first["run_id"], second["run_id"])
             self.assertNotEqual(first["md_path"], second["md_path"])
-            receipts = []
             for collection in (first, second):
                 self.assertRegex(collection["run_id"], r"^[0-9a-f]{32}$")
                 self.assertRegex(collection["archive_stamp"], r"^\d{4}-\d{2}-\d{2}_\d{4}(?:-\d+)?$")
@@ -440,21 +429,14 @@ class CollectionStatusTests(unittest.TestCase):
                 index = Path(collection["attachments_summary"]["index_md_path"])
                 isolated = Path(collection["isolated_outputs"][0]["md_path"])
                 proposals = wechat_archive.wechat_proposals_path(raw)
-                receipt = wechat_auto_apply.receipt_path(raw)
                 for path in (raw, raw.with_suffix(".json"), index, isolated,
-                             isolated.with_suffix(".json"), proposals, receipt):
+                             isolated.with_suffix(".json"), proposals):
                     self.assertTrue(path.is_file())
                     self.assertTrue(path.name.startswith(collection["archive_stamp"]))
                 self.assertEqual(collection["binding_summary"]["mode"], "manual")
                 self.assertFalse(collection["binding_summary"]["enabled"])
-                receipts.append(json.loads(receipt.read_bytes()))
-                analyzed = wechat_pipeline.analyze_wechat_log(raw)
-                wechat_auto_apply.execute(analyzed, raw, apply)
-            self.assertEqual(apply.call_count, 2)
-            self.assertNotEqual(receipts[0]["run_id"], receipts[1]["run_id"])
-            self.assertEqual([receipt["pending_count"] for receipt in receipts], [1, 1])
             for record in self.get_status()[1]["recent_runs"]:
-                self.assertEqual(len(record["artifact_paths"]), 5)
+                self.assertEqual(len(record["artifact_paths"]), 4)
                 self.assertTrue(all(re.match(r"^\d{4}-\d{2}-\d{2}_\d{4}(?:-\d+)?_", path)
                                     for path in record["artifact_paths"]))
 
@@ -644,7 +626,7 @@ class CollectionStatusTests(unittest.TestCase):
             self.assertEqual(self.get_status()[1]["active_runs"][0]["stage"], "brief")
             return {"ok": True}
 
-        settings = {"wechat": True, "frequency": "two_hours", "wechat_automation": True}
+        settings = {"wechat": True, "frequency": "two_hours"}
         with (patch.object(onboarding, "TEST_MODE", False),
               patch.object(onboarding, "GOOGLE_ENABLED", False),
               patch.object(onboarding, "wechat_config_path", return_value=cfg),
@@ -652,8 +634,6 @@ class CollectionStatusTests(unittest.TestCase):
               patch.object(onboarding, "update_settings") as update,
               patch_server("onboarding_settings", return_value=settings),
               patch_server("WECHAT_DIR", self.inbox),
-              patch.object(wechat_auto_apply, "WECHAT_DIR", self.inbox),
-              patch.object(wechat_auto_apply, "active_cards", return_value=[]),
               patch.object(collector, "fetch_chat_history", side_effect=fetch),
               patch.object(llm_service, "_proposal_context", return_value={}),
               patch.object(llm_service, "_proposal_prompt", side_effect=lambda _, __, chunk: chunk),
@@ -670,12 +650,11 @@ class CollectionStatusTests(unittest.TestCase):
         stages = {stage["stage"]: stage for stage in result["stages"]}
         self.assertEqual(list(stages), ["prepare", "discover", "history", "archive", "attachments",
                                        "isolated", "upload", "binding", "watermark",
-                                       "analysis", "apply", "brief"])
+                                       "analysis", "brief"])
         for name in ("history", "analysis"):
             self.assertEqual(stages[name]["state"], "partial")
             self.assertEqual(stages[name]["progress"]["completed"], 2)
             self.assertEqual(stages[name]["progress"]["failed"], 1)
-        self.assertEqual(stages["apply"]["state"], "skipped")
         self.assertEqual(stages["brief"]["state"], "success")
         self.assertNotIn("SENSITIVE", json.dumps(status))
         self.assertNotIn(str(self.root), str(status))

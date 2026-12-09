@@ -18,23 +18,19 @@ from config import (
     workbench_now,
 )
 from llm_service import analyze_text_to_proposals
-from storage import atomic_write_json, load_json
+from storage import atomic_write_json, load_json, normalize_name
 from onboarding import settings as onboarding_settings
 import onboarding
-import wechat_auto_apply
 import wechat_collect_runtime as collect_runtime
 from daily_brief import maybe_generate_brief_from_collection
-from import_candidates import change_import_candidate
 from import_sources import (
     import_progress_targets,
     import_source_inventory,
     import_source_matches,
     import_titles_match,
-    load_import_candidates,
     register_import_candidates,
 )
-from wechat_archive import _archive_text_for_model, wechat_collection_start, wechat_proposals_path
-from wechat_landing import _auto_apply_api_summary
+from wechat_archive import _archive_text_for_model, run_id_for, wechat_collection_start, wechat_proposals_path
 
 
 # 保存导入时的默认 run_cmd 引用：测试若替换 server.run_cmd，仍走原来的子进程分支；
@@ -54,7 +50,7 @@ def analyze_wechat_log(raw_path, *, progress=None):
     targets = import_progress_targets(inventory)
     analyzed = analyze_text_to_proposals(text, "微信增量采集记录", progress_sources=targets, **options)
     analyzed["md_path"] = str(raw_path)
-    analyzed["run_id"] = wechat_auto_apply.run_id_for(raw_path)
+    analyzed["run_id"] = run_id_for(raw_path)
     analyzed["generated_at"] = workbench_now().strftime("%Y-%m-%d %H:%M:%S")
     analyzed["excluded_sessions"] = excluded
     analyzed["unresolved_off_model_rules"] = unresolved
@@ -72,7 +68,7 @@ def qualify_wechat_proposals(result, inventory, targets):
                 if card.get("status") not in {"done", "archived", "deprecated"}]
     by_source = {target["key"]: target["summary"] for target in targets}
     by_card = {card["id"]: card.get("name", "") for card in projects}
-    known_titles = [wechat_auto_apply.normalize_name(title) for title in (*by_source.values(), *by_card.values())]
+    known_titles = [normalize_name(title) for title in (*by_source.values(), *by_card.values())]
     qualified = []
     for row in result.get("proposals") or []:
         if not row.get("evidence") or not row.get("summary") or not row.get("goal"):
@@ -84,8 +80,8 @@ def qualify_wechat_proposals(result, inventory, targets):
             target_name = by_card.get(row.get("target_project_id")) or by_source.get(row.get("target_source_id"))
             if not target_name:
                 row["review_reason"] = row.get("review_reason") or "请选择进展目标"
-            elif (known_titles.count(wechat_auto_apply.normalize_name(target_name)) != 1
-                  or wechat_auto_apply.normalize_name(target_name) not in wechat_auto_apply.normalize_name(row["evidence"])):
+            elif (known_titles.count(normalize_name(target_name)) != 1
+                  or normalize_name(target_name) not in normalize_name(row["evidence"])):
                 row["review_reason"] = row.get("review_reason") or "请核对进展与目标的关系"
         elif row.get("kind") not in {"event", "task"}:
             row["review_reason"] = row.get("review_reason") or "请确认是活动、待办还是进展"
@@ -95,8 +91,8 @@ def qualify_wechat_proposals(result, inventory, targets):
             row["review_reason"] = row.get("review_reason") or "已有同名行动卡，请核对是否为进展"
         else:
             matches = import_source_matches(row, inventory)
-            if any(wechat_auto_apply.normalize_name(match["summary"]) == wechat_auto_apply.normalize_name(row["summary"])
-                   and wechat_auto_apply.normalize_name(match["goal"]) == wechat_auto_apply.normalize_name(row["goal"])
+            if any(normalize_name(match["summary"]) == normalize_name(row["summary"])
+                   and normalize_name(match["goal"]) == normalize_name(row["goal"])
                    and all(str(match[field]) == str(row.get(field) or "")
                            for field in ("start_at", "end_at", "due_at", "location"))
                    for match in matches):
@@ -105,7 +101,7 @@ def qualify_wechat_proposals(result, inventory, targets):
                 row["review_reason"] = row.get("review_reason") or "请核对与已有日程或待办的关系"
         key = (row.get("source_session"), row.get("mode"), row.get("kind"),
                row.get("target_project_id"), row.get("target_source_id"),
-               wechat_auto_apply.normalize_name(row["summary"]), wechat_auto_apply.normalize_name(row["goal"]))
+               normalize_name(row["summary"]), normalize_name(row["goal"]))
         similar = next((other for other_key, other in qualified
                         if other_key == key and set(other["evidence_refs"]).intersection(row["evidence_refs"])), None)
         if similar:
@@ -120,84 +116,29 @@ def qualify_wechat_proposals(result, inventory, targets):
 
 
 def register_wechat_analysis(result, source):
-    receipt_path = wechat_auto_apply.receipt_path(source)
-    receipt = load_json(receipt_path) if receipt_path.is_file() else {}
-    historical = {entry.get("source_key") for kind in ("created", "updated")
-                  for entry in receipt.get(kind, []) if not entry.get("candidate_id")}
     proposals = result.get("proposals") or []
-    rows = register_import_candidates(proposals, "微信", source.name, historical)
+    rows = register_import_candidates(proposals, "微信", source.name)
     for proposal, row in zip(proposals, rows):
         proposal["candidate_id"] = row["id"]
         proposal["candidate_revision"] = row["revision"]
     return rows
 
 
-def apply_automatic_import(result, source, *, automatic=True):
-    if not result.get("ok"):
-        return wechat_auto_apply.record_failure(source, result.get("error") or "识别失败")
-    rows = register_wechat_analysis(result, source)
-    path = wechat_auto_apply.receipt_path(source)
-    receipt = load_json(path) if path.is_file() else {}
-    receipt.update(run_id=wechat_auto_apply.run_id_for(source), md_path=str(source), candidate_workflow=True,
-                   source_log=source.name, model_ok=True,
-                   generated_at=workbench_now().isoformat(timespec="seconds"))
-    receipt.setdefault("created", [])
-    receipt.setdefault("updated", [])
-    receipt.update(skipped=[], failures=[])
-    receipt.update(wechat_auto_apply._analysis_receipt_fields(result))
-    receipt["failures"].extend({**item, "source_key": "", "summary": ""} for item in receipt.get("chunk_failures", []))
-    collect_runtime.set_progress("items", len(rows))
-    visited = set()
-    for item, row in zip(result.get("proposals") or [], rows):
-        collect_runtime.advance()
-        if row["id"] in visited:
-            continue
-        visited.add(row["id"])
-        if not automatic or row["state"] != "pending" or row.get("manual_only"):
-            continue
-        if row.get("review_reason"):
-            receipt["skipped"].append({"summary": row["summary"], "reason": row["review_reason"]})
-            continue
-        if not row["evidence"]:
-            receipt["skipped"].append({"summary": row["summary"], "reason": "来源证据待确认"})
-            continue
-        try:
-            applied = change_import_candidate(row["id"], "append" if row["mode"] == "append" else "accept",
-                                              {}, automatic=True, revision=row["revision"])
-        except ValueError as error:
-            receipt["skipped"].append({"summary": row["summary"], "reason": str(error),
-                                       "source_key": item.get("source_key", "")})
-            continue
-        outcome = applied.get("result")
-        if not outcome:
-            continue
-        entry = {"name": row["summary"], "kind": outcome["kind"], "source_key": item.get("source_key", ""),
-                 "candidate_id": row["id"], "category": row["category"]}
-        if outcome["kind"] == "append":
-            target = {"card_id": outcome["id"]} if not outcome.get("source_kind") else {"item_id": outcome["id"]}
-            receipt["updated"].append({**entry, **target, "progress_line": outcome["line"]})
-        else:
-            receipt["created"].append({**entry, "item_id": outcome["id"], "local": outcome["local"]})
-    pending = load_import_candidates()
-    pending_ids = [candidate_id for candidate_id in dict.fromkeys(row["id"] for row in rows)
-                   if pending.get(candidate_id, {}).get("state") == "pending"]
-    receipt.update(status="partial" if result.get("status") == "partial" else "success",
-                   pending_count=len(pending_ids), pending_ids=pending_ids,
-                   new_count=len(receipt["created"]), updated_count=len(receipt["updated"]))
-    atomic_write_json(path, receipt)
-    return receipt
-
-
 def run_wechat_follow_up(collection):
-    """采集成功后的完整链条：分析（分片）→ 自动落地 → 日报。
+    """采集成功后的链条：分析（分片）→ 写入待审候选 → 日报。
 
-    定时任务与界面「立即采集」共用这一条路径，所以开关判断、幂等与失败兜底
-    只写一份。返回值给界面用：本轮有没有跑、分析结果、自动落地回执。
+    定时任务与界面「立即采集」共用这一条路径。按 ADR-0024，分析结果只进入
+    收件箱候选，不自动修改任何卡片或日程。
     """
-    outcome: Dict[str, Any] = {"automation": False, "analyzed": False, "status": "", "receipt": None}
+    outcome: Dict[str, Any] = {
+        "analyzed": False,
+        "status": "",
+        "pending_count": 0,
+        "chunks": {},
+        "failures": [],
+    }
     collect_runtime.begin("analysis")
     if collection.get("total_messages") and collection.get("md_path"):
-        outcome["automation"] = bool(onboarding_settings().get("wechat_automation"))
         source: Optional[Path] = None
         try:
             source = Path(collection["md_path"])
@@ -206,7 +147,11 @@ def run_wechat_follow_up(collection):
                 proposals["status"] = "partial"
             outcome["analyzed"] = bool(proposals.get("ok"))
             outcome["status"] = str(proposals.get("status") or ("success" if proposals.get("ok") else "failed"))
+            outcome["chunks"] = proposals.get("chunks") if isinstance(proposals.get("chunks"), dict) else {}
+            outcome["failures"] = list(proposals.get("chunk_failures") or [])
             if proposals.get("ok"):
+                rows = register_wechat_analysis(proposals, source)
+                outcome["pending_count"] = sum(1 for row in rows if row.get("state") == "pending")
                 path = wechat_proposals_path(source)
                 atomic_write_json(path, proposals)
                 collect_runtime.record_artifacts(path)
@@ -214,26 +159,10 @@ def run_wechat_follow_up(collection):
             else:
                 collect_runtime.complete("failed", error_detail=proposals.get("error"))
                 LOGGER.info("Scheduled proposal analysis could not obtain model output.")
-            collect_runtime.begin("apply")
-            can_apply = (outcome["automation"] and outcome["status"] == "success"
-                         and onboarding_settings().get("wechat_automation"))
-            outcome["receipt"] = (apply_automatic_import(proposals, source) if can_apply
-                                  else apply_automatic_import(proposals, source, automatic=False))
-            collect_runtime.record_artifacts(wechat_auto_apply.receipt_path(source))
-            if not proposals.get("ok"):
-                collect_runtime.complete("skipped")
-            elif outcome["receipt"].get("status") == "failed":
-                collect_runtime.complete("failed")
-            elif not can_apply:
-                collect_runtime.complete("skipped")
-            else:
-                collect_runtime.complete("success")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             collect_runtime.complete("failed", error_detail=exc)
+            outcome["status"] = "failed"
             LOGGER.info("Scheduled proposal analysis could not process the collected log.")
-            if source is not None:
-                outcome["receipt"] = wechat_auto_apply.record_failure(
-                    source, f"本轮分析或落地未能完成：{type(exc).__name__}")
     else:
         collect_runtime.complete("skipped")
     collect_runtime.begin("brief")
@@ -321,6 +250,6 @@ def _collect_wechat(body: Dict[str, Any], *, require_enabled: bool = False,
     if result.code == 1 and isinstance(data, dict) and data.get("watermark_advanced") is False:
         data = {**data, "error": "本轮采集有错误，水位线未推进。可展开采集记录查看失败阶段。"}
     outcome = result.follow_up or {}
-    if isinstance(data, dict) and outcome.get("receipt"):
-        data = {**data, "wechat_auto_apply": _auto_apply_api_summary(outcome)}
+    if isinstance(data, dict) and outcome.get("status"):
+        data = {**data, "analysis": outcome}
     return (200 if result.code == 0 else 500, data)
