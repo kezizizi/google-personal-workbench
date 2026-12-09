@@ -14,6 +14,7 @@ from config import (
     USER_PROFILE_MD,
     WECHAT_DIR,
     is_protected_subtree,
+    workbench_now,
 )
 from llm_service import call_llm_with_meta, effective_model_label, get_last_llm_status
 from llm_protocol import is_auth_failure, provider_error
@@ -22,7 +23,6 @@ from storage import (
     atomic_write_text,
     load_all_attachments,
     load_json,
-    normal_wechat_archive_bytes,
     recent_wechat_files,
     safe_wechat_file,
 )
@@ -38,6 +38,7 @@ from wechat_archive import _latest_wechat_excerpt
 from wechat_pipeline import _collect_wechat
 from store import Store, StoreError, default_store
 import dispatch_tools  # noqa: F401  注册派单与助手共用的读取工具
+import assistant_skills
 from workbench_tools import SCOPE_ASSISTANT, Tool, ToolContext, ToolError, call as call_tool, chat_tool_list, get as get_tool, register, validate
 
 
@@ -114,7 +115,7 @@ def _assistant_tool_handlers(question):
         path = WECHAT_DIR / filename
         if not safe_wechat_file(path, WECHAT_DIR):
             return {"error": "微信记录不可用"}
-        content = normal_wechat_archive_bytes(path).decode("utf-8", errors="replace")
+        content = assistant_skills.scoped_archive_text(path)
         return {"filename": filename, "content": content[:_MEMORY_LIMIT + 1]}
 
     def list_attachments():
@@ -177,7 +178,7 @@ def _assistant_tool_handlers(question):
         "list_schedules": ("查询近期本地及已连接服务的日程和待办", _assistant_schedules, {}, ()),
         "get_daily_brief": ("读取最近一次每日简报", _assistant_brief, {}, ()),
         "list_wechat_logs": ("列出可用的微信采集记录文件名", list_wechat_logs, {}, ()),
-        "read_wechat_log": ("使用列表返回的文件名读取微信记录", read_wechat_log, {"filename": "string"}, ("filename",)),
+        "read_wechat_log": ("使用列表返回的文件名读取微信记录（仅归档与不采集的会话已剔除）；查找信息优先用 search_workbench", read_wechat_log, {"filename": "string"}, ("filename",)),
         "list_attachments": ("列出近期附件和已有摘要", list_attachments, {}, ()),
         "save_memory": ("提议把一条值得长期记住的内容写进用户记忆；用户确认后才会写入。", save_memory,
                         {"content": "string"}, ("content",)),
@@ -220,7 +221,8 @@ def _assistant_schema(properties, required):
             "required": list(required), "additionalProperties": False}
 
 
-_ASSISTANT_WRITE_TOOLS = {"save_memory", "update_card", "upsert_schedule", "refresh_brief", "collect_wechat"}
+_ASSISTANT_WRITE_TOOLS = {"save_memory", "update_card", "upsert_schedule", "refresh_brief", "collect_wechat",
+                          *assistant_skills.WRITE_TOOLS}
 _CARD_REF_ARGS = {"get_card_detail": "card_id", "update_card": "card_id", "upsert_schedule": "bound_project_id"}
 
 
@@ -408,6 +410,11 @@ def _context_prompt(context):
     return "\n\n当前上下文（来自用户界面，仅作定位参考）：\n" + "\n".join(lines)
 
 
+def _today_text():
+    now = workbench_now()
+    return f"{now.strftime('%Y-%m-%d')} 星期{'一二三四五六日'[now.weekday()]}"
+
+
 def _run_chat_turn(history, question, context=None):
     context = context or {}
     ctx = ToolContext(scopes=frozenset({SCOPE_ASSISTANT}), question=question,
@@ -419,6 +426,10 @@ def _run_chat_turn(history, question, context=None):
         "由用户点“应用”后才生效；工具返回 proposed 时，告诉用户你提议了什么，不要说已经完成。"
         "工具返回 requires_confirmation 时，引导用户在工作台界面确认并执行对应操作。"
         "发现值得长期记住的偏好或事实时，可以用 save_memory 提议，由用户确认。"
+        "用户一句话说要记一件事时：日程或待办用 create_entry（重复规则、关联卡片都放进参数），新事项用 create_card。"
+        "整理收件箱先调 triage_inbox，再把分组建议交给 inbox_batch。回答“为什么”先调 explain_why，只依据返回的依据作答并列出依据。"
+        "查找信息用 search_workbench，不要整份读取微信文件。"
+        f"\n今天是 {_today_text()}。"
         f"{_context_prompt(context)}"
         f"\n\n用户画像：\n{_read_memory_file(USER_PROFILE_MD)}"
         f"\n\n用户记忆：\n{_read_memory_file(MEMORY_MD)}"
@@ -438,6 +449,7 @@ def _run_chat_turn(history, question, context=None):
         calls = getattr(reply, "tool_calls", [])
         if not calls:
             if isinstance(reply, str) and reply.strip():
+                reply = assistant_skills.append_evidence(reply, ctx.extra.get("evidence") or [])
                 return True, reply, model, "model", "", ctx.extra["proposals"]
             reason = "模型没有返回有效回答"
             break
