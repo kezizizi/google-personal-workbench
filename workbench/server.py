@@ -323,8 +323,29 @@ class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRo
             self.send_header(name, value)
         super().end_headers()
 
+    def discard_unread_body(self) -> None:
+        """Drain a rejected POST's body so closing the socket doesn't RST the client before it reads the reply."""
+        if self.command != "POST" or getattr(self, "_body_consumed", False):
+            return
+        self._body_consumed = True
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or not lengths[0].strip().isdigit():
+            return
+        remaining = int(lengths[0])
+        if remaining > MAX_JSON_BODY_BYTES:
+            return
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
+
     def send_json(self, status: int, payload: Any) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.discard_unread_body()
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -336,6 +357,7 @@ class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRo
             LOGGER.debug("Client disconnected during send_json: %s", self.path)
 
     def read_body_json(self, max_bytes: int = MAX_JSON_BODY_BYTES) -> Dict[str, Any]:
+        self._body_consumed = True
         lengths = self.headers.get_all("Content-Length", [])
         if "Transfer-Encoding" in self.headers or len(lengths) != 1:
             raise ValueError("Expected one Content-Length and no Transfer-Encoding")
