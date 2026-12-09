@@ -121,12 +121,13 @@ class SessionCloseTests(unittest.TestCase):
 
     def start_http_server(self):
         from server import WorkbenchHandler, WorkbenchServer
+        from split_patch import patch_server
         from wave_orchestrator import WaveOrchestrator
 
         httpd = WorkbenchServer(("127.0.0.1", 0), WorkbenchHandler)
         httpd.dispatch_runtime = self.manager, WaveOrchestrator(self.manager, self.root)
-        for target, value in (("server.PORT", httpd.server_port), ("server.TEST_MODE", False)):
-            patcher = patch(target, value)
+        for name, value in (("PORT", httpd.server_port), ("TEST_MODE", False)):
+            patcher = patch_server(name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -195,7 +196,7 @@ class SessionCloseTests(unittest.TestCase):
 
 class WechatScheduleTests(unittest.TestCase):
     def test_new_and_legacy_schedules_normalize(self):
-        from config_kernel import normalize_wechat_schedule
+        from config import normalize_wechat_schedule
 
         self.assertEqual(
             normalize_wechat_schedule({"schedule_mode": "interval", "interval_hours": 6}),

@@ -39,7 +39,13 @@ import llm_protocol  # noqa: E402
 import llm_service  # noqa: E402
 import onboarding  # noqa: E402
 import server  # noqa: E402
+import import_sources  # noqa: E402
+import local_schedules  # noqa: E402
+import wechat_archive  # noqa: E402
 import wechat_auto_apply  # noqa: E402
+import wechat_landing  # noqa: E402
+import wechat_pipeline  # noqa: E402
+from split_patch import patch_server  # noqa: E402
 import wechat_collect_runtime as collect_runtime  # noqa: E402
 
 RUN_STAMP = "2030-01-06_0900"
@@ -138,18 +144,17 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.log.parent.mkdir(parents=True, exist_ok=True)
         self.log.write_text("合成夹具：群里通知周六前把学年材料交到学工办。", encoding="utf-8")
         self._reset_state()
-        for name in ("sync_projects_to_drive_async", "sync_source_back_async"):
-            patcher = patch.object(server, name)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = patch_server("sync_source_back_async")
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         self._reset_state()
 
     def _reset_state(self):
         write_json(config.PROJECTS_JSON, {"projects": []})
-        server.LOCAL_SCHEDULES_JSON.unlink(missing_ok=True)
-        server.import_candidate_path().unlink(missing_ok=True)
+        local_schedules.LOCAL_SCHEDULES_JSON.unlink(missing_ok=True)
+        import_sources.import_candidate_path().unlink(missing_ok=True)
         wechat_auto_apply.ledger_path().unlink(missing_ok=True)
         if config.WECHAT_DIR.exists():
             for pattern in ("*_auto_apply.json", f"{RUN_STAMP}_wechat_raw*"):
@@ -160,7 +165,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         return server.load_json(config.PROJECTS_JSON).get("projects", [])
 
     def _execute(self, analyzed):
-        return wechat_auto_apply.execute(analyzed, self.log, server._auto_apply_items, now=NOW)
+        return wechat_auto_apply.execute(analyzed, self.log, wechat_landing._auto_apply_items, now=NOW)
 
     # --- 1~3. 手动采集接链 ------------------------------------------------
     def test_manual_collect_runs_the_full_chain(self):
@@ -168,10 +173,10 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         collected = {"ok": True, "total_messages": 68, "md_path": str(self.log)}
         analyzed = {"ok": True, "status": "success", "proposals": [create_proposal(category="workbench", evidence="合成消息")],
                     "chunks": {"total": 1, "succeeded": 1, "failed": 0}, "chunk_failures": []}
-        with (patch.object(server, "run_cmd", return_value=(0, json.dumps(collected), "")),
-              patch.object(server, "analyze_wechat_log", return_value=analyzed) as analyzed_call,
-              patch.object(server, "onboarding_settings", return_value={"wechat_automation": True}),
-              patch.object(server, "maybe_generate_brief_from_collection") as brief):
+        with (patch_server("run_cmd", return_value=(0, json.dumps(collected), "")),
+              patch_server("analyze_wechat_log", return_value=analyzed) as analyzed_call,
+              patch_server("onboarding_settings", return_value={"wechat_automation": True}),
+              patch_server("maybe_generate_brief_from_collection") as brief):
             server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
 
         analyzed_call.assert_called_once_with(Path(self.log))
@@ -195,12 +200,12 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
     def test_manual_collect_analyzes_and_registers_candidates_when_automation_off(self):
         handler = Mock(spec=server.WorkbenchHandler)
         collected = {"ok": True, "total_messages": 68, "md_path": str(self.log)}
-        with (patch.object(server, "run_cmd", return_value=(0, json.dumps(collected), "")),
-              patch.object(server, "analyze_wechat_log", return_value={
+        with (patch_server("run_cmd", return_value=(0, json.dumps(collected), "")),
+              patch_server("analyze_wechat_log", return_value={
                   "ok": True, "status": "success", "proposals": [create_proposal(evidence="合成消息")],
               }) as analyzed_call,
-              patch.object(server, "onboarding_settings", return_value={"wechat_automation": False}),
-              patch.object(server, "maybe_generate_brief_from_collection") as brief):
+              patch_server("onboarding_settings", return_value={"wechat_automation": False}),
+              patch_server("maybe_generate_brief_from_collection") as brief):
             server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
 
         analyzed_call.assert_called_once()
@@ -213,8 +218,8 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
 
     def test_failed_collect_does_not_run_the_chain(self):
         handler = Mock(spec=server.WorkbenchHandler)
-        with (patch.object(server, "run_cmd", return_value=(1, json.dumps({"ok": False}), "")),
-              patch.object(server, "run_wechat_follow_up") as follow_up):
+        with (patch_server("run_cmd", return_value=(1, json.dumps({"ok": False}), "")),
+              patch_server("run_wechat_follow_up") as follow_up):
             server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
         follow_up.assert_not_called()
         self.assertEqual(handler.send_json.call_args.args[0], 500)
@@ -226,10 +231,10 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
                     "chunks": {"total": 2, "succeeded": 1, "failed": 1},
                     "chunk_failures": [{"chunk": 2, "reason": "连接主力模型超时，请检查网络后重试。",
                                         "kind": "timeout"}]}
-        with (patch.object(server, "run_cmd", return_value=(0, json.dumps(collected), "")),
-              patch.object(server, "analyze_wechat_log", return_value=analyzed),
-              patch.object(server, "onboarding_settings", return_value={"wechat_automation": True}),
-              patch.object(server, "maybe_generate_brief_from_collection")):
+        with (patch_server("run_cmd", return_value=(0, json.dumps(collected), "")),
+              patch_server("analyze_wechat_log", return_value=analyzed),
+              patch_server("onboarding_settings", return_value={"wechat_automation": True}),
+              patch_server("maybe_generate_brief_from_collection")):
             server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
 
         applied = handler.send_json.call_args.args[1]["wechat_auto_apply"]
@@ -294,9 +299,9 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         big_log.write_text(text, encoding="utf-8")
         try:
             with patch.object(llm_service, "call_llm_with_meta", side_effect=fake_llm):
-                analyzed = server.analyze_wechat_log(big_log)
+                analyzed = wechat_pipeline.analyze_wechat_log(big_log)
             self.assertEqual(len(analyzed["proposals"]), 1)
-            receipt = wechat_auto_apply.execute(analyzed, big_log, server._auto_apply_items, now=NOW)
+            receipt = wechat_auto_apply.execute(analyzed, big_log, wechat_landing._auto_apply_items, now=NOW)
             self.assertEqual(receipt["new_count"], 1)
             self.assertEqual(len(self._cards()), 1)
         finally:
@@ -552,7 +557,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         path = config.WECHAT_DIR / name
         path.write_text(text, encoding="utf-8")
         self.addCleanup(path.unlink, missing_ok=True)
-        self.addCleanup(server.wechat_proposals_path(path).unlink, missing_ok=True)
+        self.addCleanup(wechat_archive.wechat_proposals_path(path).unlink, missing_ok=True)
         return path
 
     def _analyze_via_handler(self, path):
@@ -577,14 +582,14 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(body["status"], "partial")
         self.assertEqual(body["incomplete_reason"], "budget")
-        stored = server.load_json(server.wechat_proposals_path(path))
+        stored = server.load_json(wechat_archive.wechat_proposals_path(path))
         self.assertEqual(stored["status"], "partial")
         self.assertEqual(len(stored["proposals"]), 1)
         self.assertTrue(stored["generated_at"])
 
     def test_partial_result_is_recomputed_instead_of_served_from_cache(self):
         path = self._archive()
-        server.atomic_write_json(server.wechat_proposals_path(path),
+        server.atomic_write_json(wechat_archive.wechat_proposals_path(path),
                                  {"ok": True, "status": "partial", "proposals": []})
         answer = (True, json.dumps({"proposals": [create_proposal()]}, ensure_ascii=False), "fixture")
         with patch.object(llm_service, "call_llm_with_meta", return_value=answer) as call:
@@ -592,11 +597,11 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         self.assertTrue(call.called, "部分成功的缓存不能挡住重试")
         self.assertEqual(code, 200)
         self.assertEqual(body["status"], "success")
-        self.assertEqual(server.load_json(server.wechat_proposals_path(path))["status"], "success")
+        self.assertEqual(server.load_json(wechat_archive.wechat_proposals_path(path))["status"], "success")
 
     def test_complete_result_is_reused_without_calling_the_model(self):
         path = self._archive()
-        server.atomic_write_json(server.wechat_proposals_path(path),
+        server.atomic_write_json(wechat_archive.wechat_proposals_path(path),
                                  {"ok": True, "status": "success", "proposals": []})
         with patch.object(llm_service, "call_llm_with_meta") as call:
             code, body = self._analyze_via_handler(path)
@@ -721,7 +726,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         path = config.WECHAT_DIR / "fixture_rules_wechat_raw.md"
         path.write_text(text, encoding="utf-8")
         self.addCleanup(path.unlink, missing_ok=True)
-        self.addCleanup(server.wechat_proposals_path(path).unlink, missing_ok=True)
+        self.addCleanup(wechat_archive.wechat_proposals_path(path).unlink, missing_ok=True)
         return path
 
     def test_archive_only_session_never_reaches_the_model(self):
@@ -807,7 +812,7 @@ class WechatChunkedAnalysisTests(unittest.TestCase):
         # 简报和分析都从归档原文里取字，只挡一处等于没挡。
         self._rule_config(["只归档的会话"])
         self._rule_archive((("只归档的会话", 3), ("普通群", 3)))
-        excerpt = server._latest_wechat_excerpt()
+        excerpt = wechat_archive._latest_wechat_excerpt()
         self.assertIn("普通群", excerpt)
         self.assertNotIn("只归档的会话", excerpt)
         self.assertNotIn("第1条通知", excerpt)

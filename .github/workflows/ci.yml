@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -26,44 +26,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m py_compile @sources
 
-      - name: Run local unit and integration tests
-        shell: pwsh
-        env:
-          WORKBENCH_MODE: test
+      - name: Install locked frontend dependencies and check types
         run: |
-          $tests = @(
-            "default_profile_test.py",
-            "private_profile_test.py",
-            "security_hardening_test.py",
-            "mcp_bindings_test.py",
-            "google_health_test.py",
-            "google_sync_review_test.py",
-            "google_off_test.py",
-            "drive_off_test.py",
-            "manual_sync_test.py",
-            "public_config_test.py",
-            "state_write_lock_test.py",
-            "updater_sources_test.py",
-            "pty_session_test.py",
-            "wave_orchestrator_test.py",
-            "dispatch_coordination_test.py",
-            "wechat_auto_apply_test.py",
-            "wechat_chunked_analysis_test.py",
-            "wechat_archive_detail_test.py",
-            "wechat_collect_status_test.py",
-            "wechat_pipeline_review_test.py",
-            "daily_brief_test.py",
-            "feedback_19065_test.py"
-          )
-          foreach ($test in $tests) {
-            Write-Host "Running $test"
-            python "workbench/tests/$test"
-            if ($LASTEXITCODE -ne 0) { throw "Failed: $test" }
-          }
-
-      - name: Verify the portable source package
-        shell: pwsh
-        run: |
-          ./build_release.ps1 -OutputPath dist/source.zip
+          npm ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python workbench/tests/release_acceptance_test.py dist/source.zip
+          npm run typecheck
+
+      - name: Install the existing Playwright browser test dependency
+        run: |
+          python -m pip install playwright
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m playwright install chromium
+
+      # The runner discovers all *_test.py files, including orca_dispatch_test.py.
+      # Account switching runs in isolated production mode, release acceptance receives
+      # a fresh source ZIP, and smoke/browser tests start their own loopback instances.
+      - name: Build React and run the complete backend and acceptance suite
+        run: python workbench/tests/run_all.py

@@ -179,13 +179,14 @@ class OrcaDispatchTests(unittest.TestCase):
 
     def test_generated_prompt_keeps_orca_instructions_after_online_rewrite(self):
         import server
+        from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
         project = self.envelopes.parent / "project.json"
         project.write_text(json.dumps({"projects": [{"id": "TEST", "name": "Card", "goal": "Goal"}]}),
                            encoding="utf-8")
         rewritten = "一、核心目标\nGoal\n\n二、事务当前状态与背景\n背景\n\n五、参考原件与附件路径\n无"
-        with patch.multiple(server, PROJECTS_JSON=project, load_local_skills=lambda: [], load_all_attachments=lambda: []), \
-                patch.object(server, "call_llm_with_meta", return_value=(True, json.dumps({"prompt": rewritten}), "mock")):
+        with patch_server_multiple(PROJECTS_JSON=project, load_local_skills=lambda: [], load_all_attachments=lambda: []), \
+                patch_server("call_llm_with_meta", return_value=(True, json.dumps({"prompt": rewritten}), "mock")):
             for online in (False, True):
                 handler = Mock()
                 server.WorkbenchHandler.handle_generate_prompt(

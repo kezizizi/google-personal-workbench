@@ -1,25 +1,11 @@
+import type { AssistantStatus, SwitchPreview } from "@/lib/apiTypes";
 import { useEffect, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api";
+import { api } from "@/lib/api";
 import { Button, Input } from "./ui/controls";
 import { DeepSeekEndpoints } from "./EndpointProfiles";
 import { Notice, useAction } from "./shared";
 
-const endpoint = "/api/assistant-accounts";
 const providers = ["Codex", "Antigravity", "DeepSeek"];
-
-export type AssistantStatus = {
-  active: string;
-  accounts: { id: string; label: string; email?: string }[];
-  models: Record<string, string[]>;
-  models_known: boolean;
-  quota: { label: string; remaining: number; reset_at?: string }[];
-  observed_at?: string;
-  identity?: string;
-  error?: string;
-  supported?: boolean;
-  slot_digest?: string;
-  slot_source?: string;
-};
 
 export function useAssistantStatus(agents: string[], channel?: "orca") {
   const params = new URLSearchParams([...new Set(agents)].filter(name => providers.includes(name)).sort()
@@ -35,7 +21,7 @@ export function useAssistantStatus(agents: string[], channel?: "orca") {
     let current = true;
     const load = () => {
       setLoading(true);
-      return apiGet<Record<string, AssistantStatus>>(`${endpoint}?${query}`)
+      return api.assistantStatus(query)
         .then(result => { if (current) setStatuses(result); })
         .catch(() => { if (current) setStatuses({}); })
         .finally(() => { if (current) setLoading(false); });
@@ -74,12 +60,6 @@ export function AssistantQuota({ status, pending }: { status?: AssistantStatus; 
   </div>;
 }
 
-type SwitchPreview = {
-  agent: string; active: string; account: string; affected: [string, number][];
-  slot_digest: string; slot_source?: string;
-};
-type SwitchResult = SwitchPreview & { switched: boolean };
-
 const slotName = (source?: string) =>
   source === "file" ? "令牌文件" : source === "windows-credential" ? "Windows 凭据" : "";
 
@@ -93,26 +73,26 @@ export function AssistantAccountSettings({ refresh }: { refresh: () => Promise<v
   const agy = statuses.Antigravity;
 
   const login = (account = "") => void action.run(async () => {
-    await apiPost(endpoint, { action: "login", agent: "Codex", account, label });
+    await api.loginAssistantAccount({ action: "login", agent: "Codex", account, label });
     setLabel("");
     setNotice("请在浏览器中完成 Codex 登录，返回工作台后点击启用。");
     reload();
   });
 
   const saveCurrent = () => void action.run(async () => {
-    await apiPost(endpoint, { action: "save", agent: "Antigravity", label });
+    await api.saveAssistantAccount({ action: "save", agent: "Antigravity", label });
     setLabel("");
     setNotice("已保存 agy 当前登录，可在需要时切回。");
     reload();
   });
 
   const remove = (agent: string, account: string) => void action.run(async () => {
-    await apiPost(endpoint, { action: "remove", agent, account });
+    await api.removeAssistantAccount({ action: "remove", agent, account });
     reload();
   });
 
   const activate = (agent: string, account: string, confirmation?: SwitchPreview) => void action.run(async () => {
-    const { switched, ...preview } = await apiPost<SwitchResult>(endpoint, { action: "switch", agent, account, confirmation });
+    const { switched, ...preview } = await api.switchAssistantAccount({ action: "switch", agent, account, confirmation });
     if (!switched) {
       setPending(preview);
       return;
@@ -168,7 +148,7 @@ export function AssistantAccountSettings({ refresh }: { refresh: () => Promise<v
         <h4 className="font-medium">{agent}</h4>
         {agent !== "DeepSeek" && <Button type="button" size="sm" variant="secondary" disabled={action.busy}
           onClick={() => void action.run(async () => {
-            await apiPost(endpoint, { action: "refresh", agent });
+            await api.refreshAssistantAccount({ action: "refresh", agent });
             window.dispatchEvent(new Event("assistant-account-changed"));
           })}>刷新额度</Button>}
       </div>

@@ -1,26 +1,22 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowLeft, BookOpen, CheckCircle2, CloudDownload, Layers, Leaf, MessagesSquare, Plus, RefreshCw, Search, Settings, Sparkles } from "lucide-react";
-import { apiPost } from "@/lib/api";
+import { api } from "@/lib/api";
 import { CategoryIcon } from "@/lib/icons";
 import { cardStates, closedCardStates as closedStates, type Project, type Session, type Source } from "@/lib/model";
+import type { Overlay } from "@/lib/overlays";
+import { WorkbenchOverlays } from "@/components/WorkbenchOverlays";
 import { useWorkbench } from "@/hooks/useWorkbench";
-import { Board, Inbox } from "@/components/Board";
+import { Board } from "@/components/Board";
+import { Inbox } from "@/components/Inbox";
 import { DragOverlay, useBoardDrag } from "@/components/BoardDrag";
-import { AssistantPanel, BriefPanel } from "@/components/AssistantPanels";
-import { ImportPanel } from "@/components/ImportPanel";
-import { ImportCandidates } from "@/components/ImportCandidates";
-import { SettingsPanel, SyncPanel } from "@/components/SettingsPanels";
-import { CategoryForm, ScheduleForm, UnifiedCreatePanel } from "@/components/BoardForms";
 import { CardWorkspace } from "@/components/CardWorkspace";
 import { SessionBoard } from "@/components/Sessions";
 import { DispatchDesk } from "@/components/DispatchDesk";
 import { Badge, Button, Input, Select } from "@/components/ui/controls";
-import { Dialog, Sheet, Tooltip } from "@/components/ui/overlays";
+import { Tooltip } from "@/components/ui/overlays";
 import { useToast } from "@/components/ui/toast";
-import { Notice, useAction } from "@/components/shared";
+import { Notice } from "@/components/shared";
 
-type Overlay = "brief" | "assistant" | "import" | "candidates" | "sync" | "settings" | "create" | "category" | "schedule" | "setup" | "terminal";
-const SessionTerminal = lazy(() => import("@/components/SessionTerminal"));
 const dock = [{ id: "brief", label: "每日简报", icon: BookOpen }, { id: "assistant", label: "AI 助手", icon: Sparkles },
   { id: "import", label: "智能导入", icon: CloudDownload }, { id: "sync", label: "手动同步", icon: RefreshCw },
   { id: "desk", label: "派单工作台", icon: MessagesSquare },
@@ -63,8 +59,6 @@ export function App() {
   const [ongoingOrdering, setOngoingOrdering] = useLocalOrder("workbench.view.ongoing");
   const [createTab, setCreateTab] = useState<"card" | "schedule">("card");
   const toast = useToast();
-  const onboarding = useAction();
-  const [setupStep, setSetupStep] = useState(0);
   const [setupSeen, setSetupSeen] = useState(false);
   const card = overview?.projects.find(item => item.id === route.id);
   const pins = overview ? storedPins.filter(id => overview.projects.some(item => item.id === id && !closedStates.includes(item.status))) : storedPins;
@@ -125,7 +119,7 @@ export function App() {
   }
   async function completeCard(targetCard: Project) {
     try {
-      await apiPost("/api/projects/upsert", { action: "update", id: targetCard.id, status: "done" });
+      await api.saveProject({ action: "update", id: targetCard.id, status: "done" });
       setPins(current => current.filter(pin => pin !== targetCard.id));
       await refresh();
       toast("已标记完成");
@@ -145,7 +139,7 @@ export function App() {
   }
   async function dropSourceToBoard(item: Source, pinToFocus: boolean) {
     try {
-      const result = await apiPost<{ id: string }>("/api/projects/upsert", {
+      const result = await api.saveProject({
         action: "create_from_source", kind: item.kind, item_id: item.id, local: item.local === true,
         container_id: item.local ? "local" : item.cal_id || item.list_id,
         source_name: item.cal_name || item.list_title, summary: item.summary,
@@ -238,7 +232,7 @@ export function App() {
         : <Notice error>当前行动卡不存在或已移除。</Notice> : <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_430px] xl:grid-cols-[minmax(0,1fr)_480px]">
         <Board overview={overview} pins={pins} ordering={ordering} ongoingOrdering={ongoingOrdering} category={category} status={boardStatus} query={search} open={openCard}
           pin={pinCard} unpin={unpinCard} complete={card => void completeCard(card)}
-          newCard={() => openCreate("card")} createSchedule={() => openCreate("schedule")} editSource={schedule} move={reorder}
+          newCard={() => openCreate("card")} createSchedule={() => openCreate("schedule")} editSource={schedule}
           activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} />
         <aside className="grid min-w-0 gap-5">
           <Inbox overview={overview} open={openCard} createSchedule={() => schedule()} editSource={schedule} refresh={refresh}
@@ -268,50 +262,11 @@ export function App() {
         </Button>
       </Tooltip>)}
     </nav>}
-    {overlay === "brief" && <Sheet title="每日简报" onClose={close}><BriefPanel overview={overview} refresh={refresh} /></Sheet>}
-    {overlay === "assistant" && <Sheet title="AI 助手" onClose={close}><AssistantPanel /></Sheet>}
-    {overlay === "import" && <Sheet title="智能导入" onClose={close}><ImportPanel overview={overview} setup={setup} refresh={refresh} openSettings={() => openSettings()} openCandidates={openCandidates} /></Sheet>}
-    {overlay === "candidates" && <Dialog title="候选卡" onClose={close} wide><ImportCandidates overview={overview} message={candidateMessage} refresh={refresh}
-      openCard={id => { close(); openCard(id); }} locateSource={(id, kind) => {
-        const target = (kind === "task" ? overview?.tasks.items : kind === "event" ? overview?.calendar_events : [])
-          ?.find(item => item.id === id);
-        if (target) { schedule(target); return; }
-        close();
-        setLocatedSource("");
-        requestAnimationFrame(() => setLocatedSource(id));
-      }} /></Dialog>}
-    {overlay === "sync" && <Dialog title="手动 Google 同步" onClose={close}><SyncPanel overview={overview} driveEnabled={driveEnabled} refresh={refresh} /></Dialog>}
-    {overlay === "settings" && <Dialog title="设置" onClose={close} wide><SettingsPanel setup={setup} overview={overview} refresh={refresh} initial={settingsTab} /></Dialog>}
-    {overlay === "create" && overview && <Dialog title="新建事务" onClose={close}><UnifiedCreatePanel initialTab={createTab}
-      categories={overview.categories} initialCategory={category.startsWith("@") ? undefined : category} timeZone={overview.time_zone}
-      googleAllowed={!!google?.enabled && !!google.available && setup?.settings.schedule_mode === "google"}
-      onCardDone={async id => { await refresh(); openCard(id); }} onScheduleDone={changed} /></Dialog>}
-    {overlay === "category" && overview && <Dialog title="管理分类" onClose={close}><CategoryForm categories={overview.categories}
-      done={async () => { setCategory("@all"); await changed(); }} /></Dialog>}
-    {overlay === "schedule" && overview && <Dialog title="编辑日程" onClose={close}><ScheduleForm source={source} categories={overview.categories} timeZone={overview.time_zone}
-      googleAllowed={!!google?.enabled && !!google.available && setup?.settings.schedule_mode === "google"} done={changed} /></Dialog>}
-    {overlay === "terminal" && terminal && <Dialog title="助手终端" onClose={close} wide>
-      <Suspense fallback={<Notice>正在载入终端…</Notice>}><SessionTerminal key={terminal.session_id} session={sessions.find(item => item.session_id === terminal.session_id) || terminal} reload={async () => { await Promise.all([refresh(), refreshDispatch()]); }} /></Suspense>
-    </Dialog>}
-    {overlay === "setup" && <Dialog title={setupStep === 0 ? "开始使用个人工作台" : "添加第一项事务"} onClose={close}>
-      <div className="grid gap-3">
-        <Notice>{setupStep === 0 ? "可直接在本机保存行动卡和日程。微信、Google 和模型服务可在设置中开启。" :
-          "用行动卡记录要推进的事，用日程记录活动和待办。"}</Notice>
-        {onboarding.error && <Notice error>{onboarding.error}</Notice>}
-        {setupStep === 0 ? <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" onClick={() => openSettings()}>打开设置</Button>
-          <Button onClick={() => setSetupStep(1)}>开始使用</Button>
-        </div> : <div className="flex flex-wrap justify-end gap-2">
-          {([["稍后添加", undefined], ["新建日程", "schedule"], ["新建行动卡", "card"]] as const).map(([label, next]) =>
-            <Button key={label} variant={next === "card" ? "primary" : "secondary"} disabled={onboarding.busy} onClick={() => void onboarding.run(async () => {
-              await apiPost("/api/setup/complete");
-              await refresh();
-              setSource(undefined);
-              if (!next) setOverlay(undefined);
-              else openCreate(next);
-            })}>{label}</Button>)}
-        </div>}
-      </div>
-    </Dialog>}
+    <WorkbenchOverlays overlay={overlay} setOverlay={setOverlay} close={close} overview={overview} setup={setup}
+      sessions={sessions} terminal={terminal} source={source} candidateMessage={candidateMessage} settingsTab={settingsTab}
+      createTab={createTab} category={category} driveEnabled={driveEnabled} refresh={refresh} refreshDispatch={refreshDispatch}
+      googleAllowed={!!google?.enabled && !!google.available && setup?.settings.schedule_mode === "google"} changed={changed}
+      openSettings={openSettings} openCandidates={openCandidates} openCard={openCard} schedule={schedule} openCreate={openCreate}
+      setCategory={setCategory} setLocatedSource={setLocatedSource} clearSource={() => setSource(undefined)} />
   </>;
 }

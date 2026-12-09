@@ -6,12 +6,14 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config_kernel import ConfigError, DEFAULTS, load_config, load_memory, migrate_legacy
+from config import ConfigError, DEFAULTS, load_config, load_memory
+from config_migration import migrate_legacy
 
 
 def run():
     with tempfile.TemporaryDirectory(prefix="public-config-") as temporary:
-        root = Path(temporary)
+        # Windows runners can expose TEMP through an 8.3 alias.
+        root = Path(temporary).resolve()
         repo = Path(__file__).resolve().parents[2]
         for name, default in DEFAULTS.items():
             assert load_config(root, name) == default

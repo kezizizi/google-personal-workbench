@@ -7,6 +7,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server
+import action_cards  # noqa: E402
+import import_candidates  # noqa: E402
+import import_sources  # noqa: E402
+import local_schedules  # noqa: E402
+import schedule_sources  # noqa: E402
+from split_patch import patch_server, patch_server_multiple  # noqa: E402
 import llm_service
 from google_sync import GoogleScheduleWriteResult
 
@@ -17,24 +23,24 @@ class CandidateFlowTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
         self.addCleanup(patch.stopall)
-        patch.multiple(server, PROJECTS_JSON=root / "projects.json", PROJECTS_MD=root / "projects.md",
+        patch_server_multiple(PROJECTS_JSON=root / "projects.json", PROJECTS_MD=root / "projects.md",
                        LOCAL_SCHEDULES_JSON=root / "local.json", SCHEDULE_REQUESTS_JSON=root / "requests.json",
                        TEST_MODE=True).start()
-        self.category = server.get_categories({})[0]["id"]
+        self.category = schedule_sources.get_categories({})[0]["id"]
         server.atomic_write_json(server.PROJECTS_JSON, {"projects": []})
 
     def proposal(self, **overrides):
         proposal = {"kind": "task", "mode": "create", "summary": "提交方案", "due_at": "2030-01-08",
                     "category": self.category, **overrides}
-        row, = server.register_import_candidates([proposal], "微信", "archive")
+        row, = import_sources.register_import_candidates([proposal], "微信", "archive")
         return row["id"]
 
     def change(self, candidate, action, edits=None, **kwargs):
-        revision = server.load_import_candidates()[candidate]["revision"]
-        return server.change_import_candidate(candidate, action, edits or {}, revision=revision, **kwargs)
+        revision = import_sources.load_import_candidates()[candidate]["revision"]
+        return import_candidates.change_import_candidate(candidate, action, edits or {}, revision=revision, **kwargs)
 
     def test_candidate_acceptance_creates_one_source_and_no_card(self):
-        with patch.object(server, "google_tasks_available", return_value=False):
+        with patch_server("google_tasks_available", return_value=False):
             candidate = self.proposal()
             results = [self.change(candidate, "accept", {}) for _ in range(2)]
             self.assertEqual(results[0]["result"], results[1]["result"])
@@ -58,16 +64,16 @@ class CandidateFlowTest(unittest.TestCase):
         self.assertEqual(proposal["source_day"], "2030-01-05")
 
     def test_can_reclassify_to_progress_on_an_unboarded_task_and_withdraw_after_promotion(self):
-        with patch.object(server, "google_tasks_available", return_value=False):
+        with patch_server("google_tasks_available", return_value=False):
             task_id = self.change(self.proposal(), "accept")["result"]["id"]
-            target, = server.import_progress_targets()
+            target, = import_sources.import_progress_targets()
             candidate = self.proposal(summary="收到审核反馈", goal="审核已完成")
             self.change(candidate, "edit", {"mode": "append", "target_source_id": target["key"]})
             result = self.change(candidate, "append")["result"]
             self.assertEqual(result["id"], task_id)
             self.assertEqual(self.change(candidate, "append")["result"], result)
             self.assertEqual(server.load_json(server.PROJECTS_JSON)["projects"], [])
-            status, promoted = server.WorkbenchHandler._upsert_project({
+            status, promoted = action_cards._upsert_project({
                 "action": "create_from_source", "kind": "task", "item_id": task_id,
                 "summary": "提交方案", "local": True,
             })
@@ -98,15 +104,15 @@ class CandidateFlowTest(unittest.TestCase):
                             raise TimeoutError("write applied before response was lost")
                     return dict(remote)
 
-                with patch.object(server, "import_source_inventory", return_value=inventory), \
-                        patch.object(server, "uses_google_oauth", return_value=True), \
+                with patch_server("import_source_inventory", return_value=inventory), \
+                        patch_server("uses_google_oauth", return_value=True), \
                         patch("google_oauth.call", side_effect=google_call):
-                    target, = server.import_progress_targets()
+                    target, = import_sources.import_progress_targets()
                     candidate = self.proposal(mode="append", goal="答辩材料已通过审核", target_source_id=target["key"])
                     if kind == "event":
-                        with self.assertRaises(server.GoogleProgressSyncError):
+                        with self.assertRaises(import_sources.GoogleProgressSyncError):
                             self.change(candidate, "append", automatic=True)
-                        self.assertTrue(server.load_import_candidates()[candidate]["applying"])
+                        self.assertTrue(import_sources.load_import_candidates()[candidate]["applying"])
                     row = self.change(candidate, "append", automatic=True)
                     self.assertEqual(row["result"]["sync_state"], "synced")
                     self.assertEqual(writes, [f"Google 原备注\n\n[进展]\n- {row['result']['line']}"])
@@ -120,25 +126,25 @@ class CandidateFlowTest(unittest.TestCase):
                  "source_session": "课题组", "evidence": "请把方案交给课题组，并预约会议室",
                  "evidence_refs": ["请把方案交给课题组，并预约会议室"]}
         other = {**first, "summary": "预约会议室", "goal": "预约会议室"}
-        a, b = server.register_import_candidates([first, other], "微信", "archive-1")
-        repeat, = server.register_import_candidates([{**first, "summary": "上交方案材料"}], "微信", "archive-2")
+        a, b = import_sources.register_import_candidates([first, other], "微信", "archive-1")
+        repeat, = import_sources.register_import_candidates([{**first, "summary": "上交方案材料"}], "微信", "archive-2")
         self.assertEqual(repeat["id"], a["id"])
         self.assertNotEqual(a["id"], b["id"])
 
     def test_source_progress_follows_a_local_fallback_after_google_reconciliation(self):
-        with patch.object(server, "google_tasks_available", return_value=False):
+        with patch_server("google_tasks_available", return_value=False):
             local_id = self.change(self.proposal(), "accept")["result"]["id"]
-            target, = server.import_progress_targets()
+            target, = import_sources.import_progress_targets()
             candidate = self.proposal(mode="append", goal="已取得反馈", target_source_id=target["key"])
             row = self.change(candidate, "append")
-            server.save_schedule_requests({"fixture-sync": {
+            local_schedules.save_schedule_requests({"fixture-sync": {
                 "kind": "task", "local_id": local_id, "item_id": "google-task", "container_id": "list-x",
                 "sync_state": "synced",
             }})
-            self.assertEqual(server.load_import_source_progress()[row["operation"]]["id"], local_id)
-            server.save_local_schedules([])
-            self.assertEqual(server.load_import_source_progress()[row["operation"]]["id"], "google-task")
-            with patch.object(server, "sync_import_progress_notes") as sync:
+            self.assertEqual(import_sources.load_import_source_progress()[row["operation"]]["id"], local_id)
+            local_schedules.save_local_schedules([])
+            self.assertEqual(import_sources.load_import_source_progress()[row["operation"]]["id"], "google-task")
+            with patch_server("sync_import_progress_notes") as sync:
                 fixed = self.change(candidate, "reconcile_sync")
                 self.assertEqual(fixed["result"]["sync_state"], "synced")
                 self.assertEqual(fixed["result"]["id"], "google-task")
@@ -147,11 +153,11 @@ class CandidateFlowTest(unittest.TestCase):
 
     def test_google_destination_and_board_category_are_independent(self):
         candidate = self.proposal(container_id="tasklist-x")
-        with patch.object(server, "google_tasks_available", return_value=True), \
-                patch.object(server, "google_containers", return_value={"tasklists": [{"id": "tasklist-x", "title": "External list"}]}), \
-                patch.object(server, "write_google_schedule", return_value=GoogleScheduleWriteResult(
+        with patch_server("google_tasks_available", return_value=True), \
+                patch_server("google_containers", return_value={"tasklists": [{"id": "tasklist-x", "title": "External list"}]}), \
+                patch_server("write_google_schedule", return_value=GoogleScheduleWriteResult(
                     "synced", "remote-task", "tasklist-x", "External list")) as write, \
-                patch.object(server, "project_google_schedule_write", return_value={"id": "remote-task"}):
+                patch_server("project_google_schedule_write", return_value={"id": "remote-task"}):
             result = self.change(candidate, "accept", {})["result"]
         request, = write.call_args.args
         self.assertEqual((request["category"], request["container_id"]), (self.category, "tasklist-x"))
@@ -163,11 +169,11 @@ class CandidateFlowTest(unittest.TestCase):
     def test_activity_uses_the_selected_google_calendar(self):
         candidate = self.proposal(kind="event", due_at="", start_at="2030-01-08", end_at="2030-01-09",
                                   container_id="cal-x")
-        with patch.object(server, "get_gcalendar_bin", return_value="calendar-test"), \
-                patch.object(server, "google_containers", return_value={"calendars": [{"id": "cal-x", "name": "External calendar"}]}), \
-                patch.object(server, "write_google_schedule", return_value=GoogleScheduleWriteResult(
+        with patch_server("get_gcalendar_bin", return_value="calendar-test"), \
+                patch_server("google_containers", return_value={"calendars": [{"id": "cal-x", "name": "External calendar"}]}), \
+                patch_server("write_google_schedule", return_value=GoogleScheduleWriteResult(
                     "synced", "remote-event", "cal-x", "External calendar")) as write, \
-                patch.object(server, "project_google_schedule_write", return_value={"id": "remote-event"}):
+                patch_server("project_google_schedule_write", return_value={"id": "remote-event"}):
             result = self.change(candidate, "accept", {})["result"]
         request, = write.call_args.args
         self.assertEqual((request["kind"], request["category"], request["container_id"]),
@@ -176,16 +182,16 @@ class CandidateFlowTest(unittest.TestCase):
 
     def test_task_deadline_time_is_preserved_in_the_local_schedule(self):
         candidate = self.proposal(due_at="2030-01-08T16:30")
-        with patch.object(server, "google_tasks_available", return_value=False):
+        with patch_server("google_tasks_available", return_value=False):
             self.change(candidate, "accept", {})
         tasks = {}
-        server.inject_local_schedules([], tasks)
+        local_schedules.inject_local_schedules([], tasks)
         source, = tasks["items"]
         self.assertEqual(source["due_date"], "2030-01-08")
         self.assertEqual(source["raw_start"][:16], "2030-01-08T16:30")
 
     def test_duplicate_requires_decision_and_reverting_association_preserves_source(self):
-        with patch.object(server, "google_tasks_available", return_value=False):
+        with patch_server("google_tasks_available", return_value=False):
             first = self.proposal()
             original = self.change(first, "accept", {})["result"]
             second = self.proposal(due_at="2030-01-09")
@@ -200,9 +206,9 @@ class CandidateFlowTest(unittest.TestCase):
 
     def test_unknown_google_result_does_not_resend_or_discard_source(self):
         candidate = self.proposal(container_id="tasklist-x")
-        with patch.object(server, "google_tasks_available", return_value=True), \
-                patch.object(server, "google_containers", return_value={"tasklists": [{"id": "tasklist-x", "title": "External list"}]}), \
-                patch.object(server, "write_google_schedule", return_value=GoogleScheduleWriteResult("remote_unknown")) as write:
+        with patch_server("google_tasks_available", return_value=True), \
+                patch_server("google_containers", return_value={"tasklists": [{"id": "tasklist-x", "title": "External list"}]}), \
+                patch_server("write_google_schedule", return_value=GoogleScheduleWriteResult("remote_unknown")) as write:
             for _ in range(2):
                 self.assertEqual(self.change(candidate, "accept", {})["result"]["sync_state"], "remote_unknown")
             self.assertEqual(write.call_count, 1)

@@ -1,8 +1,9 @@
+import type { OrcaOptions } from "@/lib/apiTypes";
 import { useEffect, useRef, useState } from "react";
-import { Layers3, Send, Sparkles } from "lucide-react";
-import { apiGet, apiPost, resource } from "@/lib/api";
-import type { Adapters, Agent, Graph, LocalSkill, Project, Session, Wave } from "@/lib/model";
-import { Badge, Button, Checkbox, Input, Select, Switch, Textarea } from "./ui/controls";
+import { Send, Sparkles } from "lucide-react";
+import { api } from "@/lib/api";
+import type { Adapters, Agent, Graph, LocalSkill, Project, Session } from "@/lib/model";
+import { Badge, Button, Checkbox, Input, Select, Switch } from "./ui/controls";
 import { Tooltip } from "./ui/overlays";
 import { useToast } from "./ui/toast";
 import { Notice, useAction } from "./shared";
@@ -11,9 +12,6 @@ import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./Assist
 import { cancelDispatchGeneration, clearDispatchDraft, generateDispatchDraft, getDispatchDraft, updateDispatchDraft, useDispatchDraft, type DispatchDraft } from "@/lib/dispatchDrafts";
 
 const availability: Record<string, string> = { available: "可用", not_installed: "未安装", unsupported: "未接入", unavailable: "不可用", unknown: "无法确认" };
-type GeneratedDispatch = { prompt: string; matched_skills: string[]; model_used?: string; notice?: string; assignments?: Record<string, string> };
-type OrcaOptions = { worktrees: { selector: string; name: string; path: string; branch: string }[]; agents: string[] };
-type OrcaLaunch = { outcome: { kind: string; handle: string }; receipt: { detail?: string } };
 
 const orcaPath = (path: string) => {
   const normalized = path.trim().replaceAll("\\", "/").replace(/\/+$/, "");
@@ -41,14 +39,14 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
   const orca = channel === "orca";
 
   useEffect(() => {
-    apiGet<Adapters>("/api/dispatch/adapters").then(setAdapters).catch(error => setAdapterError(error.message));
+    api.dispatchAdapters().then(setAdapters).catch(error => setAdapterError(error.message));
   }, []);
   useEffect(() => {
     if (!orca) return;
     let current = true;
     setOrcaOptions(undefined);
     setOrcaError("");
-    void apiGet<OrcaOptions>("/api/dispatch/orca/options")
+    void api.orcaOptions()
       .then(result => { if (current) setOrcaOptions(result); })
       .catch(error => { if (current) setOrcaError(error.message); });
     return () => { current = false; };
@@ -135,8 +133,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     return generateDispatchDraft(card.id, async signal => {
       await beforeDispatch();
       signal.throwIfAborted();
-      const result = await apiPost<GeneratedDispatch>("/api/llm/generate-prompt",
-        { ...args(), online, selected_skills: manualSkills }, signal);
+      const result = await api.generateDispatch({ ...args(), online, selected_skills: manualSkills }, signal);
       return {
         prompt: result.prompt, generatedPrompt: result.prompt, promptScope: scopeKey,
         matchedSkills: result.matched_skills, assignments: result.assignments || {},
@@ -183,13 +180,13 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
           const tasks = targets.map(target => ({ agent: target.name,
             ...launchOptions(target),
             task: assignments[target.name]?.trim() || "按当前选定范围完成你的分工，并汇报产出。" }));
-          const coordinated = { ...request, mode: "headless", conversation: true, isolate_worktree: isolate,
+          const coordinated = { ...request, mode: "headless" as const, conversation: true, isolate_worktree: isolate,
             plan_mode: planPreference, assignments: tasks };
-          result = await apiPost<Session>("/api/sessions", { ...coordinated, request_id: dispatchRequest(coordinated).key });
+          result = await api.createSession({ ...coordinated, request_id: dispatchRequest(coordinated).key });
         } else {
           const target = targets[0];
           const conversation = Boolean(target.structured_chat);
-          result = await apiPost<Session>("/api/sessions", {
+          result = await api.createSession({
             ...request, mode: conversation ? "headless" : "pty", conversation, plan_mode: plan,
             ...launchOptions(target),
           });
@@ -208,8 +205,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
         const launch = { ...payload, ...launchOptions(modelTargets[0]), orca_worktree: orcaWorkspace?.selector || "",
           orca_focus: draft.orcaFocus ?? false };
         const request = dispatchRequest(launch);
-        const result = await apiPost<{ agent: string; orca_launch: OrcaLaunch }>("/api/dispatch/send",
-          { ...launch, client_key: request.key });
+        const result = await api.sendOrcaDispatch({ ...launch, client_key: request.key });
         const { outcome, receipt } = result.orca_launch;
         const kind = ({ structured: "聊天", terminal: "终端" } as Record<string, string>)[outcome.kind] || outcome.kind;
         clearDispatchDraft(card.id);
@@ -220,8 +216,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
       }
       const request = dispatchRequest(payload);
       if (!request.recorded) {
-        const result = await apiPost<{ ok: boolean; error?: string }>("/api/dispatch/send",
-          { ...payload, client_key: request.key });
+        const result = await api.sendDispatch({ ...payload, client_key: request.key });
         if (!result.ok) throw new Error(result.error || "派单未完成");
         update({ dispatchRequest: { ...request, recorded: true } });
       }
@@ -370,71 +365,5 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openTe
     {prompt && promptScope !== scopeKey && <Notice>派单条件已变更，可重新生成。</Notice>}
     {draft.notice && <Notice>{draft.notice}</Notice>}
     {(action.error || draft.error || notice) && <Notice error={!!(action.error || draft.error)}>{action.error || draft.error || notice}</Notice>}
-  </section>;
-}
-
-const waveStates: Record<string, string> = { running: "运行中", reviewing: "审核中", awaiting_user: "待人工确认", awaiting_retry: "可重试", done: "已完成", cancelled: "已取消", interrupted: "已中断" };
-
-export function WavePanel({ card, agents, waves, sessions, setTerminal, reload, beforeDispatch, selected }: {
-  card: Project; agents: Agent[]; waves: Wave[]; sessions: Session[];
-  setTerminal: (session: Session) => void; reload: () => Promise<void>;
-  beforeDispatch: () => Promise<void>; selected: string[];
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const [steward, setSteward] = useState("");
-  const [worker, setWorker] = useState("");
-  const [stages, setStages] = useState("");
-  const [automatic, setAutomatic] = useState(false);
-  const action = useAction();
-  const cliAgents = agents.filter(agent => agent.pty_command?.length);
-  const waveAction = (wave: Wave, step: string) => action.run(async () => {
-    await apiPost(resource("waves", wave.wave_id) + "/" + step);
-    await reload();
-  });
-  return <section className="grid gap-3 rounded-node bg-secondary p-4">
-    <header className="flex items-center justify-between gap-2">
-      <h3 className="flex items-center gap-2 font-semibold"><Layers3 className="size-4" />阶段编排与审核</h3>
-      <Button size="sm" variant="secondary" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "收起" : "新建阶段编排"}</Button>
-    </header>
-    {action.error && <Notice error>{action.error}</Notice>}
-    {!waves.length && !expanded && <p className="text-sm text-muted-foreground">暂无阶段编排。</p>}
-    {expanded && <form className="grid gap-2" onSubmit={event => {
-      event.preventDefault();
-      void action.run(async () => {
-        await beforeDispatch();
-        await apiPost("/api/waves", { project_id: card.id, steward_agent: steward, auto_continue: automatic,
-          stages: stages.split("\n").map(line => line.trim()).filter(Boolean).map(line => line.split("；").map(title => title.trim()).filter(Boolean)
-            .map(title => ({ title, agent: worker, node_ids: selected }))).filter(stage => stage.length) });
-        setExpanded(false);
-        setStages("");
-        await reload();
-      });
-    }}>
-      <div className="flex flex-wrap gap-2">
-        <Select aria-label="审核助手" value={steward} onChange={event => setSteward(event.target.value)} required><option value="">选择审核助手</option>{cliAgents.map(agent => <option key={agent.id}>{agent.name}</option>)}</Select>
-        <Select aria-label="执行助手" value={worker} onChange={event => setWorker(event.target.value)} required><option value="">选择执行助手</option>{cliAgents.map(agent => <option key={agent.id}>{agent.name}</option>)}</Select>
-        <Switch checked={automatic} label="审核通过后自动推进" onCheckedChange={setAutomatic} />
-      </div>
-      <Textarea aria-label="阶段任务" placeholder="每行一个阶段，同阶段任务用中文分号隔开" rows={3} value={stages} onChange={event => setStages(event.target.value)} required />
-      <Button size="sm" type="submit" className="justify-self-start" disabled={action.busy || !steward || !worker || !stages.trim()}>启动阶段</Button>
-    </form>}
-    {waves.map(wave => <article key={wave.wave_id} className="grid gap-2 rounded-node bg-card p-3">
-      <div className="flex flex-wrap gap-2"><Badge tone="sage">{waveStates[wave.state] || wave.state}</Badge><Badge>审核 · {wave.steward_agent}</Badge><Badge>第 {wave.current_stage + 1} 阶段 · 共 {wave.stages.length} 阶段</Badge></div>
-      {wave.stages.map((stage, index) => <div key={index} className="grid gap-1 text-sm">
-        <p>第 {index + 1} 阶段 · {stage.tasks.map(task => task.title).join("、")}</p>
-        {stage.steward_result?.last_summary && <p className="whitespace-pre-wrap text-slate">{stage.steward_result.last_summary}</p>}
-        <div className="flex flex-wrap gap-1">{[...stage.worker_session_ids, stage.steward_session_id].map(id => {
-          if (!id) return null;
-          const session = sessions.find(row => row.session_id === id);
-          return session && <Button key={id} size="sm" variant="ghost" onClick={() => setTerminal(session)}>{session.agent} · {id === stage.steward_session_id ? "审核" : "执行"}</Button>;
-        })}</div>
-      </div>)}
-      {wave.error && <Notice error>{wave.error}</Notice>}
-      <div className="flex flex-wrap gap-2">
-        {wave.state === "awaiting_user" && <Button size="sm" disabled={action.busy} onClick={() => void waveAction(wave, "advance")}>确认推进</Button>}
-        {["awaiting_retry", "interrupted"].includes(wave.state) && <Button size="sm" disabled={action.busy} onClick={() => void waveAction(wave, "retry")}>重试当前阶段</Button>}
-        {wave.state !== "done" && <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => void waveAction(wave, "cancel")}>{wave.state === "cancelled" ? "重试中断" : "终止编排"}</Button>}
-      </div>
-    </article>)}
   </section>;
 }

@@ -1,32 +1,11 @@
+import type { ImportCandidate, ProgressSource, RemoteTargets } from "@/lib/apiTypes";
 import { useEffect, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api";
+import { api } from "@/lib/api";
 import { scheduleDateTime, type Overview } from "@/lib/model";
 import { DateTimeField } from "./BoardForms";
 import { Badge, Button, Checkbox, Input, Select, Textarea } from "./ui/controls";
 import { Notice, useAction } from "./shared";
 
-type Candidate = {
-  id: string; state: string; revision: number; summary: string; source: string; evidence: string;
-  kind: string; mode: string; category: string; target_project_id: string; background: string;
-  goal: string; start_at: string; end_at: string; due_at: string; location: string; container_id?: string;
-  target_source_id?: string;
-  source_day?: string;
-  review_reason?: string;
-  date_type?: "all" | "timed";
-  date_from_message?: boolean;
-  needs_due_confirmation?: boolean;
-  applying?: boolean;
-  applying_action?: string;
-  legacy_review?: boolean;
-  withdraw_pending?: boolean;
-  matches?: Match[];
-  result?: { id: string; kind: string; source_kind?: string; local?: boolean; sync_state?: string; existing?: string };
-};
-type ProgressSource = { key: string; id: string; summary: string; kind: string; date: string };
-type Match = { id: string; summary: string; start_at: string; end_at: string; due_at: string; location: string };
-type RemoteTarget = { id: string; name?: string; title?: string; writable?: boolean };
-type RemoteTargets = { event?: RemoteTarget[]; task?: RemoteTarget[] };
-type Outcome = { id: string; candidate?: Candidate; error?: string; matches?: Match[]; withdraw_pending?: boolean };
 const typeNames: Record<string, string> = {
   event: "新建活动", task: "新建待办", unknown: "类型待确认", append: "追加进展", ongoing: "持续推进",
 };
@@ -37,24 +16,24 @@ const syncNames: Record<string, string> = {
   local: "已保存到本地", synced: "Google 已同步", remote_unknown: "Google 结果待核对",
   pending_remote: "Google 写入失败", target_required: "Google 目标待确认",
 };
-const candidateType = (row: Candidate) => row.mode === "append" ? "append" : row.mode === "ongoing" ? "ongoing" : row.kind;
+const candidateType = (row: ImportCandidate) => row.mode === "append" ? "append" : row.mode === "ongoing" ? "ongoing" : row.kind;
 const draftKey = (id: string) => `workbench-import-draft-${id}`;
-function candidateDraft(row: Candidate): Partial<Candidate> {
+function candidateDraft(row: ImportCandidate): Partial<ImportCandidate> {
   try {
     const saved = JSON.parse(localStorage.getItem(draftKey(row.id)) || "null");
     return row.state === "pending" && saved?.revision === row.revision ? saved.fields : {};
   } catch { return {}; }
 }
-const selectable = (row: Candidate) => row.state === "pending" && ["event", "task"].includes(candidateType(row)) &&
+const selectable = (row: ImportCandidate) => row.state === "pending" && ["event", "task"].includes(candidateType(row)) &&
   !!row.summary && !!row.category && !row.applying && !row.matches?.length && !row.needs_due_confirmation &&
   (row.kind !== "event" || !!row.start_at && !!row.end_at);
-const batchable = (row: Candidate) => selectable(row) && !row.review_reason && !Object.keys(candidateDraft(row)).length;
+const batchable = (row: ImportCandidate) => selectable(row) && !row.review_reason && !Object.keys(candidateDraft(row)).length;
 
 export function ImportCandidates({ overview, message, refresh, openCard, locateSource }: {
   overview?: Overview; message?: string; refresh: () => Promise<void>;
   openCard: (id: string) => void; locateSource: (id: string, kind?: string) => void;
 }) {
-  const [rows, setRows] = useState<Candidate[]>();
+  const [rows, setRows] = useState<ImportCandidate[]>();
   const [tab, setTab] = useState("pending");
   const [selected, setSelected] = useState<string[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -71,7 +50,7 @@ export function ImportCandidates({ overview, message, refresh, openCard, locateS
   useEffect(() => {
     const controller = new AbortController();
     void load.run(async () => {
-      const response = await apiGet<{ candidates: Candidate[]; remote_targets?: RemoteTargets; progress_sources?: ProgressSource[] }>("/api/wechat/candidates", controller.signal);
+      const response = await api.candidates(controller.signal);
       const ordered = response.candidates.reverse();
       setRows(ordered.map(row => ({ ...row, ...candidateDraft(row) })));
       setRemoteTargets(response.remote_targets || {});
@@ -88,8 +67,7 @@ export function ImportCandidates({ overview, message, refresh, openCard, locateS
     });
     if (needsConfirmation && !window.confirm("Google 活动的参与者可能看到进展。确认写入这条进展？")) return;
     await action.run(async () => {
-      const { results } = await apiPost<{ results: Outcome[] }>("/api/wechat/candidates",
-        { ids, action: command, edits: needsConfirmation ? { ...edits, confirm_notes: true } : edits, revision });
+      const { results } = await api.editCandidates({ ids, action: command, edits: needsConfirmation ? { ...edits, confirm_notes: true } : edits, revision });
       const updates = new Map(results.map(result => [result.id, result]));
       for (const result of results) {
         if (result.candidate) localStorage.removeItem(draftKey(result.id));

@@ -1,8 +1,9 @@
+import type { ChatHistory } from "@/lib/apiTypes";
 import { useEffect, useRef, useState } from "react";
 import { RefreshCw, Send } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { apiGet, apiPost } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { Overview } from "@/lib/model";
 import { Badge, Button, ScrollArea, Separator, Textarea } from "./ui/controls";
 import { Tabs } from "./ui/overlays";
@@ -53,7 +54,7 @@ export function BriefPanel({ overview, refresh }: { overview?: Overview; refresh
       {current?.human_brief?.filename && <Badge>{current.human_brief.filename.split("_")[0]}</Badge>}
       <Button variant="secondary" className="ml-auto" disabled={action.busy} onClick={() => void action.run(async () => {
         setMessage("");
-        const result = await apiPost<Pick<Overview, "human_brief" | "brief_generation"> & { ok?: boolean; skipped?: string; error?: string }>("/api/brief/refresh");
+        const result = await api.refreshBrief();
         if (result.skipped === "recent_attempt") { setMessage("30 秒内已有刷新请求，请稍后再试。"); return; }
         if (result.human_brief) setBrief(result);
         if (result.ok === false) throw new Error(result.error || "简报暂未生成。");
@@ -69,27 +70,25 @@ export function BriefPanel({ overview, refresh }: { overview?: Overview; refresh
     </section>) : <Markdown content={content} />)}
   </div>;
 }
-type Message = { role: "user" | "assistant"; content: string };
-type History = { messages: Message[]; model_label?: string };
 
 export function AssistantPanel() {
   const [tab, setTab] = useState("chat");
   const [message, setMessage] = useState("");
-  const [history, setHistory] = useState<History>();
+  const [history, setHistory] = useState<ChatHistory>();
   const [memory, setMemory] = useState<string>();
   const [memoryNotice, setMemoryNotice] = useState("");
   const [fallback, setFallback] = useState("");
   const [thinking, setThinking] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const action = useAction();
-  useEffect(() => { void action.run(async () => { setHistory(await apiGet<History>("/api/llm/chat/history")); }); }, []);
+  useEffect(() => { void action.run(async () => { setHistory(await api.chatHistory()); }); }, []);
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
   }, [history?.messages.length, thinking]);
   const openTab = (value: string) => {
     setTab(value);
     if (value === "memory" && memory === undefined) void action.run(async () => {
-      setMemory((await apiGet<{ content: string }>("/api/memory")).content);
+      setMemory((await api.memory()).content);
     });
   };
   const send = () => {
@@ -101,7 +100,7 @@ export function AssistantPanel() {
     setHistory(current => ({ ...current, messages: [...(current?.messages || []), { role: "user", content: text }] }));
     void action.run(async () => {
       try {
-        const result = await apiPost<{ ok: boolean; mode: string; reply: string; error?: string; fallback_reason?: string }>("/api/llm/chat", { message: text });
+        const result = await api.chat({ message: text });
         if (result.mode === "unavailable" || !result.ok) throw new Error(result.error || result.reply || "助手暂不可用。");
         if (result.mode === "context_fallback") setFallback("当前使用上下文降级模式" + (result.fallback_reason ? ` · ${result.fallback_reason}` : ""));
         setHistory(current => ({ ...current, messages: [...(current?.messages || []), { role: "assistant", content: result.reply }] }));
@@ -116,14 +115,14 @@ export function AssistantPanel() {
       {tab === "memory" ? <>
         <Field label="个人记忆"><Textarea rows={13} value={memory || ""} disabled={memory === undefined} maxLength={16000} onChange={event => { setMemory(event.target.value); setMemoryNotice(""); }} /></Field>
         <Button className="justify-self-start" disabled={action.busy || memory === undefined} onClick={() => void action.run(async () => {
-          await apiPost("/api/memory", { content: memory });
+          await api.saveMemory({ content: memory });
           setMemoryNotice("记忆已保存");
         })}>保存记忆</Button>
         {memoryNotice && <Notice>{memoryNotice}</Notice>}
       </> : <>
         <div className="flex items-center justify-between gap-2"><Badge tone={history?.model_label ? "sage" : "neutral"}>{history?.model_label || "模型未配置"}</Badge>
           <Button size="sm" variant="ghost" disabled={action.busy || !history?.messages.length} onClick={() => void action.run(async () => {
-            await apiPost("/api/llm/chat/clear");
+            await api.clearChat();
             setHistory(current => ({ ...current, messages: [] }));
             setFallback("");
           })}>清空对话</Button></div>

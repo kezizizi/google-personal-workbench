@@ -52,7 +52,7 @@ A request to create or update a Schedule Source in Google Calendar or Tasks. Ack
 A field on a linked Action Card whose Workbench and Google values both changed from the last known value. The user can keep either value before synchronization of that field resumes.
 
 **Profile**:
-The single `public` runtime shared by source checkouts and packaged installations. User capabilities are selected by configuration in the Data Dir.
+The single `public` runtime shared by source checkouts and packaged installations. There are no capability tiers; user capabilities are selected by configuration in the Data Dir.
 _Avoid_: Flavor, build type
 
 **Assistant User Profile**:
@@ -88,6 +88,10 @@ _Avoid_: Workspace root, repo dir
 **Trusted Local**:
 A request verified as originating from the local loopback interface with an expected Host header and same-origin checks. REST mutations also require a per-process CSRF token.
 _Avoid_: Unauthenticated local, open localhost
+
+**Workbench Mode**:
+Whether the running installation serves real data (`production`) or an isolated verification instance (`test`). A test instance uses its own Data Dir and port, refuses external writes and model calls, and never touches production data.
+_Avoid_: Profile, dev mode
 
 **Dispatch**:
 Sending an Action Card's scoped context and prompt to a configured AI assistant or external runtime and recording its outcome. Externalized dispatch envelopes are written locally and mirrored best-effort to Google Drive (`05_dispatch_logs`) when both Google and Drive switches are enabled, excluding `TEST_MODE` and local-only cards.
@@ -199,7 +203,7 @@ Durable, user-owned notes that the Built-in Assistant carries into every convers
 _Avoid_: Chat history, training data, fine-tuning
 
 **WeChat Collector**:
-The in-process routine that pulls selected WeChat conversations and their attachments into the local archive that feeds briefs, proposals, and the Built-in Assistant.
+The collector CLI the Workbench runs to pull selected WeChat conversations and their attachments into the local archive that feeds briefs, proposals, and the Built-in Assistant.
 _Avoid_: Scraper, crawler, bot
 
 **WeChat Collection Run**:

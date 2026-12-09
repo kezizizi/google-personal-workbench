@@ -15,16 +15,23 @@ BOOTSTRAP = ("launcher.py", "updater.py", "初始化配置.bat", "检查更新.b
 TEMPLATES = ("config/agent_routing.example.json", "config/dispatch_prompt.md",
              "config/workbench.example.json", "config/google.example.json",
              "config/google_config.example.json", "config/wechat.example.json", "config/tools.example.json")
-MODULES = ("action_graph", "agent_catalog", "attachment_binder", "google_oauth", "collect_deadline", "config", "config_kernel", "dispatch_adapters",
-           "dispatch_history", "dispatch_coordination", "artifact_discovery", "drive_layout", "google_health", "google_sync",
+MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistant_accounts", "attachment_binder",
+           "google_oauth", "collect_deadline", "config", "config_migration", "runtime_environment", "dispatch_adapters",
+           "dispatch_history", "dispatch_coordination", "artifact_discovery", "drive_layout", "endpoint_profiles",
+           "google_card_sync", "google_health", "google_sync", "orca_dispatch",
            "llm_protocol", "llm_service", "mcp_bindings", "onboarding", "process_tree", "pty_backend", "receipt_publication",
+           "google_drive_cards", "google_drive_transfer", "google_source_write", "google_sync_support",
+           "dispatch_prompt", "onboarding_preferences", "session_process", "wechat_collect_query",
            "session_manager", "wave_orchestrator", "ws_protocol", "server", "storage",
            "system_picker", "wechat_auto_apply", "wechat_collect_runtime", "wechat_diagnostics",
-           "wechat_drive", "wechat_jobs", "wechat_rules", "workbench_mcp")
-STATIC = ("action_canvas.js", "app.js", "icons.js", "index.html", "onboarding.css", "onboarding.js", "styles.css", "time_zone.js")
-PUBLIC_APP = ("workbench/timezones.zip",
-              *("workbench/static/" + name for name in STATIC))
-SOURCE_APP = (*PUBLIC_APP, *("workbench/" + name + ".py" for name in MODULES),
+           "wechat_drive", "wechat_jobs", "wechat_rules", "workbench_mcp",
+           # Domain and route modules split out of server.py.
+           "local_schedules", "remote_refresh", "import_sources", "schedule_sources", "manual_sync", "overview",
+           "wechat_archive", "attachments", "daily_brief", "action_cards", "wechat_landing", "import_candidates",
+           "wechat_pipeline", "assistant_chat", "dispatch_routes", "sync_routes", "schedule_routes",
+           "wechat_routes", "assistant_routes", "card_dispatch_routes", "attachment_routes", "settings_routes")
+# The React build under workbench/static/dist/ is added separately after checking it exists.
+SOURCE_APP = ("workbench/timezones.zip", *("workbench/" + name + ".py" for name in MODULES),
               "scripts/wechat_collector.py", "scripts/gtasks_cli.py",
               "scripts/install_wechat_collector.ps1", "skills/workbench-ops/SKILL.md")
 PRIVATE_FILES = {"google_config.json", "wechat_config.json", "dispatch_history.jsonl",

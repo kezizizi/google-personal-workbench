@@ -4,22 +4,383 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import logging
 import os
+import re
 import shutil
 import socket
 import stat
-import subprocess
 import sys
+import tempfile
 import threading
 import time
 from functools import lru_cache
 from zipfile import ZipFile
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
-from config_kernel import ConfigError, WECHAT_ARCHIVE_ONLY_DIR, _reject_reparse_points, load_config, load_memory, migrate_legacy, save_config
+from typing import Any, Dict, List, Optional, Tuple
+
+from runtime_environment import (
+    LOGGER, cleanup_stale_tmp_files, ensure_proxy_env, refresh_proxy_env_if_needed, run_cmd, setup_logging,
+    test_data_root,
+)
+
+
+DEFAULTS: Dict[str, Dict[str, Any]] = {
+    "workbench.json": {
+        "owner_name": "", "port": None, "time_zone": "auto",
+        "brief_mode": "daily", "brief_time": "09:00", "language": "",
+    },
+    "google.json": {
+        "enabled": False,
+        "calendar": {"enabled": False, "id": ""},
+        "tasks": {"enabled": False, "id": ""},
+        "drive": {"enabled": False, "id": ""},
+        "client_id": "", "client_secret": "",
+        "calendars": [], "task_lists": {}, "source_category_map": {},
+        "drive_ids": {}, "tools": {}, "skills_dir": "",
+    },
+    "wechat.json": {
+        "enabled": False, "cli_path": "", "sessions": [],
+        "exclude_group_keywords": [], "protected_subtrees": [],
+        "rules": [], "sources": {"groups": True, "private": True},
+        "attachments": {"enabled": False},
+        "drive_folders": {},
+        "schedule_mode": "manual", "interval_hours": 2, "fixed_times": [],
+    },
+    "tools.json": {
+        "terminal": "", "agent_cli": {}, "skills_dir": "", "workspace_root": "",
+    },
+}
+
+
+class ConfigError(ValueError):
+    """A readable configuration schema error."""
+
+
+WECHAT_SCHEDULE_MODES = ("manual", "interval", "fixed_times")
+WECHAT_ARCHIVE_ONLY_DIR = "_archive_only"
+
+
+def wechat_session_rules(value):
+    if not isinstance(value, dict) or len(value) > 1000:
+        raise ConfigError("微信会话规则格式无效。")
+    for username, rule in value.items():
+        if (not isinstance(username, str) or not username.strip() or len(username) > 256
+                or any(ord(ch) < 32 for ch in username)
+                or rule not in ("collect", "archive_only", "exclude")):
+            raise ConfigError("微信会话规则格式无效。")
+    return dict(value)
+
+
+def _wechat_fixed_times(values) -> list:
+    """Normalize integer hours, ``HH`` strings and ``HH:MM`` strings."""
+    if values is None:
+        return []
+    if not isinstance(values, (list, tuple)):
+        raise ConfigError("wechat.json: fixed_times must be an array of HH:MM strings")
+    normalized = []
+    for value in values:
+        if isinstance(value, bool):
+            raise ConfigError("wechat.json: fixed_times must contain HH:MM strings")
+        if isinstance(value, int):
+            if not 0 <= value <= 23:
+                raise ConfigError("wechat.json: fixed_times hours must be from 0 to 23")
+            text = f"{value:02d}:00"
+        else:
+            text = str(value or "").strip()
+            if text.isdecimal() and 0 <= int(text) <= 23:
+                text = f"{int(text):02d}:00"
+            match = re.fullmatch(r"(\d{1,2}):([0-5]\d)", text)
+            if match and 0 <= int(match[1]) <= 23:
+                text = f"{int(match[1]):02d}:{match[2]}"
+        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", text):
+            raise ConfigError("wechat.json: fixed_times entries must use HH:MM")
+        if text not in normalized:
+            normalized.append(text)
+    return sorted(normalized)
+
+
+def _wechat_interval(value) -> int:
+    if isinstance(value, bool):
+        raise ConfigError("wechat.json: interval_hours must be an integer from 1 to 24")
+    try:
+        hours = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise ConfigError("wechat.json: interval_hours must be an integer from 1 to 24") from None
+    if not 1 <= hours <= 24:
+        raise ConfigError("wechat.json: interval_hours must be from 1 to 24")
+    return hours
+
+
+def normalize_wechat_schedule(value: Dict[str, Any], *, strict: bool = False) -> Dict[str, Any]:
+    """Return ``{schedule_mode, interval_hours, fixed_times}``.
+
+    New keys win. Legacy ``frequency`` / ``custom_mode`` / ``custom_hours`` /
+    ``custom_times`` values are mapped so existing installations keep their
+    cadence after upgrading. ``strict`` raises ``ConfigError`` for invalid
+    values; non-strict callers get a safe manual fallback.
+    """
+    source = value if isinstance(value, dict) else {}
+    mode = str(source.get("schedule_mode") or "").strip()
+
+    def manual():
+        return {"schedule_mode": "manual", "interval_hours": 2, "fixed_times": []}
+
+    try:
+        if mode == "manual":
+            return manual()
+        if mode == "interval":
+            return {"schedule_mode": "interval",
+                    "interval_hours": _wechat_interval(source.get("interval_hours", 2)),
+                    "fixed_times": []}
+        if mode == "fixed_times":
+            times = _wechat_fixed_times(source.get("fixed_times"))
+            if not times:
+                raise ConfigError("wechat.json: fixed_times must contain at least one HH:MM time")
+            return {"schedule_mode": "fixed_times", "interval_hours": 2, "fixed_times": times}
+
+        # Backward compatibility: old frequency values, including configs that
+        # mistakenly stored a legacy frequency under `schedule_mode`.
+        frequency = str(source.get("frequency") or "").strip()
+        if not frequency and mode not in WECHAT_SCHEDULE_MODES:
+            if mode in {"two_hours", "morning_evening", "custom", "off"}:
+                frequency = mode
+            elif mode:
+                raise ConfigError("wechat.json: unknown schedule_mode")
+        frequency = frequency or "manual"
+        if frequency in {"two_hours", "interval"}:
+            hours = 2
+            if frequency == "interval" and source.get("interval_hours") is not None:
+                hours = _wechat_interval(source.get("interval_hours"))
+            return {"schedule_mode": "interval", "interval_hours": hours, "fixed_times": []}
+        if frequency in {"morning_evening", "fixed_times"}:
+            times = _wechat_fixed_times(source.get("fixed_times")) if source.get("fixed_times") else []
+            return {"schedule_mode": "fixed_times", "interval_hours": 2,
+                    "fixed_times": times or ["09:00", "21:00"]}
+        if frequency == "custom":
+            custom_mode = str(source.get("custom_mode") or "hours").strip()
+            if custom_mode == "times":
+                times = _wechat_fixed_times(source.get("custom_times"))
+                if not times:
+                    raise ConfigError("wechat.json: custom_times must contain at least one hour")
+                return {"schedule_mode": "fixed_times", "interval_hours": 2, "fixed_times": times}
+            return {"schedule_mode": "interval",
+                    "interval_hours": _wechat_interval(source.get("custom_hours", 2)),
+                    "fixed_times": []}
+        if frequency not in {"manual", "off", ""}:
+            raise ConfigError("wechat.json: unknown schedule_mode or frequency")
+        return manual()
+    except ConfigError:
+        if strict:
+            raise
+        return manual()
+
+
+def _reject_reparse_points(path: Path) -> None:
+    for candidate in (path, *path.parents):
+        try:
+            attributes = candidate.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise ConfigError(f"Path could not be checked safely: {candidate.name}") from exc
+        if (stat.S_ISLNK(attributes.st_mode)
+                or getattr(attributes, "st_file_attributes", 0)
+                & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)):
+            raise ConfigError(f"Path contains a symbolic link or reparse point: {candidate.name}")
+
+
+def resolve_wechat_child(root: Path, value: str) -> Path:
+    """Validate a portable relative path before and after resolution."""
+    text = value.replace("\\", "/") if isinstance(value, str) else ""
+    parts = text.split("/")
+    if (not text or any(not part or part in {".", ".."} or part != part.strip()
+                       or part.endswith(".") or any(ord(ch) < 32 or ch in ':*?"<>|' for ch in part)
+                       for part in parts)):
+        raise ConfigError("Expected a relative WeChat archive path")
+    candidate = root.joinpath(*parts)
+    try:
+        _reject_reparse_points(candidate)
+    except ConfigError:
+        raise ConfigError("WeChat archive path could not be checked for links") from None
+    try:
+        resolved = candidate.resolve()
+        resolved.relative_to(root.resolve())
+    except (OSError, RuntimeError, ValueError):
+        raise ConfigError("WeChat archive path escapes its root") from None
+    return resolved
+
+
+def protected_wechat_subtrees(root, values):
+    if not isinstance(values, list):
+        raise ConfigError("wechat.json: protected_subtrees must be an array of relative paths")
+    normalized = []
+    for value in values:
+        try:
+            resolve_wechat_child(root, value)
+        except ConfigError:
+            raise ConfigError("wechat.json: protected_subtrees must contain safe relative paths") from None
+        normalized.append(value.replace("\\", "/"))
+    return normalized
+
+
+def _expand_path(value: str, data_dir: Path) -> str:
+    expanded = os.path.expandvars(os.path.expanduser(value.strip()))
+    path = Path(expanded)
+    if not path.is_absolute():
+        path = data_dir / path
+    _reject_reparse_points(path)
+    return str(path.resolve(strict=False))
+
+
+def _validate(name: str, value: Any, data_dir: Path) -> Dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ConfigError(f"{name}: expected a JSON object")
+    merged = json.loads(json.dumps(DEFAULTS[name]))
+    merged.update(value)
+    for key in ("enabled",):
+        if key in merged and not isinstance(merged[key], bool):
+            raise ConfigError(f"{name}: {key} must be true or false")
+    if name == "workbench.json":
+        if merged["port"] is not None and (not isinstance(merged["port"], int) or not 1 <= merged["port"] <= 65535):
+            raise ConfigError("workbench.json: port must be an integer from 1 to 65535")
+        for key in ("owner_name", "time_zone", "brief_mode", "brief_time", "language"):
+            if not isinstance(merged[key], str):
+                raise ConfigError(f"workbench.json: {key} must be a string")
+    elif name == "google.json":
+        for service in ("calendar", "tasks", "drive"):
+            row = merged.get(service)
+            if not isinstance(row, dict) or not isinstance(row.get("enabled"), bool) or not isinstance(row.get("id"), str):
+                raise ConfigError(f"google.json: {service} must contain enabled (boolean) and id (string)")
+        for key in ("client_id", "client_secret"):
+            if not isinstance(merged[key], str):
+                raise ConfigError(f"google.json: {key} must be a string")
+        if not isinstance(merged["calendars"], list) or not isinstance(merged["task_lists"], dict):
+            raise ConfigError("google.json: calendars must be an array and task_lists an object")
+        if not isinstance(merged["drive_ids"], dict) or not isinstance(merged["tools"], dict):
+            raise ConfigError("google.json: drive_ids and tools must be objects")
+        if not isinstance(merged["skills_dir"], str):
+            raise ConfigError("google.json: skills_dir must be a string")
+        if merged["skills_dir"]:
+            merged["skills_dir"] = _expand_path(merged["skills_dir"], data_dir)
+    elif name == "wechat.json":
+        for key in ("cli_path",):
+            if not isinstance(merged[key], str):
+                raise ConfigError(f"wechat.json: {key} must be a string")
+        for key in ("sessions", "exclude_group_keywords", "protected_subtrees"):
+            if not isinstance(merged[key], list) or not all(isinstance(item, str) for item in merged[key]):
+                raise ConfigError(f"wechat.json: {key} must be an array of strings")
+        merged["protected_subtrees"] = protected_wechat_subtrees(
+            data_dir / "02_inbox" / "wechat", merged["protected_subtrees"])
+        if "session_rules" in merged:
+            merged["session_rules"] = wechat_session_rules(merged["session_rules"])
+        from wechat_rules import effective_rules, normalize_rules
+
+        if "rules" in value:
+            try:
+                merged["rules"] = normalize_rules(value.get("rules"))
+            except ValueError as exc:
+                raise ConfigError(f"wechat.json: {exc}") from exc
+        else:
+            # Older files describe the same decisions through the dynamic_groups /
+            # dynamic_context settings; translate them once, on read.
+            merged["rules"] = effective_rules(merged)
+        sources = merged.get("sources")
+        if not isinstance(sources, dict) or not all(
+                isinstance(sources.get(key, True), bool) for key in ("groups", "private")):
+            raise ConfigError("wechat.json: sources must hold boolean groups and private")
+        merged["sources"] = {"groups": bool(sources.get("groups", True)),
+                             "private": bool(sources.get("private", True))}
+        # Only treat schedule_mode as authoritative when it was written. A
+        # legacy file may still carry frequency/custom_* without the new key.
+        schedule_source = merged if "schedule_mode" in value else {**merged, "schedule_mode": ""}
+        merged.update(normalize_wechat_schedule(schedule_source, strict=True))
+        attachments = merged.get("attachments")
+        if not isinstance(attachments, dict) or not isinstance(attachments.get("enabled"), bool):
+            raise ConfigError("wechat.json: attachments.enabled must be a boolean")
+        # 附件只登记文件名与路径，不复制也不上传，因此没有体积与后缀限制。
+        merged["attachments"] = {"enabled": attachments["enabled"]}
+        drive_folders = merged.get("drive_folders")
+        if not isinstance(drive_folders, dict):
+            raise ConfigError("wechat.json: drive_folders must be an object")
+        for key, value in drive_folders.items():
+            if not isinstance(value, str):
+                raise ConfigError(f"wechat.json: drive_folders.{key} must be a string")
+        merged["drive_folders"] = {key: value.strip() for key, value in drive_folders.items() if value.strip()}
+        merged["cli_path"] = _expand_path(merged["cli_path"], data_dir) if merged["cli_path"] else ""
+    elif name == "tools.json":
+        if not isinstance(merged["agent_cli"], dict) or not all(isinstance(v, str) for v in merged["agent_cli"].values()):
+            raise ConfigError("tools.json: agent_cli must be an object of strings")
+        for key in ("terminal", "skills_dir", "workspace_root"):
+            if not isinstance(merged[key], str):
+                raise ConfigError(f"tools.json: {key} must be a string")
+        for key in ("terminal", "skills_dir", "workspace_root"):
+            if merged[key]:
+                merged[key] = _expand_path(merged[key], data_dir)
+        merged["agent_cli"] = {key: _expand_path(path, data_dir) if path else ""
+                               for key, path in merged["agent_cli"].items()}
+    return merged
+
+
+def atomic_write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, raw = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary = Path(raw)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            json.dump(value, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def atomic_write_text(path: Path, value: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, raw = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary = Path(raw)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def load_config(data_dir: Path, name: str) -> Dict[str, Any]:
+    if name not in DEFAULTS:
+        raise ConfigError(f"Unknown config file: {name}")
+    path = data_dir / "config" / name
+    if not path.exists():
+        value = json.loads(json.dumps(DEFAULTS[name]))
+        atomic_write_json(path, value)
+        return _validate(name, value, data_dir)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"{name}: could not read valid JSON ({exc})") from exc
+    return _validate(name, raw, data_dir)
+
+
+def save_config(data_dir: Path, name: str, value: Dict[str, Any]) -> Dict[str, Any]:
+    validated = _validate(name, value, data_dir)
+    atomic_write_json(data_dir / "config" / name, validated)
+    return validated
+
+
+def load_memory(data_dir: Path) -> str:
+    path = data_dir / "config" / "memory.md"
+    if not path.exists():
+        atomic_write_text(path, "")
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise ConfigError(f"memory.md: could not read file ({exc})") from exc
+
 
 
 WORKBENCH_DIR = Path(__file__).resolve().parent
@@ -28,14 +389,14 @@ COMPILED = "__compiled__" in globals()
 APP_DIR = Path(sys.argv[0]).resolve().parent if FROZEN or COMPILED else WORKBENCH_DIR.parent
 BASE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 PACKAGED_INSTALL = APP_DIR.name.lower() == "app" and (APP_DIR / "VERSION").is_file()
-# There is exactly one runtime profile. WORKBENCH_PROFILE is a migration-only
-# input (see config_kernel.migrate_legacy) and never selects features or paths.
+# This value is part of the HTTP and MCP compatibility contract.
 RUNTIME_PROFILE = "public"
 INSTALL_DIR = APP_DIR.parent if PACKAGED_INSTALL else APP_DIR
 INSTALL_DATA = INSTALL_DIR / "data"
 MCP_STDIO = "--mcp" in sys.argv or Path(sys.argv[0]).name == "workbench_mcp.py"
 MCP_DATA_DIR = os.environ.get("WORKBENCH_DATA_DIR", "").strip() if MCP_STDIO else ""
-mcp_test_dir = APP_DIR / ".workbench-test" / os.environ.get("WORKBENCH_PORT", "")
+TEST_DATA_ROOT = test_data_root(APP_DIR)
+mcp_test_dir = TEST_DATA_ROOT / os.environ.get("WORKBENCH_PORT", "")
 WORKBENCH_MODE = (
     "test" if MCP_DATA_DIR and Path(MCP_DATA_DIR) == mcp_test_dir
     else os.environ.get("WORKBENCH_MODE", "production")
@@ -94,8 +455,9 @@ else:
     configured_data_dir = os.path.expandvars(os.path.expanduser(
         os.environ.get("WORKBENCH_DATA_DIR", "").strip()))
     configured_path = Path(configured_data_dir) if configured_data_dir else Path.home() / ".personal-workbench"
-    _reject_reparse_points(configured_path)
-    PRODUCTION_DATA_DIR = configured_path.resolve()
+    if not TEST_MODE:
+        _reject_reparse_points(configured_path)
+    PRODUCTION_DATA_DIR = configured_path if TEST_MODE else configured_path.resolve()
 
 
 # Process variables take precedence over the optional installation-local .env.
@@ -165,7 +527,7 @@ def _resolve_port() -> Tuple[int, str]:
 
 
 PORT, PORT_SOURCE = _resolve_port()
-DATA_DIR = APP_DIR / ".workbench-test" / str(PORT) if TEST_MODE else PRODUCTION_DATA_DIR
+DATA_DIR = TEST_DATA_ROOT / str(PORT) if TEST_MODE else PRODUCTION_DATA_DIR
 if MCP_DATA_DIR and not TEST_MODE:
     configured_path = Path(os.path.expandvars(os.path.expanduser(MCP_DATA_DIR)))
     _reject_reparse_points(configured_path)
@@ -203,10 +565,20 @@ def is_protected_subtree(path: Path, *, subtrees=None) -> bool:
                for index in range(max(0, len(parts) - len(protected) + 1)))
 
 
-GOOGLE_CONFIG_PATH = CONFIG_DIR / "google.json"
-LEGACY_GOOGLE_CONFIG_PATH = CONFIG_DIR / "google_config.json"
 MEMORY_CONFIG_PATH = CONFIG_DIR / "memory.md"
 load_memory(DATA_DIR)
+
+
+# server.py and the domain/route modules split out of it. They import runtime config by
+# value, so every refresh below must reach each of them.
+SERVER_MODULES = (
+    "server",
+    "local_schedules", "remote_refresh", "import_sources", "schedule_sources", "manual_sync", "overview",
+    "wechat_archive", "attachments", "daily_brief", "action_cards", "wechat_landing", "import_candidates",
+    "wechat_pipeline", "assistant_chat",
+    "dispatch_routes", "sync_routes", "schedule_routes", "wechat_routes", "assistant_routes",
+    "card_dispatch_routes", "attachment_routes", "settings_routes",
+)
 
 
 def update_google_flags(*, enabled=None, drive_enabled=None, service_enabled=None):
@@ -231,11 +603,13 @@ def update_google_flags(*, enabled=None, drive_enabled=None, service_enabled=Non
     GOOGLE_KERNEL_CONFIG.update(validated)
     GOOGLE_ENABLED = not TEST_MODE and bool(validated["enabled"])
     DRIVE_ENABLED = GOOGLE_ENABLED and bool(validated["drive"]["enabled"])
-    for module_name in ("onboarding", "google_oauth", "google_sync", "google_health", "server"):
+    for module_name in _RELOAD_MODULES:
         module = sys.modules.get(module_name)
         if module is not None:
-            setattr(module, "GOOGLE_ENABLED", GOOGLE_ENABLED)
-            setattr(module, "DRIVE_ENABLED", DRIVE_ENABLED)
+            if hasattr(module, "GOOGLE_ENABLED"):
+                module.GOOGLE_ENABLED = GOOGLE_ENABLED
+            if hasattr(module, "DRIVE_ENABLED"):
+                module.DRIVE_ENABLED = DRIVE_ENABLED
     return {"enabled": GOOGLE_ENABLED, "drive_enabled": DRIVE_ENABLED}
 
 PROJECTS_JSON = DATA_DIR / "01_state" / "ACTIVE_PROJECTS.json"
@@ -258,12 +632,11 @@ GTASKS_CLI = SCRIPTS_DIR / "gtasks_cli.py"
 WECHAT_COLLECTOR = SCRIPTS_DIR / "wechat_collector.py"
 PYTHON_EXE = sys.executable
 
-def load_google_config() -> Tuple[Dict[str, Any], str]:
+def _google_runtime_config(data: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+    """Check the legacy container mapping supplied by the validated Google config."""
     try:
-        source = GOOGLE_CONFIG_PATH if GOOGLE_CONFIG_PATH.is_file() else LEGACY_GOOGLE_CONFIG_PATH
-        data = json.loads(source.read_text(encoding="utf-8-sig")) if source.is_file() else {}
         if not data.get("calendars") and not data.get("task_lists") and not data.get("drive_ids"):
-            return data, ""
+            return dict(data), ""
         calendars = data["calendars"]
         tasks = data["task_lists"]
         mapping = data["source_category_map"]
@@ -288,14 +661,12 @@ def load_google_config() -> Tuple[Dict[str, Any], str]:
             raise ValueError
         if not isinstance(data.get("skills_dir", ""), str):
             raise ValueError
-    except FileNotFoundError:
-        return {}, "Google configuration is missing from the Data Dir."
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}, "Google configuration in the Data Dir is invalid or incomplete."
-    return data, ""
+    return dict(data), ""
 
 
-GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR = load_google_config()
+GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR = _google_runtime_config(GOOGLE_KERNEL_CONFIG)
 GOOGLE_ENABLED = not TEST_MODE and bool(GOOGLE_KERNEL_CONFIG.get("enabled", False))
 DRIVE_ENABLED = GOOGLE_ENABLED and bool(GOOGLE_KERNEL_CONFIG.get("drive", {}).get("enabled", False))
 DRIVE_IDS = dict(GOOGLE_CONFIG.get("drive_ids", {}))
@@ -326,7 +697,11 @@ def configured_path(value: str) -> Path:
 
 GOOGLE_TOOLS = GOOGLE_CONFIG.get("tools", {}) if not TEST_MODE else {}
 
-_RELOAD_MODULES = ("onboarding", "google_oauth", "google_sync", "google_health", "server", "workbench_mcp")
+_RELOAD_MODULES = (
+    "onboarding", "onboarding_preferences", "google_oauth", "google_health",
+    "google_sync", "google_drive_cards", "google_drive_transfer", "google_source_write",
+    *SERVER_MODULES, "storage", "workbench_mcp",
+)
 
 
 def reload_runtime_configs() -> Dict[str, Any]:
@@ -338,7 +713,7 @@ def reload_runtime_configs() -> Dict[str, Any]:
     mapping). Modules that imported these names by value are refreshed too.
     """
     global GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR, GOOGLE_ENABLED, DRIVE_ENABLED
-    global DRIVE_IDS, CALENDARS, TASK_LISTS, GOOGLE_TOOLS, SOURCE_CATEGORY_MAP
+    global DRIVE_IDS, DRIVE_ROOT_NAME, CALENDARS, TASK_LISTS, GOOGLE_TOOLS, SOURCE_CATEGORY_MAP
     global WECHAT_PROTECTED_SUBTREES
     workbench = load_config(DATA_DIR, "workbench.json")
     google_kernel = load_config(DATA_DIR, "google.json")
@@ -352,10 +727,11 @@ def reload_runtime_configs() -> Dict[str, Any]:
     WECHAT_CONFIG.update(wechat)
     TOOLS_CONFIG.clear()
     TOOLS_CONFIG.update(tools)
-    GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR = load_google_config()
+    GOOGLE_CONFIG, GOOGLE_CONFIG_ERROR = _google_runtime_config(GOOGLE_KERNEL_CONFIG)
     GOOGLE_ENABLED = not TEST_MODE and bool(google_kernel.get("enabled", False))
     DRIVE_ENABLED = GOOGLE_ENABLED and bool(google_kernel.get("drive", {}).get("enabled", False))
     DRIVE_IDS = dict(GOOGLE_CONFIG.get("drive_ids", {}))
+    DRIVE_ROOT_NAME = GOOGLE_CONFIG.get("drive_root_name", "Personal_Workbench")
     CALENDARS = list(GOOGLE_CONFIG.get("calendars", []))
     TASK_LISTS = dict(GOOGLE_CONFIG.get("task_lists", {}))
     SOURCE_CATEGORY_MAP = dict(GOOGLE_CONFIG.get("source_category_map", {}))
@@ -367,10 +743,12 @@ def reload_runtime_configs() -> Dict[str, Any]:
     refreshed = {
         "GOOGLE_CONFIG": GOOGLE_CONFIG, "GOOGLE_CONFIG_ERROR": GOOGLE_CONFIG_ERROR,
         "GOOGLE_ENABLED": GOOGLE_ENABLED, "DRIVE_ENABLED": DRIVE_ENABLED,
-        "DRIVE_IDS": DRIVE_IDS, "CALENDARS": CALENDARS, "TASK_LISTS": TASK_LISTS,
+        "DRIVE_IDS": DRIVE_IDS, "DRIVE_ROOT_NAME": DRIVE_ROOT_NAME,
+        "CALENDARS": CALENDARS, "TASK_LISTS": TASK_LISTS,
         "SOURCE_CATEGORY_MAP": SOURCE_CATEGORY_MAP,
         "GOOGLE_KERNEL_CONFIG": GOOGLE_KERNEL_CONFIG, "WECHAT_CONFIG": WECHAT_CONFIG,
         "TOOLS_CONFIG": TOOLS_CONFIG, "WORKBENCH_CONFIG": WORKBENCH_CONFIG,
+        "WECHAT_PROTECTED_SUBTREES": WECHAT_PROTECTED_SUBTREES,
     }
     for module_name in _RELOAD_MODULES:
         module = sys.modules.get(module_name)
@@ -525,47 +903,6 @@ REMOTE_REFRESH_STATE: Dict[str, Any] = {
 }
 SYNC_ERRORS: Dict[str, str] = {}
 
-LOGGER = logging.getLogger("workbench")
-
-
-def setup_logging() -> None:
-    if LOGGER.handlers:
-        return
-    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    LOGGER.setLevel(logging.INFO)
-    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
-    fh = RotatingFileHandler(LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=2, encoding="utf-8")
-    fh.setFormatter(fmt)
-    LOGGER.addHandler(fh)
-
-
-def cleanup_stale_tmp_files(recovery_max_age_days: float = 7.0) -> int:
-    """清理 atomic_write_json 残留的临时文件与过期恢复副本，返回删除数量。
-
-    *.tmp 是写入中途的临时件，启动时一律清掉；
-    *.recovery.json 是最终落盘失败时另存的内容，保留给人工核对，超过保留期才删。
-    """
-    state_dir = PROJECTS_JSON.parent
-    if not state_dir.exists():
-        return 0
-    removed = 0
-    for tmp in state_dir.glob(".*.tmp"):
-        try:
-            tmp.unlink(missing_ok=True)
-            removed += 1
-        except OSError:
-            pass
-    cutoff = time.time() - recovery_max_age_days * 24 * 3600.0
-    for recovery in state_dir.glob("*.recovery.json"):
-        try:
-            if recovery.is_file() and recovery.stat().st_mtime < cutoff:
-                recovery.unlink()
-                removed += 1
-        except OSError:
-            pass
-    return removed
-
-
 def resolve_bin(name: str, extra_paths: List[Path]) -> Optional[str]:
     found = shutil.which(name)
     if found:
@@ -611,184 +948,3 @@ def get_gcalendar_bin() -> Optional[str]:
 
 def google_available() -> bool:
     return bool(get_gdrive_bin() or get_gcalendar_bin() or google_tasks_available())
-
-
-def get_gemini_bin() -> Optional[str]:
-    appdata = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
-    return resolve_bin(
-        "gemini",
-        [
-            appdata / "npm" / "gemini.cmd",
-            appdata / "npm" / "gemini",
-        ],
-    )
-
-
-def get_node22_bin() -> Optional[str]:
-    return resolve_bin("node", [])
-
-
-_PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
-_PROXY_LOCK = threading.Lock()
-_AUTO_PROXY_KEYS: Set[str] = set()
-_PROXY_LAST_CHECK: float = 0.0
-_USER_SET_PROXY: bool = False
-_PROXY_INITIALIZED: bool = False
-
-
-def _ensure_no_proxy() -> None:
-    existing_no_proxy = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
-    needed = ["localhost", "127.0.0.1", "::1"]
-    parts = [p.strip() for p in existing_no_proxy.split(",") if p.strip()]
-    for item in needed:
-        if item not in parts:
-            parts.append(item)
-    merged_no_proxy = ",".join(parts)
-    os.environ["NO_PROXY"] = merged_no_proxy
-    os.environ["no_proxy"] = merged_no_proxy
-
-
-def _detect_system_proxy() -> Optional[str]:
-    proxy_url = ""
-    if os.name == "nt":
-        try:
-            import winreg
-
-            with winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-            ) as key:
-                enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
-                server, _ = winreg.QueryValueEx(key, "ProxyServer")
-                if int(enabled) == 1 and isinstance(server, str) and server.strip():
-                    proxy_url = server.strip()
-        except Exception:
-            pass
-
-    if not proxy_url:
-        try:
-            with socket.create_connection(("127.0.0.1", 7897), timeout=0.15):
-                proxy_url = "http://127.0.0.1:7897"
-        except OSError:
-            pass
-
-    if proxy_url and "://" not in proxy_url:
-        proxy_url = f"http://{proxy_url}"
-    return proxy_url or None
-
-
-def _current_external_proxy() -> str:
-    for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY", "all_proxy"):
-        if k not in _AUTO_PROXY_KEYS:
-            val = (os.environ.get(k) or "").strip()
-            if val:
-                return val
-    return ""
-
-
-def _apply_proxy_locked() -> Optional[str]:
-    global _USER_SET_PROXY, _PROXY_INITIALIZED
-    _ensure_no_proxy()
-    if not _PROXY_INITIALIZED:
-        _USER_SET_PROXY = bool(_current_external_proxy())
-        _PROXY_INITIALIZED = True
-
-    if _USER_SET_PROXY:
-        ext_proxy = _current_external_proxy()
-        if ext_proxy:
-            if "://" not in ext_proxy:
-                ext_proxy = f"http://{ext_proxy}"
-            for k in _PROXY_ENV_KEYS:
-                if not os.environ.get(k):
-                    os.environ[k] = ext_proxy
-                    _AUTO_PROXY_KEYS.add(k)
-            return ext_proxy
-        return None
-
-    proxy_url = _detect_system_proxy()
-    if proxy_url:
-        for k in _PROXY_ENV_KEYS:
-            if not os.environ.get(k) or k in _AUTO_PROXY_KEYS:
-                os.environ[k] = proxy_url
-                _AUTO_PROXY_KEYS.add(k)
-        return proxy_url
-
-    if _AUTO_PROXY_KEYS:
-        for k in list(_AUTO_PROXY_KEYS):
-            os.environ.pop(k, None)
-        _AUTO_PROXY_KEYS.clear()
-    return None
-
-
-def ensure_proxy_env() -> Optional[str]:
-    global _PROXY_LAST_CHECK
-    with _PROXY_LOCK:
-        _PROXY_LAST_CHECK = time.time()
-        return _apply_proxy_locked()
-
-
-def refresh_proxy_env_if_needed(force: bool = False) -> Optional[str]:
-    global _PROXY_LAST_CHECK
-    if TEST_MODE:
-        return None
-    with _PROXY_LOCK:
-        if _USER_SET_PROXY:
-            return _current_external_proxy() or None
-        now = time.time()
-        if not force and (now - _PROXY_LAST_CHECK) < 15.0:
-            return (os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY") or "").strip() or None
-        _PROXY_LAST_CHECK = now
-        return _apply_proxy_locked()
-
-
-def run_cmd(cmd: List[str], timeout: int = 45, stdin_text: Optional[str] = None) -> Tuple[int, str, str]:
-    is_tasks = cmd[:2] == [PYTHON_EXE, str(GTASKS_CLI)]
-    if cmd[0] in {"workbench-drive", "workbench-calendar"} or (is_tasks and uses_google_oauth()):
-        from google_oauth import run_adapter
-        return run_adapter(cmd)
-    if is_tasks:
-        return 1, "", "Google Tasks 未连接"
-    if cmd[:2] == [PYTHON_EXE, str(WECHAT_COLLECTOR)]:
-        from onboarding import collect_wechat
-        hours = float(cmd[cmd.index("--hours") + 1]) if "--hours" in cmd else None
-        result = collect_wechat(hours=hours, since_last="--since-last" in cmd,
-                                no_advance="--no-advance" in cmd)
-        return result.code, result.output, result.error
-    env = os.environ.copy()
-    env["PYTHONIOENCODING"] = "utf-8"
-    env["PYTHONUTF8"] = "1"
-    from collect_deadline import deadline
-    if deadline.get() is not None:
-        from process_tree import run_process_tree
-        try:
-            result = run_process_tree(cmd, timeout=timeout, env=env, stdin_text=stdin_text)
-            return result.returncode, result.stdout, result.stderr
-        except subprocess.TimeoutExpired:
-            return 124, "", f"command timed out after {timeout}s"
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE if stdin_text is not None else None,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-    )
-    try:
-        out, err = proc.communicate(input=stdin_text, timeout=timeout)
-        return proc.returncode, out or "", err or ""
-    except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                capture_output=True,
-                text=True,
-            )
-        else:
-            proc.kill()
-        try:
-            out, _ = proc.communicate(timeout=5)
-        except Exception:
-            out = ""
-        return 124, out or "", f"command timed out after {timeout}s"

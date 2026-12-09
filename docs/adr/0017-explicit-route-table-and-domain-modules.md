@@ -1,0 +1,9 @@
+# 0017. Explicit route table and domain modules behind a frozen API
+
+`server.py` holds only startup and shutdown, request dispatch, the Trusted Local checks (Host/Origin, CSRF, content type, body limits, the isolated-test allowlist) and static file serving. It no longer contains business logic.
+
+Dispatch reads explicit tables: `GET_ROUTES`, `POST_ROUTES` and `STREAM_ROUTES` map an exact path to a handler. `GET_PREFIX_ROUTES`, `POST_PREFIX_ROUTES` and `STREAM_PREFIX_ROUTES` register the prefix families: `/api/sessions/`, `/api/waves/`, `/api/wechat/jobs/`, `/api/setup/` and `/ws/`. A POST route also records its dispatch stage, whether the isolated test instance may call it, and whether its state-write failures map to the shared 503/500/400 responses. The order of the security checks and the stage gates matches the former if-chain, so every path, method, request and response stays as it was.
+
+Handlers are methods on per-domain route mixins (`*_routes.py`), and `WorkbenchHandler` combines them. A route method parses the request and sends the response. Business logic lives in domain modules that do not import the HTTP layer: local schedules, remote refresh, schedule sources, manual sync, overview, daily brief, assistant chat, the WeChat archive, pipeline and landing, import sources and candidates, action cards and attachments. Two domain functions, `create_schedule_once` and `apply_source_update`, still report through a `responder.send_json` protocol. Import candidates drive them with an in-memory responder. Converting them to return values is left for later.
+
+`workbench/tests/api_routes_test.py` builds the route inventory from these tables and checks it against `api_routes.snapshot`. Adding or removing a route requires an explicit snapshot update. Tests that used to patch a name on `server` now patch every split module that binds it, through `tests/split_patch.py`.

@@ -263,7 +263,7 @@ Phase 2 的实现与回归以 **HTTP/WS API + `Data Dir` 存储**为最高接缝
 
 - 每个响应必须有稳定 `ok`/错误结构；错误信息可读、可行动，不泄露个人路径与凭据。
 - 所有写路由必须校验 `Trusted Local`、Host、同源与 CSRF。
-- 测试实例使用独立 `Data Dir`（`.workbench-test/<port>`）与独立端口，不触碰生产数据。
+- 测试实例使用独立 `Data Dir`（系统临时目录下的 `personal-workbench-tests/<install-id>/<port>`）与独立端口，不触碰生产数据。
 - 配置开关关闭时，相关路由返回“未启用”而非 500；读取类接口返回空集合。
 
 ### 6.2 必保留的测试入口

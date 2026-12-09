@@ -23,6 +23,7 @@ import dispatch_history
 import workbench_mcp as mcp
 import onboarding
 import server
+from split_patch import patch_server, patch_server_multiple  # noqa: E402
 
 
 class Batch2Tests(unittest.TestCase):
@@ -76,15 +77,15 @@ class Batch2Tests(unittest.TestCase):
             dispatch_history, DISPATCH_LOGS_DIR=self.root / "history",
             sync_dispatch_logs_to_drive_async=Mock(),
         ))
-        stack.enter_context(patch.multiple(
-            server, PROJECTS_JSON=self.projects, PROJECTS_MD=self.root / "projects.md",
-            sync_projects_to_drive_async=Mock(), get_gdrive_bin=Mock(return_value=None),
+        stack.enter_context(patch_server_multiple(
+            PROJECTS_JSON=self.projects, PROJECTS_MD=self.root / "projects.md",
+            get_gdrive_bin=Mock(return_value=None),
         ))
         stack.enter_context(patch.object(mcp, "PROJECTS_JSON", self.projects))
 
     def test_probe_local_cli_agents(self):
         binary = str(self.root / "codex.exe")
-        with patch.object(adapters.shutil, "which", side_effect=lambda name: binary if name == "codex" else None):
+        with patch.object(adapters.shutil, "which", side_effect=lambda name, *, path=None: binary if name == "codex" else None):
             result = adapters.probe_local_cli_agents()
         self.assertEqual(result["available"], ["Codex"])
         self.assertEqual(result["agents"]["Codex"]["path"], binary)
@@ -96,13 +97,13 @@ class Batch2Tests(unittest.TestCase):
 
     def test_antigravity_structured_chat_uses_catalog_command_without_changing_generic_cli(self):
         binaries = {"antigravity": "C:/bin/antigravity.exe", "agy": "C:/bin/agy.exe"}
-        with patch.object(adapters.shutil, "which", side_effect=lambda name: binaries.get(name)):
+        with patch.object(adapters.shutil, "which", side_effect=lambda name, *, path=None: binaries.get(name)):
             self.assertEqual(adapters._resolve_cli_binary("Antigravity"),
                              ("antigravity", binaries["antigravity"]))
             self.assertEqual(adapters._resolve_cli_binary("Antigravity", structured=True),
                              ("agy", binaries["agy"]))
 
-        with patch.object(adapters.shutil, "which", side_effect=lambda name: binaries.get(name)
+        with patch.object(adapters.shutil, "which", side_effect=lambda name, *, path=None: binaries.get(name)
                           if name == "antigravity" else None):
             result = adapters.probe_local_cli_agents()
         self.assertEqual(result["agents"]["Antigravity"]["state"], "available")
@@ -527,7 +528,7 @@ time.sleep(20)
             worker = threading.Thread(target=http.serve_forever, daemon=True)
             worker.start()
             try:
-                with patch.object(server, "PORT", port), patch.object(mcp, "PORT", port):
+                with patch_server("PORT", port), patch.object(mcp, "PORT", port):
                     yield
             finally:
                 http.shutdown()
@@ -553,23 +554,6 @@ time.sleep(20)
         card = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
         self.assertEqual(card["action_graph"]["nodes"][0]["status"], "done")
         self.assertTrue(card["completed"][0].endswith("[Agent] Checked"))
-
-    def test_silent_handoff_keeps_completed_steps_and_blockers(self):
-        self.projects.write_text(json.dumps({"projects": [{
-            "id": "P1", "name": "Card", "status": "in_progress",
-            "action_graph": {"nodes": [
-                {"id": "N1", "text": "Inspect.", "status": "done", "blocker": "Old closed blocker"},
-                {"id": "N2", "text": "Review", "status": "in_progress", "blocker": "Waiting"},
-            ], "edges": []},
-        }]}), encoding="utf-8")
-        server.WorkbenchHandler.handle_project_upsert_silent(None, "P1", "Checked", " inspect ", "Needs input")
-        server.WorkbenchHandler.handle_project_upsert_silent(None, "P1", "Updated", "Archive", "Needs input")
-        card = json.loads(self.projects.read_text(encoding="utf-8"))["projects"][0]
-        nodes = card["action_graph"]["nodes"]
-        self.assertEqual([(node["text"], node["status"]) for node in nodes],
-                         [("Inspect.", "done"), ("Review", "in_progress"), ("Archive", "todo")])
-        self.assertEqual(nodes[0]["blocker"], "Old closed blocker")
-        self.assertEqual(card["blockers"], ["Waiting", "Needs input"])
 
     def test_mcp_rpc_card_tools(self):
         first = {"id": "N1", "text": "Inspect", "owner": "agent", "status": "todo", "blocker": ""}

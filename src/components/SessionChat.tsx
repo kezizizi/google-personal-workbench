@@ -1,17 +1,14 @@
+import type { Turn, Coordination } from "@/lib/apiTypes";
 import { useEffect, useState } from "react";
 import { Send, Square, Terminal } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { apiGet, apiPost, resource } from "@/lib/api";
+import { api } from "@/lib/api";
 import { sessionStates, type Agent, type Session } from "@/lib/model";
 import { Badge, Button, Checkbox, Select, Textarea } from "./ui/controls";
 import { Notice, useAction } from "./shared";
 import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
 
-type Turn = { turn: number; prompt: string; reply: string; prompt_author?: string; updates?: string[] };
-type CoordinationTask = { number: number; agent: string; task: string; state: string; session_id?: string; instruction?: string };
-type Coordination = { state: string; summary?: string; error?: string; plan_summary?: string;
-  plan?: CoordinationTask[]; tasks: CoordinationTask[] };
 export const coordinationStates: Record<string, string> = { starting: "启动中", coordinating: "编排中", executing: "执行中",
   awaiting_plan: "待确认计划", awaiting_review: "待你验收", blocked: "编排受阻", interrupted: "已中断", pending: "待启动" };
 
@@ -98,7 +95,6 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
     (!!choice.model && !providerModels.includes(choice.model))
     || (!!choice.effort && !providerEfforts.includes(choice.effort)));
   const action = useAction<"approve" | "replan">();
-  const base = resource("sessions", session.session_id);
   const busy = session.state === "running";
   const composing = ["running", "idle", "waiting_input"].includes(session.state);
   const coordinationActive = !!session.coordination_id && (!coordination || ["starting", "coordinating", "executing", "awaiting_plan"].includes(coordination.state));
@@ -108,7 +104,7 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
   const sessionError = /usage limit/i.test(session.error || "") ? "Codex 已达到用量上限，请在额度恢复后重试。" : session.error;
   const canRetry = !readOnly && !!coordination && ["blocked", "interrupted"].includes(coordination.state);
   const retry = (taskNumber?: number) => void action.run(async () => {
-    setCoordination(await apiPost<Coordination>(`${base}/coordination/retry`, taskNumber ? { task_number: taskNumber } : {}));
+    setCoordination(await api.retryCoordination(session.session_id, taskNumber ? { task_number: taskNumber } : {}));
     await reload();
   });
   const prepareTransfer = () => {
@@ -119,7 +115,7 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
     setTransfer({ turn: session.turn_index, summary: coordination?.summary || session.last_summary || "", history, full: false });
   };
   const send = () => void action.run(async () => {
-    const result = await apiPost<{ confirmation_required?: boolean; session?: Session; created?: boolean }>(`${base}/continuation`, {
+    const result = await api.createContinuation(session.session_id, {
       ...choice, prompt: draft.trim(),
       ...(transfer ? { confirmed: true, turn_index: transfer.turn, history: transfer.full ? transfer.history : transfer.summary } : {}),
     });
@@ -142,20 +138,20 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
   const approvePlan = () => void action.run(async () => {
     const instructions: Record<string, string> = {};
     for (const task of planTasks) instructions[String(task.number)] = (planEdits[task.number] ?? task.instruction ?? "").trim();
-    setCoordination(await apiPost<Coordination>(`${base}/coordination/approve`, { instructions }));
+    setCoordination(await api.approveCoordination(session.session_id, { instructions }));
     setPlanEdits({});
     await reload();
   }, "approve");
   const replan = () => void action.run(async () => {
     setPlanEdits({});
-    setCoordination(await apiPost<Coordination>(`${base}/coordination/replan`, {}));
+    setCoordination(await api.replanCoordination(session.session_id));
     await reload();
   }, "replan");
 
   useEffect(() => {
     if (!session.structured_chat) return;
     let mounted = true;
-    const load = () => apiGet<{ turns: Turn[] }>(`${base}/conversation`).then(result => {
+    const load = () => api.conversation(session.session_id).then(result => {
       if (mounted) {
         setTurns(result.turns);
         setFailure("");
@@ -164,25 +160,25 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
     void load();
     const timer = busy ? window.setInterval(load, 1500) : undefined;
     return () => { mounted = false; window.clearInterval(timer); };
-  }, [base, busy, session.state, session.structured_chat, session.turn_index]);
+  }, [session.session_id, busy, session.state, session.structured_chat, session.turn_index]);
 
   useEffect(() => {
     if (!session.coordination_id) return;
     let mounted = true;
-    const load = () => apiGet<Coordination>(`${base}/coordination`).then(result => {
+    const load = () => api.coordination(session.session_id).then(result => {
       if (mounted) setCoordination(result);
     }).catch(error => { if (mounted) setFailure(error.message); });
     void load();
     const timer = coordinationActive ? window.setInterval(load, 1500) : undefined;
     return () => { mounted = false; window.clearInterval(timer); };
-  }, [base, coordinationActive, session.coordination_id]);
+  }, [session.session_id, coordinationActive, session.coordination_id]);
 
   return <section aria-label={`${session.agent} 的会话`} className="grid min-w-0 gap-3 rounded-node border border-input p-4">
     <header className="flex flex-wrap items-center gap-2">
       <h3 className="mr-auto font-semibold">{session.agent} · {session.coordination_id ? "编排助手" : "执行会话"}</h3>
       <Badge>{coordination ? coordinationStates[coordination.state] || "状态未知" : sessionStates[session.state] || "状态未知"}</Badge>
       {busy && <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => void action.run(async () => {
-        await apiPost(`${base}/cancel`);
+        await api.cancelSession(session.session_id);
         await reload();
       })}><Square className="size-4" />停止</Button>}
       {!readOnly && !busy && recipients.length > 0 && (session.last_summary || session.artifacts?.length) &&
@@ -268,7 +264,7 @@ export function SessionChat({ session, terminal, reload, agents, openChat, openS
     {handoff && <form className="grid gap-2 border-t border-input pt-3" onSubmit={event => {
       event.preventDefault();
       void action.run(async () => {
-        const next = await apiPost<Session>(`${base}/handoff`, handoff);
+        const next = await api.handoffSession(session.session_id, handoff);
         setHandoff(undefined);
         openChat(next);
         await reload();

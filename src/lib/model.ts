@@ -63,7 +63,7 @@ export interface Setup {
   google_containers?: { calendars: { id: string; name: string }[]; tasklists: { id: string; title: string }[] };
   google_source_category_map?: Record<string, string>;
   settings: {
-    complete?: boolean; wechat?: boolean; wechat_automation?: boolean; frequency?: string;
+    complete?: boolean; step?: number; wechat?: boolean; wechat_automation?: boolean; frequency?: string;
     google_enabled?: boolean; drive_enabled?: boolean; drive_card_sync?: boolean; schedule_mode?: string; time_zone?: string;
     brief_mode?: string; brief_time?: string; assistants?: string[];
     tools?: string[]; custom_mode?: string; custom_hours?: number; custom_times?: number[];
@@ -82,7 +82,8 @@ export interface Setup {
     rules?: WechatRule[];
     sources?: { groups: boolean; private: boolean };
   };
-  assistants_catalog?: Array<string | { id: string; label?: string; name?: string }>;
+  assistants_catalog?: Record<string, string>; agent_aliases?: Record<string, string>;
+  wechat_schedule?: { schedule_mode?: string; interval_hours?: number; fixed_times?: string[] };
   model_label?: string; time_zone?: string; wechat_available?: boolean; google_linked?: boolean; google_has_client?: boolean;
 }
 export interface Session {

@@ -28,12 +28,14 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
+FIXTURE_CLI = str(Path(sys.executable).resolve())
 sys.path.insert(0, str(ROOT / "workbench"))
 sys.path.insert(0, str(ROOT))
 
 import config  # noqa: E402
 import onboarding  # noqa: E402
 import server  # noqa: E402
+from split_patch import patch_server  # noqa: E402
 import scripts.wechat_collector as collector  # noqa: E402
 
 
@@ -51,7 +53,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
                      onboarding.CONFIG / "wechat_config.json"}:
             path.unlink(missing_ok=True)
         onboarding.wechat_config_path().write_text(
-            json.dumps({"enabled": True, "cli_path": sys.executable}), encoding="utf-8")
+            json.dumps({"enabled": True, "cli_path": FIXTURE_CLI}), encoding="utf-8")
 
     # --- 1. 统一进程内采集入口 ------------------------------------------------
     def test_collect_wechat_uses_wechat_dir_profile_config_and_upload_defaults(self):
@@ -108,7 +110,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         cfg_path = onboarding.wechat_config_path()
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_path.write_text(json.dumps({
-            "enabled": True, "cli_path": sys.executable,
+            "enabled": True, "cli_path": FIXTURE_CLI,
             "dynamic_context": {"enabled": False}, "attachments": {"enabled": False},
         }), encoding="utf-8")
         saved_path = list(sys.path)
@@ -182,7 +184,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         handler = Mock(spec=server.WorkbenchHandler)
         onboarding.update_settings(wechat=True, scheduled_auto_bind=True)
         with patch.object(collector, "_run_collection", side_effect=fake_run), \
-                patch.object(server, "run_wechat_follow_up", return_value={}) as follow_up:
+                patch_server("run_wechat_follow_up", return_value={}) as follow_up:
             server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 2})
 
         follow_up.assert_called_once()
@@ -198,9 +200,9 @@ class WechatPipelineReviewTests(unittest.TestCase):
     def test_handle_collect_wechat_keeps_subprocess_branch_when_run_cmd_is_patched(self):
         handler = Mock(spec=server.WorkbenchHandler)
         collected = {"ok": True, "total_messages": 2}
-        with patch.object(server, "run_cmd", return_value=(0, json.dumps(collected), "")) as run_cmd, \
+        with patch_server("run_cmd", return_value=(0, json.dumps(collected), "")) as run_cmd, \
                 patch.object(onboarding, "collect_wechat") as in_process, \
-                patch.object(server, "run_wechat_follow_up", return_value={}):
+                patch_server("run_wechat_follow_up", return_value={}):
             server.WorkbenchHandler.handle_collect_wechat(handler, {"mode": "days", "days": 3})
         run_cmd.assert_called_once()
         in_process.assert_not_called()
@@ -212,7 +214,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
     def test_installation_request_routes_probe_wechat(self):
         handler = Mock(spec=server.WorkbenchHandler)
         ready = {"available": True, "ready": True, "tool": str(self.cli), "reason": "已连接"}
-        with patch.object(server, "probe_wechat_runtime", return_value=ready) as probe:
+        with patch_server("probe_wechat_runtime", return_value=ready) as probe:
             server.WorkbenchHandler.handle_installation_request(
                 handler, "/api/settings/probe-wechat", {})
         probe.assert_called_once()
@@ -292,7 +294,7 @@ class WechatPipelineReviewTests(unittest.TestCase):
         proc = Mock(returncode=0, stdout="[]", stderr="")
         onboarding.update_settings(wechat=True)
         with patch.dict(onboarding.os.environ, dirty, clear=False), \
-                patch.object(collector, "run_process_tree", return_value=proc) as run:
+                patch("wechat_collect_query.run_process_tree", return_value=proc) as run:
             onboarding.collect_wechat(allow_in_test=True, no_advance=True)
 
         self.assertTrue(run.called)

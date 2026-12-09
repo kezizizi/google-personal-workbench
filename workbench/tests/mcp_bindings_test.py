@@ -16,10 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import mcp_bindings
 from mcp_bindings import SERVER_NAME, binding_status, set_binding, unsupported_agents
 
+# 中性占位：显式登记在 privacy_scan_test 的夹具白名单里，不指向任何真实本机目录。
 PAYLOAD = {
-    "command": r"C:\Python\python.exe",
-    "args": ["-X", "utf8", r"e:\Kezi\谷歌个人工作台\workbench\workbench_mcp.py"],
-    "env": {"WORKBENCH_DATA_DIR": r"C:\Users\me\.personal-workbench", "WORKBENCH_PORT": "19065"},
+    "command": r"C:\Users\example\tools\python.exe",
+    "args": ["-X", "utf8", r"C:\Users\example\workbench\workbench_mcp.py"],
+    "env": {"WORKBENCH_DATA_DIR": r"C:\Users\example\.personal-workbench", "WORKBENCH_PORT": "19065"},
 }
 
 
