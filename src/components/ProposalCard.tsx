@@ -4,12 +4,13 @@ import { Badge, Button, Input, Textarea } from "@/components/ui";
 import { Field, Notice } from "./shared";
 
 const labels: Record<string, string> = {
-  add_progress: "追加进展", status: "状态", name: "名称", goal: "目标", background: "背景", content: "记忆内容",
+  add_progress: "追加进展", status: "状态", name: "名称", title: "名称", goal: "目标", background: "背景", content: "记忆内容",
   start_at: "开始时间", end_at: "结束时间", due_at: "截止时间", location: "地点", notes: "备注", kind: "类型", category: "分类",
   completion_criteria: "完成标准", prompt: "派单提示词",
 };
 const toolNames: Record<string, string> = {
   update_card: "修改行动卡", upsert_schedule: "日程", save_memory: "写入记忆", refresh_brief: "刷新简报", collect_wechat: "微信采集", start_dispatch: "派单",
+  create_entry: "新建日程", create_card: "新建行动卡", inbox_batch: "整理收件箱",
 };
 /** 能在卡片里直接改的字段：文字型参数（编号类不改）。 */
 const editable = (proposal: AssistantProposal) => Object.entries(proposal.arguments)

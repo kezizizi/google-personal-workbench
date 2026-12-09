@@ -182,6 +182,17 @@ class DispatchCopilotTests(unittest.TestCase):
         self.assertIn("已变化", result["error"])
         self.assertEqual(self.runner.list(), [])
 
+    def test_multi_assistant_dispatch_needs_a_lead_and_keeps_the_team(self):
+        context = {"view": "board", "card_id": "paper"}
+        reply, call = self.chat([("start_dispatch", {"agents": ["Claude", "Codex"]})], context=context)
+        self.assertEqual(reply["proposals"], [])
+        self.assertIn("主导", self.tool_result(call)["error"])
+        reply, call = self.chat([("start_dispatch", {"agents": ["Claude", "Codex"], "lead_agent": "Codex"})], context=context)
+        arguments = reply["proposals"][0]["arguments"]
+        self.assertEqual((arguments["agents"], arguments["lead_agent"], arguments["agent"]), (["Claude", "Codex"], "Codex", "Codex"))
+        self.assertIn("主导", reply["proposals"][0]["summary"])
+        self.assertEqual((self.runner.list(), self.popens), ([], []))
+
     def test_assistant_question_is_answered_in_the_palette_and_reaches_the_assistant(self):
         self.store.update_card("paper", {"goal": "写完初稿 [[question]]"}, self.store.get_card("paper").get("revision"),
                                __import__("store").Actor(kind="user"))

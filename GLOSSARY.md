@@ -144,7 +144,7 @@ _Avoid_: Original Dispatch Prompt, task package
 The step before generating a Dispatch Prompt that asks the user for what the brief cannot do without, at minimum a goal and Completion Criteria.
 
 **Built-in Runner** (内置执行器):
-The Dispatch mode that needs nothing installed besides the assistants themselves: the workbench starts them headless and follows their Agent Events. Claude Code and Codex run in it from v2.1 (one **Run** per launch, with its Agent Events stored in the Store and shown as a timeline that supports interrupt, a follow-up sentence and resumption through the assistant's native session); Antigravity and DeepSeek Harness follow, and the older card-level headless conversations remain until they are retired.
+The Dispatch mode that needs nothing installed besides the assistants themselves. The workbench starts Claude Code, Codex, Antigravity and DeepSeek Harness headless. The Store records each **Run** and its Agent Events. The timeline supports interrupting, sending a follow-up sentence and resuming through the assistant's native session.
 _Avoid_: Local CLI channel, terminal session
 
 **Agent Event**:
@@ -192,11 +192,16 @@ A transfer of selected results or artifacts to another execution assistant withi
 
 **Lead Assistant** (主导助手):
 The assistant that receives a multi-assistant Dispatch, starts the other assistants' assignments when the work calls for it, writes each one's Assignment Instruction, and verifies and summarizes their results. It can also do an assignment itself.
+In the Built-in Runner it is the one Run the workbench launches for a multi-assistant Dispatch; it starts assignments with the `start_assignment` Workbench Tool and reads their outcomes with `read_assignments`. Naming a Lead is mandatory when more than one assistant is selected.
 _Avoid_: Coordinating Assistant, first assistant, Steward
 
 **Assignment Instruction** (分工指令):
 What the Lead Assistant tells one assistant to do and deliver for one assignment. An assignment does not start without one.
 _Avoid_: Coordinator Instruction, forwarded task
+
+**Assignment** (分工):
+In the Built-in Runner, a Run the Lead Assistant starts inside its own Dispatch (same Dispatch id, Card and Execution Directory) with an Assignment Instruction and the related steps. An assignment has no tool to start assignments or to end the Dispatch, and at most three assignments of one Dispatch run at once. The Lead's timeline shows who it started and what it asked; the assignment's timeline points back to the Lead.
+_Avoid_: Sub-agent, child dispatch
 
 **Directory Lease** (目录占用):
 The claim a running Dispatch, including every assignment it starts, holds on its Execution Directory. Another Dispatch for the same directory waits until the lease is released.

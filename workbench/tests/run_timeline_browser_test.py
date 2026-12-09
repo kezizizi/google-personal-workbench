@@ -106,10 +106,31 @@ def check(browser, url, work, shots):
     expect(page.get_by_label("工作区列表").get_by_role("button", name=re.compile("Codex 内置执行"))).to_have_count(2)
     expect(page.get_by_label("工作区列表").get_by_role("button", name=re.compile("Claude 内置执行"))).to_have_count(2)
 
+    # 7. 多助手派单（#55）：主导经工具启动分工，主导的时间线显示启动了谁、交代了什么，分工的时间线回指主导。
+    lead = start("", "[[lead]] 协调周报", agents=["Claude", "Codex"], lead_agent="Claude")
+    assert lead["role"] == "lead", lead
+    panel = open_run(lead)
+    timeline = panel.get_by_role("list", name="事件时间线")
+    expect(panel.get_by_text("主导 · Claude、Codex")).to_be_visible()
+    expect(panel.get_by_text("已完成", exact=True)).to_be_visible()
+    expect(timeline).to_contain_text("启动分工 · Codex")
+    expect(timeline).to_contain_text("整理资料 [[basic]]")
+    expect(timeline).to_contain_text("分工已完成 · Codex")
+    sidebar = page.get_by_label("工作区列表")
+    expect(sidebar.get_by_role("button", name=re.compile("内置执行 · 主导"))).to_have_count(1)
+    expect(sidebar.get_by_role("button", name=re.compile("Codex 分工"))).to_have_count(1)
+    shot("run-timeline-lead.png")
+    timeline.get_by_role("button", name="查看分工时间线").first.click()
+    child = page.get_by_role("region", name=re.compile("运行时间线")).filter(has_text="分工指令")
+    expect(child).to_be_visible()
+    expect(child.get_by_role("button", name="回到主导助手的时间线")).to_be_visible()
+    child.get_by_role("button", name="回到主导助手的时间线").click()
+    expect(page.get_by_text("主导 · Claude、Codex")).to_be_visible()
+
     assert not errors, errors
     assert not http_errors, http_errors
     page.close()
-    print("RUN_TIMELINE_OK timeline append interrupt-resume notifications narrow")
+    print("RUN_TIMELINE_OK timeline append interrupt-resume notifications narrow lead-assignments")
 
 
 def main():

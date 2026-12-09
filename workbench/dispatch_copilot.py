@@ -33,16 +33,33 @@ def _steps(value: Any) -> List[str]:
     return [item.strip() for item in value if isinstance(item, str) and item.strip()] if isinstance(value, list) else []
 
 
-def render(card_id: str, agent: str, step_ids: Any = (), objective: str = "", plan_mode: bool = False) -> Dict[str, Any]:
+def _team(agent: str, agents: Any, lead_agent: str):
+    """单助手沿用 agent；agents 多于一位时必须指定主导，且主导在成员里。返回 (成员, 主导, 错误)。"""
+    members = list(dict.fromkeys(canonical_agent_name(name) for name in agents if isinstance(name, str) and name.strip()))         if isinstance(agents, list) else []
+    if len(members) <= 1:
+        one = members[0] if members else canonical_agent_name(agent)
+        return [one], one, ""
+    lead = canonical_agent_name(lead_agent) if lead_agent else ""
+    if not lead:
+        return members, "", "多助手派单必须指定主导助手（lead_agent）"
+    if lead not in members:
+        return members, lead, "主导助手必须是本次派单的成员"
+    return members, lead, ""
+
+
+def render(card_id: str, agent: str, step_ids: Any = (), objective: str = "", plan_mode: bool = False,
+           agents: Any = (), lead_agent: str = "") -> Dict[str, Any]:
     """用工作台自己的简报生成离线提示词；不调用模型。就绪度不足时返回 missing 而不是提示词。"""
     from card_dispatch_routes import CardDispatchRoutes
 
-    agent = canonical_agent_name(agent)
-    if agent not in SUPPORTED_AGENTS:
-        return {"ok": False, "error": f"内置执行器目前支持 {'、'.join(SUPPORTED_AGENTS)}，请选其中一位助手"}
+    members, lead, error = _team(agent, agents, lead_agent)
+    if error:
+        return {"ok": False, "error": error}
+    if any(name not in SUPPORTED_AGENTS for name in members):
+        return {"ok": False, "error": f"内置执行器目前支持 {'、'.join(SUPPORTED_AGENTS)}，请只选其中的助手"}
     capture = _Capture()
     CardDispatchRoutes.handle_generate_prompt(capture, {
-        "project_id": card_id, "agents": [agent], "channel": "local_cli", "objective": objective,
+        "project_id": card_id, "agents": members, "lead_agent": lead, "channel": "local_cli", "objective": objective,
         "selected_node_ids": _steps(step_ids) or None, "plan_mode": bool(plan_mode), "local": True})
     payload = capture.payload
     if capture.status != 200:
@@ -55,9 +72,10 @@ def render(card_id: str, agent: str, step_ids: Any = (), objective: str = "", pl
 MISSING_LABELS = {"goal": "目标", "completion_criteria": "完成标准"}
 
 
-def preview(card_id: str, agent: str = "Claude", step_ids: Any = (), objective: str = "", plan_mode: bool = False):
+def preview(card_id: str, agent: str = "Claude", step_ids: Any = (), objective: str = "", plan_mode: bool = False,
+            agents: Any = (), lead_agent: str = ""):
     """给助手看的预览：缺什么、或提示词前半段。"""
-    result = render(card_id, agent, step_ids, objective, plan_mode)
+    result = render(card_id, agent, step_ids, objective, plan_mode, agents, lead_agent)
     card = default_store().get_card_workspace(card_id) or {}
     result["workspace_dir"] = card.get("workspace_dir") or ""
     if result.get("missing"):
@@ -82,8 +100,12 @@ def prepare(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": False, "error": "卡片不存在"}
     if not str(card.get("workspace_dir") or "").strip():
         return {"ok": False, "error": "这张卡还没有设置工作区目录，请先让用户在卡片里设置。"}
-    agent = canonical_agent_name(str(args.get("agent") or "Claude"))
-    rendered = render(card_id, agent, args.get("step_ids"), str(args.get("objective") or ""), bool(args.get("plan_mode")))
+    members, lead, error = _team(str(args.get("agent") or "Claude"), args.get("agents"), str(args.get("lead_agent") or ""))
+    if error:
+        return {"ok": False, "error": error}
+    agent = lead
+    rendered = render(card_id, agent, args.get("step_ids"), str(args.get("objective") or ""), bool(args.get("plan_mode")),
+                      members, lead)
     if not rendered.get("ok"):
         return rendered
     if rendered["missing"]:
@@ -93,12 +115,14 @@ def prepare(args: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "arguments": {
         "card_id": card_id, "agent": agent, "step_ids": rendered["scoped_node_ids"],
         "plan_mode": bool(args.get("plan_mode")), "prompt": rendered["prompt"],
-        "card_revision": str(card.get("revision", ""))}}
+        "card_revision": str(card.get("revision", "")),
+        **({"agents": members, "lead_agent": lead} if len(members) > 1 else {})}}
 
 
 def summary_text(agent: str, args: Dict[str, Any], card_name: str) -> str:
     scope = f"{len(args['step_ids'])} 个步骤" if args.get("step_ids") else "整张卡"
-    return f"派单给 {agent}：「{card_name}」（{scope}{'，先做计划' if args.get('plan_mode') else ''}）"
+    team = f"（主导）及 {'、'.join(name for name in args['agents'] if name != agent)}" if len(args.get("agents") or []) > 1 else ""
+    return f"派单给 {agent}{team}：「{card_name}」（{scope}{'，先做计划' if args.get('plan_mode') else ''}）"
 
 
 def start(args: Dict[str, Any], runner: Optional[Callable[[], Any]]) -> Dict[str, Any]:
@@ -113,7 +137,8 @@ def start(args: Dict[str, Any], runner: Optional[Callable[[], Any]]) -> Dict[str
         return {"ok": False, "error": "卡片在提议之后已变化，请重新生成派单提议"}
     try:
         run = runner().start(args["agent"], card_id, str(card.get("workspace_dir") or ""), args["prompt"],
-                             step_ids=args.get("step_ids") or [], plan_mode=bool(args.get("plan_mode")))
+                             step_ids=args.get("step_ids") or [], plan_mode=bool(args.get("plan_mode")),
+                             team=args.get("agents") or [], lead_agent=args.get("lead_agent") or "")
     except (RunError, StoreError) as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": True, "id": run["id"]}

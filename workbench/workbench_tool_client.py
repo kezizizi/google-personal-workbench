@@ -17,6 +17,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 ENV_PORT = "WORKBENCH_PORT"
 ENV_TOKEN = "WORKBENCH_GRANT_TOKEN"
+ENV_SCOPES = "WORKBENCH_TOOL_SCOPES"  # 逗号分隔的授权范围，决定 MCP 服务器列出哪些工具；缺省为通用派单范围
 DEFAULT_PORT = 19065
 OFFLINE_MESSAGE = ("工作台没有运行（无法连接 127.0.0.1:{port}）。工具调用只能经运行中的工作台生效，"
                    "不会直接写文件；请先启动工作台再重试。")
@@ -86,10 +87,14 @@ def _server_args(flag: str, script: str) -> List[str]:
     return [str(Path(__file__).resolve().with_name(script))]
 
 
-def mcp_server_spec(token: str, port: int) -> Dict[str, Any]:
-    """给助手启动命令临时带上的 MCP 服务器定义（不写进助手自己的配置文件）。"""
-    return {"command": sys.executable, "args": _server_args("--mcp", "workbench_mcp.py"),
-            "env": {ENV_PORT: str(port), ENV_TOKEN: token}}
+def mcp_server_spec(token: str, port: int, scopes=None) -> Dict[str, Any]:
+    """给助手启动命令临时带上的 MCP 服务器定义（不写进助手自己的配置文件）。
+
+    scopes 只影响 MCP 服务器向助手列出哪些工具；真正的放行仍由工作台按令牌的授权范围判断。"""
+    env = {ENV_PORT: str(port), ENV_TOKEN: token}
+    if scopes:
+        env[ENV_SCOPES] = ",".join(scopes)
+    return {"command": sys.executable, "args": _server_args("--mcp", "workbench_mcp.py"), "env": env}
 
 
 def tool_command(token: str, port: int) -> Dict[str, Any]:

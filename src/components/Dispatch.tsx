@@ -151,7 +151,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openSe
 
   function send() {
     const session = !orca;
-    const builtinRun = session && !coordinating && ["Claude", "Codex"].includes(leadAgent);
+    const builtinRun = session && !coordinating && ["Claude", "Codex", "Antigravity", "DeepSeek"].includes(leadAgent);
     if (!prompt.trim() || !draft.evidence || promptScope !== scopeKey) return generate();
     if (draft.error) updateDispatchDraft(card.id, { error: undefined });
     setNotice("");

@@ -403,7 +403,7 @@ def _verification_view(raw: Dict[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------- Store
 
 
-_RUN_PRIVATE = {"pending"}
+_RUN_PRIVATE = {"pending", "announced"}
 
 
 def run_view(run: Dict[str, Any]) -> Dict[str, Any]:
@@ -597,6 +597,13 @@ class Store:
         doc["projects"].append(card)
         doc["updated_at"] = now
         return card
+
+    def check_card(self, fields: Any) -> None:
+        """只校验一张新卡的字段，不写入；不合法抛 InvalidInput。"""
+        with STATE_LOCK:
+            doc = self._db.load_projects_doc()
+            if not self._clean_card_fields(fields, get_categories(doc)).get("name"):
+                raise InvalidInput("卡片名称不能为空")
 
     def create_card(self, fields: Any, actor: Actor) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         with STATE_LOCK:
@@ -1178,6 +1185,11 @@ class Store:
                                  action={"create": "created", "update": "updated", "delete": "deleted"}[op],
                                  before=before, after=after, actor=actor)
         return after, entry
+
+    def check_calendar_entry(self, fields: Any) -> None:
+        """只校验一条新日程的字段（含重复规则与关联卡片），不写入；不合法抛 InvalidInput。"""
+        with STATE_LOCK:
+            self._new_entry(fields, self._categories(), self._now())
 
     def create_calendar_entry(self, fields: Any, actor: Actor):
         return self._write_entry(None, fields, None, actor, op="create")

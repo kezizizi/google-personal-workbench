@@ -3,8 +3,10 @@
 GET  /api/runs?card_id=|id=         {"runs": [运行]}（按最近更新排序，可按卡片筛），或带 id 时 {"run": 运行}
 GET  /api/runs/events?run_id=&after=  {"events": [{"seq", "at", "kind", ...}]}，seq 之后的助手事件
 POST /api/runs                      {"action": "start"|"interrupt"|"message"|"resume", ...}
-    start      {"agent", "card_id", "workspace_dir", "prompt", "step_ids", "plan_mode", "model", "effort"}；
-               prompt 是已渲染好的派单提示词
+    start      {"agent", "card_id", "workspace_dir", "prompt", "step_ids", "plan_mode", "model", "effort",
+               "agents"?, "lead_agent"?}；prompt 是已渲染好的派单提示词。多助手派单带 agents（至少两位）
+               并必须带 lead_agent，启动的是主导助手，其余助手由主导经 start_assignment 工具启动（分工是同一派单里的另一次运行，
+               带 role/dispatch_id/parent_run_id/instruction）
     interrupt  {"run_id"}
     message    {"run_id", "text"}：追加一句话（运行中排队或直送，已结束则恢复）
     resume     {"run_id", "text"?}：恢复被中断或已结束的运行
@@ -84,10 +86,13 @@ class RunRoutes:
             steps = body.get("step_ids") or []
             if not isinstance(steps, list) or not all(isinstance(item, str) for item in steps):
                 raise RunError("step_ids 必须是文字列表")
+            team = body.get("agents") or []
+            if not isinstance(team, list) or not all(isinstance(item, str) for item in team):
+                raise RunError("agents 必须是文字列表")
             return {"run": runner.start(
                 _text(body, "agent"), _text(body, "card_id"), _text(body, "workspace_dir"), _text(body, "prompt"),
                 step_ids=steps, plan_mode=body.get("plan_mode") is True, model=_text(body, "model"),
-                effort=_text(body, "effort"))}
+                effort=_text(body, "effort"), team=team, lead_agent=_text(body, "lead_agent"))}
         run_id = _text(body, "run_id")
         if action == "interrupt":
             return {"run": runner.interrupt(run_id)}
