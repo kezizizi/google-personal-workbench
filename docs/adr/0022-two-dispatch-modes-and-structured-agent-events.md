@@ -30,6 +30,12 @@ Supersedes ADR-0007 (Waves and ConPTY sessions as a user surface), ADR-0012 and 
 
 Issue #31 removes Waves, clipboard and deeplink dispatch, untracked local CLI dispatch, text receipt reconciliation, automatic artifact discovery, and the Workbench terminal view. Orca launches and current headless conversations remain available until the Built-in Runner work in v2.1. Historical session metadata and dispatch history stay readable.
 
+## v2.1 implementation notes (Lead Assistant assignments)
+
+A multi-assistant Built-in Runner Dispatch is started with the member list and a mandatory Lead; the workbench launches only the Lead. The Dispatch id is the Lead Run's id. An assignment is a further Run with `role: assignment`, `dispatch_id` (the Lead's), `parent_run_id` and its `instruction`; the Lead is `role: lead` with the member list in `team`. Grants carry the Run that holds them, so finishing one Run revokes only its own token, while `end_dispatch` revokes the whole Dispatch and interrupts assignments still running.
+
+`start_assignment` and `read_assignments` need the `dispatch:lead` scope, which only the Lead's grant has. An assignment's grant is read/write only (no `ask_user`, no `end_dispatch`, no lead tools), so nesting is refused by the permission check and again by the runner. The limit of three is counted per Dispatch under the runner lock. A Plan-first Lead cannot start assignments. The Lead's timeline records `assignment_started` (agent, instruction, steps) and `assignment_ended` (state, conclusion); Card Activity records the same. The runner exposes `_on_dispatch_started` and `_on_dispatch_idle` as the seam where the Directory Lease (held by the whole Dispatch) is taken and released.
+
 ## v2.1 implementation notes (Claude Code and Codex)
 
 A **Run** is one launch. Agent Events and the Run record live in the Store (`agent_events`, `runs`) and are pushed on the existing event stream. Claude Code is launched with `-p --input-format stream-json --output-format stream-json`, so a follow-up sentence goes straight into the running process; Codex has no live input, so a follow-up is queued and delivered with `exec resume` once the turn ends. The MCP configuration is passed per launch (Claude: a file in the run directory, removed when the process exits; Codex: `-c mcp_servers.*`) and the Dispatch Grant token is minted per turn and revoked when that process exits; it is never stored in the Run record. On restart, Runs still marked running become interrupted and can be resumed.

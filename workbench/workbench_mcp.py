@@ -8,6 +8,7 @@ POST /api/tools/call，凭派单授权令牌认证。令牌与端口由启动方
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict
@@ -17,7 +18,12 @@ if str(WORKBENCH_DIR) not in sys.path:
     sys.path.insert(0, str(WORKBENCH_DIR))
 
 from workbench_tool_client import ClientError, call_tool  # noqa: E402
-from workbench_tools import mcp_tool_list, split_call_id  # noqa: E402
+from workbench_tools import DISPATCH_SCOPES, mcp_tool_list, split_call_id  # noqa: E402
+
+
+def _scopes():
+    configured = [item for item in os.environ.get("WORKBENCH_TOOL_SCOPES", "").split(",") if item]
+    return configured or DISPATCH_SCOPES
 
 
 def _error(msg_id, code: int, message: str) -> Dict[str, Any]:
@@ -35,10 +41,10 @@ def handle_rpc(msg: Dict[str, Any], *, port=None, token=None) -> Dict[str, Any] 
             "protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
             "serverInfo": {"name": "personal-workbench", "version": "0.4.0"}}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": mcp_tool_list()}}
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": mcp_tool_list(_scopes())}}
     if method == "tools/call":
         name = params.get("name")
-        known = {tool["name"] for tool in mcp_tool_list()}
+        known = {tool["name"] for tool in mcp_tool_list(_scopes())}
         if name not in known:
             return _error(msg_id, -32601, f"Unknown tool: {name}")
         try:

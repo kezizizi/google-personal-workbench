@@ -9,6 +9,15 @@ import { RunTimeline } from "./RunTimeline";
 
 const runStateLabels: Record<string, string> = { running: "运行中", done: "已完成", failed: "失败", interrupted: "已中断" };
 
+/** 主导在前、它启动的分工紧随其后（缩进显示），单助手的运行保持原顺序。 */
+function orderRuns(runs: AgentRun[]) {
+  const ids = new Set(runs.map(run => run.id));
+  const children = (parent: string) => runs.filter(run => run.role === "assignment" && run.parent_run_id === parent)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+  return runs.filter(run => !(run.role === "assignment" && run.parent_run_id && ids.has(run.parent_run_id)))
+    .flatMap(run => [run, ...children(run.id)]);
+}
+
 type Workspace = { id: string; name: string; card?: Project; sessions: Session[]; runs: AgentRun[]; archived: boolean };
 
 function groupWorkspaces(projects: Project[], sessions: Session[], runs: AgentRun[]) {
@@ -108,11 +117,12 @@ export function DispatchDesk({ projects, sessions, agents, cardId, sessionId, op
                     </details>}
                   </div>;
                 })}
-                {item.runs.map(run => <Button key={run.id} size="sm" aria-pressed={currentRun?.id === run.id}
+                {orderRuns(item.runs).map(run => <Button key={run.id} size="sm" aria-pressed={currentRun?.id === run.id}
                   variant={currentRun?.id === run.id ? "secondary" : "ghost"}
-                  className="h-auto w-full min-w-0 flex-wrap justify-between gap-1 px-2 py-1.5 text-left"
+                  className={`h-auto w-full min-w-0 flex-wrap justify-between gap-1 px-2 py-1.5 text-left${run.role === "assignment" ? " ml-3 w-[calc(100%-0.75rem)]" : ""}`}
                   onClick={() => open(item.id, run.id)}>
-                  <span>{run.agent} <span className="text-xs text-muted-foreground">内置执行</span></span>
+                  <span>{run.agent} <span className="text-xs text-muted-foreground">
+                    {run.role === "lead" ? "内置执行 · 主导" : run.role === "assignment" ? "分工" : "内置执行"}</span></span>
                   <Badge>{runStateLabels[run.state] || "状态未知"}</Badge>
                 </Button>)}
                 {!item.sessions.length && !item.runs.length && <p className="px-2 py-2 text-xs text-muted-foreground">暂无助手会话</p>}
@@ -127,7 +137,8 @@ export function DispatchDesk({ projects, sessions, agents, cardId, sessionId, op
           </Button>
         </footer>
       </aside>
-      {currentRun ? <RunTimeline key={currentRun.id} run={currentRun} events={events} reload={reloadRuns} />
+      {currentRun ? <RunTimeline key={currentRun.id} run={currentRun} events={events} reload={reloadRuns}
+        openRun={runId => open(currentRun.card_id, runId)} />
         : current && workspace ? <SessionChat key={current.session_id} session={current} reload={reload}
         agents={agents} openChat={session => open(workspace.id, session.session_id)} openSession={id => open(workspace.id, id)}
         readOnly={archive || !!current.replaced_by}

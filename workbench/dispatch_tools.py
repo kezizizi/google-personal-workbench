@@ -13,6 +13,7 @@ from typing import Any, Dict
 from workbench_tools import (
     SCOPE_ASSISTANT,
     SCOPE_CONTROL,
+    SCOPE_LEAD,
     SCOPE_READ,
     SCOPE_WRITE,
     Tool,
@@ -195,7 +196,50 @@ def _end_dispatch(ctx: ToolContext, args: Dict[str, Any]):
     default_store().record_dispatch_event(
         grant.card_id, grant.dispatch_id, "ended", _actor(ctx), {"summary": summary})
     default_grants().revoke(grant.dispatch_id, "ended_by_assistant")
+    runner = _runner()
+    if runner is not None:  # 派单结束，还在跑的分工一并停下
+        runner.end_assignments(grant.dispatch_id)
     return {"ok": True, "ended": True, "message": "派单已结束，本次授权已失效。"}
+
+
+# ---------------------------------------------------------------- 主导分工（内置执行器，ADR 0022）
+
+
+def _runner():
+    from builtin_runner import active_runner
+
+    return active_runner()
+
+
+def _lead_runner(ctx: ToolContext):
+    grant = _grant(ctx)
+    runner = _runner()
+    if runner is None or not grant.run_id:
+        raise ToolError("no_runner", "分工只在内置执行器的派单里可用", 409)
+    return grant, runner
+
+
+def _start_assignment(ctx: ToolContext, args: Dict[str, Any]):
+    from builtin_runner import RunError
+
+    grant, runner = _lead_runner(ctx)
+    steps = [str(item) for item in args.get("step_ids") or []]
+    _in_scope(ctx, steps)
+    try:
+        return runner.start_assignment(grant.run_id, args["agent"], args["instruction"], steps)
+    except RunError as exc:
+        raise ToolError("assignment_rejected", str(exc), 409) from exc
+
+
+def _read_assignments(ctx: ToolContext, args: Dict[str, Any]):
+    from builtin_runner import RunError
+
+    grant, runner = _lead_runner(ctx)
+    try:
+        return runner.read_assignments(grant.run_id, str(args.get("assignment_id") or ""),
+                                       float(args.get("wait_seconds") or 0))
+    except RunError as exc:
+        raise ToolError("assignment_rejected", str(exc), 409) from exc
 
 
 # ---------------------------------------------------------------- 注册
@@ -239,3 +283,20 @@ register(Tool("ask_user", "向用户提一个问题。问题记到卡片动态�
 register(Tool("end_dispatch", "结束本次派单。结束后授权立即失效，不能再调用任何工具。",
               object_schema({"summary": {"type": "string", "maxLength": 4000}}),
               (SCOPE_CONTROL,), _end_dispatch, writes=True))
+register(Tool("start_assignment",
+              "（仅主导助手）启动一个分工：指定助手、写清分工指令（目标、范围、产物、验收证据）和相关步骤。"
+              "分工与本次派单是一体的：同时最多运行 3 个，分工本身不能再启动分工。返回分工编号，之后用 read_assignments 查询结果。",
+              object_schema({"agent": {"type": "string", "minLength": 1, "maxLength": 40,
+                                       "description": "本次派单成员之一，如 Claude、Codex"},
+                             "instruction": {"type": "string", "minLength": 1, "maxLength": 4000,
+                                             "description": "分工指令：目标、范围、产物、验收证据"},
+                             "step_ids": {"type": "array", "items": _S, "maxItems": 50,
+                                          "description": "分工相关的步骤编号，必须在本次派单范围内；缺省沿用本次派单的步骤"}},
+                            ("agent", "instruction")),
+              (SCOPE_LEAD,), _start_assignment, writes=True))
+register(Tool("read_assignments",
+              "（仅主导助手）查询本次派单里分工的状态与结果。不带 assignment_id 返回全部；"
+              "wait_seconds（最多 20）表示等到相关分工结束或超时再返回，避免反复轮询。",
+              object_schema({"assignment_id": _S,
+                             "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 20}}),
+              (SCOPE_LEAD,), _read_assignments))

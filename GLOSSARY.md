@@ -192,11 +192,16 @@ A transfer of selected results or artifacts to another execution assistant withi
 
 **Lead Assistant** (主导助手):
 The assistant that receives a multi-assistant Dispatch, starts the other assistants' assignments when the work calls for it, writes each one's Assignment Instruction, and verifies and summarizes their results. It can also do an assignment itself.
+In the Built-in Runner it is the one Run the workbench launches for a multi-assistant Dispatch; it starts assignments with the `start_assignment` Workbench Tool and reads their outcomes with `read_assignments`. Naming a Lead is mandatory when more than one assistant is selected.
 _Avoid_: Coordinating Assistant, first assistant, Steward
 
 **Assignment Instruction** (分工指令):
 What the Lead Assistant tells one assistant to do and deliver for one assignment. An assignment does not start without one.
 _Avoid_: Coordinator Instruction, forwarded task
+
+**Assignment** (分工):
+In the Built-in Runner, a Run the Lead Assistant starts inside its own Dispatch (same Dispatch id, Card and Execution Directory) with an Assignment Instruction and the related steps. An assignment has no tool to start assignments or to end the Dispatch, and at most three assignments of one Dispatch run at once. The Lead's timeline shows who it started and what it asked; the assignment's timeline points back to the Lead.
+_Avoid_: Sub-agent, child dispatch
 
 **Directory Lease** (目录占用):
 The claim a running Dispatch, including every assignment it starts, holds on its Execution Directory. Another Dispatch for the same directory waits until the lease is released.

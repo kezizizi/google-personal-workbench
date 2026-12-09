@@ -15,6 +15,8 @@ SCOPE_READ = "dispatch:read"
 SCOPE_WRITE = "dispatch:write"
 SCOPE_CONTROL = "dispatch:control"
 SCOPE_ASSISTANT = "assistant"
+# 主导助手专属：启动分工与查询分工结果（ADR 0022）。分工助手的授权不带这个范围，所以无法嵌套启动分工。
+SCOPE_LEAD = "dispatch:lead"
 DISPATCH_SCOPES = (SCOPE_READ, SCOPE_WRITE, SCOPE_CONTROL)
 
 CALL_ID_LIMIT = 80
