@@ -6,7 +6,7 @@ import type { AgentRun } from "@/lib/apiTypes";
 import { useRuns } from "@/hooks/useRuns";
 import { RunTimeline } from "./RunTimeline";
 
-const runStateLabels: Record<string, string> = { running: "运行中", done: "已完成", failed: "失败", interrupted: "已中断" };
+const runStateLabels: Record<string, string> = { queued: "排队中", running: "运行中", done: "已完成", failed: "失败", interrupted: "已中断" };
 
 /** 主导在前、它启动的分工紧随其后（缩进显示），单助手的运行保持原顺序。 */
 function orderRuns(runs: AgentRun[]) {
@@ -84,7 +84,7 @@ export function DispatchDesk({ projects, cardId, runId, open, openCard }: {
                   onClick={() => open(item.id, run.id)}>
                   <span>{run.agent} <span className="text-xs text-muted-foreground">
                     {run.role === "lead" ? "内置执行 · 主导" : run.role === "assignment" ? "分工" : "内置执行"}</span></span>
-                  <Badge>{runStateLabels[run.state] || "状态未知"}</Badge>
+                  <Badge>{runStateLabels[run.state] || "状态未知"}{run.state === "queued" && run.queue_position ? ` · 第 ${run.queue_position} 位` : ""}</Badge>
                 </Button>)}
                 {!item.runs.length && <p className="px-2 py-2 text-xs text-muted-foreground">暂无助手运行</p>}
               </div>}

@@ -403,7 +403,7 @@ def _verification_view(raw: Dict[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------- Store
 
 
-_RUN_PRIVATE = {"pending", "announced"}
+_RUN_PRIVATE = {"pending", "announced", "queued_text", "queued_resume", "queued_at"}
 
 
 def run_view(run: Dict[str, Any]) -> Dict[str, Any]:

@@ -20,6 +20,7 @@ export type DispatchDraft = {
   planPreference: boolean;
   onlinePreference?: boolean;
   lead: string;
+  isolate?: boolean;
   notice: string;
   selected: string[];
   dispatchRequest?: DispatchRequest;

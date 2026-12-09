@@ -127,7 +127,40 @@ def check(browser, url, work, shots):
     expect(page.get_by_role("region", name="Codex 运行时间线").get_by_role("list", name="事件时间线")).to_contain_text("自动停止")
     shot("wiring-lead-stopped.png")
 
-    # 4. 内置执行器不支持的助手不能发出（只能走 Orca），且界面不再出现旧编排入口。
+    # 4. 同目录排队（#56）：目录被占用时界面发出的派单排队，时间线显示位次，可取消排队。
+    holder = api("api/runs", {"action": "start", "agent": "Codex", "card_id": card["id"], "workspace_dir": str(work),
+                              "prompt": "占着目录 [[slow]]"})["run"]
+    region = panel()
+    choose(region, "Claude")
+    dispatch(region)
+    queued = page.get_by_role("region", name="Claude 运行时间线")
+    expect(queued.get_by_text("排队中 · 第 1 位")).to_be_visible()
+    expect(page.get_by_label("工作区列表").get_by_text("排队中 · 第 1 位")).to_be_visible()
+    shot("wiring-queued.png")
+    queued.get_by_role("button", name="取消排队").click()
+    expect(queued.get_by_text("已中断", exact=True).first).to_be_visible()
+    api("api/runs", {"action": "interrupt", "run_id": holder["id"]})
+
+    # 5. 隔离工作区开关（默认关）：打开后发出的请求带 isolate，运行在隔离目录里。
+    import subprocess
+    repo = work.parent / "iso-repo"
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for command in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "init"]):
+        subprocess.run([*git, *command], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    api("api/projects/upsert", {"id": card["id"], "workspace_dir": str(repo)})
+    region = panel()
+    isolate = region.get_by_role("switch", name="隔离工作区")
+    expect(isolate).not_to_be_checked()
+    isolate.click()
+    choose(region, "Claude")
+    dispatch(region)
+    expect(page.get_by_role("region", name="Claude 运行时间线").get_by_text("隔离工作区", exact=True)).to_be_visible()
+    assert run_requests[-1].get("isolate") is True, run_requests[-1]
+    assert [run for run in api("api/runs")["runs"] if run.get("isolated")], "没有隔离运行"
+    api("api/projects/upsert", {"id": card["id"], "workspace_dir": str(work)})
+
+    # 6. 内置执行器不支持的助手不能发出（只能走 Orca），且界面不再出现旧编排入口。
     region = panel()
     expect(region.get_by_text("编排助手")).to_have_count(0)
     expect(region.get_by_text("独立 Git 工作树")).to_have_count(0)
@@ -136,7 +169,7 @@ def check(browser, url, work, shots):
     assert not errors, errors
     assert not http_errors, http_errors
     page.close()
-    print("DISPATCH_WIRING_OK single multi-lead lead-stop no-legacy")
+    print("DISPATCH_WIRING_OK single multi-lead lead-stop queue isolate no-legacy")
 
 
 def main():

@@ -207,7 +207,7 @@ export type MessageSettings = { wechat?: boolean; schedule_mode?: string; interv
   session_rules?: Record<string, string> };
 
 /** 内置执行器的一次运行与它的助手事件（ADR 0022）。 */
-export type RunState = "running" | "done" | "failed" | "interrupted";
+export type RunState = "queued" | "running" | "done" | "failed" | "interrupted";
 export type AgentRun = {
   id: string; agent: string; card_id: string; step_ids: string[]; workspace_dir: string; plan_mode: boolean;
   state: RunState; native_session_id: string; turn_index: number; pending_count: number; awaiting_answer: boolean;
@@ -215,9 +215,12 @@ export type AgentRun = {
   /** 多助手派单（ADR 0022）：lead 主导、assignment 是主导启动的分工，同一派单共用 dispatch_id（= 主导运行的编号）。 */
   role?: "solo" | "lead" | "assignment"; team?: string[]; dispatch_id?: string; parent_run_id?: string;
   instruction?: string; conclusion?: string;
+  /** 同目录排队（#56）：state 为 queued 时 queue_position 是位次（1 = 下一个开始）、queue_holder 是占用目录的派单；
+   *  isolated 为真时运行在隔离工作区（origin_dir 是原目录）；restart_interrupted 表示工作台重启时被中断，可一键恢复。 */
+  queue_position?: number; queue_holder?: string; isolated?: boolean; origin_dir?: string; restart_interrupted?: boolean;
 };
 export type AgentEventKind = "user_message" | "session" | "turn_started" | "thinking" | "message" | "tool_call"
-  | "tool_result" | "file_change" | "test" | "question" | "turn_ended" | "error" | "assignment_started" | "assignment_ended" | "assignments_stopped";
+  | "tool_result" | "file_change" | "test" | "question" | "turn_ended" | "error" | "assignment_started" | "assignment_ended" | "assignments_stopped" | "queued";
 export type AgentEvent = {
   seq: number; at: string; kind: AgentEventKind; turn?: number; text?: string; tool?: string; summary?: string;
   paths?: string[]; action?: string; command?: string; ok?: boolean; interrupted?: boolean; prompt?: boolean;
@@ -226,6 +229,6 @@ export type AgentEvent = {
   agent?: string; instruction?: string; step_ids?: string[]; state?: RunState;
 };
 export type RunStart = { agent: string; card_id: string; workspace_dir: string; prompt: string; step_ids: string[];
-  plan_mode: boolean; model?: string; effort?: string;
+  plan_mode: boolean; model?: string; effort?: string; isolate?: boolean;
   /** 多助手派单：全部成员与主导（必须同时给出，主导是 agents 之一）。 */
   agents?: string[]; lead_agent?: string };

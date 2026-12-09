@@ -28,7 +28,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
 }) {
   const draft = useDispatchDraft(card.id);
   const { recipients, options, channel, objective, prompt, promptScope, promptMeta, manualSkills,
-    planPreference, onlinePreference, lead, controller } = draft;
+    planPreference, onlinePreference, lead, isolate = false, controller } = draft;
   const update = (fields: Partial<DispatchDraft>) => updateDispatchDraft(card.id, fields);
   const [adapters, setAdapters] = useState(initialAdapters);
   const [adapterError, setAdapterError] = useState("");
@@ -192,7 +192,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
         requestNoticePermission();
         const { model, effort } = launchOptions(targets.find(target => target.name === leadAgent) ?? targets[0]) as { model?: string; effort?: string };
         const { run } = await api.startRun({ agent: leadAgent, card_id: card.id, workspace_dir: card.workspace_dir || "",
-          prompt: finalPrompt, step_ids: selected, plan_mode: planPreference, model, effort,
+          prompt: finalPrompt, step_ids: selected, plan_mode: planPreference, model, effort, ...(isolate ? { isolate: true } : {}),
           ...(multi ? { agents: targets.map(target => target.name), lead_agent: leadAgent } : {}) });
         clearDispatchDraft(card.id);
         toast("已交给内置执行器");
@@ -242,6 +242,9 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
       <Tooltip label={multi ? "开启后主导助手先给出计划，你确认后它才会启动分工" : "开启后助手先输出执行计划，待你确认后再改代码或文件"}>
         <span className="text-xs text-ink-secondary"><Switch checked={planPreference} disabled={action.busy} onCheckedChange={checked => update({ planPreference: checked })} label="先出方案" /></span>
       </Tooltip>
+      {!orca && <Tooltip label="开启后在目录旁建一个隔离的 Git 工作区运行，不与其他派单抢同一目录；产物需自行合并回来">
+        <span className="text-xs text-ink-secondary"><Switch checked={isolate} disabled={action.busy} onCheckedChange={checked => update({ isolate: checked })} label="隔离工作区" /></span>
+      </Tooltip>}
       <Tooltip label="开启后调用已配置的大模型润色派单指令，关闭则使用本地模板">
         <span className="text-xs text-ink-secondary"><Switch checked={online} disabled={action.busy} onCheckedChange={checked => update({ onlinePreference: checked })} label="使用内置助手生成" /></span>
       </Tooltip>
