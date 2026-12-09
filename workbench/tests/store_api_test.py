@@ -408,6 +408,52 @@ class StoreApiTests(unittest.TestCase):
         status, gone = read("calendar-entries", f"id={entry['id']}")
         self.assertEqual(status, 404, gone)
 
+    def test_recurring_todo_completion_by_date(self):
+        collection = "calendar-entries"
+        status, created = write(collection, op="create", fields={
+            "kind": "todo", "title": "日常检查", "due_at": "2032-01-31",
+            "recurrence": {"frequency": "daily", "until": "2032-02-02"}})
+        self.assertEqual(status, 200, created)
+        entry = created["item"]
+
+        def complete(day, expected_revision):
+            return write(collection, op="update", id=entry["id"], expected_revision=expected_revision,
+                         fields={"occurrence_completion": {"date": day, "done": True}})
+
+        status, invalid = complete("2032-02-03", 1)
+        self.assertEqual(status, 400, invalid)
+        status, updated = complete("2032-02-01", 1)
+        self.assertEqual(status, 200, updated)
+        self.assert_activity(updated["activity"], entity="calendar_entry", record_id=entry["id"], action="updated")
+        status, stale = complete("2032-02-02", 1)
+        self.assert_conflict(status, stale, 2)
+        status, result = read(collection, "start=2032-01-31&end=2032-02-04")
+        self.assertEqual(status, 200, result)
+        rows = [row for row in result["items"] if row["id"] == entry["id"]]
+        self.assertEqual([(row["due_at"], row["status"]) for row in rows], [
+            ("2032-01-31", "open"), ("2032-02-01", "done"), ("2032-02-02", "open")])
+        status, narrower = read(collection, "start=2032-02-01&end=2032-02-02")
+        self.assertEqual(status, 200, narrower)
+        self.assertEqual([row["occurrence_id"] for row in narrower["items"] if row["id"] == entry["id"]],
+                         [rows[1]["occurrence_id"]])
+        status, series = read(collection, f"id={entry['id']}")
+        self.assertEqual(status, 200, series)
+        self.assertEqual((series["item"]["due_at"], series["item"]["status"]), ("2032-01-31", "open"))
+
+    def test_rejects_invalid_recurrence(self):
+        collection = "calendar-entries"
+        for rule in ({"frequency": "weekly", "weekdays": []}, {"frequency": "monthly", "month_day": 32},
+                     {"frequency": "hourly"}, {"frequency": "daily", "until": "2032-01-30"}):
+            with self.subTest(rule=rule):
+                status, result = write(collection, op="create", fields={
+                    "kind": "todo", "title": "检查", "due_at": "2032-01-31", "recurrence": rule})
+                self.assertEqual(status, 400, result)
+        status, result = write(collection, op="create", fields={
+            "kind": "todo", "title": "检查", "recurrence": {"frequency": "daily"}})
+        self.assertEqual(status, 400, result)
+        status, result = read(collection, "start=2032-01-31")
+        self.assertEqual(status, 400, result)
+
     def test_candidates(self):
         status, created = write("candidates", op="create", fields={"summary": "下周交报告", "kind": "task"},
                                 actor={"kind": "user", "source": "manual"})

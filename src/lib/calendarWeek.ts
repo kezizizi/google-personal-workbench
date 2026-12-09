@@ -1,5 +1,11 @@
 import { scheduleDateTime } from "./model";
 
+export type Recurrence = { until?: string } & (
+  | { frequency: "daily" }
+  | { frequency: "weekly"; weekdays: number[] }
+  | { frequency: "monthly"; month_day: number }
+);
+
 export interface CalendarEntry {
   id: string;
   revision: number;
@@ -13,10 +19,15 @@ export interface CalendarEntry {
   location: string;
   notes: string;
   status: "open" | "done" | "archived";
+  recurrence?: Recurrence | null;
+  occurrence_id?: string;
+  occurrence_date?: string;
+  completed_occurrence_dates?: string[];
 }
 
 type CalendarFields = Partial<Pick<CalendarEntry,
-  "kind" | "title" | "category" | "start_at" | "end_at" | "due_at" | "location" | "notes" | "status">>;
+  "kind" | "title" | "category" | "start_at" | "end_at" | "due_at" | "location" | "notes" | "status" | "recurrence">>
+  & { occurrence_completion?: { date: string; done: boolean } };
 type Revision = { id: string; expected_revision: number };
 export type CalendarWrite =
   | { op: "create"; fields: CalendarFields }
