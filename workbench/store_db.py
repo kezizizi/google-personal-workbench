@@ -89,6 +89,7 @@ _DOC_TABLES: Dict[str, Tuple[str, Dict[str, str], Callable[[Dict[str, Any]], Dic
     "candidates": ("candidate", {"state": "TEXT"}, _candidate_columns),
     "verifications": ("verification", {"state": "TEXT", "card_id": "TEXT"},
                       lambda record: {"state": str(record.get("state") or ""), "card_id": str(record.get("card_id") or "")}),
+    "proposals": ("proposal", {"state": "TEXT"}, lambda record: {"state": str(record.get("state") or "")}),
 }
 
 
@@ -264,6 +265,9 @@ class Database:
     def load_verifications(self) -> Dict[str, Dict[str, Any]]:
         return {str(row.get("id")): row for row in self._load_rows("verifications")}
 
+    def load_proposals(self) -> Dict[str, Dict[str, Any]]:
+        return {str(row.get("id")): row for row in self._load_rows("proposals")}
+
     def card_exists(self, card_id: str) -> bool:
         with self.lock:
             return self.conn.execute("SELECT 1 FROM cards WHERE id=?", (card_id,)).fetchone() is not None
@@ -291,6 +295,7 @@ class Database:
                        candidates: Optional[Dict[str, Dict[str, Any]]] = None,
                        categories: Optional[List[Dict[str, Any]]] = None,
                        verifications: Optional[Dict[str, Dict[str, Any]]] = None,
+                       proposals: Optional[Dict[str, Dict[str, Any]]] = None,
                        assign_revisions: bool = True) -> List[Change]:
         """把给出的文档与库里现状比较并落库，返回变化的记录。必须在 `transaction()` 内调用。
 
@@ -333,6 +338,12 @@ class Database:
                 row.setdefault("id", key)
                 rows.append(row)
             changes += self._save_table("verifications", rows, assign_revisions)
+        if proposals is not None:
+            rows = []
+            for key, row in proposals.items():
+                row.setdefault("id", key)
+                rows.append(row)
+            changes += self._save_table("proposals", rows, assign_revisions)
         return changes
 
     def _save_table(self, table: str, records: List[Dict[str, Any]], assign_revisions: bool = True) -> List[Change]:

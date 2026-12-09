@@ -11,6 +11,10 @@ POST /api/inbox/verifications
     {"action": "confirm"|"return", "items": [{"id", "expected_revision", "reason"}]}
     待核验条目（助手回写的进展）：确认才应用到卡片，退回只记原因；每条各自一个事务，
     返回 {"results": [{"id", "ok", "verification", "card" | "error", "code"}]}。
+POST /api/inbox/proposals
+    {"action": "apply"|"dismiss"|"defer", "items": [{"id", "expected_revision", "arguments"}]}
+    命令面板里助手的提议卡（ADR 0027）：应用才真正执行（可带修改后的 arguments）；不要则作废；
+    面板关闭时 defer 把仍未答复的转入收件箱。返回 {"results": [{"id", "ok", "proposal" | "error", "code"}]}。
 """
 
 from __future__ import annotations
@@ -45,6 +49,14 @@ class InboxRoutes:
     def handle_inbox_verifications(self, body: Dict[str, Any]) -> None:
         try:
             results = inbox.apply_verifications(store_runtime(self.server), body.get("action"), body.get("items"))
+        except StoreError as exc:
+            self.send_json(exc.status, exc.payload())
+            return
+        self.send_json(200, {"ok": True, "results": results})
+
+    def handle_inbox_proposals(self, body: Dict[str, Any]) -> None:
+        try:
+            results = inbox.apply_proposals(store_runtime(self.server), body.get("action"), body.get("items"))
         except StoreError as exc:
             self.send_json(exc.status, exc.payload())
             return

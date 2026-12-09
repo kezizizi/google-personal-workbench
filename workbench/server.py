@@ -251,6 +251,8 @@ POST_ROUTES: Dict[str, PostRoute] = {
                                        test_allowed=True, state_write=True),
     "/api/inbox/verifications": PostRoute(lambda h, parsed, body: InboxRoutes.handle_inbox_verifications(h, body),
                                           test_allowed=True, state_write=True),
+    "/api/inbox/proposals": PostRoute(lambda h, parsed, body: InboxRoutes.handle_inbox_proposals(h, body),
+                                      test_allowed=True, state_write=True),
     # 本地预览允许直接生成提示词（不发外部消息）。
     "/api/llm/generate-prompt": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_generate_prompt(h, body),
                                           test_allowed=True),

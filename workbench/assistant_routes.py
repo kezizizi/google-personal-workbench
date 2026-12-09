@@ -15,6 +15,7 @@ from assistant_chat import (
     _chat_history,
     _read_memory_file,
     _run_chat_turn,
+    clean_context,
 )
 from daily_brief import generate_daily_brief
 
@@ -39,7 +40,7 @@ class AssistantRoutes:
         # 等请求被一轮慢模型调用长期阻塞。
         with _CHAT_LOCK:
             history = _chat_history()
-        ok, reply, model, mode, reason = _run_chat_turn(history, question)
+        ok, reply, model, mode, reason, proposals = _run_chat_turn(history, question, clean_context(body.get("context")))
         status = _assistant_state()
         if ok:
             with _CHAT_LOCK:
@@ -52,7 +53,7 @@ class AssistantRoutes:
                 atomic_write_json(CHAT_HISTORY_JSON, {"messages": current[-_CHAT_HISTORY_LIMIT:]})
         self.send_json(200, {
             "ok": ok, "mode": mode, "reply": str(reply),
-            "error": "" if ok else str(reply), "model_used": model, **status,
+            "error": "" if ok else str(reply), "model_used": model, "proposals": proposals, **status,
             **({"fallback_reason": reason} if reason else {}),
         })
 

@@ -46,6 +46,7 @@ POST /api/collect/wechat
 POST /api/dispatch/send
 POST /api/endpoint-profiles
 POST /api/inbox/candidates
+POST /api/inbox/proposals
 POST /api/inbox/verifications
 POST /api/llm/chat
 POST /api/llm/chat/clear

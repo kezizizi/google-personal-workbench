@@ -265,6 +265,9 @@ class AssistantTests(unittest.TestCase):
             (True, native, "fixture"), (True, "已保存", "fixture"),
         ]) as call:
             server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "请记住：周五整理周报"})
+        # 记忆改为提议后确认：本轮结束时文件没变，应用提议后才追加。
+        self.assertNotIn("周五整理周报", (self.data / "00_profile/MEMORY.md").read_text(encoding="utf-8"))
+        self._apply_all()
         doc = (self.data / "00_profile/MEMORY.md").read_text(encoding="utf-8")
         self.assertIn("我的记忆", doc)
         self.assertIn("周五整理周报", doc)
@@ -298,6 +301,13 @@ class AssistantTests(unittest.TestCase):
                     self.assertFalse(any("wechat_raw" in str(entry) for entry in opened.call_args_list))
 
 
+    def _apply_all(self):
+        import inbox
+        store = store_fixtures.default_store()
+        rows = store.list_proposals(state="pending")
+        results = inbox.apply_proposals(store, "apply", [{"id": row["id"], "expected_revision": row["revision"]} for row in rows])
+        return rows, results
+
     def _chat_tools(self, calls, question="请更新示例事项", answer=(True, "已处理", "fixture")):
         tools = [{"id": f"fixture-{i}", "function": {"name": name, "arguments": json.dumps(args)}}
                  for i, (name, args) in enumerate(calls)]
@@ -328,14 +338,21 @@ class AssistantTests(unittest.TestCase):
                 ("upsert_schedule", {"id": "fixture-task", "action": " delete "}),
                 ("collect_wechat", {}),
             ])
-            detail, updated, clear, deletion, archive, created, remove, disabled = results
+            detail, updated, clear, deletion, archive, created, remove, collect_request = results
             self.assertEqual(detail["completed"], ["原有进展"])
             self.assertEqual(detail["progress"], detail["completed"])
-            self.assertTrue(updated["ok"])
+            # 写操作只产生提议：应用之前卡片与日程都没有变。
+            for response in (updated, created, collect_request):
+                self.assertTrue(response["proposed"])
             for response in (clear, deletion, archive, remove):
                 self.assertTrue(response["requires_confirmation"])
-            self.assertTrue(created["ok"])
-            self.assertEqual(disabled["skipped"], "disabled")
+            self.assertTrue(all("新增进展" not in item for item in store_fixtures.projects()["projects"][0]["completed"]))
+            self.assertEqual(server.load_local_schedules(), [])
+            collect.assert_not_called()
+            rows, results = self._apply_all()
+            self.assertEqual([row["tool"] for row in rows], ["update_card", "upsert_schedule", "collect_wechat"])
+            self.assertEqual([item["ok"] for item in results], [True, True, False])  # 微信采集未启用：应用失败并保持待答复
+            self.assertEqual(results[2]["proposal"]["state"], "pending")
             collect.assert_not_called()
             card = store_fixtures.projects()["projects"][0]
             self.assertEqual(card["status"], "in_progress")
@@ -343,15 +360,20 @@ class AssistantTests(unittest.TestCase):
             self.assertNotIn("next_actions", card)
             self.assertEqual(card_step_fields(card)["next_actions"], ["原有步骤"])
             self.assertTrue(any("新增进展" in item for item in card["completed"]))
+            self.assertEqual(server.load_local_schedules()[0]["id"], "fixture-task")
+            activity = store_fixtures.default_store().list_activity(card_id="fixture")
+            self.assertTrue(any(row.get("entity") == "proposal" and row.get("action") == "applied" for row in activity))
             results, _ = self._chat_tools([
                 ("upsert_schedule", {"id": "fixture-task", "action": "complete"}),
                 ("upsert_schedule", {"id": "fixture-task", "action": "delete", "confirm": True}),
                 ("update_card", {"card_id": "fixture", "action_graph": {"nodes": []}, "allow_empty_graph": True}),
             ], question="请完成并删除示例待办")
-            self.assertTrue(results[0]["ok"])
+            self.assertTrue(results[0]["proposed"])
             self.assertTrue(results[1]["requires_confirmation"])
             self.assertTrue(results[2]["requires_confirmation"])
-            self.assertEqual(server.load_local_schedules()[0]["id"], "fixture-task")
+            self.assertNotEqual(server.load_local_schedules()[0].get("status"), "done")
+            self._apply_all()
+            self.assertEqual(server.load_local_schedules()[0]["status"], "done")
             results, _ = self._chat_tools([
                 ("upsert_schedule", {"id": "fixture-task", "action": "update", "status": "archived",
                                      "confirm": True}),
@@ -368,7 +390,9 @@ class AssistantTests(unittest.TestCase):
             self.assertEqual(store_fixtures.projects()["projects"][0]["status"], "in_progress")
             with patch_server("generate_daily_brief", return_value={"ok": True}) as refresh:
                 results, _ = self._chat_tools([("refresh_brief", {})])
-                self.assertTrue(results[0]["ok"])
+                self.assertTrue(results[0]["proposed"])
+                refresh.assert_not_called()
+                self._apply_all()
                 refresh.assert_called_once_with("manual")
 
     def test_invalid_tool_turns_fall_back_before_any_write(self):
@@ -430,20 +454,21 @@ class AssistantTests(unittest.TestCase):
         response = self.handler.send_json.call_args.args[1]
         self.assertEqual(response["mode"], "context_fallback")
         self.assertIn("上限", response["fallback_reason"])
-        self.assertEqual(save.call_count, 1)
+        self.assertEqual(save.call_count, 0)  # 提议未应用，记忆文件没有被写
+        self.assertEqual(len(store_fixtures.default_store().list_proposals(state="pending")), 1)
         self.assertFalse(call.call_args.kwargs.get("tools"))
         self.assertIn("save_memory", call.call_args.kwargs["messages"][0]["content"])
 
-    def test_memory_needs_intent_beyond_matching_text(self):
-        for question in ("今天适合每周复盘吗？", "请不要记住：每周复盘", "你记住每周复盘了吗？"):
+    def test_memory_is_proposed_then_written_only_after_apply(self):
+        for question in ("今天适合每周复盘吗？", "请不要记住：每周复盘"):
             with self.subTest(question=question):
-                (result,), _ = self._chat_tools(
-                    [("save_memory", {"content": "每周复盘", "confirm": True})], question=question)
-                self.assertTrue(result["requires_confirmation"])
+                (result,), _ = self._chat_tools([("save_memory", {"content": "每周复盘"})], question=question)
+                self.assertTrue(result["proposed"])
                 self.assertFalse(assistant_chat.MEMORY_MD.exists())
-        (result,), _ = self._chat_tools([("save_memory", {"content": "每周复盘"})],
-                                        question="请记住：每周复盘")
-        self.assertTrue(result["ok"])
+        proposals = store_fixtures.default_store().list_proposals(state="pending")
+        self.assertEqual({row["summary"] for row in proposals}, {"记住：每周复盘"})
+        self._apply_all()
+        self.assertIn("每周复盘", assistant_chat.MEMORY_MD.read_text(encoding="utf-8"))
 
     def test_manual_brief_refresh_replaces_today_keeps_source_and_is_debounced(self):
         store_fixtures.seed(projects={"projects": []})
