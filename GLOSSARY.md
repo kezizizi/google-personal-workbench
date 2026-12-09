@@ -123,8 +123,9 @@ _Avoid_: Assistant map, agent list
 **Selected Execution Assistants** (已选执行助手):
 The assistants, among Antigravity, DeepSeek Harness, Codex and Claude Code, that the user enables for step assignments and Dispatches. Past assignments and conversations retain their original assistant.
 
-**Task Routing Preference** (任务分工偏好):
-A user-authored rule in Settings for a category of work, with one or more preferred execution assistants. The Built-in Assistant uses these preferences to propose assignments among the assistants selected for a multi-assistant Dispatch.
+**Dispatch Preference** (派单偏好):
+A user-accepted rule about how Dispatches should be written or staffed, scoped globally, to a category, or to one execution assistant, with the Dispatches that motivated it. The workbench renders it into every Dispatch Brief in its scope.
+_Avoid_: Task Routing Preference, learned style, prompt memory
 
 **Orca Dispatch**:
 The Dispatch mode used when Orca is installed: the Lead Assistant runs in an Orca Workspace and Orca manages delegated work, while results come back through Workbench Tools.
@@ -181,8 +182,20 @@ A file an assistant registers through a Workbench Tool as a deliverable of a Dis
 The selected Action Graph steps and the relationships among them for a Dispatch.
 
 **Built-in Assistant**:
-The workbench's own AI chat surface, which answers from the user's local cards, schedules, briefs, and collected messages through In-Process Tools instead of leaving for a Dispatch.
+The workbench's own command-palette assistant, which answers and makes Proposals through Workbench Tools, knowing what the user is currently looking at. It never does execution work itself.
 _Avoid_: Chatbot, copilot, agent
+
+**Proposal** (提议):
+A change the Built-in Assistant wants to make, shown to the user with what changes and why, applied only when the user accepts it.
+_Avoid_: Auto action, suggestion card
+
+**Suggestion** (建议):
+An Inbox item proposing a change to Dispatch Preferences, the Identity Profile, the Collection Scope or User Memory, derived from the user's history and carrying its evidence. A dismissed Suggestion is not raised again.
+_Avoid_: Learned setting, recommendation
+
+**Model Source** (模型来源):
+Where the workbench's own model work runs: an API endpoint, or a locally installed Antigravity, Codex or Claude Code login. Conversation and background work each have one.
+_Avoid_: Provider, LLM setting
 
 **Workbench Tool**:
 A named capability for reading or writing workbench data, defined once and offered both to the Built-in Assistant and, over MCP, to dispatched assistants under the same rules.
@@ -200,7 +213,7 @@ The reduced answer mode used when the configured model rejects tool calling: the
 _Avoid_: Silent retry, degraded prompt
 
 **User Memory**:
-Durable, user-owned notes that the Built-in Assistant carries into every conversation and extends only on the user's explicit request; the user can also edit them directly.
+Durable, user-owned notes that the Built-in Assistant carries into every conversation. New entries come from the user or from an accepted Suggestion or Proposal; the user can edit them directly.
 _Avoid_: Chat history, training data, fine-tuning
 
 **WeChat Collector**:

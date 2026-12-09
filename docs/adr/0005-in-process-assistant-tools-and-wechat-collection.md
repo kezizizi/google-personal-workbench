@@ -1,6 +1,6 @@
 # 5. In-process assistant tools and one WeChat collection entry point
 
-> v2 (2026-12): In-Process Tools superseded by ADR-0023.
+> v2 (2026-12): In-Process Tools superseded by ADR-0023; the assistant surface by ADR-0027.
 
 Status: accepted
 
