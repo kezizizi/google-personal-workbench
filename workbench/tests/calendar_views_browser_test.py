@@ -23,11 +23,12 @@ def drag(page, x0, y0, x1, y1):
 def check(browser, url, shots):
     page = browser.new_page(viewport={"width": 1440, "height": 960}, timezone_id="America/Denver")
     page.clock.set_fixed_time(datetime(2031, 5, 8, 3, 15, tzinfo=timezone.utc))  # 11:15 on 2031-05-08 in Shanghai
-    errors, http_errors = [], []
+    errors, http_errors, lunar_requests = [], [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
     page.on("response", lambda response: http_errors.append(f"{response.status} {response.url}")
             if response.status >= 400 else None)
+    page.on("request", lambda req: lunar_requests.append(req.url) if "/api/calendar/lunar" in req.url else None)
     page.goto(url)
     csrf = page.locator('meta[name="workbench-csrf"]').get_attribute("content")
 
@@ -58,6 +59,7 @@ def check(browser, url, shots):
     expect(page.get_by_role("button", name="周视图")).to_have_attribute("aria-pressed", "true")
     week = page.get_by_role("region", name="每周日程网格")
     expect(week.locator("time")).to_have_count(7)
+    expect(week.locator("[data-lunar-date]")).to_have_count(7)
 
     # The current time line is a clear, thick red rule, not the 1px grey hairline.
     line = week.get_by_role("img", name="当前时间 11:15")
@@ -73,10 +75,14 @@ def check(browser, url, shots):
     page.get_by_role("button", name="今天").click()
 
     # Day view: switch, page, back to today.
+    lunar_before_day = len(lunar_requests)
+    assert lunar_before_day >= 1
     page.get_by_role("button", name="日视图").click()
     day = page.get_by_role("region", name="每日日程网格")
     expect(day.locator("time")).to_have_count(1)
     expect(day.locator("time")).to_have_attribute("datetime", "2031-05-08")
+    expect(day.locator('[data-lunar-date="2031-05-08"]')).to_be_visible()
+    assert len(lunar_requests) == lunar_before_day, lunar_requests
     expect(page.get_by_role("heading", name="2031年5月8日")).to_be_visible()
     expect(day.get_by_role("button", name="周会")).to_be_visible()
     page.get_by_role("button", name="下一天").click()
@@ -95,6 +101,7 @@ def check(browser, url, shots):
     month = page.get_by_role("region", name="每月日程网格")
     expect(page.get_by_role("heading", name="2031年5月")).to_be_visible()
     expect(month.locator("[data-day-cell]")).to_have_count(35)
+    expect(month.locator("[data-lunar-date]")).to_have_count(35)
     expect(month.locator('[data-day-cell="2031-05-02"]').get_by_role("button", name="月初总结")).to_be_visible()
     expect(month.locator('[data-day-cell="2031-05-14"]').get_by_role("button", name="还有 1 项")).to_be_visible()
     expect(month.locator('time[aria-current="date"]')).to_have_attribute("datetime", "2031-05-08")
@@ -225,7 +232,9 @@ def check(browser, url, shots):
     narrow.goto(url + "#/calendar")
     for name, region, shot in (("日视图", "每日日程网格", "day"), ("月视图", "每月日程网格", "month"), ("周视图", "每周日程网格", "week")):
         narrow.get_by_role("button", name=name).click()
-        expect(narrow.get_by_role("region", name=region)).to_be_visible()
+        grid_region = narrow.get_by_role("region", name=region)
+        expect(grid_region).to_be_visible()
+        expect(grid_region.locator("[data-lunar-date]").first).to_be_visible()
         assert narrow.evaluate("document.documentElement.scrollWidth <= innerWidth"), name
         if shots:
             narrow.screenshot(path=shots / f"calendar-{shot}-narrow.png")
@@ -233,7 +242,22 @@ def check(browser, url, shots):
     narrow.get_by_role("button", name="查看5月8日").click()
     expect(narrow.get_by_role("region", name="每日日程网格").get_by_role("img", name="当前时间 11:15")).to_be_in_viewport()
     narrow.close()
-    print("CALENDAR_VIEWS_OK day month mini week-nav all-day-fold drag-create drag-move drag-resize snap narrow")
+
+    # Spot-check Spring Festival (2026-02-17 -> 正月) and leap month 1st day (2020-05-23 -> 闰四月) in UI.
+    for fixed_dt, expected_pairs in (
+        (datetime(2026, 2, 17, 4, 0, tzinfo=timezone.utc), [("2026-02-16", "廿九"), ("2026-02-17", "正月")]),
+        (datetime(2020, 5, 23, 4, 0, tzinfo=timezone.utc), [("2020-05-22", "三十"), ("2020-05-23", "闰四月")]),
+    ):
+        spot = browser.new_page(viewport={"width": 1280, "height": 800}, timezone_id="Asia/Shanghai")
+        spot.clock.set_fixed_time(fixed_dt)
+        spot.goto(url + "#/calendar")
+        spot.get_by_role("button", name="月视图").click()
+        spot_month = spot.get_by_role("region", name="每月日程网格")
+        for solar_day, lunar_text in expected_pairs:
+            expect(spot_month.locator(f'[data-lunar-date="{solar_day}"]')).to_have_text(lunar_text)
+        spot.close()
+
+    print("CALENDAR_VIEWS_OK day month mini week-nav all-day-fold drag-create drag-move drag-resize snap lunar narrow")
 
 
 def main():

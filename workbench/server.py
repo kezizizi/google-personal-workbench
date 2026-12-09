@@ -189,6 +189,7 @@ GET_ROUTES: Dict[str, Handler] = {
     "/api/wechat/sessions": lambda h, parsed, body: WechatRoutes.handle_wechat_sessions(h),
     "/api/attachments/candidates": lambda h, parsed, body: AttachmentRoutes.handle_wechat_attachment_candidates(h, parsed),
     "/api/attachments/bindings": lambda h, parsed, body: AttachmentRoutes.handle_attachment_bindings(h, parsed),
+    "/api/calendar/lunar": lambda h, parsed, body: StoreRoutes.handle_calendar_lunar(h, parsed),
     "/api/dispatch/history": lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_history(h, parsed),
     "/api/dispatch/adapters": lambda h, parsed, body: CardDispatchRoutes.handle_dispatch_adapters(h),
     "/api/dispatch/orca/options": lambda h, parsed, body: CardDispatchRoutes.handle_orca_options(h),

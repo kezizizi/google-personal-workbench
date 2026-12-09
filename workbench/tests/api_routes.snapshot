@@ -2,6 +2,7 @@ GET /
 GET /api/assistant-accounts
 GET /api/attachments/bindings
 GET /api/attachments/candidates
+GET /api/calendar/lunar
 GET /api/dispatch/adapters
 GET /api/dispatch/history
 GET /api/dispatch/orca/options

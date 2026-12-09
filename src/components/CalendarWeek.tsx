@@ -47,6 +47,8 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
   const monday = weekStart(anchor);
   const days = view === "day" ? [anchor] : view === "week" ? Array.from({ length: 7 }, (_, index) => shiftDate(monday, index)) : monthWeeks(anchor).flat();
   const [entries, setEntries] = useState<CalendarEntry[]>();
+  const [lunar, setLunar] = useState<Record<string, string>>({});
+  const lunarCache = useRef<Record<string, string>>({});
   const [error, setError] = useState("");
   const [hint, setHint] = useState("");
   const [reload, setReload] = useState(0);
@@ -90,6 +92,19 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
     });
     return () => controller.abort();
   }, [days[0], days[days.length - 1], zone, revision, reload]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rangeStart = days[0];
+  const rangeEnd = days[days.length - 1];
+  useEffect(() => {
+    if (!rangeStart || !rangeEnd) return;
+    if (days.every(day => day in lunarCache.current)) return;
+    const controller = new AbortController();
+    api.calendarLunar(rangeStart, rangeEnd, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      lunarCache.current = { ...lunarCache.current, ...result.days };
+      setLunar(prev => ({ ...prev, ...result.days }));
+    }).catch(() => { /* Out-of-range or transient lunar lookup errors should not block the calendar. */ });
+    return () => controller.abort();
+  }, [rangeStart, rangeEnd]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     try { localStorage.setItem("workbench.calendar.hidden", JSON.stringify(hidden)); } catch { /* Storage can be disabled. */ }
   }, [hidden]);
@@ -194,9 +209,9 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
     <div className="grid items-start gap-4 lg:grid-cols-calendar">
       <div className="grid min-w-0 gap-3 lg:col-start-2 lg:row-start-1">
         {view === "month"
-          ? <CalendarMonth anchor={anchor} today={today} entries={visible} zone={zone} tints={tints} open={open} deadlines={deadlines} deadlineButton={deadlineButton}
+          ? <CalendarMonth anchor={anchor} today={today} entries={visible} lunar={lunar} zone={zone} tints={tints} open={open} deadlines={deadlines} deadlineButton={deadlineButton}
             openDay={day => pickDay(day, "day")} />
-          : <CalendarTimeGrid columns={week} today={today} now={now} zone={zone} tints={tints} label={gridLabel} deadlines={deadlines} deadlineButton={deadlineButton}
+          : <CalendarTimeGrid columns={week} today={today} now={now} lunar={lunar} zone={zone} tints={tints} label={gridLabel} deadlines={deadlines} deadlineButton={deadlineButton}
             scroller={scroller} timeline={timeline} todayHeader={todayHeader} open={open}
             create={(start, end) => { setHint(""); setDraft({ start, end }); }}
             change={(entry, start, end) => void reschedule(entry, start, end)} notify={setHint} />}
