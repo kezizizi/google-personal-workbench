@@ -71,6 +71,8 @@ export function CommandPalette({ view, cardId, refresh }: { view: string; cardId
   return <div className="grid gap-3">
     <div className="flex items-center justify-between gap-2">
       <Badge tone={model ? "success" : "neutral"}>{model || "模型未配置"}</Badge>
+      {view === "settings" && <Button size="sm" variant="secondary" disabled={action.busy}
+        onClick={() => send("请帮我起草身份档案。先问我有哪些称呼、角色、单位和需要说明的会话，也可以请我贴上本人发过的消息供参考。")}>起草身份档案</Button>}
       <Button size="sm" variant="ghost" disabled={action.busy || !turns.length} onClick={() => void action.run(async () => {
         await api.clearChat(); setTurns([]); setFallback("");
       })}>清空对话</Button>

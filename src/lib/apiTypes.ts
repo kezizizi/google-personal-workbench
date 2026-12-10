@@ -98,6 +98,14 @@ export type Verification = {
 export type VerificationItem = { type: "verification"; id: string; state: string; title: string; source: string;
   verification: Verification; card: { id: string; name: string; status: string } | null };
 /** 命令面板里助手的提议（ADR 0027）：应用才执行；关闭面板时没答复的转入收件箱。 */
+export type IdentityProfile = {
+  names: string[];
+  roles: string[];
+  organizations: string[];
+  conversations: { conversation: string; role: string }[];
+};
+export type IdentityProfileState = { profile: IdentityProfile; revision: string; legacy_draft: string };
+
 export type AssistantProposal = {
   id: string; state: "pending" | "applied" | "dismissed"; where: "palette" | "inbox"; revision: number; tool: string;
   arguments: Record<string, unknown>; summary: string; reason: string; card_id: string; card_name: string;

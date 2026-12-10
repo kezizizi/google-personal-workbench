@@ -8,7 +8,7 @@ import type {
   ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
   ProjectUpdate, Report, Runs, ScheduleValues,
   SettingsResult, Snapshot, SwitchPreview, SwitchResult,
-  UpdateResult,
+  UpdateResult, IdentityProfile, IdentityProfileState,
 } from "./apiTypes";
 
 export class ApiError extends Error {
@@ -93,6 +93,9 @@ export const api = {
   refreshBrief: (signal?: AbortSignal) => apiPost<Pick<Overview, "human_brief" | "brief_generation"> & ApiResult & { skipped?: string }>("/api/brief/refresh", undefined, signal),
   chatHistory: (signal?: AbortSignal) => apiGet<ChatHistory>("/api/llm/chat/history", signal),
   memory: (signal?: AbortSignal) => apiGet<{ content: string }>("/api/memory", signal),
+  identityProfile: () => apiGet<IdentityProfileState>("/api/identity-profile"),
+  saveIdentityProfile: (profile: IdentityProfile, expected_revision: string) =>
+    apiPost<IdentityProfileState>("/api/identity-profile", { profile, expected_revision }),
   chat: (body: { message: string; context?: PaletteContext }, signal?: AbortSignal) => apiPost<{ ok: boolean; mode: string; reply: string; error?: string; fallback_reason?: string; proposals: AssistantProposal[] }>("/api/llm/chat", body, signal),
   inboxProposals: (body: { action: "apply" | "dismiss" | "defer"; items?: ProposalAction[] }, signal?: AbortSignal) =>
     apiPost<{ results: ProposalResult[] }>("/api/inbox/proposals", body, signal),

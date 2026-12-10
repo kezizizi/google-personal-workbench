@@ -55,6 +55,9 @@ _Avoid_: Pending list, pending schedule, auto apply
 The user's confirmed description of themselves: the names and titles others use for them, their roles and organizations, and their role in particular conversations. Analysis uses it to decide whether a message asks the user to act.
 _Avoid_: User profile, persona
 
+**Identity Profile Draft** (身份档案草稿):
+An unconfirmed description of the user's identity, carried forward from the old free-form profile or prepared by the Built-in Assistant from information the user supplies. The user can revise or decline the draft. Only confirmed information forms the Identity Profile.
+
 **Matter** (事项):
 A real-world thing to do or follow that may be mentioned in several conversations over time. Analysis yields at most one Import Candidate per Matter.
 _Avoid_: Topic, thread, item

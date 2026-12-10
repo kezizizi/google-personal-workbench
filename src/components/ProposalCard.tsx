@@ -1,7 +1,8 @@
 import { useState } from "react";
-import type { AssistantProposal } from "@/lib/apiTypes";
+import type { AssistantProposal, IdentityProfile } from "@/lib/apiTypes";
 import { Badge, Button, Input, Textarea } from "@/components/ui";
 import { Field, Notice } from "./shared";
+import { IdentityProfileFields } from "./IdentityProfile";
 
 const labels: Record<string, string> = {
   add_progress: "追加进展", status: "状态", name: "名称", title: "名称", goal: "目标", background: "背景", content: "记忆内容",
@@ -10,7 +11,7 @@ const labels: Record<string, string> = {
 };
 const toolNames: Record<string, string> = {
   update_card: "修改行动卡", upsert_schedule: "日程", save_memory: "写入记忆", refresh_brief: "刷新简报", collect_wechat: "微信采集", start_dispatch: "派单",
-  create_entry: "新建日程", create_card: "新建行动卡", inbox_batch: "整理收件箱",
+  create_entry: "新建日程", create_card: "新建行动卡", inbox_batch: "整理收件箱", save_identity_profile: "身份档案",
 };
 /** 能在卡片里直接改的字段：文字型参数（编号类不改）。 */
 const editable = (proposal: AssistantProposal) => Object.entries(proposal.arguments)
@@ -23,6 +24,8 @@ export function ProposalCard({ proposal, busy, error, apply, dismiss }: {
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [profileDraft, setProfileDraft] = useState<IdentityProfile>();
+  const profile = proposal.tool === "save_identity_profile" ? proposal.arguments.profile as IdentityProfile : undefined;
   const fields = editable(proposal);
   const pending = proposal.state === "pending";
   const shown = error || proposal.error;
@@ -36,10 +39,12 @@ export function ProposalCard({ proposal, busy, error, apply, dismiss }: {
     </div>
     {proposal.reason && <p className="text-xs text-ink-muted">理由：{proposal.reason}</p>}
     {shown && pending && <Notice error>{shown}</Notice>}
+    {pending && profile && <IdentityProfileFields profile={profileDraft ?? profile} disabled={busy}
+      edit={editing ? setProfileDraft : undefined} />}
     {pending && !editing && proposal.tool === "start_dispatch" && typeof proposal.arguments.prompt === "string" &&
       <details className="rounded-md bg-secondary p-2 text-xs"><summary className="cursor-pointer font-semibold">查看将发出的提示词</summary>
         <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words" aria-label="派单提示词预览">{proposal.arguments.prompt}</pre></details>}
-    {pending && editing && <div className="grid gap-2">
+    {pending && editing && fields.length > 0 && <div className="grid gap-2">
       {fields.map(([key, value]) => <Field key={key} label={labels[key]}>
         {value.length > 40 || ["content", "add_progress", "prompt", "completion_criteria"].includes(key)
           ? <Textarea rows={2} aria-label={labels[key]} value={draft[key] ?? value} onChange={event => setDraft(current => ({ ...current, [key]: event.target.value }))} />
@@ -48,9 +53,9 @@ export function ProposalCard({ proposal, busy, error, apply, dismiss }: {
     </div>}
     {pending && <div className="flex flex-wrap justify-end gap-2">
       <Button size="sm" variant="ghost" disabled={busy} onClick={dismiss}>不要</Button>
-      {fields.length > 0 && <Button size="sm" variant="secondary" disabled={busy} onClick={() => {
+      {(profile || fields.length > 0) && <Button size="sm" variant="secondary" disabled={busy} onClick={() => {
         if (!editing) { setEditing(true); return; }
-        apply({ ...proposal.arguments, ...draft });
+        apply(profile ? { ...proposal.arguments, profile: profileDraft ?? profile } : { ...proposal.arguments, ...draft });
       }}>{editing ? "应用修改" : "修改"}</Button>}
       {!editing && <Button size="sm" disabled={busy} onClick={() => apply()}>应用</Button>}
     </div>}

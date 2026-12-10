@@ -530,7 +530,7 @@ SERVER_MODULES = (
     "server",
     "local_schedules", "import_sources", "overview",
     "wechat_archive", "attachments", "daily_brief", "action_cards",
-    "wechat_pipeline", "assistant_chat", "store",
+    "wechat_pipeline", "assistant_chat", "identity_profile", "store",
     "dispatch_routes", "schedule_routes", "wechat_routes", "assistant_routes",
     "card_dispatch_routes", "attachment_routes", "settings_routes",
 )
