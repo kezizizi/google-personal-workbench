@@ -227,6 +227,8 @@ class WechatRoutes:
             self.send_json(200, step())
         except scope.ScopeError as exc:
             self.send_json(exc.status, {"error": str(exc)})
+        except (OSError, ValueError):
+            self.send_json(500, {"error": "读取或写入微信采集配置时出错，请检查配置文件。"})
 
     def handle_wechat_analyze_cancel(self, body: Dict[str, Any]) -> None:
         job_id = body.get("job_id")

@@ -61,7 +61,14 @@ export function ScopeAssistant({ onClose, onApplied }: { onClose: () => void; on
   }, "classify");
 
   const confirmIdentity = () => action.run(async () => {
-    const saved = await api.scopeConfirmIdentity(scanId.current, identity.text, identity.revision);
+    let saved;
+    try {
+      saved = await api.scopeConfirmIdentity(scanId.current, identity.text, identity.revision);
+    } catch (error) {
+      const fresh = await api.identityProfile().catch(() => undefined);
+      if (fresh) setIdentity(current => ({ ...current, revision: fresh.revision }));
+      throw error;
+    }
     setIdentity(saved);
     window.dispatchEvent(new Event("identity-profile-changed"));
     setPhase("classifying");
@@ -151,7 +158,7 @@ export function ScopeAssistant({ onClose, onApplied }: { onClose: () => void; on
 
         {keywords.length > 0 && <section aria-label="屏蔽关键词建议" className="grid gap-2 rounded-lg border border-hairline p-3">
           <h4 className="text-sm font-semibold">屏蔽关键词建议（可选）</h4>
-          <p className="text-xs text-ink-muted">接受后，命中的会话移到「不采集」，并保存一条关键词规则，以后出现的同类会话会自动被屏蔽。</p>
+          <p className="text-xs text-ink-muted">接受后，命中的会话移到「不采集」，并保存一条关键词规则，以后出现的同类会话会自动被屏蔽，包括这次扫描没有列出的会话。</p>
           <ul className="grid gap-2">
             {keywords.map(item => {
               const on = validAccepted.includes(item.pattern);

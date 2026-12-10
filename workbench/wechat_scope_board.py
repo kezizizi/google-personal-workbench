@@ -35,6 +35,8 @@ COLUMNS = ("collect", "archive_only", "exclude")
 WINDOW_DAYS = 30
 SCAN_LIMIT = 300
 REASON_LIMIT = 60
+NAME_LIMIT = 40
+KEYWORD_SHARE = 0.3     # 一条关键词最多命中扫描到的会话的这个比例
 KEYWORD_LIMIT = 5
 KEYWORD_PATTERN_LIMIT = 64
 RULE_LIMIT = 500
@@ -127,8 +129,12 @@ def scan_rows(raw: List[Any], document: Dict[str, Any]) -> List[Dict[str, Any]]:
                                        wechat_rules.builtin_filters(document)):
             continue
         count = item.get("message_count")
+        try:
+            last_active = dt.datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M")
+        except (ValueError, OverflowError, OSError):
+            continue
         rows.append({"id": username, "name": name, "kind": "group" if item.get("is_group") else "private",
-                     "last_active": dt.datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M"),
+                     "last_active": last_active,
                      "message_count": count if isinstance(count, int) and not isinstance(count, bool) and count >= 0
                      else None, "_ts": stamp})
         seen.add(username)
@@ -145,9 +151,10 @@ def scan() -> Dict[str, Any]:
     global _current
     document = _document()
     rows = scan_rows(_read_sessions(), document)
+    state = _Scan(rows)
     with _lock:
-        _current = _Scan(rows)
-    return {"scan_id": _current.id, "count": len(rows), "disclosure": disclosure(len(rows)),
+        _current = state
+    return {"scan_id": state.id, "count": len(rows), "disclosure": disclosure(len(rows)),
             "sessions": [dict(row) for row in rows]}
 
 
@@ -176,6 +183,12 @@ def _require(scan_id: Any) -> _Scan:
 
 # ------------------------------------------------------------------ 模型调用与校验
 
+def _name(row: Dict[str, Any]) -> str:
+    """会话名是别人起的：放进提示词前压成一行、去掉定界符并截短，免得伪造出多余的行或指令。"""
+    cleaned = re.sub(r"[\x00-\x1f\x7f「」]+", " ", row["name"])
+    return " ".join(cleaned.split())[:NAME_LIMIT]
+
+
 def _label(row: Dict[str, Any]) -> str:
     count = "" if row["message_count"] is None else f"，{row['message_count']} 条消息"
     return f"{'群聊' if row['kind'] == 'group' else '私聊'}，最近活跃 {row['last_active']}{count}"
@@ -194,7 +207,7 @@ def draft_identity(scan_id: Any, consent: Any) -> Dict[str, Any]:
     if consent is not True:
         raise ScopeError(400, "需要先同意把会话名称发给模型。")
     scan_state.consent = True
-    lines = "\n".join(f"s{index}. 「{row['name']}」（{'群聊' if row['kind'] == 'group' else '私聊'}）"
+    lines = "\n".join(f"s{index}. 「{_name(row)}」（{'群聊' if row['kind'] == 'group' else '私聊'}）"
                       for index, row in enumerate(scan_state.rows, start=1))
     prompt = (
         "下面是一位用户最近活跃的微信会话名称与类型。请只根据会话名称，推断这位用户的身份"
@@ -287,7 +300,11 @@ def parse_keywords(payload: Any, rows: List[Dict[str, Any]], columns: Dict[str, 
         pattern = pattern.strip()
         try:
             hits = keyword_hits(pattern, rows)
+            matches_nothing_specific = re.search(pattern, "", re.IGNORECASE) is not None
         except re.error:
+            continue
+        # 太宽的关键词（能匹配空串，或命中扫描到的大部分会话）会连没扫描到的会话一起屏蔽，不推荐。
+        if matches_nothing_specific or len(hits) > max(1, int(len(rows) * KEYWORD_SHARE)):
             continue
         try:
             reason = _reason(item.get("reason"))
@@ -305,7 +322,7 @@ def classify(scan_id: Any) -> Dict[str, Any]:
     profile = identity_profile.read()
     if not scan_state.identity_revision or profile["revision"] != scan_state.identity_revision or not profile["text"]:
         raise ScopeError(409, "请先确认身份档案，再生成看板。")
-    lines = "\n".join(f"s{index}. 「{row['name']}」，{_label(row)}"
+    lines = "\n".join(f"s{index}. 「{_name(row)}」，{_label(row)}"
                       for index, row in enumerate(scan_state.rows, start=1))
     prompt = (
         "你在帮一位用户设置微信采集范围。用户的身份：\n" + profile["text"] + "\n\n"
@@ -399,18 +416,22 @@ def apply(scan_id: Any, placement: Any, keywords: Any) -> Dict[str, Any]:
         document = _document()
         rules, session_rules, old_rules, old_session_rules, changed = _plan(
             scan_state, placement, list(dict.fromkeys(keywords)), document)
+        # 先在内存里核对：写入之前就确认结果与看板一致，免得写了又回滚时补分析已经起跑。
+        planned = {**document, "rules": rules, "session_rules": session_rules}
+        if any(_decide(row, planned)["action"] != placement[row["id"]] for row in scan_state.rows):
+            raise ScopeError(500, "按这些规则得出的结果与看板不一致，没有写入。")
         backup = {"applied_at": workbench_runtime.clock().now().isoformat(timespec="seconds"),
-                  "previous_config": document, "rules": old_rules, "session_rules": old_session_rules}
-        onboarding.save_wechat_filters({"rules": rules, "session_rules": session_rules})
-        after = _document()
-        wrong = [row["id"] for row in scan_state.rows
-                 if _decide(row, after)["action"] != placement[row["id"]]]
-        if wrong:
-            onboarding.save_wechat_filters({"rules": old_rules, "session_rules": old_session_rules})
-            LOGGER.warning("Scope board result differed from the board; the previous rules were restored.")
-            raise ScopeError(500, "写入后的规则与看板不一致，已恢复原来的规则。")
-        backup["after_digest"] = _digest(after)
-        atomic_write_json(_undo_path(), backup)
+                  "previous_config": document, "rules": old_rules, "session_rules": old_session_rules,
+                  "after_digest": _digest(planned)}
+        try:
+            atomic_write_json(_undo_path(), backup)
+        except OSError:
+            raise ScopeError(500, "无法保存撤销记录，没有写入规则。") from None
+        try:
+            onboarding.save_wechat_filters({"rules": rules, "session_rules": session_rules})
+        except Exception:
+            _undo_path().unlink(missing_ok=True)
+            raise
     return {"ok": True, "changed": changed, "keyword_rules": len(set(keywords)), "undo_available": True}
 
 
