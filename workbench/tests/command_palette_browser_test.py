@@ -55,6 +55,24 @@ def check(browser, url, shots):
         assert response.ok, response.text()
         return response.json()
 
+    # Fresh Settings before there are cards, proposals or identity data.
+    api("api/setup/complete", {})
+    page.goto(f"{url}#/settings")
+    page.reload()
+    expect(page.get_by_role("tab", name="旧数据迁移")).to_have_count(0)
+    identity_tab = page.get_by_role("tab", name="身份档案")
+    identity_tab.click()
+    expect(identity_tab).to_have_attribute("aria-selected", "true")
+    editor = page.get_by_role("textbox", name="身份档案")
+    expect(editor).to_have_value("")
+    expect(page.get_by_role("textbox")).to_have_count(1)
+    expect(page.get_by_text("0 / 500 字")).to_be_visible()
+    if shots:
+        page.screenshot(path=shots / "identity-desktop.png", animations="disabled")
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.screenshot(path=shots / "identity-narrow.png", animations="disabled")
+        page.set_viewport_size({"width": 1440, "height": 960})
+
     card = api("api/store/cards", {"op": "create", "fields": {"name": "论文初稿"}})["item"]
     other = api("api/store/cards", {"op": "create", "fields": {"name": "报销"}})["item"]
 
@@ -128,18 +146,9 @@ def check(browser, url, shots):
     page.keyboard.press("Control+k")
     expect(palette).to_have_count(0)
     page.goto(f"{url}#/settings")
-    expect(page.get_by_role("tab", name="旧数据迁移")).to_have_count(0)
     page.get_by_role("tab", name="身份档案").click()
-    editor = page.get_by_role("textbox", name="身份档案")
-    expect(editor).to_have_value("")
-    expect(page.get_by_role("textbox")).to_have_count(1)
-    expect(page.get_by_text("0 / 500 字")).to_be_visible()
-    if shots:
-        page.screenshot(path=shots / "identity-desktop.png")
     page.set_viewport_size({"width": 390, "height": 800})
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-    if shots:
-        page.screenshot(path=shots / "identity-narrow.png")
     editor.fill("甲" * 501)
     expect(page.get_by_role("button", name="保存档案")).to_be_disabled()
     expect(page.get_by_text("请缩短至 500 字以内")).to_be_visible()
@@ -160,9 +169,12 @@ def check(browser, url, shots):
     draft.fill("甲" * 501)
     expect(identity.get_by_role("button", name="应用", exact=True)).to_be_disabled()
     draft.fill("示例同学，示例实验室协调员。")
+    apply_identity = identity.get_by_role("button", name="应用", exact=True)
     if shots:
-        page.screenshot(path=shots / "identity-proposal-narrow.png")
-    identity.get_by_role("button", name="应用", exact=True).click()
+        apply_identity.scroll_into_view_if_needed()
+        expect(apply_identity).to_be_in_viewport()
+        page.screenshot(path=shots / "identity-proposal-narrow.png", animations="disabled")
+    apply_identity.click()
     expect(identity).to_contain_text("已应用")
     expect(identity.get_by_text("示例同学，示例实验室协调员。")).to_be_visible()
     page.keyboard.press("Escape")

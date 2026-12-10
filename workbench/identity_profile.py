@@ -38,7 +38,7 @@ def conversation_line(conversation, role):
 
 def structured_text(profile):
     """Flatten the previous confirmed format without discarding any values."""
-    lines = [f"{label}?{'?'.join(profile[key])}" for key, label in LEGACY_LIST_LABELS.items() if profile[key]]
+    lines = [f"{label}：{'、'.join(profile[key])}" for key, label in LEGACY_LIST_LABELS.items() if profile[key]]
     lines.extend(conversation_line(row["conversation"], row["role"]) for row in profile["conversations"])
     return "\n".join(lines).replace("\r\n", "\n").replace("\r", "\n")
 

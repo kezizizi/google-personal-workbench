@@ -8,18 +8,18 @@ const identityLimit = 500;
 const identityLength = (text: string) => Array.from(text).length;
 export const identityTooLong = (text: string) => identityLength(text) > identityLimit;
 
-export function IdentityTextArea({ text, onChange, disabled }: {
-  text: string; onChange: (text: string) => void; disabled: boolean;
+export function IdentityTextArea({ text, onChange, disabled, rows = 4 }: {
+  text: string; onChange: (text: string) => void; disabled: boolean; rows?: number;
 }) {
   const id = useId();
   const tooLong = identityTooLong(text);
   return <div className="grid min-w-0 gap-1.5">
     <p id={id} className="text-sm text-ink-secondary">每次微信分析都会把这段文字发给模型，请只写简短具体的身份。</p>
     <Textarea aria-label="身份档案" aria-describedby={`${id} ${id}-count`} aria-invalid={tooLong}
-      rows={4} placeholder="例如：小林，示例实验室协调员。" value={text} disabled={disabled}
+      rows={rows} placeholder="例如：小林，示例实验室协调员。" value={text} disabled={disabled}
       onChange={event => onChange(event.target.value)} />
     <div id={`${id}-count`} className={`flex flex-wrap justify-between gap-x-2 text-xs ${tooLong ? "text-danger" : "text-ink-muted"}`}>
-      {tooLong && <span role="alert">请缩短至 500 字以内</span>}
+      {tooLong && <span role="alert">请缩短至 {identityLimit} 字以内</span>}
       <span className="ml-auto">{identityLength(text)} / {identityLimit} 字</span>
     </div>
   </div>;

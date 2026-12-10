@@ -12,7 +12,7 @@ const labels: Record<string, string> = {
 };
 const toolNames: Record<string, string> = {
   update_card: "修改行动卡", upsert_schedule: "日程", save_memory: "写入记忆", refresh_brief: "刷新简报", collect_wechat: "微信采集", start_dispatch: "派单",
-  create_entry: "新建日程", create_card: "新建行动卡", inbox_batch: "整理收件箱", save_identity_profile: "身份档案",
+  create_entry: "新建日程", create_card: "新建行动卡", inbox_batch: "整理收件箱",
   propose_collection_scope: "微信采集范围",
 };
 const scopeNames = { group: "群聊", private: "私聊", any: "全部会话" };
@@ -39,7 +39,7 @@ export function ProposalCard({ proposal, busy, error, apply, dismiss }: {
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0 break-words text-sm font-semibold">{proposal.summary}</div>
       <div className="flex flex-wrap gap-1">
-        <Badge tone="attention">{toolNames[proposal.tool] || proposal.tool}</Badge>
+        {proposal.tool !== "save_identity_profile" && <Badge tone="attention">{toolNames[proposal.tool] || proposal.tool}</Badge>}
         {!pending && <Badge tone={proposal.state === "applied" ? "success" : "neutral"}>{proposal.state === "applied" ? "已应用" : "已拒绝"}</Badge>}
       </div>
     </div>
@@ -50,7 +50,7 @@ export function ProposalCard({ proposal, busy, error, apply, dismiss }: {
           ` · ${rule.match === "keyword" ? "关键词" : "名称"}「${rule.value}」`} · {scopeActions[rule.action]}</li>)}</ul>}
     {shown && pending && <Notice error>{shown}</Notice>}
     {identityText !== undefined && (pending
-      ? <IdentityTextArea text={identityText} onChange={setIdentityDraft} disabled={busy} />
+      ? <IdentityTextArea text={identityText} onChange={setIdentityDraft} disabled={busy} rows={3} />
       : <p className="whitespace-pre-wrap break-words text-sm">{identity ?? identityText}</p>)}
     {pending && !editing && proposal.tool === "start_dispatch" && typeof proposal.arguments.prompt === "string" &&
       <details className="rounded-md bg-secondary p-2 text-xs"><summary className="cursor-pointer font-semibold">查看将发出的提示词</summary>

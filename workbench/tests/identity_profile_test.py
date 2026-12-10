@@ -49,6 +49,7 @@ class IdentityProfileTests(unittest.TestCase):
         self.assertEqual(state["revision"], "old")
         self.assertEqual(load_json(self.path), old)
         text = state["text"]
+        self.assertIn("称呼与别名：示例甲、小甲", text)
         for fact in ("示例甲", "小甲", "协调员", "示例实验室", "实验组", "负责确认时间"):
             self.assertIn(fact, text)
         self.assertEqual(identity_profile.prompt_text(), text)
