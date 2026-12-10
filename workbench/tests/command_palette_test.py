@@ -35,7 +35,6 @@ class CommandPaletteTests(unittest.TestCase):
         self.data = Path(stack.enter_context(temp_directory()))
         for name, path in {
             "DATA_DIR": self.data, "BRIEFS_DIR": self.data / "briefs", "WECHAT_DIR": self.data / "wechat",
-            "USER_PROFILE_MD": self.data / "00_profile" / "USER_PROFILE.md",
             "CHAT_HISTORY_JSON": self.data / "01_state" / "chat_history.json",
             "MEMORY_MD": self.data / "00_profile" / "MEMORY.md",
         }.items():
@@ -58,53 +57,41 @@ class CommandPaletteTests(unittest.TestCase):
     def progress(self, card_id):
         return next(card for card in store_fixtures.projects()["projects"] if card["id"] == card_id)["completed"]
 
-    def test_identity_profile_migration_proposal_and_analysis(self):
-        legacy = self.data / "00_profile" / "USER_PROFILE.md"
-        legacy.parent.mkdir(parents=True)
-        legacy.write_text("未确认的旧画像", encoding="utf-8")
-        get_profile = getattr(server.GET_ROUTES.get("/api/identity-profile"), "__call__", None)
-        self.assertIsNotNone(get_profile, "设置页需要读取档案和迁移草稿")
+    def test_identity_profile_proposal_is_editable_and_reaches_analysis(self):
+        get_profile = server.GET_ROUTES["/api/identity-profile"]
         get_profile(self.handler, None, None)
         initial = self.handler.send_json.call_args.args[1]
-        self.assertEqual(initial["legacy_draft"], "未确认的旧画像")
-        self.assertEqual(initial["profile"]["names"], [])
-        profile = {"names": ["实验员甲"], "roles": ["协调员"], "organizations": ["示例实验室"],
-                   "conversations": [{"conversation": "示例讨论组", "role": "只确认实验时间"}]}
-        reply, _ = self.chat([("save_identity_profile", {"profile": profile})], message="请起草我的身份档案")
+        self.assertEqual(initial, {"text": "", "revision": ""})
+        reply, _ = self.chat([("save_identity_profile", {"text": "示例甲，实验室组员。"})], message="请起草我的身份档案")
         proposal, = reply["proposals"]
+        self.assertEqual(proposal["arguments"]["text"], "示例甲，实验室组员。")
         get_profile(self.handler, None, None)
         self.assertEqual(self.handler.send_json.call_args.args[1], initial)
-        item = {"id": proposal["id"], "expected_revision": proposal["revision"]}
+        text = "示例甲，实验室协调员。"
+        item = {"id": proposal["id"], "expected_revision": proposal["revision"], "arguments": {"text": text}}
         self.assertTrue(inbox.apply_proposals(self.store, "apply", [item])[0]["ok"])
         get_profile(self.handler, None, None)
-        saved = self.handler.send_json.call_args.args[1]
-        self.assertEqual(saved["profile"], profile)
-        self.assertEqual(legacy.read_text(encoding="utf-8"), "未确认的旧画像")
+        self.assertEqual(self.handler.send_json.call_args.args[1]["text"], text)
         prompt = llm._proposal_prompt(llm._proposal_context("微信归档"), "微信归档", "示例消息")
-        for value in ("实验员甲", "协调员", "示例实验室", "示例讨论组", "只确认实验时间"):
-            self.assertIn(value, prompt)
-        self.assertNotIn("未确认的旧画像", prompt)
+        self.assertIn(text, prompt)
 
     def test_settings_save_makes_an_older_identity_proposal_stale(self):
-        get_profile = server.GET_ROUTES["/api/identity-profile"]
         save_profile = server.POST_ROUTES["/api/identity-profile"].handler
-        get_profile(self.handler, None, None)
-        initial = self.handler.send_json.call_args.args[1]
-        base = initial["profile"]
-        reply, _ = self.chat([("save_identity_profile", {"profile": {**base, "names": ["草稿称呼"]}})])
+        reply, _ = self.chat([("save_identity_profile", {"text": "草稿称呼"})])
         proposal, = reply["proposals"]
-        save_profile(self.handler, None, {"profile": {**base, "names": [" 确认称呼 ", "确认称呼"]},
-                                         "expected_revision": initial["revision"]})
+        save_profile(self.handler, None, {"text": "甲" * 501, "expected_revision": ""})
+        self.assertEqual(self.handler.send_json.call_args.args[0], 400)
+        save_profile(self.handler, None, {"text": " 确认称呼 ", "expected_revision": ""})
         status, saved = self.handler.send_json.call_args.args
         self.assertEqual(status, 200)
-        self.assertEqual(saved["profile"]["names"], ["确认称呼"])
+        self.assertEqual(saved["text"], "确认称呼")
         item = {"id": proposal["id"], "expected_revision": proposal["revision"]}
         result, = inbox.apply_proposals(self.store, "apply", [item])
         self.assertFalse(result["ok"])
         self.assertIn("档案已更新", result["error"])
-        save_profile(self.handler, None, {"profile": base, "expected_revision": initial["revision"]})
+        save_profile(self.handler, None, {"text": "", "expected_revision": ""})
         self.assertEqual(self.handler.send_json.call_args.args[0], 409)
-        get_profile(self.handler, None, None)
+        server.GET_ROUTES["/api/identity-profile"](self.handler, None, None)
         self.assertEqual(self.handler.send_json.call_args.args[1], saved)
 
     def test_write_tools_only_propose_until_applied(self):

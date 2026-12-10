@@ -227,6 +227,8 @@ def migrate_legacy(data_dir: Path, legacy_root: Path, *, dry_run: bool = False) 
         if not source.is_dir() or _same_location(source, target):
             continue
         for item in source.rglob("*"):
+            if name == "00_profile" and item.parent == source and item.name == "USER_PROFILE.md":
+                continue
             _reject_reparse_points(item)
             if not item.is_file():
                 continue

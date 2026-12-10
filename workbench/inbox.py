@@ -66,6 +66,10 @@ def _proposal_items(store: Store, state: str) -> List[Dict[str, Any]]:
         rows = store.list_proposals(state="pending", where="inbox")
     else:
         rows = [row for row in store.list_proposals() if row["state"] in PROPOSAL_HANDLED]
+    from identity_profile import proposal_arguments
+
+    rows = [{**row, "arguments": proposal_arguments(row["arguments"])} if row["tool"] == "save_identity_profile" else row
+            for row in rows]
     return [{"type": "proposal", "id": row["id"], "state": row["state"], "title": row["summary"],
              "source": "命令面板", "proposal": row} for row in reversed(rows)]
 

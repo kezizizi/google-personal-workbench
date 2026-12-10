@@ -1,26 +1,14 @@
-"""Confirmed identity and the read-only legacy migration draft."""
+"""Read and atomically save the confirmed identity text in the Data Dir."""
 
-import json
 import threading
 from uuid import uuid4
 
-from config import USER_PROFILE_MD
-from storage import atomic_write_json, load_json, safe_wechat_file
-from workbench_tools import ToolError, validate
+from config import DATA_DIR
+from storage import atomic_write_json, load_json
 
-LIST_FIELDS = ("names", "roles", "organizations")
-_TEXT = {"type": "string", "maxLength": 300}
-_CONVERSATION = {
-    "type": "object", "additionalProperties": False, "required": ["conversation", "role"],
-    "properties": {"conversation": _TEXT, "role": {"type": "string", "maxLength": 1000}},
-}
-PROFILE_SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": [*LIST_FIELDS, "conversations"],
-    "properties": {
-        **{key: {"type": "array", "maxItems": 40, "items": _TEXT} for key in LIST_FIELDS},
-        "conversations": {"type": "array", "maxItems": 40, "items": _CONVERSATION},
-    },
-}
+TEXT_LIMIT = 500
+TEXT_SCHEMA = {"type": "string", "maxLength": TEXT_LIMIT}
+LEGACY_LIST_LABELS = {"names": "称呼与别名", "roles": "角色", "organizations": "单位或组织"}
 _LOCK = threading.Lock()
 
 
@@ -28,55 +16,60 @@ class ProfileConflict(ValueError):
     pass
 
 
-def normalize(profile):
-    validate(PROFILE_SCHEMA, profile)
-    result = {key: list(dict.fromkeys(text.strip() for text in profile[key] if text.strip())) for key in LIST_FIELDS}
-    conversations = []
-    names = set()
-    for row in profile["conversations"]:
-        conversation, role = row["conversation"].strip(), row["role"].strip()
-        if not (conversation or role):
-            continue
-        if not (conversation and role):
-            raise ValueError("请填写会话名称和你在其中的角色。")
-        if conversation in names:
-            raise ValueError("每个会话只能填写一条角色说明。")
-        names.add(conversation)
-        conversations.append({"conversation": conversation, "role": role})
-    return {**result, "conversations": conversations}
+def normalize(text):
+    if not isinstance(text, str):
+        raise ValueError("请填写身份档案文字。")
+    if len(text) > TEXT_LIMIT:
+        raise ValueError(f"身份档案请缩短至 {TEXT_LIMIT} 字以内。")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("身份档案含有无效字符。") from exc
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
 def _path():
-    return USER_PROFILE_MD.with_name("identity_profile.json")
+    return DATA_DIR / "00_profile" / "identity_profile.json"
 
 
-def confirmed():
-    path = _path()
-    if not path.exists():
-        return {"profile": {key: [] for key in (*LIST_FIELDS, "conversations")}, "revision": ""}
-    return load_json(path)
+def conversation_line(conversation, role):
+    return f"在「{conversation}」中的角色：{role}"
+
+
+def structured_text(profile):
+    """Flatten the previous confirmed format without discarding any values."""
+    lines = [f"{label}?{'?'.join(profile[key])}" for key, label in LEGACY_LIST_LABELS.items() if profile[key]]
+    lines.extend(conversation_line(row["conversation"], row["role"]) for row in profile["conversations"])
+    return "\n".join(lines).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def proposal_arguments(arguments):
+    if "profile" not in arguments or "text" in arguments:
+        return arguments
+    return {**{key: value for key, value in arguments.items() if key != "profile"},
+            "text": structured_text(arguments["profile"])}
 
 
 def read():
-    state = confirmed()
-    legacy_draft = ""
-    if not state["revision"] and safe_wechat_file(USER_PROFILE_MD, USER_PROFILE_MD.parent):
-        legacy_draft = USER_PROFILE_MD.read_text(encoding="utf-8-sig", errors="replace")
-    return {**state, "legacy_draft": legacy_draft}
+    try:
+        state = load_json(_path())
+    except FileNotFoundError:
+        return {"text": "", "revision": ""}
+    text = state["text"] if "text" in state else structured_text(state["profile"])
+    return {"text": text, "revision": state["revision"]}
 
 
-def save(profile, expected_revision):
-    profile = normalize(profile)
+def save(text, expected_revision):
+    text = normalize(text)
     if not isinstance(expected_revision, str):
         raise ValueError("请重新读取身份档案后保存。")
     with _LOCK:
-        if confirmed()["revision"] != expected_revision:
+        if read()["revision"] != expected_revision:
             raise ProfileConflict("身份档案已更新，请重新读取后再修改。")
-        state = {"profile": profile, "revision": uuid4().hex}
+        state = {"text": text, "revision": uuid4().hex}
         atomic_write_json(_path(), state)
-    return {**state, "legacy_draft": ""}
+    return state
 
 
 def prompt_text(state=None):
-    profile = (confirmed() if state is None else state)["profile"]
-    return json.dumps(profile, ensure_ascii=False) if any(profile.values()) else "尚未填写"
+    return (read() if state is None else state)["text"] or "尚未填写"

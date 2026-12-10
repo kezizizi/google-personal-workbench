@@ -179,8 +179,7 @@ class Batch1Tests(unittest.TestCase):
                                            "disabled": {"agent": "Codex", "instruction": "DISABLED_SENTINEL"}}),
                                encoding="utf-8")
             with store_fixtures.isolated_store(path / "store"), \
-                 patch_server_multiple(USER_PROFILE_MD=profile,
-                                load_local_skills=lambda: [{"name": "unrelated", "description": "oceanography"}],
+                 patch_server_multiple(load_local_skills=lambda: [{"name": "unrelated", "description": "oceanography"}],
                                 load_all_attachments=lambda: []), \
                  patch.object(onboarding, "ROUTING", routing), \
                  patch_server("call_llm_with_meta", return_value=(

@@ -82,12 +82,8 @@ function HumanReport({ data, onGoLegacy }: { data: Report; onGoLegacy?: () => vo
         <Badge tone={ready ? "success" : "attention"}>{ready ? "已就绪" : "未配置完成"}</Badge>
       </div>
       <p className="text-ink-secondary">{typeof data.reason === "string" && data.reason ? data.reason : ready ? "微信采集工具可正常使用。" : "尚未检测到可用的微信采集工具。"}</p>
-      {!ready && <div className="grid gap-1.5 pt-1">
-        <p className="text-xs text-muted-foreground">若此前已在旧版或其他数据目录配置过微信采集，可核对当前实例的数据目录，或前往「旧数据迁移」导入。</p>
-        {onGoLegacy && <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="secondary" onClick={onGoLegacy}>前往旧数据迁移</Button>
-        </div>}
-      </div>}
+      {!ready && onGoLegacy && <Button size="sm" variant="secondary" className="justify-self-start"
+        onClick={onGoLegacy}>前往旧数据迁移</Button>}
     </div>;
   }
   if ("actions" in data && "failures" in data) {
@@ -120,10 +116,16 @@ function HumanReport({ data, onGoLegacy }: { data: Report; onGoLegacy?: () => vo
 }
 
 export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?: Setup; refresh: () => Promise<void>; initial?: string }) {
-  const [tab, setTab] = useState(tabs.some(item => item.value === initial) ? initial : "messages");
+  const [selectedTab, setTab] = useState(tabs.some(item => item.value === initial) ? initial : "messages");
   const [message, setMessage] = useState("");
   const [report, setReport] = useState<Report>();
   const [migration, setMigration] = useState<Report>();
+  const googleCredentialPresent = !!setup?.keys?.includes("google:bundle");
+  const hasMigration = (Array.isArray(migration?.actions) && migration.actions.length > 0)
+    || (Array.isArray(migration?.failures) && migration.failures.length > 0);
+  const showLegacy = googleCredentialPresent || hasMigration;
+  const visibleTabs = showLegacy ? tabs : tabs.filter(item => item.value !== "legacy");
+  const tab = selectedTab === "legacy" && !showLegacy ? "messages" : selectedTab;
   const [wechat, setWechat] = useState(!!setup?.settings.wechat);
   const initialMode = setup?.settings.wechat_schedule_mode ||
     (setup?.settings.frequency === "custom" ? (setup?.settings.custom_mode === "fixed" ? "fixed_times" : "interval") :
@@ -158,9 +160,10 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
   };
 
   useEffect(() => {
-    if (tab !== "legacy") return;
-    void action.run(async () => { setMigration(await api.legacyReport()); });
-  }, [tab]);
+    const controller = new AbortController();
+    api.legacyReport(controller.signal).then(setMigration).catch(() => undefined);
+    return () => controller.abort();
+  }, []);
 
   const saveSetting = <T,>(send: (body: T) => Promise<SettingsResult>, body: T, showReport = false) => action.run(async () => {
     setMessage("");
@@ -174,7 +177,7 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
     }
     await refresh();
   });
-  return <Tabs items={tabs} value={tab} onChange={value => { setTab(value); setReport(undefined); setMessage(""); }}>
+  return <Tabs items={visibleTabs} value={tab} onChange={value => { setTab(value); setReport(undefined); setMessage(""); }}>
     <div className="grid gap-3">
       {(action.error || message) && <Notice error={!!action.error}>{action.error || message}</Notice>}
       {tab === "identity" && <IdentityProfilePanel />}
@@ -265,21 +268,24 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
         <UpdatePanel />
       </>}
       {tab === "legacy" && <>
-        <GoogleCredentialSettings present={!!setup?.keys?.includes("google:bundle")} refresh={refresh} />
-        <Notice>旧数据迁移用于将旧版本工作台的个人配置、本地日程与微信规则无损导入当前数据目录，不会自动上传云端。</Notice>
-        {migration ? <HumanReport data={migration} /> : <Notice>正在读取旧数据迁移预览。</Notice>}
-        <Button className="justify-self-start" disabled={action.busy || !migration} onClick={() => void action.run(async () => {
-          const result = await api.migrateLegacy({ dry_run: false });
-          setMigration(result);
-          const failures = Array.isArray(result.failures) ? result.failures.length : 0;
-          const applied = typeof result.applied === "number" ? result.applied : 0;
-          toast(failures ? `迁移完成，但有 ${failures} 项失败` : applied ? `已迁移 ${applied} 项` : "没有需要迁移的内容",
-            failures ? "error" : applied ? "success" : "info");
-          setMessage(failures ? `迁移执行结束，有 ${failures} 项失败，请核对下方结果。` : "迁移执行结束，请核对结果。");
-          await refresh();
-        })}>确认迁移</Button>
+        <GoogleCredentialSettings present={googleCredentialPresent} refresh={refresh} />
+        {hasMigration && <>
+          <Notice>旧数据迁移用于将旧版本工作台的个人配置、本地日程与微信规则无损导入当前数据目录，不会自动上传云端。</Notice>
+          {migration && <HumanReport data={migration} />}
+          <Button className="justify-self-start" disabled={action.busy || !migration} onClick={() => void action.run(async () => {
+            const result = await api.migrateLegacy({ dry_run: false });
+            setReport(result);
+            setMigration(await api.legacyReport());
+            const failures = Array.isArray(result.failures) ? result.failures.length : 0;
+            const applied = typeof result.applied === "number" ? result.applied : 0;
+            toast(failures ? `迁移完成，但有 ${failures} 项失败` : applied ? `已迁移 ${applied} 项` : "没有需要迁移的内容",
+              failures ? "error" : applied ? "success" : "info");
+            setMessage(failures ? `迁移执行结束，有 ${failures} 项失败，请核对下方结果。` : "迁移执行结束，请核对结果。");
+            await refresh();
+          })}>确认迁移</Button>
+        </>}
       </>}
-      {report && <HumanReport data={report} onGoLegacy={() => { setTab("legacy"); setReport(undefined); setMessage(""); }} />}
+      {report && <HumanReport data={report} onGoLegacy={hasMigration ? () => { setTab("legacy"); setReport(undefined); setMessage(""); } : undefined} />}
     </div>
   </Tabs>;
 }

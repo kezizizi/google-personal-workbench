@@ -30,7 +30,7 @@ MAX_EVIDENCE = 6
 MAX_MESSAGES = 30
 _CLIP = 300
 HANDLED_CANDIDATE_STATES = {"applied": "确认", "ignored": "忽略"}
-IDENTITY_LIST_FIELDS = identity_profile.LIST_FIELDS
+IDENTITY_LIST_FIELDS = identity_profile.LEGACY_LIST_LABELS
 
 
 # ------------------------------------------------------------------ 来源
@@ -149,11 +149,10 @@ def fingerprint(kind: str, change: Dict[str, str]) -> str:
 
 def _already_in_effect(kind: str, change: Dict[str, str]) -> bool:
     if kind == "identity":
-        profile = identity_profile.confirmed()["profile"]
+        text = identity_profile.read()["text"]
         if change["field"] == "conversations":
-            return any(row["conversation"] == change["conversation"] and row["role"] == change["role"]
-                       for row in profile["conversations"])
-        return _norm(change["value"]) in {_norm(item) for item in profile[change["field"]]}
+            return identity_profile.conversation_line(change["conversation"], change["role"]) in text.splitlines()
+        return _norm(change["value"]) in _norm(text)
     return any(all(row.get(key) == change[key] for key in change) for row in current_rules())
 
 
@@ -249,20 +248,27 @@ def _run_review(store: Store, call_model: Callable[..., Any]) -> Dict[str, Any]:
 # ------------------------------------------------------------------ 接受 / 拒绝
 
 def _apply_identity(change: Dict[str, str]) -> None:
-    state = identity_profile.confirmed()
-    profile = {key: list(state["profile"][key]) for key in IDENTITY_LIST_FIELDS}
-    conversations = [dict(row) for row in state["profile"]["conversations"]]
-    if change["field"] == "conversations":
-        for row in conversations:
-            if row["conversation"] == change["conversation"]:
-                row["role"] = change["role"]
+    state = identity_profile.read()
+    text = state["text"]
+    field = change["field"]
+    if field == "conversations":
+        prefix = identity_profile.conversation_line(change["conversation"], "")
+        addition = identity_profile.conversation_line(change["conversation"], change["role"])
+        # Replace only a recognizable standalone record. Leave free-form prose intact.
+        rows = text.split("\n")
+        for index, row in enumerate(rows):
+            if row.startswith(prefix):
+                rows[index] = addition
+                text = "\n".join(rows)
                 break
         else:
-            conversations.append({"conversation": change["conversation"], "role": change["role"]})
-    elif _norm(change["value"]) not in {_norm(item) for item in profile[change["field"]]}:
-        profile[change["field"]].append(change["value"])
+            text = "\n".join(filter(None, (text, addition)))
+    elif _norm(change["value"]) not in _norm(text):
+        text = "\n".join(filter(None, (text, f"{IDENTITY_LIST_FIELDS[field]}：{change['value']}")))
+    else:
+        return
     try:
-        identity_profile.save({**profile, "conversations": conversations}, state["revision"])
+        identity_profile.save(text, state["revision"])
     except ValueError as exc:  # 含 ProfileConflict 与校验失败
         raise InvalidInput(str(exc)) from exc
 

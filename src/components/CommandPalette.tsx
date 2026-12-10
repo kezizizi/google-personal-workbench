@@ -64,7 +64,12 @@ export function CommandPalette({ view, cardId, refresh }: { view: string; cardId
       const result = results[0];
       if (result.proposal) replace(result.proposal);
       setErrors(current => ({ ...current, [proposal.id]: result.ok ? "" : result.error || "处理失败" }));
-      if (result.ok) await refresh();
+      if (result.ok) {
+        if (command === "apply" && proposal.tool === "save_identity_profile") {
+          window.dispatchEvent(new Event("identity-profile-changed"));
+        }
+        await refresh();
+      }
     });
   }
 
@@ -72,7 +77,7 @@ export function CommandPalette({ view, cardId, refresh }: { view: string; cardId
     <div className="flex items-center justify-between gap-2">
       <Badge tone={model ? "success" : "neutral"}>{model || "模型未配置"}</Badge>
       {view === "settings" && <Button size="sm" variant="secondary" disabled={action.busy}
-        onClick={() => send("请帮我起草身份档案。先问我有哪些称呼、角色、单位和需要说明的会话，也可以请我贴上本人发过的消息供参考。")}>起草身份档案</Button>}
+        onClick={() => send("请帮我起草身份档案。只写简短具体的身份。请先问我缺少的称呼、角色或单位，也可以请我贴上本人发过的消息供参考。")}>起草身份档案</Button>}
       <Button size="sm" variant="ghost" disabled={action.busy || !turns.length} onClick={() => void action.run(async () => {
         await api.clearChat(); setTurns([]); setFallback("");
       })}>清空对话</Button>

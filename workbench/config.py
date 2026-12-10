@@ -545,7 +545,6 @@ BACKUPS_DIR = DATA_DIR / "backups"
 PROJECTS_SAMPLE_JSON = BASE_DIR / "1_state" / "ACTIVE_PROJECTS.sample.json"
 LOG_FILE = DATA_DIR / "01_state" / "workbench.log"
 REMOTE_CACHE_JSON = DATA_DIR / "01_state" / ".remote_cache.json"
-USER_PROFILE_MD = DATA_DIR / "00_profile" / "USER_PROFILE.md"
 AGENT_ROUTING_MD = DATA_DIR / "00_profile" / "AGENT_ROUTING.md"
 MEMORY_MD = MEMORY_CONFIG_PATH
 CHAT_HISTORY_JSON = DATA_DIR / "01_state" / "chat_history.json"

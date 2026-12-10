@@ -196,7 +196,6 @@ class AssistantTests(unittest.TestCase):
         for name, path in {
             "DATA_DIR": self.data, "BRIEFS_DIR": self.data / "briefs",
             "WECHAT_DIR": self.data / "wechat",
-            "USER_PROFILE_MD": self.data / "00_profile" / "USER_PROFILE.md",
             "CHAT_HISTORY_JSON": self.data / "01_state" / "chat_history.json",
             "MEMORY_MD": self.data / "00_profile" / "MEMORY.md",
         }.items():
@@ -246,7 +245,7 @@ class AssistantTests(unittest.TestCase):
     def test_memory_endpoint_and_tool_share_profile_file_and_preserve_legacy_profile(self):
         legacy = self.data / "00_profile" / "USER_PROFILE.md"
         legacy.parent.mkdir(parents=True)
-        legacy.write_text("# 旧画像", encoding="utf-8")
+        legacy.write_text("# 未确认档案样本", encoding="utf-8")
         server.WorkbenchHandler.handle_memory_save(self.handler, {"content": "# 我的记忆"})
         self.assertTrue(self.handler.send_json.call_args.args[1]["ok"])
         tool = {"id": "c1", "type": "function", "function": {
@@ -262,8 +261,8 @@ class AssistantTests(unittest.TestCase):
         doc = (self.data / "00_profile/MEMORY.md").read_text(encoding="utf-8")
         self.assertIn("我的记忆", doc)
         self.assertIn("周五整理周报", doc)
-        self.assertEqual(legacy.read_text(encoding="utf-8"), "# 旧画像")
-        self.assertNotIn("旧画像", call.call_args.kwargs["messages"][0]["content"])
+        self.assertEqual(legacy.read_text(encoding="utf-8"), "# 未确认档案样本")
+        self.assertNotIn("未确认档案样本", call.call_args.kwargs["messages"][0]["content"])
 
     def test_wechat_tool_rejects_protected_absolute_and_traversal_paths_before_read(self):
         original_open = Path.open

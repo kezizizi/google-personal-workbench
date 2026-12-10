@@ -63,7 +63,6 @@ class AssistantSkillsTests(unittest.TestCase):
         self.wechat.mkdir()
         for name, path in {
             "DATA_DIR": self.data, "BRIEFS_DIR": self.data / "briefs", "WECHAT_DIR": self.wechat,
-            "USER_PROFILE_MD": self.data / "00_profile" / "USER_PROFILE.md",
             "CHAT_HISTORY_JSON": self.data / "01_state" / "chat_history.json",
             "MEMORY_MD": self.data / "00_profile" / "MEMORY.md",
         }.items():

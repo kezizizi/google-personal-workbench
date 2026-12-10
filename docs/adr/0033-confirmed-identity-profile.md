@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded by ADR 0040
 ---
 
 # 33. Only the confirmed Identity Profile informs analysis
 
 ADR-0026 replaces the free-form user profile with a structured Identity Profile. Legacy text may contain ambiguous or outdated descriptions. Older WeChat archives may also lack a reliable marker for messages sent by the user.
+
+> [ADR 0040](0040-identity-profile-is-confirmed-text.md) supersedes the storage, migration and proposal format described here.
 
 ## Decision
 
