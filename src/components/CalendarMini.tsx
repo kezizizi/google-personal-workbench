@@ -12,7 +12,7 @@ export function CalendarMini({ anchor, today, view, pick }: { anchor: string; to
   if (shown.anchor !== anchor) setShown({ anchor, month: monthStart(anchor) });
   const month = shown.month;
   const range = view === "week" ? weekStart(anchor) : "";
-  return <div className="grid gap-1" role="group" aria-label="迷你月历">
+  return <div data-feature="CAL-02.01" className="grid gap-1" role="group" aria-label="迷你月历">
     <div className="flex items-center justify-between">
       <span className="text-sm font-semibold tabular-nums">{month.slice(0, 4)}年{Number(month.slice(5, 7))}月</span>
       <span className="flex">

@@ -42,7 +42,7 @@ function DispatchLog({ projectId, item }: { projectId: string; item: DispatchRec
     }, "end");
   }
 
-  return <div className="grid min-w-0 gap-2 border-t border-hairline pt-2">
+  return <div data-feature="DISPATCH-04.02" className="grid min-w-0 gap-2 border-t border-hairline pt-2">
     <p className="break-all text-xs text-ink-muted">派单编号 {item.id}</p>
     <div className="flex flex-wrap items-center gap-2 text-sm">
       <span className="text-muted-foreground">派单状态</span>
@@ -73,7 +73,7 @@ function DispatchLog({ projectId, item }: { projectId: string; item: DispatchRec
 export function DispatchHistory({ projectId, revision }: { projectId: string; revision: number }) {
   const [open, setOpen] = useState(false);
   return <section aria-label="派单历史" className="grid min-w-0 gap-2">
-    <Button size="sm" variant="secondary" className="justify-self-start"
+    <Button data-feature="DISPATCH-04.01" size="sm" variant="secondary" className="justify-self-start"
       aria-expanded={open} onClick={() => setOpen(!open)}>派单历史</Button>
     {open && <HistoryList key={projectId} projectId={projectId} revision={revision} />}
   </section>;
@@ -101,7 +101,7 @@ function HistoryList({ projectId, revision }: { projectId: string; revision: num
   }, [projectId, revision, refreshCount]);
 
   return <div className="grid min-w-0 gap-2 rounded-md border border-hairline p-3.5 [overflow-wrap:anywhere]">
-    <Button size="sm" variant="ghost" className="justify-self-start" disabled={loading}
+    <Button data-feature="DISPATCH-04.01" size="sm" variant="ghost" className="justify-self-start" disabled={loading}
       onClick={() => setRefreshCount(value => value + 1)}>刷新历史</Button>
     {error && <Notice error>{`读取历史失败：${error}`}</Notice>}
     {loading && !items && <Notice>正在读取派单历史…</Notice>}
@@ -113,7 +113,7 @@ function HistoryList({ projectId, revision }: { projectId: string; revision: num
           <p className="text-xs text-muted-foreground">{[dateLabel(item.timestamp), item.group_name,
             item.agents?.join("、"), item.user_edited && "终稿已编辑"].filter(Boolean).join(" · ")}</p>
         </div>
-        <Button size="sm" variant="ghost" aria-expanded={selected === item.id}
+        <Button data-feature="DISPATCH-04.02" size="sm" variant="ghost" aria-expanded={selected === item.id}
           onClick={() => setSelected(selected === item.id ? undefined : item.id)}>
           {selected === item.id ? "收起派单日志" : "查看派单日志"}
         </Button>

@@ -78,7 +78,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
   const isPinsHot = canDropToPins && activeDrag?.overPins;
   return <section className="grid min-w-0 content-start gap-7">
     {category !== "@done" && <>
-      <section data-drop-zone="pins" className={cn("flow-section rounded-lg transition-all duration-200",
+      <section data-drop-zone="pins" data-feature="BOARD-05.01" className={cn("flow-section rounded-lg transition-all duration-200",
         canDropToPins && "border border-dashed border-primary/45 bg-accent/25 p-4",
         isPinsHot && "border-primary bg-accent/45 ring-2 ring-primary/40")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -97,7 +97,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
           const blocker = step?.blocker || card.blockers?.[0];
           const isDragging = activeDrag?.payload.card.id === card.id;
           const isOver = activeDrag?.overCard?.kind === "pins" && activeDrag.overCard.index === index && !isDragging;
-          return <article key={card.id} {...dragCardProps("pins", pinIds, card, index)} {...tiltProps(!!activeDrag)}
+          return <article key={card.id} data-feature="BOARD-05.03" {...dragCardProps("pins", pinIds, card, index)} {...tiltProps(!!activeDrag)}
             style={{ "--card-tint-rgb": categoryTintToken(cat?.color, Math.max(0, catIdx)) } as CSSProperties}
             className={cn("surface-card grid cursor-grab gap-4 sm:gap-5 active:cursor-grabbing",
               isDragging && "border-dashed border-primary/45 opacity-35 shadow-none",
@@ -108,10 +108,10 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
               <Status value={card.status} />
               {cardScheduleLabel(card, overview.time_zone) && <Badge>{cardScheduleLabel(card, overview.time_zone)}</Badge>}
               <div className="ml-auto flex items-center gap-1">
-                <Button variant="ghost" size="icon" aria-label={`标记完成 ${card.name}`} title="快捷标记完成" onClick={() => complete(card)}>
+                <Button data-feature="BOARD-06.01" variant="ghost" size="icon" aria-label={`标记完成 ${card.name}`} title="快捷标记完成" onClick={() => complete(card)}>
                   <CheckCircle2 className="size-3.5 text-ink-muted" />
                 </Button>
-                <Button variant="secondary" size="sm" aria-label={`取消置顶 ${card.name}`} onClick={() => unpin(card.id)}>
+                <Button data-feature="BOARD-05.02" variant="secondary" size="sm" aria-label={`取消置顶 ${card.name}`} onClick={() => unpin(card.id)}>
                   <Pin className="size-3 text-primary" />已置顶
                 </Button>
               </div>
@@ -132,12 +132,12 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
               <Badge><CategoryIcon icon={cat?.icon} categoryId={cat?.id || card.category} className="size-3" />{cat?.name || "未分类"}</Badge>
               {!!card.completed?.length && <span className="text-xs tabular-nums text-muted-foreground">进展 {card.completed.length} 条</span>}
               {!!card.attachments?.length && <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground"><Paperclip className="size-3" />原件 {card.attachments.length} 份</span>}
-              <Button className="ml-auto" onClick={() => open(card.id)}>派单 <ArrowRight className="size-4" /></Button>
+              <Button data-feature="BOARD-05.04" className="ml-auto" onClick={() => open(card.id)}>派单 <ArrowRight className="size-4" /></Button>
             </div>
           </article>;
         })}
         {!activePins.length && <div className="surface-card flex items-center justify-between gap-2"><p className="text-sm text-ink-secondary">{status || query ? "没有符合筛选条件的置顶卡。" : "点击卡片的图钉，或把下方卡片拖到这里即可置顶。"}</p>
-          {!overview.projects.length && <Button onClick={newCard}><Plus className="size-4" />新建</Button>}</div>}
+          {!overview.projects.length && <Button data-feature="BOARD-03.01" onClick={newCard}><Plus className="size-4" />新建</Button>}</div>}
       </section>
     </>}
     <section className="flow-section">
@@ -151,7 +151,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
         const cat = catIdx >= 0 ? overview.categories[catIdx] : undefined;
         const isDragging = activeDrag?.payload.card.id === card.id;
         const isOver = activeDrag?.overCard?.kind === "ongoing" && activeDrag.overCard.index === index && !isDragging;
-        return <article key={card.id} {...dragCardProps("ongoing", ongoingIds, card, index)} {...tiltProps(!!activeDrag)}
+        return <article key={card.id} data-feature="BOARD-06.02" {...dragCardProps("ongoing", ongoingIds, card, index)} {...tiltProps(!!activeDrag)}
           style={{ "--card-tint-rgb": categoryTintToken(cat?.color, Math.max(0, catIdx)) } as CSSProperties}
           className={cn("surface-card grid cursor-grab gap-3 active:cursor-grabbing",
             isDragging && "border-dashed border-primary/45 opacity-35 shadow-none",
@@ -164,10 +164,10 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
             <div className="flex items-center gap-1">
               <Status value={card.status} />
               {!closed(card) && <>
-                <Button variant="ghost" size="icon" aria-label={`标记完成 ${card.name}`} title="快捷标记完成" onClick={() => complete(card)}>
+                <Button data-feature="BOARD-06.01" variant="ghost" size="icon" aria-label={`标记完成 ${card.name}`} title="快捷标记完成" onClick={() => complete(card)}>
                   <CheckCircle2 className="size-3.5 text-ink-muted" />
                 </Button>
-                <Button variant="ghost" size="icon" aria-label={`置顶 ${card.name}`} title="一键置顶到此刻聚焦" onClick={() => pin(card.id)}>
+                <Button data-feature="BOARD-05.01" variant="ghost" size="icon" aria-label={`置顶 ${card.name}`} title="一键置顶到此刻聚焦" onClick={() => pin(card.id)}>
                   <Pin className="size-3.5 text-ink-secondary" />
                 </Button>
               </>}
@@ -186,7 +186,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
               {!!card.attachments?.length && <span className="inline-flex items-center gap-1"><Paperclip className="size-3" />{card.attachments.length} 份</span>}
               {!!card.blockers?.length && <span className="inline-flex items-center gap-1 text-danger"><CircleAlert className="size-3" />{card.blockers.length} 卡点</span>}
             </div>
-            <Button variant="ghost" size="sm" onClick={() => open(card.id)}>展开 <ArrowRight className="size-3" /></Button>
+            <Button data-feature="BOARD-06.03" variant="ghost" size="sm" onClick={() => open(card.id)}>展开 <ArrowRight className="size-3" /></Button>
           </div>
         </article>;
       })}</div>

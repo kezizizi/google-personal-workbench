@@ -37,7 +37,8 @@ function SingleSelect({ children, className, options, disabled, id, required, va
   const [selected, setSelected] = useState(defaultValue == null ? undefined : String(defaultValue));
   const requestedValue = value == null ? selected : String(value);
   const selectedValue = options.find(item => item.value === requestedValue)?.value ?? options.find(item => !item.disabled)?.value;
-  const ariaProps = Object.fromEntries(Object.entries(props).filter(([name]) => name.startsWith("aria-")));
+  const ariaProps = Object.fromEntries(Object.entries(props).filter(([name]) => name.startsWith("aria-") || name === "data-feature"));
+  const nativeProps = Object.fromEntries(Object.entries(props).filter(([name]) => name !== "data-feature"));
   const controlled = value != null;
   useImperativeHandle(ref, () => nativeSelect.current!, []);
   useEffect(() => {
@@ -81,7 +82,7 @@ function SingleSelect({ children, className, options, disabled, id, required, va
       </SelectPrimitive.Portal>
     </SelectPrimitive.Root>
     {/* Keep the original form value, required validation and React change event on a real select. */}
-    <select {...props} ref={nativeSelect} value={controlled ? selectedValue ?? "" : undefined} defaultValue={defaultValue}
+    <select {...nativeProps} ref={nativeSelect} value={controlled ? selectedValue ?? "" : undefined} defaultValue={defaultValue}
       disabled={disabled} required={required} onChange={event => {
         if (!controlled) setSelected(event.target.value);
         onChange?.(event);

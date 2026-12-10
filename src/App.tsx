@@ -75,7 +75,7 @@ function LegacyBoardPage({
   openCard, pinCard, unpinCard, completeCard, openCreate, openCategoryOverlay, activeDrag, beginDrag,
 }: BoardPageProps) {
   return <div className="grid gap-4">
-    <nav className="flex flex-wrap items-center gap-1.5" aria-label="卡片分类">
+    <nav className="flex flex-wrap items-center gap-1.5" aria-label="卡片分类" data-feature="BOARD-01.01">
       <Button aria-pressed={category === "@all"} variant="ghost" size="sm" className={filterPillClass(category === "@all")} onClick={() => setCategory("@all")}>
         <Layers className="size-3.5" />全部
       </Button>
@@ -89,7 +89,7 @@ function LegacyBoardPage({
       <Button aria-pressed={category === "@done"} variant="ghost" size="sm" className={filterPillClass(category === "@done")} onClick={() => setCategory("@done")}>
         <CheckCircle2 className="size-3.5" />已完成
       </Button>
-      <Button variant="ghost" size="sm" className="text-ink-muted" onClick={openCategoryOverlay}><Plus className="size-3.5" />分类</Button>
+      <Button data-feature="BOARD-04.01" variant="ghost" size="sm" className="text-ink-muted" onClick={openCategoryOverlay}><Plus className="size-3.5" />分类</Button>
     </nav>
     <Board overview={overview} pins={pins} ordering={ordering} ongoingOrdering={ongoingOrdering} category={category} status={status} query={search} open={openCard}
       pin={pinCard} unpin={unpinCard} complete={card => void completeCard(card)}
@@ -261,14 +261,14 @@ export function App() {
     if (cardId) return undefined;
     if (route.region === "board") return <>
       <div className="relative min-w-0 basis-full sm:basis-auto"><Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-ink-muted" />
-        <Input className="pl-8 sm:w-48" value={search} onChange={event => setSearch(event.target.value)} aria-label="搜索行动卡" placeholder="搜索行动卡…" /></div>
-      <Select aria-label="行动卡状态" value={boardStatus} onChange={event => setStatus(event.target.value)}>
+        <Input data-feature="BOARD-02.01" className="pl-8 sm:w-48" value={search} onChange={event => setSearch(event.target.value)} aria-label="搜索行动卡" placeholder="搜索行动卡…" /></div>
+      <Select data-feature="BOARD-02.02" aria-label="行动卡状态" value={boardStatus} onChange={event => setStatus(event.target.value)}>
         <option value="">全部状态</option>
         {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </Select>
-      <Button disabled={!overview} onClick={() => openCreate("card")}><Plus className="size-4" />新建</Button>
+      <Button data-feature="BOARD-03.01" disabled={!overview} onClick={() => openCreate("card")}><Plus className="size-4" />新建</Button>
     </>;
-    if (route.region === "calendar") return <Button disabled={!overview} onClick={() => { setOverlay(undefined); setCreatingEntry(true); }}>
+    if (route.region === "calendar") return <Button data-feature="CAL-06.01" disabled={!overview} onClick={() => { setOverlay(undefined); setCreatingEntry(true); }}>
       <Plus className="size-4" />新建日程
     </Button>;
     return undefined;

@@ -124,7 +124,7 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
         {pinned && <Badge tone="success"><Pin className="size-3" />置顶聚焦</Badge>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <form className="flex min-w-0 items-center gap-2" onSubmit={event => {
+        <form data-feature="CARD-02.01" className="flex min-w-0 items-center gap-2" onSubmit={event => {
           event.preventDefault();
           void action.run(async () => {
             await waitForSave();
@@ -139,7 +139,7 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
         </form>
       </div>
     </header>
-    <div className="grid gap-3 sm:grid-cols-3">
+    <div data-feature="CARD-01.01" className="grid gap-3 sm:grid-cols-3">
       <Field label="标题" icon={<Type className="size-3.5 text-primary/80" />}><Input value={values.name} onChange={event => set("name", event.target.value)} /></Field>
       <Field label="状态" icon={<Activity className="size-3.5 text-primary/80" />}><Select value={values.status} onChange={event => set("status", event.target.value)}>
         {!(values.status in cardStates) && <option value={values.status}>{values.status}</option>}
@@ -151,26 +151,26 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
         {overview.categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}
       </Select></Field>
     </div>
-    <div className="grid gap-3.5 sm:grid-cols-2">{summary.map(([key, label, Icon]) => <Field key={key} label={label} icon={<Icon className="size-3.5 text-primary/80" />}>
+    <div data-feature="CARD-01.01" className="grid gap-3.5 sm:grid-cols-2">{summary.map(([key, label, Icon]) => <Field key={key} label={label} icon={<Icon className="size-3.5 text-primary/80" />}>
       <Textarea className="min-h-[152px] text-base" rows={5} value={values[key]} onChange={event => set(key, event.target.value)} />
     </Field>)}</div>
     <CardLinkedSchedules cardId={card.id} revision={calendarRevision ?? 0} zone={overview.time_zone}
       openEntry={entryId => openCalendarEntry?.(entryId)} />
-    <Tabs value={view} onChange={setView} items={[{ value: "graph", label: "行动图" }, { value: "workspace", label: "工作区" }]}>
+    <div data-feature="CARD-05.01"><Tabs value={view} onChange={setView} items={[{ value: "graph", label: "行动图" }, { value: "workspace", label: "工作区" }]}>
       {view === "graph" ? <div className="grid gap-3">
         <ActionGraph graph={graph} agents={selectedAssistants} selected={selected}
           select={selected => updateDispatchDraft(card.id, { selected })} save={saveGraph} saving={saving} dispatch={() => setView("workspace")} />
         {graphError && <Notice error>{graphError}</Notice>}
       </div> : <div className="grid gap-3">
     <div className="grid gap-2 rounded-md border border-hairline bg-secondary/70 p-3.5">
-      <div className="flex flex-wrap items-end gap-2">
+      <div data-feature="CARD-05.02" className="flex flex-wrap items-end gap-2">
         <div className="min-w-[220px] flex-1">
           <Field label="执行目录" icon={<FolderOpen className="size-3.5 text-primary/80" />}>
             <Input value={values.workspace_dir} placeholder="选择或输入本机绝对目录路径（派单给本机助手时必填）"
               onChange={event => { set("workspace_dir", event.target.value); setWorkspaceNotice(""); setWorkspaceError(""); }} />
           </Field>
         </div>
-        <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
+        <Button data-feature="CARD-06.04" size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
           setWorkspaceNotice("");
           setWorkspaceError("");
           const result = await api.pickFolder();
@@ -204,22 +204,22 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
       graph={graph} selected={selected} agents={selectedAssistants}
       initialAdapters={overview.dispatch_adapters} modelConfigured={overview.model_configured} localSkills={overview.skills}
       beforeDispatch={beforeDispatch} openRun={runId => openDesk(card.id, runId)} reload={reloadDispatch} />
-    <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => openDesk(card.id)}>打开派单工作台</Button>
+    <Button data-feature="CARD-05.03" size="sm" variant="secondary" className="justify-self-start" onClick={() => openDesk(card.id)}>打开派单工作台</Button>
     <DispatchHistory projectId={card.id} revision={dispatchRevision} />
       </div>}
-    </Tabs>
+    </Tabs></div>
     <Separator />
     <div className="flex flex-wrap items-center gap-2">
-      <Button variant="secondary" size="sm" aria-expanded={progressOpen} onClick={() => setProgressOpen(!progressOpen)}>
+      <Button data-feature="CARD-06.01" variant="secondary" size="sm" aria-expanded={progressOpen} onClick={() => setProgressOpen(!progressOpen)}>
         <History className="size-4" />进展记录 {card.completed?.length || 0} 条
       </Button>
-      <Button variant="secondary" size="sm" aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(!attachmentsOpen)}>
+      <Button data-feature="CARD-06.03" variant="secondary" size="sm" aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(!attachmentsOpen)}>
         <Paperclip className="size-4" />参考原件 {card.attachments?.length || 0} 份
       </Button>
-      <Button variant="secondary" size="sm" aria-expanded={activityOpen} onClick={() => setActivityOpen(!activityOpen)}>
+      <Button data-feature="CARD-06.02" variant="secondary" size="sm" aria-expanded={activityOpen} onClick={() => setActivityOpen(!activityOpen)}>
         <ListTree className="size-4" />动态
       </Button>
-      <Switch checked={pinned} disabled={!pinned && pinDisabled} onCheckedChange={onPin} label="置顶焦点" />
+      <span data-feature="CARD-07.01"><Switch checked={pinned} disabled={!pinned && pinDisabled} onCheckedChange={onPin} label="置顶焦点" /></span>
       {!pinned && pinDisabled && <span className="text-xs text-muted-foreground">最多置顶 3 张</span>}
     </div>
     {progressOpen && <div className="grid gap-2 rounded-md border border-hairline bg-secondary/80 p-4 text-sm">
@@ -237,14 +237,14 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
     </div>}
     {activityOpen && <CardActivity cardId={card.id}
       revision={(calendarRevision ?? 0) + dispatchRevision + (card.completed?.length ?? 0)} />}
-    {attachmentsOpen && <div className="grid gap-3 rounded-md bg-secondary p-4">
+    {attachmentsOpen && <div data-feature="CARD-06.03" className="grid gap-3 rounded-md bg-secondary p-4">
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => fileInput.current?.click()}><Plus className="size-4" />上传附件</Button>
-        <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
+        <Button data-feature="CARD-06.04" size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
           const result = await api.pickFiles();
           await link(result.files || []);
         })}>选择本地原件</Button>
-        <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
+        <Button data-feature="CARD-06.04" size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
           setPicked(new Set());
           setPickerQuery("");
           setPickerOpen(true);
@@ -269,11 +269,11 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
     </div>}
     {(action.error || saveNotice) && <Notice error={!!action.error}>{action.error || saveNotice}</Notice>}
     <footer className="flex flex-wrap items-center justify-end gap-2">
-      <Button variant="ghost" disabled={action.busy} onClick={() => setDeleteConfirm(true)}>删除行动卡</Button>
-      <Button variant="secondary" disabled={action.busy || !Object.keys(edited).length} onClick={() => void action.run(() => save(), "save")}>
+      <Button data-feature="CARD-07.03" variant="ghost" disabled={action.busy} onClick={() => setDeleteConfirm(true)}>删除行动卡</Button>
+      <Button data-feature="CARD-01.02" variant="secondary" disabled={action.busy || !Object.keys(edited).length} onClick={() => void action.run(() => save(), "save")}>
         {action.operation === "save" ? "保存中…" : "保存修改"}
       </Button>
-      <Button disabled={action.busy} onClick={() => void action.run(() => save({ status: card.status === "done" ? "in_progress" : "done" }), card.status === "done" ? "reopen" : "complete")}>
+      <Button data-feature="CARD-07.02" disabled={action.busy} onClick={() => void action.run(() => save({ status: card.status === "done" ? "in_progress" : "done" }), card.status === "done" ? "reopen" : "complete")}>
         <Check className="size-4" />{action.operation === "complete" ? "标记完成中…" : action.operation === "reopen" ? "恢复中…" : card.status === "done" ? "恢复进行中" : "标记完成"}
       </Button>
     </footer>
@@ -281,7 +281,7 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
       <p className="mb-4 text-sm text-ink-secondary">确认删除「{card.name}」？</p>
       {action.error && <Notice error>{action.error}</Notice>}
       <div className="mt-3 flex justify-end gap-2"><Button variant="ghost" onClick={() => setDeleteConfirm(false)}>取消</Button>
-        <Button disabled={action.busy} onClick={() => void action.run(async () => {
+        <Button data-feature="CARD-07.03" disabled={action.busy} onClick={() => void action.run(async () => {
           await api.saveProject({ action: "delete", id: card.id });
           await refresh();
           close();

@@ -184,7 +184,7 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
     {error && <Notice error>{error}</Notice>}
     <div className="mt-4 flex justify-end gap-2">
       <Button variant="secondary" disabled={busy} onClick={() => { setError(""); setConfirmDelete(false); }}>返回</Button>
-      <Button disabled={busy} onClick={() => void write({ op: "delete", id: entry.id, expected_revision: revision })}>
+      <Button data-feature="CAL-06.05" disabled={busy} onClick={() => void write({ op: "delete", id: entry.id, expected_revision: revision })}>
         {busy ? "正在删除…" : "确认删除"}
       </Button>
     </div>
@@ -194,19 +194,19 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
     <form className="grid gap-3 text-sm" onSubmit={save}>
       {entry?.recurrence && <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-ink-secondary">{occurrenceDay ? `本次发生于 ${occurrenceDay}，保存将更新整个系列。` : "保存将更新整个重复系列。"}</p>
-        {entry.kind === "todo" && occurrenceDay && <Button type="button" variant="secondary" disabled={busy}
+        {entry.kind === "todo" && occurrenceDay && <Button data-feature="CAL-06.03" type="button" variant="secondary" disabled={busy}
           onClick={() => void write({ op: "update", id: entry.id, expected_revision: revision,
             fields: { occurrence_completion: { date: occurrenceDay, done: !occurrenceDone } } })}>
           {occurrenceDone ? "撤销本次完成" : "完成本次"}
         </Button>}
       </div>}
-      <fieldset disabled={busy} className="grid min-w-0 gap-3">
+      <fieldset data-feature="CAL-06.02" disabled={busy} className="grid min-w-0 gap-3">
         <label className="grid gap-1">名称<Input value={title} onChange={event => setTitle(event.target.value)} required /></label>
         <div className="grid grid-cols-2 gap-3">
-          <div className="grid min-w-0 gap-1">类型<Select aria-label="类型" value={kind} disabled={!!entry} onChange={event => setKind(event.target.value === "todo" ? "todo" : "event")}>
+          <div data-feature="CAL-06.04" className="grid min-w-0 gap-1">类型<Select aria-label="类型" value={kind} disabled={!!entry} onChange={event => setKind(event.target.value === "todo" ? "todo" : "event")}>
             <option value="event">活动</option><option value="todo">待办</option>
           </Select></div>
-          <div className="grid min-w-0 gap-1">分类<Select aria-label="分类" value={category} onChange={event => setCategory(event.target.value)}>
+          <div data-feature="CAL-06.04" className="grid min-w-0 gap-1">分类<Select aria-label="分类" value={category} onChange={event => setCategory(event.target.value)}>
             <option value="">未分类</option>
             {categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
             {category && !categories.some(item => item.id === category) && <option value={category}>原分类已移除</option>}
@@ -245,7 +245,7 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
           </div>}
           {!recurring && <Checkbox label="已完成" checked={done} onChange={setDone} disabled={busy} />}
         </>}
-        <div className="grid gap-1">重复<Select aria-label="重复" value={frequency} disabled={busy} onChange={event => {
+        <div data-feature="CAL-06.03" className="grid gap-1">重复<Select aria-label="重复" value={frequency} disabled={busy} onChange={event => {
           const { value } = event.target;
           if (value === "none" || value === "daily" || value === "weekly" || value === "monthly") setFrequency(value);
         }}>
@@ -263,7 +263,7 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
           <Input type="date" value={until} onChange={event => setUntil(event.target.value)} />
         </label>}
         <label className="grid gap-1">备注<Textarea rows={2} value={notes} onChange={event => setNotes(event.target.value)} /></label>
-        <div className="grid min-w-0 gap-1">
+        <div data-feature="CAL-06.04" className="grid min-w-0 gap-1">
           <div className="flex items-center justify-between gap-2">
             <span>关联行动卡</span>
             {!cardId && !linkedId && <Button type="button" variant="secondary" size="sm" disabled={busy || !entry || !title.trim()} onClick={() => void makeCard()}>
@@ -290,9 +290,9 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
       </fieldset>
       {error && <Notice error>{error}</Notice>}
       <div className="flex justify-end gap-2">
-        {entry && <Button className="mr-auto text-danger" variant="ghost" disabled={busy} onClick={() => { setError(""); setConfirmDelete(true); }}>删除</Button>}
+        {entry && <Button data-feature="CAL-06.05" className="mr-auto text-danger" variant="ghost" disabled={busy} onClick={() => { setError(""); setConfirmDelete(true); }}>删除</Button>}
         <Button variant="secondary" disabled={busy} onClick={close}>取消</Button>
-        <Button type="submit" disabled={busy || !title.trim()}>{busy ? "正在保存…" : "保存"}</Button>
+        <Button data-feature="CAL-06.02" type="submit" disabled={busy || !title.trim()}>{busy ? "正在保存…" : "保存"}</Button>
       </div>
     </form>
   </Dialog>;

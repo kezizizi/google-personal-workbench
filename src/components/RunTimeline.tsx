@@ -103,9 +103,9 @@ export function RunTimeline({ run, events, reload, openRun }: {
       {run.role === "lead" && <Badge tone="info">主导 · {(run.team || []).join("、")}</Badge>}
       {run.role === "assignment" && <Badge tone="info">分工</Badge>}
       <span className="flex-1" />
-      {(run.state === "running" || run.state === "queued") && <Button size="sm" variant="secondary" disabled={action.busy}
+      {(run.state === "running" || run.state === "queued") && <Button data-feature="DISPATCH-05.04" size="sm" variant="secondary" disabled={action.busy}
         onClick={() => action.run(async () => { await api.interruptRun(run.id); await reload(); })}><Square className="size-4" />{run.state === "queued" ? "取消排队" : "中断"}</Button>}
-      {canResume && <Button size="sm" variant="secondary" disabled={action.busy}
+      {canResume && <Button data-feature="DISPATCH-05.04" size="sm" variant="secondary" disabled={action.busy}
         onClick={() => action.run(async () => { await api.resumeRun(run.id); await reload(); })}>
         {run.state === "interrupted" ? <Play className="size-4" /> : <RotateCcw className="size-4" />}
         {run.state === "interrupted" ? (run.restart_interrupted ? "恢复会话" : "继续") : "再来一轮"}</Button>}
@@ -113,18 +113,18 @@ export function RunTimeline({ run, events, reload, openRun }: {
     {run.role === "assignment" && <div className="grid gap-1 rounded-md bg-muted p-2 text-sm">
       <p className="text-xs font-semibold text-muted-foreground">分工指令（同一派单，由主导助手启动）</p>
       <Text>{run.instruction}</Text>
-      {run.parent_run_id && openRun && <Button size="sm" variant="ghost" className="justify-self-start" onClick={() => openRun(run.parent_run_id!)}>回到主导助手的时间线</Button>}
+      {run.parent_run_id && openRun && <Button data-feature="DISPATCH-05.05" size="sm" variant="ghost" className="justify-self-start" onClick={() => openRun(run.parent_run_id!)}>回到主导助手的时间线</Button>}
     </div>}
     <p className="min-w-0 truncate text-xs text-muted-foreground" title={run.workspace_dir}>{run.workspace_dir}</p>
     <p className="break-all text-xs text-ink-muted">派单编号 {run.dispatch_id || run.id}</p>
     {run.error && run.state !== "running" && <Notice error>{run.error}</Notice>}
     {action.error && <Notice error>{action.error}</Notice>}
-    <ol aria-label="事件时间线" className="max-h-scroll min-w-0 divide-y divide-border overflow-auto">
+    <ol data-feature="DISPATCH-05.05" aria-label="事件时间线" className="max-h-scroll min-w-0 divide-y divide-border overflow-auto">
       {events.map(event => <EventRow key={event.seq} event={event} openRun={openRun} />)}
       {!events.length && <li className="py-2 text-sm text-muted-foreground">等待助手的第一条事件…</li>}
       <li ref={end} aria-hidden />
     </ol>
-    <form className="grid gap-2" onSubmit={event => { event.preventDefault(); void send(); }}>
+    <form data-feature="DISPATCH-05.06" className="grid gap-2" onSubmit={event => { event.preventDefault(); void send(); }}>
       {run.awaiting_answer && <p className="text-sm text-attention">助手在等你回答，回答后它会继续。</p>}
       {run.pending_count > 0 && <p className="text-xs text-muted-foreground">有 {run.pending_count} 句话在排队，当前一轮结束后送达。</p>}
       <Textarea rows={2} aria-label="追加一句话" value={draft} onChange={event => setDraft(event.target.value)}

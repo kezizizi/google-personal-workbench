@@ -259,7 +259,7 @@ export function Dispatch({ card, categoryName = "", graph, selected, agents, bef
   return <section id="dispatch-panel" className="grid scroll-m-3 gap-3 rounded-lg bg-secondary p-4" aria-label="派单工作区">
     <div className="flex flex-wrap items-center gap-2">
       <Badge tone="success">{selected.length ? `已选 ${selected.length} 步${scope.length === 1 ? ` · ${scope[0]}` : ""}` : "整卡派单"}</Badge>
-      <details className="relative" ref={recipientPicker}>
+      <details className="relative" ref={recipientPicker} data-feature="DISPATCH-01.01">
         <summary className="cursor-pointer rounded-md bg-card px-3 py-2 text-sm">
           {recipients.length ? `已选 ${recipients.length} 位助手` : "选择执行助手"}
         </summary>
@@ -272,20 +272,20 @@ export function Dispatch({ card, categoryName = "", graph, selected, agents, bef
             })} />)}
         </div>
       </details>
-      <Select aria-label="派单通道" value={channel} disabled={busy} onChange={event => update({ channel: event.target.value as DispatchDraft["channel"] })}>
+      <Select data-feature="DISPATCH-01.02" aria-label="派单通道" value={channel} disabled={busy} onChange={event => update({ channel: event.target.value as DispatchDraft["channel"] })}>
         <option value="local_cli">内置执行器</option><option value="orca">发送到 Orca</option>
       </Select>
       <Tooltip label={multi ? "开启后主导助手先给出计划，你确认后它才会启动分工" : "开启后助手先输出执行计划，待你确认后再改代码或文件"}>
-        <span className="text-xs text-ink-secondary"><Switch checked={planPreference} disabled={action.busy} onCheckedChange={checked => update({ planPreference: checked })} label="先出方案" /></span>
+        <span data-feature="DISPATCH-01.05" className="text-xs text-ink-secondary"><Switch checked={planPreference} disabled={action.busy} onCheckedChange={checked => update({ planPreference: checked })} label="先出方案" /></span>
       </Tooltip>
       {!orca && <Tooltip label="开启后在目录旁建一个隔离的 Git 工作区运行，不与其他派单抢同一目录；产物需自行合并回来">
-        <span className="text-xs text-ink-secondary"><Switch checked={isolate} disabled={action.busy} onCheckedChange={checked => update({ isolate: checked })} label="隔离工作区" /></span>
+        <span data-feature="DISPATCH-01.05" className="text-xs text-ink-secondary"><Switch checked={isolate} disabled={action.busy} onCheckedChange={checked => update({ isolate: checked })} label="隔离工作区" /></span>
       </Tooltip>}
       <Tooltip label="开启后调用已配置的大模型润色派单指令，关闭则使用本地模板">
-        <span className="text-xs text-ink-secondary"><Switch checked={online} disabled={action.busy} onCheckedChange={checked => update({ onlinePreference: checked })} label="使用内置助手生成" /></span>
+        <span data-feature="DISPATCH-01.05" className="text-xs text-ink-secondary"><Switch checked={online} disabled={action.busy} onCheckedChange={checked => update({ onlinePreference: checked })} label="使用内置助手生成" /></span>
       </Tooltip>
     </div>
-    {orca && <div className="flex flex-wrap items-center gap-2">
+    {orca && <div data-feature="DISPATCH-01.02" className="flex flex-wrap items-center gap-2">
       <Select aria-label="Orca 工作区" value={orcaWorkspace?.selector || ""} disabled={busy || !orcaOptions}
         onChange={event => update({ orcaWorktree: event.target.value })}>
         {(!cardWorkspace || !orcaOptions) && <option value="" disabled={!orcaOptions || !cardDirectory}>
@@ -310,7 +310,7 @@ export function Dispatch({ card, categoryName = "", graph, selected, agents, bef
         onChange={checked => update({ orcaFocus: checked })} />
     </div>}
     {orca && orcaError && <Notice error>{orcaError}</Notice>}
-    {modelTargets.length > 0 && <ul className="grid gap-1.5 text-sm">
+    {modelTargets.length > 0 && <ul data-feature="DISPATCH-01.03" className="grid gap-1.5 text-sm">
       {modelTargets.map(target => {
         const { model, effort, efforts, models, badModel, badEffort } = modelOptions(target);
         return <li key={target.id} className="grid gap-1">
@@ -336,7 +336,7 @@ export function Dispatch({ card, categoryName = "", graph, selected, agents, bef
         {hasAssistantStatus(target.name) && <AssistantQuota status={statuses[target.name]} pending={statusLoading} />}
       </li>;})}
     </ul>}
-    {multi && <div className="grid gap-2 border-t border-strong pt-3">
+    {multi && <div data-feature="DISPATCH-01.04" className="grid gap-2 border-t border-strong pt-3">
       <label className="grid gap-1 text-sm">主导助手
         <Select aria-label="主导助手" value={leadAgent} disabled={busy} onChange={event => update({ lead: event.target.value })}>
           {targets.map(target => <option key={target.id}>{target.name}</option>)}
@@ -351,11 +351,11 @@ export function Dispatch({ card, categoryName = "", graph, selected, agents, bef
       <DispatchSkillField label="补充交付要求" placeholder="补充本步交付要求" skills={localSkills}
         value={objective} disabled={action.busy} onChange={objective => update({ objective })}
         onSkill={(value, name) => selectSkill("objective", value, name)} />
-      <Button variant="ghost" disabled={busy} onClick={() => void generate()}><Sparkles className="size-4" />
+      <Button data-feature="DISPATCH-02.02" variant="ghost" disabled={busy} onClick={() => void generate()}><Sparkles className="size-4" />
         {controller ? "生成中…" : prompt ? "重新生成" : "生成指令"}
       </Button>
-      {controller && <Button variant="secondary" onClick={() => cancelDispatchGeneration(card.id)}>取消生成</Button>}
-      <Button disabled={busy || leadMissing || missingBriefFields.length > 0 || (orca && (!orcaDirectory || !orcaOptions?.agents.includes(leadAgent)))} onClick={() => void send()}>
+      {controller && <Button data-feature="DISPATCH-02.02" variant="secondary" onClick={() => cancelDispatchGeneration(card.id)}>取消生成</Button>}
+      <Button data-feature="DISPATCH-03.01" disabled={busy || leadMissing || missingBriefFields.length > 0 || (orca && (!orcaDirectory || !orcaOptions?.agents.includes(leadAgent)))} onClick={() => void send()}>
         <Send className="size-4" />
         {channel === "local_cli" ? (action.operation === "session" ? "发送中…" : "发给助手")
           : (action.operation === "send" ? "发送中…" : "发送到 Orca")}
@@ -363,7 +363,7 @@ export function Dispatch({ card, categoryName = "", graph, selected, agents, bef
       {missingBriefFields.length > 0 && <span className="self-center text-xs text-ink-muted">缺{missingBriefFields.join("、")}</span>}
     </div>
     {(prompt || promptScope) && <>
-      <div className="grid gap-2 rounded-md border border-hairline bg-card p-3">
+      <div data-feature="DISPATCH-02.03" className="grid gap-2 rounded-md border border-hairline bg-card p-3">
         {missingBriefFields.length > 0 && <p className="text-xs text-ink-muted">请填写目标和完成标准</p>}
         <label className="grid gap-1 text-sm">目标
           <Input value={draftGoal} disabled={busy} placeholder="一句话说明要达成什么"
@@ -380,14 +380,14 @@ export function Dispatch({ card, categoryName = "", graph, selected, agents, bef
             }} />
         </label>
       </div>
-      <DispatchSkillField label="派单提示词" multiline skills={localSkills} value={prompt} disabled={busy}
-        onChange={prompt => update({ prompt })} onSkill={(value, name) => selectSkill("prompt", value, name)} />
+      <div data-feature="DISPATCH-02.03"><DispatchSkillField label="派单提示词" multiline skills={localSkills} value={prompt} disabled={busy}
+        onChange={prompt => update({ prompt })} onSkill={(value, name) => selectSkill("prompt", value, name)} /></div>
       <p className="text-xs text-ink-secondary">{promptMeta ? `${promptMeta} · ` : ""}
         {channel === "local_cli" ? "确认或修改指令后，点击「发给助手」。"
           : "确认或修改指令后，点击「发送到 Orca」。"}
       </p>
     </>}
-    {!!manualSkills.length && <div className="flex flex-wrap gap-1" aria-label="已手选 Skills">
+    {!!manualSkills.length && <div data-feature="DISPATCH-02.01" className="flex flex-wrap gap-1" aria-label="已手选 Skills">
       {manualSkills.map(name => <Button key={name} size="sm" variant="secondary" aria-label={`取消关联 ${name}`} disabled={busy}
         onClick={() => update({ manualSkills: manualSkills.filter(skill => skill !== name),
           matchedSkills: draft.matchedSkills.filter(skill => skill !== name) })}>{name} ×</Button>)}

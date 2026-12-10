@@ -63,7 +63,7 @@ export function NewCardForm({ categories, initial, done }: { categories: Categor
   const [status, setStatus] = useState("pending");
   const [goal, setGoal] = useState("");
   const [key] = useState(() => "TASK-" + crypto.randomUUID());
-  return <form className="grid gap-3" onSubmit={event => {
+  return <form className="grid gap-3" data-feature="BOARD-03.02" onSubmit={event => {
     event.preventDefault();
     void action.run(async () => {
       const result = await api.saveProject({
@@ -96,7 +96,7 @@ export function CategoryForm({ categories, done }: { categories: Category[]; don
   const [icon, setIcon] = useState("leaf");
   const [color, setColor] = useState("sage");
   const [removing, setRemoving] = useState(false);
-  return <form className="grid gap-3" onSubmit={event => {
+  return <form className="grid gap-3" data-feature="BOARD-04.01" onSubmit={event => {
     event.preventDefault();
     void action.run(async () => {
       await api.saveCategory({ action: selected ? "rename" : "create", id: selected || undefined, name: name.trim(), icon, color });
@@ -144,7 +144,7 @@ export function CategoryForm({ categories, done }: { categories: Category[]; don
     </Field>
     {action.error && <Notice error>{action.error}</Notice>}
     <div className="flex justify-end gap-2">
-      {selected && <Button variant="ghost" disabled={action.busy} onClick={() => setRemoving(true)}>删除分类</Button>}
+      {selected && <Button data-feature="BOARD-04.02" variant="ghost" disabled={action.busy} onClick={() => setRemoving(true)}>删除分类</Button>}
       <Button type="submit" disabled={action.busy || !name.trim()}>{action.busy ? "保存中…" : selected ? "保存分类" : "添加分类"}</Button>
     </div>
     {removing && <CategoryDeleteDialog category={categories.find(item => item.id === selected) || { id: selected, name }}
@@ -177,7 +177,7 @@ function ScheduleForm({ categories, timeZone, done }: {
     toast("日程已创建");
     await done();
   });
-  return <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void submit(); }}>
+  return <form className="grid gap-3" data-feature="BOARD-03.03" onSubmit={event => { event.preventDefault(); void submit(); }}>
     <Field label="事项名称"><Input autoFocus required value={name} placeholder="输入日程或待办名称" onChange={event => setName(event.target.value)} /></Field>
     <div className="grid gap-2 sm:grid-cols-2">
       <Field label="类型"><Select value={kind} onChange={event => { setKind(event.target.value as "event" | "task"); setStart(""); setEnd(""); }}>

@@ -221,16 +221,16 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
         <p className="flex items-center gap-2 text-xs font-medium tabular-nums text-accent-foreground"><GitBranch className="size-4" />
           {graph.nodes.length} 步 · {graph.edges.length} 条关系 · {saving ? "正在保存" : "行动步骤"}</p>
         <div className="flex flex-wrap gap-1">
-          <Button size="sm" variant="ghost" onClick={add}><Plus className="size-3" />新建步骤</Button>
-          <Button size="sm" variant="ghost" onClick={() => select(graph.nodes.filter(node => node.owner === "agent").map(node => node.id))}>选定助手步骤</Button>
-          <Button size="sm" variant="ghost" disabled={graph.nodes.length < 2} onClick={autoLayout}>自动排版</Button>
-          {selected.length > 0 && <Button size="sm" onClick={dispatch}>仅派发选定步骤</Button>}
+          <Button data-feature="CARD-04.01" size="sm" variant="ghost" onClick={add}><Plus className="size-3" />新建步骤</Button>
+          <Button data-feature="CARD-04.02" size="sm" variant="ghost" onClick={() => select(graph.nodes.filter(node => node.owner === "agent").map(node => node.id))}>选定助手步骤</Button>
+          <Button data-feature="CARD-04.03" size="sm" variant="ghost" disabled={graph.nodes.length < 2} onClick={autoLayout}>自动排版</Button>
+          {selected.length > 0 && <Button data-feature="CARD-04.04" size="sm" onClick={dispatch}>仅派发选定步骤</Button>}
         </div>
       </header>
       {linkFrom && <Notice>选择另一个步骤建立依赖关系，或直接从步骤边缘圆点拖到目标步骤。</Notice>}
       {!graph.nodes.length && <Notice>暂无步骤。</Notice>}
       {!!graph.nodes.length && <div ref={canvasWrapRef}><ScrollArea className="max-h-canvas rounded-md">
-        <div ref={canvasRef} className="flow-graph relative min-h-[340px] min-w-full select-none touch-pan-x" style={{ width, height }}
+        <div ref={canvasRef} data-feature="CARD-04.05" className="flow-graph relative min-h-[340px] min-w-full select-none touch-pan-x" style={{ width, height }}
           onPointerDown={event => {
             if (event.target !== event.currentTarget || event.button !== 0 || event.pointerType === "touch") return;
             event.preventDefault();
@@ -256,7 +256,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
             const { x, y } = displayPos(node);
             const { w, h } = nodeSize(node);
             const isEdgeHover = dragEdge?.hoverId === node.id;
-            return <button key={node.id} type="button" data-step-node={node.id} aria-pressed={selected.includes(node.id)}
+            return <button key={node.id} type="button" data-step-node={node.id} data-feature="CARD-04.05 CARD-04.06" aria-pressed={selected.includes(node.id)}
               className={cn("group absolute flex cursor-grab select-none flex-col items-start gap-1.5 rounded-md border border-hairline bg-card p-3 text-left transition-all hover:shadow-raised active:cursor-grabbing",
                 node.status === "done" && "opacity-50 hover:opacity-80",
                 selected.includes(node.id) && "ring-2 ring-ring",
@@ -297,16 +297,16 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
                 {node.blocker ? <Badge tone="danger">卡点</Badge> : node.status === "done" ? <Check className="size-3" /> : node.owner === "human" ? <UserRound className="size-3" /> : <Bot className="size-3" />}
               </span>
               <span className="line-clamp-4 w-full whitespace-normal break-words text-xs font-medium leading-relaxed">{node.text}</span>
-              <span data-port="top" title="拖到其他步骤完成连线"
+              <span data-port="top" data-feature="CARD-04.07" title="拖到其他步骤完成连线"
                 onPointerDown={e => startPortDrag(node.id, x + w / 2, y, e)}
                 className="absolute -top-1.5 left-1/2 z-20 size-3 -translate-x-1/2 cursor-crosshair rounded-full border border-primary bg-card opacity-0 transition-all group-hover:opacity-100 hover:scale-125 hover:bg-primary" />
-              <span data-port="right" title="拖到其他步骤完成连线"
+              <span data-port="right" data-feature="CARD-04.07" title="拖到其他步骤完成连线"
                 onPointerDown={e => startPortDrag(node.id, x + w, y + h / 2, e)}
                 className="absolute -right-1.5 top-1/2 z-20 size-3 -translate-y-1/2 cursor-crosshair rounded-full border border-primary bg-card opacity-0 transition-all group-hover:opacity-100 hover:scale-125 hover:bg-primary" />
-              <span data-port="bottom" title="拖到其他步骤完成连线"
+              <span data-port="bottom" data-feature="CARD-04.07" title="拖到其他步骤完成连线"
                 onPointerDown={e => startPortDrag(node.id, x + w / 2, y + h, e)}
                 className="absolute -bottom-1.5 left-1/2 z-20 size-3 -translate-x-1/2 cursor-crosshair rounded-full border border-primary bg-card opacity-0 transition-all group-hover:opacity-100 hover:scale-125 hover:bg-primary" />
-              <span data-port="left" title="拖到其他步骤完成连线"
+              <span data-port="left" data-feature="CARD-04.07" title="拖到其他步骤完成连线"
                 onPointerDown={e => startPortDrag(node.id, x, y + h / 2, e)}
                 className="absolute -left-1.5 top-1/2 z-20 size-3 -translate-y-1/2 cursor-crosshair rounded-full border border-primary bg-card opacity-0 transition-all group-hover:opacity-100 hover:scale-125 hover:bg-primary" />
             </button>;
@@ -322,7 +322,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
               const isSelected = selectedEdge === edge.id;
               const marker = `url(#${arrow})`;
               return <g key={edge.id}>
-                <path d={d} fill="none" stroke="transparent" strokeWidth="14" className="pointer-events-auto cursor-pointer"
+                <path d={d} fill="none" stroke="transparent" strokeWidth="14" data-feature="CARD-04.08" className="pointer-events-auto cursor-pointer"
                   onPointerDown={e => e.stopPropagation()}
                   onClick={e => { e.stopPropagation(); setSelectedEdge(edge.id); setActive(""); }} />
                 <path d={d}
@@ -348,7 +348,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
       if (!edge) return null;
       const fromText = graph.nodes.find(n => n.id === edge.from)?.text || "步骤";
       const toText = graph.nodes.find(n => n.id === edge.to)?.text || "步骤";
-      return <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-secondary p-3 text-xs">
+      return <div data-feature="CARD-04.08" className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-secondary p-3 text-xs">
         <span className="font-medium text-foreground">已选连线 · {fromText} → {toText}</span>
         <div className="flex items-center gap-1.5">
           <Button size="sm" variant="ghost" onClick={() => setSelectedEdge("")}>取消选择</Button>
@@ -356,7 +356,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
         </div>
       </div>;
     })()}
-    {step && <div className="flex flex-wrap items-center gap-2 rounded-md bg-secondary p-3">
+    {step && <div data-feature="CARD-04.09" className="flex flex-wrap items-center gap-2 rounded-md bg-secondary p-3">
       <span className="flex shrink-0 items-center gap-1 text-xs font-semibold text-accent-foreground"><Pencil className="size-4" />编辑步骤</span>
       <Textarea className="w-full basis-full [field-sizing:content]" rows={3} style={{ minHeight: "6rem" }}
         key={step.id + step.text} aria-label="步骤内容" defaultValue={step.text}
@@ -380,7 +380,7 @@ export function ActionGraph({ graph, agents, selected, select, save, saving, dis
       <Input className="min-w-28" key={step.id + step.blocker} defaultValue={step.blocker} aria-label="阻塞原因" placeholder="无卡点"
         onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
         onBlur={event => { if (event.target.value.trim() !== step.blocker) update({ blocker: event.target.value.trim() }); }} />
-      <Button size="sm" variant="ghost" aria-pressed={linkFrom === step.id} onClick={() => setLinkFrom(linkFrom === step.id ? "" : step.id)}>连线</Button>
+      <Button data-feature="CARD-04.07" size="sm" variant="ghost" aria-pressed={linkFrom === step.id} onClick={() => setLinkFrom(linkFrom === step.id ? "" : step.id)}>连线</Button>
       <Button size="icon" variant="ghost" aria-label="删除步骤" onClick={() => rm(step.id)}><Trash2 className="size-4" /></Button>
     </div>}
   </section>;

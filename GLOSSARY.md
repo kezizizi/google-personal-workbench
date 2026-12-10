@@ -343,3 +343,12 @@ _Avoid_: Feature flag service, backend UI toggle
 **Fixture Instance** (合成数据实例)
 
 An isolated local Workbench server (default port `19066`, `WORKBENCH_MODE=test` and `WORKBENCH_FIXTURE_MODE=1`) seeded with deterministic, privacy-clean synthetic data across every region and settings tab. It refuses to target `~/.personal-workbench` or any non-empty directory without a fixture marker, disables WeChat collection, and routes all model calls and endpoint probes through deterministic local mocks with zero external network requests.
+
+**Contract Marker** (契约标记)
+
+A `data-feature="<ID>"` HTML attribute placed on every primary entry control of an atomic feature listed in `docs/ux/FEATURES.md` (space-separated when one control serves multiple features). Contract browser tests locate elements via these markers or ARIA roles rather than DOM hierarchy or CSS class names.
+_Avoid_: `data-testid` for feature conservation, CSS class selectors
+
+**Feature Check** (功能核对脚本)
+
+The verification command (`scripts/check_features.py`) that parses `docs/ux/FEATURES.md` and approved deletions in `docs/ux/pages/*.md`, then verifies that every non-deleted feature ID in enabled pages has at least one `data-feature` marker in the built frontend bundle (`workbench/static/dist`).

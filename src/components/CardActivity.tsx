@@ -25,7 +25,7 @@ export function CardActivity({ cardId, revision }: { cardId: string; revision: n
     return () => controller.abort();
   }, [cardId, revision]);
 
-  return <section className="grid gap-2 rounded-md border border-hairline bg-secondary/80 p-4 text-sm" aria-label="卡片动态">
+  return <section className="grid gap-2 rounded-md border border-hairline bg-secondary/80 p-4 text-sm" aria-label="卡片动态" data-feature="CARD-06.02">
     <div className="flex items-center justify-between gap-2">
       <span className="font-semibold text-foreground">卡片动态</span>
       {entries && <span className="text-xs text-muted-foreground">共 {entries.length} 条</span>}

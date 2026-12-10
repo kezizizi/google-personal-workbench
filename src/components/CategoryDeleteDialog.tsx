@@ -38,7 +38,7 @@ export function CategoryDeleteDialog({ category, close, deleted }: { category: C
   };
 
   return <Dialog title="删除分类" onClose={close}>
-    <div className="grid gap-4" data-testid="category-delete-dialog">
+    <div className="grid gap-4" data-testid="category-delete-dialog" data-feature="BOARD-04.02 CAL-02.03">
       <p className="text-sm leading-relaxed">
         确定删除分类「{category.name}」？
         {usage ? `它现有 ${usage.cards} 张行动卡、${usage.entries} 条日程。` : error ? "" : "正在统计其下的卡片与日程…"}

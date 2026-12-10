@@ -19,7 +19,7 @@ export function CalendarMonth({ anchor, today, entries, lunar, zone, tints, open
   const weeks = monthWeeks(anchor);
   const { week } = calendarWeek(entries, weeks.flat(), zone);
   const cells = new Map(week.map(column => [column.day, column]));
-  return <div role="region" aria-label="每月日程网格" tabIndex={0}
+  return <div role="region" aria-label="每月日程网格" data-feature="CAL-04.01" tabIndex={0}
     className="min-w-0 overflow-auto rounded-lg border border-hairline bg-card focus-visible:ring-2 focus-visible:ring-ring">
     <div className="grid grid-cols-7 border-b border-hairline text-center text-xs text-ink-muted">
       {WEEKDAYS.map(name => <span key={name} className="py-2">{name}</span>)}

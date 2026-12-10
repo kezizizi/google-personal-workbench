@@ -57,9 +57,9 @@ export function DispatchDesk({ projects, cardId, runId, open, openCard }: {
   }
 
   return <section className="grid min-w-0 gap-4" aria-label="派单工作台">
-    {card && !archive && <Button className="justify-self-start" variant="secondary" size="sm" onClick={() => openCard(card.id, true)}>回行动卡派单<ArrowUpRight className="size-4" /></Button>}
+    {card && !archive && <Button data-feature="DISPATCH-05.01" className="justify-self-start" variant="secondary" size="sm" onClick={() => openCard(card.id, true)}>回行动卡派单<ArrowUpRight className="size-4" /></Button>}
     <div className="grid min-w-0 items-start gap-4 lg:grid-cols-desk">
-      <aside className="flex min-w-0 flex-col rounded-md border border-strong bg-card lg:min-h-scroll" aria-label="工作区列表">
+      <aside data-feature="DISPATCH-05.02" className="flex min-w-0 flex-col rounded-md border border-strong bg-card lg:min-h-scroll" aria-label="工作区列表">
         <h2 className="px-3 pt-3 text-xs font-semibold text-muted-foreground">{archive ? "已归档工作区" : "工作区"}</h2>
         <div className="grid max-h-64 min-w-0 content-start gap-1 overflow-auto p-2 lg:max-h-scroll">
           {visible.map(item => {
@@ -93,7 +93,7 @@ export function DispatchDesk({ projects, cardId, runId, open, openCard }: {
           {!visible.length && <p className="p-2 text-sm text-muted-foreground">{archive ? "暂无已归档工作区" : "暂无工作区"}</p>}
         </div>
         <footer className="mt-auto border-t border-strong p-2">
-          <Button variant="ghost" size="sm" aria-pressed={archive} onClick={toggleArchive}>
+          <Button data-feature="DISPATCH-05.03" variant="ghost" size="sm" aria-pressed={archive} onClick={toggleArchive}>
             <Archive className="size-4" />{archive ? "返回工作区" : "已归档工作区"}
           </Button>
         </footer>

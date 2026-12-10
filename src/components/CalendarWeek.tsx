@@ -215,12 +215,12 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="section-title tabular-nums">{title}</h2>
       <div className="flex flex-wrap items-center gap-2">
-        <div role="group" aria-label="日历视图" className="flex items-center gap-1">
+        <div role="group" aria-label="日历视图" data-feature="CAL-01.01" className="flex items-center gap-1">
           {VIEWS.map(item => <Button key={item.value} variant="ghost" size="sm" aria-label={item.name} aria-pressed={view === item.value}
             className={cn("border", view === item.value ? "border-transparent bg-fill font-semibold" : "border-hairline bg-card text-ink-secondary")}
             onClick={() => setView(item.value)}>{item.label}</Button>)}
         </div>
-        <div className="flex items-center gap-1">
+        <div data-feature="CAL-01.02" className="flex items-center gap-1">
           <Button variant="secondary" size="sm" onClick={() => { setSelected(""); if (todayHeader.current) positionGrid(); }}>今天</Button>
           <Button variant="ghost" size="icon" aria-label={`上一${current.step}`} onClick={() => step(-1)}><ChevronLeft aria-hidden="true" className="size-4" /></Button>
           <Button variant="ghost" size="icon" aria-label={`下一${current.step}`} onClick={() => step(1)}><ChevronRight aria-hidden="true" className="size-4" /></Button>
@@ -228,7 +228,7 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
       </div>
     </div>
     {error && <div className="flex flex-wrap items-center gap-2"><Notice error>{error}</Notice>
-      <Button variant="secondary" size="sm" onClick={() => setReload(value => value + 1)}>重试</Button>
+      <Button data-feature="CAL-01.02" variant="secondary" size="sm" onClick={() => setReload(value => value + 1)}>重试</Button>
     </div>}
     {hint && <Notice>{hint}</Notice>}
     {!entries && !error && <Notice>正在读取日程…</Notice>}
@@ -241,25 +241,25 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
             scroller={scroller} timeline={timeline} todayHeader={todayHeader} open={open}
             create={(start, end) => { setHint(""); setDraft({ start, end }); }}
             change={(entry, start, end) => void reschedule(entry, start, end)} notify={setHint} />}
-        {!!overdue.length && <div className="surface-panel grid gap-1" aria-label="逾期的待办">
+        {!!overdue.length && <div data-feature="CAL-05.01" className="surface-panel grid gap-1" aria-label="逾期的待办">
           <h3 className="text-sm font-semibold">逾期的待办</h3>
           {overdue.map(({ entry, overdueDays }) => <EntryButton key={entry.id} entry={entry} tint={tints.get(entry.category)} open={open}>
             <span className="ml-auto shrink-0 text-xs tabular-nums text-danger">逾期 {overdueDays} 天</span>
           </EntryButton>)}
         </div>}
-        {!!undated.length && <div className="surface-panel grid gap-1" aria-label="无截止日期的待办">
+        {!!undated.length && <div data-feature="CAL-05.01" className="surface-panel grid gap-1" aria-label="无截止日期的待办">
           <h3 className="text-sm font-semibold">无截止日期的待办</h3>
           {undated.map(entry => <EntryButton key={entry.id} entry={entry} tint={tints.get(entry.category)} open={open} />)}
         </div>}
       </div>
       <aside className="grid min-w-0 gap-4 lg:col-start-1 lg:row-start-1" aria-label="日历导航">
         <CalendarMini anchor={anchor} today={today} view={view} pick={day => pickDay(day)} />
-        <div role="group" aria-label="日历分类" className="flex flex-wrap gap-x-4 gap-y-2 text-sm text-ink-secondary lg:grid">
+        <div role="group" aria-label="日历分类" data-feature="CAL-02.02" className="flex flex-wrap gap-x-4 gap-y-2 text-sm text-ink-secondary lg:grid">
           {calendars.map(category => <div key={category.id} className="flex items-center gap-1.5">
             <CalendarDot tint={tints.get(category.id)} />
             <Checkbox label={category.name} checked={!hidden.includes(category.id)}
               onChange={checked => setHidden(list => checked ? list.filter(id => id !== category.id) : [...list, category.id])} />
-            {category.id && <Button variant="ghost" size="icon" className="ml-auto size-6 text-ink-muted" aria-label={`删除分类 ${category.name}`}
+            {category.id && <Button data-feature="CAL-02.03" variant="ghost" size="icon" className="ml-auto size-6 text-ink-muted" aria-label={`删除分类 ${category.name}`}
               onClick={() => setDeleting(category)}><Trash2 aria-hidden="true" className="size-3.5" /></Button>}
           </div>)}
         </div>
