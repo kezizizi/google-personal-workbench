@@ -10,6 +10,7 @@ GET /api/dispatch/status
 GET /api/endpoint-profiles
 GET /api/events/stream
 GET /api/health
+GET /api/identity-profile
 GET /api/inbox
 GET /api/llm/chat/history
 GET /api/memory
@@ -47,6 +48,7 @@ POST /api/dispatch/orca/answer
 POST /api/dispatch/orca/end
 POST /api/dispatch/send
 POST /api/endpoint-profiles
+POST /api/identity-profile
 POST /api/inbox/candidates
 POST /api/inbox/preferences
 POST /api/inbox/proposals

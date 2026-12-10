@@ -7,11 +7,12 @@ import { Field, Notice, useAction } from "./shared";
 
 /** 三态：每一条会话只有一个动作，界面不再出现"看起来正常其实被排除"。 */
 const ACTIONS = [
-  { value: "collect", label: "采集" },
+  { value: "collect", label: "采集并分析" },
   { value: "archive_only", label: "仅归档" },
   { value: "exclude", label: "不采集" },
 ] as const;
 const MATCHES = [
+  { value: "kind", label: "群聊 / 私聊" },
   { value: "keyword", label: "关键词" },
   { value: "name", label: "群名 / 会话名" },
   { value: "id", label: "会话 ID" },
@@ -70,10 +71,7 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
   });
 
   const setSessionAction = (row: WechatSessionRow, value: string) => {
-    const next = { ...sessionRules };
-    // 默认就是采集，重新选「采集」不该留下一条多余的例外。
-    if (value === "collect" && row.source === "default" && row.kind !== undefined) delete next[row.id];
-    else next[row.id] = value;
+    const next = { ...sessionRules, [row.id]: value };
     setSessionRules(next);
     setRows(current => (current ?? []).map(item => item.id === row.id
       ? { ...item, action: value as WechatSessionRow["action"], reason: "手动设定", source: "session" } : item));
@@ -91,7 +89,6 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
   const updateRule = (index: number, patch: Partial<WechatRule>) => {
     const next = rules.map((rule, position) => position === index ? { ...rule, ...patch } : rule);
     setRules(next);
-    void save({ rules: next });
   };
   const idRules = rules.filter(rule => rule.match === "id").length;
 
@@ -100,7 +97,7 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
       <h3 className="text-sm font-medium">会话规则</h3>
       {rows && <Badge tone="neutral">本轮将采集 {collected.length} 个会话（{collectedGroups} 群 · {collected.length - collectedGroups} 私聊）</Badge>}
     </div>
-    <p className="text-xs text-ink-secondary">每条会话只有三种状态：采集、仅归档、不采集。默认全部采集，你只需要管例外——不想要哪个群就设「不采集」，想留档但不进分析与简报就设「仅归档」。</p>
+    <p className="text-xs text-ink-secondary">未匹配规则的新会话会先保存在本机，并出现在收件箱等你确认。</p>
 
     <div className="flex flex-wrap items-center gap-4">
       <Switch checked={groups} disabled={action.busy} label="包含群聊"
@@ -123,10 +120,9 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
         <Button size="sm" variant="secondary" onClick={() => {
           const next = [...rules, { match: "keyword" as const, value: "新规则", scope: "group" as const, action: "exclude" as const }];
           setRules(next);
-          void save({ rules: next });
         }}><Plus className="size-3" />新增规则</Button>
       </div>
-      {!rules.length && <p className="text-xs text-ink-secondary">还没有规则。默认全部采集，规则只用来做例外。</p>}
+      {!rules.length && <p className="text-xs text-ink-secondary">还没有规则。你可以为整类会话设置采集方式。</p>}
       <div className="grid max-h-64 gap-1 overflow-auto">
         {rules.map((rule, index) => <div key={index} className="grid items-center gap-1.5 sm:grid-cols-[7rem_7rem_1fr_auto]">
           <Select aria-label="匹配方式" value={rule.match} onChange={event => updateRule(index, { match: event.target.value as WechatRule["match"] })}>
@@ -135,9 +131,9 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
           <Select aria-label="作用范围" value={rule.scope} onChange={event => updateRule(index, { scope: event.target.value as WechatRule["scope"] })}>
             {SCOPES.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </Select>
-          <Input aria-label="匹配内容" value={rule.value}
+          {rule.match === "kind" ? <span /> : <Input aria-label="匹配内容" value={rule.value}
             onChange={event => setRules(current => current.map((row, position) => position === index ? { ...row, value: event.target.value } : row))}
-            onBlur={event => updateRule(index, { value: event.target.value })} />
+            onBlur={event => updateRule(index, { value: event.target.value })} />}
           <div className="flex items-center gap-1">
             <Select aria-label="状态" value={rule.action} onChange={event => updateRule(index, { action: event.target.value as WechatRule["action"] })}>
               {ACTIONS.map(option => <option key={option.value} value={option.value}>{actionLabel(option.value)}</option>)}
@@ -145,7 +141,6 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
             <Button size="icon" variant="ghost" aria-label="删除规则" onClick={() => {
               const next = rules.filter((_, position) => position !== index);
               setRules(next);
-              void save({ rules: next });
             }}><Trash2 className="size-3.5" /></Button>
           </div>
         </div>)}
@@ -174,7 +169,7 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
             <div className="truncate text-xs text-ink-secondary">{row.reason}</div>
           </div>
           <Select aria-label={`${row.name}的采集状态`} value={row.action}
-            onChange={event => setSessionAction(row, event.target.value)}>
+            disabled={action.busy} onChange={event => setSessionAction(row, event.target.value)}>
             {ACTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </Select>
         </div>)}

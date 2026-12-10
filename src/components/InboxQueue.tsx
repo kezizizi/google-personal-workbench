@@ -50,12 +50,13 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [receipt, setReceipt] = useState(message || "");
   const [agentNames, setAgentNames] = useState<string[]>([]);
-  const load = useAction();
+  const [loadError, setLoadError] = useState("");
   const action = useAction();
   useEffect(() => { api.setup().then(setup => setAgentNames(Object.keys(setup.assistants_catalog || {}))).catch(() => undefined); }, []);
 
   const reload = useCallback(async (signal?: AbortSignal) => {
     const response = await api.inbox(state, type, signal);
+    if (signal?.aborted) return;
     setTypes(response.types);
     setItems(response.items);
     setSelected(current => current.filter(id => response.items.some(item => item.id === id)));
@@ -63,7 +64,10 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
 
   useEffect(() => {
     const controller = new AbortController();
-    void load.run(() => reload(controller.signal));
+    setLoadError("");
+    void reload(controller.signal).catch(error => {
+      if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "无法读取收件箱");
+    });
     return () => controller.abort();
   }, [reload]);
   useEffect(() => { if (message) setReceipt(message); }, [message]);
@@ -174,10 +178,10 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
       </>}
     </div>}
     {receipt && <Notice>{receipt}</Notice>}
-    {(load.error || action.error) && <Notice error>{load.error || action.error}</Notice>}
+    {(loadError || action.error) && <Notice error>{loadError || action.error}</Notice>}
     {items && !items.length && <Notice>{state === "pending" ? "收件箱里没有待处理的条目。" : "暂无处理记录。"}</Notice>}
-    {!items && !load.error && <Notice>正在读取收件箱…</Notice>}
-    {items?.map(item => <article key={item.id} aria-label={item.title || "未命名条目"} className="grid gap-2 rounded-md border border-hairline bg-secondary/55 p-3">
+    {!items && !loadError && <Notice>正在读取收件箱…</Notice>}
+    {items?.map(item => <article key={`${item.type}:${item.id}`} aria-label={item.title || "未命名条目"} className="grid gap-2 rounded-md border border-hairline bg-secondary/55 p-3">
       {item.type === "review" ? <section className="flex flex-wrap items-center justify-between gap-2" aria-label="派单回顾">
         <div className="grid gap-0.5">
           <span className="font-semibold">{item.title}</span>
@@ -190,7 +194,19 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
         answer={(command, edit) => void answerPreference(command, item as PreferenceItem, edit)} />
       : item.type === "proposal" ? <ProposalCard proposal={item.proposal as AssistantProposal} busy={action.busy} error={errors[item.id]}
         apply={args => void answerProposal("apply", item, args)} dismiss={() => void answerProposal("dismiss", item)} />
-      : item.type === "verification" ? <Verifying item={item} cards={overview?.projects || []} busy={action.busy} error={errors[item.id]}
+      : item.type === "collection_scope" ? <>
+        <p className="break-words text-sm font-semibold">{item.title}</p>
+        <p className="text-xs text-ink-muted">{item.kind === "group" ? "群聊" : "私聊"} · 已保存在本机，等待确认采集范围</p>
+        <div className="flex flex-wrap gap-2">
+          {([["archive_only", "保留仅归档"], ["collect", "今后采集并分析"], ["exclude", "今后不采集"]] as const).map(([value, label]) =>
+            <Button key={value} size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
+              await api.saveMessages({ scope_decision: { id: item.id, action: value } });
+              setReceipt(`已保存「${item.title}」的采集设置`);
+              await reload();
+              await refresh();
+            })}>{label}</Button>)}
+        </div>
+      </> : item.type === "verification" ? <Verifying item={item} cards={overview?.projects || []} busy={action.busy} error={errors[item.id]}
         returning={returning === item.id} reason={reasons[item.id] || ""}
         setReason={value => setReasons(current => ({ ...current, [item.id]: value }))}
         toggleReturning={() => setReturning(current => current === item.id ? "" : item.id)}

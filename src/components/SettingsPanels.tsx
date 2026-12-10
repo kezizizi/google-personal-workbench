@@ -4,6 +4,7 @@ import { CheckCircle2, CircleAlert, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Setup } from "@/lib/model";
 import { MemoryPanel } from "./AssistantPanels";
+import { IdentityProfilePanel } from "./IdentityProfile";
 import { Badge, Button, Select, Separator, Switch, TimePicker, Tabs, useToast } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 import { WechatSessionRules } from "./WechatSessionRules";
@@ -36,7 +37,7 @@ function GoogleCredentialSettings({ present, refresh }: { present: boolean; refr
 }
 
 const tabs = [{ value: "messages", label: "消息来源" }, { value: "models", label: "模型" }, { value: "ai", label: "AI 与分工" }, { value: "preferences", label: "派单偏好" },
-  { value: "tools", label: "本机工具与技能" }, { value: "memory", label: "个人记忆" },
+  { value: "tools", label: "本机工具与技能" }, { value: "identity", label: "身份档案" }, { value: "memory", label: "个人记忆" },
   { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }];
 
 type InstalledTool = { label?: string; command?: string; path?: string };
@@ -175,11 +176,12 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
   return <Tabs items={tabs} value={tab} onChange={value => { setTab(value); setReport(undefined); setMessage(""); }}>
     <div className="grid gap-3">
       {(action.error || message) && <Notice error={!!action.error}>{action.error || message}</Notice>}
+      {tab === "identity" && <IdentityProfilePanel />}
       {tab === "memory" && <MemoryPanel />}
       {tab === "models" && <ModelSettings setup={setup} refresh={refresh} />}
       {tab === "messages" && <>
         <Switch checked={wechat} onCheckedChange={setWechat} label="启用微信采集" />
-        <p className="pl-12 text-xs leading-relaxed text-muted-foreground">微信采集后会自动分析，识别结果进入收件箱候选，由你确认后才写入卡片或日程。</p>
+        <p className="pl-12 text-xs leading-relaxed text-muted-foreground">采集后，只有允许分析的会话才会发送给后台模型。识别到的事项会进入收件箱。</p>
         <WechatSessionRules setup={setup} refresh={refresh} />
         <Field label="采集调度方式"><Select value={scheduleMode} onChange={event => setScheduleMode(event.target.value)} disabled={!wechat}>
           <option value="manual">仅手动触发</option>
@@ -205,6 +207,9 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
             </div>)}
           </div>
         </div>}
+        {wechat && scheduleMode !== "manual" && <p className="text-xs text-ink-muted">
+          定时采集会发送规则允许分析的会话消息。服务商与模型 · {setup?.background_model_label || "未配置"}
+        </p>}
         <div className="flex flex-wrap gap-2"><Button disabled={action.busy} onClick={() => void saveSetting(api.saveMessages, {
           wechat,
           schedule_mode: scheduleMode,
@@ -250,6 +255,9 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
         <Field label="简报生成"><Select value={briefMode} onChange={event => setBriefMode(event.target.value)}><option value="daily">每日定时</option>
           <option value="wechat">微信采集后</option><option value="off">关闭定时生成</option></Select></Field>
         <Field label="每日生成时间"><TimePicker value={briefTime} onChange={setBriefTime} ariaLabel="每日生成时间" /></Field>
+        {briefMode !== "off" && <p className="text-xs text-ink-muted">
+          自动简报可使用近期归档中允许分析的微信消息。服务商与模型 · {setup?.background_model_label || "未配置"}
+        </p>}
         <Button className="justify-self-start" disabled={action.busy || !briefTime} onClick={() => void saveSetting(api.saveBriefSettings, { mode: briefMode, time: briefTime })}>保存简报设置</Button>
         <Separator />
         <UpdatePanel />

@@ -55,6 +55,9 @@ _Avoid_: Pending list, pending schedule, auto apply
 The user's confirmed description of themselves: the names and titles others use for them, their roles and organizations, and their role in particular conversations. Analysis uses it to decide whether a message asks the user to act.
 _Avoid_: User profile, persona
 
+**Identity Profile Draft** (身份档案草稿):
+An unconfirmed description of the user's identity, carried forward from the old free-form profile or prepared by the Built-in Assistant from information the user supplies. The user can revise or decline the draft. Only confirmed information forms the Identity Profile.
+
 **Matter** (事项):
 A real-world thing to do or follow that may be mentioned in several conversations over time. Analysis yields at most one Import Candidate per Matter.
 _Avoid_: Topic, thread, item
@@ -66,6 +69,9 @@ _Avoid_: Proposal, snippet
 **Collection Scope** (采集范围):
 The rules deciding which WeChat conversations are collected and analysed, archived only, or ignored, set by categories of conversations rather than one by one.
 _Avoid_: Blacklist, filters
+
+**New Conversation Review** (新会话待确认):
+An Inbox item for an archived conversation that Collection Scope does not cover. Confirming a rule or a conversation override decides how future messages are handled.
 
 **Import Candidate** (候选卡):
 A reviewable proposal in the Inbox to create a Calendar Entry, create an Action Card, or append progress to an existing Action Card. Nothing is applied until the user confirms it, and it may carry attachments (local file paths) that travel with it.

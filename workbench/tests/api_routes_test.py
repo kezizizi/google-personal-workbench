@@ -81,7 +81,7 @@ class ApiRoutes(unittest.TestCase):
             "/api/projects/upsert", "/api/categories/upsert",
             "/api/attachments/upload", "/api/attachments/link-local",
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
-            "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
+            "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh", "/api/identity-profile",
             "/api/migration/legacy", "/api/tools/call", "/api/dispatch/orca/end", "/api/dispatch/orca/answer", "/api/runs",
             "/api/llm/chat", "/api/wechat/analyze/start", "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals",
             "/api/inbox/preferences", "/api/dispatch-preferences",
@@ -89,7 +89,7 @@ class ApiRoutes(unittest.TestCase):
             *STORE_WRITES,
         }
         state_handlers = {
-            "/api/attachments/upload",
+            "/api/attachments/upload", "/api/identity-profile",
             "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
             "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete",
             "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals", "/api/inbox/preferences", "/api/dispatch-preferences",

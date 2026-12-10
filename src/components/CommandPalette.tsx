@@ -71,11 +71,14 @@ export function CommandPalette({ view, cardId, refresh }: { view: string; cardId
   return <div className="grid gap-3">
     <div className="flex items-center justify-between gap-2">
       <Badge tone={model ? "success" : "neutral"}>{model || "模型未配置"}</Badge>
+      {view === "settings" && <Button size="sm" variant="secondary" disabled={action.busy}
+        onClick={() => send("请帮我起草身份档案。先问我有哪些称呼、角色、单位和需要说明的会话，也可以请我贴上本人发过的消息供参考。")}>起草身份档案</Button>}
       <Button size="sm" variant="ghost" disabled={action.busy || !turns.length} onClick={() => void action.run(async () => {
         await api.clearChat(); setTurns([]); setFallback("");
       })}>清空对话</Button>
     </div>
     {fallback && <Notice>{fallback}</Notice>}
+    <p className="text-xs text-ink-muted">服务商与模型见上方。查询微信时，助手可使用采集规则允许分析的归档消息。</p>
     {(load.error || action.error) && <Notice error>{load.error || action.error}</Notice>}
     {cardId && <>
       <div className="flex flex-wrap gap-2" aria-label="派单副驾驶">
@@ -84,6 +87,8 @@ export function CommandPalette({ view, cardId, refresh }: { view: string; cardId
       </div>
       <DispatchCopilot cardId={cardId} refresh={refresh} />
     </>}
+    {!cardId && <Button size="sm" variant="secondary" className="justify-self-start" disabled={action.busy}
+      onClick={() => send("帮我设置微信采集范围。先问我各类会话里的角色和应如何处理，再给出一组规则供我确认。")}>设置微信采集范围</Button>}
     <ScrollArea className="grid max-h-scroll gap-3" aria-label="对话">
       {!turns.length && !thinking && <Notice>直接说想做的事，例如“下周三下午三点组会”。助手只会给出提议卡，由你决定是否应用。</Notice>}
       {turns.slice(-30).map((turn, index) => <article className="grid gap-2 rounded-md bg-secondary p-3" key={index}>

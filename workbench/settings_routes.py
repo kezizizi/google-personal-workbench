@@ -21,6 +21,8 @@ from config import (
 )
 from system_picker import open_in_explorer, pick_files_dialog, pick_folder_dialog
 from config_migration import migrate_legacy
+import identity_profile
+from workbench_tools import ToolError
 from onboarding import (
     detect_agents,
     install_skill,
@@ -36,6 +38,25 @@ class SettingsRoutes:
 
     def handle_setup_status(self) -> None:
         self.send_json(200, onboarding_status())
+
+    def handle_identity_profile_get(self) -> None:
+        try:
+            state = identity_profile.read()
+        except (OSError, ValueError):
+            LOGGER.exception("Unable to read identity profile")
+            self.send_json(500, {"error": "暂时无法读取身份档案"})
+        else:
+            self.send_json(200, state)
+
+    def handle_identity_profile_save(self, body) -> None:
+        try:
+            state = identity_profile.save(body.get("profile"), body.get("expected_revision"))
+        except identity_profile.ProfileConflict as exc:
+            self.send_json(409, {"error": str(exc), "code": "revision_conflict"})
+        except (ToolError, ValueError) as exc:
+            self.send_json(400, {"error": str(exc)})
+        else:
+            self.send_json(200, state)
 
     def handle_health(self) -> None:
         self.send_json(200, {"ok": True, "mode": WORKBENCH_MODE, "profile": RUNTIME_PROFILE,
