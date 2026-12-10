@@ -218,6 +218,91 @@ class AssistantSkillsTests(unittest.TestCase):
         self.assertIn("仅归档", result["evidence"][0]["text"])
         self.assertEqual(self.tool("explain_why", {"topic": "没人知道的会话"})["evidence"], [])
 
+    def test_read_wechat_scope_returns_counts_rules_and_hides_ids_and_per_id_names(self):
+        from workbench_tools import SCOPE_CONTROL, SCOPE_LEAD, SCOPE_MANUAL, SCOPE_READ, SCOPE_WRITE, get as get_tool, tools_for
+
+        def names(scopes):
+            return {tool.name for tool in tools_for(scopes)}
+
+        self.assertIn("read_wechat_scope", names({SCOPE_ASSISTANT}))
+        self.assertNotIn("read_wechat_scope", names({SCOPE_READ, SCOPE_WRITE, SCOPE_CONTROL, SCOPE_LEAD}))
+        self.assertNotIn("read_wechat_scope", names({SCOPE_MANUAL}))
+        self.assertFalse(get_tool("read_wechat_scope", {SCOPE_ASSISTANT}).writes)
+
+        rules_path = self.data / "wechat-rules.json"
+        rules_path.write_text(json.dumps({
+            "rules": [
+                {"match": "keyword", "value": "财务", "scope": "any", "action": "exclude"},
+                {"match": "name", "value": "私密归档群", "scope": "group", "action": "archive_only"},
+                {"match": "kind", "value": "", "scope": "private", "action": "collect"},
+                {"match": "id", "value": "10000001@chatroom", "scope": "group", "action": "collect"},
+                {"match": "id", "value": "10000002@chatroom", "scope": "group", "action": "exclude"},
+            ],
+            "session_rules": {"wxid_a": "archive_only"},
+        }, ensure_ascii=False), encoding="utf-8")
+        archive_only = self.wechat / "_archive_only"
+        archive_only.mkdir(exist_ok=True)
+        (archive_only / "pending_sessions.json").write_text(json.dumps({
+            "wxid_b": {"username": "wxid_b", "chat": "待确认哨兵群", "is_group": True},
+            "10000001@chatroom": {"username": "10000001@chatroom", "chat": "按ID采集哨兵群", "is_group": True},
+        }, ensure_ascii=False), encoding="utf-8")
+        (self.wechat / "_watermark.json").write_text(json.dumps({
+            "last_end_time": "2026-12-09 18:30:00",
+        }, ensure_ascii=False), encoding="utf-8")
+
+        with patch("wechat_collect_runtime.status", return_value={
+            "ok": True,
+            "active_runs": [],
+            "last_run": {
+                "run_id": "run_1",
+                "state": "done",
+                "started_at": "2026-12-09T18:30:00",
+                "finished_at": "2026-12-09T18:31:00",
+                "outcomes": {"collected": 5, "archived": 2},
+                "error": None,
+            },
+            "recent_runs": [],
+        }):
+            result = self.tool("read_wechat_scope", {})
+
+        self.assertTrue(result["configured"])
+        self.assertEqual(result["counts"], {"collect": 2, "archive_only": 2, "exclude": 2, "total": 6})
+        self.assertEqual(result["per_id"], {"collect": 1, "archive_only": 1, "exclude": 1, "total": 3})
+        self.assertEqual([r["value"] for r in result["rules"]["keyword"]], ["财务"])
+        self.assertEqual([r["value"] for r in result["rules"]["name"]], ["私密归档群"])
+        self.assertEqual(len(result["rules"]["kind"]), 1)
+        self.assertEqual(result["rules"]["kind"][0]["scope"], "private")
+        self.assertEqual(result["rules"]["kind"][0]["action"], "collect")
+        self.assertEqual(result["pending_new_sessions"], 1)
+        self.assertEqual(result["last_collection"]["state"], "done")
+        self.assertIn("2026-12-09", result["last_collection"]["at"])
+
+        dump = json.dumps(result, ensure_ascii=False)
+        self.assertIn("新会话默认先仅归档", dump)
+        for sentinel in ("10000001@chatroom", "10000002@chatroom", "wxid_a",
+                         "wxid_b", "待确认哨兵群", "按ID采集哨兵群"):
+            self.assertNotIn(sentinel, dump)
+
+    def test_read_wechat_scope_when_unconfigured_returns_not_configured(self):
+        (self.data / "wechat-rules.json").write_text("{}", encoding="utf-8")
+        with patch("wechat_collect_runtime.status", return_value={"ok": True, "active_runs": [], "last_run": None, "recent_runs": []}):
+            result = self.tool("read_wechat_scope", {})
+        self.assertFalse(result["configured"])
+        self.assertEqual(result["counts"]["total"], 0)
+        self.assertIn("尚未配置", json.dumps(result, ensure_ascii=False))
+
+    def test_explain_why_scope_topic_returns_non_empty_evidence(self):
+        for topic in ("采集范围", "微信采集规则 采集范围"):
+            result = self.tool("explain_why", {"topic": topic})
+            self.assertTrue(result["evidence"], f"expected non-empty evidence for {topic}")
+            self.assertEqual(result["evidence"][0]["kind"], "wechat_scope")
+
+    def test_assistant_system_prompt_prioritizes_read_wechat_scope(self):
+        _, call = self.chat([], final="已读取。")
+        system = call.call_args_list[0].kwargs["messages"][0]["content"]
+        self.assertIn("read_wechat_scope", system)
+        self.assertIn("尚未配置", system)
+
     # ---- 检索
 
     def test_search_never_returns_archive_only_or_excluded_sessions(self):
