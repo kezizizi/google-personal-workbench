@@ -532,6 +532,11 @@ def _schedule_from_messages_body(body):
 
 
 def save_wechat_filters(body, cli_path=None, schedule=None):
+    with LOCK:
+        _save_wechat_filters(body, cli_path, schedule)
+
+
+def _save_wechat_filters(body, cli_path, schedule):
     cfg_path = wechat_config_path()
     try:
         doc = load_json(cfg_path) if cfg_path.is_file() else {}
@@ -558,7 +563,7 @@ def save_wechat_filters(body, cli_path=None, schedule=None):
     if "dynamic_groups" in body:
         dyn_groups["enabled"] = body["dynamic_groups"] is True
     else:
-        dyn_groups.setdefault("enabled", True)
+        dyn_groups.setdefault("enabled", bool(body.get("wechat")))
     if "exclude_group_keywords" in body:
         dyn_groups["exclude_group_keywords"] = _parse_csv_list(body.get("exclude_group_keywords"))
     if "dynamic_context" in body:
@@ -572,9 +577,27 @@ def save_wechat_filters(body, cli_path=None, schedule=None):
     if "session_rules" in body:
         from config import wechat_session_rules
         doc["session_rules"] = wechat_session_rules(body["session_rules"])
+    if "scope_decision" in body:
+        from config import wechat_session_rules
+        decision = body["scope_decision"]
+        if not isinstance(decision, dict) or not isinstance(decision.get("id"), str):
+            raise ValueError("请选择微信会话和采集状态。")
+        override = wechat_session_rules({decision["id"]: decision.get("action")})
+        if not override:
+            raise ValueError("请选择微信会话和采集状态。")
+        doc["session_rules"] = wechat_session_rules({**(doc.get("session_rules") or {}), **override})
     if "rules" in body:
         from wechat_rules import normalize_rules
         doc["rules"] = normalize_rules(body["rules"])
+    if "add_scope_rules" in body:
+        from wechat_rules import effective_rules, normalize_rules
+        additions = normalize_rules(body["add_scope_rules"])
+        existing = effective_rules(doc)
+        for rule in additions:
+            key = (rule["match"], rule["scope"], rule["value"])
+            existing = [row for row in existing if (row["match"], row["scope"], row["value"]) != key]
+            existing.append(rule)
+        doc["rules"] = normalize_rules(existing)
     if "sources" in body:
         sources = body["sources"] if isinstance(body["sources"], dict) else {}
         doc["sources"] = {"groups": sources.get("groups", True) is True,
@@ -731,6 +754,7 @@ def status():
             "assistants_catalog": SELECTABLE_ASSISTANTS,
             "agent_aliases": assistant_to_agent_map(),
             "model_label": effective_model_label(),
+            "background_model_label": effective_model_label(conversation=False),
             "time_zone": getattr(effective_time_zone(preferences), "key", None),
             "roles": ROLES, "preset": PRESET, "routing": routing,
             "keys": list(credentials), "wechat_available": bool(discover_wechat()),

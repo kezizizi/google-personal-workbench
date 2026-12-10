@@ -6,7 +6,8 @@ include overrides, per-session rules). Users could not see which one decided, an
 an override had to be maintained in a second place. Everything now resolves to a
 single action per conversation, decided in a fixed order:
 
-    per-session setting  >  rule  >  built-in filter  >  default (collect)
+    per-session setting > specific rule > built-in filter > category rule
+    > legacy fixed selection > pending review (archive only)
 
 Rules are sorted by how precise their match is (id beats name beats keyword), so
 a precise "collect" rule can rescue a conversation caught by a broad keyword.
@@ -15,9 +16,8 @@ a precise "collect" rule can rescue a conversation caught by a broad keyword.
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 ACTIONS = ("collect", "archive_only", "exclude")
-DEFAULT_ACTION = "collect"
 ACTION_LABELS = {"collect": "采集", "archive_only": "仅归档", "exclude": "不采集"}
-MATCH_KINDS = ("keyword", "name", "id")
+MATCH_KINDS = ("kind", "keyword", "name", "id")
 SCOPES = ("group", "private", "any")
 # How specific a match is; a more specific hit outranks a broader one.
 MATCH_PRECISION = {"keyword": 1, "name": 2, "id": 3}
@@ -64,6 +64,9 @@ def normalize_rules(value: Any) -> List[Dict[str, str]]:
         pattern = str(row.get("value") or "")
         if match not in MATCH_KINDS or scope not in SCOPES or action not in ACTIONS:
             raise ValueError("微信规则的匹配方式、范围或状态无效。")
+        if match == "kind":
+            rules.append({"match": match, "value": "", "scope": scope, "action": action})
+            continue
         if not pattern.strip() or len(pattern) > 256 or any(ord(ch) < 32 for ch in pattern):
             raise ValueError("微信规则的匹配内容无效。")
         rules.append({"match": match, "value": pattern.strip(), "scope": scope, "action": action})
@@ -106,6 +109,8 @@ def effective_rules(document: Dict[str, Any]) -> List[Dict[str, str]]:
 def _rule_matches(rule: Dict[str, str], session: Dict[str, Any]) -> bool:
     if rule["scope"] != "any" and rule["scope"] != session_kind(session):
         return False
+    if rule["match"] == "kind":
+        return True
     username = str(session.get("username") or "")
     name = str(session.get("chat") or "")
     if rule["match"] == "id":
@@ -150,6 +155,7 @@ def resolve_action(
     rules: Iterable[Dict[str, str]] = (),
     session_rules: Optional[Dict[str, str]] = None,
     filters: Optional[Dict[str, Tuple[str, ...]]] = None,
+    fixed: bool = False,
 ) -> Dict[str, str]:
     """Decide one conversation's action, with the reason the UI shows."""
     username = str(session.get("username") or "")
@@ -163,11 +169,17 @@ def resolve_action(
             candidate = (MATCH_PRECISION.get(rule["match"], 0), index, rule)
             if best is None or candidate[:2] >= best[:2]:
                 best = candidate
+    builtin = builtin_action(session, filters)
+    if builtin and (best is None or best[2]["match"] == "kind"):
+        return {"action": builtin, "reason": "系统号，已默认忽略", "source": "builtin"}
     if best is not None:
         rule = best[2]
         # An ID rule matches something the user never sees; show the conversation
         # name instead, because a reason like 「10000000@chatroom」 is unreadable.
-        if rule["match"] == "id":
+        if rule["match"] == "kind":
+            label = {"group": "全部群聊", "private": "全部私聊", "any": "全部会话"}[rule["scope"]]
+            detail = ""
+        elif rule["match"] == "id":
             label = str(session.get("chat") or rule["value"])
             detail = "（按会话 ID）"
         elif rule["match"] == "keyword":
@@ -177,10 +189,9 @@ def resolve_action(
         return {"action": rule["action"],
                 "reason": f"由规则「{label}」{ACTION_LABELS[rule['action']]}{detail}", "source": "rule"}
 
-    builtin = builtin_action(session, filters)
-    if builtin:
-        return {"action": builtin, "reason": "系统号，已默认忽略", "source": "builtin"}
-    return {"action": DEFAULT_ACTION, "reason": "默认采集", "source": "default"}
+    if fixed:
+        return {"action": "collect", "reason": "固定采集会话", "source": "fixed"}
+    return {"action": "archive_only", "reason": "未匹配规则，待确认", "source": "pending"}
 
 
 def summarize(
@@ -189,13 +200,24 @@ def summarize(
     rules: Iterable[Dict[str, str]] = (),
     session_rules: Optional[Dict[str, str]] = None,
     filters: Optional[Dict[str, Tuple[str, ...]]] = None,
+    fixed_names: Iterable[str] = (),
 ) -> Dict[str, Any]:
     """Per-conversation decisions plus counts, for the settings panel."""
     rows = []
     counts = {"collect": 0, "archive_only": 0, "exclude": 0}
     for session in sessions:
-        decision = resolve_action(session, rules=rules, session_rules=session_rules, filters=filters)
+        decision = resolve_action(session, rules=rules, session_rules=session_rules, filters=filters,
+                                  fixed=session.get("username") in fixed_names or session.get("chat") in fixed_names)
         counts[decision["action"]] = counts.get(decision["action"], 0) + 1
         rows.append({"id": str(session.get("username") or ""), "name": str(session.get("chat") or ""),
                      "kind": session_kind(session), **decision})
     return {"counts": counts, "total": len(rows), "rows": rows}
+
+
+def pending_archive_sessions(directory):
+    """Read the collector's deduplicated index of archived, uncovered sessions."""
+    from storage import load_json
+    from config import resolve_wechat_child
+
+    path = resolve_wechat_child(directory, "pending_sessions.json")
+    return load_json(path) if path.is_file() else {}

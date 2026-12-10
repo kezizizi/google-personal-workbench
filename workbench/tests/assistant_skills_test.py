@@ -98,6 +98,20 @@ class AssistantSkillsTests(unittest.TestCase):
 
     # ---- 一句话记录
 
+    def test_scope_rule_group_is_only_written_after_confirmation(self):
+        initial = onboarding.wechat_filter_config()["rules"]
+        change = {"rules": [{"match": "kind", "scope": "group", "action": "archive_only"},
+                            {"match": "keyword", "scope": "group", "value": "示例项目", "action": "collect"}],
+                  "reason": "只分析示例项目群"}
+        reply, _ = self.chat([("propose_collection_scope", change)], message="设置微信采集范围")
+        proposal, = reply["proposals"]
+        self.assertEqual(onboarding.wechat_filter_config()["rules"], initial)
+        self.assertTrue(self.apply(proposal)["ok"])
+        saved = onboarding.wechat_filter_config()["rules"]
+        self.assertEqual(saved[:len(initial)], initial)
+        self.assertEqual([(row["match"], row["action"]) for row in saved[len(initial):]],
+                         [("kind", "archive_only"), ("keyword", "collect")])
+
     def test_one_sentence_entry_is_a_correct_proposal_with_recurrence_and_card_link(self):
         reply, _ = self.chat([("create_entry", {
             "title": "组会", "start_at": "2026-12-16T15:00", "end_at": "2026-12-16T16:00",

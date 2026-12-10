@@ -58,6 +58,10 @@ def save_step(step, body):
         update_settings(brief_mode=mode, brief_time=time_value)
         return {"brief_mode": mode, "brief_time": time_value}
     if step == "messages":
+        scope_fields = {"rules", "session_rules", "sources", "scope_decision"}
+        if body and body.keys() <= scope_fields:
+            save_wechat_filters(body)
+            return {}
         frequency = body.get("frequency")
         if "schedule_mode" not in body and frequency is not None and frequency not in {
             "manual", "two_hours", "morning_evening", "custom",
@@ -77,7 +81,7 @@ def save_step(step, body):
                                               "exclude_group_keywords", "sessions", "dynamic_only",
                                               "scheduled_auto_bind", "schedule_mode",
                                               "interval_hours", "fixed_times",
-                                              "session_rules"))
+                                              "session_rules", "rules", "sources", "scope_decision"))
         # 发行版必须探测外置采集工具；工具缺失时如实降级为手动，并给出明确提示，
         # 不能把用户勾选的开关静默存成 false。
         cli = discover_wechat() if requested else None

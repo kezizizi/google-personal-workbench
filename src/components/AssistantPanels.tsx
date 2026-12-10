@@ -36,7 +36,7 @@ export function Markdown({ content }: { content: string }) {
   </div>;
 }
 
-export function BriefPanel({ overview, refresh }: { overview?: Overview; refresh: () => Promise<void> }) {
+export function BriefPanel({ overview, model, refresh }: { overview?: Overview; model?: string; refresh: () => Promise<void> }) {
   const action = useAction();
   const [message, setMessage] = useState("");
   const [brief, setBrief] = useState<Pick<Overview, "human_brief" | "brief_generation">>();
@@ -59,6 +59,7 @@ export function BriefPanel({ overview, refresh }: { overview?: Overview; refresh
         await refresh();
       })}><RefreshCw className="size-4" />{action.busy ? "正在生成" : "手动刷新"}</Button>
     </div>
+    <p className="text-xs text-ink-muted">生成简报可使用近期归档中允许分析的微信消息。服务商与模型 · {model || "未配置"}</p>
     {(message || action.error) && <Notice error={!!action.error}>{action.error || message}</Notice>}
     {current?.brief_generation?.mode === "local_fallback" && <Notice>{`当前使用本地简报模板${current.brief_generation.error ? ` · ${current.brief_generation.error}` : ""}`}</Notice>}
     {!content && <Notice>今天还没有简报。可以从本地日程和行动卡生成。</Notice>}

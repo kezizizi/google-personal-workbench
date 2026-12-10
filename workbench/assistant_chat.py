@@ -482,6 +482,7 @@ def _run_chat_turn(history, question, context=None, runner=None):
         "用户请你起草身份档案时，询问缺少的称呼、角色、单位或会话身份，可请用户贴自己发过的消息作为参考。"
         "只从用户说明和明确为本人发出的消息提炼，无法确定就询问；不要按昵称判断发送者。"
         "信息足够后用 save_identity_profile 提议，写明依据，请用户逐项核对。"
+        "协助设置微信采集范围时，先问用户各类会话中的角色和希望如何处理这些会话，等用户回答后用 propose_collection_scope 提出一组规则。"
         f"\n今天是 {_today_text()}。"
         f"{_context_prompt(context)}"
         f"\n\n已确认的身份档案：\n{identity_profile.prompt_text(profile)}"

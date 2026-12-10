@@ -27,10 +27,15 @@ def private(username, name):
 
 
 class RuleResolutionTests(unittest.TestCase):
-    def test_default_is_collect(self):
+    def test_uncovered_conversation_requires_review(self):
         decision = resolve_action(private("wxid_a", "示例联系人A"))
-        self.assertEqual(decision["action"], "collect")
-        self.assertEqual(decision["reason"], "默认采集")
+        self.assertEqual(decision["action"], "archive_only")
+        self.assertEqual(decision["source"], "pending")
+
+    def test_chat_kind_rule_covers_future_conversations(self):
+        rules = normalize_rules([{"match": "kind", "scope": "group", "action": "collect"}])
+        self.assertEqual(resolve_action(group("1@chatroom", "示例群聊"), rules=rules)["action"], "collect")
+        self.assertEqual(resolve_action(private("wxid_a", "示例联系人A"), rules=rules)["source"], "pending")
 
     def test_builtin_filter_excludes_service_accounts_but_a_rule_can_pull_one_back(self):
         weixin = private("weixin", "微信团队")
@@ -57,7 +62,7 @@ class RuleResolutionTests(unittest.TestCase):
 
     def test_scope_keeps_group_rules_off_private_chats(self):
         rules = normalize_rules([{"match": "keyword", "value": "团购", "scope": "group", "action": "exclude"}])
-        self.assertEqual(resolve_action(private("wxid_b", "示例团购客服"), rules=rules)["action"], "collect")
+        self.assertEqual(resolve_action(private("wxid_b", "示例团购客服"), rules=rules)["source"], "pending")
 
     def test_per_session_setting_beats_every_rule(self):
         rules = normalize_rules([{"match": "keyword", "value": "群", "scope": "group", "action": "exclude"}])
@@ -71,6 +76,7 @@ class RuleResolutionTests(unittest.TestCase):
         sessions = [group("1@chatroom", "甲群"), group("2@chatroom", "外卖福利群"),
                     private("wxid_c", "示例联系人B"), private("gh_1", "某公众号")]
         rules = normalize_rules([
+            {"match": "kind", "scope": "group", "action": "collect"},
             {"match": "keyword", "value": "外卖|福利群", "scope": "group", "action": "exclude"},
             {"match": "name", "value": "示例联系人B", "scope": "private", "action": "archive_only"},
         ])
@@ -127,12 +133,12 @@ class LegacyTranslationTests(unittest.TestCase):
 
     def test_legacy_keys_translate_to_the_same_decisions(self):
         self.assertEqual(self.decisions(), {
-            "示例群聊A": "collect",
+            "示例群聊A": "archive_only",
             "示例群聊L22": "exclude",           # 群名黑名单
             "示例团购2": "exclude",             # 群名黑名单（同时也命中关键词）
             "某示例团购优惠群": "exclude",       # 关键词
             "【示例】测试23级": "collect",       # include_override 保住了它
-            "示例联系人A": "collect",            # 私聊默认收
+            "示例联系人A": "archive_only",       # 未覆盖，待确认
             "示例联系人B": "archive_only",       # 仅归档
             "央视新闻": "exclude",              # 动态私聊排除名单
             "微信团队": "exclude",              # 动态私聊排除名单
@@ -145,7 +151,7 @@ class LegacyTranslationTests(unittest.TestCase):
         rules = effective_rules(document)
         self.assertEqual(resolve_action(group("901@chatroom", "示例团购2"), rules=rules)["action"], "collect")
         self.assertEqual(resolve_action(group("902@chatroom", "某示例团购优惠群"),
-                                        rules=rules)["action"], "collect")
+                                        rules=rules)["source"], "pending")
 
 
 if __name__ == "__main__":
