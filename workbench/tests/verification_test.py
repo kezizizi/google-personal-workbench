@@ -221,7 +221,7 @@ class VerificationApi(unittest.TestCase):
 
             _, listing = call("api/inbox")
             self.assertEqual({row["type"]: row["count"] for row in listing["types"]},
-                             {"candidate": 0, "verification": 1, "proposal": 0, "collection_scope": 0, "review": 0, "preference": 0})
+                             {"candidate": 0, "verification": 1, "proposal": 0, "collection_scope": 0, "review": 0, "preference": 0, "learning_review": 0, "suggestion": 0})
             item, = listing["items"]
             self.assertEqual((item["type"], item["source"], item["card"]["id"]), ("verification", "Codex", card["id"]))
             self.assertEqual(item["verification"]["session_id"], "sess-9")

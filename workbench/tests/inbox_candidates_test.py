@@ -344,7 +344,7 @@ class InboxApi(unittest.TestCase):
             status, listing = call("api/inbox")
             self.assertEqual(status, 200)
             self.assertEqual([entry["type"] for entry in listing["types"]],
-                             ["candidate", "verification", "proposal", "collection_scope", "review", "preference"])
+                             ["candidate", "verification", "proposal", "collection_scope", "review", "preference", "learning_review", "suggestion"])
             self.assertEqual(listing["types"][0]["count"], 4)
             by_id = {item["id"]: item for item in listing["items"]}
             self.assertEqual(by_id[first["id"]]["suggestion"]["action"], "entry")

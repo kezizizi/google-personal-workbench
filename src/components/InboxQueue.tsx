@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { PreferenceItem, ReviewItem, PreferenceScope, CandidateItem, AssistantProposal, ProposalItem, ImportCandidate, InboxAction, InboxItem, InboxResult, InboxTypeCount, Landing, LandingAction, VerificationItem, VerificationResult } from "@/lib/apiTypes";
+import type { SuggestionItem, SuggestionAction, PreferenceItem, ReviewItem, PreferenceScope, CandidateItem, AssistantProposal, ProposalItem, ImportCandidate, InboxAction, InboxItem, InboxResult, InboxTypeCount, Landing, LandingAction, VerificationItem, VerificationResult } from "@/lib/apiTypes";
 import { api } from "@/lib/api";
 import { cardStates, scheduleDateTime, type Overview } from "@/lib/model";
 import { publishInboxSelection } from "@/lib/paletteContext";
+import { LearningSuggestionCard } from "./LearningSuggestion";
 import { ProposalCard } from "./ProposalCard";
 import { ScopePicker, scopeLabel } from "./DispatchPreferences";
 import { DateTimeField } from "./BoardForms";
@@ -47,6 +48,7 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
   const [editing, setEditing] = useState("");
   const [returning, setReturning] = useState("");
   const [reasons, setReasons] = useState<Record<string, string>>({});
+  const [ignoreReasons, setIgnoreReasons] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [receipt, setReceipt] = useState(message || "");
   const [agentNames, setAgentNames] = useState<string[]>([]);
@@ -97,6 +99,27 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
     });
   }
 
+  async function startLearningReview() {
+    await action.run(async () => {
+      const result = await api.reviewLearning();
+      setReceipt(result.created ? `分析完成，给出 ${result.created} 条学习建议，请在下方处理` : "分析完成，暂时没有值得修改的地方");
+      await reload();
+      await refresh();
+    });
+  }
+
+  async function answerSuggestion(command: "accept" | "dismiss", item: SuggestionItem, change?: SuggestionAction["change"]) {
+    await action.run(async () => {
+      const { results } = await api.inboxSuggestions({ action: command, items: [
+        { id: item.id, expected_revision: item.suggestion.revision, ...(command === "accept" && change ? { change } : {}) }] });
+      const result = results[0];
+      setErrors(current => ({ ...current, [item.id]: result.ok ? "" : result.error || "处理失败" }));
+      if (result.ok) setReceipt(command === "accept" ? "已采用，已写入你的档案或采集规则" : "已拒绝，不会再提议这一条");
+      await reload();
+      await refresh();
+    });
+  }
+
   async function answerPreference(command: "accept" | "dismiss", item: PreferenceItem, edit?: { scope: PreferenceScope; content: string }) {
     await action.run(async () => {
       const { results } = await api.inboxPreferences({ action: command, items: [
@@ -140,6 +163,7 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
     const body: InboxAction[] = targets.map(item => ({
       id: item.id, expected_revision: item.candidate.revision,
       ...(command === "confirm" ? { landing: landingOf(item, draftOf(item)) } : {}),
+      ...(command === "ignore" && ignoreReasons[item.id]?.trim() ? { reason: ignoreReasons[item.id].trim() } : {}),
     }));
     await action.run(async () => {
       const { results } = await api.inboxCandidates({ action: command, items: body });
@@ -189,6 +213,15 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
         </div>
         <Button size="sm" disabled={action.busy} onClick={() => void startReview()}>开始回顾</Button>
       </section>
+      : item.type === "learning_review" ? <section className="flex flex-wrap items-center justify-between gap-2" aria-label="学习回顾">
+        <div className="grid gap-0.5">
+          <span className="font-semibold">{item.title}</span>
+          <span className="text-xs text-muted-foreground">根据你确认或忽略候选的记录、忽略原因和你发给助手的话，给出档案或采集范围的修改建议；由你决定是否采用。</span>
+        </div>
+        <Button size="sm" disabled={action.busy} onClick={() => void startLearningReview()}>开始分析</Button>
+      </section>
+      : item.type === "suggestion" ? <LearningSuggestionCard suggestion={(item as SuggestionItem).suggestion} busy={action.busy}
+        error={errors[item.id]} answer={(command, change) => void answerSuggestion(command, item as SuggestionItem, change)} />
       : item.type === "preference" ? <PreferenceSuggestion item={item as PreferenceItem} categories={categories.map(row => row.name)}
         agents={agentNames} busy={action.busy} error={errors[item.id]}
         answer={(command, edit) => void answerPreference(command, item as PreferenceItem, edit)} />
@@ -216,6 +249,8 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
         toggleSelected={checked => setSelected(current => checked ? [...current, item.id] : current.filter(id => id !== item.id))}
         toggleEditing={() => setEditing(current => current === item.id ? "" : item.id)}
         change={patch => change(item, patch)} setField={(key, value) => setField(item, key, value)}
+        ignoreReason={ignoreReasons[item.id] || ""}
+        setIgnoreReason={value => setIgnoreReasons(current => ({ ...current, [item.id]: value }))}
         confirm={() => void submit("confirm", [item])} ignore={() => void submit("ignore", [item])}
         restore={() => void submit("restore", [item])} openCard={openCard} openEntry={openEntry} />}
     </article>)}
@@ -226,10 +261,11 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
 }
 
 function Candidate({ item, state, draft, cards, categories, timeZone, busy, error, editing, selected, toggleSelected, toggleEditing,
-  change, setField, confirm, ignore, restore, openCard, openEntry }: {
+  change, setField, ignoreReason, setIgnoreReason, confirm, ignore, restore, openCard, openEntry }: {
   item: CandidateItem; state: string; draft: Draft; cards: Overview["projects"]; categories: Overview["categories"]; timeZone?: string;
   busy: boolean; error?: string; editing: boolean; selected: boolean; toggleSelected: (checked: boolean) => void; toggleEditing: () => void;
   change: (patch: Partial<Draft>) => void; setField: (key: string, value: string) => void;
+  ignoreReason: string; setIgnoreReason: (value: string) => void;
   confirm: () => void; ignore: () => void; restore: () => void; openCard: (id: string) => void; openEntry: (id: string) => void;
 }) {
   const row: ImportCandidate = item.candidate;
@@ -255,6 +291,7 @@ function Candidate({ item, state, draft, cards, categories, timeZone, busy, erro
     </div>
     {when && <p className="text-xs text-ink-muted">{when}{row.location ? ` · ${row.location}` : ""}</p>}
     {row.goal && <p className="break-words text-sm text-ink-secondary">{row.goal}</p>}
+    {row.state === "ignored" && row.ignore_reason && <p className="text-xs text-ink-secondary">忽略原因：{row.ignore_reason}</p>}
     {row.review_reason && pending && <p className="text-xs text-ink-secondary">{row.review_reason}</p>}
     {row.evidence && <details className="text-xs text-ink-secondary">
       <summary className="cursor-pointer">来源消息{row.source_day && ` · ${row.source_day}`}</summary>
@@ -324,6 +361,8 @@ function Candidate({ item, state, draft, cards, categories, timeZone, busy, erro
     <div className="flex flex-wrap gap-2">
       {pending && <>
         <Button size="sm" variant="ghost" onClick={toggleEditing}>{editing ? "收起" : "编辑"}</Button>
+        <Input aria-label="忽略原因（可选）" placeholder="忽略原因（可选）" maxLength={400} className="w-48" value={ignoreReason}
+          onChange={event => setIgnoreReason(event.target.value)} />
         <Button size="sm" variant="ghost" disabled={busy} onClick={ignore}>忽略</Button>
         <Button size="sm" disabled={busy || !ready} onClick={confirm}>
           {draft.action ? `确认：${landingNames[draft.action]}` : "确认"}

@@ -19,6 +19,13 @@ POST /api/inbox/preferences
     {"action": "accept"|"dismiss", "items": [{"id", "expected_revision", "scope", "content"}]}
     派单回顾给出的偏好建议（ADR 0036）：接受才生效（可带改过的 scope、content）；拒绝的不再提议。
     返回 {"results": [{"id", "ok", "preference" | "error", "code"}]}。
+POST /api/inbox/suggestions
+    {"action": "accept"|"dismiss", "items": [{"id", "expected_revision", "change"?}]}
+    学习建议（ADR 0038，身份档案或采集范围的修改）：接受才生效（可带改过的 change），写入路径与手动编辑相同；
+    拒绝的不再提出。返回 {"results": [{"id", "ok", "suggestion" | "error", "code"}]}。
+POST /api/learning-suggestions
+    {"action": "review"}：用户点开“学习回顾”提醒后运行一次分析；失败时返回 {"ok": false, "error"} 且提醒保留。
+    候选的忽略（POST /api/inbox/candidates，action=ignore）可在每条里带可选的 "reason"。
 GET  /api/dispatch-preferences
     {"preferences": [偏好], "suggestions": [待处理建议]}；偏好 = {"id", "revision", "scope": {"kind": "global"|"category"|"agent",
     "value"}, "content", "evidence", "enabled", "use_count", "source"}。
@@ -35,6 +42,7 @@ from typing import Any, Dict
 
 import dispatch_preferences
 import inbox
+import learning_suggestions
 from llm_service import call_llm_with_meta
 from run_routes import builtin_runner
 from store import InvalidInput, StoreError
@@ -84,6 +92,23 @@ class InboxRoutes:
             self.send_json(exc.status, exc.payload())
             return
         self.send_json(200, {"ok": True, "results": results})
+
+    def handle_inbox_suggestions(self, body: Dict[str, Any]) -> None:
+        try:
+            results = inbox.apply_suggestions(store_runtime(self.server), body.get("action"), body.get("items"))
+        except StoreError as exc:
+            self.send_json(exc.status, exc.payload())
+            return
+        self.send_json(200, {"ok": True, "results": results})
+
+    def handle_learning_suggestions(self, body: Dict[str, Any]) -> None:
+        try:
+            if body.get("action") != "review":
+                raise InvalidInput("操作必须是 review")
+            result = learning_suggestions.run_review(store_runtime(self.server), call_llm_with_meta)
+            self.send_json(200 if result["ok"] else 502, result)
+        except StoreError as exc:
+            self.send_json(exc.status, exc.payload())
 
     def handle_dispatch_preferences_get(self) -> None:
         try:

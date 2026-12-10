@@ -288,7 +288,7 @@ class Http(unittest.TestCase):
                                                 "enabled": False})
             self.assertFalse(call("/api/dispatch-preferences")["preferences"][0]["enabled"])
             queue = call("/api/inbox")
-            self.assertEqual([row["type"] for row in queue["types"]][-2:], ["review", "preference"])
+            self.assertEqual([row["type"] for row in queue["types"]][-2:], ["learning_review", "suggestion"])
             self.assertEqual(call("/api/inbox")["items"], [])
 
 

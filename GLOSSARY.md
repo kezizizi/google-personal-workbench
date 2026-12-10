@@ -229,7 +229,14 @@ The Built-in Assistant's dispatch flow for the card open in the command palette:
 
 **Suggestion** (建议):
 An Inbox item proposing a change to Dispatch Preferences, the Identity Profile, the Collection Scope or User Memory, derived from the user's history and carrying its evidence. A dismissed Suggestion is not raised again.
+The Identity Profile and Collection Scope kinds are **Learning Suggestions**: each cites at least one existing record as evidence, takes effect only when accepted (through the same save path as a manual edit), and, once dismissed or accepted, is never raised again.
 _Avoid_: Learned setting, recommendation
+
+**Learning Review** (学习回顾):
+A one-off analysis the user starts from an Inbox reminder that appears once five handled records have not been analysed. Its records are confirmed or ignored Candidates (with the optional **Ignore Reason**) and the user's own messages to the Built-in Assistant; it proposes Learning Suggestions.
+
+**Ignore Reason** (忽略原因):
+An optional short text the user can give when ignoring a Candidate. It is kept on the ignored Candidate, cleared on restore, and cited as evidence by Learning Suggestions.
 
 **Model Source** (模型来源):
 Where the workbench's own model work runs: an API endpoint, or a locally installed Antigravity, Codex or Claude Code login. Conversation and background work can use different sources. Background work follows conversation until the user chooses a separate source.

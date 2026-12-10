@@ -373,6 +373,7 @@ def _candidate_view(raw: Dict[str, Any]) -> Dict[str, Any]:
     view = {"id": raw["id"], **{key: str(raw.get(key) or "") for key in IMPORT_CANDIDATE_FIELDS},
             "state": str(raw.get("state") or "pending"), "source": str(raw.get("source") or ""),
             "evidence": str(raw.get("evidence") or ""),
+            "ignore_reason": str(raw.get("ignore_reason") or ""),
             "source_day": str(raw.get("source_day") or ""), "review_reason": str(raw.get("review_reason") or ""),
             "attachments": [str(path) for path in raw.get("attachments") or [] if isinstance(path, str)],
             "revision": _revision(raw)}
@@ -398,6 +399,14 @@ def _preference_view(raw: Dict[str, Any]) -> Dict[str, Any]:
             "content": str(raw.get("content") or ""), "evidence": str(raw.get("evidence") or ""),
             "enabled": raw.get("enabled") is not False, "use_count": int(raw.get("use_count") or 0),
             "source": str(raw.get("source") or "user"), "created_at": str(raw.get("created_at") or ""),
+            "handled_at": str(raw.get("handled_at") or "")}
+
+
+def _suggestion_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": raw["id"], "revision": _revision(raw), "state": str(raw.get("state") or "suggested"),
+            "kind": str(raw.get("kind") or ""), "change": copy.deepcopy(raw.get("change") or {}),
+            "reason": str(raw.get("reason") or ""), "evidence": copy.deepcopy(raw.get("evidence") or []),
+            "fingerprint": str(raw.get("fingerprint") or ""), "created_at": str(raw.get("created_at") or ""),
             "handled_at": str(raw.get("handled_at") or "")}
 
 
@@ -521,7 +530,8 @@ class Store:
         return float(self._db.meta("schedules_modified_at", 0.0))
 
     def _apply(self, projects, schedules, candidates, ledger_steps, build_entries, *, assign_revisions=True,
-               verifications=None, proposals=None, dispatch_preferences=None) -> None:
+               verifications=None, proposals=None, dispatch_preferences=None,
+               learning_suggestions=None) -> None:
         database = self._db
         ledger_done = False
         try:
@@ -529,6 +539,7 @@ class Store:
                 changes = database.save_documents(projects=projects, schedules=schedules, candidates=candidates,
                                                   verifications=verifications, proposals=proposals,
                                                   dispatch_preferences=dispatch_preferences,
+                                                  learning_suggestions=learning_suggestions,
                                                   assign_revisions=assign_revisions)
                 self._stamp(database, changes)
                 entries = build_entries(changes)
@@ -1273,7 +1284,8 @@ class Store:
 
     # 状态只能经由确认、忽略、恢复改变（通用的 update 不接受 state）。
 
-    def _candidate_transition(self, candidate_id, expected_revision, actor, *, to_state, from_states, action):
+    def _candidate_transition(self, candidate_id, expected_revision, actor, *, to_state, from_states, action,
+                              ignore_reason=""):
         with IMPORT_CANDIDATE_LOCK, STATE_LOCK:
             rows = self._db.load_candidates()
             target = rows.get(candidate_id) if isinstance(rows.get(candidate_id), dict) else None
@@ -1282,15 +1294,20 @@ class Store:
                 raise InvalidInput("候选卡当前状态不支持该操作")
             before = _candidate_view(target)
             target.update(state=to_state, revision=_revision(target) + 1)
+            if to_state == "ignored":
+                target["ignore_reason"] = ignore_reason  # 可选原因，供学习建议引用（ADR 0038）
+            elif "ignore_reason" in target:
+                del target["ignore_reason"]
             after = _candidate_view(target)
             entry = self._commit(candidates=rows, entity="candidate", record_id=candidate_id,
                                  card_id=target.get("target_project_id") or None, action=action,
                                  before=before, after=after, actor=actor)
         return after, entry
 
-    def ignore_candidate(self, candidate_id: str, expected_revision: Any, actor: Actor):
+    def ignore_candidate(self, candidate_id: str, expected_revision: Any, actor: Actor, reason: Any = ""):
+        reason = _text(reason, "忽略原因", limit=_SHORT_LIMIT * 2) if reason else ""
         return self._candidate_transition(candidate_id, expected_revision, actor, to_state="ignored",
-                                          from_states=("pending",), action="ignored")
+                                          from_states=("pending",), action="ignored", ignore_reason=reason)
 
     def restore_candidate(self, candidate_id: str, expected_revision: Any, actor: Actor):
         return self._candidate_transition(candidate_id, expected_revision, actor, to_state="pending",
@@ -1656,6 +1673,52 @@ class Store:
                 row["use_count"] = int(row.get("use_count") or 0) + 1
             if hit:
                 self._apply(None, None, None, (), lambda changes: [], assign_revisions=False, dispatch_preferences=rows)
+
+    # ------------------------------------------------------------ 学习建议（ADR 0038）
+    # state：suggested（等用户在收件箱处理）/ accepted（已生效，留作不重复提议）/ dismissed（已拒绝，不再提议）。
+
+    def list_learning_suggestions(self, *, states: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
+        rows = [_suggestion_view(row) for row in self._db.load_learning_suggestions().values() if row.get("id")]
+        rows = [row for row in rows if states is None or row["state"] in states]
+        return sorted(rows, key=lambda row: (row["created_at"], row["id"]))
+
+    def get_learning_suggestion(self, suggestion_id: str) -> Dict[str, Any]:
+        found = self._db.load_learning_suggestions().get(suggestion_id)
+        if found is None:
+            raise NotFound("学习建议不存在")
+        return _suggestion_view(found)
+
+    def create_learning_suggestion(self, kind: str, change: Dict[str, Any], *, reason: str, evidence: List[Dict[str, Any]],
+                                   fingerprint: str) -> Dict[str, Any]:
+        with STATE_LOCK:
+            rows = self._db.load_learning_suggestions()
+            suggestion_id = uuid.uuid4().hex
+            record = {"id": suggestion_id, "revision": 1, "state": "suggested", "kind": kind, "change": copy.deepcopy(change),
+                      "reason": reason, "evidence": copy.deepcopy(evidence), "fingerprint": fingerprint,
+                      "created_at": self._now(), "handled_at": ""}
+            rows[suggestion_id] = record
+            self._apply(None, None, None, (), lambda changes: [], assign_revisions=False, learning_suggestions=rows)
+        return _suggestion_view(record)
+
+    def update_learning_suggestion(self, suggestion_id: str, expected_revision: Any, *, state: str,
+                                   change: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        with STATE_LOCK:
+            rows = self._db.load_learning_suggestions()
+            target = rows.get(suggestion_id) if isinstance(rows.get(suggestion_id), dict) else None
+            _expect("learning_suggestion", suggestion_id, expected_revision, target, _suggestion_view)
+            if target.get("state") != "suggested":
+                raise InvalidInput("这条建议已处理")
+            target.update(state=state, handled_at=self._now(), revision=_revision(target) + 1)
+            if change is not None:
+                target["change"] = copy.deepcopy(change)
+            self._apply(None, None, None, (), lambda changes: [], assign_revisions=False, learning_suggestions=rows)
+        return _suggestion_view(target)
+
+    def learning_review_state(self) -> Dict[str, Any]:
+        return self._db.meta("learning_review", {"reviewed_ids": []})
+
+    def save_learning_review_state(self, state: Dict[str, Any]) -> None:
+        self._db.set_meta("learning_review", state)
 
     def dispatch_review_state(self) -> Dict[str, Any]:
         return self._db.meta("dispatch_review", {"reviewed_ids": [], "migrated": False})

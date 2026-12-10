@@ -28,7 +28,7 @@ MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistan
            "agent_events", "agy_acp", "builtin_runner", "run_routes", "model_sources", "diagnostics_routes",
            # Domain and route modules split out of server.py.
            "local_schedules", "import_sources", "overview",
-           "wechat_archive", "attachments", "daily_brief", "action_cards", "inbox", "inbox_routes", "dispatch_preferences", "candidate_landing", "card_verification",
+           "wechat_archive", "attachments", "daily_brief", "action_cards", "inbox", "inbox_routes", "dispatch_preferences", "learning_suggestions", "candidate_landing", "card_verification",
            "wechat_pipeline", "assistant_chat", "assistant_skills", "identity_profile", "dispatch_routes", "schedule_routes",
            "wechat_routes", "assistant_routes", "card_dispatch_routes", "attachment_routes", "settings_routes",
            "store", "store_backup", "store_db", "store_migration", "store_routes", "calendar_recurrence",

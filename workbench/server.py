@@ -253,6 +253,10 @@ POST_ROUTES: Dict[str, PostRoute] = {
                                       test_allowed=True, state_write=True),
     "/api/inbox/preferences": PostRoute(lambda h, parsed, body: InboxRoutes.handle_inbox_preferences(h, body),
                                         test_allowed=True, state_write=True),
+    "/api/inbox/suggestions": PostRoute(lambda h, parsed, body: InboxRoutes.handle_inbox_suggestions(h, body),
+                                        test_allowed=True, state_write=True),
+    "/api/learning-suggestions": PostRoute(lambda h, parsed, body: InboxRoutes.handle_learning_suggestions(h, body),
+                                           test_allowed=True, state_write=True),
     "/api/dispatch-preferences": PostRoute(lambda h, parsed, body: InboxRoutes.handle_dispatch_preferences(h, body),
                                            test_allowed=True, state_write=True),
     # 本地预览允许直接生成提示词（不发外部消息）。
