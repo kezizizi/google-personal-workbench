@@ -3,7 +3,7 @@
 只在用户点击时才写助手的配置文件；写之前先备份（备份里的长期令牌已换成占位符），只改工作台自己的那一个条目，
 其余条目、注释与顺序原样保留。四个助手各有自己的配置格式：
   Claude        ~/.claude.json 里顶层的 mcpServers（JSON）
-  Codex         $CODEX_HOME/config.toml 里的 [mcp_servers.workbench] 表（TOML）
+  Codex         $CODEX_HOME/config.toml 里的 [mcp_servers.workbench_manual] 表（TOML）
   Antigravity   ~/.gemini/config/mcp_config.json 里的 mcpServers（JSON）
   DeepSeek      $DSH_HOME/cordis.patch.yml 里由工作台管理的一段标记块（YAML 补丁层）
 令牌明文只出现在写进配置的那一次；工作台只存哈希，界面、日志、诊断页和备份里都没有明文。
@@ -37,17 +37,17 @@ from workbench_tools import SCOPE_MANUAL, mcp_tool_list
 
 ENV_ROOT = "WORKBENCH_ASSISTANT_CONFIG_ROOT"
 ENV_REVISION = "WORKBENCH_MCP_REVISION"
-SERVER_NAME = "workbench"
+# 装进助手配置的这一条另取名字：每次派单注入的叫 workbench，重名会让派单里的助手同时看到两个同名服务器（Codex 还会合并两者的 env）。
+SERVER_NAME = "workbench_manual"
 LEGACY_NAME = "personal-workbench"
-# DeepSeek Harness 里同名服务器在一个作用域内必须唯一，而每次派单已注入 workbench，所以装进配置的这一条另取名字。
-DSH_SERVER_NAME = "workbench_manual"
+DSH_SERVER_NAME = SERVER_NAME
 DSH_ENTRY_ID = "workbench-mcp-manual"
 DSH_BEGIN = "# >>> 个人工作台·助手连接（由工作台管理，请勿手改）>>>"
 DSH_END = "# <<< 个人工作台·助手连接 <<<"
 MAX_BACKUPS = 3
 HANDSHAKE_TIMEOUT = 15
 ACTIONS = ("install", "remove", "remove_legacy", "revoke", "regenerate")
-_WRITE_LOCK = threading.Lock()
+_WRITE_LOCK = threading.RLock()
 
 
 class AssistantConnectionError(Exception):  # 消息是给用户看的中文，不含配置内容
@@ -327,8 +327,14 @@ def _restrict(path: Path) -> bool:
             import getpass
 
             user = f"{os.environ.get('USERDOMAIN', '')}\\{getpass.getuser()}".lstrip("\\")
-            done = subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:(F)"],
-                                  capture_output=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+            flags = subprocess.CREATE_NO_WINDOW
+            # 先确认能授权给当前用户，成功了才去掉继承的权限，免得失败时留下谁都读不了的文件。
+            granted = subprocess.run(["icacls", str(path), "/grant:r", f"{user}:(F)"],
+                                     capture_output=True, timeout=15, creationflags=flags)
+            if granted.returncode != 0:
+                return False
+            done = subprocess.run(["icacls", str(path), "/inheritance:r"], capture_output=True, timeout=15,
+                                  creationflags=flags)
             return done.returncode == 0
         os.chmod(path, 0o600)
         return True
@@ -366,9 +372,11 @@ def _mutate(path: Path, build: Callable[[str], str]) -> Dict[str, Any]:
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_name(f".{path.name}.{os.getpid()}.workbench-tmp")
             try:
+                # 先建出一个只有当前用户可读写的空文件，再写入内容：令牌明文从不落在权限宽松的文件里。
+                os.close(os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+                restricted = _restrict(temporary)
                 with temporary.open("w", encoding="utf-8", newline="") as handle:
                     handle.write(updated)
-                restricted = _restrict(temporary)
                 if _read(path) != original:
                     continue
                 os.replace(temporary, path)
@@ -502,6 +510,11 @@ def perform(agent: str, action: str, *, regenerate: bool = False) -> Dict[str, A
         raise AssistantConnectionError("不支持这个助手")
     if action not in ACTIONS:
         raise AssistantConnectionError("不支持这个操作")
+    with _WRITE_LOCK:  # 决定令牌、写文件、登记哈希是一个整体，双击或两个页面同时点不会让配置和账本对不上
+        return _perform(agent, action, regenerate, roots)
+
+
+def _perform(agent: str, action: str, regenerate: bool, roots: Dict[str, Path]) -> Dict[str, Any]:
     path = roots[agent]
     standing = default_standing_grants()
     outcome: Dict[str, Any] = {"changed": False, "backup": False, "restricted": True}

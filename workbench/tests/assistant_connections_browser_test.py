@@ -58,8 +58,7 @@ def run(playwright, name, size, shots):
                 confirm = codex.get_by_role("group", name="确认修改 Codex 的配置")
                 expect(confirm).to_contain_text("令牌将保存在这个文件里")
                 expect(confirm).to_contain_text("config.toml")
-                assert "workbench" not in (home / ".codex" / "config.toml").read_text(encoding="utf-8").replace(
-                    "personal-workbench", "")
+                assert "workbench_manual" not in (home / ".codex" / "config.toml").read_text(encoding="utf-8")
                 confirm.get_by_role("button", name="取消").click()
                 expect(confirm).to_have_count(0)
                 codex.get_by_role("button", name="安装").click()

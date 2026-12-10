@@ -251,7 +251,7 @@ The permission a dispatched assistant carries when calling Workbench Tools, limi
 _Avoid_: Token, MCP binding
 
 **Assistant Connection** (助手连接):
-The opt-in MCP entry the user installs into Claude Code, Codex, Antigravity or DeepSeek Harness from Settings so that an assistant opened by hand can write back without a Dispatch. The workbench edits only its own `workbench` entry, only on the user's click, after a backup. Not installing it leaves the assistant on Dispatch Grants only.
+The opt-in MCP entry the user installs into Claude Code, Codex, Antigravity or DeepSeek Harness from Settings so that an assistant opened by hand can write back without a Dispatch. The workbench edits only its own `workbench_manual` entry, only on the user's click, after a backup. Not installing it leaves the assistant on Dispatch Grants only.
 _Avoid_: MCP Binding (the removed ADR-0010 switch), skill install
 
 **Standing Token** (长期令牌):

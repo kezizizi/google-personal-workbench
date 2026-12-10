@@ -63,7 +63,7 @@ def main():
                 # A write needs an explicit confirmation from the click.
                 status, refused, _ = api(port, "/api/assistant-connections", {"agent": "codex", "action": "install"})
                 assert status == 400 and "确认" in refused["error"], refused
-                assert "workbench" not in (home / ".codex" / "config.toml").read_text(encoding="utf-8")
+                assert "workbench_manual" not in (home / ".codex" / "config.toml").read_text(encoding="utf-8")
                 # A cross-origin page cannot drive it either.
                 status, _, _ = api(port, "/api/assistant-connections", {"agent": "codex", "action": "install", "confirm": True},
                                    headers={"Origin": "http://evil.example"})

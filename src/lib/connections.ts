@@ -43,8 +43,8 @@ export function handshakeSummary(result: Handshake | null | undefined): string {
 /** 确认弹窗里的说明：写明会动哪个文件、保留什么，以及令牌会保存在这个文件里。 */
 export function confirmText(action: ConnectionAction, row: Pick<ConnectionRow, "name" | "config_path">): string[] {
   const file = `将修改 ${row.name} 的配置文件：${row.config_path}`;
-  const keep = "只增加或替换名为 workbench 的一条，其他内容原样保留；修改前会先备份。";
-  if (action === "remove") return [file, "只删除工作台自己的那一条，并撤销这个助手的长期令牌；其他内容原样保留，修改前会先备份。"];
+  const keep = "只增加或替换名为 workbench_manual 的一条（若已有同名条目会被替换），其他内容原样保留；修改前会先备份，备份是整份文件的副本（其中的长期令牌已抹去）。";
+  if (action === "remove") return [file, "只删除工作台自己的那一条（workbench_manual），并撤销这个助手的长期令牌；其他内容原样保留，修改前会先备份。"];
   if (action === "remove_legacy") return [file, "只删除旧版遗留的 personal-workbench 条目，其他项目的条目不动；修改前会先备份。"];
   if (action === "regenerate") return [file, "会生成新的长期令牌并替换文件里的旧令牌，旧令牌立刻失效。令牌将保存在这个文件里。"];
   return [file, keep, "令牌将保存在这个文件里：能读到该文件的程序，都可以用它向工作台收件箱提交内容（仍需你确认才会生效）。可随时撤销。"];

@@ -136,7 +136,7 @@ class ConnectionsTests(unittest.TestCase):
         # Python or the program is gone.
         text = self.paths["claude"].read_text(encoding="utf-8")
         doc = json.loads(text)
-        doc["mcpServers"]["workbench"]["command"] = str(self.root / "no-such-python.exe")
+        doc["mcpServers"]["workbench_manual"]["command"] = str(self.root / "no-such-python.exe")
         self.paths["claude"].write_text(json.dumps(doc), encoding="utf-8")
         row = self.row("claude")
         self.assertEqual(row["state"], "broken")
@@ -174,7 +174,7 @@ class ConnectionsTests(unittest.TestCase):
         self.assertTrue(result["changed"] and result["backup"])
         text = self.paths["codex"].read_text(encoding="utf-8")
         parsed = tomllib.loads(text)
-        entry = parsed["mcp_servers"]["workbench"]
+        entry = parsed["mcp_servers"]["workbench_manual"]
         self.assertEqual(entry["command"], sys.executable)
         self.assertEqual(entry["env"][tool_client.ENV_SCOPES], "manual")
         self.assertEqual(entry["env"][tool_client.ENV_PORT], str(connections.PORT))
@@ -192,7 +192,7 @@ class ConnectionsTests(unittest.TestCase):
         self.assertEqual(claude["numStartups"], 7)
         self.assertEqual(claude["projects"], CLAUDE_DOC["projects"])
         self.assertEqual(claude["mcpServers"]["other"], CLAUDE_DOC["mcpServers"]["other"])
-        self.assertEqual(claude["mcpServers"]["workbench"]["type"], "stdio")
+        self.assertEqual(claude["mcpServers"]["workbench_manual"]["type"], "stdio")
 
         connections.perform("deepseek", "install")
         yaml_text = self.paths["deepseek"].read_text(encoding="utf-8")
@@ -286,13 +286,13 @@ class ConnectionsTests(unittest.TestCase):
             self.assertFalse(self.row(agent)["legacy"])
             self.assertEqual(self.row(agent)["state"], "current")
         codex = tomllib.loads(self.paths["codex"].read_text(encoding="utf-8"))["mcp_servers"]
-        self.assertEqual(set(codex), {"agent-workbench", "docs", "workbench"})
+        self.assertEqual(set(codex), {"agent-workbench", "docs", "workbench_manual"})
         claude = json.loads(self.paths["claude"].read_text(encoding="utf-8"))["mcpServers"]
-        self.assertEqual(set(claude), {"other", "agent-workbench", "workbench"})
+        self.assertEqual(set(claude), {"other", "agent-workbench", "workbench_manual"})
 
     def test_unsafe_layouts_are_refused_without_touching_the_file(self):
         self.seed("codex", "deepseek")
-        inline = 'model = "x"\n[mcp_servers]\nworkbench = { command = "x", args = [] }\n'
+        inline = 'model = "x"\n[mcp_servers]\nworkbench_manual = { command = "x", args = [] }\n'
         self.paths["codex"].write_text(inline, encoding="utf-8", newline="")
         self.paths["deepseek"].write_text("key: value\n", encoding="utf-8")
         for agent in ("codex", "deepseek"):

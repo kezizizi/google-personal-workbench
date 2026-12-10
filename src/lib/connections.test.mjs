@@ -26,6 +26,7 @@ test("handshake and confirmation texts", () => {
   const row = { name: "Codex", config_path: "C:/x/config.toml" };
   assert.match(confirmText("install", row).join(""), /令牌将保存在这个文件里/);
   assert.match(confirmText("install", row).join(""), /C:\/x\/config.toml/);
+  assert.match(confirmText("install", row).join(""), /workbench_manual/);
   assert.match(confirmText("regenerate", row).join(""), /旧令牌立刻失效/);
   assert.match(confirmText("remove", row).join(""), /撤销/);
   assert.match(confirmText("remove_legacy", row).join(""), /personal-workbench/);

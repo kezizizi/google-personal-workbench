@@ -70,7 +70,7 @@ export function AssistantConnections() {
     <div className="grid gap-0.5">
       <h3 className="text-sm font-semibold text-foreground">助手连接</h3>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        在助手里自己开会话时，也能把进展回写到工作台：安装后，该助手带着一个长期令牌，可以读取卡片，写入只会进收件箱、由你确认，不能直接改卡片或日历，也不能启动分工。
+        在助手里自己开会话时，也能把进展回写到工作台：安装后，该助手带着一个长期令牌，可以读取所有未归档的卡片，写入只会进收件箱、由你确认，不能直接改卡片或日历，也不能启动分工。令牌写在助手的配置文件里，不会过期，不想用时请撤销。
         不安装则只能从工作台派单，派单令牌 24 小时有效、派单结束即作废。
       </p>
     </div>
