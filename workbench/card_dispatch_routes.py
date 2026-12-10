@@ -18,7 +18,7 @@ from llm_service import (
     prefilter_skills,
 )
 from dispatch_adapters import answer_orca_dispatch, dispatch_unified, end_orca_dispatch, get_adapters_snapshot, read_dispatch_status
-from dispatch_brief import build_brief, model_fields, readiness, refine_brief, render_brief, text_suggestion
+from dispatch_brief import build_brief, refine_brief, render_brief
 from dispatch_history import dispatch_records, latest_step_outcomes, run_outcome_rows
 from storage import (
     load_all_attachments,
@@ -134,21 +134,6 @@ class CardDispatchRoutes:
             self.send_json(400, {"error": scope_error})
             return
         assert project is not None
-        missing = readiness(card)
-        if missing:
-            proposal, notice = "", ""
-            if body.get("draft_criteria") is True and missing == ["completion_criteria"]:
-                context = {key: card.get(key) for key in ("goal", "background", "name")}
-                context["steps"] = (scope_meta or {}).get("nodes") or (card.get("action_graph") or {}).get("nodes", [])
-                data, _, notice = model_fields(call_llm_with_meta, context, {"completion_criteria": "string"})
-                value = data.get("completion_criteria")
-                if not notice:
-                    notice = text_suggestion(value, str(context), limit=2000)
-                    if not notice:
-                        proposal = value.strip()
-            self.send_json(200, {"ok": True, "missing": missing, "completion_criteria_draft": proposal,
-                                 "notice": notice})
-            return
 
         raw_manual_skills = body.get("selected_skills", [])
         if not isinstance(raw_manual_skills, list) or any(not isinstance(name, str) for name in raw_manual_skills):
@@ -190,7 +175,7 @@ class CardDispatchRoutes:
             scope["node_ids"], store.list_verifications(card_id=pid),
         )
         enabled = {canonical_agent_name(name) for name in onboarding.settings().get("tools", [])}
-        brief = build_brief({**project, "goal": card["goal"], "completion_criteria": card["completion_criteria"]},
+        brief = build_brief({**project, "goal": card.get("goal") or "", "completion_criteria": card.get("completion_criteria") or ""},
                             scope, agents, lead_agent, objective, att_refs, fallback_names, channel, plan_mode,
                             preferences, excerpts, history, enabled,
                             dispatch_preferences=dispatch_preferences.matching(store, project.get("category", ""), agents))

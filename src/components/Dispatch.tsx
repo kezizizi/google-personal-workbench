@@ -8,7 +8,7 @@ import { requestNoticePermission } from "@/lib/runNotice";
 import { Notice, useAction } from "./shared";
 import { DispatchSkillField } from "./DispatchSkillField";
 import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
-import { cancelDispatchGeneration, clearDispatchDraft, generateDispatchDraft, getDispatchDraft, updateDispatchDraft, useDispatchDraft, type DispatchDraft } from "@/lib/dispatchDrafts";
+import { cancelDispatchGeneration, clearDispatchDraft, generateDispatchDraft, getDispatchDraft, syncBriefFieldsInPrompt, updateDispatchDraft, useDispatchDraft, type DispatchDraft } from "@/lib/dispatchDrafts";
 
 const availability: Record<string, string> = { available: "可用", not_installed: "未安装", unsupported: "未接入", unavailable: "不可用", unknown: "无法确认" };
 
@@ -33,7 +33,6 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
   const [adapters, setAdapters] = useState(initialAdapters);
   const [adapterError, setAdapterError] = useState("");
   const [notice, setNotice] = useState("");
-  const [readiness, setReadiness] = useState<{ goal: string; completion_criteria: string }>();
   const [orcaOptions, setOrcaOptions] = useState<OrcaOptions>();
   const [orcaError, setOrcaError] = useState("");
   const recipientPicker = useRef<HTMLDetailsElement>(null);
@@ -134,22 +133,27 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
     return true;
   }
 
-  function generate(draftCriteria = false) {
+  const draftGoal = draft.goal ?? card.goal ?? "";
+  const draftCriteria = draft.completionCriteria ?? card.completion_criteria ?? "";
+  const missingBriefFields = [
+    ...(!draftGoal.trim() ? ["目标"] : []),
+    ...(!draftCriteria.trim() ? ["完成标准"] : []),
+  ];
+
+  function generate() {
     if (!validate()) return;
     setNotice("");
     return generateDispatchDraft(card.id, async signal => {
       await beforeDispatch();
       signal.throwIfAborted();
-      const result = await api.generateDispatch({ ...args(), online, selected_skills: manualSkills,
-        draft_criteria: draftCriteria }, signal);
+      const result = await api.generateDispatch({ ...args(), online, selected_skills: manualSkills }, signal);
       signal.throwIfAborted();
-      if ("missing" in result) {
-        setReadiness(previous => ({ goal: previous?.goal ?? card.goal ?? "",
-          completion_criteria: result.completion_criteria_draft || previous?.completion_criteria || card.completion_criteria || "" }));
-        return { notice: result.notice || "" };
-      }
+      const briefGoal = typeof result.brief?.goal === "string" ? result.brief.goal : (card.goal ?? "");
+      const briefCriteria = typeof result.brief?.completion_criteria === "string"
+        ? result.brief.completion_criteria : (card.completion_criteria ?? "");
       return {
-        prompt: result.prompt, generatedPrompt: result.prompt, promptScope: scopeKey,
+        prompt: result.prompt, generatedPrompt: result.prompt, goal: briefGoal, completionCriteria: briefCriteria,
+        promptScope: scopeKey,
         evidence: { brief: result.brief, validation: result.validation, generated_prompt: result.prompt },
         matchedSkills: result.matched_skills,
         promptMeta: result.model_used || "本地模板", notice: result.notice || "",
@@ -159,6 +163,10 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
 
   function send() {
     const local = !orca;
+    if (missingBriefFields.length) {
+      setNotice(`请先填写${missingBriefFields.join("和")}。`);
+      return;
+    }
     if (!prompt.trim() || !draft.evidence || promptScope !== scopeKey) return generate();
     if (draft.error) updateDispatchDraft(card.id, { error: undefined });
     setNotice("");
@@ -183,7 +191,12 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
     }
     return action.run(async () => {
       await beforeDispatch();
-      const finalPrompt = prompt;
+      const trimmedGoal = draftGoal.trim();
+      const trimmedCriteria = draftCriteria.trim();
+      if (trimmedGoal !== (card.goal ?? "").trim() || trimmedCriteria !== (card.completion_criteria ?? "").trim()) {
+        await api.saveProject({ action: "update", id: card.id, goal: trimmedGoal, completion_criteria: trimmedCriteria });
+      }
+      const finalPrompt = syncBriefFieldsInPrompt(prompt, trimmedGoal, trimmedCriteria);
       const evidence = draft.evidence;
       const selected_skills = [...new Set([...manualSkills, ...draft.matchedSkills])];
       if (local) {
@@ -313,33 +326,6 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
     </div>}
     {unsupported && <Notice>{unsupported.name} 暂不支持内置执行器，请改选其他助手，或发送到 Orca。</Notice>}
     {adapterError && <Notice error>{adapterError}</Notice>}
-    {readiness && <form className="grid gap-2 border-t border-hairline pt-3" onSubmit={event => {
-      event.preventDefault();
-      void action.run(async () => {
-        await beforeDispatch();
-        await api.saveProject({ action: "update", id: card.id, goal: readiness.goal.trim(),
-          completion_criteria: readiness.completion_criteria.trim() });
-        await reload();
-        if (readiness.completion_criteria.trim()) setReadiness(undefined);
-        else setNotice("目标已保存。请补齐完成标准。");
-      });
-    }}>
-      <p className="text-sm">派单前请确认目标和完成标准。</p>
-      <label className="grid gap-1 text-sm">目标
-        <Input value={readiness.goal} disabled={busy} required onChange={event => setReadiness({ ...readiness, goal: event.target.value })} />
-      </label>
-      <label className="grid gap-1 text-sm">完成标准
-        <Textarea rows={3} value={readiness.completion_criteria}
-          disabled={busy} onChange={event => setReadiness({ ...readiness, completion_criteria: event.target.value })} />
-      </label>
-      <div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={busy || !readiness.goal.trim()}>
-          {readiness.completion_criteria.trim() ? "确认并保存" : "保存目标"}
-        </Button>
-        {modelConfigured && card.goal?.trim() && <Button type="button" variant="secondary" disabled={busy}
-          onClick={() => void generate(true)}>起草完成标准</Button>}
-      </div>
-    </form>}
     <div className="flex flex-wrap gap-2">
       <DispatchSkillField label="补充交付要求" placeholder="补充本步交付要求" skills={localSkills}
         value={objective} disabled={action.busy} onChange={objective => update({ objective })}
@@ -348,13 +334,31 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
         {controller ? "生成中…" : prompt ? "重新生成" : "生成指令"}
       </Button>
       {controller && <Button variant="secondary" onClick={() => cancelDispatchGeneration(card.id)}>取消生成</Button>}
-      <Button disabled={busy || leadMissing || (orca && (!orcaDirectory || !orcaOptions?.agents.includes(leadAgent)))} onClick={() => void send()}>
+      <Button disabled={busy || leadMissing || missingBriefFields.length > 0 || (orca && (!orcaDirectory || !orcaOptions?.agents.includes(leadAgent)))} onClick={() => void send()}>
         <Send className="size-4" />
         {channel === "local_cli" ? (action.operation === "session" ? "发送中…" : "发给助手")
           : (action.operation === "send" ? "发送中…" : "发送到 Orca")}
       </Button>
+      {missingBriefFields.length > 0 && <span className="self-center text-xs text-ink-muted">缺{missingBriefFields.join("、")}</span>}
     </div>
     {(prompt || promptScope) && <>
+      <div className="grid gap-2 rounded-md border border-hairline bg-card p-3">
+        {missingBriefFields.length > 0 && <p className="text-xs text-ink-muted">请填写目标和完成标准</p>}
+        <label className="grid gap-1 text-sm">目标
+          <Input value={draftGoal} disabled={busy} placeholder="一句话说明要达成什么"
+            onChange={event => {
+              const nextGoal = event.target.value;
+              update({ goal: nextGoal, prompt: syncBriefFieldsInPrompt(prompt, nextGoal, draftCriteria) });
+            }} />
+        </label>
+        <label className="grid gap-1 text-sm">完成标准
+          <Textarea rows={2} value={draftCriteria} disabled={busy} placeholder="可核对的交付或验收条件"
+            onChange={event => {
+              const nextCriteria = event.target.value;
+              update({ completionCriteria: nextCriteria, prompt: syncBriefFieldsInPrompt(prompt, draftGoal, nextCriteria) });
+            }} />
+        </label>
+      </div>
       <DispatchSkillField label="派单提示词" multiline skills={localSkills} value={prompt} disabled={busy}
         onChange={prompt => update({ prompt })} onSkill={(value, name) => selectSkill("prompt", value, name)} />
       <p className="text-xs text-ink-secondary">{promptMeta ? `${promptMeta} · ` : ""}

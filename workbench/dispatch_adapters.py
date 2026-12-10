@@ -244,9 +244,9 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
             elif writeback not in prompt:
                 prompt += f"\n\n{TOOLS_HEADING}\n{writeback}"
         if "brief" in body:
-            from dispatch_brief import readiness
+            from dispatch_brief import missing_brief_fields
             card = default_store().get_card_workspace(body.get("project_id"))
-            if not card or readiness(card):
+            if not card or missing_brief_fields(card):
                 raise ValueError("请先保存卡片目标和完成标准")
             selected = set(dispatch_lists["selected_node_ids"])
             nodes = [node for node in card["action_graph"]["nodes"] if not selected or node["id"] in selected]

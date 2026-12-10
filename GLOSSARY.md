@@ -165,9 +165,6 @@ _Avoid_: Prompt draft, envelope
 The full text rendered from a Dispatch Brief and sent to the Lead Assistant, kept with the Dispatch's outcome.
 _Avoid_: Original Dispatch Prompt, task package
 
-**Readiness Check** (派单前检查):
-The step before generating a Dispatch Prompt that asks the user for what the brief cannot do without, at minimum a goal and Completion Criteria.
-
 **Built-in Runner** (内置执行器):
 The Dispatch mode that needs nothing installed besides the assistants themselves. The workbench starts Claude Code, Codex, Antigravity and DeepSeek Harness headless. The Store records each **Run** and its Agent Events. The timeline supports interrupting, sending a follow-up sentence and resuming through the assistant's native session.
 _Avoid_: Local CLI channel, terminal session
@@ -250,7 +247,7 @@ A change the Built-in Assistant wants to make, shown to the user with what chang
 _Avoid_: Auto action, suggestion card
 
 **Dispatch Co-pilot** (派单副驾驶):
-The Built-in Assistant's dispatch flow for the card open in the command palette: it runs the Readiness Check (a missing Completion Criteria is filled through a Proposal), shows the Dispatch Prompt rendered from the Dispatch Brief on a Proposal, and sends the Dispatch only when the user applies that Proposal. While the Dispatch runs, the assistant's questions are answered in the palette and go straight to the assistant; afterwards it summarises the outcome and walks the user through the Dispatch's pending verifications. It never writes the prompt itself and does not cover Orca Dispatches yet.
+The Built-in Assistant's dispatch flow for the card open in the command palette: it checks that the card has a goal and Completion Criteria (a missing field is filled through a Proposal), shows the Dispatch Prompt rendered from the Dispatch Brief on a Proposal, and sends the Dispatch only when the user applies that Proposal. While the Dispatch runs, the assistant's questions are answered in the palette and go straight to the assistant; afterwards it summarises the outcome and walks the user through the Dispatch's pending verifications. It never writes the prompt itself and does not cover Orca Dispatches yet.
 
 **Suggestion** (建议):
 An Inbox item proposing a change to Dispatch Preferences, the Identity Profile, the Collection Scope or User Memory, derived from the user's history and carrying its evidence. A dismissed Suggestion is not raised again.

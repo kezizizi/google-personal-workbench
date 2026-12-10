@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  cancelDispatchGeneration, clearDispatchDraft, generateDispatchDraft, getDispatchDraft, updateDispatchDraft,
+  cancelDispatchGeneration, clearDispatchDraft, generateDispatchDraft, getDispatchDraft,
+  syncBriefFieldsInPrompt, updateDispatchDraft,
 } from "./dispatchDrafts.ts";
 
 const saved = new Map();
@@ -54,4 +55,18 @@ test("without an open card the response still saves the generated draft", async 
   assert.equal(persisted.prompt, "finished in background");
   assert.equal(persisted.promptScope, "scope");
   assert.equal("controller" in persisted, false);
+});
+
+test("syncBriefFieldsInPrompt updates goal and completion_criteria lines in rendered brief", () => {
+  const rendered = [
+    "【任务派单｜C1 测试】",
+    "- 首发助手：Claude",
+    "",
+    "一、核心目标",
+    "- 目标：",
+    "- 完成标准：",
+    "- 截止时间：未设置",
+  ].join("\n");
+  const updated = syncBriefFieldsInPrompt(rendered, "完成重构", "单测全绿\n无类型错误");
+  assert.match(updated, /- 目标：完成重构\n- 完成标准：单测全绿\n无类型错误\n- 截止时间：未设置/);
 });

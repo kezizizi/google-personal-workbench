@@ -51,12 +51,19 @@ def render(card_id: str, agent: str, step_ids: Any = (), objective: str = "", pl
            agents: Any = (), lead_agent: str = "") -> Dict[str, Any]:
     """用工作台自己的简报生成离线提示词；不调用模型。就绪度不足时返回 missing 而不是提示词。"""
     from card_dispatch_routes import CardDispatchRoutes
+    from dispatch_brief import missing_brief_fields
 
     members, lead, error = _team(agent, agents, lead_agent)
     if error:
         return {"ok": False, "error": error}
     if any(name not in SUPPORTED_AGENTS for name in members):
         return {"ok": False, "error": f"内置执行器目前支持 {'、'.join(SUPPORTED_AGENTS)}，请只选其中的助手"}
+    card = default_store().get_card_workspace(card_id)
+    if not card:
+        return {"ok": False, "error": f"Project not found: {card_id}"}
+    missing = missing_brief_fields(card)
+    if missing:
+        return {"ok": True, "missing": missing}
     capture = _Capture()
     CardDispatchRoutes.handle_generate_prompt(capture, {
         "project_id": card_id, "agents": members, "lead_agent": lead, "channel": "local_cli", "objective": objective,
@@ -64,8 +71,6 @@ def render(card_id: str, agent: str, step_ids: Any = (), objective: str = "", pl
     payload = capture.payload
     if capture.status != 200:
         return {"ok": False, "error": str(payload.get("error") or "无法生成提示词")}
-    if payload.get("missing"):
-        return {"ok": True, "missing": payload["missing"]}
     return {"ok": True, "missing": [], "prompt": payload["prompt"], "scoped_node_ids": payload.get("scoped_node_ids", [])}
 
 

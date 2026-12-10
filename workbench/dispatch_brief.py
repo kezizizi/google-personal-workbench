@@ -34,7 +34,7 @@ def render_preference_lines(rows):
             f"{'·' + row['scope']['value'] if row['scope'].get('value') else ''}）：{row['content']}" for row in rows]
 
 
-def readiness(project):
+def missing_brief_fields(project):
     return [field for field in ("goal", "completion_criteria") if not str(project.get(field) or "").strip()]
 
 
@@ -137,6 +137,10 @@ def _mentions_step(value, steps):
 
 def refine_brief(brief, call_model, candidates, manual, outside_scope=()):
     schema = {"task_wording": "string", "selected_skills": "array of candidate names (0–4)"}
+    if not str(brief.get("goal") or "").strip():
+        schema["goal"] = "string (concise task goal based on card)"
+    if not str(brief.get("completion_criteria") or "").strip():
+        schema["completion_criteria"] = "string (concrete, verifiable completion criteria)"
     if brief["template"] == "lead":
         schema["assignments"] = "object mapping each selected assistant to a short assignment"
     context = {**brief, "candidate_skills": candidates}
@@ -155,6 +159,18 @@ def refine_brief(brief, call_model, candidates, manual, outside_scope=()):
     validation["task_wording"] = reason or "accepted"
     if not reason:
         fields["task_wording"] = value.strip()
+    if "goal" in schema:
+        value = raw.get("goal")
+        reason = text_suggestion(value, context_text, limit=800)
+        validation["goal"] = reason or "accepted"
+        if not reason:
+            brief["goal"] = value.strip()
+    if "completion_criteria" in schema:
+        value = raw.get("completion_criteria")
+        reason = text_suggestion(value, context_text, limit=2000)
+        validation["completion_criteria"] = reason or "accepted"
+        if not reason:
+            brief["completion_criteria"] = value.strip()
     names = raw.get("selected_skills")
     allowed = {item["name"] for item in candidates}
     if (isinstance(names, list) and len(names) <= 4

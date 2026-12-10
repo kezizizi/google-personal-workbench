@@ -261,15 +261,69 @@ class Batch1Tests(unittest.TestCase):
                     self.assertEqual(response["validation"]["task_wording"] == "accepted", accepted)
                     self.assertEqual(bool(response["notice"]), not accepted)
 
-    def test_brief_readiness_and_model_fields_through_loopback_endpoint(self):
+    def test_brief_missing_fields_drafting_and_model_fields_through_loopback_endpoint(self):
         from dispatch_brief import build_brief, refine_brief, render_brief
         from llm_service import call_openai_compatible
         import server
 
         handler = Mock(spec=server.WorkbenchHandler)
-        with patch("store.Store.get_card_workspace", return_value={"id": "FIXTURE", "name": "Fixture"}):
+        with patch("store.Store.get_card_workspace", return_value={"id": "FIXTURE", "name": "Fixture",
+                                                                   "action_graph": {"nodes": [], "edges": []}}), \
+             patch("store.Store.list_activity", return_value=[]), \
+             patch("store.Store.list_runs", return_value=[]), \
+             patch("store.Store.list_verifications", return_value=[]), \
+             patch("dispatch_preferences.matching", return_value=[]):
             server.WorkbenchHandler.handle_generate_prompt(handler, {"project_id": "FIXTURE", "agents": ["Codex"]})
-        self.assertEqual(handler.send_json.call_args.args[1]["missing"], ["goal", "completion_criteria"])
+        status, response = handler.send_json.call_args.args
+        self.assertEqual(status, 200)
+        self.assertNotIn("missing", response)
+        self.assertEqual(response["brief"]["goal"], "")
+        self.assertEqual(response["brief"]["completion_criteria"], "")
+        self.assertIn("一、核心目标", response["prompt"])
+
+        handler.send_json.reset_mock()
+        with patch("store.Store.get_card_workspace", return_value={"id": "FIXTURE", "name": "Fixture",
+                                                                   "background": "背景说明",
+                                                                   "action_graph": {"nodes": [], "edges": []}}), \
+             patch("store.Store.list_activity", return_value=[]), \
+             patch("store.Store.list_runs", return_value=[]), \
+             patch("store.Store.list_verifications", return_value=[]), \
+             patch("dispatch_preferences.matching", return_value=[]), \
+             patch("card_dispatch_routes.call_llm_with_meta",
+                   return_value=(True, json.dumps({
+                       "task_wording": "按背景整理交付",
+                       "selected_skills": [],
+                       "goal": "产出结构化结果",
+                       "completion_criteria": "包含全部要点",
+                   }, ensure_ascii=False), "MockModel")):
+            server.WorkbenchHandler.handle_generate_prompt(
+                handler, {"project_id": "FIXTURE", "agents": ["Codex"], "online": True},
+            )
+        status, drafted = handler.send_json.call_args.args
+        self.assertEqual(status, 200)
+        self.assertEqual(drafted["brief"]["goal"], "产出结构化结果")
+        self.assertEqual(drafted["brief"]["completion_criteria"], "包含全部要点")
+        self.assertIn("- 目标：产出结构化结果", drafted["prompt"])
+        self.assertIn("- 完成标准：包含全部要点", drafted["prompt"])
+
+        handler.send_json.reset_mock()
+        with patch("store.Store.get_card_workspace", return_value={"id": "FIXTURE", "name": "Fixture",
+                                                                   "action_graph": {"nodes": [], "edges": []}}), \
+             patch("store.Store.list_activity", return_value=[]), \
+             patch("store.Store.list_runs", return_value=[]), \
+             patch("store.Store.list_verifications", return_value=[]), \
+             patch("dispatch_preferences.matching", return_value=[]), \
+             patch("card_dispatch_routes.call_llm_with_meta",
+                   return_value=(False, "HTTP 401 unauthorized", "")):
+            server.WorkbenchHandler.handle_generate_prompt(
+                handler, {"project_id": "FIXTURE", "agents": ["Codex"], "online": True},
+            )
+        status, failed = handler.send_json.call_args.args
+        self.assertEqual(status, 200)
+        self.assertEqual(failed["mode"], "fallback")
+        self.assertEqual(failed["brief"]["goal"], "")
+        self.assertEqual(failed["brief"]["completion_criteria"], "")
+        self.assertIn("HTTP 401", failed["notice"])
 
         replies = [
             (0, {"task_wording": "Compare both outputs.", "selected_skills": ["compare"]}),

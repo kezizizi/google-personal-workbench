@@ -363,6 +363,8 @@ def _scripted_reply():
             return True, "（假模型脚本已用完）", "假模型 · fixture"
         reply = _SCRIPT["replies"].pop(0)
         _SCRIPT["count"] += 1
+    if "error" in reply:
+        return False, str(reply["error"] or "假模型错误"), ""
     if "tool_calls" in reply:
         calls = [{"id": f"fake-{_SCRIPT['count']}-{index}", "type": "function",
                   "function": {"name": call["name"], "arguments": json.dumps(call.get("arguments") or {}, ensure_ascii=False)}}

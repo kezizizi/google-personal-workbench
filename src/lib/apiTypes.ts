@@ -32,10 +32,10 @@ export type AttachmentCandidate = {
 };
 
 export type DispatchEvidence = { brief?: Record<string, unknown>; validation?: Record<string, string>; generated_prompt?: string };
-export type GeneratedDispatch =
-  | { missing: ("goal" | "completion_criteria")[]; completion_criteria_draft?: string; notice?: string }
-  | { prompt: string; matched_skills: string[]; model_used?: string; notice?: string; assignments?: Record<string, string>;
-      brief: Record<string, unknown>; validation: Record<string, string> };
+export type GeneratedDispatch = {
+  prompt: string; matched_skills: string[]; model_used?: string; notice?: string; assignments?: Record<string, string>;
+  brief: Record<string, unknown>; validation: Record<string, string>;
+};
 
 export type OrcaOptions = { worktrees: { selector: string; name: string; path: string; branch: string }[]; agents: string[] };
 

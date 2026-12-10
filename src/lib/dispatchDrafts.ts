@@ -10,6 +10,8 @@ export type DispatchDraft = {
   orcaWorktree?: string;
   orcaFocus?: boolean;
   objective: string;
+  goal?: string;
+  completionCriteria?: string;
   prompt: string;
   generatedPrompt?: string;
   evidence?: DispatchEvidence;
@@ -35,6 +37,14 @@ const defaults: DispatchDraft = {
 const drafts = new Map<string, Snapshot>();
 const listeners = new Set<() => void>();
 const key = (id: string) => `workbench.dispatchDraft.v1.${id}`;
+
+export function syncBriefFieldsInPrompt(prompt: string, goal: string, completionCriteria: string): string {
+  if (!prompt) return prompt;
+  return prompt.replace(
+    /(一、核心目标\r?\n- 目标：)[\s\S]*?(\r?\n- 完成标准：)[\s\S]*?(\r?\n- 截止时间：)/,
+    (_, head, mid, tail) => `${head}${goal}${mid}${completionCriteria}${tail}`,
+  );
+}
 
 export function getDispatchDraft(id: string): Snapshot {
   const cached = drafts.get(id);
