@@ -185,7 +185,6 @@ export function App() {
           <Button variant="ghost" size="sm" className="text-ink-muted" onClick={() => setOverlay("category")}><Plus className="size-3.5" />分类</Button>
         </nav>
         <Board overview={overview} pins={pins} ordering={ordering} ongoingOrdering={ongoingOrdering} category={category} status={boardStatus} query={search} open={openCard}
-          openEntry={id => { setLocatedSource(id); go(routeHash({ region: "calendar" })); }}
           pin={pinCard} unpin={unpinCard} complete={card => void completeCard(card)}
           newCard={() => openCreate("card")} activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} />
       </div>;
