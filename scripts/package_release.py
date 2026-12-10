@@ -36,7 +36,7 @@ MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistan
 # The React build under workbench/static/dist/ is added separately after checking it exists.
 SOURCE_APP = ("workbench/timezones.zip", *("workbench/" + name + ".py" for name in MODULES),
               "scripts/wechat_collector.py",
-              "scripts/install_wechat_collector.ps1", "skills/workbench-ops/SKILL.md")
+              "scripts/install_wechat_collector.ps1")
 PRIVATE_FILES = {"google_config.json", "wechat_config.json", "dispatch_history.jsonl",
                  "_watermark.json", "_attachments_ledger.json", ".env"}
 TEXT_SUFFIXES = {".py", ".js", ".html", ".css", ".json", ".md", ".txt", ".ps1", ".bat", ".vbs"}

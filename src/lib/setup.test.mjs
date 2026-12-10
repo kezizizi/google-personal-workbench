@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  aiSetupPayload, assistantKeys, normalizedRules, collectorInstallOutcome, detectedAssistantKeys, routingRules, skillInstallOutcome,
+  aiSetupPayload, assistantKeys, normalizedRules, collectorInstallOutcome, detectedAssistantKeys, routingRules,
   wechatPrerequisite,
 } from "./setup.ts";
 
@@ -45,14 +45,6 @@ test("the AI step payload keeps only selected assistants in each route and leave
   assert.deepEqual(payload.roles, { code: "工程实现", custom_a: "排期" });
   assert.equal(payload.preserve_routes, true);
   for (const key of ["provider", "builtin_provider", "builtin_model", "custom_api"]) assert.equal(key in payload, false);
-});
-
-test("skill installation results are classified by state", () => {
-  assert.deepEqual(skillInstallOutcome({ state: "ready", message: "工作台技能已安装", target: "C:/x/workbench-ops" }),
-    { tone: "success", text: "工作台技能已安装", target: "C:/x/workbench-ops", canOverwrite: false });
-  assert.equal(skillInstallOutcome({ state: "exists", target: "t" }).canOverwrite, true);
-  assert.equal(skillInstallOutcome({ state: "error" }).tone, "danger");
-  assert.equal(skillInstallOutcome({ state: "missing" }).text, "未找到内置工作台技能");
 });
 
 test("collector installation results report readiness honestly", () => {

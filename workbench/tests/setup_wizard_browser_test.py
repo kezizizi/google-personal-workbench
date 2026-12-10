@@ -37,16 +37,10 @@ def check_viewport(playwright, name, size, shots):
         page.on("console", lambda message: message.type == "error" and console.append(message.text))
         page.on("pageerror", lambda error: console.append(str(error)))
         page.on("response", lambda response: response.status >= 400 and failures.append(f"{response.status} {response.url}"))
-        skill_answers = [{"ok": True, "state": "exists", "message": "已存在同名技能，未覆盖", "target": "C:/stub/skills/workbench-ops"},
-                         {"ok": True, "state": "ready", "message": "工作台技能已覆盖升级", "target": "C:/stub/skills/workbench-ops"}]
-
         def stub(route):
             request = route.request
             installs.append((request.url.rsplit("/", 1)[-1], request.post_data_json))
-            if request.url.endswith("install-skill"):
-                body = skill_answers.pop(0)
-            else:
-                body = {"ok": True, "state": "unsupported", "message": "本机自动安装仅在 Windows 上可用", "tool": ""}
+            body = {"ok": True, "state": "unsupported", "message": "本机自动安装仅在 Windows 上可用", "tool": ""}
             route.fulfill(status=200, content_type="application/json", body=json.dumps(body, ensure_ascii=False))
 
         def without_collector(route):
@@ -57,7 +51,6 @@ def check_viewport(playwright, name, size, shots):
             route.fulfill(response=response, body=json.dumps(body, ensure_ascii=False))
 
         page.route("**/api/setup", without_collector)
-        page.route("**/api/setup/install-skill", stub)
         page.route("**/api/setup/install-wechat-collector", stub)
 
         def snap(label):
@@ -98,13 +91,7 @@ def check_viewport(playwright, name, size, shots):
                 box.click()
         picker.get_by_role("checkbox", name="Codex", exact=True).click()
         expect(wizard.get_by_text("只用一个助手时")).to_be_visible()
-        install = wizard.get_by_role("button", name="一键安装工作台技能到本机助手")
-        decoration = install.evaluate("e => [e, ...e.querySelectorAll('*')].map(n => getComputedStyle(n).textDecorationLine)")
-        assert set(decoration) == {"none"}, decoration
-        install.click()
-        expect(wizard.get_by_text("已存在同名工作台技能，当前未覆盖")).to_be_visible()
-        wizard.get_by_role("button", name="覆盖升级技能").click()
-        expect(wizard.get_by_text("工作台技能已覆盖升级")).to_be_visible()
+        expect(wizard.get_by_text("工作台技能")).to_have_count(0)
         routes = wizard.locator("section").filter(has_text="任务分工")
         routes.get_by_role("checkbox", name="Codex").first.click()
         routes.get_by_role("button", name="添加任务类别").click()
@@ -138,8 +125,7 @@ def check_viewport(playwright, name, size, shots):
         with page.expect_response(lambda r: r.url.endswith("/api/setup/complete") and r.status == 200):
             wizard.get_by_role("button", name="稍后添加").click()
         expect(wizard).to_be_hidden()
-        assert [item[0] for item in installs] == ["install-wechat-collector", "install-skill", "install-skill"], installs
-        assert [item[1] for item in installs] == [{}, {}, {"overwrite": True}], installs
+        assert [item[0] for item in installs] == ["install-wechat-collector"], installs
 
         page.get_by_role("navigation", name="工作台区域").get_by_role("link", name="收件箱").click()
         page.get_by_role("tab", name="微信采集").click()
@@ -162,8 +148,8 @@ def check_viewport(playwright, name, size, shots):
         for removed in ("Gemini", "Cursor", "Kimi", "WorkBuddy", "ChatGPT", "Muse"):
             expect(ai_section.get_by_role("checkbox", name=removed, exact=True)).to_have_count(0)
         snap("7-settings-ai")
-        settings.get_by_role("tab", name="本机工具与技能").click()
-        expect(settings.get_by_role("button", name="一键安装工作台技能到本机助手")).to_be_visible()
+        settings.get_by_role("tab", name="助手连接").click()
+        expect(settings.get_by_text("工作台技能")).to_have_count(0)
         expect(settings.get_by_text("正在读取各助手的 MCP 配置")).to_have_count(0)
         page.wait_for_timeout(300)
         snap("8-settings-tools")

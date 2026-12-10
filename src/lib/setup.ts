@@ -58,16 +58,6 @@ export function aiSetupPayload(selected: string[], rules: Record<string, Routing
     routing, preserve_routes: true, ...model };
 }
 
-const skillMessages: Record<string, string> = {
-  ready: "工作台技能已安装", exists: "已存在同名工作台技能，当前未覆盖", missing: "未找到内置工作台技能", error: "技能安装失败",
-};
-export function skillInstallOutcome(result: InstallResult) {
-  const state = result.state || "error";
-  return { tone: state === "ready" ? "success" : state === "exists" ? "attention" : "danger",
-    text: result.message && state !== "exists" ? result.message : skillMessages[state] || skillMessages.error,
-    target: result.target || "", canOverwrite: state === "exists" } as const;
-}
-
 export function collectorInstallOutcome(result: InstallResult) {
   const ready = result.state === "ready";
   return { ready, failed: !ready, text: result.message || (ready ? "微信采集工具已就绪" : "安装未完成，请稍后重试或手动安装采集工具。") };

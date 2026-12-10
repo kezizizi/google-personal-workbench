@@ -25,7 +25,6 @@ import identity_profile
 from workbench_tools import ToolError
 from onboarding import (
     detect_agents,
-    install_skill,
     install_wechat_collector,
     probe_wechat_runtime,
     save_step,
@@ -99,11 +98,6 @@ class SettingsRoutes:
                 result = probe_wechat_runtime()
             elif action == "detect-agents":
                 result = detect_agents()
-            elif action == "install-skill":
-                if TEST_MODE:
-                    self.send_json(403, {"error": "隔离测试实例禁用技能安装"})
-                    return
-                result = install_skill(str(body.get("target_root") or ""), overwrite=body.get("overwrite") is True)
             else:
                 result = save_step(action, body)
             self.send_json(200, {"ok": True, **result})

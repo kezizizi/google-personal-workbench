@@ -71,11 +71,6 @@
 !/marketing/landing/media/02-dispatch.png
 !/marketing/landing/media/03-writeback.png
 
-# Workbench skill fixture.
-!/skills/
-!/skills/workbench-ops/
-!/skills/workbench-ops/SKILL.md
-
 # Generated, local-only artifacts.
 /scripts/wechat_config.json
 __pycache__/

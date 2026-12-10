@@ -92,7 +92,7 @@ def check(page, url, width, shots):
     expect(page.get_by_role("dialog")).to_have_count(0)
     no_overflow(page)
     page.screenshot(path=str(shots / f"settings-{width}.png"))
-    for label in ("消息来源", "AI 与分工", "本机工具与技能", "时区与更新"):
+    for label in ("消息来源", "AI 与分工", "助手连接", "时区与更新"):
         tab = page.get_by_role("tab", name=label, exact=True)
         tab.click()
         expect(page.get_by_text(retired_ui)).to_have_count(0)

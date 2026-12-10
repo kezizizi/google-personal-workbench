@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { Button, Select } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, ModelConnection,
-  RoutingEditor, SkillInstaller } from "./SetupControls";
+  RoutingEditor } from "./SetupControls";
 
 const steps = ["欢迎", "消息来源", "AI 与分工", "日程方式", "开始使用"];
 const benefits = [["收进微信与日常待办", "零散消息整理成结构化行动卡"], ["一键派给顺手的 AI", "按任务类别指定常用助手"],
@@ -103,7 +103,6 @@ export function SetupWizard({ setup, refresh, startWith }: {
       <Section title="任务分工" detail="为常见任务指定助手，派单时自动推荐。">
         <RoutingEditor rules={rules} agents={assistants} labels={assistantOptions(setup)} onChange={editRule} />
       </Section>
-      <Section title="工作台技能"><SkillInstaller /></Section>
       <details className="grid gap-2">
         <summary className="cursor-pointer text-sm font-semibold">配置内置模型（可稍后在设置中填写）</summary>
         <div className="mt-2"><ModelConnection setup={setup} refresh={refresh} onDraft={setModelDraft} /></div>

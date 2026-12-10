@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Plus, Search, Trash2, Wrench } from "lucide-react";
+import { CheckCircle2, Plus, Search, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Setup } from "@/lib/model";
-import { assistantKeys, collectorInstallOutcome, detectedAssistantKeys, normalizedRules, routingRules, skillInstallOutcome, type ModelDraft, type RoutingRule } from "@/lib/setup";
+import { assistantKeys, collectorInstallOutcome, detectedAssistantKeys, normalizedRules, routingRules, type ModelDraft, type RoutingRule } from "@/lib/setup";
 import { Badge, Button, Checkbox, Input, Textarea, useToast } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 
@@ -75,28 +75,6 @@ export function RoutingEditor({ rules, agents, labels, onChange, instructions = 
     <Button className="justify-self-start" size="sm" variant="secondary"
       onClick={() => onChange(newId(), { name: "", agents: [], model: "", instruction: "" })}><Plus className="size-4" />添加任务类别</Button>
     {Object.values(rules).some(rule => !rule.name.trim()) && <p className="text-xs text-danger">请填写新任务类别的名称，或删除它后再保存。</p>}
-  </div>;
-}
-
-export function SkillInstaller() {
-  const [result, setResult] = useState<ReturnType<typeof skillInstallOutcome>>();
-  const action = useAction();
-  const install = (overwrite: boolean) => void action.run(async () => {
-    setResult(skillInstallOutcome(await api.installSkill(overwrite ? { overwrite: true } : {})));
-  });
-  return <div className="grid gap-2">
-    <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="secondary" className="h-auto whitespace-normal py-1.5 text-left" disabled={action.busy} onClick={() => install(false)}>
-        <Wrench className="size-3.5" />{action.busy ? "正在安装…" : "一键安装工作台技能到本机助手"}
-      </Button>
-    </div>
-    <p className="text-xs leading-relaxed text-muted-foreground">安装 workbench-ops 技能到本机助手的技能目录（依次使用已存在的 ~/.agents、~/.claude 或 ~/.codex 技能目录），本地助手即可直接操作卡片与日程。</p>
-    {action.error && <Notice error>{action.error}</Notice>}
-    {result && <div role="status" className="grid gap-1.5 rounded-md bg-secondary p-3 text-sm">
-      <p className="flex flex-wrap items-center gap-2"><Badge tone={result.tone}>{result.tone === "success" ? "已完成" : result.canOverwrite ? "待确认" : "未完成"}</Badge>{result.text}</p>
-      {result.target && <p className="break-all text-xs text-muted-foreground">目标目录 · {result.target}</p>}
-      {result.canOverwrite && <Button size="sm" className="justify-self-start" disabled={action.busy} onClick={() => install(true)}>覆盖升级技能</Button>}
-    </div>}
   </div>;
 }
 

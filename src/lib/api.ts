@@ -137,7 +137,6 @@ export const api = {
   wechatSessions: (signal?: AbortSignal) => apiGet<{ sessions: WechatSessionRow[]; counts: Record<string, number> }>("/api/wechat/sessions", signal),
   endpointProfiles: (signal?: AbortSignal) => apiGet<Snapshot>(endpointProfiles, signal),
   detectAgents: (signal?: AbortSignal) => apiPost<SettingsResult & { installed?: DetectedAgent[] }>("/api/setup/detect-agents", undefined, signal),
-  installSkill: (body?: { overwrite?: boolean }, signal?: AbortSignal) => apiPost<InstallResult>("/api/setup/install-skill", body, signal),
   installWechatCollector: (signal?: AbortSignal) => apiPost<InstallResult>("/api/setup/install-wechat-collector", undefined, signal),
   saveCredential: (body: { provider: string; key: string; builtin_model: string; custom_api: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/setup/credential", body, signal),
   checkUpdate: (body?: { stage?: boolean }, signal?: AbortSignal) => apiPost<UpdateResult>("/api/update", body, signal),

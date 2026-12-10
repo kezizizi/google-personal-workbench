@@ -24,20 +24,17 @@ try {
     $entry = Join-Path $stagedApp "workbench/server.py"
     $static = Join-Path $stagedApp "workbench/static"
     $zones = Join-Path $stagedApp "workbench/timezones.zip"
-    $skills = Join-Path $stagedApp "skills"
     if ($Packager -eq "PyInstaller") {
         $buildArgs = @("--noconfirm", "--clean", "--noupx", "--onefile", "--name", "workbench",
             "--paths", $stagedSource, "--paths", $stagedApp,
             "--specpath", $build, "--workpath", (Join-Path $build "build"), "--distpath", $build,
             "--add-data", "$static;workbench/static",
-            "--add-data", "$zones;workbench",
-            "--add-data", "$skills;skills", $entry)
+            "--add-data", "$zones;workbench", $entry)
         $binary = Join-Path $build "workbench.exe"
     } else {
         $buildArgs = @("--standalone", "--msvc=latest", "--assume-yes-for-downloads", "--output-dir=$build",
             "--output-filename=workbench.exe", "--include-data-dir=$static=workbench/static",
             "--include-data-files=$zones=workbench/timezones.zip",
-            "--include-data-dir=$skills=skills",
             "--include-module=updater", "--include-module=scripts.wechat_collector", $entry)
         $binary = Join-Path $build "server.dist"
     }
