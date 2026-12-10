@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from config import DISPATCH_LOGS_DIR, workbench_now
 from dispatch_grants import redact_grant_tokens
+from wechat_diagnostics import redact_log
 import workbench_runtime
 
 _DISPATCH_LOG_LOCK = threading.Lock()
@@ -50,6 +51,7 @@ def record_dispatch_history(entry: Dict[str, Any]) -> Dict[str, Any]:
         transport = entry.get("transport_prompt")
         if transport and transport != fin_p:
             rec["transport_prompt"] = transport
+    rec = redact_log(rec)
 
     with _DISPATCH_LOG_LOCK:
         destination = DISPATCH_LOGS_DIR
@@ -66,7 +68,7 @@ def record_dispatch_history(entry: Dict[str, Any]) -> Dict[str, Any]:
             f"- **工作区**：{rec['workspace_dir'] or '未设置'}｜**手改微调**：{'是（已改终稿）' if user_edited else '否（直接采用/纯手写）'}\n"
             f"- **Skills**：{', '.join(rec['selected_skills']) or '无'}\n\n"
             + (f"- **\u9009\u5b9a\u6b65\u9aa4**\uff1a{'; '.join(rec['selected_node_texts'])}\n" if rec["selected_node_texts"] else "")
-            + f"### 发出终稿（`final_prompt`）\n```text\n{fin_p}\n```\n\n"
+            + f"### 发出终稿（`final_prompt`）\n```text\n{rec['final_prompt']}\n```\n\n"
         )
         with month_md.open("a", encoding="utf-8") as mf:
             mf.write(md_entry)
@@ -74,7 +76,8 @@ def record_dispatch_history(entry: Dict[str, Any]) -> Dict[str, Any]:
     return rec
 
 
-def read_dispatch_history(project_id: Optional[str] = None, limit: Optional[int] = 50) -> List[Dict[str, Any]]:
+def read_dispatch_history(project_id: Optional[str] = None, limit: Optional[int] = 50,
+                          *, dispatch_id: Optional[str] = None, resolve_orca_outcome: bool = True) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for directory in (DISPATCH_LOGS_DIR, DISPATCH_LOGS_DIR / "local-only"):
         jsonl_path = directory / "dispatch_history.jsonl"
@@ -85,15 +88,17 @@ def read_dispatch_history(project_id: Optional[str] = None, limit: Optional[int]
                 obj = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if isinstance(obj, dict) and (not project_id or obj.get("project_id") == project_id):
+            if (isinstance(obj, dict) and (not project_id or obj.get("project_id") == project_id)
+                    and (dispatch_id is None or obj.get("id") == dispatch_id)):
                 rows.append(obj)
     rows = sorted(reversed(rows), key=lambda row: str(row.get("timestamp") or ""), reverse=True)
     rows = rows[:limit]
     orca_rows = [row for row in rows if row.get("channel") == "orca" and row.get("project_id")]
-    if orca_rows:
+    if resolve_orca_outcome and orca_rows:
         from store import default_store
 
-        events = default_store().list_activity(card_id=project_id, entity="dispatch", limit=None)
+        events = default_store().list_activity(card_id=project_id, entity="dispatch",
+                                               entity_id=dispatch_id, limit=None)
         ends = {(event["card_id"], event["entity_id"]): event
                 for event in reversed(events) if event["action"] == "ended"}
         now = workbench_runtime.clock().time()

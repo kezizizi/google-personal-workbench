@@ -92,13 +92,9 @@ def _read_card(ctx: ToolContext, args: Dict[str, Any]):
         card, _, error = build_scoped_dispatch_context(card, list(grant.step_ids))
         if error:
             raise ToolError("invalid_scope", str(error), 400)
-    answers = [{"answer": entry.get("answer", ""), "at": entry["at"]}
-               for entry in reversed(store.list_activity(card_id=grant.card_id, entity="dispatch",
-                                                         entity_id=grant.dispatch_id, limit=200))
-               if entry["action"] == "answered"]
     return {"dispatch_id": grant.dispatch_id, "card": card, "selected_step_ids": list(grant.step_ids),
             "verifications": store.list_verifications(dispatch_id=grant.dispatch_id),
-            "user_answers": answers}
+            "user_answers": store.list_dispatch_answers(grant.card_id, grant.dispatch_id)}
 
 
 @_store_errors

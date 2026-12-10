@@ -289,3 +289,7 @@ How long an analysis waits without receiving any streamed data (reasoning tokens
 **Analysis Failure Cause**
 
 The named reason an analysis stopped: connection, HTTP error, provider message, truncated, filtered, empty answer, not JSON, idle, evidence lost, cancelled. A stopped analysis keeps no partial result.
+
+**Diagnostic Timeline** (诊断时间线)
+
+The recorded events, progress, and failures for one Dispatch or WeChat Collection Run, viewed by its identifier. A Dispatch timeline covers the lead and its Assignments.

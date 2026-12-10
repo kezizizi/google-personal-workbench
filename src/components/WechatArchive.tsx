@@ -53,6 +53,7 @@ export function ArchiveDetailView({ detail, overview }: { detail: ArchiveDetail;
 export function RunSummary({ run }: { run: Run }) {
   const active = run.state === "running" || run.state === "stalled";
   return <article className="grid gap-2 rounded-md bg-secondary p-4">
+    <p className="break-all text-xs text-ink-muted">采集轮次编号 {run.run_id}</p>
     <div className="flex flex-wrap items-center gap-2"><Badge tone={run.state === "failed" || run.state === "interrupted" ? "danger" : "success"}>{runStates[run.state] || run.state}</Badge><span className="text-xs tabular-nums text-ink-secondary">{run.elapsed_seconds} 秒</span></div>
     {active && <p className="text-sm" role="status">当前阶段 · {stageNames[run.stage as keyof typeof stageNames] || run.stage}
       {run.last_progress_at && ` · 最近更新 ${new Date(run.last_progress_at).toLocaleTimeString()}`}</p>}

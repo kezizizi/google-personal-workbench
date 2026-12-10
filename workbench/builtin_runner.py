@@ -37,7 +37,8 @@ from agent_catalog import agent_option_args, canonical_agent_name
 from agent_events import EventParser, SUPPORTED_AGENTS
 from agy_acp import AgyTurn
 from config import LOGGER, TEST_MODE
-from dispatch_grants import GRANT_PLACEHOLDER, default_grants, redact_grant_tokens
+from dispatch_grants import GRANT_PLACEHOLDER, default_grants
+from wechat_diagnostics import redact_log
 from workbench_tools import DISPATCH_SCOPES, SCOPE_LEAD, SCOPE_READ, SCOPE_WRITE
 from execution_directory import validate_workspace
 from session_process_identity import process_identity, stop_recovered_process, terminate_windows_tree
@@ -244,7 +245,6 @@ def _stop_process(process: subprocess.Popen) -> None:
 class _Live:
     process: subprocess.Popen
     parser: EventParser
-    stderr_path: Path
     mcp_file: Optional[Path] = None
     acp: Optional[AgyTurn] = None
     interrupted: bool = False
@@ -253,6 +253,8 @@ class _Live:
     stdin_open: bool = True
     turn_ok: Optional[bool] = None
     last_error: str = ""
+    stderr_tail: str = ""
+    stderr_ready: threading.Event = field(default_factory=threading.Event)
     stdin_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -578,7 +580,7 @@ class BuiltinRunner:
             try:
                 self._start_now(head, text, resume=resume)
             except RunError as exc:
-                LOGGER.warning("Queued run %s cannot start: %s", head["id"], exc)
+                LOGGER.warning("Queued dispatch %s cannot start: %s", self._dispatch_of(head), redact_log(str(exc)))
                 if head["state"] == STATE_QUEUED:  # 恢复型排队启动失败：不再留在队里
                     self._finish(head, "interrupted", error=str(exc))
         self._renumber(key)
@@ -635,10 +637,8 @@ class BuiltinRunner:
                                       resume_id=native_id)
                 first = sent
             env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
-            stderr_path = directory / "stderr.log"
-            with stderr_path.open("wb") as stderr:
-                process = self.popen(command, cwd=run["workspace_dir"], env=env, stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=stderr, **hidden_window_options())
+            process = self.popen(command, cwd=run["workspace_dir"], env=env, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, **hidden_window_options())
         except RunError:
             self._revoke(run)
             raise
@@ -646,10 +646,11 @@ class BuiltinRunner:
             self._revoke(run)
             self._remove_mcp_file(mcp_file)
             raise RunError(f"无法启动助手：{exc}") from exc
-        live = _Live(process, EventParser(agent), stderr_path, mcp_file, acp)
+        live = _Live(process, EventParser(agent), mcp_file, acp)
         self._live[run_id] = live
         run["turn_index"] += 1
         run.pop("restart_interrupted", None)
+        run.pop("open_question", None)
         run.update(state="running", pid=process.pid, error="", exit_code=None, finished_at=None,
                    awaiting_answer=False, process_identity=process_identity(process.pid))
         self._touch(run)
@@ -657,6 +658,7 @@ class BuiltinRunner:
         self._record(run, {"kind": "user_message", "text": text[:20000], "prompt": run["turn_index"] == 1,
                            "resumed": resume})
         close_after = agent in {"Codex", "DeepSeek"}
+        workbench_runtime.spawn(f"run-stderr-{run_id}", self._read_stderr, live)
         workbench_runtime.spawn(f"run-stdin-{run_id}", self._write_stdin, live, first, close_after)
         workbench_runtime.spawn(f"run-reader-{run_id}", self._pump, run_id, live)
 
@@ -678,7 +680,28 @@ class BuiltinRunner:
         run["updated_at"] = self.store._now()
 
     def _record(self, run: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
-        return self.store.append_agent_event(run["id"], {**event, "turn": run["turn_index"]})
+        return self.store.append_agent_event(run["id"], {
+            **event, "turn": run["turn_index"], "dispatch_id": self._dispatch_of(run),
+        })
+
+    @staticmethod
+    def _read_stderr(live: _Live) -> None:
+        tail = bytearray()
+        clipped = False
+        try:
+            with live.process.stderr as stream:
+                for chunk in iter(lambda: stream.read1(_STDERR_TAIL), b""):
+                    tail.extend(chunk)
+                    if len(tail) > _STDERR_TAIL:
+                        del tail[:-_STDERR_TAIL]
+                        clipped = True
+                    # A descendant may keep the pipe open. Keep the tail available before EOF.
+                    complete = tail.partition(b"\n")[2] if clipped else tail
+                    live.stderr_tail = redact_log(complete.decode("utf-8", errors="replace").strip())
+        except (OSError, ValueError):
+            pass
+        finally:
+            live.stderr_ready.set()
 
     @staticmethod
     def _write_stdin(live: _Live, data: str, close: bool) -> None:
@@ -731,6 +754,8 @@ class BuiltinRunner:
                 code = live.process.wait()
             live.process.stdout.close()
             self._close_stdin(live)
+            # Descendants can hold the inherited pipe open after the assistant exits.
+            live.stderr_ready.wait(timeout=1)
             self._after_exit(run_id, live, code)
 
     def _on_event(self, run_id: str, live: _Live, event: Dict[str, Any]) -> None:
@@ -745,6 +770,7 @@ class BuiltinRunner:
             stored = self._record(run, event)
             if kind == "question":
                 run["awaiting_answer"] = True
+                run["open_question"] = str(event.get("text") or "")
                 self._touch(run)
                 self.store.save_run(run)
                 self.store.publish_run_notice(run, "question")
@@ -767,6 +793,7 @@ class BuiltinRunner:
         run["pending"] = []
         run["turn_index"] += 1
         live.turn_ok = None
+        run.pop("open_question", None)
         self.store.save_run(run)
         self._record(run, {"kind": "user_message", "text": text})
         line = json.dumps({"type": "user", "message": {"role": "user", "content": [
@@ -781,7 +808,7 @@ class BuiltinRunner:
         try:
             self.grants.revoke(self._dispatch_of(run), "turn_ended", run_id=run["id"])
         except OSError:
-            LOGGER.exception("Cannot revoke grant of run %s", run["id"])
+            LOGGER.warning("Cannot revoke grant of dispatch %s", self._dispatch_of(run))
 
     @staticmethod
     def _remove_mcp_file(path: Optional[Path]) -> None:
@@ -789,7 +816,7 @@ class BuiltinRunner:
             try:
                 path.unlink(missing_ok=True)
             except OSError:
-                LOGGER.exception("Cannot remove temporary MCP configuration")
+                LOGGER.warning("Cannot remove temporary MCP configuration")
 
     def _after_exit(self, run_id: str, live: _Live, code: Optional[int]) -> None:
         with self.lock:
@@ -824,24 +851,16 @@ class BuiltinRunner:
                         return
                 self._finish(run, "done", code=code)
                 return
-            error = live.last_error or self._stderr_tail(live) or (
+            error = live.last_error or live.stderr_tail or (
                 "助手退出前没有给出结束事件" if live.turn_ok is None else "本轮失败")
             if live.turn_ok is None and code not in (0, None):
-                error = live.last_error or self._stderr_tail(live) or f"助手异常退出（退出码 {code}）"
+                error = live.last_error or live.stderr_tail or f"助手异常退出（退出码 {code}）"
             if not live.last_error:
                 self._record(run, {"kind": "error", "text": error})
             self._finish(run, "failed", code=code, error=error)
 
-    @staticmethod
-    def _stderr_tail(live: _Live) -> str:
-        try:
-            data = live.stderr_path.read_bytes()[-_STDERR_TAIL:]
-        except OSError:
-            return ""
-        return redact_grant_tokens(data.decode("utf-8", errors="replace").strip())
-
     def _finish(self, run: Dict[str, Any], state: str, *, code: Optional[int] = None, error: str = "") -> None:
-        run.update(state=state, exit_code=code, error=error, pid=None, process_identity=None,
+        run.update(state=state, exit_code=code, error=redact_log(error), pid=None, process_identity=None,
                    finished_at=self.store._now(), awaiting_answer=False)
         if state == "interrupted":
             run["pending"] = []
@@ -908,6 +927,7 @@ class BuiltinRunner:
             live = self._live.get(run_id)
             if run["state"] == "running" and live is not None:
                 run["awaiting_answer"] = False
+                run.pop("open_question", None)
                 if run["agent"] == "Claude" and live.stdin_open and live.turn_ok is None:
                     line = json.dumps({"type": "user", "message": {"role": "user", "content": [
                         {"type": "text", "text": text}]}}, ensure_ascii=False) + "\n"

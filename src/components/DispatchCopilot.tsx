@@ -45,11 +45,7 @@ function OrcaQuestion({ cardId }: { cardId: string }) {
     const orca = items.find(item => item.channel === "orca");
     if (!orca) return null;
     const status = await api.dispatchStatus({ project_id: cardId, dispatch_id: orca.id });
-    if (status.state !== "launched" && status.state !== "unknown") return null;
-    const { items: activity } = await api.cardActivity(cardId, signal);  // 新到旧
-    const latest = activity.find(entry => entry.entity === "dispatch" && entry.entity_id === orca.id
-      && (entry.action === "asked" || entry.action === "answered"));
-    return latest?.action === "asked" ? { dispatchId: orca.id, question: latest.question || "" } : null;
+    return status.pending_question ? { dispatchId: orca.id, question: status.pending_question } : null;
   }, [cardId]);
 
   useEffect(() => {
@@ -91,7 +87,7 @@ function RunBoard({ cardId, refresh }: { cardId: string; refresh: () => Promise<
   const [pending, setPending] = useState<VerificationItem[]>([]);
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const action = useAction();
-  const question = run ? openQuestion(events) : "";
+  const question = run ? run.open_question || openQuestion(events) : "";
   const finished = !!run && run.state !== "running";
   const conclusion = useMemo(() => [...events].reverse().find(event => event.kind === "turn_ended")?.text || "", [events]);
 

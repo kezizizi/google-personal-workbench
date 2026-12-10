@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import copy
 import errno
 import json
 import logging
@@ -21,7 +22,7 @@ from config import DATA_DIR, RUNTIME_DIR, WECHAT_DIR
 from config import _expand_path, resolve_wechat_child
 from storage import atomic_write_json, load_json, safe_wechat_file
 import wechat_rules
-from wechat_diagnostics import configured_private_values, private_values, redact_error
+from wechat_diagnostics import configured_private_values, private_values, redact_error, redact_log
 import workbench_runtime
 
 STAGES = {
@@ -211,7 +212,8 @@ def run_collection(trigger, config_path, inbox, preferences, collect, *,
             if result.usable:
                 mark_usable()
             if result.code != 0:
-                fail_if_unreported()
+                fail_if_unreported(result.summary.get("error") or result.error
+                                   or f"采集程序退出，退出码 {result.code}。")
             result.run_follow_up(trigger, follow_up)
             if on_result is not None:
                 on_result(result)
@@ -287,11 +289,17 @@ class _Run:
         self.data = {
             "run_id": run_id, "trigger": trigger, "state": "running", "pid": os.getpid(),
             "process_start": process_start(os.getpid()), "started_at": now,
-            "last_progress_at": now, "finished_at": None, "stages": [], "artifact_paths": [],
+            "last_progress_at": now, "finished_at": None, "stages": [], "artifact_paths": [], "events": [],
         }
 
     def save(self):
         atomic_write_json(self.path, self.data)
+
+    def event(self, kind, **details):
+        self.data["events"].append({
+            "run_id": self.data["run_id"], "kind": kind,
+            "at": _timestamp(workbench_runtime.clock().time()), **copy.deepcopy(details),
+        })
 
     @property
     def stage(self):
@@ -300,6 +308,7 @@ class _Run:
     def end_stage(self, state=None):
         if state == "failed" or self.stage["state"] == "running":
             self.stage["state"] = state or ("partial" if self.stage_failed else "success")
+            self.event("stage_finished", **self.stage)
 
 
 @contextmanager
@@ -321,18 +330,20 @@ def track(trigger, *, private=(), run_id=None):
     budget = deadline.set(workbench_runtime.clock().monotonic() + RUN_TIMEOUT_SECONDS)
     privacy = private_values.set(private)
     try:
+        run.event("collection_started", trigger=trigger)
         begin("prepare")
         yield
         checkpoint()
     except CollectionTimeout:
         if run.data["stages"]:
             run.stage.update(state="interrupted", error_code=TIMEOUT_ERROR_CODE, error_detail=TIMEOUT_DETAIL)
+            run.event("stage_finished", **run.stage)
         run.data.update(state="interrupted", error_code=TIMEOUT_ERROR_CODE, error_detail=TIMEOUT_DETAIL)
         raise
     except BaseException as exc:
         if run.data["stages"]:
-            run.end_stage("failed")
             _stage_error(run, exc)
+            run.end_stage("failed")
         raise
     finally:
         deadline.reset(budget)
@@ -348,10 +359,15 @@ def track(trigger, *, private=(), run_id=None):
             if run.data["state"] != "interrupted":
                 run.data["state"] = ("partial" if run.usable else "failed") if failed else "success"
             run.data["finished_at"] = workbench_runtime.clock().time()
+            run.event("collection_finished", **{
+                key: run.data[key] for key in ("state", "error_code", "error_detail", "outcomes")
+                if key in run.data
+            })
             try:
                 run.save()
             except OSError as exc:
-                logging.getLogger(__name__).warning("Could not write terminal WeChat collection status: %s", redact_error(exc))
+                logging.getLogger(__name__).warning("WeChat collection %s status write failed: %s",
+                                                   run_id, redact_error(exc))
         finally:
             _ACTIVE_RUN_IDS.remove(run_id)
             _CURRENT.reset(token)
@@ -373,6 +389,7 @@ def begin(stage, *, unit=None, total=None):
                      if unit is not None else None),
     })
     run.data["last_progress_at"] = now
+    run.event("stage_started", **run.stage)
     run.save()
 
 
@@ -396,6 +413,7 @@ def advance(*, failed=False, error_detail=None):
         run.stage_failed = True
         _stage_error(run, error_detail)
     run.data["last_progress_at"] = workbench_runtime.clock().time()
+    run.event("stage_progress", **run.stage)
     run.save()
 
 
@@ -405,6 +423,7 @@ def set_progress(unit, total):
     if run is not None:
         run.stage["progress"] = {"unit": unit, "total": total, "completed": 0, "failed": 0}
         run.data["last_progress_at"] = workbench_runtime.clock().time()
+        run.event("stage_progress", **run.stage)
         run.save()
 
 
@@ -437,7 +456,6 @@ def skip(stage, *, reason=None):
     if run.stage["stage"] != stage or run.stage["state"] != "running":
         begin(stage)
     if reason:
-        logging.getLogger(__name__).info("Skipped WeChat stage %s: %s", stage, reason)
         run.stage["skip_reason"] = redact_error(reason)
     complete("skipped")
 
@@ -485,38 +503,46 @@ def record_artifacts(*paths):
                 continue
             run.data["artifact_paths"].append(relative.as_posix())
         run.data["artifact_paths"] = _artifact_paths(run.data)
+        run.event("artifacts_recorded", artifact_paths=run.data["artifact_paths"])
         try:
             run.save()
         except OSError as exc:
-            logging.getLogger(__name__).warning("Could not record WeChat artifacts: %s", redact_error(exc))
+            logging.getLogger(__name__).warning("WeChat collection %s artifact record failed: %s",
+                                               run.data["run_id"], redact_error(exc))
 
 
 def record_outcomes(**outcomes):
     checkpoint()
     run = _CURRENT.get()
     if run is not None:
-        run.data["outcomes"] = outcomes
+        run.data["outcomes"] = redact_log(outcomes)
 
 
-def fail_if_unreported():
+def fail_if_unreported(error_detail=None):
     checkpoint()
     run = _CURRENT.get()
     if run is not None and not run.stage_failed and not any(row["state"] in {"failed", "partial"}
                                   for row in run.data["stages"]):
-        complete("failed")
+        complete("failed", error_detail=error_detail)
+
+
+def _record(path):
+    if not re.fullmatch(r"[0-9a-f]{32}", path.stem) or path.is_symlink():
+        return None
+    try:
+        record = load_json(path)
+        if (record["run_id"] == path.stem and record["trigger"] in TRIGGERS
+                and record["state"] in TERMINAL | {"running"} and record["stages"]):
+            return record
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return None
 
 
 def _records():
     for path in (RUNTIME_DIR / "wechat-collect").glob("*.json"):
-        if not re.fullmatch(r"[0-9a-f]{32}", path.stem):
-            continue
-        try:
-            record = load_json(path)
-            if (record["run_id"] == path.stem and record["trigger"] in TRIGGERS
-                    and record["state"] in TERMINAL | {"running"} and record["stages"]):
-                yield path, record
-        except (OSError, ValueError, TypeError, KeyError):
-            continue
+        if (record := _record(path)) is not None:
+            yield path, record
 
 
 def _interrupted(record):
@@ -534,6 +560,9 @@ def _mark_interrupted(record):
     if stage["state"] == "running":
         stage["state"] = "interrupted"
     record.update(state="interrupted", finished_at=record["last_progress_at"])
+    if isinstance(events := record.get("events"), list):
+        events.append({"kind": "collection_finished", "run_id": record["run_id"],
+                       "state": "interrupted", "at": _timestamp(record["finished_at"])})
 
 
 def _timestamp(seconds):
@@ -592,19 +621,44 @@ def _public_run(record, now, private):
     }
 
 
+def _read_run(path, record, now, private):
+    if record["state"] == "running" and _interrupted(record):
+        if record["pid"] == os.getpid():
+            # A terminal write may have landed after our first read.
+            record = load_json(path)
+        if record["state"] == "running":
+            _mark_interrupted(record)
+    return _public_run(record, now, private), record
+
+
+def diagnostics(run_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", run_id):
+        return None
+    path = RUNTIME_DIR / "wechat-collect" / f"{run_id}.json"
+    record = _record(path)
+    if record is None:
+        return None
+    private = configured_private_values(DATA_DIR / "config" / "wechat.json")
+    try:
+        run, record = _read_run(path, record, workbench_runtime.clock().time(), private)
+    except (KeyError, TypeError, ValueError, IndexError, OverflowError, OSError):
+        return None
+    events = record.get("events")
+    if not isinstance(events, list) or not events:
+        events = [{"kind": "stage_snapshot", "at": stage["started_at"], **stage}
+                  for stage in run["stages"]]
+    return redact_log({"run": run, "events": [
+        {**event, "run_id": run_id} for event in events if isinstance(event, dict)
+    ]}, private=private)
+
+
 def status(limit=10):
     now = workbench_runtime.clock().time()
     active, recent = [], []
     private = configured_private_values(DATA_DIR / "config" / "wechat.json")
     for path, record in _records():
         try:
-            if record["state"] == "running" and _interrupted(record):
-                if record["pid"] == os.getpid():
-                    # A terminal write may have landed after our first read.
-                    record = load_json(path)
-                if record["state"] == "running":
-                    _mark_interrupted(record)
-            public = _public_run(record, now, private)
+            public, record = _read_run(path, record, now, private)
             group = active if public["state"] in {"running", "stalled"} else recent
             group.append((record["started_at"], record["run_id"], public))
         except (KeyError, TypeError, ValueError, IndexError, OverflowError, OSError):

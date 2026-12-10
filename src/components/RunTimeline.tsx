@@ -116,6 +116,7 @@ export function RunTimeline({ run, events, reload, openRun }: {
       {run.parent_run_id && openRun && <Button size="sm" variant="ghost" className="justify-self-start" onClick={() => openRun(run.parent_run_id!)}>回到主导助手的时间线</Button>}
     </div>}
     <p className="min-w-0 truncate text-xs text-muted-foreground" title={run.workspace_dir}>{run.workspace_dir}</p>
+    <p className="break-all text-xs text-ink-muted">派单编号 {run.dispatch_id || run.id}</p>
     {run.error && run.state !== "running" && <Notice error>{run.error}</Notice>}
     {action.error && <Notice error>{action.error}</Notice>}
     <ol aria-label="事件时间线" className="max-h-scroll min-w-0 divide-y divide-border overflow-auto">

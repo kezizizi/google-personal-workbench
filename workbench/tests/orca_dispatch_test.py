@@ -29,6 +29,7 @@ import dispatch_history as history
 import orca_dispatch as orca
 import server
 import workbench_tool
+from wechat_diagnostics import redact_log
 
 
 WORKSPACE = {"id": "repo::C:/workspace", "path": "C:/workspace", "displayName": "Active", "branch": "refs/heads/topic"}
@@ -183,8 +184,8 @@ class OrcaDispatchTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["orca"]["launch"], LAUNCH)
         self.assertEqual(rows[0]["generated_prompt"], "原生成稿")
-        self.assertEqual(rows[0]["final_prompt"], sent.replace(token, dispatch_grants.GRANT_PLACEHOLDER))
-        self.assertEqual(Path(first[1]["envelope_path"]).read_text(encoding="utf-8"), rows[0]["final_prompt"])
+        self.assertEqual(rows[0]["final_prompt"], redact_log(sent.replace(token, dispatch_grants.GRANT_PLACEHOLDER)))
+        self.assertEqual(redact_log(Path(first[1]["envelope_path"]).read_text(encoding="utf-8")), rows[0]["final_prompt"])
         grant = dispatch_grants.default_grants().lookup(token)
         self.assertEqual((grant.card_id, grant.agent, grant.state(dispatch_grants.GrantStore._now())),
                          ("TEST", "Codex", "active"))
@@ -234,7 +235,7 @@ class OrcaDispatchTests(unittest.TestCase):
                                     ["repo", "add"], ["worktree", "list"], ["agent", "launch"]])
         cmd = self.launch_command()
         self.assertEqual(cmd[cmd.index("--worktree") + 1], f"id:{registered['id']}")
-        self.assertEqual(history.read_dispatch_history("TEST")[0]["workspace_dir"], str(directory))
+        self.assertEqual(history.read_dispatch_history("TEST")[0]["workspace_dir"], "[path]")
 
     def test_registration_timeout_rechecks_directory_without_resubmitting(self):
         directory = self.envelopes.parent.resolve()
@@ -299,9 +300,10 @@ class OrcaDispatchTests(unittest.TestCase):
         sent = cmd[cmd.index("--prompt") + 1]
         token = re.search(r"pwg_[A-Za-z0-9_-]+", sent).group(0)
         row = history.read_dispatch_history("TEST")[0]
-        self.assertEqual(row["transport_prompt"], sent.replace(token, dispatch_grants.GRANT_PLACEHOLDER))
+        self.assertEqual(row["transport_prompt"], redact_log(sent.replace(token, dispatch_grants.GRANT_PLACEHOLDER)))
+        self.assertNotIn(result["envelope_path"], row["transport_prompt"])
         self.assertTrue(row["final_prompt"].startswith(prompt))
-        self.assertEqual(Path(result["envelope_path"]).read_text(encoding="utf-8"), row["final_prompt"])
+        self.assertEqual(redact_log(Path(result["envelope_path"]).read_text(encoding="utf-8")), row["final_prompt"])
 
     def test_test_mode_blocks_launch(self):
         with patch.object(dispatch, "TEST_MODE", True):
@@ -347,8 +349,8 @@ class OrcaDispatchTests(unittest.TestCase):
         self.assertEqual(sent.replace(token, dispatch_grants.GRANT_PLACEHOLDER), response["prompt"])
         self.assertEqual(dispatch_grants.default_grants().lookup(token).step_ids, ("N1",))
         row = history.read_dispatch_history("TEST")[0]
-        self.assertEqual(row["final_prompt"], response["prompt"])
-        self.assertEqual(row["brief"], response["brief"])
+        self.assertEqual(row["final_prompt"], redact_log(response["prompt"]))
+        self.assertEqual(row["brief"], redact_log(response["brief"]))
         self.assertNotIn(token, json.dumps(row))
 
 

@@ -2,6 +2,7 @@ GET /
 GET /api/assistant-accounts
 GET /api/attachments/candidates
 GET /api/calendar/lunar
+GET /api/diagnostics
 GET /api/dispatch-preferences
 GET /api/dispatch/adapters
 GET /api/dispatch/history

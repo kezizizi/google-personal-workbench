@@ -13,6 +13,7 @@ import { DispatchPreferencesPanel } from "./DispatchPreferences";
 import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, RoutingEditor, SkillInstaller } from "./SetupControls";
 import { aiSetupPayload, type RoutingRule } from "@/lib/setup";
 import { UpdatePanel } from "./UpdatePanel";
+import { DiagnosticsPanel } from "./DiagnosticsPanel";
 
 function GoogleCredentialSettings({ present, refresh }: { present: boolean; refresh: () => Promise<void> }) {
   const action = useAction();
@@ -38,7 +39,7 @@ function GoogleCredentialSettings({ present, refresh }: { present: boolean; refr
 
 const tabs = [{ value: "messages", label: "消息来源" }, { value: "models", label: "模型" }, { value: "ai", label: "AI 与分工" }, { value: "preferences", label: "派单偏好" },
   { value: "tools", label: "本机工具与技能" }, { value: "identity", label: "身份档案" }, { value: "memory", label: "个人记忆" },
-  { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }];
+  { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }, { value: "diagnostics", label: "诊断" }];
 
 type InstalledTool = { label?: string; command?: string; path?: string };
 const timeZones = [
@@ -179,6 +180,7 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
       {tab === "identity" && <IdentityProfilePanel />}
       {tab === "memory" && <MemoryPanel />}
       {tab === "models" && <ModelSettings setup={setup} refresh={refresh} />}
+      {tab === "diagnostics" && <DiagnosticsPanel />}
       {tab === "messages" && <>
         <Switch checked={wechat} onCheckedChange={setWechat} label="启用微信采集" />
         <p className="pl-12 text-xs leading-relaxed text-muted-foreground">采集后，只有允许分析的会话才会发送给后台模型。识别到的事项会进入收件箱。</p>
