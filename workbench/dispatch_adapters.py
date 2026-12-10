@@ -317,12 +317,26 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
         LOGGER.exception("Cannot record Orca dispatch %s", dispatch_id)
         result["error"] = "派单历史写入失败，请根据 Orca 会话及本地信封核对本次发送。"
     else:
+        _count_preference_use(body)
         if pid:
             # A fast assistant may have called back before the launch receipt was archived.
             default_store().changes.publish({"type": "store_change", "entity": "dispatch",
                                              "card_id": pid, "id": dispatch_id})
     result["ok"] = "error" not in result
     return (200 if result["ok"] else 400 if state == "failed" else 502), result
+
+
+def _count_preference_use(body: Dict[str, Any]) -> None:
+    """派单发出后，给本次简报里用到的派单偏好各记一次使用（预览不记）。"""
+    brief = body.get("brief") if isinstance(body.get("brief"), dict) else {}
+    ids = [item for item in brief.get("preference_ids") or [] if isinstance(item, str)]
+    if ids:
+        try:
+            from store import default_store
+
+            default_store().bump_preference_use(ids)
+        except Exception:  # 计数失败不能影响已经发出的派单
+            LOGGER.exception("Cannot count dispatch preference use")
 
 
 def dispatch_unified(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[str, Any]]:

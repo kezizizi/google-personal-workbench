@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+import dispatch_preferences
 from candidate_landing import suggest_landing
 from config import WECHAT_ARCHIVE_ONLY_DIR, WECHAT_DIR, resolve_wechat_child
 from store import Actor, InvalidInput, Store, StoreError
@@ -24,7 +25,7 @@ CANDIDATE_ACTIONS = ("confirm", "ignore", "restore")
 
 # 条目类型：(id, 中文名)。新增类型时在这里登记并在 `_items_of` 里补一个分支。
 ITEM_TYPES = (("candidate", "候选卡"), ("verification", "待核验"), ("proposal", "未答复提议"),
-              ("collection_scope", "新会话"))
+              ("collection_scope", "新会话"), ("review", "派单回顾"), ("preference", "派单偏好建议"))
 VERIFICATION_ACTIONS = ("confirm", "return")
 VERIFICATION_HANDLED = ("confirmed", "returned")
 PROPOSAL_ACTIONS = ("apply", "dismiss", "defer")
@@ -67,6 +68,24 @@ def _proposal_items(store: Store, state: str) -> List[Dict[str, Any]]:
              "source": "命令面板", "proposal": row} for row in reversed(rows)]
 
 
+def _review_items(store: Store, state: str) -> List[Dict[str, Any]]:
+    """每累计 10 次已结束派单的回顾提醒（ADR 0036）：只有一条，回顾运行后消失；没有“已处理”记录。"""
+    if state != "pending":
+        return []
+    count = dispatch_preferences.review_due(store)
+    return [{"type": "review", "id": "dispatch-review", "state": "pending",
+             "title": f"已有 {count} 次派单结束，可以回顾一下派单习惯", "source": "派单回顾",
+             "review": {"count": count}}] if count else []
+
+
+def _preference_items(store: Store, state: str) -> List[Dict[str, Any]]:
+    states = ("suggested",) if state == "pending" else ("active", "dismissed")
+    rows = [row for row in store.list_dispatch_preferences(states=states)
+            if state == "pending" or row["source"] == "review"]
+    return [{"type": "preference", "id": row["id"], "state": row["state"], "title": row["content"],
+             "source": "派单回顾", "preference": row} for row in reversed(rows)]
+
+
 def _items_of(store: Store, item_type: str, state: str) -> List[Dict[str, Any]]:
     if item_type == "candidate":
         return _candidate_items(store, state)
@@ -74,6 +93,10 @@ def _items_of(store: Store, item_type: str, state: str) -> List[Dict[str, Any]]:
         return _verification_items(store, state)
     if item_type == "proposal":
         return _proposal_items(store, state)
+    if item_type == "review":
+        return _review_items(store, state)
+    if item_type == "preference":
+        return _preference_items(store, state)
     if item_type == "collection_scope" and state == "pending":
         return _scope_items()
     return []
@@ -112,6 +135,10 @@ def _pending_of(store: Store, item_type: str) -> int:
         return len(store.list_verifications(state="pending"))
     if item_type == "proposal":
         return len(store.list_proposals(state="pending", where="inbox"))
+    if item_type == "review":
+        return 1 if dispatch_preferences.review_due(store) else 0
+    if item_type == "preference":
+        return len(store.list_dispatch_preferences(states=("suggested",)))
     if item_type == "collection_scope":
         return len(_scope_items())
     return 0
@@ -229,4 +256,24 @@ def apply_proposals(store: Store, action: str, items: Any, runner: Any = None) -
             results.append({"id": proposal_id, "ok": ok, "proposal": proposal, **({} if ok else {"error": proposal["error"]})})
         except StoreError as exc:
             results.append({"id": proposal_id, "ok": False, "error": str(exc), "code": exc.code})
+    return results
+
+
+def apply_preferences(store: Store, action: str, items: Any) -> List[Dict[str, Any]]:
+    """接受或拒绝回顾给出的偏好建议；接受时可带用户改过的 scope、content。每条各自处理。"""
+    if action not in ("accept", "dismiss"):
+        raise InvalidInput("操作必须是 accept 或 dismiss")
+    if not isinstance(items, list) or not items or len(items) > MAX_BATCH:
+        raise InvalidInput(f"items 必须是 1 到 {MAX_BATCH} 条")
+    results: List[Dict[str, Any]] = []
+    for item in items:
+        preference_id = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(preference_id, str) or not preference_id:
+            raise InvalidInput("每条都需要偏好建议 id")
+        try:
+            row = dispatch_preferences.answer_suggestion(store, preference_id, item.get("expected_revision"),
+                                                         action == "accept", item)
+            results.append({"id": preference_id, "ok": True, "preference": row})
+        except StoreError as exc:
+            results.append({"id": preference_id, "ok": False, "error": str(exc), "code": exc.code})
     return results

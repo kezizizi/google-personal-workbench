@@ -8,7 +8,7 @@ import type {
   ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
   ProjectUpdate, Report, Runs, ScheduleValues,
   SettingsResult, Snapshot, SwitchPreview, SwitchResult,
-  UpdateResult, IdentityProfile, IdentityProfileState,
+  UpdateResult, IdentityProfile, IdentityProfileState, DispatchPreference, PreferenceAction, PreferenceResult, PreferenceScope,
 } from "./apiTypes";
 
 export class ApiError extends Error {
@@ -99,6 +99,15 @@ export const api = {
   chat: (body: { message: string; context?: PaletteContext }, signal?: AbortSignal) => apiPost<{ ok: boolean; mode: string; reply: string; error?: string; fallback_reason?: string; proposals: AssistantProposal[] }>("/api/llm/chat", body, signal),
   inboxProposals: (body: { action: "apply" | "dismiss" | "defer"; items?: ProposalAction[] }, signal?: AbortSignal) =>
     apiPost<{ results: ProposalResult[] }>("/api/inbox/proposals", body, signal),
+  inboxPreferences: (body: { action: "accept" | "dismiss"; items: PreferenceAction[] }, signal?: AbortSignal) =>
+    apiPost<{ results: PreferenceResult[] }>("/api/inbox/preferences", body, signal),
+  dispatchPreferences: (signal?: AbortSignal) =>
+    apiGet<{ preferences: DispatchPreference[]; suggestions: DispatchPreference[] }>("/api/dispatch-preferences", signal),
+  saveDispatchPreference: (body: { action: "create" | "update" | "delete"; id?: string; expected_revision?: number;
+    scope?: PreferenceScope; content?: string; enabled?: boolean }, signal?: AbortSignal) =>
+    apiPost<{ preference?: DispatchPreference }>("/api/dispatch-preferences", body, signal),
+  reviewDispatches: (signal?: AbortSignal) =>
+    apiPost<{ created: number; reviewed: number }>("/api/dispatch-preferences", { action: "review" }, signal),
   saveMemory: (body: { content?: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/memory", body, signal),
   clearChat: (signal?: AbortSignal) => apiPost<ApiResult>("/api/llm/chat/clear", undefined, signal),
   wechatRuns: (signal?: AbortSignal) => apiGet<Runs>("/api/wechat/collect/status?limit=10", signal),

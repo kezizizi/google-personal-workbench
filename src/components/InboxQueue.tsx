@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { CandidateItem, AssistantProposal, ProposalItem, ImportCandidate, InboxAction, InboxItem, InboxResult, InboxTypeCount, Landing, LandingAction, VerificationItem, VerificationResult } from "@/lib/apiTypes";
+import type { PreferenceItem, ReviewItem, PreferenceScope, CandidateItem, AssistantProposal, ProposalItem, ImportCandidate, InboxAction, InboxItem, InboxResult, InboxTypeCount, Landing, LandingAction, VerificationItem, VerificationResult } from "@/lib/apiTypes";
 import { api } from "@/lib/api";
 import { cardStates, scheduleDateTime, type Overview } from "@/lib/model";
 import { publishInboxSelection } from "@/lib/paletteContext";
 import { ProposalCard } from "./ProposalCard";
+import { ScopePicker, scopeLabel } from "./DispatchPreferences";
 import { DateTimeField } from "./BoardForms";
 import { Badge, Button, Checkbox, Input, Select, Tabs, Textarea } from "@/components/ui";
 import { Field, Notice, Status, useAction } from "./shared";
@@ -48,8 +49,10 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [receipt, setReceipt] = useState(message || "");
+  const [agentNames, setAgentNames] = useState<string[]>([]);
   const [loadError, setLoadError] = useState("");
   const action = useAction();
+  useEffect(() => { api.setup().then(setup => setAgentNames(Object.keys(setup.assistants_catalog || {}))).catch(() => undefined); }, []);
 
   const reload = useCallback(async (signal?: AbortSignal) => {
     const response = await api.inbox(state, type, signal);
@@ -82,6 +85,26 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
       if (result.ok) setReceipt(command === "apply" ? `已应用「${item.title}」` : `已拒绝「${item.title}」`);
       await reload();
       await refresh();
+    });
+  }
+
+  async function startReview() {
+    await action.run(async () => {
+      const result = await api.reviewDispatches();
+      setReceipt(result.created ? `回顾完成，给出 ${result.created} 条派单偏好建议，请在下方处理` : "回顾完成，这批派单里没有发现值得记录的习惯");
+      await reload();
+      await refresh();
+    });
+  }
+
+  async function answerPreference(command: "accept" | "dismiss", item: PreferenceItem, edit?: { scope: PreferenceScope; content: string }) {
+    await action.run(async () => {
+      const { results } = await api.inboxPreferences({ action: command, items: [
+        { id: item.id, expected_revision: item.preference.revision, ...(command === "accept" ? edit : {}) }] });
+      const result = results[0];
+      setErrors(current => ({ ...current, [item.id]: result.ok ? "" : result.error || "处理失败" }));
+      if (result.ok) setReceipt(command === "accept" ? "已加入派单偏好，下一次派单就会用上" : "已拒绝，不会再提议这一条");
+      await reload();
     });
   }
 
@@ -159,7 +182,17 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
     {items && !items.length && <Notice>{state === "pending" ? "收件箱里没有待处理的条目。" : "暂无处理记录。"}</Notice>}
     {!items && !loadError && <Notice>正在读取收件箱…</Notice>}
     {items?.map(item => <article key={`${item.type}:${item.id}`} aria-label={item.title || "未命名条目"} className="grid gap-2 rounded-md border border-hairline bg-secondary/55 p-3">
-      {item.type === "proposal" ? <ProposalCard proposal={item.proposal as AssistantProposal} busy={action.busy} error={errors[item.id]}
+      {item.type === "review" ? <section className="flex flex-wrap items-center justify-between gap-2" aria-label="派单回顾">
+        <div className="grid gap-0.5">
+          <span className="font-semibold">{item.title}</span>
+          <span className="text-xs text-muted-foreground">对比生成稿与发出稿、助手选择和结果，给出派单偏好建议；建议由你决定是否采用。</span>
+        </div>
+        <Button size="sm" disabled={action.busy} onClick={() => void startReview()}>开始回顾</Button>
+      </section>
+      : item.type === "preference" ? <PreferenceSuggestion item={item as PreferenceItem} categories={categories.map(row => row.name)}
+        agents={agentNames} busy={action.busy} error={errors[item.id]}
+        answer={(command, edit) => void answerPreference(command, item as PreferenceItem, edit)} />
+      : item.type === "proposal" ? <ProposalCard proposal={item.proposal as AssistantProposal} busy={action.busy} error={errors[item.id]}
         apply={args => void answerProposal("apply", item, args)} dismiss={() => void answerProposal("dismiss", item)} />
       : item.type === "collection_scope" ? <>
         <p className="break-words text-sm font-semibold">{item.title}</p>
@@ -354,4 +387,34 @@ function Verifying({ item, cards, busy, error, returning, reason, setReason, tog
       <Button size="sm" disabled={busy} onClick={confirm}>确认：应用到行动卡</Button>
     </div>}
   </>;
+}
+
+function PreferenceSuggestion({ item, categories, agents, busy, error, answer }: {
+  item: PreferenceItem; categories: string[]; agents: string[]; busy: boolean; error?: string;
+  answer: (command: "accept" | "dismiss", edit?: { scope: PreferenceScope; content: string }) => void;
+}) {
+  const row = item.preference;
+  const [editing, setEditing] = useState(false);
+  const [scope, setScope] = useState<PreferenceScope>(row.scope);
+  const [content, setContent] = useState(row.content);
+  const pending = row.state === "suggested";
+  const ready = !!content.trim() && (scope.kind === "global" || !!scope.value);
+  return <section aria-label={`派单偏好建议：${row.content}`} className="grid gap-2">
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="min-w-0 break-words font-semibold">{row.content}</div>
+      <Badge>{scopeLabel(row.scope)}</Badge>
+    </div>
+    {row.evidence && <p className="text-xs text-muted-foreground">依据：{row.evidence}</p>}
+    {editing && <div className="grid gap-2">
+      <ScopePicker scope={scope} categories={categories} agents={agents} onChange={setScope} />
+      <Textarea rows={2} aria-label="偏好内容" value={content} onChange={event => setContent(event.target.value)} />
+    </div>}
+    {error && <Notice error>{error}</Notice>}
+    {pending && <div className="flex flex-wrap justify-end gap-2">
+      <Button size="sm" variant="secondary" disabled={busy} onClick={() => answer("dismiss")}>不要</Button>
+      <Button size="sm" variant="secondary" disabled={busy} onClick={() => setEditing(value => !value)}>{editing ? "收起" : "修改"}</Button>
+      <Button size="sm" disabled={busy || !ready} onClick={() => answer("accept", editing ? { scope, content } : undefined)}>
+        {editing ? "采用修改后的偏好" : "采用"}</Button>
+    </div>}
+  </section>;
 }

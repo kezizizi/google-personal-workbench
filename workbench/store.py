@@ -25,7 +25,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import card_verification
 import store_backup
@@ -390,6 +390,16 @@ def _proposal_view(raw: Dict[str, Any]) -> Dict[str, Any]:
             "handled_at": str(raw.get("handled_at") or ""), "result": copy.deepcopy(raw.get("result") or {})}
 
 
+def _preference_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": raw["id"], "revision": _revision(raw), "state": str(raw.get("state") or "active"),
+            "scope": {"kind": str((raw.get("scope") or {}).get("kind") or "global"),
+                      "value": str((raw.get("scope") or {}).get("value") or "")},
+            "content": str(raw.get("content") or ""), "evidence": str(raw.get("evidence") or ""),
+            "enabled": raw.get("enabled") is not False, "use_count": int(raw.get("use_count") or 0),
+            "source": str(raw.get("source") or "user"), "created_at": str(raw.get("created_at") or ""),
+            "handled_at": str(raw.get("handled_at") or "")}
+
+
 def _verification_view(raw: Dict[str, Any]) -> Dict[str, Any]:
     return {"id": raw["id"], "card_id": str(raw.get("card_id") or ""), "state": str(raw.get("state") or "pending"),
             "agent": str(raw.get("agent") or ""), "dispatch_id": str(raw.get("dispatch_id") or ""),
@@ -504,13 +514,14 @@ class Store:
         return float(self._db.meta("schedules_modified_at", 0.0))
 
     def _apply(self, projects, schedules, candidates, ledger_steps, build_entries, *, assign_revisions=True,
-               verifications=None, proposals=None) -> None:
+               verifications=None, proposals=None, dispatch_preferences=None) -> None:
         database = self._db
         ledger_done = False
         try:
             with database.transaction():
                 changes = database.save_documents(projects=projects, schedules=schedules, candidates=candidates,
                                                   verifications=verifications, proposals=proposals,
+                                                  dispatch_preferences=dispatch_preferences,
                                                   assign_revisions=assign_revisions)
                 self._stamp(database, changes)
                 entries = build_entries(changes)
@@ -1576,6 +1587,74 @@ class Store:
                                 extra={"tool": target.get("tool"), "summary": target.get("summary")})
             self._apply(None, None, None, (), lambda changes: [entry], assign_revisions=False, proposals=proposals)
             return _proposal_view(target)
+
+    # ------------------------------------------------------------ 派单偏好（ADR 0036）
+    # state：suggested（回顾给出、等用户在收件箱处理）/ active（用户的偏好，可停用）/ dismissed（已拒绝，
+    # 只留文字用于不再提议）。使用次数在派单发出时累加，不在预览时累加。
+
+    def list_dispatch_preferences(self, *, states: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
+        rows = [_preference_view(row) for row in self._db.load_dispatch_preferences().values() if row.get("id")]
+        rows = [row for row in rows if states is None or row["state"] in states]
+        return sorted(rows, key=lambda row: (row["created_at"], row["id"]))
+
+    def get_dispatch_preference(self, preference_id: str) -> Dict[str, Any]:
+        found = self._db.load_dispatch_preferences().get(preference_id)
+        if found is None:
+            raise NotFound("派单偏好不存在")
+        return _preference_view(found)
+
+    def create_dispatch_preference(self, scope: Dict[str, str], content: str, *, evidence: str = "", state: str = "active",
+                                   source: str = "user", enabled: bool = True) -> Dict[str, Any]:
+        with STATE_LOCK:
+            rows = self._db.load_dispatch_preferences()
+            preference_id = uuid.uuid4().hex
+            record = {"id": preference_id, "revision": 1, "state": state, "scope": dict(scope), "content": content,
+                      "evidence": evidence, "enabled": enabled, "use_count": 0, "source": source,
+                      "created_at": self._now(), "handled_at": ""}
+            rows[preference_id] = record
+            self._apply(None, None, None, (), lambda changes: [], assign_revisions=False, dispatch_preferences=rows)
+        return _preference_view(record)
+
+    def update_dispatch_preference(self, preference_id: str, expected_revision: Any, **fields: Any) -> Dict[str, Any]:
+        """改范围、内容、依据、启用，或变更状态（接受建议 = suggested -> active，拒绝 = dismissed）。"""
+        with STATE_LOCK:
+            rows = self._db.load_dispatch_preferences()
+            target = rows.get(preference_id) if isinstance(rows.get(preference_id), dict) else None
+            _expect("dispatch_preference", preference_id, expected_revision, target, _preference_view)
+            for key in ("scope", "content", "evidence", "enabled", "state"):
+                if key in fields:
+                    target[key] = fields[key]
+            if fields.get("state") in ("active", "dismissed"):
+                target["handled_at"] = self._now()
+            target["revision"] = _revision(target) + 1
+            self._apply(None, None, None, (), lambda changes: [], assign_revisions=False, dispatch_preferences=rows)
+        return _preference_view(target)
+
+    def delete_dispatch_preference(self, preference_id: str, expected_revision: Any) -> None:
+        with STATE_LOCK:
+            rows = self._db.load_dispatch_preferences()
+            target = rows.get(preference_id) if isinstance(rows.get(preference_id), dict) else None
+            _expect("dispatch_preference", preference_id, expected_revision, target, _preference_view)
+            del rows[preference_id]
+            self._apply(None, None, None, (), lambda changes: [], assign_revisions=False, dispatch_preferences=rows)
+
+    def bump_preference_use(self, preference_ids: Sequence[str]) -> None:
+        wanted = set(preference_ids)
+        if not wanted:
+            return
+        with STATE_LOCK:
+            rows = self._db.load_dispatch_preferences()
+            hit = [row for key, row in rows.items() if key in wanted and row.get("state") == "active"]
+            for row in hit:
+                row["use_count"] = int(row.get("use_count") or 0) + 1
+            if hit:
+                self._apply(None, None, None, (), lambda changes: [], assign_revisions=False, dispatch_preferences=rows)
+
+    def dispatch_review_state(self) -> Dict[str, Any]:
+        return self._db.meta("dispatch_review", {"reviewed_ids": [], "migrated": False})
+
+    def save_dispatch_review_state(self, state: Dict[str, Any]) -> None:
+        self._db.set_meta("dispatch_review", state)
 
     # ------------------------------------------------------------ 迁移期模块的文档访问
     #
