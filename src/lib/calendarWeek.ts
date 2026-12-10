@@ -120,7 +120,6 @@ export function timedLayout(segments: Segment[]) {
 export type CalendarView = "day" | "week" | "month";
 
 export const SNAP_MINUTES = 15;
-export const ALL_DAY_LIMIT = 3;
 
 export const snapMinute = (minute: number) => Math.round(minute / SNAP_MINUTES) * SNAP_MINUTES;
 
