@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 import { Check, Circle } from "lucide-react";
 import { Button } from "@/components/ui";
 import {
-  ALL_DAY_LIMIT, DAY_MINUTES, dragRange, dragSpan, isRepeating, localStamp, minuteOfDay, timedLayout,
+  DAY_MINUTES, dragRange, dragSpan, isRepeating, localStamp, minuteOfDay, timedLayout,
   type CalendarEntry, type DragMode,
 } from "@/lib/calendarWeek";
 import { cn } from "@/lib/utils";
@@ -44,20 +44,8 @@ type Preview = { mode: DragMode; day: string; start: number; end: number; entry?
 function AllDayCell({ column, tints, open }: {
   column: DayColumn; tints: Map<string, string>; open: (entry: CalendarEntry) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const items = column.allDay;
-  const total = items.length;
-  const pending = items.filter(entry => entry.status !== "done").length;
-  const collapsed = total > ALL_DAY_LIMIT && !expanded;
-  return <div data-all-day-list="" className="grid max-h-48 min-h-9 content-start gap-0.5 overflow-auto p-1">
-    {collapsed
-      ? <Button variant="ghost" size="sm" className="justify-start px-1" aria-expanded="false" onClick={() => setExpanded(true)}>
-        {pending ? `${pending} 项待处理任务` : `${items.length} 项已完成`}
-      </Button>
-      : <>
-        {items.map(entry => <EntryButton key={entry.occurrence_id || entry.id} entry={entry} tint={tints.get(entry.category)} open={open} />)}
-        {expanded && <Button variant="ghost" size="sm" className="justify-start px-1 text-ink-muted" aria-expanded="true" onClick={() => setExpanded(false)}>收起</Button>}
-      </>}
+  return <div data-all-day-list="" className="calendar-allday-cell flex flex-col gap-0.5 overflow-y-auto overflow-x-hidden p-1">
+    {column.allDay.map(entry => <EntryButton key={entry.occurrence_id || entry.id} entry={entry} tint={tints.get(entry.category)} open={open} />)}
   </div>;
 }
 

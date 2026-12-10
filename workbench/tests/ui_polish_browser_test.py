@@ -93,15 +93,15 @@ def check(browser, url: str, shots: Path | None = None):
     _shot(page, shots, "02-dialog-desktop")
     dialog.get_by_role("button", name="取消").click()
 
-    # Verify Item 2 (AllDayCell): expand all-day list with 8 items, fits >=5 and scrolls
-    page.get_by_role("button", name="8 项待处理任务").first.click()
+    # Verify Item 2 (AllDayCell): fixed 3-item height across days and scrolls when >3 items
     all_day_box = page.locator("[data-all-day-list]").filter(has_text="全天事项1").first.evaluate("""el => {
         const rect = el.getBoundingClientRect();
         const items = [...el.querySelectorAll('button')];
         const visibleCount = items.filter(b => b.getBoundingClientRect().bottom <= rect.bottom + 2).length;
         return { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, visibleCount };
     }""")
-    assert all_day_box["visibleCount"] >= 5, f"AllDayCell should show at least 5 items: {all_day_box}"
+    assert all_day_box["visibleCount"] == 3, f"AllDayCell should show exactly 3 items: {all_day_box}"
+    assert all_day_box["scrollHeight"] > all_day_box["clientHeight"], all_day_box
 
     # Verify Item 3: Overdue todos above undated todos, sorted oldest first, with days, hidden when empty
     overdue_region = page.get_by_label("逾期的待办")
