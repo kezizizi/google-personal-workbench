@@ -18,6 +18,7 @@ from candidate_landing import suggest_landing
 from config import WECHAT_ARCHIVE_ONLY_DIR, WECHAT_DIR, resolve_wechat_child
 from store import Actor, InvalidInput, Store, StoreError
 import onboarding
+import wechat_backfill
 import wechat_rules
 
 MAX_BATCH = 100
@@ -146,8 +147,12 @@ def build_queue(store: Store, *, item_type: str = "", state: str = "pending") ->
     if item_type and item_type not in known:
         return {"types": _type_counts(store), "items": []}
     types = [item_type] if item_type else [name for name, _ in ITEM_TYPES]
-    return {"types": _type_counts(store),
-            "items": [item for name in types for item in _items_of(store, name, state)]}
+    queue = {"types": _type_counts(store),
+             "items": [item for name in types for item in _items_of(store, name, state)]}
+    backfill = wechat_backfill.inbox_status()
+    if backfill and state == "pending":
+        queue["backfill"] = backfill
+    return queue
 
 
 def _pending_of(store: Store, item_type: str) -> int:

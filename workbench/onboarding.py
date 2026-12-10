@@ -533,7 +533,25 @@ def _schedule_from_messages_body(body):
 
 def save_wechat_filters(body, cli_path=None, schedule=None):
     with LOCK:
+        before = _wechat_document()
         _save_wechat_filters(body, cli_path, schedule)
+        after = _wechat_document()
+    # 会话从「待确认/仅归档」变成「采集并分析」时，补分析已保存的消息（ADR-0040）。所有规则写入都经过这里。
+    try:
+        from wechat_backfill import on_scope_saved
+        on_scope_saved(before, after)
+    except Exception:  # noqa: BLE001 - 补分析的问题不能让规则保存失败
+        from config import LOGGER
+        LOGGER.warning("Confirmed-session backfill hook failed.")
+
+
+def _wechat_document():
+    path = wechat_config_path()
+    try:
+        document = load_json(path) if path.is_file() else {}
+    except (OSError, ValueError):
+        return {}
+    return document if isinstance(document, dict) else {}
 
 
 def _save_wechat_filters(body, cli_path, schedule):
@@ -579,13 +597,18 @@ def _save_wechat_filters(body, cli_path, schedule):
         doc["session_rules"] = wechat_session_rules(body["session_rules"])
     if "scope_decision" in body:
         from config import wechat_session_rules
-        decision = body["scope_decision"]
-        if not isinstance(decision, dict) or not isinstance(decision.get("id"), str):
+        decisions = body["scope_decision"] if isinstance(body["scope_decision"], list) else [body["scope_decision"]]
+        if not decisions or len(decisions) > 200:
             raise ValueError("请选择微信会话和采集状态。")
-        override = wechat_session_rules({decision["id"]: decision.get("action")})
-        if not override:
-            raise ValueError("请选择微信会话和采集状态。")
-        doc["session_rules"] = wechat_session_rules({**(doc.get("session_rules") or {}), **override})
+        overrides = {}
+        for decision in decisions:
+            if not isinstance(decision, dict) or not isinstance(decision.get("id"), str):
+                raise ValueError("请选择微信会话和采集状态。")
+            override = wechat_session_rules({decision["id"]: decision.get("action")})
+            if not override:
+                raise ValueError("请选择微信会话和采集状态。")
+            overrides.update(override)
+        doc["session_rules"] = wechat_session_rules({**(doc.get("session_rules") or {}), **overrides})
     if "rules" in body:
         from wechat_rules import normalize_rules
         doc["rules"] = normalize_rules(body["rules"])
