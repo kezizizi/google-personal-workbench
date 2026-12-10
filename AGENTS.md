@@ -10,6 +10,15 @@
 
 See `DEVELOPMENT.md` for the module map, commands, and release operations, and `STYLE.md` for frontend conventions.
 
+## Frontend rebuild (overrides the workspace AGENTS.md section 2)
+
+Any UI/frontend work follows `docs/ux/WORKFLOW.md`: feature conservation gate, page-by-page grill-me decisions, per-page old/new switch, patrol, PR flow. During the rebuild `main` takes only bug fixes and tickets from that workflow.
+
+- Skills for UI work: `gemini-frontend-design` (`%USERPROFILE%\.gemini\config\plugins\demolab`) for design and visual implementation, `modern-web-guidance` (`%USERPROFILE%\.gemini\config\skills\modern-web-guidance`) for HTML/CSS/client JS, `zikai-product-audit` for judging patrol output. These replace `oil-ui`; `impeccable` is not used.
+- Every existing feature keeps a `FEATURES.md` ID and a `data-feature` marker unless its page decision doc records the user's approval to delete it.
+- `axe-core` is the one approved dev-dependency exception, for the patrol only.
+- All changes land through a GitHub PR.
+
 ## Agent skills
 
 ### Issue tracker
