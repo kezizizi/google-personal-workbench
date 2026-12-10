@@ -22,6 +22,7 @@ sys.path[:0] = [str(ROOT / "workbench"), str(ROOT)]
 
 import onboarding
 import config
+import analysis_stream
 import llm_service
 import server
 import attachments  # noqa: E402
@@ -622,11 +623,13 @@ class CollectionStatusTests(unittest.TestCase):
                     "messages": [source_text] if success else [],
                     "error": str(self.root) + " SENSITIVE_TRACEBACK"}
 
-        def analyze(prompt, *, offset):
+        def analyze(prompt, **_options):
             _, envelope = self.get_status()
             observed.append(envelope["active_runs"][0]["progress"]["completed"])
-            return ((True, [], "", "fixture") if prompt.endswith("first") else
-                    (False, [], "synthetic model timeout /home/fixture/SENSITIVE_TRACEBACK", "fixture"))
+            if prompt.endswith("first"):
+                return '{"proposals": []}', "fixture"
+            raise analysis_stream.AnalysisFailure(
+                analysis_stream.PROVIDER, "synthetic model error /home/fixture/SENSITIVE_TRACEBACK")
 
         def brief(_collection):
             self.assertEqual(self.get_status()[1]["active_runs"][0]["stage"], "brief")
@@ -641,9 +644,9 @@ class CollectionStatusTests(unittest.TestCase):
               patch_server("WECHAT_DIR", self.inbox),
               patch.object(collector, "fetch_chat_history", side_effect=fetch),
               patch.object(llm_service, "_proposal_context", return_value={}),
-              patch.object(llm_service, "_proposal_prompt", side_effect=lambda _, __, chunk: chunk),
-              patch.object(llm_service, "split_log_chunks", return_value=["first", "second"]),
-              patch.object(llm_service, "_analyze_chunk", side_effect=analyze),
+              patch.object(llm_service, "_proposal_prompt", side_effect=lambda _, __, batch, found=(): batch),
+              patch.object(llm_service, "split_run_batches", return_value=["first", "second"]),
+              patch.object(llm_service, "call_analysis_model", side_effect=analyze),
               patch_server("maybe_generate_brief_from_collection", side_effect=brief)):
             self.assertEqual(onboarding.run_scheduled_wechat(
                 dt.datetime(2031, 5, 1, 10), server.run_wechat_follow_up), 1)
@@ -656,8 +659,8 @@ class CollectionStatusTests(unittest.TestCase):
         self.assertEqual(list(stages), ["prepare", "discover", "history", "archive", "attachments",
                                        "isolated", "binding", "watermark",
                                        "analysis", "brief"])
-        for name in ("history", "analysis"):
-            self.assertEqual(stages[name]["state"], "partial")
+        for name, state in (("history", "partial"), ("analysis", "failed")):
+            self.assertEqual(stages[name]["state"], state)
             self.assertEqual(stages[name]["progress"]["completed"], 2)
             self.assertEqual(stages[name]["progress"]["failed"], 1)
         self.assertEqual(stages["brief"]["state"], "success")
@@ -735,8 +738,8 @@ class CollectionStatusTests(unittest.TestCase):
         began = threading.Event()
         proceed = threading.Event()
 
-        def analyze(_text, _label, *, progress):
-            progress(1, 2, 0)
+        def analyze(_text, _label, *, progress, cancel):
+            progress("thinking", 2, 3)
             began.set()
             self.assertTrue(proceed.wait(3))
             return {"ok": True, "status": "success", "proposals": [{
@@ -751,7 +754,8 @@ class CollectionStatusTests(unittest.TestCase):
                 self.assertEqual(code, 202)
                 self.assertTrue(began.wait(3))
                 job_id = accepted["job_id"]
-                self.assertEqual(wechat_jobs.status(job_id)["progress"], {"completed": 1, "total": 2, "failed": 0})
+                self.assertEqual(wechat_jobs.status(job_id)["progress"], {"completed": 1, "total": 3, "failed": 0, "unit": "batches"})
+                self.assertEqual(wechat_jobs.status(job_id)["stage"], "thinking")
                 self.assertEqual(runtime.status()["active_runs"], [])
                 proceed.set()
                 for _ in range(100):

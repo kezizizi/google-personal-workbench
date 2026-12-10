@@ -33,9 +33,19 @@ class ModelFixture(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
         type(self).seen.append((self.path, data, self.headers.get("Authorization")))
         self.send_response(type(self).status)
+        body = type(self).response_body
+        if data.get("stream") and body is None and type(self).status == 200:
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            answer = json.dumps({"proposals": [{"summary": "synthetic paste proposal", "kind": "task",
+                                                  "due_at": "2031-01-02"}]})
+            for event in ({"choices": [{"delta": {"content": answer}, "finish_reason": None}]},
+                          {"choices": [{"delta": {}, "finish_reason": "stop"}]}):
+                self.wfile.write(("data: " + json.dumps(event) + chr(10) + chr(10)).encode())
+            self.wfile.write(("data: [DONE]" + chr(10) + chr(10)).encode())
+            return
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        body = type(self).response_body
         if body is None:
             answer = json.dumps({"proposals": [{"summary": "synthetic paste proposal", "kind": "task",
                                                   "due_at": "2031-01-02"}]})

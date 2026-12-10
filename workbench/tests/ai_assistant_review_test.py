@@ -160,16 +160,6 @@ class ProviderTests(unittest.TestCase):
 
 
 class ProposalTests(unittest.TestCase):
-    def test_manual_text_chunks_keep_all_lines_and_split_long_single_line(self):
-        lines = ["普通事项" + str(i) + "字" * 450 for i in range(16)]
-        chunks = llm.split_log_chunks("\n\n".join(lines))
-        self.assertGreater(len(chunks), 1)
-        self.assertTrue(all(len(chunk) <= llm.ANALYSIS_CHUNK_MAX_CHARS for chunk in chunks))
-        for line in lines:
-            self.assertEqual(sum(line in chunk for chunk in chunks), 1)
-        long_line = "字" * (llm.ANALYSIS_CHUNK_MAX_CHARS + 20)
-        self.assertEqual("".join(llm.split_log_chunks(long_line)), long_line)
-
     def test_public_keeps_all_candidates_and_normalizes_schedule_values(self):
         rows = [{"summary": f"事项{i}", "due_at": "2031-04-06T10:00:00+08:00"} for i in range(12)]
         rows.extend([
@@ -192,7 +182,7 @@ class ProposalTests(unittest.TestCase):
             patch.object(llm.Store, "list_cards", return_value=[
                 {"id": "fixture", "name": "提交材料", "status": "active", "goal": "核对名单", "background": "学院通知"}]),
             patch.object(llm.Store, "list_categories", return_value=[]),
-            patch.object(llm, "call_llm_with_meta", return_value=(True, '{"proposals":[]}', "fixture")) as call,
+            patch.object(llm, "call_analysis_model", return_value=('{"proposals":[]}', "fixture")) as call,
         ):
             self.assertTrue(llm.analyze_text_to_proposals("提交周报", "手动粘贴文本")["ok"])
         self.assertIn("核对名单", call.call_args.args[0])

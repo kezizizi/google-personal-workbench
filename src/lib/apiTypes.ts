@@ -144,11 +144,9 @@ export type ArchiveWindow = { start: string; end: string; hours?: number | null;
 
 export type ArchiveAnalysis = {
   ok: boolean; status: string; model_used: string; generated_at: string;
-  chunks: { total?: number; succeeded?: number; failed?: number };
-  unprocessed_chunks: number; incomplete_reason: string;
+  batches: { total?: number; succeeded?: number };
   input_chars: number; analyzed_chars: number; archive_chars: number; truncated: boolean;
   excluded_sessions: number; unresolved_off_model_rules: number;
-  chunk_failures: { chunk: number; reason: string; kind: string }[];
   proposals: { summary: string; kind: string; mode: string; category: string;
     due_at: string; start_at: string; goal: string }[];
 };
@@ -160,13 +158,14 @@ export type ArchiveDetail = {
   analysis: ArchiveAnalysis | null;
 };
 
-export type Analysis = { ok: boolean; proposals?: Proposal[]; error?: string; status?: string; chunks?: { total: number; failed: number } };
+export type Analysis = { ok: boolean; proposals?: Proposal[]; error?: string; status?: string;
+  failure_cause?: string; batches?: { total?: number; succeeded?: number } };
 
 export type Collection = { md_path?: string; total_messages?: number; watermark_advanced?: boolean; error?: string; message?: string;
   analysis?: { analyzed: boolean; status: string; pending_count: number;
-    failures: { reason: string; kind: string }[]; chunks?: { total?: number; succeeded?: number; failed?: number } } };
+    error?: string; failure_cause?: string; batches?: { total?: number; succeeded?: number } } };
 
-export type Job<T> = { job_id: string; state: "running" | "finished"; archive?: string; elapsed_seconds: number; progress?: Progress; result?: T };
+export type Job<T> = { job_id: string; state: "running" | "finished"; archive?: string; elapsed_seconds: number; stage?: string; progress?: Progress; result?: T };
 
 export type Report = Record<string, unknown>;
 

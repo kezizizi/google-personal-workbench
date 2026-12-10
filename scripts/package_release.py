@@ -19,7 +19,7 @@ MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistan
            "collect_deadline", "config", "config_migration", "runtime_environment", "dispatch_adapters",
            "dispatch_history", "assistant_runtime", "execution_directory", "endpoint_profiles",
            "orca_dispatch",
-           "llm_protocol", "llm_service", "onboarding", "process_tree", "session_process_identity",
+           "analysis_stream", "llm_protocol", "llm_service", "onboarding", "process_tree", "session_process_identity",
            "dispatch_prompt", "dispatch_brief", "dispatch_copilot", "onboarding_preferences", "wechat_collect_query",
            "ws_protocol", "server", "storage",
            "system_picker", "wechat_collect_runtime", "wechat_diagnostics",

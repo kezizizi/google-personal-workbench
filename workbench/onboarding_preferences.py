@@ -316,8 +316,6 @@ def generate_for_provider(provider, model, prompt, timeout=55, **options):
 
     from llm_service import _call_gemini_rest_with_model, call_claude, call_openai_compatible
 
-    # 只有 OpenAI 兼容这一支认「不要推理」开关；别的分支不接受这个参数。
-    no_reasoning = bool(options.pop("no_reasoning", False))
     if not model or (provider not in CHAT_ENDPOINTS and provider != "Gemini") or TEST_MODE:
         return False, "请在设置中配置可用的主力模型", ""
     preferences = settings()
@@ -338,4 +336,4 @@ def generate_for_provider(provider, model, prompt, timeout=55, **options):
     if custom and provider == "Ollama" and not custom.endswith("/v1"):
         endpoint += "/v1"
     return call_openai_compatible(prompt, endpoint, model, value, timeout,
-                                  no_reasoning=no_reasoning, **options)
+                                  **options)

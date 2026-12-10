@@ -7,6 +7,10 @@ import type { Overview, Setup } from "@/lib/model";
 import { Button, Checkbox, Textarea, Tabs } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 
+const analysisStages: Record<string, string> = {
+  preparing: "准备请求", sending: "已发送，等待模型", thinking: "模型正在思考", writing: "模型正在作答", reviewing: "核对原文证据",
+};
+
 export function ImportPanel({ overview, setup, refresh, openSettings, openCandidates }: { overview?: Overview; setup?: Setup; refresh: () => Promise<void>; openSettings: () => void; openCandidates: (message?: string) => void }) {
   const [tab, setTab] = useState("text");
   const [text, setText] = useState("");
@@ -18,6 +22,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
   const [message, setMessage] = useState("");
   const action = useAction();
   const analysisStart = useAction();
+  const cancelRequest = useAction();
   const collectionStart = useAction();
   const archiveList = useAction();
   const watermarkUndo = useAction();
@@ -49,8 +54,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
 
   function showAnalysis(result: Analysis) {
     const items = result.proposals || [];
-    const message = !result.ok ? result.error || "本次分析未完成，请检查模型设置后重试。" :
-      result.status === "partial" ? `分析部分完成 · ${result.chunks?.failed ?? 0} 个分片失败 · 得到 ${items.length} 条提案` :
+    const message = result.status === "cancelled" ? "已取消分析，旧的候选不受影响。" : !result.ok ? `分析失败：${result.error || "未知原因"}。可以重试，旧的候选不受影响。` :
       items.length ? `分析完成 · 得到 ${items.length} 条提案` : "分析完成，没有发现可纳管的提案。";
     setAnalysisMessage(message);
     if (result.ok && items.length) openCandidates(message);
@@ -114,10 +118,8 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
           const watermark = result?.watermark_advanced === true ? " · 水位线已推进" : result?.watermark_advanced === false ? " · 水位线未推进" : "";
           const analysisResult = result?.analysis;
           const chain = analysisResult ? [
-            analysisResult.analyzed ? `分析 ${analysisResult.chunks?.succeeded ?? 0}/${analysisResult.chunks?.total ?? 0} 个分片` : "",
-            analysisResult.status === "failed" ? "分析失败" : analysisResult.status === "partial" ? "本轮结果待确认" : "",
+            analysisResult.status === "failed" ? `分析失败：${analysisResult.error || "未知原因"}` : "",
             analysisResult.pending_count ? `${analysisResult.pending_count} 条候选待审` : "",
-            analysisResult.failures?.length ? `${analysisResult.failures.length} 项失败` : "",
           ].filter(Boolean).join(" · ") : "";
           setMessage([typeof count === "number" ? `已归档 ${count} 条消息${watermark}` : "", chain, result?.error || result?.message].filter(Boolean).join("。") || "采集已结束，请查看采集记录。");
           if (result?.md_path) openDetail(result.md_path);
@@ -173,6 +175,11 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
   }
   const collecting = collectionStart.busy || !!collectionId || !!runs?.active_runs.length;
   const analyzing = analysisStart.busy || !!analysisId;
+  const cancelling = cancelRequest.busy;
+
+  function cancelAnalysis(jobId: string) {
+    void cancelRequest.run(async () => { await api.cancelAnalysis({ job_id: jobId }, AbortSignal.timeout(8000)); });
+  }
   const analysisLabel = (path: string, label = "分析") => analysisId && analysis?.archive === path ? "分析中…" : label;
   return <Tabs items={[{ value: "text", label: "文本提案" }, { value: "wechat", label: "微信采集" }]} value={tab}
     onChange={value => {
@@ -245,7 +252,10 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
           })}>{archiveList.busy ? "读取归档列表…" : "查看近期归档"}</Button>
         </div>
         {collectionId && !runs?.active_runs.length && <p role="status" className="text-sm text-ink-secondary">正在确认采集任务状态…</p>}
-        {analyzing && <p role="status" className="text-sm text-ink-secondary">{analysis?.progress ? `正在分析归档 · 已处理 ${analysis.progress.completed}/${analysis.progress.total} 个分片` : "正在准备分析归档…"}{analysis ? ` · ${analysis.elapsed_seconds} 秒` : ""}</p>}
+        {analyzing && <div className="flex flex-wrap items-center gap-2">
+          <p role="status" className="text-sm text-ink-secondary">{analysis?.progress ? `正在分析归档 · ${analysis.progress.total > 1 ? `第 ${Math.min(analysis.progress.completed + 1, analysis.progress.total)}/${analysis.progress.total} 批 · ` : ""}${analysisStages[analysis.stage ?? ""] || "准备中"}` : "正在准备分析归档…"}{analysis ? ` · 已用 ${analysis.elapsed_seconds} 秒` : ""}</p>
+          {analysisId && <Button variant="secondary" size="sm" disabled={cancelling} onClick={() => void cancelAnalysis(analysisId)}>{cancelling ? "正在取消…" : "取消分析"}</Button>}
+        </div>}
         {runs && !runs.active_runs.length && !runs.recent_runs.length && <Notice>暂无采集记录。</Notice>}
         {runs?.active_runs.map(run => <RunSummary key={run.run_id} run={run} />)}
         {runs?.recent_runs.map(run => {

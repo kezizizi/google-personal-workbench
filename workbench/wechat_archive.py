@@ -196,9 +196,7 @@ def _wechat_analysis_summary(raw_path):
         "status": str(stored.get("status") or ""),
         "model_used": str(stored.get("model_used") or ""),
         "generated_at": str(stored.get("generated_at") or ""),
-        "chunks": stored.get("chunks") if isinstance(stored.get("chunks"), dict) else {},
-        "unprocessed_chunks": int(stored.get("unprocessed_chunks") or 0),
-        "incomplete_reason": str(stored.get("incomplete_reason") or ""),
+        "batches": stored.get("batches") if isinstance(stored.get("batches"), dict) else {},
         "input_chars": int(stored.get("input_chars") or 0),
         "analyzed_chars": int(stored.get("analyzed_chars") or 0),
         "archive_chars": int(stored.get("archive_chars") or 0),
@@ -206,9 +204,6 @@ def _wechat_analysis_summary(raw_path):
         # 只回个数：被跳过的会话名不往外带，界面也不必知道是谁。
         "excluded_sessions": len(stored.get("excluded_sessions") or []),
         "unresolved_off_model_rules": int(stored.get("unresolved_off_model_rules") or 0),
-        "chunk_failures": [{"chunk": int(row.get("chunk") or 0), "reason": str(row.get("reason") or ""),
-                            "kind": str(row.get("kind") or "other")}
-                           for row in (stored.get("chunk_failures") or []) if isinstance(row, dict)],
         "proposals": [{"summary": str(row.get("summary") or ""), "kind": str(row.get("kind") or "task"),
                        "mode": str(row.get("mode") or "create"), "category": str(row.get("category") or ""),
                        "due_at": str(row.get("due_at") or ""), "start_at": str(row.get("start_at") or ""),

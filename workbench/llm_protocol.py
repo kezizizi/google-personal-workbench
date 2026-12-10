@@ -63,37 +63,13 @@ def chat_messages(prompt, messages):
     return messages if messages is not None else [{"role": "user", "content": prompt}]
 
 
-# 推理型模型默认会为每一片先想上几千个 token 再开口。照着格式抄候选这种活
-# 不需要想：实测同一片内容，开着推理要 51~288 秒、隐藏推理 token 1156~4804，
-# 关掉之后 0.6~12 秒、候选数量和字段质量不降。这个开关只给这类任务用。
-NO_REASONING_FIELD = "reasoning_effort"
-NO_REASONING_VALUE = "none"
-# 只有明确说「不认识这个字段」才去掉重试；泛泛的 invalid_request / unsupported
-# 可能是认证或别的错，照着重试等于白白多打一次请求，还把那错盖掉。
-UNSUPPORTED_FIELD_HINTS = (
-    "unknown parameter", "unknown field", "unrecognized parameter", "unrecognized field",
-    "unsupported parameter", "unsupported field", "extra fields", "unexpected keyword",
-    "未知参数", "不支持的参数", "无法识别的参数",
-)
-
-
-def rejects_request_field(body, field):
-    """判断错误正文是不是在说「不认识这个字段」，用来决定要不要去掉它重试。"""
-    text = str(body or "").lower()
-    if field.lower() not in text:
-        return False
-    return any(hint in text for hint in UNSUPPORTED_FIELD_HINTS)
-
-
-def openai_payload(model, prompt, messages, tools, no_reasoning=False):
+def openai_payload(model, prompt, messages, tools):
     payload = {"model": model, "messages": [
         {k: v for k, v in message.items() if not k.startswith("_")}
         for message in chat_messages(prompt, messages)
     ]}
     if tools:
         payload["tools"] = tools
-    if no_reasoning:
-        payload[NO_REASONING_FIELD] = NO_REASONING_VALUE
     return payload
 
 
