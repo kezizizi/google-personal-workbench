@@ -187,6 +187,23 @@ class WechatRoutes:
         self.send_json(*(wechat_jobs.start("analysis", analyze, archive=str(md_path))
                          if background else analyze()))
 
+    def handle_wechat_backfill(self, body: Dict[str, Any]) -> None:
+        """新会话确认后补分析：start 开始/重试一批，dismiss 收起上一次的结果（ADR-0043）。"""
+        import wechat_backfill
+        action = body.get("action")
+        if action == "dismiss":
+            wechat_backfill.dismiss()
+            self.send_json(200, {"ok": True})
+        elif action == "start":
+            status = wechat_backfill.inbox_status() or {}
+            if not (status.get("messages") or (status.get("last") or {}).get("ok") is False):
+                self.send_json(409, {"error": "没有等待补分析的消息。"})
+                return
+            code, job = wechat_backfill.start()
+            self.send_json(202 if code == 409 else code, job if code != 409 else {"ok": True, "running": True})
+        else:
+            self.send_json(400, {"error": "action 必须是 start 或 dismiss"})
+
     def handle_wechat_analyze_cancel(self, body: Dict[str, Any]) -> None:
         job_id = body.get("job_id")
         job = wechat_jobs.cancel(job_id) if isinstance(job_id, str) else None

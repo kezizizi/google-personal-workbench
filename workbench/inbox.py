@@ -18,6 +18,7 @@ from candidate_landing import suggest_landing
 from config import WECHAT_ARCHIVE_ONLY_DIR, WECHAT_DIR, resolve_wechat_child
 from store import Actor, InvalidInput, Store, StoreError
 import onboarding
+import wechat_backfill
 import wechat_rules
 
 MAX_BATCH = 100
@@ -131,8 +132,11 @@ def _items_of(store: Store, item_type: str, state: str) -> List[Dict[str, Any]]:
 
 def _scope_items() -> List[Dict[str, Any]]:
     directory = resolve_wechat_child(WECHAT_DIR, WECHAT_ARCHIVE_ONLY_DIR)
-    sessions = wechat_rules.pending_archive_sessions(directory)
-    if not sessions:
+    try:
+        sessions = wechat_rules.pending_archive_sessions(directory)
+    except (OSError, ValueError):
+        return []  # 索引损坏时不显示新会话，也不能让整个收件箱打不开
+    if not sessions or not isinstance(sessions, dict):
         return []
     preferences = onboarding.wechat_filter_config()
     rows = wechat_rules.summarize(sessions.values(), rules=preferences["rules"],
@@ -150,8 +154,15 @@ def build_queue(store: Store, *, item_type: str = "", state: str = "pending") ->
     if item_type and item_type not in known:
         return {"types": _type_counts(store), "items": []}
     types = [item_type] if item_type else [name for name, _ in ITEM_TYPES]
-    return {"types": _type_counts(store),
-            "items": [item for name in types for item in _items_of(store, name, state)]}
+    queue = {"types": _type_counts(store),
+             "items": [item for name in types for item in _items_of(store, name, state)]}
+    try:
+        backfill = wechat_backfill.inbox_status()
+    except Exception:  # noqa: BLE001 - 补分析的状态读不出来，不能让收件箱整个打不开
+        backfill = None
+    if backfill and state == "pending":
+        queue["backfill"] = backfill
+    return queue
 
 
 def _pending_of(store: Store, item_type: str) -> int:
