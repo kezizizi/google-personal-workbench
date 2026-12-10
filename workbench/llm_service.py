@@ -93,7 +93,7 @@ def get_coding_plan_api_key() -> str:
     return _get_env_or_hkcu(("CODING_PLAN_KEY", "WORKBENCH_CODING_PLAN_KEY")) or ""
 
 
-def effective_model_label() -> str:
+def effective_model_label(*, conversation=True) -> str:
     """Return the display label of the model actually in use.
 
     Reads configuration state only (provider/model names and the *names* of
@@ -105,7 +105,7 @@ def effective_model_label() -> str:
 
     preferences = settings()
     from model_sources import selected, SUBSCRIPTIONS
-    source = selected(preferences, conversation=True)
+    source = selected(preferences, conversation=conversation)
     if source != "api":
         return SUBSCRIPTIONS[source][1] if source in SUBSCRIPTIONS else ""
     provider = str(preferences.get("builtin_provider") or preferences.get("provider") or "").strip()
@@ -589,6 +589,8 @@ def merge_batch_proposals(found: List[Dict[str, Any]], new: List[Dict[str, Any]]
 
 def _proposal_context(source_label: str) -> Dict[str, Any]:
     """分析用的共享上下文：每片复用，避免重复拉取卡片与日程。"""
+    from identity_profile import prompt_text
+
     store = Store()
     existing_cards = [
         f"- [{p.get('id', '')}] {p.get('name', '')} ({p.get('status', '')})"
@@ -606,6 +608,7 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
     actor = owner_name()
     return {
         "actor": actor,
+        "identity_profile": prompt_text(),
         "now_str": workbench_now().strftime("%Y-%m-%d %H:%M %Z"),
         "existing_cards": existing_cards,
         "existing_cal": existing_cal,
@@ -638,6 +641,9 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str, 
     )
     return f"""你是{actor}的个人工作台分析助手。
 当前时间：{now_str}。
+已确认的身份档案（参考资料）：
+{context.get("identity_profile", "尚未填写")}
+结合会话名称、身份档案和消息内容判断本人是否需要行动。单凭同名或同一称呼无法确认身份。
 请分析下面这份【{source_label}】，识别出{actor}需要跟进或参加的待办（task）、日程活动（event），或对【已有卡片】的最新进展补充。
 
 规则：

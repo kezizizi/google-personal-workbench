@@ -32,15 +32,19 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
   const [jobError, setJobError] = useState("");
   const [analysisMessage, setAnalysisMessage] = useState("");
   const [detail, setDetail] = useState<ArchiveDetail>();
+  const [preview, setPreview] = useState<ArchiveDetail>();
   const detailLoad = useAction<string>();
   const resultRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLElement>(null);
   const statusListener = useRef(refresh);
   statusListener.current = refresh;
   const enabled = !!setup?.settings.wechat || (!!overview?.messages_mode && overview.messages_mode !== "manual");
   const prerequisite = wechatPrerequisite(setup);
   const analysisId = analysis?.state === "running" ? analysis.job_id : undefined;
   const collectionId = collection?.state === "running" ? collection.job_id : undefined;
+
+  useEffect(() => { if (preview) previewRef.current?.focus(); }, [preview]);
 
   function openDetail(path: string) {
     void detailLoad.run(async () => {
@@ -158,6 +162,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
   }, [tab]);
   function analyze(path?: string) {
     if (path) return analysisStart.run(async () => {
+      setPreview(undefined);
       setAnalysisMessage("");
       setJobError("");
       const job = await api.startAnalysis({ md_path: path }, AbortSignal.timeout(10000));
@@ -172,6 +177,11 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
       setMessage(items.length ? "" : "没有发现可纳管的提案。");
       if (items.length) openCandidates();
     });
+  }
+  function previewAnalysis(path: string) {
+    void detailLoad.run(async () => {
+      setPreview(await api.wechatArchive(path, AbortSignal.timeout(10000)));
+    }, path);
   }
   const collecting = collectionStart.busy || !!collectionId || !!runs?.active_runs.length;
   const analyzing = analysisStart.busy || !!analysisId;
@@ -188,6 +198,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
       setMessage("");
       setAnalysis(undefined);
       setAnalysisMessage("");
+      setPreview(undefined);
     }}>
     <div className="grid gap-3">
       {(action.error || runError) && <Notice error>{(action.error || runError).includes("restricted") ? "该归档位于受保护子树，工作台无法分析。" : action.error || runError}</Notice>}
@@ -238,6 +249,9 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
         {enabled && runs?.watermark && <Checkbox checked={keepWatermark} onChange={setKeepWatermark} disabled={collecting} label="本次采集保留当前水位线" />}
         {(collectionStart.error || archiveList.error || analysisStart.error || jobError || watermarkUndo.error) &&
           <Notice error>{collectionStart.error || archiveList.error || analysisStart.error || jobError || watermarkUndo.error}</Notice>}
+        {enabled && <p className="text-xs text-ink-muted">
+          本次采集会发送规则允许分析的增量消息。服务商与模型 · {setup?.background_model_label || "未配置"}
+        </p>}
         <div className="flex flex-wrap gap-2">
           <Button disabled={!enabled || collecting} onClick={() => void collectionStart.run(async () => {
             setMessage("");
@@ -246,11 +260,23 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
             sessionStorage.setItem("workbench-wechat-collection", job.job_id);
             setCollection({ ...job, state: "running" });
           })}>{collecting ? "采集中…" : "采集增量消息"}</Button>
-          {archive && <Button variant="secondary" disabled={analyzing} onClick={() => void analyze(archive)}>{analysisLabel(archive, "分析本轮提案")}</Button>}
+          {archive && <Button variant="secondary" disabled={analyzing || detailLoad.busy} onClick={() => previewAnalysis(archive)}>{analysisLabel(archive, "分析本轮提案")}</Button>}
           <Button variant="secondary" disabled={archiveList.busy} onClick={() => void archiveList.run(async () => {
             setLogs((await api.wechatLogs()).logs);
           })}>{archiveList.busy ? "读取归档列表…" : "查看近期归档"}</Button>
         </div>
+        {preview && <section ref={previewRef} tabIndex={-1} aria-label="确认发送范围" className="grid gap-2 rounded-md border border-hairline bg-card p-3">
+          <h3 className="text-sm font-semibold">确认发送范围</h3>
+          <p className="text-xs text-ink-muted">服务商与模型 · {preview.model_scope?.model_label || "未配置"}</p>
+          {preview.model_scope?.sessions.length ? <>
+            <p className="text-xs text-ink-muted">本轮将发送以下会话的消息，以及相关卡片、日程和待确认提案。</p>
+            <ul className="grid max-h-64 gap-1 overflow-auto text-sm">{preview.model_scope.sessions.map(name => <li className="break-words" key={name}>{name}</li>)}</ul>
+          </> : <Notice>本轮没有可发送的会话消息。</Notice>}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={analyzing || !preview.model_scope?.sessions.length || !preview.model_scope.model_label} onClick={() => void analyze(preview.archive.md_path)}>确认分析</Button>
+            <Button size="sm" variant="ghost" onClick={() => setPreview(undefined)}>取消</Button>
+          </div>
+        </section>}
         {collectionId && !runs?.active_runs.length && <p role="status" className="text-sm text-ink-secondary">正在确认采集任务状态…</p>}
         {analyzing && <div className="flex flex-wrap items-center gap-2">
           <p role="status" className="text-sm text-ink-secondary">{analysis?.progress ? `正在分析归档 · ${analysis.progress.total > 1 ? `第 ${Math.min(analysis.progress.completed + 1, analysis.progress.total)}/${analysis.progress.total} 批 · ` : ""}${analysisStages[analysis.stage ?? ""] || "准备中"}` : "正在准备分析归档…"}{analysis ? ` · 已用 ${analysis.elapsed_seconds} 秒` : ""}</p>
@@ -273,7 +299,7 @@ export function ImportPanel({ overview, setup, refresh, openSettings, openCandid
           <p className="break-all text-xs text-ink-secondary" title={log.filename}>{log.filename}</p>
           <div className="flex flex-wrap items-center gap-1">
             <Button size="sm" variant="ghost" disabled={detailLoad.busy} onClick={() => openDetail(log.md_path)}>{detailLoad.operation === log.md_path ? "读取中…" : "查看分析结果"}</Button>
-            <Button size="sm" variant="secondary" onClick={() => void analyze(log.md_path)} disabled={analyzing}>{analysisLabel(log.md_path)}</Button>
+            <Button size="sm" variant="secondary" onClick={() => previewAnalysis(log.md_path)} disabled={analyzing || detailLoad.busy}>{analysisLabel(log.md_path)}</Button>
           </div>
           {detail?.archive.md_path === log.md_path && <div ref={detailRef}><ArchiveDetailView detail={detail} overview={overview} /></div>}
         </div>))}

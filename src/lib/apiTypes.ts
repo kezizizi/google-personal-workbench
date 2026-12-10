@@ -98,6 +98,14 @@ export type Verification = {
 export type VerificationItem = { type: "verification"; id: string; state: string; title: string; source: string;
   verification: Verification; card: { id: string; name: string; status: string } | null };
 /** 命令面板里助手的提议（ADR 0027）：应用才执行；关闭面板时没答复的转入收件箱。 */
+export type IdentityProfile = {
+  names: string[];
+  roles: string[];
+  organizations: string[];
+  conversations: { conversation: string; role: string }[];
+};
+export type IdentityProfileState = { profile: IdentityProfile; revision: string; legacy_draft: string };
+
 export type AssistantProposal = {
   id: string; state: "pending" | "applied" | "dismissed"; where: "palette" | "inbox"; revision: number; tool: string;
   arguments: Record<string, unknown>; summary: string; reason: string; card_id: string; card_name: string;
@@ -107,7 +115,9 @@ export type ProposalItem = { type: "proposal"; id: string; state: string; title:
 export type ProposalAction = { id: string; expected_revision: number; arguments?: Record<string, unknown> };
 export type ProposalResult = { id: string; ok: boolean; error?: string; proposal?: AssistantProposal };
 export type PaletteContext = { view?: string; card_id?: string; calendar_range?: { start: string; end: string }; inbox_selection?: string[] };
-export type InboxItem = CandidateItem | VerificationItem | ProposalItem;
+export type CollectionScopeItem = { type: "collection_scope"; id: string; state: "pending"; title: string;
+  source: string; kind: "group" | "private" };
+export type InboxItem = CandidateItem | VerificationItem | ProposalItem | CollectionScopeItem;
 export type VerificationAction = { id: string; expected_revision: number; reason?: string };
 export type VerificationResult = { id: string; ok: boolean; error?: string; verification?: Verification };
 /** 卡片动态：一次变更是谁、因为什么、从哪来。额外字段（候选、待核验、会话）随条目带回。 */
@@ -156,6 +166,7 @@ export type ArchiveDetail = {
     chats: { chat: string; count: number }[]; chats_count: number; attachments: boolean;
     analyzed: boolean };
   analysis: ArchiveAnalysis | null;
+  model_scope?: { sessions: string[]; model_label: string };
 };
 
 export type Analysis = { ok: boolean; proposals?: Proposal[]; error?: string; status?: string;
@@ -203,7 +214,7 @@ export type SettingsResult = Report & ApiResult & { warning?: string; message?: 
 export type AiSettings = ReturnType<typeof aiSetupPayload>;
 export type MessageSettings = { wechat?: boolean; schedule_mode?: string; interval_hours?: number;
   fixed_times?: string[]; rules?: WechatRule[]; sources?: { groups: boolean; private: boolean };
-  session_rules?: Record<string, string> };
+  session_rules?: Record<string, string>; scope_decision?: { id: string; action: "collect" | "archive_only" | "exclude" } };
 
 /** 内置执行器的一次运行与它的助手事件（ADR 0022）。 */
 export type RunState = "queued" | "running" | "done" | "failed" | "interrupted";

@@ -438,8 +438,8 @@ def _run_collection(args: argparse.Namespace) -> int:
     # flag. Configs that predate it keep their historical defaults: dynamic groups
     # off unless switched on, private chats on.
     if isinstance(sources, dict) and sources:
-        dyn_group_cfg.setdefault("enabled", bool(sources.get("groups", True)))
-        dyn_dm_cfg.setdefault("enabled", bool(sources.get("private", True)))
+        dyn_group_cfg["enabled"] = sources.get("groups", True) is True
+        dyn_dm_cfg["enabled"] = sources.get("private", True) is True
     else:
         dyn_group_cfg.setdefault("enabled", False)
         dyn_dm_cfg.setdefault("enabled", True)
@@ -452,7 +452,7 @@ def _run_collection(args: argparse.Namespace) -> int:
 
     runtime.begin("discover")
     recent_items: List[Dict[str, Any]] = []
-    use_session_ids = bool(rules or isolated_cfgs)
+    use_session_ids = bool(rules or rule_list or isolated_cfgs)
     if use_session_ids or dyn_group_cfg.get("enabled", False) or dyn_dm_cfg.get("enabled", True):
         query_limit = max(
             int(dyn_group_cfg.get("sessions_query_limit", 300)),
@@ -465,13 +465,15 @@ def _run_collection(args: argparse.Namespace) -> int:
     legacy_names = {item["chat"] for item in isolated_cfgs}
     recent_rules = {item.get("username"): item.get("chat") for item in recent_items
                     if item.get("username") in rules}
-    protected_names = legacy_names | set(rules) | {name for name in recent_rules.values() if name}
+    restricted_ids = {username for username, action in rules.items() if action != "collect"}
+    protected_names = legacy_names | restricted_ids | {recent_rules[id] for id in restricted_ids if recent_rules.get(id)}
     primary_names = [name for name in fixed_names if name not in protected_names]
     session_labels = {row["username"].strip(): row["chat"].strip() for row in recent_items
                       if row.get("username") and row.get("chat")}
+    sessions_by_id = {row["username"]: row for row in recent_items if row.get("username")}
     protected_labels = {name.casefold() for name in protected_names}
     if use_session_ids:
-        # With isolation rules, never pass an unverified display name to history.
+        # With rules in force, never pass an unverified display name to history.
         unambiguous = {}
         for username, name in session_labels.items():
             key = name.casefold()
@@ -479,61 +481,41 @@ def _run_collection(args: argparse.Namespace) -> int:
         candidates = [name if name in session_labels else unambiguous.get(name.casefold())
                       for name in primary_names if name.casefold() not in protected_labels]
         if None in candidates:
-            errors.append("有固定会话无法确认身份，本轮保留原采集水位线。")
+            errors.append("???????????????????????")
         primary_names = list(dict.fromkeys(
             target for target in candidates
             if target and target not in protected_names and session_labels[target].casefold() not in protected_labels
         ))
-    static_set = set(primary_names) | protected_names
+
+    decisions = {username: resolve_action(row, rules=rule_list, session_rules=rules,
+                                          filters=filters, fixed=username in primary_names)
+                 for username, row in sessions_by_id.items()}
     superseded_names = set(rules) | set(recent_rules.values())
     isolated_cfgs = [item for item in isolated_cfgs if item["chat"] not in superseded_names]
     isolated_cfgs.extend({"chat": username, "subfolder": WECHAT_ARCHIVE_ONLY_DIR}
                          for username, rule in rules.items() if rule == "archive_only")
-    # A rule (or the legacy name list) can also ask for archive-only. Those are
-    # matched against the sessions we just listed, so they land in the isolated
-    # tier the same way a per-session setting does.
-    already_isolated = {item["chat"] for item in isolated_cfgs}
-    isolated_cfgs.extend(
-        {"chat": item["username"], "subfolder": WECHAT_ARCHIVE_ONLY_DIR}
-        for item in recent_items
-        if item.get("username") and item["username"] not in rules
-        and item.get("chat") not in already_isolated
-        and resolve_action(item, rules=rule_list, session_rules=rules,
-                           filters=filters)["action"] == "archive_only")
+    reserved = set(primary_names) | protected_names | {item["chat"] for item in isolated_cfgs}
+    dyn_group_names = discover_dynamic_groups(
+        recent_items, start_dt, end_dt, dyn_group_cfg, reserved, True,
+        rules=rule_list, session_rules=rules, filters=filters, include_archive_only=True)
+    dyn_dm_names, dyn_err = discover_dynamic_sessions(
+        cli_path, start_dt, end_dt, dyn_dm_cfg, reserved | set(dyn_group_names), recent_items, True,
+        rules=rule_list, session_rules=rules, filters=filters, include_archive_only=True)
+    if dyn_err and dyn_err not in errors:
+        errors.append(dyn_err)
+
+    selected = primary_names + dyn_group_names + dyn_dm_names
+    archive_only = [name for name in selected if decisions.get(name, {}).get("action") == "archive_only"]
+    pending_ids = {name for name in archive_only if decisions[name]["source"] == "pending"}
+    isolated_cfgs.extend({"chat": name, "subfolder": WECHAT_ARCHIVE_ONLY_DIR} for name in archive_only)
     isolated_names = [item["chat"] for item in isolated_cfgs]
-    isolated_ids = {item["chat"] for item in isolated_cfgs}
     for item in isolated_cfgs:
         checkpoint()
         isolated_archive_dir(item["subfolder"], protected)
-    recent_items = [item for item in recent_items if item.get("username") not in rules and
-                    (not use_session_ids or (item.get("chat") or "").strip().casefold() not in protected_labels)]
 
-    dyn_group_names = discover_dynamic_groups(
-        items=recent_items,
-        start_dt=start_dt,
-        end_dt=end_dt,
-        group_cfg=dyn_group_cfg,
-        exclude_seen=static_set | isolated_ids,
-        use_session_ids=use_session_ids,
-        rules=rule_list,
-        session_rules=rules,
-        filters=filters,
-    )
-    seen_all = static_set | set(dyn_group_names)
-    dyn_dm_names, dyn_err = discover_dynamic_sessions(
-        cli_path=cli_path,
-        start_dt=start_dt,
-        end_dt=end_dt,
-        dyn_cfg=dyn_dm_cfg,
-        static_names=seen_all | isolated_ids,
-        prefetched_items=recent_items,
-        use_session_ids=use_session_ids,
-        rules=rule_list,
-        session_rules=rules,
-        filters=filters,
-    )
-    if dyn_err and dyn_err not in errors:
-        errors.append(dyn_err)
+    primary_names = [name for name in primary_names if decisions.get(name, {}).get("action", "collect") == "collect"]
+    dyn_group_names = [name for name in dyn_group_names if decisions[name]["action"] == "collect"]
+    dyn_dm_names = [name for name in dyn_dm_names if decisions[name]["action"] == "collect"]
     if errors:
         runtime.complete("failed", error_detail=errors[-1])
 
@@ -549,8 +531,9 @@ def _run_collection(args: argparse.Namespace) -> int:
         results = []
         for name in names:
             r = fetch_chat_history(cli_path, name, start_str, end_str, limit)
-            if use_session_ids:
-                r.update(chat=session_labels.get(name, name), session_id=name)
+            if name in sessions_by_id:
+                r.update(chat=session_labels.get(name, name), session_id=name,
+                         is_group=sessions_by_id[name].get("is_group", False))
             results.append(r)
             if not r["ok"]:
                 r["error"] = redact_error(r.get("error"), private=(name,))
@@ -599,6 +582,7 @@ def _run_collection(args: argparse.Namespace) -> int:
 
     runtime.begin("isolated", unit="sessions", total=len(isolated_cfgs))
     isolated_outputs: List[Dict[str, Any]] = []
+    pending_archived = {}
     for index, item in enumerate(isolated_cfgs, start=1):
         chat = item["chat"]
         sub = item["subfolder"]
@@ -624,6 +608,9 @@ def _run_collection(args: argparse.Namespace) -> int:
             # 只登记路径：文件留在微信自己的目录，不复制进归档子目录。
             attachment.setdefault("source", "isolated")
         atomic_write_json(iso_json, {"window": window_meta, "result": iso_res, "attachments": local_attachments})
+        if chat in pending_ids and iso_res["ok"] and iso_res["count"]:
+            pending_archived[chat] = {"username": chat, "chat": session_labels[chat],
+                                     "is_group": bool(sessions_by_id[chat].get("is_group"))}
         runtime.advance(failed=not iso_res["ok"] or len(errors) > previous_errors
                         or len(attachment_warnings) > previous_warnings,
                         error_detail=iso_res.get("error")
@@ -637,6 +624,12 @@ def _run_collection(args: argparse.Namespace) -> int:
             "count": iso_res["count"],
             "md_path": str(iso_md),
         })
+
+    if pending_archived:
+        from wechat_rules import pending_archive_sessions
+        review_dir = isolated_archive_dir(WECHAT_ARCHIVE_ONLY_DIR, protected)
+        pending_sessions = pending_archive_sessions(review_dir)
+        atomic_write_json(review_dir / "pending_sessions.json", {**pending_sessions, **pending_archived})
 
     if att_md_path is not None:
         checkpoint()

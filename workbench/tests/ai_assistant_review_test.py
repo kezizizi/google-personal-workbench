@@ -244,8 +244,9 @@ class AssistantTests(unittest.TestCase):
             self.assertIn("超时", self.handler.send_json.call_args.args[1]["error"])
 
     def test_memory_endpoint_and_tool_share_profile_file_and_preserve_legacy_profile(self):
-        assistant_chat.USER_PROFILE_MD.parent.mkdir(parents=True)
-        assistant_chat.USER_PROFILE_MD.write_text("# 旧画像", encoding="utf-8")
+        legacy = self.data / "00_profile" / "USER_PROFILE.md"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("# 旧画像", encoding="utf-8")
         server.WorkbenchHandler.handle_memory_save(self.handler, {"content": "# 我的记忆"})
         self.assertTrue(self.handler.send_json.call_args.args[1]["ok"])
         tool = {"id": "c1", "type": "function", "function": {
@@ -261,8 +262,8 @@ class AssistantTests(unittest.TestCase):
         doc = (self.data / "00_profile/MEMORY.md").read_text(encoding="utf-8")
         self.assertIn("我的记忆", doc)
         self.assertIn("周五整理周报", doc)
-        self.assertEqual(assistant_chat.USER_PROFILE_MD.read_text(encoding="utf-8"), "# 旧画像")
-        self.assertIn("旧画像", call.call_args.kwargs["messages"][0]["content"])
+        self.assertEqual(legacy.read_text(encoding="utf-8"), "# 旧画像")
+        self.assertNotIn("旧画像", call.call_args.kwargs["messages"][0]["content"])
 
     def test_wechat_tool_rejects_protected_absolute_and_traversal_paths_before_read(self):
         original_open = Path.open

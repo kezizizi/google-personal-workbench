@@ -96,6 +96,7 @@ def discover_dynamic_groups(
     rules: Optional[List[Dict[str, Any]]] = None,
     session_rules: Optional[Dict[str, str]] = None,
     filters: Optional[Dict[str, Any]] = None,
+    include_archive_only: bool = False,
 ) -> List[str]:
     if not group_cfg.get("enabled", False):
         return []
@@ -119,8 +120,8 @@ def discover_dynamic_groups(
         target = username if use_session_ids else chat_name
         if not target or not chat_name or target in seen or chat_name in exclude_seen:
             continue
-        if resolve_action(item, rules=rules or (), session_rules=session_rules,
-                          filters=filters)["action"] != "collect":
+        decision = resolve_action(item, rules=rules or (), session_rules=session_rules, filters=filters)
+        if decision["action"] == "exclude" or (decision["action"] == "archive_only" and not include_archive_only):
             continue
 
         seen.add(target)
@@ -144,6 +145,7 @@ def discover_dynamic_sessions(
     rules: Optional[List[Dict[str, Any]]] = None,
     session_rules: Optional[Dict[str, str]] = None,
     filters: Optional[Dict[str, Any]] = None,
+    include_archive_only: bool = False,
 ) -> Tuple[List[str], Optional[str]]:
     if not dyn_cfg.get("enabled", True):
         return [], None
@@ -175,8 +177,8 @@ def discover_dynamic_sessions(
         target = username if use_session_ids else chat_name
         if not target or not chat_name or target in seen or chat_name in static_names:
             continue
-        if resolve_action(item, rules=rules or (), session_rules=session_rules,
-                          filters=filters)["action"] != "collect":
+        decision = resolve_action(item, rules=rules or (), session_rules=session_rules, filters=filters)
+        if decision["action"] == "exclude" or (decision["action"] == "archive_only" and not include_archive_only):
             continue
         seen.add(target)
         picked.append((ts, target))

@@ -88,7 +88,8 @@ class WechatRoutes:
             if onboarding.wechat_config_path().is_file() else {}
         summary = summarize(sessions, rules=effective_rules(document),
                             session_rules=document.get("session_rules") or {},
-                            filters=builtin_filters(document))
+                            filters=builtin_filters(document),
+                            fixed_names=document.get("sessions") or () if not document.get("dynamic_only") else ())
         self.send_json(200, {"sessions": summary["rows"], "counts": summary["counts"],
                              "total": summary["total"]})
 

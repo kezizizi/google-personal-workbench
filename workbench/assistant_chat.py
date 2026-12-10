@@ -11,7 +11,6 @@ from config import (
     BRIEFS_DIR,
     CHAT_HISTORY_JSON,
     MEMORY_MD,
-    USER_PROFILE_MD,
     WECHAT_DIR,
     is_protected_subtree,
     workbench_now,
@@ -40,6 +39,7 @@ from store import Store, StoreError, default_store
 import dispatch_copilot
 import dispatch_tools  # noqa: F401  注册派单与助手共用的读取工具
 import assistant_skills
+import identity_profile
 from workbench_tools import SCOPE_ASSISTANT, Tool, ToolContext, ToolError, call as call_tool, chat_tool_list, get as get_tool, register, validate
 
 
@@ -183,6 +183,10 @@ def _assistant_tool_handlers(question):
         "list_attachments": ("列出近期附件和已有摘要", list_attachments, {}, ()),
         "save_memory": ("提议把一条值得长期记住的内容写进用户记忆；用户确认后才会写入。", save_memory,
                         {"content": "string"}, ("content",)),
+        "save_identity_profile": (
+            "提议保存完整的身份档案：称呼与别名、角色、单位或组织、各会话中的角色。"
+            "基于用户提供的信息起草，保留档案中仍适用的内容；用户应用后才会替换档案。",
+            None, {"profile": identity_profile.PROFILE_SCHEMA}, ("profile",)),
         "update_card": ("提议更新卡片的状态、摘要、进展或步骤图（用户应用后才生效）。card_id 可填 current 表示用户当前打开的卡片。"
                         "删除、归档及清空步骤须用户在卡片界面确认。",
                         update_card, {
@@ -226,6 +230,8 @@ def _tool_write_payload(status, payload):
 
 def _assistant_schema(properties, required):
     def prop(key, kind):
+        if isinstance(kind, dict):
+            return kind
         if kind == "array":
             return {"type": "array", "items": {"type": "object" if key == "node_updates" else "string"}}
         return {"type": kind}
@@ -234,7 +240,7 @@ def _assistant_schema(properties, required):
             "required": list(required), "additionalProperties": False}
 
 
-_ASSISTANT_WRITE_TOOLS = {"save_memory", "update_card", "upsert_schedule", "refresh_brief", "collect_wechat", "start_dispatch",
+_ASSISTANT_WRITE_TOOLS = {"save_memory", "save_identity_profile", "update_card", "upsert_schedule", "refresh_brief", "collect_wechat", "start_dispatch",
                           *assistant_skills.WRITE_TOOLS}
 _CARD_REF_ARGS = {"get_card_detail": "card_id", "update_card": "card_id", "upsert_schedule": "bound_project_id",
                   "preview_dispatch": "card_id", "start_dispatch": "card_id", "summarize_dispatch": "card_id"}
@@ -285,6 +291,8 @@ def _proposal_summary(name, args, card_name):
         return dispatch_copilot.summary_text(args["agent"], args, card_name)
     if name == "save_memory":
         return f"记住：{args.get('content', '')}"
+    if name == "save_identity_profile":
+        return "保存身份档案"
     if name == "refresh_brief":
         return "刷新今日简报"
     return "运行已启用的微信采集"
@@ -306,9 +314,13 @@ def _propose(name, arguments, ctx):
     card = next((item for item in _assistant_cards() if item.get("id") == card_id), None) if card_id else None
     if name == "update_card" and card is None:
         return {"ok": False, "error": "卡片不存在"}
+    context = ctx.extra.get("context") or {}
+    if name == "save_identity_profile":
+        args["profile"] = identity_profile.normalize(args["profile"])
+        context = {**context, "identity_profile_revision": ctx.extra["identity_profile_revision"]}
     proposal = default_store().create_proposal(
         name, args, summary=_proposal_summary(name, args, card["name"] if card else ""), reason=reason,
-        card_id=card_id if card else "", card_name=card["name"] if card else "", context=ctx.extra.get("context") or {})
+        card_id=card_id if card else "", card_name=card["name"] if card else "", context=context)
     ctx.extra.setdefault("proposals", []).append(proposal)
     return {"ok": True, "proposed": True, "proposal_id": proposal["id"],
             "message": "已生成提议卡，尚未执行；用户在面板里点“应用”后才会生效。请告诉用户你提议了什么，不要说已经完成。"}
@@ -324,6 +336,12 @@ def _assistant_runner(name):
             return dispatch_copilot.summarize(arguments.get("card_id", ""), runner)
         if name == "start_dispatch" and ctx.extra.get("apply"):
             return dispatch_copilot.start(arguments, runner)
+        if name == "save_identity_profile" and ctx.extra.get("apply"):
+            try:
+                identity_profile.save(arguments["profile"], ctx.extra["identity_profile_revision"])
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True}
         if name in _ASSISTANT_WRITE_TOOLS and not ctx.extra.get("apply"):
             return _propose(name, arguments, ctx)
         arguments = {key: value for key, value in arguments.items() if key != "reason"}
@@ -447,8 +465,10 @@ def _today_text():
 def _run_chat_turn(history, question, context=None, runner=None):
     """runner：取内置执行器的无参函数（只有派单副驾驶的工具会用到，用到才创建）。"""
     context = context or {}
+    profile = identity_profile.confirmed()
     ctx = ToolContext(scopes=frozenset({SCOPE_ASSISTANT}), question=question,
-                      extra={"context": context, "proposals": [], "runner": runner})
+                      extra={"context": context, "proposals": [], "runner": runner,
+                             "identity_profile_revision": profile["revision"]})
     tools = chat_tool_list(ctx.scopes)
     system = (
         "你是工作台命令面板里的 AI 助手。用简短中文作答。询问当前数据时调用相应工具，以工具结果为准。"
@@ -459,9 +479,13 @@ def _run_chat_turn(history, question, context=None, runner=None):
         "用户一句话说要记一件事时：日程或待办用 create_entry（重复规则、关联卡片都放进参数），新事项用 create_card。"
         "整理收件箱先调 triage_inbox，再把分组建议交给 inbox_batch。回答“为什么”先调 explain_why，只依据返回的依据作答并列出依据。"
         "查找信息用 search_workbench，不要整份读取微信文件。"
+        "用户请你起草身份档案时，询问缺少的称呼、角色、单位或会话身份，可请用户贴自己发过的消息作为参考。"
+        "只从用户说明和明确为本人发出的消息提炼，无法确定就询问；不要按昵称判断发送者。"
+        "信息足够后用 save_identity_profile 提议，写明依据，请用户逐项核对。"
+        "协助设置微信采集范围时，先问用户各类会话中的角色和希望如何处理这些会话，等用户回答后用 propose_collection_scope 提出一组规则。"
         f"\n今天是 {_today_text()}。"
         f"{_context_prompt(context)}"
-        f"\n\n用户画像：\n{_read_memory_file(USER_PROFILE_MD)}"
+        f"\n\n已确认的身份档案：\n{identity_profile.prompt_text(profile)}"
         f"\n\n用户记忆：\n{_read_memory_file(MEMORY_MD)}"
     )
     recent = [*history[-28:], {"role": "user", "content": question}]
@@ -532,7 +556,9 @@ def apply_proposal(proposal_id, expected_revision, arguments=None, runner=None):
     args = claimed["arguments"] if arguments is None else arguments
     try:
         result = _assistant_tool_result(claimed["tool"], args, ToolContext(
-            scopes=frozenset({SCOPE_ASSISTANT}), extra={"apply": True, "runner": runner}))
+            scopes=frozenset({SCOPE_ASSISTANT}),
+            extra={"apply": True, "runner": runner,
+                   "identity_profile_revision": claimed["context"].get("identity_profile_revision")}))
     except Exception:  # 占住之后无论怎样都要放回，免得提议卡死在 applying
         store.finish_proposal(proposal_id, applied=False, error="应用时出错，请重试")
         raise

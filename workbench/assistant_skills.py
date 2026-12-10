@@ -20,7 +20,7 @@ from storage import load_json, normal_wechat_archive_bytes, recent_wechat_files
 from store import Actor, InvalidInput, StoreError, default_store
 from workbench_tools import SCOPE_ASSISTANT, Tool, ToolContext, ToolError, object_schema, register
 
-WRITE_TOOLS = {"create_entry", "create_card", "inbox_batch"}
+WRITE_TOOLS = {"create_entry", "create_card", "inbox_batch", "propose_collection_scope"}
 
 _S = {"type": "string"}
 _PROPOSE_REASON = {"type": "string", "maxLength": 500, "description": "为什么这样提议，一句话"}
@@ -51,6 +51,21 @@ def _propose(ctx: ToolContext, name: str, args: Dict[str, Any], summary: str, re
         card_name=card["name"] if card else "", context=ctx.extra.get("context") or {})
     ctx.extra.setdefault("proposals", []).append(proposal)
     return {"ok": True, "proposed": True, "proposal_id": proposal["id"], "message": _PROPOSED}
+
+
+def _propose_collection_scope(ctx: ToolContext, args: Dict[str, Any]):
+    try:
+        rules = wechat_rules.normalize_rules(args["rules"])
+        if not rules:
+            raise ValueError("请至少提出一条会话规则。")
+        if ctx.extra.get("apply"):
+            onboarding.save_wechat_filters({"add_scope_rules": rules})
+            return {"ok": True}
+    except ValueError as exc:
+        raise ToolError("invalid_arguments", str(exc)) from exc
+    reason = args.get("reason", "")
+    return _propose(ctx, "propose_collection_scope", {"rules": rules, "reason": reason},
+                    f"更新 {len(rules)} 条微信采集规则", reason)
 
 
 def _find_card(ref: str, ctx: ToolContext) -> Optional[Dict[str, Any]]:
@@ -422,9 +437,12 @@ _SECTION = re.compile(r"^### (.+?)（\d+ 条）\s*$", re.M)
 
 def scoped_archive_text(path: Path) -> str:
     """整份归档的正文，但仅归档与不采集的会话（连同扫描统计表里的名字）已整段剔除。"""
-    from wechat_archive import _strip_archive_only_sections
+    from wechat_archive import _structured_scope_labels, _strip_archive_only_sections
 
     text = normal_wechat_archive_bytes(path).decode("utf-8", errors="replace")
+    structured = _structured_scope_labels(path)
+    if structured is not None:
+        return _strip_archive_only_sections(text, structured)[0]
     labels, patterns, _ = _off_model_scope()
     named = {mark.group(1).strip().casefold() for mark in _SECTION.finditer(text)
              if any(pattern.search(mark.group(1)) for pattern in patterns)}
@@ -432,6 +450,8 @@ def scoped_archive_text(path: Path) -> str:
 
 
 def _search_wechat(words: List[str], chat: str, limit: int) -> Dict[str, Any]:
+    from wechat_archive import _structured_scope_labels
+
     labels, patterns, unresolved = _off_model_scope()
     directory = _wechat_dir()
     hits: List[Dict[str, Any]] = []
@@ -439,12 +459,15 @@ def _search_wechat(words: List[str], chat: str, limit: int) -> Dict[str, Any]:
     for path in recent_wechat_files(directory, "*_wechat_raw.md")[:30]:
         try:
             text = normal_wechat_archive_bytes(path).decode("utf-8", errors="replace")
+            structured = _structured_scope_labels(path)
         except OSError:
             continue
         marks = list(_SECTION.finditer(text))
         for index, mark in enumerate(marks):
             name = mark.group(1).strip()
-            if name.casefold() in labels or any(pattern.search(name) for pattern in patterns):
+            denied = (name.casefold() in structured if structured is not None else
+                      name.casefold() in labels or any(pattern.search(name) for pattern in patterns))
+            if denied:
                 skipped += 1
                 continue
             if chat and chat.casefold() not in name.casefold():
@@ -517,6 +540,16 @@ def _search_workbench(ctx: ToolContext, args: Dict[str, Any]):
 
 
 # ---------------------------------------------------------------- 注册
+
+register(Tool(
+    "propose_collection_scope", "把用户描述的微信会话类别组成一组采集规则，整组应用后才生效。先问用户在相关会话里的角色、代表性群名和希望如何处理各类会话。不要用仅归档的消息推断类别。",
+    object_schema({"rules": {"type": "array", "minItems": 1, "maxItems": 30, "items": object_schema({
+        "match": {"type": "string", "enum": ["kind", "keyword", "name"]},
+        "value": {"type": "string", "maxLength": 256, "description": "名称或关键词。仅按群聊/私聊分类时留空"},
+        "scope": {"type": "string", "enum": list(wechat_rules.SCOPES)},
+        "action": {"type": "string", "enum": list(wechat_rules.ACTIONS)},
+    }, ("match", "scope", "action"))}, "reason": _PROPOSE_REASON}, ("rules",)),
+    (SCOPE_ASSISTANT,), _propose_collection_scope, writes=True))
 
 register(Tool(
     "create_entry",

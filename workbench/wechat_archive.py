@@ -6,10 +6,11 @@ import re
 from pathlib import Path
 from typing import Any, Dict
 
-from config import WECHAT_DIR, is_protected_subtree
+from config import WECHAT_DIR, is_protected_subtree, wechat_session_rules
 from storage import load_json, normal_wechat_archive_bytes, recent_wechat_files, safe_wechat_file
 import onboarding
 import wechat_collect_runtime as collect_runtime
+import wechat_rules
 
 
 def run_id_for(raw_path):
@@ -31,9 +32,36 @@ def _archive_text_for_model(raw_path):
     不了的规则条数。
     """
     text = normal_wechat_archive_bytes(raw_path).decode("utf-8", errors="replace")
-    labels, unresolved = collect_runtime.off_model_rules(onboarding.wechat_config_path())
+    structured = _structured_scope_labels(raw_path)
+    labels, unresolved = ((structured, 0) if structured is not None else
+                          collect_runtime.off_model_rules(onboarding.wechat_config_path()))
     stripped, excluded = _strip_archive_only_sections(text, labels)
     return stripped, excluded, unresolved
+
+
+def _structured_scope_labels(raw_path):
+    """Resolve identifiable archive rows against the current policy before model use."""
+    path = Path(raw_path).with_suffix(".json")
+    if not safe_wechat_file(path, Path(raw_path).parent):
+        return None
+    payload = load_json(path)
+    tiers = payload.get("tiers") if isinstance(payload, dict) else None
+    if not isinstance(tiers, dict):
+        return None
+    rows = [row for tier in tiers.values() if isinstance(tier, list)
+            for row in tier if isinstance(row, dict) and row.get("chat")]
+    if not rows or not all(row.get("session_id") and type(row.get("is_group")) is bool for row in rows):
+        return None
+    config_path = onboarding.wechat_config_path()
+    document = load_json(config_path) if config_path.is_file() else {}
+    fixed = set(document.get("sessions") or ()) if not document.get("dynamic_only") else set()
+    summary = wechat_rules.summarize(
+        [{**row, "username": row["session_id"]} for row in rows],
+        rules=wechat_rules.effective_rules(document),
+        session_rules=wechat_session_rules(document.get("session_rules") or {}),
+        filters=wechat_rules.builtin_filters(document), fixed_names=fixed,
+    )
+    return {row["name"].strip().casefold() for row in summary["rows"] if row["action"] != "collect"}
 
 
 def _latest_wechat_excerpt():
@@ -61,23 +89,17 @@ def _strip_archive_only_sections(text, labels):
     if not labels:
         return text, []
     marks = list(_WECHAT_SECTION_RE.finditer(text))
-    if not marks:
-        return text, []
     dropped = []
-    kept = [text[:marks[0].start()]]
+    kept = [text[:marks[0].start()] if marks else text]
     for index, match in enumerate(marks):
         end = marks[index + 1].start() if index + 1 < len(marks) else len(text)
         if match.group(1).strip().casefold() in labels:
             dropped.append(match.group(1).strip())
             continue
         kept.append(text[match.start():end])
-    if not dropped:
-        return text, []
-    stripped = "".join(kept)
-    for name in dropped:
-        # 抬头那张扫描统计表也把名字划掉，避免只是换个地方提它。
-        stripped = re.sub(rf"^\|[^|\n]*\|[ \t]*{re.escape(name)}[ \t]*\|.*$\n?", "",
-                          stripped, flags=re.M)
+    stripped = re.sub(r"^\|[^|\n]*\|([^|\n]*)\|.*$\n?",
+                      lambda row: "" if row.group(1).strip().casefold() in labels else row.group(0),
+                      "".join(kept), flags=re.M)
     return stripped, dropped
 
 
@@ -214,8 +236,13 @@ def _wechat_analysis_summary(raw_path):
 
 def wechat_archive_detail(raw_path):
     raw_path = Path(raw_path).resolve()
+    from llm_service import effective_model_label
+
+    text, _, _ = _archive_text_for_model(raw_path)
     return {"archive": wechat_archive_record(raw_path),
-            "analysis": _wechat_analysis_summary(raw_path)}
+            "analysis": _wechat_analysis_summary(raw_path),
+            "model_scope": {"sessions": list(dict.fromkeys(match.group(1) for match in _WECHAT_SECTION_RE.finditer(text))),
+                            "model_label": effective_model_label(conversation=False)}}
 
 
 def resolve_wechat_archive(value):

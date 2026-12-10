@@ -116,7 +116,8 @@ class CollectionStatusTests(unittest.TestCase):
         rows = [{"chat": name, "username": name, "is_group": False, "timestamp": start.timestamp()}
                 for name in ("@placeholder_foldgroup", "brandsessionholder", "brandservicesessionholder",
                              "someone-without-contact-record")]
-        names, error = collector.discover_dynamic_sessions("", start, end, {}, set(), prefetched_items=rows)
+        names, error = collector.discover_dynamic_sessions("", start, end, {}, set(), prefetched_items=rows,
+                                                           include_archive_only=True)
         self.assertIsNone(error)
         self.assertEqual(names, ["someone-without-contact-record"])
 
@@ -140,7 +141,7 @@ class CollectionStatusTests(unittest.TestCase):
                   "ok": True, "chat": "recent", "count": 0, "messages": [], "error": None}) as fetch):
             result = onboarding.collect_wechat(hours=1, no_advance=True, allow_in_test=True)
         self.assertEqual(result.code, 0)
-        self.assertEqual([call.args[1] for call in fetch.call_args_list], ["recent"])
+        self.assertEqual([call.args[1] for call in fetch.call_args_list], ["wxid_fixture"])
 
     def test_status_uses_committed_watermark_or_legacy_archive_only(self):
         self.inbox.mkdir()
@@ -801,6 +802,40 @@ class CollectionStatusTests(unittest.TestCase):
         with patch.object(runtime, "status", return_value={"last_run": {"run_id": run_id}}):
             self.assertIsNone(collector.undo_watermark(self.inbox, "2026-12-04 04:00:00", run_id))
         self.assertEqual(collector.collection_watermark(cursor), (None, "unset"))
+
+    def test_uncovered_session_is_archived_and_reviewed_once(self):
+        import inbox
+        cfg = self.root / "scope.json"
+        cfg.write_text(json.dumps({"enabled": True, "cli_path": FIXTURE_CLI,
+                                   "attachments": {"enabled": False}}), encoding="utf-8")
+        recent = [{"username": "fixture-new", "chat": "示例新会话", "is_group": False,
+                   "timestamp": time.time() - 60}]
+
+        def history(_cli, chat, *_args):
+            return {"ok": True, "chat": chat, "count": 1, "messages": ["fixture private content"]}
+
+        with (patch.object(onboarding, "wechat_config_path", return_value=cfg),
+              patch.object(collector, "fetch_recent_sessions", return_value=(recent, None)),
+              patch.object(collector, "fetch_chat_history", side_effect=history),
+              patch_server("WECHAT_DIR", self.inbox)):
+            for _ in range(2):
+                result = onboarding.collect_wechat(hours=2, allow_in_test=True)
+                self.assertEqual(result.code, 0, result.error)
+                self.assertEqual(result.payload["total_messages"], 0)
+                isolated, = result.payload["isolated_outputs"]
+                self.assertTrue(config.is_protected_subtree(Path(isolated["md_path"])))
+                self.assertNotIn("fixture private content", Path(result.payload["md_path"]).read_text(encoding="utf-8"))
+            review, = inbox.build_queue(store_fixtures.default_store(), item_type="collection_scope")["items"]
+            self.assertEqual(review["title"], "示例新会话")
+            onboarding.save_step("messages", {"rules": [{"match": "kind", "scope": "private", "action": "collect"}]})
+            self.assertEqual(inbox.build_queue(store_fixtures.default_store(), item_type="collection_scope")["items"], [])
+            result = onboarding.collect_wechat(hours=2, allow_in_test=True)
+            self.assertEqual(result.payload["total_messages"], 1)
+            from wechat_archive import wechat_archive_detail
+            raw_path = Path(result.payload["md_path"])
+            self.assertEqual(wechat_archive_detail(raw_path)["model_scope"]["sessions"], ["示例新会话"])
+            onboarding.save_step("messages", {"scope_decision": {"id": review["id"], "action": "archive_only"}})
+            self.assertEqual(wechat_archive_detail(raw_path)["model_scope"]["sessions"], [])
 
     def test_archive_only_and_excluded_sessions_do_not_enter_normal_archive(self):
         cfg = self.root / "rules.json"

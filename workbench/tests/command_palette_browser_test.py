@@ -28,6 +28,12 @@ def script_replies():
               ("save_memory", {"content": "组会都排在周三下午", "reason": "这是第二次提到"})), {"text": "日程和记忆各一张提议。"},
         # 3. 面板关闭时没答复的提议
         calls(("update_card", {"card_id": "current", "add_progress": "没来得及答复的进展"})), {"text": "再给一张。"},
+        # 4. 身份档案起草先问用户，再生成待确认的提议。
+        {"text": "大家怎么称呼你？"},
+        calls(("save_identity_profile", {"profile": {
+            "names": ["示例同学"], "roles": ["组员"], "organizations": [],
+            "conversations": [{"conversation": "示例讨论组", "role": "确认时间"}],
+        }, "reason": "根据你贴的本人消息"})), {"text": "请确认这份档案提议。"},
     ]
 
 
@@ -128,6 +134,28 @@ def check(browser, url, shots):
     expect(palette).to_be_visible()
     if shots:
         page.screenshot(path=shots / "palette-mobile.png")
+    page.keyboard.press("Escape")
+    page.goto(f"{url}#/settings")
+    page.get_by_role("tab", name="身份档案").click()
+    page.get_by_role("textbox", name="单位或组织").fill("示例实验室")
+    page.get_by_role("button", name="保存档案").click()
+    expect(page.get_by_text("档案已保存", exact=True)).to_be_visible()
+    page.reload()
+    page.get_by_role("tab", name="身份档案").click()
+    expect(page.get_by_role("textbox", name="单位或组织")).to_have_value("示例实验室")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.get_by_role("button", name="命令面板").click()
+    palette.get_by_role("button", name="起草身份档案").click()
+    expect(palette.get_by_text("大家怎么称呼你？")).to_be_visible()
+    ask("别人叫我示例同学。本人消息：我来确认时间。")
+    identity = palette.get_by_role("region", name="提议：保存身份档案")
+    expect(identity.get_by_text("示例同学")).to_be_visible()
+    assert api("api/identity-profile")["profile"]["names"] == []
+    identity.get_by_role("button", name="修改", exact=True).click()
+    identity.get_by_role("textbox", name="称呼与别名").fill("示例协调员")
+    identity.get_by_role("button", name="应用修改").click()
+    expect(identity).to_contain_text("已应用")
+    assert api("api/identity-profile")["profile"]["names"] == ["示例协调员"]
     assert not errors, errors
     assert not [item for item in http_errors if "/api/llm/chat/history" not in item], http_errors
     page.close()
