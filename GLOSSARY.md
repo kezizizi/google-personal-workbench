@@ -334,3 +334,8 @@ The recorded events, progress, and failures for one Dispatch or WeChat Collectio
 **Daily Brief** (每日简报)
 
 A five-section summary of today's and 48-hour Calendar Entries, active Action Cards, and next steps, streamed from the configured model with an Idle Window and no wall-clock limit. It reads only structured cards, Calendar Entries, and tasks (never raw WeChat messages); on model failure it falls back to a local template built from those same structured records, showing "暂无建议" when no suggestions exist, and displays the exact failure cause in the UI.
+
+**Page Switch** (按页新旧开关)
+
+The browser-local (`localStorage`) toggle per UI unit (`shell`, `board`, `card`, `dispatch`, `calendar`, `inbox`, `settings`) in Settings → Interface Version ("界面版本"). Each unit defaults to `legacy` and falls back to `legacy` when storage is unavailable or when no `next` component is registered for that unit.
+_Avoid_: Feature flag service, backend UI toggle

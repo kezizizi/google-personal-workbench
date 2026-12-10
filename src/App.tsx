@@ -4,6 +4,17 @@ import { api } from "@/lib/api";
 import { CategoryIcon } from "@/lib/icons";
 import { cardStates, closedCardStates as closedStates, type Project } from "@/lib/model";
 import type { Overlay } from "@/lib/overlays";
+import {
+  resolvePageComponent,
+  type BoardPageProps,
+  type CalendarPageProps,
+  type CardPageProps,
+  type DispatchPageProps,
+  type InboxPageProps,
+  type SettingsPageProps,
+  type ShellPageProps,
+} from "@/lib/pageRegistry";
+import { readPageVersions, subscribePageVersions } from "@/lib/pageSwitch";
 import { parseRoute, routeHash, type Region } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 import { WorkbenchOverlays } from "@/components/WorkbenchOverlays";
@@ -25,6 +36,113 @@ const regionNav: { region: Region; label: string; icon: typeof LayoutGrid }[] = 
   { region: "settings", label: "设置", icon: Settings },
 ];
 const regionTitles = Object.fromEntries(regionNav.map(item => [item.region, item.label])) as Record<Region, string>;
+const filterPillClass = (active: boolean) => cn("border", active ? "border-transparent bg-fill font-semibold" : "border-hairline bg-card text-ink-secondary");
+
+function LegacyShell({
+  title, back, headerActions, activeRegion, cardId, candidateCount, openTool, error, loading, refresh, children,
+}: ShellPageProps) {
+  return <div className="min-h-dvh md:grid md:grid-cols-shell">
+    <aside className="md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:gap-4 md:border-r md:border-hairline md:px-3 md:py-4">
+      <a href="#/" className="hidden items-center gap-2 rounded-sm px-2 py-1 text-md font-semibold md:flex">
+        <Leaf className="size-5 text-primary" />个人工作台
+      </a>
+      <nav aria-label="工作台区域" className="fixed inset-x-0 bottom-0 z-40 grid h-tabbar grid-cols-5 border-t border-hairline bg-card md:static md:flex md:h-auto md:flex-col md:gap-0.5 md:border-0 md:bg-transparent">
+        {regionNav.map(({ region, label, icon: Icon }) => {
+          const active = activeRegion === region;
+          return <a key={region} href={region === "board" ? "#/" : `#/${region}`} aria-current={active && !cardId ? "page" : undefined}
+            className={cn("relative flex flex-col items-center justify-center gap-0.5 text-xs text-ink-muted md:flex-row md:justify-start md:gap-2 md:rounded-sm md:px-2 md:py-1.5 md:text-sm md:text-ink-secondary md:hover:bg-fill",
+              active && "text-primary md:bg-fill md:font-semibold md:text-foreground")}>
+            <Icon className="size-5 md:size-4" />{label}
+            {region === "inbox" && !!candidateCount && <span className="absolute right-1/4 top-2 min-w-4 rounded-full bg-primary px-1 text-center text-xs leading-4 text-primary-foreground md:static md:ml-auto md:bg-transparent md:px-0 md:text-ink-muted">
+              {candidateCount}</span>}
+          </a>;
+        })}
+      </nav>
+    </aside>
+    <div className="min-w-0 pb-tabbar md:pb-0">
+      <PageHeader title={title} back={back} openTool={openTool}>{headerActions}</PageHeader>
+      <main className="mx-auto grid max-w-page gap-4 px-4 pb-8 pt-5 md:px-8">
+        {error && <div className="flex flex-wrap items-center gap-2"><Notice error>{error}</Notice><Button variant="secondary" onClick={() => void refresh()}>重新连接</Button></div>}
+        {loading && !error && <Notice>正在读取工作台…</Notice>}
+        {children}
+      </main>
+    </div>
+  </div>;
+}
+
+function LegacyBoardPage({
+  overview, pins, ordering, ongoingOrdering, category, setCategory, status, search,
+  openCard, pinCard, unpinCard, completeCard, openCreate, openCategoryOverlay, activeDrag, beginDrag,
+}: BoardPageProps) {
+  return <div className="grid gap-4">
+    <nav className="flex flex-wrap items-center gap-1.5" aria-label="卡片分类">
+      <Button aria-pressed={category === "@all"} variant="ghost" size="sm" className={filterPillClass(category === "@all")} onClick={() => setCategory("@all")}>
+        <Layers className="size-3.5" />全部
+      </Button>
+      {overview.categories.map(item => <Button key={item.id} aria-pressed={category === item.id} variant="ghost" size="sm"
+        className={filterPillClass(category === item.id)} onClick={() => setCategory(item.id)}>
+        <CategoryIcon icon={item.icon} categoryId={item.id} />{item.name}
+      </Button>)}
+      <Button aria-pressed={category === "@none"} variant="ghost" size="sm" className={filterPillClass(category === "@none")} onClick={() => setCategory("@none")}>
+        <CategoryIcon categoryId="" />未分类
+      </Button>
+      <Button aria-pressed={category === "@done"} variant="ghost" size="sm" className={filterPillClass(category === "@done")} onClick={() => setCategory("@done")}>
+        <CheckCircle2 className="size-3.5" />已完成
+      </Button>
+      <Button variant="ghost" size="sm" className="text-ink-muted" onClick={openCategoryOverlay}><Plus className="size-3.5" />分类</Button>
+    </nav>
+    <Board overview={overview} pins={pins} ordering={ordering} ongoingOrdering={ongoingOrdering} category={category} status={status} query={search} open={openCard}
+      pin={pinCard} unpin={unpinCard} complete={card => void completeCard(card)}
+      newCard={() => openCreate("card")} activeDrag={activeDrag} beginDrag={beginDrag} />
+  </div>;
+}
+
+function LegacyCardPage({
+  card, overview, openDesk, selectedAssistantKeys, dispatchFirst, calendarRevision, dispatchRevision,
+  openCalendarEntry, refresh, refreshDispatch, close, pinned, pinDisabled, onPin,
+}: CardPageProps) {
+  return card ? <CardWorkspace key={card.id} card={card} overview={overview} openDesk={openDesk}
+    selectedAssistantKeys={selectedAssistantKeys} dispatchFirst={dispatchFirst}
+    calendarRevision={calendarRevision} dispatchRevision={dispatchRevision}
+    openCalendarEntry={openCalendarEntry} refresh={refresh} refreshDispatch={refreshDispatch}
+    close={close} pinned={pinned} pinDisabled={pinDisabled} onPin={onPin} />
+    : <Notice error>当前行动卡不存在或已移除。</Notice>;
+}
+
+function LegacyDispatchPage({ projects, cardId, runId, open, openCard }: DispatchPageProps) {
+  return <div className="grid gap-5">
+    <DispatchDesk projects={projects} cardId={cardId} runId={runId} open={open} openCard={openCard} />
+  </div>;
+}
+
+function LegacyCalendarPage(props: CalendarPageProps) {
+  return <CalendarWeek {...props} />;
+}
+
+function LegacyInboxPage({ overview, setup, candidateMessage, setCandidateMessage, refresh, openCard, openEntry, openSettings }: InboxPageProps) {
+  return <div className="grid items-start gap-5 lg:grid-cols-aside">
+    <section className="surface-panel grid min-w-0 gap-4" aria-label="候选卡" id="inbox-candidates">
+      <h2 className="section-title">待我处理{overview.candidate_count ? ` · ${overview.candidate_count}` : ""}</h2>
+      <InboxQueue overview={overview} message={candidateMessage} refresh={refresh} openCard={openCard} openEntry={openEntry} />
+    </section>
+    <section className="surface-panel grid min-w-0 gap-4" aria-label="智能导入">
+      <h2 className="section-title">智能导入</h2>
+      <ImportPanel overview={overview} setup={setup} refresh={refresh} openSettings={openSettings}
+        openCandidates={message => {
+          setCandidateMessage(message || "");
+          document.getElementById("inbox-candidates")?.scrollIntoView({ block: "start", behavior: "smooth" });
+        }} />
+    </section>
+  </div>;
+}
+
+function LegacySettingsPage({ setup, refresh, tab }: SettingsPageProps) {
+  return <div className="grid max-w-narrow gap-4">
+    <section className="surface-panel min-w-0" aria-label="设置">
+      <SettingsPanel key={tab || ""} setup={setup} refresh={refresh} initial={tab || "messages"} />
+    </section>
+  </div>;
+}
 function useLocalOrder(key: string) {
   const [order, setOrder] = useState<string[]>(() => {
     try {
@@ -70,12 +188,14 @@ export function App() {
   const [createTab, setCreateTab] = useState<"card" | "schedule">("card");
   const toast = useToast();
   const [setupSeen, setSetupSeen] = useState(false);
+  const [pageVersions, setPageVersions] = useState(() => readPageVersions());
   const cardId = route.region === "board" ? route.cardId : undefined;
   const card = cardId ? overview?.projects.find(item => item.id === cardId) : undefined;
   const pins = overview ? storedPins.filter(id => overview.projects.some(item => item.id === id && !closedStates.includes(item.status))) : storedPins;
   const statusOptions = Object.entries(cardStates).filter(([value]) => closedStates.includes(value) === (category === "@done"));
   const boardStatus = statusOptions.some(([value]) => value === status) ? status : "";
 
+  useEffect(() => subscribePageVersions(() => setPageVersions(readPageVersions())), []);
   useEffect(() => {
     const navigate = () => { setRoute(parseRoute(location.hash)); setCreatingEntry(false); window.scrollTo(0, 0); };
     window.addEventListener("hashchange", navigate);
@@ -135,12 +255,11 @@ export function App() {
     else setOngoingOrdering(updater);
   }
   const boardDrag = useBoardDrag({ onPinCard: pinCard, onMoveCard: reorder });
-  const pill = (active: boolean) => cn("border", active ? "border-transparent bg-fill font-semibold" : "border-hairline bg-card text-ink-secondary");
+  const ShellComponent = resolvePageComponent("shell", pageVersions, LegacyShell);
 
-  function header(): ReactNode {
-    if (cardId) return <PageHeader back openTool={setOverlay} />;
-    const title = regionTitles[route.region];
-    if (route.region === "board") return <PageHeader title={title} openTool={setOverlay}>
+  function headerActions(): ReactNode {
+    if (cardId) return undefined;
+    if (route.region === "board") return <>
       <div className="relative min-w-0 basis-full sm:basis-auto"><Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-ink-muted" />
         <Input className="pl-8 sm:w-48" value={search} onChange={event => setSearch(event.target.value)} aria-label="搜索行动卡" placeholder="搜索行动卡…" /></div>
       <Select aria-label="行动卡状态" value={boardStatus} onChange={event => setStatus(event.target.value)}>
@@ -148,107 +267,70 @@ export function App() {
         {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </Select>
       <Button disabled={!overview} onClick={() => openCreate("card")}><Plus className="size-4" />新建</Button>
-    </PageHeader>;
-    if (route.region === "calendar") return <PageHeader title={title} openTool={setOverlay}>
-      <Button disabled={!overview} onClick={() => { setOverlay(undefined); setCreatingEntry(true); }}><Plus className="size-4" />新建日程</Button>
-    </PageHeader>;
-    return <PageHeader title={title} openTool={setOverlay} />;
+    </>;
+    if (route.region === "calendar") return <Button disabled={!overview} onClick={() => { setOverlay(undefined); setCreatingEntry(true); }}>
+      <Plus className="size-4" />新建日程
+    </Button>;
+    return undefined;
   }
 
   function page(): ReactNode {
     if (!overview) return null;
-    if (cardId) return card ? <CardWorkspace key={card.id} card={card} overview={overview} openDesk={openDesk}
-      selectedAssistantKeys={setup?.settings.tools} dispatchFirst={route.region === "board" && route.dispatch}
-      calendarRevision={data.calendarRevision}
-      dispatchRevision={data.dispatchRevision}
-      openCalendarEntry={entryId => { setLocatedSource(entryId); go(routeHash({ region: "calendar" })); }}
-      refresh={refresh} refreshDispatch={refreshDispatch} close={() => go("#/")} pinned={pins.includes(card.id)}
-      pinDisabled={pins.length >= 3 || closedStates.includes(card.status)}
-      onPin={checked => setPins(checked ? [...pins, card.id] : pins.filter(id => id !== card.id))} />
-      : <Notice error>当前行动卡不存在或已移除。</Notice>;
+    if (cardId) {
+      const CardPage = resolvePageComponent("card", pageVersions, LegacyCardPage);
+      return <CardPage card={card} overview={overview} openDesk={openDesk}
+        selectedAssistantKeys={setup?.settings.tools} dispatchFirst={route.region === "board" && route.dispatch}
+        calendarRevision={data.calendarRevision} dispatchRevision={data.dispatchRevision}
+        openCalendarEntry={entryId => { setLocatedSource(entryId); go(routeHash({ region: "calendar" })); }}
+        refresh={refresh} refreshDispatch={refreshDispatch} close={() => go("#/")} pinned={card ? pins.includes(card.id) : false}
+        pinDisabled={!card || pins.length >= 3 || closedStates.includes(card.status)}
+        onPin={checked => { if (card) setPins(checked ? [...pins, card.id] : pins.filter(id => id !== card.id)); }} />;
+    }
     switch (route.region) {
-      case "board": return <div className="grid gap-4">
-        <nav className="flex flex-wrap items-center gap-1.5" aria-label="卡片分类">
-          <Button aria-pressed={category === "@all"} variant="ghost" size="sm" className={pill(category === "@all")} onClick={() => setCategory("@all")}>
-            <Layers className="size-3.5" />全部
-          </Button>
-          {overview.categories.map(item => <Button key={item.id} aria-pressed={category === item.id} variant="ghost" size="sm"
-            className={pill(category === item.id)} onClick={() => setCategory(item.id)}>
-            <CategoryIcon icon={item.icon} categoryId={item.id} />{item.name}
-          </Button>)}
-          <Button aria-pressed={category === "@none"} variant="ghost" size="sm" className={pill(category === "@none")} onClick={() => setCategory("@none")}>
-            <CategoryIcon categoryId="" />未分类
-          </Button>
-          <Button aria-pressed={category === "@done"} variant="ghost" size="sm" className={pill(category === "@done")} onClick={() => setCategory("@done")}>
-            <CheckCircle2 className="size-3.5" />已完成
-          </Button>
-          <Button variant="ghost" size="sm" className="text-ink-muted" onClick={() => setOverlay("category")}><Plus className="size-3.5" />分类</Button>
-        </nav>
-        <Board overview={overview} pins={pins} ordering={ordering} ongoingOrdering={ongoingOrdering} category={category} status={boardStatus} query={search} open={openCard}
-          pin={pinCard} unpin={unpinCard} complete={card => void completeCard(card)}
-          newCard={() => openCreate("card")} activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} />
-      </div>;
-      case "calendar": return <CalendarWeek categories={overview.categories} cards={overview.projects} zone={overview.time_zone}
-        revision={data.calendarRevision} creating={creatingEntry} closeCreate={() => setCreatingEntry(false)}
-        locate={locatedSource} clearLocation={() => setLocatedSource("")} openCard={id => openCard(id)}
-        categoryDeleted={async () => { setCategory("@all"); await refresh(); }} />;
-      case "inbox": return <div className="grid items-start gap-5 lg:grid-cols-aside">
-        <section className="surface-panel grid min-w-0 gap-4" aria-label="候选卡" id="inbox-candidates">
-          <h2 className="section-title">待我处理{overview.candidate_count ? ` · ${overview.candidate_count}` : ""}</h2>
-          <InboxQueue overview={overview} message={candidateMessage} refresh={refresh} openCard={id => openCard(id)}
-            openEntry={id => { setLocatedSource(id); go(routeHash({ region: "calendar" })); }} />
-        </section>
-        <section className="surface-panel grid min-w-0 gap-4" aria-label="智能导入">
-          <h2 className="section-title">智能导入</h2>
-          <ImportPanel overview={overview} setup={setup} refresh={refresh} openSettings={() => go(routeHash({ region: "settings", tab: "messages" }))}
-            openCandidates={message => {
-              setCandidateMessage(message || "");
-              document.getElementById("inbox-candidates")?.scrollIntoView({ block: "start", behavior: "smooth" });
-            }} />
-        </section>
-      </div>;
-      case "dispatch": return <div className="grid gap-5">
-        <DispatchDesk projects={overview.projects} cardId={route.cardId || ""} runId={route.runId || ""}
-          open={openDesk} openCard={openCard} />
-      </div>;
-      case "settings": return <div className="grid max-w-narrow gap-4">
-        <section className="surface-panel min-w-0" aria-label="设置">
-          <SettingsPanel key={route.tab || ""} setup={setup} refresh={refresh} initial={route.tab || "messages"} />
-        </section>
-      </div>;
+      case "board": {
+        const BoardPage = resolvePageComponent("board", pageVersions, LegacyBoardPage);
+        return <BoardPage overview={overview} pins={pins} ordering={ordering} ongoingOrdering={ongoingOrdering}
+          category={category} setCategory={setCategory} status={boardStatus} search={search} openCard={openCard}
+          pinCard={pinCard} unpinCard={unpinCard} completeCard={card => void completeCard(card)}
+          openCreate={openCreate} openCategoryOverlay={() => setOverlay("category")}
+          activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} />;
+      }
+      case "calendar": {
+        const CalendarPage = resolvePageComponent("calendar", pageVersions, LegacyCalendarPage);
+        return <CalendarPage categories={overview.categories} cards={overview.projects} zone={overview.time_zone}
+          revision={data.calendarRevision} creating={creatingEntry} closeCreate={() => setCreatingEntry(false)}
+          locate={locatedSource} clearLocation={() => setLocatedSource("")} openCard={id => openCard(id)}
+          categoryDeleted={async () => { setCategory("@all"); await refresh(); }} />;
+      }
+      case "inbox": {
+        const InboxPage = resolvePageComponent("inbox", pageVersions, LegacyInboxPage);
+        return <InboxPage overview={overview} setup={setup} candidateMessage={candidateMessage}
+          setCandidateMessage={setCandidateMessage} refresh={refresh} openCard={id => openCard(id)}
+          openEntry={id => { setLocatedSource(id); go(routeHash({ region: "calendar" })); }}
+          openSettings={() => go(routeHash({ region: "settings", tab: "messages" }))} />;
+      }
+      case "dispatch": {
+        const DispatchPage = resolvePageComponent("dispatch", pageVersions, LegacyDispatchPage);
+        return <DispatchPage projects={overview.projects} cardId={route.cardId || ""} runId={route.runId || ""}
+          open={openDesk} openCard={openCard} />;
+      }
+      case "settings": {
+        const SettingsPage = resolvePageComponent("settings", pageVersions, LegacySettingsPage);
+        return <SettingsPage setup={setup} refresh={refresh} tab={route.tab} />;
+      }
     }
   }
 
-  return <div className="min-h-dvh md:grid md:grid-cols-shell">
-    <aside className="md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:gap-4 md:border-r md:border-hairline md:px-3 md:py-4">
-      <a href="#/" className="hidden items-center gap-2 rounded-sm px-2 py-1 text-md font-semibold md:flex">
-        <Leaf className="size-5 text-primary" />个人工作台
-      </a>
-      <nav aria-label="工作台区域" className="fixed inset-x-0 bottom-0 z-40 grid h-tabbar grid-cols-5 border-t border-hairline bg-card md:static md:flex md:h-auto md:flex-col md:gap-0.5 md:border-0 md:bg-transparent">
-        {regionNav.map(({ region, label, icon: Icon }) => {
-          const active = route.region === region;
-          return <a key={region} href={region === "board" ? "#/" : `#/${region}`} aria-current={active && !cardId ? "page" : undefined}
-            className={cn("relative flex flex-col items-center justify-center gap-0.5 text-xs text-ink-muted md:flex-row md:justify-start md:gap-2 md:rounded-sm md:px-2 md:py-1.5 md:text-sm md:text-ink-secondary md:hover:bg-fill",
-              active && "text-primary md:bg-fill md:font-semibold md:text-foreground")}>
-            <Icon className="size-5 md:size-4" />{label}
-            {region === "inbox" && !!overview?.candidate_count && <span className="absolute right-1/4 top-2 min-w-4 rounded-full bg-primary px-1 text-center text-xs leading-4 text-primary-foreground md:static md:ml-auto md:bg-transparent md:px-0 md:text-ink-muted">
-              {overview.candidate_count}</span>}
-          </a>;
-        })}
-      </nav>
-    </aside>
-    <div className="min-w-0 pb-tabbar md:pb-0">
-      {header()}
-      <main className="mx-auto grid max-w-page gap-4 px-4 pb-8 pt-5 md:px-8">
-        {data.error && <div className="flex flex-wrap items-center gap-2"><Notice error>{data.error}</Notice><Button variant="secondary" onClick={() => void refresh()}>重新连接</Button></div>}
-        {!overview && !data.error && <Notice>正在读取工作台…</Notice>}
-        {page()}
-      </main>
-    </div>
+  return <>
+    <ShellComponent title={regionTitles[route.region]} back={!!cardId} headerActions={headerActions()}
+      activeRegion={route.region} cardId={cardId} candidateCount={overview?.candidate_count}
+      openTool={setOverlay} error={data.error} loading={!overview} refresh={refresh}>
+      {page()}
+    </ShellComponent>
     <DragOverlay active={boardDrag.active} />
     <WorkbenchOverlays overlay={overlay} close={close} overview={overview} setup={setup}
       createTab={createTab} category={category} refresh={refresh}
       changed={changed}
       openCard={openCard} openCreate={openCreate} setCategory={setCategory} view={route.region} cardId={cardId} />
-  </div>;
+  </>;
 }
