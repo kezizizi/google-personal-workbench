@@ -3,6 +3,7 @@
 只用 live_server 的临时数据目录和非默认端口。设 INBOX_TEST_ARTIFACTS 指向目录可保存桌面与窄屏截图。
 """
 
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -161,6 +162,15 @@ def check(browser, url, shots):
     if shots:
         page.screenshot(path=shots / "inbox-narrow.png", full_page=True)
 
+    queue.get_by_role("button", name="新会话 1").click()
+    review = queue.get_by_role("article", name="示例新会话")
+    expect(review).to_contain_text("已保存在本机")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    review.get_by_role("button", name="保留仅归档").click()
+    expect(review).to_have_count(0)
+    page.reload()
+    expect(queue.get_by_role("button", name="新会话 0")).to_be_visible()
+
     assert not errors, errors
     assert not http_errors, http_errors
     page.close()
@@ -174,11 +184,15 @@ def main():
         shots.mkdir(parents=True, exist_ok=True)
     with live_server() as (port, data_dir, _), sync_playwright() as playwright:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from config import DATA_DIR
+        from config import DATA_DIR, WECHAT_DIR
         from onboarding import update_settings
 
         assert DATA_DIR == data_dir
         update_settings(complete=True, time_zone="Asia/Shanghai")
+        pending = WECHAT_DIR / "_archive_only" / "pending_sessions.json"
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.write_text(json.dumps({"fixture-new": {"username": "fixture-new", "chat": "示例新会话",
+                                                         "is_group": True}}), encoding="utf-8")
         edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
         use_edge = not Path(playwright.chromium.executable_path).is_file() and edge.is_file()
         browser = playwright.chromium.launch(executable_path=str(edge) if use_edge else None)

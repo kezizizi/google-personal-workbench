@@ -67,6 +67,9 @@ _Avoid_: Proposal, snippet
 The rules deciding which WeChat conversations are collected and analysed, archived only, or ignored, set by categories of conversations rather than one by one.
 _Avoid_: Blacklist, filters
 
+**New Conversation Review** (新会话待确认):
+An Inbox item for an archived conversation that Collection Scope does not cover. Confirming a rule or a conversation override decides how future messages are handled.
+
 **Import Candidate** (候选卡):
 A reviewable proposal in the Inbox to create a Calendar Entry, create an Action Card, or append progress to an existing Action Card. Nothing is applied until the user confirms it, and it may carry attachments (local file paths) that travel with it.
 _Avoid_: Schedule Source, pending schedule, accepted candidate

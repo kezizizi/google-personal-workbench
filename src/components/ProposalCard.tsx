@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { AssistantProposal } from "@/lib/apiTypes";
+import type { WechatRule } from "@/lib/model";
 import { Badge, Button, Input, Textarea } from "@/components/ui";
 import { Field, Notice } from "./shared";
 
@@ -10,8 +11,10 @@ const labels: Record<string, string> = {
 };
 const toolNames: Record<string, string> = {
   update_card: "修改行动卡", upsert_schedule: "日程", save_memory: "写入记忆", refresh_brief: "刷新简报", collect_wechat: "微信采集", start_dispatch: "派单",
-  create_entry: "新建日程", create_card: "新建行动卡", inbox_batch: "整理收件箱",
+  create_entry: "新建日程", create_card: "新建行动卡", inbox_batch: "整理收件箱", propose_collection_scope: "微信采集范围",
 };
+const scopeNames = { group: "群聊", private: "私聊", any: "全部会话" };
+const scopeActions = { collect: "采集并分析", archive_only: "仅归档", exclude: "不采集" };
 /** 能在卡片里直接改的字段：文字型参数（编号类不改）。 */
 const editable = (proposal: AssistantProposal) => Object.entries(proposal.arguments)
   .filter(([key, value]) => typeof value === "string" && labels[key]) as [string, string][];
@@ -35,6 +38,10 @@ export function ProposalCard({ proposal, busy, error, apply, dismiss }: {
       </div>
     </div>
     {proposal.reason && <p className="text-xs text-ink-muted">理由：{proposal.reason}</p>}
+    {proposal.tool === "propose_collection_scope" && Array.isArray(proposal.arguments.rules) &&
+      <ul className="grid gap-1 text-sm">{(proposal.arguments.rules as WechatRule[]).map((rule, index) =>
+        <li key={index} className="break-words">{scopeNames[rule.scope]}{rule.match === "kind" ? "" :
+          ` · ${rule.match === "keyword" ? "关键词" : "名称"}「${rule.value}」`} · {scopeActions[rule.action]}</li>)}</ul>}
     {shown && pending && <Notice error>{shown}</Notice>}
     {pending && !editing && proposal.tool === "start_dispatch" && typeof proposal.arguments.prompt === "string" &&
       <details className="rounded-md bg-secondary p-2 text-xs"><summary className="cursor-pointer font-semibold">查看将发出的提示词</summary>
@@ -52,7 +59,7 @@ export function ProposalCard({ proposal, busy, error, apply, dismiss }: {
         if (!editing) { setEditing(true); return; }
         apply({ ...proposal.arguments, ...draft });
       }}>{editing ? "应用修改" : "修改"}</Button>}
-      {!editing && <Button size="sm" disabled={busy} onClick={() => apply()}>应用</Button>}
+      {!editing && <Button size="sm" disabled={busy} onClick={() => apply()}>{proposal.tool === "propose_collection_scope" ? "应用整组规则" : "应用"}</Button>}
     </div>}
   </section>;
 }

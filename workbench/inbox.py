@@ -13,14 +13,18 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from candidate_landing import suggest_landing
+from config import WECHAT_ARCHIVE_ONLY_DIR, WECHAT_DIR, resolve_wechat_child
 from store import Actor, InvalidInput, Store, StoreError
+import onboarding
+import wechat_rules
 
 MAX_BATCH = 100
 HANDLED_STATES = ("applied", "ignored", "historical")
 CANDIDATE_ACTIONS = ("confirm", "ignore", "restore")
 
 # 条目类型：(id, 中文名)。新增类型时在这里登记并在 `_items_of` 里补一个分支。
-ITEM_TYPES = (("candidate", "候选卡"), ("verification", "待核验"), ("proposal", "未答复提议"))
+ITEM_TYPES = (("candidate", "候选卡"), ("verification", "待核验"), ("proposal", "未答复提议"),
+              ("collection_scope", "新会话"))
 VERIFICATION_ACTIONS = ("confirm", "return")
 VERIFICATION_HANDLED = ("confirmed", "returned")
 PROPOSAL_ACTIONS = ("apply", "dismiss", "defer")
@@ -70,7 +74,22 @@ def _items_of(store: Store, item_type: str, state: str) -> List[Dict[str, Any]]:
         return _verification_items(store, state)
     if item_type == "proposal":
         return _proposal_items(store, state)
+    if item_type == "collection_scope" and state == "pending":
+        return _scope_items()
     return []
+
+
+def _scope_items() -> List[Dict[str, Any]]:
+    directory = resolve_wechat_child(WECHAT_DIR, WECHAT_ARCHIVE_ONLY_DIR)
+    sessions = wechat_rules.pending_archive_sessions(directory)
+    if not sessions:
+        return []
+    preferences = onboarding.wechat_filter_config()
+    rows = wechat_rules.summarize(sessions.values(), rules=preferences["rules"],
+                                  session_rules=preferences["session_rules"],
+                                  fixed_names=preferences["sessions"] if not preferences["dynamic_only"] else ())
+    return [{"type": "collection_scope", "id": row["id"], "state": "pending", "title": row["name"],
+             "source": "微信", "kind": row["kind"]} for row in reversed(rows["rows"]) if row["source"] == "pending"]
 
 
 def build_queue(store: Store, *, item_type: str = "", state: str = "pending") -> Dict[str, Any]:
@@ -93,6 +112,8 @@ def _pending_of(store: Store, item_type: str) -> int:
         return len(store.list_verifications(state="pending"))
     if item_type == "proposal":
         return len(store.list_proposals(state="pending", where="inbox"))
+    if item_type == "collection_scope":
+        return len(_scope_items())
     return 0
 
 

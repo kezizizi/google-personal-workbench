@@ -107,7 +107,7 @@ def get_coding_plan_api_key() -> str:
     return _get_env_or_hkcu(("CODING_PLAN_KEY", "WORKBENCH_CODING_PLAN_KEY")) or ""
 
 
-def effective_model_label() -> str:
+def effective_model_label(*, conversation=True) -> str:
     """Return the display label of the model actually in use.
 
     Reads configuration state only (provider/model names and the *names* of
@@ -119,7 +119,7 @@ def effective_model_label() -> str:
 
     preferences = settings()
     from model_sources import selected, SUBSCRIPTIONS
-    source = selected(preferences, conversation=True)
+    source = selected(preferences, conversation=conversation)
     if source != "api":
         return SUBSCRIPTIONS[source][1] if source in SUBSCRIPTIONS else ""
     provider = str(preferences.get("builtin_provider") or preferences.get("provider") or "").strip()

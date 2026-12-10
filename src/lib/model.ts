@@ -1,14 +1,14 @@
 export interface Category { id: string; name: string; icon?: string; color?: string }
 export type WechatAction = "collect" | "archive_only" | "exclude";
 export interface WechatRule {
-  match: "keyword" | "name" | "id";
+  match: "kind" | "keyword" | "name" | "id";
   value: string;
   scope: "group" | "private" | "any";
   action: WechatAction;
 }
 export interface WechatSessionRow {
   id: string; name: string; kind: "group" | "private";
-  action: WechatAction; reason: string; source: "session" | "rule" | "builtin" | "default";
+  action: WechatAction; reason: string; source: "session" | "rule" | "builtin" | "fixed" | "pending";
 }
 export interface Step {
   id: string; text: string; owner: "human" | "agent"; status: "todo" | "in_progress" | "done";
@@ -68,7 +68,7 @@ export interface Setup {
   };
   assistants_catalog?: Record<string, string>; agent_aliases?: Record<string, string>;
   wechat_schedule?: { schedule_mode?: string; interval_hours?: number; fixed_times?: string[] };
-  model_label?: string; time_zone?: string; wechat_available?: boolean;
+  model_label?: string; background_model_label?: string; time_zone?: string; wechat_available?: boolean;
 }
 export const cardStates: Record<string, string> = {
   pending: "待启动", in_progress: "进行中", needs_decision: "待拍板", needs_verification: "待核验",

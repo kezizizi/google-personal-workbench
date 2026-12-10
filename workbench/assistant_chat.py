@@ -459,6 +459,7 @@ def _run_chat_turn(history, question, context=None, runner=None):
         "用户一句话说要记一件事时：日程或待办用 create_entry（重复规则、关联卡片都放进参数），新事项用 create_card。"
         "整理收件箱先调 triage_inbox，再把分组建议交给 inbox_batch。回答“为什么”先调 explain_why，只依据返回的依据作答并列出依据。"
         "查找信息用 search_workbench，不要整份读取微信文件。"
+        "协助设置微信采集范围时，先问用户各类会话中的角色和希望如何处理这些会话，等用户回答后用 propose_collection_scope 提出一组规则。"
         f"\n今天是 {_today_text()}。"
         f"{_context_prompt(context)}"
         f"\n\n用户画像：\n{_read_memory_file(USER_PROFILE_MD)}"

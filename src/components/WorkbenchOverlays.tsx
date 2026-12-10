@@ -24,7 +24,7 @@ export function WorkbenchOverlays({ overlay, close, overview, setup, createTab, 
   if (!overlay || !definition) return null;
 
   const content: Record<Overlay, () => ReactNode> = {
-    brief: () => <BriefPanel overview={overview} refresh={refresh} />,
+    brief: () => <BriefPanel overview={overview} model={setup?.background_model_label} refresh={refresh} />,
     palette: () => <CommandPalette view={view} cardId={cardId} refresh={refresh} />,
     create: () => overview && <UnifiedCreatePanel initialTab={createTab}
       categories={overview.categories} initialCategory={category.startsWith("@") ? undefined : category} timeZone={overview.time_zone}
