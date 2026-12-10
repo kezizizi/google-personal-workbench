@@ -16,10 +16,26 @@ export interface Step {
 }
 export interface Edge { id: string; from: string; to: string; style: string; label: string }
 export interface Graph { version: number; nodes: Step[]; edges: Edge[]; allow_empty_graph?: boolean }
+export interface NextSchedule {
+  id: string; kind: "event" | "task"; title: string;
+  start_at: string; end_at: string; due_at: string; location: string; status: string;
+}
+export interface OverviewEvent {
+  id: string; kind: "event"; date: string; time_label: string; summary: string;
+  sort_ts?: string; raw_start?: string; raw_end?: string; end_at?: string;
+  location?: string; description?: string; category: string; status?: string;
+  bound_project_id?: string | null;
+}
+export interface OverviewTask {
+  id: string; kind: "task"; summary: string; due_date: string; raw_start?: string;
+  bucket?: string; notes?: string; category: string; status?: string;
+  bound_project_id?: string | null;
+}
 export interface Project {
   id: string; name: string; category: string; status: string; owners?: string[];
   background?: string; goal?: string; completion_criteria?: string; completed?: string[]; blockers?: string[]; next_actions?: string[];
-  attachments?: string[]; workspace_dir?: string; local_file_path?: string; deadline_at?: string;
+  attachments?: string[]; workspace_dir?: string; local_file_path?: string;
+  next_schedule?: NextSchedule | null;
   linked_source?: {
     item_id: string; container_id: string; kind: string; local?: boolean; due_at?: string; end_at?: string; location?: string;
   } | null;
@@ -36,6 +52,7 @@ export interface Adapters { local_cli?: { agents?: Record<string, Availability &
 export interface Overview {
   candidate_count?: number;
   projects: Project[]; categories: Category[];
+  calendar_events?: OverviewEvent[]; tasks?: { items: OverviewTask[] };
   human_brief?: { filename: string; content: string } | null;
   brief_generation?: { mode: string; error?: string } | null; messages_mode?: string;
   agent_catalog: Agent[]; dispatch_adapters?: Adapters; model_configured?: boolean; time_zone?: string; warnings?: string[];
@@ -72,15 +89,47 @@ export interface Setup {
 }
 export const cardStates: Record<string, string> = {
   pending: "待启动", in_progress: "进行中", needs_decision: "待拍板", needs_verification: "待核验",
-  blocked: "阻塞", done: "已完成", archived: "已归档", deprecated: "已停用",
+  blocked: "阻塞", done: "已完成", archived: "已归档",
 };
-export const closedCardStates = ["done", "archived", "deprecated"];
+export const closedCardStates = ["done", "archived"];
 export const stepStates = { todo: "待办", in_progress: "进行中", done: "已完成" };
 /** 一次派单或运行的结果状态（历史记录里的旧记录也用这些词）。 */
 export const outcomeStates: Record<string, string> = {
   running: "运行中", waiting_input: "待反馈", idle: "空闲", done: "已完成", failed: "失败", interrupted: "已中断", closed: "已关闭",
 };
-export const dateOf = (card: Project) => card.linked_source?.due_at || card.deadline_at || "";
+export const dateOf = (card: Project) =>
+  card.next_schedule?.due_at || card.next_schedule?.start_at || card.linked_source?.due_at || "";
+export const endOf = (card: Project) => card.next_schedule?.end_at || card.linked_source?.end_at || "";
+export const locationOf = (card: Project) => card.next_schedule?.location || card.linked_source?.location || "";
+export function cardScheduleLabel(card: Project, timeZone?: string): string {
+  const start = dateOf(card);
+  if (!start) return "";
+  const range = dateRangeLabel(start, endOf(card), timeZone);
+  const loc = locationOf(card);
+  return loc ? `${range} · ${loc}` : range;
+}
+export function unlinkedScheduleEntries(overview: Overview, category: string, query: string) {
+  const needle = query.trim().toLocaleLowerCase();
+  return [
+    ...(overview.calendar_events || []).map(item => ({
+      id: item.id, kind: "event" as const, summary: item.summary, category: item.category,
+      when: item.raw_start || item.date || "", end: item.end_at || item.raw_end || "",
+      location: item.location || "", notes: item.description || "", bound_project_id: item.bound_project_id,
+    })),
+    ...(overview.tasks?.items || []).map(item => ({
+      id: item.id, kind: "task" as const, summary: item.summary, category: item.category,
+      when: item.raw_start || item.due_date || "", end: "",
+      location: "", notes: item.notes || "", bound_project_id: item.bound_project_id,
+    })),
+  ].filter(item => {
+    if (item.bound_project_id) return false;
+    const catMatch = category === "@all" || (category === "@none"
+      ? !overview.categories.some(c => c.id === item.category)
+      : item.category === category);
+    if (!catMatch) return false;
+    return !needle || [item.summary, item.location, item.notes].filter(Boolean).join(" ").toLocaleLowerCase().includes(needle);
+  }).sort((a, b) => (!a.when && !b.when ? 0 : !a.when ? 1 : !b.when ? -1 : a.when.localeCompare(b.when)));
+}
 const scheduleFormatters = new Map<string | undefined, Intl.DateTimeFormat>();
 export function scheduleDateTime(value?: string, timeZone?: string | null): string {
   const raw = value?.trim() || "";

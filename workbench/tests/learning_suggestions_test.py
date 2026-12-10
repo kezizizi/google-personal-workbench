@@ -39,7 +39,7 @@ def seed(store, *, confirmed=3, ignored=3):
     for index in range(confirmed):
         row, _ = store.create_candidate({"summary": f"家委群：周五交材料{index}", "kind": "task",
                                          "evidence": "家委群 张老师：周五前交材料"}, Actor(source="test"))
-        store.confirm_candidate(row["id"], row["revision"], {"action": "card"})
+        store.confirm_candidate(row["id"], row["revision"], {"action": "entry"})
         ids.append(row["id"])
     for index in range(ignored):
         row, _ = store.create_candidate({"summary": f"团购群：拼单{index}", "kind": "task",

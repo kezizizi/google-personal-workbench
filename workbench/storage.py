@@ -350,7 +350,6 @@ def render_projects_markdown(data: Dict[str, Any]) -> str:
         "pending": "待启动",
         "done": "已完成",
         "archived": "已归档",
-        "deprecated": "已停用",
     }
     categories = get_categories(data)
     cat_name_map = {c["id"]: c["name"] for c in categories}
@@ -371,7 +370,7 @@ def render_projects_markdown(data: Dict[str, Any]) -> str:
     grouped: Dict[str, List[Dict[str, Any]]] = {}
     archived_rows: List[Dict[str, Any]] = []
     for p in data.get("projects", []):
-        if p.get("status") in {"archived", "deprecated"}:
+        if p.get("status") == "archived":
             archived_rows.append(p)
         else:
             cname = cat_name_map.get(p.get("category", ""), "其他")
@@ -393,8 +392,9 @@ def render_projects_markdown(data: Dict[str, Any]) -> str:
             due_str = ls.get("due_at") or "无固定时间"
             loc_str = f" ｜ 地点：{ls['location']}" if ls.get("location") else ""
             lines.append(f"- **绑定日程**：{kind_cn}（{ls.get('source_name', '')}）· {due_str}{loc_str}")
-        if p.get("deadline_at"):
-            lines.append(f"- **截止日期**：{p['deadline_at']}")
+        next_sched = p.get("next_schedule") or {}
+        if next_sched.get("due_at") or next_sched.get("start_at"):
+            lines.append(f"- **关联日程**：{next_sched.get('due_at') or next_sched.get('start_at')}")
         if p.get("workspace_dir") or p.get("local_file_path"):
             lines.append(f"- **工作区 / 本地路径**：`{p.get('workspace_dir') or p.get('local_file_path')}`")
         if p.get("background"):

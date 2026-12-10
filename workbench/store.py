@@ -49,13 +49,13 @@ from config import BACKUPS_DIR, STATE_DIR, STATE_LOCK, STORE_DB, effective_time_
 from candidate_landing import LANDING_ACTIONS, landing_defaults
 from evidence_lines import background_with_source, progress_with_source
 from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK
-from local_schedules import CompoundStateWriteError, _write_state_steps, normalize_local_schedule
+from local_schedules import CompoundStateWriteError, _write_state_steps, normalize_local_schedule, pick_next_schedule
 from store_db import DB_NAME, Change, Database, StoreDataError, forget, get_database
 from wechat_diagnostics import redact_log
 
 ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate", "verification", "proposal", "dispatch")
 ACTOR_KINDS = ("user", "assistant", "candidate", "system")
-CARD_STATUSES = ("pending", "in_progress", "blocked", "needs_verification", "done", "archived", "deprecated")
+CARD_STATUSES = ("pending", "in_progress", "blocked", "needs_verification", "done", "archived")
 ENTRY_KINDS = {"event": "event", "todo": "task"}
 ENTRY_STATUSES = ("open", "done", "archived")
 CANDIDATE_STATES = ("pending", "ignored", "applied", "historical")
@@ -295,8 +295,7 @@ def _changes(before: Optional[Dict[str, Any]], after: Optional[Dict[str, Any]]) 
 
 
 _CARD_MAP = {"name": "name", "category": "category", "status": "status", "background": "background",
-             "goal": "goal", "completion_criteria": "completion_criteria", "progress": "completed",
-             "due_at": "deadline_at"}
+             "goal": "goal", "completion_criteria": "completion_criteria", "progress": "completed"}
 
 
 def _card_view(raw: Dict[str, Any], graph: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -631,6 +630,8 @@ class Store:
         return _card_view(card)
 
     def _clean_card_fields(self, raw: Any, categories: List[Dict[str, Any]]) -> Dict[str, Any]:
+        if isinstance(raw, dict) and any(key in raw for key in ("due_at", "deadline_at", "start_at", "end_at", "local_schedule")):
+            raise InvalidInput("行动卡不再拥有时间字段，请先建为日程或待办再设为行动卡")
         fields = _fields(raw, _CARD_MAP)
         clean: Dict[str, Any] = {}
         for field, value in fields.items():
@@ -1321,7 +1322,7 @@ class Store:
         clean = {key: _text(value, key) for key, value in fields.items() if key != "attachments"}
         if "attachments" in fields:
             clean["attachments"] = list(dict.fromkeys(_text_list(fields["attachments"], "附件")))
-        if "kind" in clean and clean["kind"] not in {"", "event", "task", "card"}:
+        if "kind" in clean and clean["kind"] not in {"", "event", "task"}:
             raise InvalidInput("候选卡类型无效")
         return clean
 
@@ -1432,24 +1433,12 @@ class Store:
                       "evidence": str(target.get("evidence") or "")[:2000]}
             projects = schedules = None
             entries: List[Dict[str, Any]] = []
-            if action == "card":
-                clean = self._clean_card_fields({**defaults, **(overrides or {})}, categories)
-                if not clean.get("name"):
-                    raise InvalidInput("卡片名称不能为空")
-                clean["background"] = background_with_source(clean.get("background", ""), source_text)
-                card = self._new_card(doc, clean, now)
-                if attachments:
-                    card["attachments"] = list(attachments)
-                projects, card_id = doc, card["id"]
-                result = {"kind": "card", "id": card_id, "card_id": card_id}
-                entries.append(self._entry(entity="card", record_id=card_id, card_id=card_id, action="created",
-                                           before=None, after=_card_view(card), actor=actor, extra=origin))
-            elif action == "append":
+            if action == "append":
                 card_id = _text(raw.get("card_id"), "目标行动卡", limit=_SHORT_LIMIT)
                 card = self._find_card(doc, card_id) if card_id else None
                 if card is None:
                     raise InvalidInput("请选择要追加到的行动卡")
-                if card.get("status") in {"done", "archived", "deprecated"}:
+                if card.get("status") in {"done", "archived"}:
                     raise InvalidInput("目标行动卡已结束，不能追加进展")
                 progress = _text(raw.get("progress", defaults["progress"]), "进展")
                 if not progress:
@@ -1538,7 +1527,7 @@ class Store:
 
     def _trial_apply(self, card: Dict[str, Any], changes: Dict[str, Any], agent: str) -> Dict[str, Any]:
         """在卡片副本上应用变更，返回应用后的副本；失败抛 InvalidInput。"""
-        if card.get("status") in {"archived", "deprecated"}:
+        if card.get("status") == "archived":
             raise InvalidInput("行动卡已归档或停用，不能再提交或确认进展")
         trial = copy.deepcopy(card)
         try:
@@ -1972,7 +1961,16 @@ class Store:
     # ------------------------------------------------------------ 卡片上下文与附件绑定
 
     @staticmethod
-    def _card_context_view(raw: Dict[str, Any]) -> Dict[str, Any]:
+    def _next_schedule_map(schedules: List[Dict[str, Any]], today: str) -> Dict[str, Dict[str, Any]]:
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for raw in schedules:
+            card_id = str(raw.get("card_id") or "")
+            if card_id and raw.get("status") != "archived":
+                grouped.setdefault(card_id, []).append(_entry_view(raw))
+        return {cid: chosen for cid, items in grouped.items() if (chosen := pick_next_schedule(items, today))}
+
+    @staticmethod
+    def _card_context_view(raw: Dict[str, Any], next_schedule: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         card_id = str(raw["id"])
         graph = read_card_graph(raw)
         nodes = graph.get("nodes") or []
@@ -1981,7 +1979,6 @@ class Store:
         return {
             **_card_view(raw, graph),
             "created_at": str(raw.get("created_at") or ""),
-            "deadline_at": str(raw.get("deadline_at") or ""),
             "completed": list(raw.get("completed") or []) if isinstance(raw.get("completed"), list) else [],
             "workspace_dir": str(raw.get("workspace_dir") or ""),
             "local_file_path": str(raw.get("local_file_path") or ""),
@@ -1990,6 +1987,7 @@ class Store:
                if field in raw},
             "local_card_only": bool(raw.get("local_card_only")),
             "linked_source": copy.deepcopy(linked) if isinstance(linked, dict) else None,
+            "next_schedule": next_schedule,
             "action_graph": graph,
             "steps": [_step_view(card_id, node) for node in nodes],
             "relations": [_relation_view(card_id, edge) for edge in edges],
@@ -1997,14 +1995,19 @@ class Store:
 
     def list_card_contexts(self) -> List[Dict[str, Any]]:
         """返回所有卡片的完整领域上下文（含步骤、附件、工作区、关联源）。"""
-        return [self._card_context_view(card) for card in self._db.load_cards() if card.get("id")]
+        today = self.clock().date().isoformat()
+        next_map = self._next_schedule_map(self._db.load_schedules(), today)
+        return [self._card_context_view(card, next_map.get(str(card["id"])))
+                for card in self._db.load_cards() if card.get("id")]
 
     def get_card_context(self, card_id: str) -> Dict[str, Any]:
         """按 ID 返回单张卡片的完整领域上下文；不存在时抛出 NotFound。"""
         card = self._db.load_card(card_id)
         if card is None:
             raise NotFound("卡片不存在")
-        return self._card_context_view(card)
+        today = self.clock().date().isoformat()
+        next_map = self._next_schedule_map(self._db.load_schedules(), today)
+        return self._card_context_view(card, next_map.get(str(card["id"])))
 
     def get_board_meta(self) -> Dict[str, Any]:
         """返回看板级元信息（更新时间）。"""

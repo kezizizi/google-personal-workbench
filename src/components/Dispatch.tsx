@@ -74,7 +74,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
     modelTargets.map(target => target.name), orca ? "orca" : undefined);
   const scope = selected.map(id => graph.nodes.find(node => node.id === id)?.text).filter(Boolean);
   const scopeKey = JSON.stringify([recipients, channel, planPreference, online, objective, selected, leadAgent, manualSkills, options,
-    orca ? orcaDirectory : card.workspace_dir, card.attachments, card.name, card.goal, card.completion_criteria, card.deadline_at, card.background, card.status, card.completed, card.blockers,
+    orca ? orcaDirectory : card.workspace_dir, card.attachments, card.name, card.goal, card.completion_criteria, card.next_schedule?.due_at || card.next_schedule?.start_at, card.background, card.status, card.completed, card.blockers,
     graph.nodes.filter(node => !selected.length || selected.includes(node.id)),
     graph.edges.filter(edge => !selected.length || (selected.includes(edge.from) && selected.includes(edge.to)))]);
   const args = () => ({ project_id: card.id, project_name: card.name, category: card.category,

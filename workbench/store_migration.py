@@ -21,12 +21,15 @@ import hashlib
 import json
 import logging
 import shutil
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List
 
+import store_backup
 from action_graph import read_card_graph, store_card_graph
 from config import DEFAULT_CATEGORIES
-from store_db import Database, StoreDataError, file_stamp
+from local_schedules import normalize_local_schedule
+from store_db import Database, StoreDataError, file_stamp, revision_of
 
 LOGGER = logging.getLogger("workbench.store")
 
@@ -158,6 +161,7 @@ def prepare(database: Database, state_dir: Path, backup_root: Path, moment: dt.d
     if database.initialized():
         database.create_schema()  # 升级后新增的表（IF NOT EXISTS），老数据目录第一次启动时补上
         if not present:
+            migrate_card_time_and_deprecated(database, backup_root, moment)
             return
         marker = database.meta("legacy_migration")
         if marker:
@@ -168,6 +172,7 @@ def prepare(database: Database, state_dir: Path, backup_root: Path, moment: dt.d
                     + "、".join(present) + "）。为避免新旧数据分叉，工作台拒绝启动；"
                     "请确认后把这些旧文件移走或删除。")
             _finish_archive(database, state_dir, backup_root, stamp)
+            migrate_card_time_and_deprecated(database, backup_root, moment)
             return
         counts = database.counts()
         if any(counts[table] for table in ("cards", "schedules", "candidates", "activity")):
@@ -185,6 +190,113 @@ def prepare(database: Database, state_dir: Path, backup_root: Path, moment: dt.d
             return
         _write_legacy(database, legacy, moment)
     _finish_archive(database, state_dir, backup_root, stamp)
+    migrate_card_time_and_deprecated(database, backup_root, moment)
+
+
+def migrate_card_time_and_deprecated(database: Database, backup_root: Path, moment: dt.datetime) -> None:
+    """将卡片遗留的截止字段转为关联待办，并把 deprecated 状态迁为 archived（#82）。
+
+    写前先做 SQLite 备份；全量更新在一个事务内完成；重复调用幂等。
+    """
+    cards = database.load_cards()
+    needs_migration = any(
+        card.get("status") == "deprecated"
+        or "deadline_at" in card
+        or "due_at" in card
+        or "local_schedule" in card
+        for card in cards
+    )
+    if not needs_migration:
+        return
+
+    store_backup.create_backup(database, backup_root, moment, kind="pre-migrate")
+    now = moment.isoformat(timespec="seconds")
+    migrated_cards = 0
+    created_todos = 0
+    with database.transaction():
+        board_doc = database.load_projects_doc()
+        cards = board_doc.get("projects", [])
+        categories = board_doc.get("categories", [])
+        schedules = database.load_schedules()
+        existing_ids = {str(item.get("id") or "") for item in schedules}
+        existing_card_dues = {
+            (str(item.get("card_id") or ""), str(item.get("due_at") or item.get("start_at") or "")[:10])
+            for item in schedules if item.get("card_id")
+        }
+        activities: List[Dict[str, Any]] = []
+        actor = {"kind": "system", "name": "数据迁移", "source": "migration"}
+
+        for card in cards:
+            card_id = str(card.get("id") or "")
+            changed = False
+            if card.get("status") == "deprecated":
+                card["status"] = "archived"
+                changed = True
+
+            due = str(card.get("deadline_at") or card.get("due_at") or "").strip()
+            sid = f"LS-MIG-{card_id}"
+            if due and card_id and sid not in existing_ids and (card_id, due[:10]) not in existing_card_dues:
+                todo_status = "done" if card.get("status") in {"done", "archived"} else "open"
+                item: Dict[str, Any] = {
+                    "id": sid,
+                    "kind": "task",
+                    "name": str(card.get("name") or "未命名待办"),
+                    "category": str(card.get("category") or ""),
+                    "start_at": due,
+                    "due_at": due,
+                    "deadline_at": due,
+                    "end_at": "",
+                    "location": "",
+                    "notes": "",
+                    "status": todo_status,
+                    "card_id": card_id,
+                    "created_at": now,
+                    "updated_at": now,
+                    "revision": 1,
+                }
+                try:
+                    normalize_local_schedule(item)
+                except ValueError:
+                    item.update(start_at="", due_at="", deadline_at="", end_at="", location="",
+                                notes=f"原卡片截止日期：{due}")
+                schedules.append(item)
+                existing_ids.add(sid)
+                existing_card_dues.add((card_id, due[:10]))
+                created_todos += 1
+                activities.append({
+                    "id": uuid.uuid4().hex, "at": now, "card_id": card_id,
+                    "entity": "calendar_entry", "entity_id": sid, "action": "created",
+                    "revision": 1, "actor": actor, "changes": {},
+                })
+
+            for legacy_key in ("deadline_at", "due_at", "local_schedule"):
+                if legacy_key in card:
+                    card.pop(legacy_key, None)
+                    changed = True
+
+            if changed:
+                next_rev = revision_of(card) + 1
+                card["revision"] = next_rev
+                card["updated_at"] = now
+                migrated_cards += 1
+                activities.append({
+                    "id": uuid.uuid4().hex, "at": now, "card_id": card_id,
+                    "entity": "card", "entity_id": card_id, "action": "updated",
+                    "revision": next_rev, "actor": actor, "changes": {},
+                })
+
+        board_doc["projects"] = cards
+        board_doc["categories"] = categories
+        database.save_documents(
+            projects=board_doc,
+            schedules=schedules,
+            assign_revisions=False,
+        )
+        for entry in activities:
+            database.append_activity(entry)
+        database.set_meta("card_time_migration_v1", {
+            "migrated_at": now, "migrated_cards": migrated_cards, "created_todos": created_todos,
+        })
 
 
 def _write_legacy(database: Database, legacy: Dict[str, Any], moment: dt.datetime) -> None:

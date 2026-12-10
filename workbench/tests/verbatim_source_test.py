@@ -150,10 +150,13 @@ class Landing(unittest.TestCase):
         self.assertTrue(self.register(source_text=["编造"], summary="另一件事", goal="另一个目标")["source_text_unmatched"])
 
     def test_new_card_background_keeps_the_summary_then_the_verbatim_section(self):
-        view = self.register()
-        _, result, _ = self.store.confirm_candidate(view["id"], view["revision"], {"action": "card"})
-        background = self.store.get_card(result["id"])["background"]
-        self.assertTrue(background.startswith("老师反馈\n\n原文：\n"))
+        view = self.register(kind="task")
+        _, result, _ = self.store.confirm_candidate(view["id"], view["revision"], {"action": "entry"})
+        entry = self.store.get_calendar_entry(result["id"])
+        promoted, _ = self.store.create_card_from_entry(entry["id"], None, entry["revision"], Actor(source="test"))
+        background = self.store.get_card(promoted["card_id"])["background"]
+        self.assertIn("老师反馈", background)
+        self.assertIn("\n\n原文：\n", background)
         for line in (FEEDBACK, REPLY, FOLLOW):
             self.assertIn(line, background)
 
@@ -166,18 +169,18 @@ class Landing(unittest.TestCase):
         self.assertIn("补对照组\n> " + FEEDBACK + "\n> " + REPLY + "\n> " + FOLLOW, entry)
 
     def test_edited_source_text_is_what_lands_and_is_cut_when_too_long(self):
-        view = self.register()
+        view = self.register(kind="task")
         edited = FEEDBACK + "\n我补充：以老师口头说的为准"
         _, result, _ = self.store.confirm_candidate(
-            view["id"], view["revision"], {"action": "card", "source_text": edited})
-        background = self.store.get_card(result["id"])["background"]
-        self.assertIn("我补充：以老师口头说的为准", background)
-        self.assertNotIn(FOLLOW, background)
-        long_view = self.register(summary="另一件", goal="另一个目标", source_text=[FEEDBACK])
+            view["id"], view["revision"], {"action": "entry", "source_text": edited})
+        notes = self.store.get_calendar_entry(result["id"])["notes"]
+        self.assertIn("我补充：以老师口头说的为准", notes)
+        self.assertNotIn(FOLLOW, notes)
+        long_view = self.register(kind="task", summary="另一件", goal="另一个目标", source_text=[FEEDBACK])
         huge = "\n".join(f"- [2030-01-06 11:{n % 60:02d}] 王老师: " + "字" * 100 for n in range(80))
         _, result, _ = self.store.confirm_candidate(
-            long_view["id"], long_view["revision"], {"action": "card", "source_text": huge})
-        self.assertTrue(self.store.get_card(result["id"])["background"].endswith("其余见归档）"))
+            long_view["id"], long_view["revision"], {"action": "entry", "source_text": huge})
+        self.assertTrue(self.store.get_calendar_entry(result["id"])["notes"].endswith("其余见归档）"))
 
     def test_calendar_entry_notes_carry_the_source_too(self):
         view = self.register(kind="task", mode="create")
@@ -186,15 +189,17 @@ class Landing(unittest.TestCase):
         self.assertIn("原文：\n" + FEEDBACK, notes)
 
     def test_candidate_without_source_lands_exactly_as_before(self):
-        row, _ = self.store.create_candidate({"summary": "交材料", "goal": "按时交", "background": "背景"},
+        row, _ = self.store.create_candidate({"summary": "交材料", "kind": "task", "goal": "按时交", "background": "背景"},
                                              Actor(source="粘贴文本"))
-        _, result, _ = self.store.confirm_candidate(row["id"], row["revision"], {"action": "card"})
-        self.assertEqual(self.store.get_card(result["id"])["background"], "背景")
+        _, result, _ = self.store.confirm_candidate(row["id"], row["revision"], {"action": "entry"})
+        self.assertEqual(self.store.get_calendar_entry(result["id"])["notes"], "背景\n\n按时交")
 
     def test_chain_from_model_answer_to_dispatch_brief_keeps_the_teachers_words(self):
-        view = self.register()
-        _, result, _ = self.store.confirm_candidate(view["id"], view["revision"], {"action": "card"})
-        card = self.store.get_card(result["id"])
+        view = self.register(kind="task")
+        _, result, _ = self.store.confirm_candidate(view["id"], view["revision"], {"action": "entry"})
+        entry = self.store.get_calendar_entry(result["id"])
+        promoted, _ = self.store.create_card_from_entry(entry["id"], None, entry["revision"], Actor(source="test"))
+        card = self.store.get_card(promoted["card_id"])
         scope = {"nodes": [], "node_ids": [], "edges": [], "relations_text": "", "selected": False}
         as_project = lambda row: {**row, "name": row["name"], "completed": row["progress"]}  # noqa: E731
         brief = build_brief(as_project(card), scope, ["codex"], "codex", "", [], [], "orca", False, [], [], [], {"codex"})

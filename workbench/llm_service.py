@@ -600,7 +600,7 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
         f"- [{p.get('id', '')}] {p.get('name', '')} ({p.get('status', '')})"
         f" 目标：{str(p.get('goal') or '')[:160]} 背景：{str(p.get('background') or '')[:160]}"
         for p in store.list_cards()
-        if p.get("status") not in {"done", "archived", "deprecated"}
+        if p.get("status") not in {"done", "archived"}
     ]
 
     cal_events, tasks_data = [], {"items": []}
@@ -630,7 +630,7 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str, 
     categories = context.get("workbench_categories", [])
     is_manual_paste = source_label == "手动粘贴文本"
     rule_1 = (
-        f"用户主动粘贴的文本默认包含需要办理的日程、会议、提醒或待办意图。群发公告和公共办事通知即使未点名{actor}，也请拆出对应的候选卡片。"
+        f"用户主动粘贴的文本默认包含需要办理的日程、会议、提醒或待办意图。群发公告和公共办事通知即使未点名{actor}，也请拆出对应的待办或日程候选。"
         if is_manual_paste
         else f"仅提取{actor}本人需要推进、参加、提交材料或跟进的事项。"
     )

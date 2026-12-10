@@ -28,24 +28,15 @@ def check(browser, url, shots):
         return response.json()["item"]
 
     category = create("categories", name="研究", color="mist")["id"]
-    card = create("cards", name="论文初稿", category=category, due_at="2031-05-08")
+    card = create("cards", name="论文初稿", category=category)
     create("cards", name="答辩准备", category=category)
 
-    # 1. 截止日卡片显示在日历全天行并可点开
+    # 1. 行动卡本身不作为截止卡片出现在日历上（#82）
     page.get_by_role("link", name="日历", exact=True).click()
     grid = page.get_by_role("region", name="每周日程网格")
-    deadline_btn = grid.get_by_role("button", name="截止行动卡：论文初稿")
-    expect(deadline_btn).to_be_visible()
-    expect(deadline_btn).to_contain_text("截止")
-    if shots:
-        page.screenshot(path=shots / "calendar-deadline-card.png")
-
-    deadline_btn.click()
-    expect(page.locator("h1")).to_have_text("论文初稿")
-    assert f"#/card/{card['id']}" in page.url
+    expect(grid.get_by_role("button", name="截止行动卡：论文初稿")).to_have_count(0)
 
     # 2. 日程关联行动卡，并支持双向跳转
-    page.get_by_role("link", name="日历", exact=True).click()
     page.get_by_role("button", name="新建日程").click()
     dialog = page.get_by_role("dialog", name="新建日程")
     dialog.get_by_label("名称").fill("导师组会")

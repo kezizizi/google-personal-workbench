@@ -45,11 +45,11 @@ def check(browser, url, shots, narrow):
 
     tag = "窄" if narrow else "宽"
     plain, edited = f"补实验对照{tag}", f"改过的反馈{tag}"
-    create("candidates", summary=plain, kind="task", mode="ongoing", background="老师反馈修改稿",
+    create("candidates", summary=plain, kind="task", background="老师反馈修改稿",
            goal="补三组对照", source_text="\n".join([FEEDBACK, REPLY, FOLLOW]))
-    create("candidates", summary=edited, kind="task", mode="ongoing", background="老师反馈",
+    create("candidates", summary=edited, kind="task", background="老师反馈",
            goal="按反馈修改", source_text="\n".join([FEEDBACK, REPLY]))
-    create("candidates", summary=f"没有原文{tag}", kind="task", mode="ongoing", goal="自己办")
+    create("candidates", summary=f"没有原文{tag}", kind="task", goal="自己办")
 
     page.get_by_role("link", name=re.compile("^收件箱")).click()
     queue = page.get_by_role("region", name="候选卡")
@@ -65,21 +65,21 @@ def check(browser, url, shots, narrow):
     if shots:
         page.screenshot(path=shots / f"verbatim-inbox-{'narrow' if narrow else 'desktop'}.png", full_page=True)
 
-    # 不改直接确认：卡片背景是概括在前、原文在后，每行原话逐字
-    card.get_by_role("button", name="确认：建为行动卡").click()
+    # 不改直接确认：日程备注是概括在前、原文在后，每行原话逐字
+    card.get_by_role("button", name="确认：建为日程").click()
     expect(queue.get_by_role("article", name=plain)).to_have_count(0)
-    created = next(item for item in api("api/store/cards")["items"] if item["name"] == plain)
-    assert created["background"].startswith("老师反馈修改稿\n\n原文：\n"), created["background"]
+    created = next(item for item in api("api/store/calendar-entries")["items"] if item["title"] == plain)
+    assert "老师反馈修改稿" in created["notes"] and "原文：\n" in created["notes"], created["notes"]
     for line in (FEEDBACK, REPLY, FOLLOW):
-        assert line in created["background"], created["background"]
+        assert line in created["notes"], created["notes"]
 
-    # 确认前编辑：落卡的是编辑后的文字
+    # 确认前编辑：落日程的是编辑后的文字
     card = queue.get_by_role("article", name=edited)
     card.get_by_role("textbox", name="原文").fill(EDITED)
-    card.get_by_role("button", name="确认：建为行动卡").click()
+    card.get_by_role("button", name="确认：建为日程").click()
     expect(queue.get_by_role("article", name=edited)).to_have_count(0)
-    landed = next(item for item in api("api/store/cards")["items"] if item["name"] == edited)
-    assert "我的备注：以口头说法为准" in landed["background"] and REPLY not in landed["background"], landed["background"]
+    landed = next(item for item in api("api/store/calendar-entries")["items"] if item["title"] == edited)
+    assert "我的备注：以口头说法为准" in landed["notes"] and REPLY not in landed["notes"], landed["notes"]
 
     # 已处理里原文只读
     queue.get_by_role("tab", name="已处理").click()

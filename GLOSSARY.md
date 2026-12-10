@@ -4,9 +4,12 @@ Single-context personal productivity workbench that turns scattered messages and
 
 ## Language
 
-**Action Card**:
-A tracked unit of work with a background, a goal, Completion Criteria, its progress, and an Action Graph of steps.
+**Action Card** (行动卡):
+A tracked unit of work with a background, a goal, Completion Criteria, its progress, and an Action Graph of steps. It does not own dates or deadlines (time belongs only to Calendar Entries); any time shown on a card comes from its nearest linked Calendar Entry. Directly creating a card on the Board produces an undated "持续推进" (ongoing) card; dated work starts as a Calendar Entry and becomes an Action Card via Entry Promotion. Its statuses are `pending`, `in_progress`, `blocked`, `needs_verification`, `done`, and `archived` (`deprecated` is removed).
 _Avoid_: Ticket, project card, issue
+
+**Ongoing Card** (持续推进):
+An Action Card created directly on the Board without a linked Calendar Entry or schedule time, used for long-running or multi-step work.
 
 **Action Graph**:
 A directed step-flow canvas attached to an Action Card. It is the only record of the card's steps; the card's next steps and blockers are read from it, never stored beside it.
@@ -88,7 +91,7 @@ The one-time analysis, as a single batch, of messages from the last 30 days that
 _Avoid_: Re-collection, replay
 
 **Import Candidate** (候选卡):
-A reviewable proposal in the Inbox to create a Calendar Entry, create an Action Card, or append progress to an existing Action Card. Nothing is applied until the user confirms it, and it may carry attachments (local file paths) that travel with it.
+A reviewable proposal in the Inbox to create a Calendar Entry or append progress to an existing Action Card (new items always land as Calendar Entries; undated to-dos stay undated). Nothing is applied until the user confirms it, and it may carry attachments (local file paths) that travel with it.
 _Avoid_: Schedule Source, pending schedule, accepted candidate
 
 **Entry Promotion** (设为行动卡):

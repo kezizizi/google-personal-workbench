@@ -98,7 +98,7 @@ def _assistant_card_detail(card):
 def _assistant_tool_handlers(question):
     def list_cards():
         return [{key: card.get(key) for key in ("id", "name", "status", "goal")}
-                for card in _assistant_cards() if card.get("status") not in {"archived", "deprecated"}][:50]
+                for card in _assistant_cards() if card.get("status") != "archived"][:50]
 
     def get_card_detail(card_id=""):
         card = next((item for item in _assistant_cards() if item.get("id") == card_id), None)
@@ -145,7 +145,7 @@ def _assistant_tool_handlers(question):
         graph = fields.get("action_graph", {})
         state = fields.get("status", "").strip()
         destructive = (action in {"delete", "dismiss_proposed"}
-                       or state in {"archived", "deprecated"}
+                       or state == "archived"
                        or fields.get("allow_empty_graph") is True or graph.get("allow_empty_graph") is True)
         if destructive:
             return _confirmation_required("请在工作台卡片中确认并执行删除、归档或清空步骤。")
@@ -159,7 +159,7 @@ def _assistant_tool_handlers(question):
 
     def upsert_schedule(action="create", confirm=False, **fields):
         action = action.strip()
-        if action == "delete" or fields.get("status", "").strip() in {"archived", "deprecated"}:
+        if action == "delete" or fields.get("status", "").strip() == "archived":
             return _confirmation_required("请在工作台日程中确认并执行删除或归档。")
         if action == "complete":
             if not fields.get("id"):
@@ -251,11 +251,11 @@ def _refusal(name, args):
     if name == "update_card":
         graph = args.get("action_graph") or {}
         state = str(args.get("status") or "").strip()
-        if (args.get("action", "update") in {"delete", "dismiss_proposed"} or state in {"archived", "deprecated"}
+        if (args.get("action", "update") in {"delete", "dismiss_proposed"} or state == "archived"
                 or args.get("allow_empty_graph") is True or graph.get("allow_empty_graph") is True):
             return "请在工作台卡片中确认并执行删除、归档或清空步骤。"
     if name == "upsert_schedule":
-        if str(args.get("action", "create")).strip() == "delete" or str(args.get("status") or "").strip() in {"archived", "deprecated"}:
+        if str(args.get("action", "create")).strip() == "delete" or str(args.get("status") or "").strip() == "archived":
             return "请在工作台日程中确认并执行删除或归档。"
     return ""
 
@@ -476,7 +476,7 @@ def _run_chat_turn(history, question, context=None, runner=None):
         "由用户点“应用”后才生效；工具返回 proposed 时，告诉用户你提议了什么，不要说已经完成。"
         "工具返回 requires_confirmation 时，引导用户在工作台界面确认并执行对应操作。"
         "发现值得长期记住的偏好或事实时，可以用 save_memory 提议，由用户确认。"
-        "用户一句话说要记一件事时：日程或待办用 create_entry（重复规则、关联卡片都放进参数），新事项用 create_card。"
+        "用户一句话说要记一件事时：一律用 create_entry 记为日程或待办（无截止日期的待办也用 create_entry，重复规则、关联卡片都放进参数）；行动卡只能从已有的日程「设为行动卡」，或在看板直接新建「持续推进」卡片。"
         "整理收件箱先调 triage_inbox，再把分组建议交给 inbox_batch。回答“为什么”先调 explain_why，只依据返回的依据作答并列出依据。"
         "查找信息用 search_workbench，不要整份读取微信文件。"
         "用户请你起草身份档案时，询问缺少的称呼、角色或单位，可请用户贴自己发过的消息作为参考。"

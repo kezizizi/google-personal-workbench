@@ -3,7 +3,6 @@ import { ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
 import { Button, Checkbox } from "@/components/ui";
 import { CategoryDeleteDialog } from "./CategoryDeleteDialog";
 import { api, ApiError } from "@/lib/api";
-import { deadlineCardsForDay } from "@/lib/calendarCardLinks";
 import {
   calendarWeek, minuteOfDay, monthWeeks, shiftDate, shiftMonth, weekStart, type CalendarEntry, type CalendarView,
 } from "@/lib/calendarWeek";
@@ -11,7 +10,6 @@ import { categoryTintToken } from "@/lib/icons";
 import { scheduleDateTime, type Category, type Project } from "@/lib/model";
 import { publishCalendarRange } from "@/lib/paletteContext";
 import { cn } from "@/lib/utils";
-import { DeadlineCardButton } from "./CalendarCardLinks";
 import { CalendarEntryDialog } from "./CalendarEntryDialog";
 import { CalendarMini } from "./CalendarMini";
 import { CalendarMonth } from "./CalendarMonth";
@@ -191,9 +189,6 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
     setOccurrence(undefined);
     setEditing(entry);
   };
-  const knownCategories = new Set(tints.keys());
-  const deadlines = (day: string) => deadlineCardsForDay(cards || [], day, hidden, knownCategories, zone);
-  const deadlineButton = (card: Project) => <DeadlineCardButton key={`card:${card.id}`} card={card} tint={tints.get(card.category)} openCard={id => openCard?.(id)} />;
   const pickDay = (day: string, next?: CalendarView) => { setSelected(day); if (next) setView(next); };
   const gridLabel = view === "day" ? "每日日程网格" : "每周日程网格";
 
@@ -221,9 +216,9 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
     <div className="grid items-start gap-4 lg:grid-cols-calendar">
       <div className="grid min-w-0 gap-3 lg:col-start-2 lg:row-start-1">
         {view === "month"
-          ? <CalendarMonth anchor={anchor} today={today} entries={visible} lunar={lunar} zone={zone} tints={tints} open={open} deadlines={deadlines} deadlineButton={deadlineButton}
+          ? <CalendarMonth anchor={anchor} today={today} entries={visible} lunar={lunar} zone={zone} tints={tints} open={open}
             openDay={day => pickDay(day, "day")} />
-          : <CalendarTimeGrid columns={week} today={today} now={now} lunar={lunar} zone={zone} tints={tints} label={gridLabel} deadlines={deadlines} deadlineButton={deadlineButton}
+          : <CalendarTimeGrid columns={week} today={today} now={now} lunar={lunar} zone={zone} tints={tints} label={gridLabel}
             scroller={scroller} timeline={timeline} todayHeader={todayHeader} open={open}
             create={(start, end) => { setHint(""); setDraft({ start, end }); }}
             change={(entry, start, end) => void reschedule(entry, start, end)} notify={setHint} />}

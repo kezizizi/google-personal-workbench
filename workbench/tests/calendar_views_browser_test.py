@@ -128,12 +128,12 @@ def check(browser, url, shots):
     page.get_by_role("button", name="今天").click()
     expect(page.get_by_role("heading", name="2031年5月5日至5月11日")).to_be_visible()
 
-    # Recurring entries and deadline cards (#43, #46) show up in all three views.
-    card = create_card(name="论文初稿", due_at="2031-05-08")
+    # Recurring entries (#43) show up in all three views; cards no longer show as deadline buttons (#82).
+    create_card(name="论文初稿")
     create(kind="event", title="晨读", start_at="2031-05-07T07:00", end_at="2031-05-07T08:00", recurrence={"frequency": "daily"})
     week = page.get_by_role("region", name="每周日程网格")
     expect(week.get_by_role("button", name="晨读")).to_have_count(5)  # Wed 7th (series start) to Sun 11th
-    expect(week.get_by_role("button", name="截止行动卡：论文初稿")).to_be_visible()
+    expect(week.get_by_role("button", name="截止行动卡：论文初稿")).to_have_count(0)
     week.get_by_role("button", name="晨读").nth(1).click()
     expect(page.get_by_role("dialog", name="编辑日程")).to_be_visible()
     page.get_by_role("button", name="取消").click()
@@ -144,7 +144,7 @@ def check(browser, url, shots):
     page.get_by_role("button", name="日视图").click()
     day = page.get_by_role("region", name="每日日程网格")
     expect(day.get_by_role("button", name="晨读")).to_have_count(1)
-    expect(day.get_by_role("button", name="截止行动卡：论文初稿")).to_be_visible()
+    expect(day.get_by_role("button", name="截止行动卡：论文初稿")).to_have_count(0)
     day.get_by_role("button", name="晨读").click()
     expect(page.get_by_role("dialog", name="编辑日程")).to_be_visible()
     page.get_by_role("button", name="取消").click()
@@ -157,10 +157,6 @@ def check(browser, url, shots):
     page.get_by_role("button", name="取消").click()
     if shots:
         page.screenshot(path=shots / "calendar-month-recurring-desktop.png")
-    month.locator('[data-day-cell="2031-05-08"]').get_by_role("button", name="截止行动卡：论文初稿").click()
-    expect(page.locator("h1")).to_have_text("论文初稿")
-    assert f"#/card/{card['id']}" in page.url
-    page.get_by_role("link", name="日历", exact=True).click()
     page.get_by_role("button", name="周视图").click()
     page.get_by_role("button", name="今天").click()
 

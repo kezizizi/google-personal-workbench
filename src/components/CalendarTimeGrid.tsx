@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { Check, Circle } from "lucide-react";
-import type { Project } from "@/lib/model";
 import { Button } from "@/components/ui";
 import {
   ALL_DAY_LIMIT, DAY_MINUTES, dragRange, dragSpan, isRepeating, localStamp, minuteOfDay, timedLayout,
@@ -42,31 +41,27 @@ export function EntryButton({ entry, tint, open, time, style, className, childre
 
 type Preview = { mode: DragMode; day: string; start: number; end: number; entry?: CalendarEntry };
 
-function AllDayCell({ column, tints, open, cards, cardButton }: {
+function AllDayCell({ column, tints, open }: {
   column: DayColumn; tints: Map<string, string>; open: (entry: CalendarEntry) => void;
-  cards: Project[]; cardButton: (card: Project) => React.ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
   const items = column.allDay;
-  const total = items.length + cards.length;
+  const total = items.length;
   const pending = items.filter(entry => entry.status !== "done").length;
   const collapsed = total > ALL_DAY_LIMIT && !expanded;
   return <div className="grid max-h-28 min-h-9 content-start gap-0.5 overflow-auto p-1">
     {collapsed
       ? <Button variant="ghost" size="sm" className="justify-start px-1" aria-expanded="false" onClick={() => setExpanded(true)}>
-        {pending + cards.length ? `${pending + cards.length} 项待处理任务` : `${items.length} 项已完成`}
+        {pending ? `${pending} 项待处理任务` : `${items.length} 项已完成`}
       </Button>
       : <>
         {items.map(entry => <EntryButton key={entry.occurrence_id || entry.id} entry={entry} tint={tints.get(entry.category)} open={open} />)}
-        {cards.map(cardButton)}
         {expanded && <Button variant="ghost" size="sm" className="justify-start px-1 text-ink-muted" aria-expanded="true" onClick={() => setExpanded(false)}>收起</Button>}
       </>}
   </div>;
 }
 
-export function CalendarTimeGrid({ columns, today, now, lunar, zone, tints, label, scroller, timeline, todayHeader, open, create, change, notify, deadlines, deadlineButton }: {
-  deadlines: (day: string) => Project[];
-  deadlineButton: (card: Project) => React.ReactNode;
+export function CalendarTimeGrid({ columns, today, now, lunar, zone, tints, label, scroller, timeline, todayHeader, open, create, change, notify }: {
   columns: DayColumn[];
   today: string;
   now: string;
@@ -167,7 +162,7 @@ export function CalendarTimeGrid({ columns, today, now, lunar, zone, tints, labe
             <span data-lunar-date={lunar?.[column.day] ? column.day : undefined}
               className="max-w-full truncate text-xs leading-none text-ink-muted">{lunar?.[column.day] || "\u00A0"}</span>
           </div>
-          <AllDayCell column={column} tints={tints} open={open} cards={deadlines(column.day)} cardButton={deadlineButton} />
+          <AllDayCell column={column} tints={tints} open={open} />
         </div>;
       })}
     </div>

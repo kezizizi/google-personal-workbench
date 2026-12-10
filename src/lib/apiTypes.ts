@@ -86,7 +86,7 @@ export type ImportCandidate = {
   result?: { kind: LandingAction; id: string; card_id: string };
 };
 
-export type LandingAction = "entry" | "card" | "append";
+export type LandingAction = "entry" | "append";
 export type Suggestion = { action: LandingAction | ""; card_id: string; reason: string;
   similar_entries: { id: string; title: string; when: string }[] };
 export type CandidateItem = { type: "candidate"; id: string; state: string; title: string; source: string;
@@ -214,8 +214,8 @@ export type ApiResult = { ok?: boolean; error?: string };
 export type LocalFile = { local_path: string; filename?: string };
 
 type EditableProject = Pick<Project, "name" | "category" | "status" | "background" | "goal" | "completion_criteria" |
-  "completed" | "workspace_dir" | "deadline_at" | "action_graph"> & {
-  due_at: string; start_at: string; end_at: string; location: string; add_progress: string;
+  "completed" | "workspace_dir" | "action_graph"> & {
+  add_progress: string;
 };
 export type ProjectUpdate =
   | { action: "create"; id: string; name: string; category: string; status: string; goal: string }

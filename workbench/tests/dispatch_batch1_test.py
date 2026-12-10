@@ -295,7 +295,9 @@ class Batch1Tests(unittest.TestCase):
                 pass
 
         card = {"id": "FIXTURE", "name": "Fixture", "goal": "Review outputs", "completion_criteria": "Record differences",
-                "deadline_at": "2030-01-01", "workspace_dir": "C:/workspace", "completed": ["Inputs collected"]}
+                "next_schedule": {"id": "LS-FIX", "kind": "task", "title": "Fixture", "due_at": "2030-01-01",
+                                  "start_at": "", "end_at": "", "location": "", "status": "open"},
+                "workspace_dir": "C:/workspace", "completed": ["Inputs collected"]}
         scope = {"node_ids": ["N1", "N2"], "nodes": [
             {"id": "N1", "owner": "agent", "status": "todo", "text": "Compare records", "agents": ["Codex"]},
             {"id": "N2", "owner": "human", "status": "todo", "text": "Approve publication"},

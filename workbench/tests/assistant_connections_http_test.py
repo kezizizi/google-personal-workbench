@@ -57,7 +57,7 @@ def main():
                                   "deepseek": "unavailable"}, states
 
                 status, card, _ = api(port, "/api/projects/upsert", {
-                    "action": "create", "id": "C1", "name": "Manual card", "deadline_at": "2031-01-01"})
+                    "action": "create", "id": "C1", "name": "Manual card"})
                 assert status == 200, card
 
                 # A write needs an explicit confirmation from the click.

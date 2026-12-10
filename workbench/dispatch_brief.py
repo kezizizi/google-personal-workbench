@@ -107,7 +107,9 @@ def build_brief(project, scope, agents, lead, objective, attachments, skills, ch
         "recommended_agents": recommended, "channel": channel, "plan_mode": plan_mode,
         "scope": scope, "user_steps": [node for node in nodes if node["owner"] == "human"],
         "goal": project.get("goal", ""), "completion_criteria": project.get("completion_criteria", ""),
-        "deadline": project.get("deadline_at") or (project.get("linked_source") or {}).get("due_at") or "",
+        "deadline": ((project.get("next_schedule") or {}).get("due_at")
+                     or (project.get("next_schedule") or {}).get("start_at")
+                     or (project.get("linked_source") or {}).get("due_at") or ""),
         "background": project.get("background") or "", "completed": project.get("completed") or [],
         "source_excerpts": excerpts, "previous_dispatches": history,
         "workspace_dir": project.get("workspace_dir") or "", "attachments": attachments,

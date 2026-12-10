@@ -227,7 +227,7 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
           </div>
           <Select aria-label="关联行动卡" value={cardId} onChange={event => setCardId(event.target.value)}>
             <option value="">不关联</option>
-            {(cards || []).filter(item => (item.status !== "archived" && item.status !== "deprecated") || item.id === cardId)
+            {(cards || []).filter(item => item.status !== "archived" || item.id === cardId)
               .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
             {created && !cards?.some(item => item.id === created.id) && <option value={created.id}>{created.name}</option>}
             {cardId && created?.id !== cardId && !cards?.some(item => item.id === cardId) && <option value={cardId}>原行动卡已删除</option>}

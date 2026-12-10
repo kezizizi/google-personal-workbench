@@ -111,18 +111,11 @@ class ConfirmLanding(unittest.TestCase):
         entry = self.store.get_calendar_entry(result["id"])
         self.assertTrue(entry["due_at"].startswith("2030-01-08T16:30"), entry["due_at"])
 
-    def test_confirm_as_action_card_mounts_attachments_and_logs_activity(self):
+    def test_confirm_card_action_is_refused(self):
         row = candidate(self.store, summary="整理申报材料", kind="", mode="ongoing", background="年度申报",
                         goal="本月提交", attachments=["C:/files/a.docx", "C:/files/b.xlsx"])
-        _, result, _ = self.store.confirm_candidate(row["id"], row["revision"], {"action": "card"})
-        card = self.store.get_card_context(result["id"])
-        self.assertEqual((card["name"], card["background"], card["goal"]), ("整理申报材料", "年度申报", "本月提交"))
-        self.assertEqual(card["attachments"], ["C:/files/a.docx", "C:/files/b.xlsx"])
-        self.assertEqual(card["revision"], 1)
-        trail = self.store.list_activity(card_id=card["id"])
-        created = next(item for item in trail if item["entity"] == "card")
-        self.assertEqual((created["action"], created["actor"]["kind"], created["actor"]["candidate_id"]),
-                         ("created", "candidate", row["id"]))
+        with self.assertRaises(InvalidInput):
+            self.store.confirm_candidate(row["id"], row["revision"], {"action": "card"})
 
     def test_confirm_as_append_adds_progress_and_attachments_to_the_chosen_card(self):
         row = candidate(self.store, summary="材料已发给老师", kind="", mode="append", goal="材料已发给老师",
@@ -162,7 +155,7 @@ class ConfirmLanding(unittest.TestCase):
                         {"action": "append", "card_id": "CARD-missing"},
                         {"action": "append"},
                         {"action": "teleport"},
-                        {"action": "card", "fields": {"category": "no-such-category"}}):
+                        {"action": "card"}):
             with self.assertRaises(InvalidInput, msg=landing):
                 self.store.confirm_candidate(row["id"], row["revision"], landing)
         self.assertEqual(self.snapshot(), before)
@@ -174,7 +167,7 @@ class ConfirmLanding(unittest.TestCase):
 
     def test_database_failure_rolls_everything_back_for_every_landing(self):
         row = candidate(self.store, attachments=["C:/files/a.pdf"])
-        landings = [{"action": "entry"}, {"action": "card"}, {"action": "append", "card_id": self.card["id"]}]
+        landings = [{"action": "entry"}, {"action": "append", "card_id": self.card["id"]}]
         for landing in landings:
             before = self.snapshot()
             feed = self.events()
@@ -236,7 +229,7 @@ class Suggestions(unittest.TestCase):
 
     def test_kind_decides_the_default_and_unknown_has_no_preselection(self):
         self.assertEqual(suggest_landing({"summary": "开会", "kind": "event"}, [], [])["action"], "entry")
-        self.assertEqual(suggest_landing({"summary": "长期事项", "mode": "ongoing"}, [], [])["action"], "card")
+        self.assertEqual(suggest_landing({"summary": "长期事项", "mode": "ongoing"}, [], [])["action"], "")
         unknown = suggest_landing({"summary": "不明", "kind": ""}, [], [])
         self.assertEqual(unknown["action"], "")
         self.assertTrue(unknown["reason"])
@@ -256,7 +249,6 @@ class Suggestions(unittest.TestCase):
         entry = landing_defaults(row, "entry", ["work"])
         self.assertEqual((entry["kind"], entry["due_at"], entry["category"], entry["notes"]),
                          ("todo", "2031-05-12", "", "课程\n\n写完"))
-        self.assertNotIn("category", landing_defaults(row, "card", ["work"]))
 
 
 class Registration(unittest.TestCase):
@@ -337,7 +329,7 @@ class InboxApi(unittest.TestCase):
                 "summary": "组会", "kind": "event", "start_at": "2031-05-09T10:00", "end_at": "2031-05-09T11:00"}})
             second = store("candidates", {"op": "create", "fields": {"summary": "论文初稿有进展", "mode": "append",
                                                                        "goal": "第二章写完"}})
-            third = store("candidates", {"op": "create", "fields": {"summary": "长期整理", "mode": "ongoing",
+            third = store("candidates", {"op": "create", "fields": {"summary": "长期整理", "kind": "task",
                                                                       "attachments": ["C:/files/x.txt"]}})
             fourth = store("candidates", {"op": "create", "fields": {"summary": "不要的"}})
 
@@ -348,7 +340,7 @@ class InboxApi(unittest.TestCase):
             self.assertEqual(listing["types"][0]["count"], 4)
             by_id = {item["id"]: item for item in listing["items"]}
             self.assertEqual(by_id[first["id"]]["suggestion"]["action"], "entry")
-            self.assertEqual(by_id[third["id"]]["suggestion"]["action"], "card")
+            self.assertEqual(by_id[third["id"]]["suggestion"]["action"], "entry")
             self.assertTrue(all(item["suggestion"]["reason"] for item in listing["items"]))
             status, filtered = call("api/inbox?type=suggestion")
             self.assertEqual((status, filtered["items"]), (200, []))
@@ -361,7 +353,7 @@ class InboxApi(unittest.TestCase):
                 {"id": first["id"], "expected_revision": first["revision"], "landing": {"action": "entry"}},
                 {"id": second["id"], "expected_revision": second["revision"],
                  "landing": {"action": "append", "card_id": card["id"]}},
-                {"id": third["id"], "expected_revision": third["revision"], "landing": {"action": "card"}},
+                {"id": third["id"], "expected_revision": third["revision"], "landing": {"action": "entry"}},
                 {"id": fourth["id"], "expected_revision": fourth["revision"], "landing": {"action": "entry"}},
             ]})
             self.assertEqual(status, 200, outcome)
@@ -369,12 +361,12 @@ class InboxApi(unittest.TestCase):
             self.assertEqual([results[item["id"]]["ok"] for item in (first, second, third, fourth)],
                              [True, True, True, False])
             self.assertIn("开始时间", results[fourth["id"]]["error"])
-            self.assertEqual(len(call("api/store/calendar-entries")[1]["items"]), 1)
-            self.assertEqual(len(call("api/store/cards")[1]["items"]), 2)
+            self.assertEqual(len(call("api/store/calendar-entries")[1]["items"]), 2)
+            self.assertEqual(len(call("api/store/cards")[1]["items"]), 1)
             progress = call(f"api/store/cards?id={card['id']}")[1]["item"]["progress"]
             self.assertTrue(progress[0].endswith("第二章写完"))
-            created_card = next(row for row in call("api/store/cards")[1]["items"] if row["name"] == "长期整理")
-            self.assertEqual(created_card["id"], results[third["id"]]["result"]["id"])
+            created_entry = next(row for row in call("api/store/calendar-entries")[1]["items"] if row["title"] == "长期整理")
+            self.assertEqual(created_entry["id"], results[third["id"]]["result"]["id"])
 
             status, outcome = call("api/inbox/candidates", {"action": "ignore", "items": [
                 {"id": fourth["id"], "expected_revision": fourth["revision"]},

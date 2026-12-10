@@ -18,7 +18,7 @@ from local_schedules import (
     normalize_local_schedule,
 )
 from dispatch_history import read_dispatch_history
-from store import Actor, Store, StoreError, default_store
+from store import Actor, CARD_STATUSES, Store, StoreError, default_store
 
 
 _AGENT_UPDATE_KEYS = {"id", "action", "actor", "add_progress", "verify_progress", "status", "node_updates",
@@ -75,6 +75,11 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
         projects = edit.cards
 
         if action == "create":
+            if any(body.get(key) for key in ("deadline_at", "due_at", "start_at", "end_at")) or body.get("local_schedule") is True:
+                return (400, {"error": "行动卡不再拥有时间字段，请先建为日程或待办再设为行动卡"})
+            req_status = str(body.get("status") or "in_progress").strip()
+            if req_status not in CARD_STATUSES:
+                return (400, {"error": "不支持的卡片状态"})
             existing = edit.find_card(pid)
             if existing:
                 return (200, {"ok": True, "id": pid, "project": Store.card_workspace_view(existing)})
@@ -84,7 +89,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                 "id": pid,
                 "category": str(body.get("category") or ""),
                 "name": (body.get("name") or "未命名事务").strip(),
-                "status": body.get("status") or "in_progress",
+                "status": req_status,
                 "background": (body.get("background") or "").strip(),
                 "goal": (body.get("goal") or "").strip(),
                 "completion_criteria": str(body.get("completion_criteria") or "").strip(),
@@ -97,28 +102,7 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                 "attachments": [str(x).strip() for x in body.get("attachments", []) if str(x).strip()],
                 "owners": body.get("owners") or [owner_name(), "Antigravity"],
                 "provenance": body.get("provenance") or "Web 工作台新建",
-                "deadline_at": str(body.get("deadline_at") or "")[:10],
             }
-            if body.get("local_schedule") is True:
-                date = new_item["deadline_at"]
-                start = str(body.get("start_at") or date)
-                end = str(body.get("end_at") or "")
-                try:
-                    dt.date.fromisoformat(date)
-                    if start != date:
-                        dt.datetime.fromisoformat(start)
-                        if len(start) != 16 or not start.startswith(date + "T"):
-                            raise ValueError("Invalid start time.")
-                    if end:
-                        dt.datetime.fromisoformat(end)
-                        if len(end) != 16 or not end.startswith(date + "T"):
-                            raise ValueError("Invalid end time.")
-                except ValueError:
-                    return (400, {"error": "日期与时间"})
-                new_item["local_schedule"] = {
-                    "kind": str(body.get("schedule_kind") or "event")[:20],
-                    "start_at": start, "end_at": end, "location": ""}
-                detach_legacy_schedule(new_item, edit.calendar_entries())
             create_card_graph(new_item, body)
             edit.insert_card(new_item)
         else:
@@ -135,6 +119,8 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                     target["name"] = body["name"].strip()
                 if "status" in body and body["status"]:
                     req_status = str(body["status"]).strip()
+                    if req_status not in CARD_STATUSES:
+                        return (400, {"error": "不支持的卡片状态"})
                     if actor == "agent" and req_status in {"done", "archived"}:
                         req_status = "needs_verification"
                         coerced_to_verify = True
@@ -167,42 +153,8 @@ def _upsert_project(body: Dict[str, Any], *, local_only: bool = False) -> tuple[
                     target.setdefault("completed", []).append(f"{stamp} {body['add_progress'].strip()}")
                     if actor == "agent" and body.get("verify_progress") is True and target.get("status") not in {"done", "archived"}:
                         target["status"] = "needs_verification"
-                if "deadline_at" in body:
-                    target["deadline_at"] = str(body.get("deadline_at") or "").strip()[:10]
-                ls = target.get("linked_source")
-                if isinstance(ls, dict) and ls.get("local"):
-                    local = next((item for item in edit.calendar_entries()
-                                  if item.get("id") == ls.get("item_id")
-                                  and item.get("kind") == ls.get("kind")), None)
-                    if local is not None:
-                        for key in ("name", "category", "background", "goal", "status"):
-                            if key in body:
-                                local[key] = target.get(key, "")
-                        if "background" in body or "goal" in body:
-                            local.pop("notes", None)
-                        if ls["kind"] == "task":
-                            if "due_at" in body or ("deadline_at" in body and body["deadline_at"]):
-                                local["start_at"] = body.get("due_at") or body.get("deadline_at") or ""
-                            if local.get("status") in {"done", "archived"}:
-                                local.setdefault("completed_at", workbench_now().isoformat(timespec="seconds"))
-                            elif "status" in body:
-                                local.pop("completed_at", None)
-                        else:
-                            for field in ("start_at", "end_at", "location"):
-                                if field in body:
-                                    local[field] = body[field]
-                        try:
-                            normalize_local_schedule(local)
-                        except ValueError:
-                            return (400, {"error": "请检查日程起止时间或截止日期"})
-                        local["updated_at"] = workbench_now().isoformat(timespec="seconds")
-                        ls.update(due_at=local["due_at"], end_at=local["end_at"],
-                                  location=local.get("location", ""))
-                        if isinstance(target.get("local_schedule"), dict):
-                            target["local_schedule"].update(
-                                start_at=local["start_at"], end_at=local["end_at"], location=ls["location"])
-                        if ls["kind"] == "task":
-                            target["deadline_at"] = ls["deadline_at"] = local["deadline_at"]
+                if any(body.get(key) for key in ("deadline_at", "due_at", "start_at", "end_at")) or body.get("local_schedule") is True:
+                    return (400, {"error": "行动卡不再拥有时间字段，请使用关联日程"})
 
         updated_at = edit.commit(pid, deleted=deleted_id is not None)
         saved_project_copy = edit.find_card(pid)

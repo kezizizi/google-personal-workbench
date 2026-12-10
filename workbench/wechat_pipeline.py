@@ -72,7 +72,7 @@ def _entry_matches(row, entries):
 def qualify_wechat_proposals(result):
     store = workspace_store()
     projects = [card for card in store.read_projects_doc().get("projects", [])
-                if card.get("status") not in {"done", "archived", "deprecated"}]
+                if card.get("status") not in {"done", "archived"}]
     entries = store.list_calendar_entries()
     by_card = {card["id"]: card.get("name", "") for card in projects}
     known_titles = [normalize_name(title) for title in by_card.values()]

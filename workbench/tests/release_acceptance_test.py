@@ -371,26 +371,30 @@ def run(artifact):
             request(selected, "/api/setup/messages", {"wechat": False, "frequency": "manual"})
             request(selected, "/api/setup/schedule", {"mode": "local"})
             verify_local_schedules(selected)
-            event = request(selected, "/api/projects/upsert", {"action": "create", "id": "LOCAL-EVENT",
-                    "name": "Local schedule fixture", "local_schedule": True,
-                    "deadline_at": "2030-01-03", "start_at": "2030-01-03T09:30"})
-            assert event["project"]["local_schedule"]["start_at"] == "2030-01-03T09:30", event
             try:
                 request(selected, "/api/projects/upsert", {"action": "create", "id": "LOCAL-BAD",
                         "name": "Bad local schedule", "local_schedule": True,
-                        "deadline_at": "2030-01-03", "start_at": "09:30"})
+                        "deadline_at": "2030-01-03", "start_at": "2030-01-03T09:30"})
             except urllib.error.HTTPError as exc:
                 assert exc.code == 400
             else:
-                raise AssertionError("Invalid local schedule start time was accepted")
+                raise AssertionError("Card creation with time was accepted")
+            created_entry = request(selected, "/api/store/calendar-entries", {"op": "create", "fields": {
+                "kind": "event", "title": "Local schedule fixture",
+                "start_at": "2030-01-03T09:30", "end_at": "2030-01-03T10:30"}})["item"]
+            promoted = request(selected, "/api/store/calendar-entries", {
+                "op": "create_card", "id": created_entry["id"], "expected_revision": created_entry["revision"]})["item"]
             overview = request(selected, "/api/overview?local_only=1")
-            assert any(item.get("id") == "local:LOCAL-EVENT" and item.get("date") == "2030-01-03"
+            assert any(item.get("id") == created_entry["id"] and item.get("date") == "2030-01-03"
+                       and item.get("bound_project_id") == promoted["card_id"]
                        for item in overview["calendar_events"]), overview["calendar_events"]
-            request(selected, "/api/projects/upsert", {"action": "delete", "id": "LOCAL-EVENT"})
+            request(selected, "/api/store/calendar-entries", {
+                "op": "delete", "id": created_entry["id"], "expected_revision": promoted["revision"]})
+            request(selected, "/api/projects/upsert", {"action": "delete", "id": promoted["card_id"]})
             request(selected, "/api/setup/ai", {"selected": ["DeepSeek"],
                     "routing": {"organize": {"agent": "DeepSeek", "model": "local-fixture"}}})
             request(selected, "/api/projects/upsert", {"action": "create", "id": "ONBOARDING-SAMPLE",
-                    "name": "Portable fixture", "deadline_at": "2030-01-01",
+                    "name": "Portable fixture",
                     "goal": "Review fixture", "completion_criteria": "Record findings"})
             generated = request(selected, "/api/llm/generate-prompt", {
                 "project_id": "ONBOARDING-SAMPLE", "agents": ["Codex"], "local": True, "channel": "orca",

@@ -29,7 +29,7 @@ _STEP_STATUSES = ["todo", "in_progress", "done"]
 _CARD_STATUSES = ["pending", "in_progress", "blocked", "needs_verification", "done"]
 _MEMORY_LIMIT = 16000
 _CARD_LIST_LIMIT = 300
-ARCHIVED_STATUSES = ("archived", "deprecated")
+ARCHIVED_STATUSES = ("archived",)
 
 
 def _grant(ctx: ToolContext):

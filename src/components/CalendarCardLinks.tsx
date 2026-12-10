@@ -1,42 +1,11 @@
-import { useEffect, useState, type CSSProperties } from "react";
-import { CalendarDays, Flag } from "lucide-react";
+import { useEffect, useState } from "react";
+import { CalendarDays } from "lucide-react";
 import { Badge, Button } from "@/components/ui";
 import { api } from "@/lib/api";
 import { formatEntrySchedule } from "@/lib/calendarCardLinks";
 import type { CalendarEntry } from "@/lib/calendarWeek";
-import type { Project } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import { Notice } from "./shared";
-
-export function DeadlineCardButton({ card, tint, openCard }: {
-  card: Project;
-  tint?: string;
-  openCard: (id: string) => void;
-}) {
-  const done = card.status === "done";
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      onClick={() => openCard(card.id)}
-      title={`行动卡截止 · ${card.name}`}
-      aria-label={`截止行动卡：${card.name}`}
-      className={cn(
-        "flex min-h-0 min-w-0 justify-start gap-1 overflow-hidden border border-dashed border-strong bg-canvas px-1.5 text-left hover:bg-fill",
-        done && "text-ink-muted",
-      )}
-    >
-      <Flag
-        aria-hidden="true"
-        className="size-3 shrink-0 category-ink"
-        style={tint ? { "--card-tint-rgb": tint } as CSSProperties : undefined}
-      />
-      <span className={cn("truncate", done && "line-through")}>{card.name}</span>
-      <span className="ml-auto shrink-0 text-xs text-ink-muted">截止</span>
-    </Button>
-  );
-}
 
 export function CardLinkedSchedules({ cardId, revision, zone, openEntry }: {
   cardId: string;

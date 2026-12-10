@@ -1,7 +1,7 @@
 import { type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowRight, CalendarDays, CheckCircle2, CircleAlert, GitBranch, GripVertical, Paperclip, Pin, Plus } from "lucide-react";
 import { CategoryIcon, categoryTintToken } from "@/lib/icons";
-import { dateOf, dateRangeLabel, type Overview, type Project } from "@/lib/model";
+import { cardScheduleLabel, closedCardStates, dateRangeLabel, unlinkedScheduleEntries, type Overview, type Project } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import type { ActiveDrag, DragPayload, SectionKind } from "./BoardDrag";
 import { Badge, Button } from "@/components/ui";
@@ -11,11 +11,11 @@ export interface BoardProps {
   overview: Overview; pins: string[]; ordering: string[]; ongoingOrdering: string[];
   category: string; status: string; query: string;
   pin: (id: string) => void; unpin: (id: string) => void; complete: (card: Project) => void;
-  open: (id: string, dispatch?: boolean) => void; newCard: () => void;
+  open: (id: string, dispatch?: boolean) => void; openEntry?: (id: string) => void; newCard: () => void;
   activeDrag?: ActiveDrag;
   beginDrag: (payload: DragPayload, event: ReactPointerEvent<HTMLElement>) => void;
 }
-const closed = (card: Project) => ["done", "archived", "deprecated"].includes(card.status);
+const closed = (card: Project) => closedCardStates.includes(card.status);
 function ordered(cards: Project[], order: string[]) {
   const byId = new Map(cards.map(card => [card.id, card]));
   const first = order.flatMap(id => byId.has(id) ? [byId.get(id)!] : []);
@@ -54,17 +54,18 @@ function tiltProps(disabled?: boolean) {
   };
 }
 
-export function Board({ overview, pins, ordering, ongoingOrdering, category, status, query, open, newCard, pin, unpin, complete, activeDrag, beginDrag }: BoardProps) {
+export function Board({ overview, pins, ordering, ongoingOrdering, category, status, query, open, openEntry, newCard, pin, unpin, complete, activeDrag, beginDrag }: BoardProps) {
+  const needle = query.trim().toLocaleLowerCase();
   const projects = overview.projects.filter(card => {
     const matches = category === "@done" ? closed(card) :
       !closed(card) && (category === "@all" || (category === "@none" ? !overview.categories.some(item => item.id === card.category) : card.category === category));
     return matches && (!status || card.status === status) && [card.name, card.goal, card.background, ...(card.completed || []), ...(card.owners || []), ...(card.next_actions || [])]
-      .filter(Boolean).join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
+      .filter(Boolean).join(" ").toLocaleLowerCase().includes(needle);
   });
   const activePins = ordered(projects.filter(card => pins.includes(card.id) && !closed(card)), pins).slice(0, 3);
   const remainder = projects.filter(card => !activePins.includes(card));
-  const dated = ordered(remainder.filter(card => dateOf(card)).sort((a, b) => dateOf(a).localeCompare(dateOf(b))), ordering);
-  const ongoing = ordered(remainder.filter(card => !dateOf(card)), ongoingOrdering);
+  const ongoing = ordered(remainder, ongoingOrdering);
+  const scheduleEntries = unlinkedScheduleEntries(overview, category, query);
 
   const dragCardProps = (kind: SectionKind, ids: string[], card: Project, index: number) => ({
     "data-drop-card": `${kind}:${index}`,
@@ -72,7 +73,6 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
   });
 
   const pinIds = activePins.map(p => p.id);
-  const datedIds = dated.map(p => p.id);
   const ongoingList = category === "@done" ? projects : ongoing;
   const ongoingIds = ongoingList.map(p => p.id);
   const canDropToPins = !!activeDrag && activeDrag.payload.kind !== "pins";
@@ -107,7 +107,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
               <GripVertical className="size-4 shrink-0 cursor-grab text-muted-foreground" aria-hidden="true" />
               <h3 className="text-lg font-semibold leading-snug">{card.name}</h3>
               <Status value={card.status} />
-              {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), card.linked_source?.end_at, overview.time_zone)}{card.linked_source?.location && ` · ${card.linked_source.location}`}</Badge>}
+              {cardScheduleLabel(card, overview.time_zone) && <Badge>{cardScheduleLabel(card, overview.time_zone)}</Badge>}
               <div className="ml-auto flex items-center gap-1">
                 <Button variant="ghost" size="icon" aria-label={`标记完成 ${card.name}`} title="快捷标记完成" onClick={() => complete(card)}>
                   <CheckCircle2 className="size-3.5 text-ink-muted" />
@@ -141,46 +141,26 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
           {!overview.projects.length && <Button onClick={newCard}><Plus className="size-4" />新建</Button>}</div>}
       </section>
       <section className="flow-section">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="section-title">近期日程事务</h2>
-          {dated.length > 0 && <span className="text-xs text-muted-foreground">可拖动排序，或拖入上方置顶</span>}
+          {scheduleEntries.length > 0 && <span className="text-xs text-muted-foreground">未关联行动卡的日程，点击可在日历中查看</span>}
         </div>
-        {!dated.length && <p className="text-sm text-muted-foreground">暂无近期日程事务。</p>}
-        <div className="grid gap-4 sm:grid-cols-2">{dated.map((card, index) => {
-          const catIdx = overview.categories.findIndex(item => item.id === card.category);
+        {!scheduleEntries.length && <p className="text-sm text-muted-foreground">暂无近期日程事务。</p>}
+        <div className="grid gap-4 sm:grid-cols-2">{scheduleEntries.map(entry => {
+          const catIdx = overview.categories.findIndex(item => item.id === entry.category);
           const cat = catIdx >= 0 ? overview.categories[catIdx] : undefined;
-          const isDragging = activeDrag?.payload.card.id === card.id;
-          const isOver = activeDrag?.overCard?.kind === "schedule" && activeDrag.overCard.index === index && !isDragging;
-          return <article key={card.id} {...dragCardProps("schedule", datedIds, card, index)} {...tiltProps(!!activeDrag)}
+          const whenLabel = entry.when ? dateRangeLabel(entry.when, entry.end, overview.time_zone) : "无截止日期";
+          return <article key={entry.id}
             style={{ "--card-tint-rgb": categoryTintToken(cat?.color, Math.max(0, catIdx)) } as CSSProperties}
-            className={cn("surface-card grid cursor-grab gap-3 active:cursor-grabbing",
-              isDragging && "border-dashed border-primary/45 opacity-35 shadow-none",
-              isOver && "ring-2 ring-ring")}>
+            className="surface-card grid gap-3">
             <div className="flex flex-wrap items-center justify-between gap-1">
-              <div className="flex items-center gap-1.5">
-                <GripVertical className="size-3.5 shrink-0 cursor-grab text-muted-foreground" aria-hidden="true" />
-                <Badge><CalendarDays className="size-3" />{dateRangeLabel(dateOf(card), card.linked_source?.end_at, overview.time_zone)}</Badge>
-              </div>
-              <div className="flex items-center gap-1">
-                <Status value={card.status} />
-                <Button variant="ghost" size="icon" aria-label={`标记完成 ${card.name}`} title="快捷标记完成" onClick={() => complete(card)}>
-                  <CheckCircle2 className="size-3.5 text-ink-muted" />
-                </Button>
-                <Button variant="ghost" size="icon" aria-label={`置顶 ${card.name}`} title="一键置顶到此刻聚焦" onClick={() => pin(card.id)}>
-                  <Pin className="size-3.5 text-ink-secondary" />
-                </Button>
-              </div>
+              <Badge><CalendarDays className="size-3" />{whenLabel}{entry.location && ` · ${entry.location}`}</Badge>
+              <Badge tone="neutral">{entry.kind === "task" ? "待办" : "活动"}</Badge>
             </div>
-            <h3 className="text-base font-semibold">{card.name}</h3>
-            {(card.next_actions?.[0] || card.goal) ? <p className="line-clamp-2 text-sm text-ink-secondary">{card.next_actions?.[0] || card.goal}</p> : null}
+            <h3 className="text-base font-semibold">{entry.summary}</h3>
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <Badge><CategoryIcon icon={cat?.icon} categoryId={cat?.id || card.category} className="size-3" />{cat?.name || "未分类"}</Badge>
-                {!!card.action_graph?.nodes?.length && <span className="inline-flex items-center gap-1 tabular-nums">
-                  <GitBranch className="size-3" />已完成 {card.action_graph.nodes.filter(n => n.status === "done").length} · 共 {card.action_graph.nodes.length} 步
-                </span>}
-              </div>
-              <Button variant="secondary" size="sm" onClick={() => open(card.id)}>进入协作 <ArrowRight className="size-3" /></Button>
+              <Badge><CategoryIcon icon={cat?.icon} categoryId={cat?.id || entry.category} className="size-3" />{cat?.name || "未分类"}</Badge>
+              <Button variant="secondary" size="sm" onClick={() => openEntry?.(entry.id)}>查看日程 <ArrowRight className="size-3" /></Button>
             </div>
           </article>;
         })}</div>
@@ -220,6 +200,9 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
             </div>
           </div>
           <h3 className="text-base font-semibold">{card.name}</h3>
+          {cardScheduleLabel(card, overview.time_zone) && <div className="flex flex-wrap items-center gap-1.5">
+            <Badge><CalendarDays className="size-3" />{cardScheduleLabel(card, overview.time_zone)}</Badge>
+          </div>}
           {(card.completed?.at(-1) || card.goal) && <p className="line-clamp-2 text-sm text-ink-secondary">{card.completed?.at(-1) || card.goal}</p>}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex flex-wrap items-center gap-2.5 text-xs tabular-nums text-muted-foreground">

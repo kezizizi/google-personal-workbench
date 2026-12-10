@@ -1,5 +1,3 @@
-import type { ReactNode } from "react";
-import type { Project } from "@/lib/model";
 import { calendarWeek, monthWeeks, type CalendarEntry } from "@/lib/calendarWeek";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui";
@@ -8,9 +6,7 @@ import { EntryButton } from "./CalendarTimeGrid";
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 const MONTH_LIMIT = 3;
 
-export function CalendarMonth({ anchor, today, entries, lunar, zone, tints, open, openDay, deadlines, deadlineButton }: {
-  deadlines: (day: string) => Project[];
-  deadlineButton: (card: Project) => ReactNode;
+export function CalendarMonth({ anchor, today, entries, lunar, zone, tints, open, openDay }: {
   anchor: string;
   today: string;
   entries: CalendarEntry[];
@@ -32,7 +28,6 @@ export function CalendarMonth({ anchor, today, entries, lunar, zone, tints, open
       {days.map(day => {
         const cell = cells.get(day);
         const items = [...(cell?.allDay ?? []), ...(cell?.timed.sort((a, b) => a.top - b.top).map(item => item.entry) ?? [])];
-        const cards = deadlines(day);
         const inMonth = day.slice(0, 7) === anchor.slice(0, 7);
         return <div key={day} data-day-cell={day}
           className={cn("calendar-month-cell grid min-w-0 content-start gap-0.5 border-l border-t border-hairline p-1",
@@ -45,10 +40,9 @@ export function CalendarMonth({ anchor, today, entries, lunar, zone, tints, open
           </button>
           {lunar?.[day] && <span data-lunar-date={day}
             className="min-w-0 max-w-full truncate px-1 text-xs text-ink-muted">{lunar[day]}</span>}
-          {cards.slice(0, MONTH_LIMIT).map(deadlineButton)}
-          {items.slice(0, MONTH_LIMIT - Math.min(cards.length, MONTH_LIMIT)).map(entry => <EntryButton key={entry.occurrence_id || entry.id} entry={entry} tint={tints.get(entry.category)} open={open} />)}
-          {items.length + cards.length > MONTH_LIMIT && <Button variant="ghost" size="sm" className="justify-start px-1 text-ink-muted"
-            onClick={() => openDay(day)}>还有 {items.length + cards.length - MONTH_LIMIT} 项</Button>}
+          {items.slice(0, MONTH_LIMIT).map(entry => <EntryButton key={entry.occurrence_id || entry.id} entry={entry} tint={tints.get(entry.category)} open={open} />)}
+          {items.length > MONTH_LIMIT && <Button variant="ghost" size="sm" className="justify-start px-1 text-ink-muted"
+            onClick={() => openDay(day)}>还有 {items.length - MONTH_LIMIT} 项</Button>}
         </div>;
       })}
     </div>)}

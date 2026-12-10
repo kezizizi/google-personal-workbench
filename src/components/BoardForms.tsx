@@ -46,7 +46,7 @@ export function UnifiedCreatePanel({ initialTab = "card", categories, initialCat
   const [tab, setTab] = useState<string>(initialTab);
   return <Tabs items={[{ value: "card", label: "行动卡" }, { value: "schedule", label: "日程与待办" }]} value={tab} onChange={setTab}>
     {tab === "card" ? <div className="grid gap-3">
-      <Notice>适合需要拆解多步骤、持续记录进展或派发给 AI 助手协作的事务。</Notice>
+      <Notice>新建「持续推进」行动卡（无时间，适合长期推进或多步骤任务）。带时间的事项请先建为日程或待办，再在日程里「设为行动卡」。</Notice>
       <NewCardForm categories={categories} initial={initialCategory} done={onCardDone} />
     </div> : <div className="grid gap-3">
       <Notice>记录活动或有截止日期的待办。</Notice>

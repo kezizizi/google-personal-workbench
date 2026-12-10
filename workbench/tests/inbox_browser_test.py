@@ -42,7 +42,7 @@ def check(browser, url, shots):
     create("candidates", summary="周五组会", kind="event", start_at="2031-05-09T10:00",
            end_at="2031-05-09T11:00", location="会议室 A", category=category,
            attachments=["C:/fixture/agenda.pdf", "C:/fixture/draft.docx"])
-    create("candidates", summary="整理申报材料", mode="ongoing", background="年度申报", goal="本月提交",
+    create("candidates", summary="整理申报材料", kind="task", background="年度申报", goal="本月提交",
            category=category, attachments=["C:/fixture/申报表.xlsx"])
     create("candidates", summary="论文初稿", mode="append", goal="第二章写完，等导师反馈")
     create("candidates", summary="导师口头意见", mode="append", goal="结论部分需要补实验",
@@ -82,17 +82,14 @@ def check(browser, url, shots):
     expect(grid.get_by_role("button", name="周五组会")).to_be_visible()
     page.get_by_role("link", name=re.compile("^收件箱")).click()
 
-    # 2. 建为行动卡：预选「建为行动卡」，附件随卡挂上
+    # 2. 建为无截止日期的待办：附件随日程挂上
     project = queue.get_by_role("article", name="整理申报材料")
-    expect(project.get_by_role("combobox", name="落地方式")).to_contain_text("建为行动卡")
-    project.get_by_role("button", name="确认：建为行动卡").click()
+    expect(project.get_by_role("combobox", name="落地方式")).to_contain_text("建为日程")
+    project.get_by_role("button", name="确认：建为日程").click()
     expect(queue.get_by_role("article", name="整理申报材料")).to_have_count(0)
-    created = next(item for item in api("api/store/cards")["items"] if item["name"] == "整理申报材料")
-    assert (created["background"], created["goal"]) == ("年度申报", "本月提交"), created
-    on_board = {item["id"]: item for item in api("api/overview")["projects"]}
-    assert on_board[created["id"]]["attachments"] == ["C:/fixture/申报表.xlsx"], on_board[created["id"]]
-    trail = api(f"api/store/activity?card_id={created['id']}")["items"]
-    assert any(row["actor"]["kind"] == "candidate" and row["action"] == "created" for row in trail), trail
+    created = next(item for item in api("api/store/calendar-entries")["items"] if item["title"] == "整理申报材料")
+    assert "年度申报" in created["notes"] and "本月提交" in created["notes"], created
+    assert created["attachments"] == ["C:/fixture/申报表.xlsx"], created
 
     # 3. 追加到某张卡：标题与已有卡同名，预选追加并显示理由
     progress = queue.get_by_role("article", name="论文初稿")

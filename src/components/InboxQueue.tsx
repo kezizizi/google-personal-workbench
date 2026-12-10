@@ -10,8 +10,8 @@ import { DateTimeField } from "./BoardForms";
 import { Badge, Button, Checkbox, Input, Select, Tabs, Textarea } from "@/components/ui";
 import { Field, Notice, Status, useAction } from "./shared";
 
-const landingNames: Record<LandingAction, string> = { entry: "建为日程", card: "建为行动卡", append: "追加到某张卡" };
-const resultNames: Record<LandingAction, string> = { entry: "已建为日程", card: "已建为行动卡", append: "已追加到行动卡" };
+const landingNames: Record<LandingAction, string> = { entry: "建为日程", append: "追加到某张卡" };
+const resultNames: Record<LandingAction, string> = { entry: "已建为日程", append: "已追加到行动卡" };
 const openStatuses = ["pending", "in_progress", "blocked", "needs_verification"];
 const backfillStages: Record<string, string> = {
   preparing: "准备请求", sending: "已发送，等待模型", thinking: "模型正在思考", writing: "模型正在作答", reviewing: "核对原文证据",
@@ -390,9 +390,9 @@ function Candidate({ item, state, draft, cards, categories, timeZone, busy, erro
       {draft.action === "append" ? <div className="sm:col-span-2"><Field label="追加的进展">
         <Textarea rows={2} aria-label="追加的进展" value={draft.progress ?? (row.goal || row.summary)} onChange={event => change({ progress: event.target.value })} />
       </Field></div> : <>
-        <Field label={draft.action === "card" ? "名称" : "标题"}>
-          <Input aria-label="标题" value={value(draft.action === "card" ? "name" : "title", row.summary)}
-            onChange={event => setField(draft.action === "card" ? "name" : "title", event.target.value)} />
+        <Field label="标题">
+          <Input aria-label="标题" value={value("title", row.summary)}
+            onChange={event => setField("title", event.target.value)} />
         </Field>
         <Field label="分类">
           <Select aria-label="分类" value={value("category", categories.some(category => category.id === row.category) ? row.category : "")}
@@ -414,10 +414,6 @@ function Candidate({ item, state, draft, cards, categories, timeZone, busy, erro
             <Field label="地点"><Input aria-label="地点" value={value("location", row.location)} onChange={event => setField("location", event.target.value)} /></Field>
           </> : <DateTimeField label="截止时间" value={scheduleDateTime(value("due_at", row.due_at), timeZone)} dateOnly={false} optionalTime timeZone={timeZone}
             onChange={next => setField("due_at", next)} />}
-        </>}
-        {draft.action === "card" && <>
-          <Field label="背景"><Textarea rows={2} aria-label="背景" value={value("background", row.background)} onChange={event => setField("background", event.target.value)} /></Field>
-          <Field label="目标"><Textarea rows={2} aria-label="目标" value={value("goal", row.goal)} onChange={event => setField("goal", event.target.value)} /></Field>
         </>}
       </>}
     </fieldset>}

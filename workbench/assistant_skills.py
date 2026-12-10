@@ -20,7 +20,7 @@ from storage import load_json, normal_wechat_archive_bytes, recent_wechat_files
 from store import Actor, InvalidInput, StoreError, default_store
 from workbench_tools import SCOPE_ASSISTANT, Tool, ToolContext, ToolError, object_schema, register
 
-WRITE_TOOLS = {"create_entry", "create_card", "inbox_batch", "propose_collection_scope"}
+WRITE_TOOLS = {"create_entry", "inbox_batch", "propose_collection_scope"}
 
 _S = {"type": "string"}
 _PROPOSE_REASON = {"type": "string", "maxLength": 500, "description": "为什么这样提议，一句话"}
@@ -92,7 +92,7 @@ def _find_card(ref: str, ctx: ToolContext) -> Optional[Dict[str, Any]]:
     by_id = next((card for card in cards if card["id"] == ref), None)
     if by_id:
         return by_id
-    live = [card for card in cards if card.get("status") not in {"archived", "deprecated"}]
+    live = [card for card in cards if card.get("status") != "archived"]
     exact = [card for card in live if card["name"].strip().casefold() == ref.casefold()]
     found = exact or [card for card in live if ref.casefold() in card["name"].casefold()]
     if len(found) == 1:
@@ -171,19 +171,6 @@ def _create_entry(ctx: ToolContext, args: Dict[str, Any]):
     return _propose(ctx, "create_entry", args, _entry_summary(fields, card["name"] if card else ""), reason, card)
 
 
-@_store_errors
-def _create_card(ctx: ToolContext, args: Dict[str, Any]):
-    args = dict(args)
-    reason = str(args.pop("reason", "") or "").strip()
-    if args.get("category"):
-        args["category"] = _category_id(args["category"])
-    if ctx.extra.get("apply"):
-        after, _ = default_store().create_card(args, _actor())
-        return {"ok": True, "id": after["id"]}
-    default_store().check_card(args)
-    return _propose(ctx, "create_card", args, f"新建行动卡「{args['name'].strip()}」", reason)
-
-
 # ---------------------------------------------------------------- 整理收件箱
 
 
@@ -230,7 +217,7 @@ def _triage_inbox(ctx: ToolContext, args: Dict[str, Any]):
             undecided.append((row, suggestion["reason"]))
     names = {card["id"]: card["name"] for card in cards}
     for key, bucket in by_card.items():
-        title = ("追加到《" + names.get(key, key) + "》") if not key.startswith("__") else {"__entry": "建为日程", "__card": "建为行动卡"}.get(key, key)
+        title = ("追加到《" + names.get(key, key) + "》") if not key.startswith("__") else {"__entry": "建为日程"}.get(key, key)
         groups.append({"key": f"land:{key}", "kind": "landing", "title": title, "reason": bucket["reason"],
                        "suggested_action": {"tool": "inbox_batch", "type": "candidate", "action": "confirm",
                                             "ids": [row["id"] for row in bucket["rows"]]},
@@ -574,11 +561,6 @@ register(Tool(
                    "start_at": _S, "end_at": _S, "due_at": _S, "recurrence": _RECURRENCE, "card_id": _S, "category": _S,
                    "location": _S, "notes": _S, "reason": _PROPOSE_REASON}, ("title",)),
     (SCOPE_ASSISTANT,), _create_entry, writes=True))
-register(Tool(
-    "create_card", "一句话记录一张新的行动卡（用户应用提议卡后才生效）。",
-    object_schema({"name": {"type": "string", "minLength": 1, "maxLength": 200}, "goal": _S, "background": _S, "category": _S,
-                   "completion_criteria": _S, "due_at": _S, "reason": _PROPOSE_REASON}, ("name",)),
-    (SCOPE_ASSISTANT,), _create_card, writes=True))
 register(Tool(
     "triage_inbox", "整理收件箱：把待处理的候选卡、待核验进展、未答复提议分组（重复、同一张卡的进展、需要决定的），并给出批量建议。只读。",
     object_schema({}), (SCOPE_ASSISTANT,), _triage_inbox))

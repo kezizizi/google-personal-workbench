@@ -153,7 +153,7 @@ def _wechat_brief_lines(excerpt):
 def _brief_context(now):
     active_cards = []
     for p in Store().list_card_contexts():
-        if p.get("status") in {"done", "archived", "deprecated"}:
+        if p.get("status") in {"done", "archived"}:
             continue
         summary = format_graph_summary(p["action_graph"])
         active_cards.append({

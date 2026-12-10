@@ -71,7 +71,7 @@ def build_scoped_dispatch_context(
     nodes, edges = select_scoped_subgraph(project, selected_node_ids)
     if {node["id"] for node in nodes} != set(selected_node_ids):
         return None, None, "\u672a\u627e\u5230\u6240\u9009\u753b\u5e03\u6b65\u9aa4\uff0c\u8bf7\u8fd4\u56de\u300c\u8fdb\u5ea6\u4e0e\u8d44\u6599\u300d\u91cd\u65b0\u52fe\u9009\u65b9\u6846\u540e\u518d\u6d3e\u5355"
-    keep = ("id", "name", "category", "status", "background", "completed", "workspace_dir", "local_file_path", "attachments", "deadline_at", "linked_source")
+    keep = ("id", "name", "category", "status", "background", "completed", "workspace_dir", "local_file_path", "attachments", "next_schedule", "linked_source")
     scoped = {key: project[key] for key in keep if key in project}
     if isinstance(scoped.get("linked_source"), dict):
         scoped["linked_source"] = dict(scoped["linked_source"])

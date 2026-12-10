@@ -22,8 +22,8 @@ LOGGER = logging.getLogger("workbench.store")
 
 DAILY_KEEP = 14
 PRE_RESTORE_KEEP = 5
-KINDS = ("daily", "manual", "pre-restore")
-_NAME = re.compile(r"^(daily|manual|pre-restore)-(\d{8})-(\d{6})\.db$")
+KINDS = ("daily", "manual", "pre-restore", "pre-migrate")
+_NAME = re.compile(r"^(daily|manual|pre-restore|pre-migrate)-(\d{8})-(\d{6})\.db$")
 EXPORT_FORMAT = "personal-workbench-export"
 
 
@@ -124,7 +124,7 @@ def export_card_markdown(card: Dict[str, Any], categories: List[Dict[str, Any]],
     """单张卡片的 Markdown：基本信息、进展、步骤图（步骤与关系）、卡点、附件。"""
     names = {cat.get("id"): cat.get("name") for cat in categories}
     status_cn = {"pending": "待启动", "in_progress": "进行中", "blocked": "卡住", "needs_verification": "待核验",
-                 "done": "已完成", "archived": "已归档", "deprecated": "已停用"}
+                 "done": "已完成", "archived": "已归档"}
     graph = card.get("action_graph") if isinstance(card.get("action_graph"), dict) else {}
     nodes = [node for node in graph.get("nodes") or [] if isinstance(node, dict)]
     edges = [edge for edge in graph.get("edges") or [] if isinstance(edge, dict)]
@@ -133,7 +133,7 @@ def export_card_markdown(card: Dict[str, Any], categories: List[Dict[str, Any]],
              f"- **编号**：{card.get('id')}",
              f"- **状态**：{status_cn.get(card.get('status'), card.get('status') or '')}",
              f"- **分类**：{names.get(card.get('category'), card.get('category') or '')}"]
-    for key, label in (("deadline_at", "截止日期"), ("background", "背景"), ("goal", "目标"),
+    for key, label in (("background", "背景"), ("goal", "目标"),
                        ("completion_criteria", "完成标准")):
         if card.get(key):
             lines.append(f"- **{label}**：{card[key]}")

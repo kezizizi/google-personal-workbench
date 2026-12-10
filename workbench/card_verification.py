@@ -13,9 +13,9 @@ from action_graph import apply_card_graph_edit
 CHANGE_KEYS = ("progress", "status", "steps", "attachments")
 STEP_KEYS = ("id", "status", "blocker")
 STEP_STATUSES = ("todo", "in_progress", "done")
-CARD_STATUSES = ("pending", "in_progress", "blocked", "needs_verification", "done", "archived", "deprecated")
+CARD_STATUSES = ("pending", "in_progress", "blocked", "needs_verification", "done", "archived")
 STATUS_NAMES = {"pending": "待启动", "in_progress": "进行中", "blocked": "卡住", "needs_verification": "待核验",
-                "done": "已完成", "archived": "已归档", "deprecated": "已停用"}
+                "done": "已完成", "archived": "已归档"}
 TEXT_LIMIT = 4000
 MAX_STEPS = 50
 

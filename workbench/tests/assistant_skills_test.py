@@ -150,13 +150,10 @@ class AssistantSkillsTests(unittest.TestCase):
             self.tool("create_entry", {"title": "x", "card_id": "current"}, context={})
         self.assertEqual(self.store.list_proposals(), [])
 
-    def test_create_card_is_a_proposal(self):
-        proposal = self.tool("create_card", {"name": "买机票", "goal": "年前订好", "category": "工作"})
-        row = self.store.get_proposal(proposal["proposal_id"])
-        self.assertEqual(row["arguments"]["category"], "work")
-        self.assertNotIn("买机票", [card["name"] for card in self.store.list_cards()])
-        self.assertTrue(self.apply(row)["ok"])
-        self.assertIn("买机票", [card["name"] for card in self.store.list_cards()])
+    def test_create_card_tool_is_removed(self):
+        with self.assertRaises(ToolError) as caught:
+            self.tool("create_card", {"name": "买机票", "goal": "年前订好", "category": "工作"})
+        self.assertEqual(caught.exception.code, "unknown_tool")
 
     # ---- 整理收件箱
 
@@ -264,7 +261,8 @@ class AssistantSkillsTests(unittest.TestCase):
         from workbench_tools import chat_tool_list, tools_for
 
         names = {tool.name for tool in tools_for({SCOPE_ASSISTANT})}
-        self.assertTrue({"create_entry", "create_card", "triage_inbox", "inbox_batch", "explain_why", "search_workbench"} <= names)
+        self.assertTrue({"create_entry", "triage_inbox", "inbox_batch", "explain_why", "search_workbench"} <= names)
+        self.assertNotIn("create_card", names)
         self.assertEqual({item["function"]["name"] for item in chat_tool_list({SCOPE_ASSISTANT})} & assistant_chat.assistant_skills.WRITE_TOOLS,
                          assistant_chat.assistant_skills.WRITE_TOOLS)
 

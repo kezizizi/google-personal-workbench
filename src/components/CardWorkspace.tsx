@@ -3,7 +3,7 @@ import type { AttachmentCandidate } from "@/lib/apiTypes";
 import { useEffect, useRef, useState } from "react";
 import { Activity, Check, ClipboardCheck, FileText, ListTree, FolderKanban, FolderOpen, History, Paperclip, Pin, Plus, Target, TrendingUp, Type } from "lucide-react";
 import { api } from "@/lib/api";
-import { cardStates, dateOf, dateRangeLabel, lines, scheduleDateTime, type Overview, type Project } from "@/lib/model";
+import { cardScheduleLabel, cardStates, lines, type Overview, type Project } from "@/lib/model";
 import { ActionGraph } from "./ActionGraph";
 import { CardActivity } from "./CardActivity";
 import { CardLinkedSchedules } from "./CalendarCardLinks";
@@ -12,7 +12,6 @@ import { DispatchHistory } from "./DispatchHistory";
 import { updateDispatchDraft, useDispatchDraft } from "@/lib/dispatchDrafts";
 import { Badge, Button, Checkbox, Input, Select, Separator, Switch, Textarea, Dialog, Tabs, useToast } from "@/components/ui";
 import { Field, Notice, Status, useAction } from "./shared";
-import { DateTimeField } from "./BoardForms";
 
 function uploadData(file: File) {
   if (file.size > 8 * 1024 * 1024) return Promise.reject(new Error("附件须在 8 MiB 以内。"));
@@ -26,14 +25,12 @@ function uploadData(file: File) {
 
 type Draft = {
   name: string; category: string; status: string; background: string; goal: string; completed: string;
-  completion_criteria: string; workspace_dir: string; deadline_at: string; due_at: string; start_at: string; end_at: string; location: string;
+  completion_criteria: string; workspace_dir: string;
 };
 function draftFrom(card: Project): Draft {
   return { name: card.name, category: card.category, status: card.status, background: card.background || "", goal: card.goal || "",
     completed: (card.completed || []).join("\n"), completion_criteria: card.completion_criteria || "",
-    workspace_dir: card.workspace_dir || "", deadline_at: card.deadline_at || "",
-    due_at: card.linked_source?.due_at || "", start_at: card.linked_source?.due_at || "",
-    end_at: card.linked_source?.end_at || "", location: card.linked_source?.location || "" };
+    workspace_dir: card.workspace_dir || "" };
 }
 const summary = [
   ["background", "背景", FileText],
@@ -123,7 +120,7 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h1 className="break-words text-2xl font-bold">{card.name}</h1>
         <Status value={card.status} />
-        {dateOf(card) && <Badge>{dateRangeLabel(dateOf(card), source?.end_at, overview.time_zone)}{source?.location && ` · ${source.location}`}</Badge>}
+        {cardScheduleLabel(card, overview.time_zone) && <Badge>{cardScheduleLabel(card, overview.time_zone)}</Badge>}
         {pinned && <Badge tone="success"><Pin className="size-3" />置顶聚焦</Badge>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -153,20 +150,6 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
         {values.category && !overview.categories.some(category => category.id === values.category) && <option value={values.category}>{values.category}</option>}
         {overview.categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}
       </Select></Field>
-    </div>
-    <div className="grid gap-3 sm:grid-cols-3">
-      {source?.kind !== "task"
-        ? <DateTimeField label="行动卡截止日期" value={values.deadline_at} dateOnly onChange={value => set("deadline_at", value)} />
-        : null}
-      {source?.kind === "task" && <DateTimeField label="待办日期"
-        value={values.due_at} dateOnly onChange={value => set("due_at", value)} />}
-      {source?.kind === "event" && <>
-        <DateTimeField label="活动开始" value={scheduleDateTime(values.start_at, overview.time_zone)}
-          dateOnly={source.due_at?.length === 10} onChange={value => value && set("start_at", value)} />
-        <DateTimeField label="活动结束" value={scheduleDateTime(values.end_at, overview.time_zone)}
-          dateOnly={source.due_at?.length === 10} onChange={value => value && set("end_at", value)} />
-        <Field label="活动地点"><Input value={values.location} onChange={event => set("location", event.target.value)} /></Field>
-      </>}
     </div>
     <div className="grid gap-3.5 sm:grid-cols-2">{summary.map(([key, label, Icon]) => <Field key={key} label={label} icon={<Icon className="size-3.5 text-primary/80" />}>
       <Textarea className="min-h-[152px] text-base" rows={5} value={values[key]} onChange={event => set(key, event.target.value)} />

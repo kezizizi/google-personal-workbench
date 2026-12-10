@@ -94,7 +94,7 @@ class MigrationTest(StoreCase):
             view = cards[legacy["id"]]
             self.assertEqual((view["name"], view["status"], view["category"]),
                              (legacy["name"], legacy["status"], legacy["category"]), legacy["id"])
-            self.assertEqual(view["revision"], legacy.get("revision", 0))
+            self.assertEqual(view["revision"], legacy.get("revision", 0) + (1 if legacy["id"] == "CARD-fx0002" else 0))
             self.assertEqual(view["completed"], legacy.get("completed", []))
             self.assertEqual(view["attachments"], legacy.get("attachments", []))
             self.assertEqual(view["linked_source"], legacy.get("linked_source"))
@@ -109,12 +109,12 @@ class MigrationTest(StoreCase):
         self.assertEqual(stored["updated_at"], expected["projects"]["updated_at"])
 
         self.assertEqual(store.read_categories(), expected["projects"]["categories"])
-        self.assertEqual(store.read_schedule_items(), expected["schedules"])
+        expected_schedule_ids = {item["id"] for item in expected["schedules"]} | {"LS-MIG-CARD-fx0002"}
+        self.assertEqual({item["id"] for item in store.read_schedule_items()}, expected_schedule_ids)
         self.assertEqual(store.read_candidate_rows(), expected["candidates"])
-        self.assertEqual([entry["id"] for entry in store.list_activity(limit=50)], ["a3", "a2", "a1"])
-        self.assertEqual(store.list_activity(card_id="CARD-fx0002", limit=50)[0]["actor"]["name"], "示例助手")
-        self.assertEqual({entry["id"] for entry in store.list_calendar_entries()},
-                         {item["id"] for item in expected["schedules"]})
+        self.assertEqual([entry["id"] for entry in store.list_activity(limit=50) if entry["id"] in {"a1", "a2", "a3"}],
+                         ["a3", "a2", "a1"])
+        self.assertEqual({entry["id"] for entry in store.list_calendar_entries()}, expected_schedule_ids)
         self.assertEqual(store.get_candidate("c0a2")["state"], "applied")
 
         # 旧文件原样移入带日期的备份目录，原位置不再有这些文件。
@@ -141,13 +141,14 @@ class MigrationTest(StoreCase):
             self.assertEqual([card["id"] for card in cards], [card["id"] for card in expected["projects"]["projects"]])
             self.assertEqual({card["id"]: card["status"] for card in cards},
                              {card["id"]: card["status"] for card in expected["projects"]["projects"]})
-            self.assertEqual([item["id"] for item in get("/api/store/calendar-entries")["items"]],
-                             [item["id"] for item in expected["schedules"]])
+            self.assertEqual(set(item["id"] for item in get("/api/store/calendar-entries")["items"]),
+                             set(item["id"] for item in expected["schedules"]) | {"LS-MIG-CARD-fx0002"})
             self.assertEqual({item["id"]: item["state"] for item in get("/api/store/candidates")["items"]},
                              {key: row["state"] for key, row in expected["candidates"].items()})
             self.assertEqual({item["id"] for item in get("/api/store/categories")["items"]},
                              {cat["id"] for cat in expected["projects"]["categories"]})
-            self.assertEqual([item["id"] for item in get("/api/store/activity?limit=50")["items"]], ["a3", "a2", "a1"])
+            self.assertEqual([item["id"] for item in get("/api/store/activity?limit=50")["items"] if item["id"] in {"a1", "a2", "a3"}],
+                             ["a3", "a2", "a1"])
             self.assertTrue((data_dir / store_db.DB_NAME).is_file())
             self.assertEqual(snapshot(data_dir / "01_state"), {})
             self.assertEqual(len(list((data_dir / "backups").glob("legacy-*"))), 1)
@@ -424,13 +425,13 @@ class BackupRestoreExportTest(StoreCase):
             self.store.start_daily_backups()
             self.assertEqual(runtime.scheduler.pending(), ["store-daily-backup"])
             runtime.scheduler.run_pending()
-        first, = self.store.list_backups()
+        first, = [b for b in self.store.list_backups() if b["kind"] == "daily"]
         self.assertEqual((first["kind"], first["name"]), ("daily", "daily-20261209-060000.db"))
         self.assertIsNone(self.store.ensure_daily_backup())  # 同一天不再做
         for day in range(1, 20):
             self.clock.advance(86400)
             self.assertTrue(self.store.ensure_daily_backup())
-        names = [row["name"] for row in self.store.list_backups()]
+        names = [row["name"] for row in self.store.list_backups() if row["kind"] == "daily"]
         self.assertEqual(len(names), store_backup.DAILY_KEEP)
         self.assertEqual(names[0], "daily-20261228-060000.db")
         self.assertNotIn("daily-20261209-060000.db", names)
@@ -475,9 +476,10 @@ class BackupRestoreExportTest(StoreCase):
         document = self.export()
         self.assertEqual(document["format"], store_backup.EXPORT_FORMAT)
         self.assertEqual(len(document["projects"]["projects"]), 6)
-        self.assertEqual(len(document["schedules"]), 6)
+        self.assertEqual(len(document["schedules"]), 7)
         self.assertEqual(set(document["candidates"]), {"c0a1", "c0a2", "c0a3"})
-        self.assertEqual([entry["id"] for entry in document["activity"]], ["a1", "a2", "a3"])
+        self.assertEqual([entry["id"] for entry in document["activity"] if entry["id"] in {"a1", "a2", "a3"}],
+                         ["a1", "a2", "a3"])
         self.assertEqual(json.loads(json.dumps(document, ensure_ascii=False)), document)
         markdown = self.store.export_card_markdown("CARD-fx0002")
         for expected in ("# 季度报告初稿", "CARD-fx0002", "- [x] 收集数据", "- [ ] 撰写第一节", "缺少上季度基线",

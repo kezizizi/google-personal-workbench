@@ -1,6 +1,6 @@
 """候选卡的落地默认值与匹配建议（纯函数，不读写任何存储）。
 
-ADR 0024：候选卡由用户一步确认，落地为日程（entry）、行动卡（card）或追加到某张卡（append）。
+ADR 0024 / 0045：候选卡由用户一步确认，落地为日程（entry）或追加到某张卡（append）。
 这里只回答两件事：用户没有改动时每种落地用候选卡的哪些字段；系统建议选哪一种落地、追加到哪张卡、
 为什么。建议只作预选，绝不自行落地。
 """
@@ -12,10 +12,9 @@ from typing import Any, Dict, Iterable, List
 
 from storage import normalize_name
 
-LANDING_ACTIONS = ("entry", "card", "append")
+LANDING_ACTIONS = ("entry", "append")
 OPEN_CARD_STATUSES = ("pending", "in_progress", "blocked", "needs_verification")
 ENTRY_FIELDS = ("kind", "title", "category", "start_at", "end_at", "due_at", "location", "notes", "card_id")
-CARD_FIELDS = ("name", "category", "background", "goal")
 
 
 def _text(row: Dict[str, Any], key: str) -> str:
@@ -39,12 +38,6 @@ def landing_defaults(candidate: Dict[str, Any], action: str, categories: Iterabl
             fields["due_at"] = _text(candidate, "due_at")
         else:
             fields.update(start_at=_text(candidate, "start_at"), end_at=_text(candidate, "end_at"))
-        return fields
-    if action == "card":
-        fields = {"name": _text(candidate, "summary"), "background": _text(candidate, "background"),
-                  "goal": _text(candidate, "goal")}
-        if category:
-            fields["category"] = category
         return fields
     if action == "append":
         return {"progress": _text(candidate, "goal") or _text(candidate, "summary")}
@@ -85,8 +78,6 @@ def suggest_landing(candidate: Dict[str, Any], cards: Iterable[Dict[str, Any]],
                           reason=f"标题与已有行动卡《{found.get('name', '')}》相近，可能是它的进展")
         elif mode == "append":
             result["reason"] = "这是一条进展，但没有找到对应的行动卡，请选择要追加到的卡"
-        elif mode == "ongoing" or _text(candidate, "kind") == "card":
-            result.update(action="card", reason="持续推进的事项，适合建为行动卡")
         elif _text(candidate, "kind") == "event":
             result.update(action="entry", reason="有明确开始与结束时间，适合建为日程")
         elif _text(candidate, "kind") == "task":

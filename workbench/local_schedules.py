@@ -191,7 +191,7 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
     local_events: List[Dict[str, Any]] = []
     local_tasks: List[Dict[str, Any]] = []
     for schedule in load_local_schedules():
-        if schedule.get("remote_deleted") or str(schedule.get("status") or "") in {"done", "archived", "deprecated"}:
+        if schedule.get("remote_deleted") or str(schedule.get("status") or "") in {"done", "archived"}:
             continue
         kind = str(schedule.get("kind") or "event")
         start_at = str(schedule.get("start_at") or "")
@@ -228,7 +228,7 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
                 "notes": schedule_notes(schedule), "local": True,
                 "goal": str(schedule.get("goal") or ""),
                 "category": str(schedule.get("category") or ""), "status": str(schedule.get("status") or ""),
-                "bound_project_id": None,
+                "bound_project_id": str(schedule.get("card_id") or "") or None,
             })
         else:
             date, time_label, sort_ts = _compute_event_time_fields(start_at or date, zone)
@@ -240,7 +240,7 @@ def inject_local_schedules(events: List[Dict[str, Any]], tasks_data: Dict[str, A
                 "location": str(schedule.get("location") or ""),
                 "description": schedule_notes(schedule), "end_at": end_at,
                 "goal": str(schedule.get("goal") or ""),
-                "local": True, "source": "local", "bound_project_id": None,
+                "local": True, "source": "local", "bound_project_id": str(schedule.get("card_id") or "") or None,
                 "category": str(schedule.get("category") or ""), "status": str(schedule.get("status") or ""),
             })
     events.extend(local_events)
@@ -264,7 +264,7 @@ def _upsert_local_schedule(body: Dict[str, Any]) -> tuple[int, Dict[str, Any]]:
             doc = ws.projects
             bound = next((
                 p for p in doc.get("projects", [])
-                if p.get("status") not in {"archived", "deprecated"}
+                if p.get("status") != "archived"
                 and (p.get("linked_source") or {}).get("local")
                 and p["linked_source"].get("item_id") == sid
             ), None)
@@ -330,8 +330,6 @@ def _upsert_local_schedule(body: Dict[str, Any]) -> tuple[int, Dict[str, Any]]:
             source = bound["linked_source"]
             source.update(due_at=target["due_at"], end_at=target["end_at"],
                           location=target.get("location", ""))
-            if target["kind"] == "task":
-                bound["deadline_at"] = source["deadline_at"] = target["deadline_at"]
             if isinstance(bound.get("local_schedule"), dict):
                 bound["local_schedule"].update(
                     start_at=target["start_at"], end_at=target["end_at"], location=source["location"])
@@ -356,7 +354,7 @@ def _complete_local_schedule_task(task_id: str) -> tuple[int, Dict[str, Any]]:
             target.update(status="done", completed_at=now, updated_at=now)
         doc = ws.projects
         for p in doc.get("projects", []):
-            if p.get("status") in {"archived", "deprecated"}:
+            if p.get("status") == "archived":
                 continue
             ls = p.get("linked_source")
             if isinstance(ls, dict) and ls.get("local") and ls.get("kind") == "task" and ls.get("item_id") == task_id:
@@ -378,3 +376,20 @@ def _complete_local_schedule_task(task_id: str) -> tuple[int, Dict[str, Any]]:
         "updated_cards": [p["id"] for p in updated_projects],
         "updated_projects": updated_projects,
     })
+
+
+def pick_next_schedule(entries: List[Dict[str, Any]], today: str) -> Optional[Dict[str, Any]]:
+    """从同一张卡关联的未归档日程中选出最近一条（未完成优先，未过期升序优先，其次最近过期，无日期置后）。"""
+    if not entries:
+        return None
+    open_items = [e for e in entries if e.get("status") != "done"]
+    pool = open_items or entries
+    upcoming = sorted((e for e in pool if (e.get("start_at") or e.get("due_at") or "")[:10] >= today),
+                      key=lambda e: e.get("start_at") or e.get("due_at") or "")
+    if upcoming:
+        chosen = upcoming[0]
+    else:
+        past = sorted((e for e in pool if (e.get("start_at") or e.get("due_at") or "")),
+                      key=lambda e: e.get("start_at") or e.get("due_at") or "", reverse=True)
+        chosen = past[0] if past else pool[0]
+    return {key: chosen[key] for key in ("id", "kind", "title", "start_at", "end_at", "due_at", "location", "status")}

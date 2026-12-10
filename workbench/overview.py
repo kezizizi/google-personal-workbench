@@ -35,16 +35,21 @@ def build_overview():
     projects_updated_at = store.get_board_meta()["updated_at"]
 
     bound_map: Dict[tuple, str] = {}
+    live_card_ids = {card["id"] for card in projects if card.get("status") != "archived"}
     for card in projects:
         source = card.get("linked_source")
-        if (card.get("status") not in {"archived", "deprecated"} and isinstance(source, dict)
+        if (card.get("status") != "archived" and isinstance(source, dict)
                 and source.get("local") and source.get("kind") and source.get("item_id")):
             bound_map[(source["kind"], source["item_id"])] = card["id"]
 
     preferences = onboarding_settings()
     for kind, items in (("event", events), ("task", tasks_data.get("items", []))):
         for item in items:
-            item["bound_project_id"] = bound_map.get((kind, item["id"]))
+            direct = item.get("bound_project_id")
+            if direct and direct in live_card_ids:
+                item["bound_project_id"] = direct
+            else:
+                item["bound_project_id"] = bound_map.get((kind, item["id"]))
 
     assistant_map = assistant_to_agent_map()
     assistant_agents = list(dict.fromkeys(

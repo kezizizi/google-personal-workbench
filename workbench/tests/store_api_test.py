@@ -304,20 +304,22 @@ class StoreApiTests(unittest.TestCase):
         status, history = read("activity", f"card_id={card['id']}&entity=step")
         self.assertEqual(len(history["items"]), 4)
 
-    def test_board_card_command_versions_graph_and_linked_calendar(self):
+    def test_board_card_command_versions_graph_and_rejects_time(self):
+        status, rejected = request("POST", "/api/projects/upsert", {
+            "action": "create", "name": "带截止卡", "deadline_at": "2030-01-08",
+        })
+        self.assertEqual(status, 400, rejected)
+
         status, created = request("POST", "/api/projects/upsert", {
             "action": "create", "name": "计划审阅", "next_actions": ["起草"],
-            "local_schedule": True, "schedule_kind": "task", "deadline_at": "2030-01-08",
         })
         self.assertEqual(status, 200, created)
         card_id = created["id"]
-        entry_id = created["project"]["linked_source"]["item_id"]
         step, = read("steps", f"card_id={card_id}")[1]["items"]
         self.assertEqual(step["revision"], 1)
-        self.assertEqual(read("calendar-entries", f"id={entry_id}")[1]["item"]["revision"], 1)
 
         status, invalid = request("POST", "/api/projects/upsert", {
-            "id": card_id, "name": "不应保存", "due_at": "invalid",
+            "id": card_id, "name": "不应保存", "due_at": "2030-01-09",
             "node_updates": [{"id": step["id"], "status": "done"}],
         })
         self.assertEqual(status, 400, invalid)
@@ -325,15 +327,13 @@ class StoreApiTests(unittest.TestCase):
         self.assertEqual(read("steps", f"card_id={card_id}&id={step['id']}")[1]["item"], step)
 
         status, updated = request("POST", "/api/projects/upsert", {
-            "id": card_id, "name": "复核计划", "due_at": "2030-01-09",
+            "id": card_id, "name": "复核计划",
             "node_updates": [{"id": step["id"], "status": "done"}],
         })
         self.assertEqual(status, 200, updated)
         status, stale = write("steps", op="update", card_id=card_id, id=step["id"],
                               expected_revision=1, fields={"text": "过期步骤"})
         self.assert_conflict(status, stale, 2)
-        entry = read("calendar-entries", f"id={entry_id}")[1]["item"]
-        self.assertEqual((entry["revision"], entry["title"], entry["due_at"]), (2, "复核计划", "2030-01-09"))
         activity = read("activity", f"card_id={card_id}")[1]["items"]
         self.assertEqual([item["action"] for item in activity], ["updated", "created"])
         self.assertEqual(activity[0]["changes"]["name"], {"before": "计划审阅", "after": "复核计划"})

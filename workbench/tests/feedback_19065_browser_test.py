@@ -83,7 +83,7 @@ def check_browser(port, artifacts):
         card = page.locator("article", has_text="Synthetic bound calendar card")
         for width, height, name in ((1440, 960, "desktop"), (390, 844, "mobile")):
             page.set_viewport_size({"width": width, "height": height})
-            card.get_by_role("button", name="进入协作").click()
+            card.get_by_role("button", name="展开").click()
             workspace = page.get_by_role("article", name="行动卡编排")
             expect(workspace.get_by_role("heading", name="Synthetic bound calendar card")).to_be_visible()
             expect(workspace.get_by_text("来源已删除", exact=False)).to_have_count(0)
