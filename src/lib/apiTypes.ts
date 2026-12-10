@@ -101,6 +101,17 @@ export type VerificationItem = { type: "verification"; id: string; state: string
 /** 命令面板里助手的提议（ADR 0027）：应用才执行；关闭面板时没答复的转入收件箱。 */
 export type IdentityProfileState = { text: string; revision: string };
 
+/** 助手引导的采集范围（ADR-0044）：三列看板。 */
+export type ScopeColumn = "collect" | "archive_only" | "exclude";
+export type ScopeSession = { id: string; name: string; kind: "group" | "private"; last_active: string; message_count: number | null };
+export type ScopeScan = { scan_id: string; count: number; disclosure: string; sessions: ScopeSession[] };
+export type ScopeRow = ScopeSession & {
+  column: ScopeColumn; reason: string; suggested: ScopeColumn;
+  current: { action: ScopeColumn; reason: string; source: string };
+};
+export type ScopeKeyword = { pattern: string; reason: string; hits: string[] };
+export type ScopeBoardResult = { board: ScopeRow[]; keywords: ScopeKeyword[]; dropped: number };
+
 export type AssistantProposal = {
   id: string; state: "pending" | "applied" | "dismissed"; where: "palette" | "inbox"; revision: number; tool: string;
   arguments: Record<string, unknown>; summary: string; reason: string; card_id: string; card_name: string;

@@ -2,6 +2,8 @@
 status: accepted
 ---
 
+> Revised by [ADR 0044](0044-assistant-guided-scope-board.md): the Collection Scope is now set on a flat three-column board from conversation names only, not by categories or message samples.
+
 # 26. WeChat analysis is identity-aware and works per Matter, across conversations
 
 WeChat analysis produced candidates the user had nothing to do with and duplicated the same matter across conversations. The causes are in the method: the model knows the user only as a display name (the richer user profile is read by the Built-in Assistant but never by analysis); each chunk holds one conversation and is analysed alone, without the other chunks' findings or the Inbox's pending candidates; and duplicates are merged only when conversation, wording, time and evidence all match. v2 analyses in two passes against an Identity Profile and turns each real-world Matter into one candidate that keeps collecting evidence.

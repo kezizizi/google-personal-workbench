@@ -4,9 +4,9 @@ import { X } from "lucide-react";
 import { Button } from "./button";
 import { cn } from "@/lib/utils";
 
-interface OverlayProps { title: string; onClose: () => void; children: ReactNode; sheet?: boolean; wide?: boolean }
+interface OverlayProps { title: string; onClose: () => void; children: ReactNode; sheet?: boolean; wide?: boolean; full?: boolean }
 
-function Overlay({ title, onClose, children, sheet, wide }: OverlayProps) {
+function Overlay({ title, onClose, children, sheet, wide, full }: OverlayProps) {
   const opener = useRef<HTMLElement | null>(null);
 
   return <DialogPrimitive.Root open onOpenChange={(open: boolean) => { if (!open) onClose(); }}>
@@ -22,7 +22,7 @@ function Overlay({ title, onClose, children, sheet, wide }: OverlayProps) {
         }}
         className={cn("fixed z-overlay flex flex-col border border-hairline bg-popover text-foreground shadow-overlay outline-none",
           sheet ? "inset-y-0 right-0 w-full max-w-xl animate-sheet-in" : "left-1/2 top-1/2 max-h-dialog w-[calc(100%_-_2rem)] max-w-lg rounded-xl animate-dialog-in",
-          wide && "max-w-3xl")}>
+          wide && "max-w-3xl", full && "max-w-6xl")}>
         <header className="flex shrink-0 items-center justify-between gap-4 px-6 py-4">
           <DialogPrimitive.Title className="text-lg font-semibold">{title}</DialogPrimitive.Title>
           <DialogPrimitive.Close asChild>

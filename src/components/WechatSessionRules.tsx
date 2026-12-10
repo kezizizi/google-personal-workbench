@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronRight, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Setup, WechatRule, WechatSessionRow } from "@/lib/model";
 import { Badge, Button, Input, Select, Switch } from "@/components/ui";
+import { ScopeAssistant } from "./ScopeAssistant";
 import { Field, Notice, useAction } from "./shared";
 
 /** 三态：每一条会话只有一个动作，界面不再出现"看起来正常其实被排除"。 */
@@ -39,6 +40,20 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<Filter>("all");
   const [message, setMessage] = useState("");
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [undoAvailable, setUndoAvailable] = useState(false);
+
+  const readUndo = () => api.scopeStatus().then(result => setUndoAvailable(result.undo_available), () => undefined);
+  useEffect(() => { void readUndo(); }, []);
+  const undoScope = () => action.run(async () => {
+    setMessage("");
+    await api.scopeUndo();
+    setUndoAvailable(false);
+    setMessage("已撤销最近一次助手设置，规则恢复到应用之前。");
+    await refresh();
+    if (rows) await reload();
+  });
 
   useEffect(() => { setRules(filters?.rules ?? []); }, [filters?.rules]);
   useEffect(() => { setSessionRules(filters?.session_rules ?? {}); }, [filters?.session_rules]);
@@ -92,12 +107,30 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
   };
   const idRules = rules.filter(rule => rule.match === "id").length;
 
-  return <section className="grid gap-2 rounded-md bg-secondary p-3">
+  return <section className="grid gap-3 rounded-md bg-secondary p-3">
+    <div className="grid gap-1">
+      <h3 className="text-sm font-medium">采集范围</h3>
+      <p className="text-xs text-ink-secondary">决定哪些微信会话被采集和分析。没有规则的新会话会先保存在本机，并出现在收件箱等你确认。</p>
+    </div>
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" onClick={() => setAssistantOpen(true)}>让助手帮我设置</Button>
+      {undoAvailable && <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void undoScope()}>撤销最近一次应用</Button>}
+    </div>
+    {assistantOpen && <ScopeAssistant onClose={() => setAssistantOpen(false)}
+      onApplied={() => { setUndoAvailable(true); void refresh(); if (rows) void reload(); }} />}
+    {(action.error || message) && <Notice error={!!action.error}>{action.error || message}</Notice>}
+
+    <button type="button" aria-expanded={advancedOpen} onClick={() => setAdvancedOpen(open => !open)}
+      className="inline-flex items-center gap-1 justify-self-start rounded-sm text-sm text-ink-secondary hover:text-foreground">
+      <ChevronRight aria-hidden="true" className={`size-4 transition-transform ${advancedOpen ? "rotate-90" : ""}`} />
+      高级规则{rules.length > 0 && <span className="tabular-nums">（{rules.length}）</span>}
+    </button>
+
+    {advancedOpen && <div className="grid gap-2">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="text-sm font-medium">会话规则</h3>
+      <span className="text-xs font-medium text-ink-secondary">逐条规则与会话状态</span>
       {rows && <Badge tone="neutral">本轮将采集 {collected.length} 个会话（{collectedGroups} 群 · {collected.length - collectedGroups} 私聊）</Badge>}
     </div>
-    <p className="text-xs text-ink-secondary">未匹配规则的新会话会先保存在本机，并出现在收件箱等你确认。</p>
 
     <div className="flex flex-wrap items-center gap-4">
       <Switch checked={groups} disabled={action.busy} label="包含群聊"
@@ -111,8 +144,6 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
         管理规则（{rules.length}）
       </Button>
     </div>
-
-    {(action.error || message) && <Notice error={!!action.error}>{action.error || message}</Notice>}
 
     {rulesOpen && <div className="grid gap-2 rounded-md border border-hairline bg-card p-3">
       <div className="flex items-center justify-between gap-2">
@@ -177,5 +208,6 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
     </>}
 
     {!rows && <p className="text-xs text-ink-secondary">还没读取会话。点「读取近期微信会话」后，这里会列出每个会话的真实状态和原因。</p>}
+    </div>}
   </section>;
 }

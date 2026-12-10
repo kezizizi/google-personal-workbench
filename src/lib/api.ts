@@ -10,7 +10,7 @@ import type {
   ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
   ProjectUpdate, Report, Runs, ScheduleValues,
   SettingsResult, Snapshot, SwitchPreview, SwitchResult,
-  UpdateResult, IdentityProfileState, DispatchPreference, SuggestionAction, SuggestionResult, PreferenceAction, PreferenceResult, PreferenceScope,
+  UpdateResult, IdentityProfileState, ScopeBoardResult, ScopeColumn, ScopeScan, DispatchPreference, SuggestionAction, SuggestionResult, PreferenceAction, PreferenceResult, PreferenceScope,
 } from "./apiTypes";
 
 export class ApiError extends Error {
@@ -136,6 +136,19 @@ export const api = {
   cardActivity: (cardId: string, signal?: AbortSignal) =>
     apiGet<{ items: ActivityEntry[] }>(`/api/store/activity?${new URLSearchParams({ card_id: cardId, limit: "100" })}`, signal),
   saveMessages: (body: MessageSettings, signal?: AbortSignal) => apiPost<SettingsResult>("/api/setup/messages", body, signal),
+  scopeScan: (signal?: AbortSignal) => apiPost<ScopeScan>("/api/wechat/scope", { action: "scan" }, signal),
+  scopeDecline: (scan_id: string) => apiPost<{ ok: boolean }>("/api/wechat/scope", { action: "decline", scan_id }),
+  scopeIdentity: (scan_id: string, consent: boolean, signal?: AbortSignal) =>
+    apiPost<IdentityProfileState>("/api/wechat/scope", { action: "identity", scan_id, consent }, signal),
+  scopeConfirmIdentity: (scan_id: string, text: string, expected_revision: string) =>
+    apiPost<IdentityProfileState>("/api/wechat/scope", { action: "confirm_identity", scan_id, text, expected_revision }),
+  scopeClassify: (scan_id: string, signal?: AbortSignal) =>
+    apiPost<ScopeBoardResult>("/api/wechat/scope", { action: "classify", scan_id }, signal),
+  scopeApply: (scan_id: string, placement: Record<string, ScopeColumn>, keywords: string[]) =>
+    apiPost<{ ok: boolean; changed: number; keyword_rules: number; undo_available: boolean }>(
+      "/api/wechat/scope", { action: "apply", scan_id, placement, keywords }),
+  scopeUndo: () => apiPost<{ ok: boolean }>("/api/wechat/scope", { action: "undo" }),
+  scopeStatus: () => apiPost<{ undo_available: boolean }>("/api/wechat/scope", { action: "status" }),
   wechatSessions: (signal?: AbortSignal) => apiGet<{ sessions: WechatSessionRow[]; counts: Record<string, number> }>("/api/wechat/sessions", signal),
   endpointProfiles: (signal?: AbortSignal) => apiGet<Snapshot>(endpointProfiles, signal),
   assistantConnections: (signal?: AbortSignal) => apiGet<ConnectionOverview>("/api/assistant-connections", signal),

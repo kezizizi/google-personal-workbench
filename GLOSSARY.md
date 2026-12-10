@@ -67,8 +67,18 @@ One mention of a Matter in one conversation, with its evidence lines and the use
 _Avoid_: Proposal, snippet
 
 **Collection Scope** (采集范围):
-The rules deciding which WeChat conversations are collected and analysed, archived only, or ignored, set by categories of conversations rather than one by one.
+The rules deciding which WeChat conversations are collected and analysed, archived only, or ignored. A user sets them with the Scope Board, or edits the individual rules under "Advanced rules".
 _Avoid_: Blacklist, filters
+
+**Scope Board** (采集范围看板):
+The three-column board (采集并分析 / 仅归档 / 不采集) where the Built-in Assistant places every recently active conversation with a one-line reason and the user adjusts it by dragging, by a per-item "move to…" menu or by multi-select. Nothing is written until the user presses Apply; Apply writes one exact-ID rule per changed conversation in a single save and can be undone once. Conversations are listed flat, never grouped by category.
+_Avoid_: Category setup, scope wizard
+
+**Scope Scan** (会话扫描):
+The read-only listing of conversations active in the last 30 days (at most 300) that the Scope Board starts from. It yields only name, group or private, last-active time and message count, never message content, and is kept in memory only. Its names reach a model only after the user agrees to the disclosure that states how many conversations will be sent.
+
+**Blocking Keyword Suggestion** (屏蔽关键词建议):
+An optional suggestion below the Scope Board: a keyword pattern with the conversations it matches. A pattern that matches any conversation placed in "collect and analyse" is never offered. Accepting it moves its matches to "不采集" and stores one keyword rule so future similar conversations are blocked.
 
 **New Conversation Review** (新会话待确认):
 An Inbox item for an archived conversation that Collection Scope does not cover. Nothing in it is analysed until the user decides. Confirming it as "collect and analyse" (by Inbox confirmation, a rule, or a conversation override) also triggers a Backfill of the messages already saved; other choices never analyse them.

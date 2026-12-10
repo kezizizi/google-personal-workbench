@@ -23,7 +23,7 @@ MODULES = ("action_graph", "agent_catalog", "antigravity_credentials", "assistan
            "dispatch_prompt", "dispatch_brief", "dispatch_copilot", "onboarding_preferences", "wechat_collect_query",
            "ws_protocol", "server", "storage",
            "system_picker", "wechat_collect_runtime", "wechat_diagnostics",
-           "wechat_backfill", "wechat_jobs", "wechat_rules", "workbench_mcp", "workbench_runtime",
+           "wechat_backfill", "wechat_jobs", "wechat_rules", "wechat_scope_board", "workbench_mcp", "workbench_runtime",
            "workbench_tools", "workbench_tool", "workbench_tool_client", "dispatch_tools", "dispatch_grants", "tool_routes", "standing_grants", "assistant_connections", "connection_routes",
            "agent_events", "agy_acp", "builtin_runner", "run_routes", "model_sources", "diagnostics_routes",
            # Domain and route modules split out of server.py.
