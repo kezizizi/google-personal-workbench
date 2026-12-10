@@ -47,6 +47,7 @@ from calendar_recurrence import anchor_date, calendar_date, expand_occurrences, 
 from collect_deadline import bounded_lock
 from config import BACKUPS_DIR, STATE_DIR, STATE_LOCK, STORE_DB, effective_time_zone, named_time_zone, workbench_now
 from candidate_landing import LANDING_ACTIONS, landing_defaults
+from evidence_lines import background_with_source, progress_with_source
 from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK
 from local_schedules import CompoundStateWriteError, _write_state_steps, normalize_local_schedule
 from store_db import DB_NAME, Change, Database, StoreDataError, forget, get_database
@@ -415,6 +416,8 @@ def _candidate_view(raw: Dict[str, Any]) -> Dict[str, Any]:
     view = {"id": raw["id"], **{key: str(raw.get(key) or "") for key in IMPORT_CANDIDATE_FIELDS},
             "state": str(raw.get("state") or "pending"), "source": str(raw.get("source") or ""),
             "evidence": str(raw.get("evidence") or ""),
+            "source_text": str(raw.get("source_text") or ""),
+            "source_text_unmatched": bool(raw.get("source_text_unmatched")),
             "ignore_reason": str(raw.get("ignore_reason") or ""),
             "source_day": str(raw.get("source_day") or ""), "review_reason": str(raw.get("review_reason") or ""),
             "attachments": [str(path) for path in raw.get("attachments") or [] if isinstance(path, str)],
@@ -1314,7 +1317,7 @@ class Store:
 
     @staticmethod
     def _clean_candidate_fields(raw: Any) -> Dict[str, Any]:
-        fields = _fields(raw, (*IMPORT_CANDIDATE_FIELDS, "evidence", "attachments"))
+        fields = _fields(raw, (*IMPORT_CANDIDATE_FIELDS, "evidence", "attachments", "source_text"))
         clean = {key: _text(value, key) for key, value in fields.items() if key != "attachments"}
         if "attachments" in fields:
             clean["attachments"] = list(dict.fromkeys(_text_list(fields["attachments"], "附件")))
@@ -1401,7 +1404,7 @@ class Store:
         `landing` 是 {"action": "entry"|"card"|"append", "fields": {...}, "card_id": ..., "progress": ...}：
         没写的字段用候选卡自己的内容。返回 (候选卡, 落地结果, 动态列表)。
         """
-        raw = _fields(landing, ("action", "fields", "card_id", "progress", "attachments"))
+        raw = _fields(landing, ("action", "fields", "card_id", "progress", "attachments", "source_text"))
         action = _choice(raw.get("action"), LANDING_ACTIONS, "落地方式")
         overrides = raw.get("fields")
         if overrides is not None and not isinstance(overrides, dict):
@@ -1419,6 +1422,9 @@ class Store:
             attachments = list(dict.fromkeys(
                 _text_list(raw["attachments"], "附件") if "attachments" in raw else
                 [path for path in target.get("attachments") or [] if isinstance(path, str)]))
+            # 他人提出的要求原文（ADR 0042）：默认用候选自带的，用户确认前可以改；没改的就是归档原行。
+            source_text = (_text(raw["source_text"], "原文") if "source_text" in raw
+                           else str(target.get("source_text") or ""))
             now = self._now()
             actor = Actor(kind="candidate", candidate_id=candidate_id, source="inbox",
                           name=_text(target.get("summary"), "摘要", limit=_SHORT_LIMIT))
@@ -1430,6 +1436,7 @@ class Store:
                 clean = self._clean_card_fields({**defaults, **(overrides or {})}, categories)
                 if not clean.get("name"):
                     raise InvalidInput("卡片名称不能为空")
+                clean["background"] = background_with_source(clean.get("background", ""), source_text)
                 card = self._new_card(doc, clean, now)
                 if attachments:
                     card["attachments"] = list(attachments)
@@ -1447,6 +1454,7 @@ class Store:
                 progress = _text(raw.get("progress", defaults["progress"]), "进展")
                 if not progress:
                     raise InvalidInput("请填写要追加的进展")
+                progress = progress_with_source(progress, source_text)
                 before_view = _card_view(card)
                 card.setdefault("completed", []).append(f"{self.clock():%m-%d %H:%M} {progress}")
                 known = card.setdefault("attachments", [])
@@ -1460,6 +1468,7 @@ class Store:
             else:
                 schedules = self._db.load_schedules()
                 entry_fields = {**defaults, **(overrides or {})}
+                entry_fields["notes"] = background_with_source(str(entry_fields.get("notes") or ""), source_text)
                 created = self._new_entry(entry_fields, categories, now)
                 if attachments:
                     created["attachments"] = list(attachments)
