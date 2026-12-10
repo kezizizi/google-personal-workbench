@@ -111,6 +111,11 @@ def save_step(step, body):
             result["warning"] = warning
         return result
     if step == "ai":
+        # 保存会重写分工文件；先把旧的分工说明迁成派单偏好，避免它们在重写时丢失（ADR 0036）。
+        from dispatch_preferences import ensure_migrated
+        from store import default_store
+
+        ensure_migrated(default_store())
         selected = [name for name in AI if name in body.get("selected", [])]
         matrix = body.get("routing", {})
         roles = dict(ROLES)

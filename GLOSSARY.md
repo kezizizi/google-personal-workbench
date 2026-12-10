@@ -154,7 +154,11 @@ The assistants, among Antigravity, DeepSeek Harness, Codex and Claude Code, that
 
 **Dispatch Preference** (派单偏好):
 A user-accepted rule about how Dispatches should be written or staffed, scoped globally, to a category, or to one execution assistant, with the Dispatches that motivated it. The workbench renders it into every Dispatch Brief in its scope.
+A preference is either active (editable, can be disabled, counts its uses) or a suggestion from a **Dispatch Review** waiting in the Inbox; a dismissed suggestion is never raised again. The old Task Routing rows were migrated into Dispatch Preferences scoped to their assistants.
 _Avoid_: Task Routing Preference, learned style, prompt memory
+
+**Dispatch Review** (派单回顾):
+A one-off analysis the user starts from an Inbox reminder that appears after every ten ended Dispatches. It compares generated and sent prompts, suggested and chosen assistants, and outcomes, and proposes Dispatch Preferences as suggestions.
 
 **Orca Dispatch**:
 The Dispatch mode used when Orca is installed. Orca manages the workspace and assistant sessions. The Lead Assistant uses its Dispatch Grant with the internal tool command to report results. The Lead Assistant or the user can end the Dispatch. Its grant expires after 24 hours if it remains open.

@@ -8,6 +8,7 @@ import { Badge, Button, Select, Separator, Switch, TimePicker, Tabs, useToast } 
 import { Field, Notice, useAction } from "./shared";
 import { WechatSessionRules } from "./WechatSessionRules";
 import { ModelSettings } from "./ModelSettings";
+import { DispatchPreferencesPanel } from "./DispatchPreferences";
 import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, RoutingEditor, SkillInstaller } from "./SetupControls";
 import { aiSetupPayload, type RoutingRule } from "@/lib/setup";
 import { UpdatePanel } from "./UpdatePanel";
@@ -34,7 +35,7 @@ function GoogleCredentialSettings({ present, refresh }: { present: boolean; refr
   </section>;
 }
 
-const tabs = [{ value: "messages", label: "消息来源" }, { value: "models", label: "模型" }, { value: "ai", label: "AI 与分工" },
+const tabs = [{ value: "messages", label: "消息来源" }, { value: "models", label: "模型" }, { value: "ai", label: "AI 与分工" }, { value: "preferences", label: "派单偏好" },
   { value: "tools", label: "本机工具与技能" }, { value: "memory", label: "个人记忆" },
   { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }];
 
@@ -222,13 +223,14 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
           </div>
           <AssistantPicker setup={setup} selected={agents} onChange={setAgents} />
           <details className="grid gap-2" open>
-            <summary className="mb-3 cursor-pointer font-semibold">任务分工偏好</summary>
-            <RoutingEditor rules={rules} agents={agents} labels={assistantOptions(setup)} onChange={editRule} instructions />
+            <summary className="mb-3 cursor-pointer font-semibold">各类任务交给谁</summary>
+            <RoutingEditor rules={rules} agents={agents} labels={assistantOptions(setup)} onChange={editRule} />
           </details>
           <Button className="justify-self-start" disabled={action.busy || Object.values(rules).some(rule => !rule.name.trim())}
             onClick={() => void saveSetting(api.saveAi, aiSetupPayload(agents, rules))}>保存助手与分工</Button>
         </section>
       </div>}
+      {tab === "preferences" && <DispatchPreferencesPanel setup={setup} />}
       {tab === "tools" && <>
         <div className="flex flex-wrap gap-2">
           <Button disabled={action.busy} onClick={() => void saveSetting(() => api.detectAgents(), undefined, true)}>检测本机助手</Button>

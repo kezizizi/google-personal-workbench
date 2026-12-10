@@ -107,7 +107,7 @@ export type ProposalItem = { type: "proposal"; id: string; state: string; title:
 export type ProposalAction = { id: string; expected_revision: number; arguments?: Record<string, unknown> };
 export type ProposalResult = { id: string; ok: boolean; error?: string; proposal?: AssistantProposal };
 export type PaletteContext = { view?: string; card_id?: string; calendar_range?: { start: string; end: string }; inbox_selection?: string[] };
-export type InboxItem = CandidateItem | VerificationItem | ProposalItem;
+export type InboxItem = CandidateItem | VerificationItem | ProposalItem | PreferenceItem | ReviewItem;
 export type VerificationAction = { id: string; expected_revision: number; reason?: string };
 export type VerificationResult = { id: string; ok: boolean; error?: string; verification?: Verification };
 /** 卡片动态：一次变更是谁、因为什么、从哪来。额外字段（候选、待核验、会话）随条目带回。 */
@@ -228,7 +228,18 @@ export type AgentEvent = {
   /** 分工事件（出现在主导的时间线里）：哪个助手、分工指令、相关步骤、结束状态。 */
   agent?: string; instruction?: string; step_ids?: string[]; state?: RunState;
 };
-export type RunStart = { agent: string; card_id: string; workspace_dir: string; prompt: string; step_ids: string[];
+export type RunStart = { generated_prompt?: string; recommended_agents?: string[]; preference_ids?: string[]; agent: string; card_id: string; workspace_dir: string; prompt: string; step_ids: string[];
   plan_mode: boolean; model?: string; effort?: string; isolate?: boolean;
   /** 多助手派单：全部成员与主导（必须同时给出，主导是 agents 之一）。 */
   agents?: string[]; lead_agent?: string };
+
+/** 派单偏好（ADR 0036）：范围、内容、依据、启用、使用次数；suggested 是回顾给出、等用户处理的建议。 */
+export type PreferenceScope = { kind: "global" | "category" | "agent"; value: string };
+export type DispatchPreference = {
+  id: string; revision: number; state: "suggested" | "active" | "dismissed"; scope: PreferenceScope; content: string;
+  evidence: string; enabled: boolean; use_count: number; source: string; created_at: string; handled_at: string;
+};
+export type PreferenceItem = { type: "preference"; id: string; state: string; title: string; source: string; preference: DispatchPreference };
+export type ReviewItem = { type: "review"; id: string; state: string; title: string; source: string; review: { count: number } };
+export type PreferenceAction = { id: string; expected_revision: number; scope?: PreferenceScope; content?: string };
+export type PreferenceResult = { id: string; ok: boolean; error?: string; preference?: DispatchPreference };

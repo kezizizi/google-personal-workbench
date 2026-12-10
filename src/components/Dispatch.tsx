@@ -193,6 +193,8 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
         const { model, effort } = launchOptions(targets.find(target => target.name === leadAgent) ?? targets[0]) as { model?: string; effort?: string };
         const { run } = await api.startRun({ agent: leadAgent, card_id: card.id, workspace_dir: card.workspace_dir || "",
           prompt: finalPrompt, step_ids: selected, plan_mode: planPreference, model, effort, ...(isolate ? { isolate: true } : {}),
+          generated_prompt: draft.generatedPrompt || "", recommended_agents: (evidence?.brief?.recommended_agents as string[] | undefined) || [],
+          preference_ids: (evidence?.brief?.preference_ids as string[] | undefined) || [],
           ...(multi ? { agents: targets.map(target => target.name), lead_agent: leadAgent } : {}) });
         clearDispatchDraft(card.id);
         toast("已交给内置执行器");

@@ -28,6 +28,12 @@ _SCOPE_OVERRIDE = re.compile(
 )
 
 
+def render_preference_lines(rows):
+    labels = {"global": "全局", "category": "分类", "agent": "执行助手"}
+    return [f"- 派单偏好（{labels.get(row['scope']['kind'], '')}"
+            f"{'·' + row['scope']['value'] if row['scope'].get('value') else ''}）：{row['content']}" for row in rows]
+
+
 def readiness(project):
     return [field for field in ("goal", "completion_criteria") if not str(project.get(field) or "").strip()]
 
@@ -77,7 +83,7 @@ def text_suggestion(value, context, *, limit=800):
 
 
 def build_brief(project, scope, agents, lead, objective, attachments, skills, channel, plan_mode,
-                preferences, excerpts, history, enabled_agents):
+                preferences, excerpts, history, enabled_agents, dispatch_preferences=None):
     nodes = scope["nodes"]
     owned = {agent: [node["text"] for node in nodes if node["owner"] == "agent"
                      and agent in {canonical_agent_name(name) for name in node.get("agents", [])}]
@@ -111,6 +117,9 @@ def build_brief(project, scope, agents, lead, objective, attachments, skills, ch
         else "在当前会话回报结论、交付物和卡点，由用户核验。",
         "members": {agent: AGENT_CAPABILITY_BRIEF.get(agent, "") for agent in agents},
         "preferences": preferences,
+        # 派单偏好（ADR 0036）：None 表示调用方没有接入偏好，沿用旧的任务分工行；列表（可为空）则只渲染偏好。
+        "dispatch_preferences": dispatch_preferences,
+        "preference_ids": [row["id"] for row in dispatch_preferences or []],
         "fields": {"task_wording": objective, "selected_skills": skills, "assignments": assignments},
     }
 
@@ -205,7 +214,8 @@ def render_brief(brief, skill_catalog):
             for item in brief["attachments"]
         ) or "- 本次未选参考附件"),
         "六、派单偏好与关联 Skills\n" + ("\n".join(
-            f"- {row['role']}（{'、'.join(row['agents'])}）：{row['instruction']}" for row in brief["preferences"]
+            render_preference_lines(brief["dispatch_preferences"]) if brief.get("dispatch_preferences") is not None else
+            [f"- {row['role']}（{'、'.join(row['agents'])}）：{row['instruction']}" for row in brief["preferences"]]
         ) or "- 无已配置的相关偏好") + "\n" + dispatch_skill_lines(
             [skill_catalog.get(name, {"name": name}) for name in fields["selected_skills"]]
         ),

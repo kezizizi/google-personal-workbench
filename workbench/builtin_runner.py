@@ -294,7 +294,8 @@ class BuiltinRunner:
 
     def start(self, agent: str, card_id: str, workspace_dir: str, prompt: str, *, step_ids: Sequence[str] = (),
               plan_mode: bool = False, model: str = "", effort: str = "", team: Sequence[str] = (),
-              lead_agent: str = "", isolate: bool = False) -> Dict[str, Any]:
+              lead_agent: str = "", isolate: bool = False,
+              record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """启动一次派单。team 多于一位助手时是多助手派单：必须指定主导助手，启动的就是主导。
 
         执行目录被别的派单占用时进入排队（返回的运行 state 为 queued、带 queue_position）；isolate 为真时
@@ -331,6 +332,9 @@ class BuiltinRunner:
             raise RunError("DeepSeek 内置执行器使用 headless profile 的模型设置")
         run = self._new_run(agent, card_id, str(workspace), prompt, step_ids, plan_mode, model, effort)
         run.update(role=role, team=members, dispatch_id=run["id"])
+        # 派单回顾要比较的生成稿、建议助手，以及本次用到的派单偏好（发出时计数）。
+        run.update({key: value for key, value in (record or {}).items()
+                    if key in ("generated_prompt", "recommended_agents", "preference_ids")})
         with self.lock:
             self._check_open()
             if isolate:

@@ -84,6 +84,7 @@ class ApiRoutes(unittest.TestCase):
             "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh",
             "/api/migration/legacy", "/api/tools/call", "/api/dispatch/orca/end", "/api/dispatch/orca/answer", "/api/runs",
             "/api/llm/chat", "/api/wechat/analyze/start", "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals",
+            "/api/inbox/preferences", "/api/dispatch-preferences",
             "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
             *STORE_WRITES,
         }
@@ -91,7 +92,8 @@ class ApiRoutes(unittest.TestCase):
             "/api/attachments/upload",
             "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
             "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete",
-            "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals", "/api/tools/call", "/api/dispatch/orca/end", "/api/dispatch/orca/answer",
+            "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals", "/api/inbox/preferences", "/api/dispatch-preferences",
+            "/api/tools/call", "/api/dispatch/orca/end", "/api/dispatch/orca/answer",
             *STORE_WRITES,
         }
         routes = server.POST_ROUTES

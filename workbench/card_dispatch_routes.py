@@ -5,6 +5,8 @@ from __future__ import annotations
 import urllib.parse
 from typing import Any, Dict
 
+import dispatch_preferences
+
 from config import (
     ALLOWED_AGENTS,
     TEST_MODE,
@@ -190,7 +192,8 @@ class CardDispatchRoutes:
         enabled = {canonical_agent_name(name) for name in onboarding.settings().get("tools", [])}
         brief = build_brief({**project, "goal": card["goal"], "completion_criteria": card["completion_criteria"]},
                             scope, agents, lead_agent, objective, att_refs, fallback_names, channel, plan_mode,
-                            preferences, excerpts, history, enabled)
+                            preferences, excerpts, history, enabled,
+                            dispatch_preferences=dispatch_preferences.matching(store, project.get("category", ""), agents))
         model_used, validation, notice = "", {}, ""
         if body.get("local") is not True and body.get("online") is True:
             selected = set(scope["node_ids"])

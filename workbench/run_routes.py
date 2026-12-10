@@ -25,7 +25,7 @@ import urllib.parse
 from typing import Any, Dict
 
 from builtin_runner import BuiltinRunner, RunError
-from config import DATA_DIR, PORT
+from config import DATA_DIR, LOGGER, PORT
 from store import StoreError
 from store_routes import store_runtime
 
@@ -93,11 +93,22 @@ class RunRoutes:
             team = body.get("agents") or []
             if not isinstance(team, list) or not all(isinstance(item, str) for item in team):
                 raise RunError("agents 必须是文字列表")
-            return {"run": runner.start(
+            generated = body.get("generated_prompt", "")
+            recommended, used = body.get("recommended_agents") or [], body.get("preference_ids") or []
+            if not isinstance(generated, str) or any(not isinstance(value, list) or not all(isinstance(item, str) for item in value)
+                                                     for value in (recommended, used)):
+                raise RunError("generated_prompt 必须是文字，recommended_agents 与 preference_ids 必须是文字列表")
+            run = runner.start(
                 _text(body, "agent"), _text(body, "card_id"), _text(body, "workspace_dir"), _text(body, "prompt"),
                 step_ids=steps, plan_mode=body.get("plan_mode") is True, model=_text(body, "model"),
                 effort=_text(body, "effort"), team=team, lead_agent=_text(body, "lead_agent"),
-                isolate=body.get("isolate") is True)}
+                isolate=body.get("isolate") is True,
+                record={"generated_prompt": generated, "recommended_agents": recommended, "preference_ids": used})
+            try:
+                runner.store.bump_preference_use(used)
+            except Exception:  # 计数失败不能让已经启动的派单显示为失败
+                LOGGER.exception("Cannot count dispatch preference use")
+            return {"run": run}
         run_id = _text(body, "run_id")
         if action == "interrupt":
             return {"run": runner.interrupt(run_id)}

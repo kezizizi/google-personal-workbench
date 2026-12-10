@@ -188,6 +188,7 @@ GET_ROUTES: Dict[str, Handler] = {
     "/api/wechat/recent-logs": lambda h, parsed, body: WechatRoutes.handle_wechat_recent_logs(h),
     "/api/wechat/archive": lambda h, parsed, body: WechatRoutes.handle_wechat_archive(h),
     "/api/inbox": lambda h, parsed, body: InboxRoutes.handle_inbox(h, parsed),
+    "/api/dispatch-preferences": lambda h, parsed, body: InboxRoutes.handle_dispatch_preferences_get(h),
     "/api/wechat/sessions": lambda h, parsed, body: WechatRoutes.handle_wechat_sessions(h),
     "/api/attachments/candidates": lambda h, parsed, body: AttachmentRoutes.handle_wechat_attachment_candidates(h, parsed),
     "/api/calendar/lunar": lambda h, parsed, body: StoreRoutes.handle_calendar_lunar(h, parsed),
@@ -247,6 +248,10 @@ POST_ROUTES: Dict[str, PostRoute] = {
                                           test_allowed=True, state_write=True),
     "/api/inbox/proposals": PostRoute(lambda h, parsed, body: InboxRoutes.handle_inbox_proposals(h, body),
                                       test_allowed=True, state_write=True),
+    "/api/inbox/preferences": PostRoute(lambda h, parsed, body: InboxRoutes.handle_inbox_preferences(h, body),
+                                        test_allowed=True, state_write=True),
+    "/api/dispatch-preferences": PostRoute(lambda h, parsed, body: InboxRoutes.handle_dispatch_preferences(h, body),
+                                           test_allowed=True, state_write=True),
     # 本地预览允许直接生成提示词（不发外部消息）。
     "/api/llm/generate-prompt": PostRoute(lambda h, parsed, body: CardDispatchRoutes.handle_generate_prompt(h, body),
                                           test_allowed=True),
