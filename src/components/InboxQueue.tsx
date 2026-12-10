@@ -203,7 +203,7 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
     });
   }
 
-  const scopeItems = (items || []).filter((item): item is CollectionScopeItem => item.type === "collection_scope");
+  const scopeItems = (items || []).filter((item): item is CollectionScopeItem => item.type === "collection_scope" && item.state === "pending");
   const scopePicked = scopeItems.filter(item => selected.includes(item.id));
   const pickable = (items || []).filter((item): item is CandidateItem => item.type === "candidate" && item.state === "pending");
   const picked = pickable.filter(item => selected.includes(item.id));
@@ -266,7 +266,16 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
         answer={(command, edit) => void answerPreference(command, item as PreferenceItem, edit)} />
       : item.type === "proposal" ? <ProposalCard proposal={item.proposal as AssistantProposal} busy={action.busy} error={errors[item.id]}
         apply={args => void answerProposal("apply", item, args)} dismiss={() => void answerProposal("dismiss", item)} />
-      : item.type === "collection_scope" ? <>
+      : item.type === "collection_scope" ? (item.state === "handled" ? <div className="grid gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold">{item.title}</span>
+          <Badge tone={item.action === "collect" ? "success" : "neutral"}>
+            {scopeChoices.find(([value]) => value === item.action)?.[1] || "已处理"}
+          </Badge>
+          <span className="text-xs text-ink-muted">{item.kind === "group" ? "群聊" : "私聊"}</span>
+        </div>
+        {item.reason && <p className="text-xs text-ink-secondary">{item.reason}</p>}
+      </div> : <>
         <Checkbox label={item.title} checked={selected.includes(item.id)}
           onChange={checked => setSelected(current => checked ? [...current, item.id] : current.filter(id => id !== item.id))} />
         <p className="text-xs text-ink-muted">{item.kind === "group" ? "群聊" : "私聊"} · 消息已保存在本机。确认为“采集并分析”后，已经保存的消息会补分析；其他选择不会分析这些消息</p>
@@ -275,7 +284,7 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
             <Button key={value} size="sm" variant="secondary" disabled={action.busy}
               onClick={() => void decideScopes([{ id: item.id, action: value }], `「${item.title}」`)}>{label}</Button>)}
         </div>
-      </> : item.type === "verification" ? <Verifying item={item} cards={overview?.projects || []} busy={action.busy} error={errors[item.id]}
+      </>) : item.type === "verification" ? <Verifying item={item} cards={overview?.projects || []} busy={action.busy} error={errors[item.id]}
         returning={returning === item.id} reason={reasons[item.id] || ""}
         setReason={value => setReasons(current => ({ ...current, [item.id]: value }))}
         toggleReturning={() => setReturning(current => current === item.id ? "" : item.id)}

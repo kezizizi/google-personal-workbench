@@ -57,7 +57,7 @@ def wechat_session_rules(value):
     for username, rule in value.items():
         if (not isinstance(username, str) or not username.strip() or len(username) > 256
                 or any(ord(ch) < 32 for ch in username)
-                or rule not in ("collect", "archive_only", "exclude")):
+                or rule not in ("collect", "archive_only", "exclude", "pending")):
             raise ConfigError("微信会话规则格式无效。")
     return dict(value)
 

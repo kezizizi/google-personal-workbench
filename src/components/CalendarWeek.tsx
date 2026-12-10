@@ -49,6 +49,7 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
   const monday = weekStart(anchor);
   const days = view === "day" ? [anchor] : view === "week" ? Array.from({ length: 7 }, (_, index) => shiftDate(monday, index)) : monthWeeks(anchor).flat();
   const [entries, setEntries] = useState<CalendarEntry[]>();
+  const [allEntries, setAllEntries] = useState<CalendarEntry[]>();
   const [lunar, setLunar] = useState<Record<string, string>>({});
   const lunarCache = useRef<Record<string, string>>({});
   const [error, setError] = useState("");
@@ -71,6 +72,17 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
   const active = (entries || []).filter(entry => entry.status !== "archived");
   const visible = active.filter(entry => !hidden.includes(tints.has(entry.category) ? entry.category : ""));
   const { week, undated } = calendarWeek(visible, days, zone);
+  const overdue = (allEntries || [])
+    .filter(entry => entry.kind === "todo" && entry.status === "open" && !entry.recurrence
+      && !hidden.includes(tints.has(entry.category) ? entry.category : ""))
+    .map(entry => {
+      const dueDay = scheduleDateTime(entry.due_at, zone).slice(0, 10);
+      if (!dueDay || dueDay >= today) return null;
+      const overdueDays = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${dueDay}T00:00:00Z`)) / 86_400_000);
+      return overdueDays > 0 ? { entry, overdueDays } : null;
+    })
+    .filter((item): item is { entry: CalendarEntry; overdueDays: number } => item !== null)
+    .sort((a, b) => b.overdueDays - a.overdueDays || a.entry.title.localeCompare(b.entry.title));
   const calendars = [{ id: "", name: "未分类" }, ...categories];
   const dateLabel = (day: string, withYear = true) =>
     `${withYear ? day.slice(0, 4) + "年" : ""}${Number(day.slice(5, 7))}月${Number(day.slice(8))}日`;
@@ -94,6 +106,13 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
     });
     return () => controller.abort();
   }, [days[0], days[days.length - 1], zone, revision, reload]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const controller = new AbortController();
+    api.calendarEntries(controller.signal).then(result => {
+      if (!controller.signal.aborted) setAllEntries(result.items);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [zone, revision, reload]);
   const rangeStart = days[0];
   const rangeEnd = days[days.length - 1];
   useEffect(() => { // 命令面板提问时附带当前显示的日历区间
@@ -222,6 +241,12 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
             scroller={scroller} timeline={timeline} todayHeader={todayHeader} open={open}
             create={(start, end) => { setHint(""); setDraft({ start, end }); }}
             change={(entry, start, end) => void reschedule(entry, start, end)} notify={setHint} />}
+        {!!overdue.length && <div className="surface-panel grid gap-1" aria-label="逾期的待办">
+          <h3 className="text-sm font-semibold">逾期的待办</h3>
+          {overdue.map(({ entry, overdueDays }) => <EntryButton key={entry.id} entry={entry} tint={tints.get(entry.category)} open={open}>
+            <span className="ml-auto shrink-0 text-xs tabular-nums text-danger">逾期 {overdueDays} 天</span>
+          </EntryButton>)}
+        </div>}
         {!!undated.length && <div className="surface-panel grid gap-1" aria-label="无截止日期的待办">
           <h3 className="text-sm font-semibold">无截止日期的待办</h3>
           {undated.map(entry => <EntryButton key={entry.id} entry={entry} tint={tints.get(entry.category)} open={open} />)}

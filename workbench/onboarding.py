@@ -604,6 +604,8 @@ def _save_wechat_filters(body, cli_path, schedule):
         for decision in decisions:
             if not isinstance(decision, dict) or not isinstance(decision.get("id"), str):
                 raise ValueError("请选择微信会话和采集状态。")
+            if decision.get("action") not in ("collect", "archive_only", "exclude"):
+                raise ValueError("请选择微信会话和采集状态。")
             override = wechat_session_rules({decision["id"]: decision.get("action")})
             if not override:
                 raise ValueError("请选择微信会话和采集状态。")

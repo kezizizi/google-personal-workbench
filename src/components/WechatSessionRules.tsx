@@ -33,7 +33,6 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
   const action = useAction();
   const filters = setup?.wechat_filters;
   const [rows, setRows] = useState<WechatSessionRow[]>();
-  const [counts, setCounts] = useState<Record<string, number>>({});
   const [rules, setRules] = useState<WechatRule[]>(filters?.rules ?? []);
   const [sessionRules, setSessionRules] = useState<Record<string, string>>(filters?.session_rules ?? {});
   const [rulesOpen, setRulesOpen] = useState(false);
@@ -72,7 +71,6 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
   async function reload() {
     const result = await api.wechatSessions(AbortSignal.timeout(20000));
     setRows(result.sessions);
-    setCounts(result.counts);
     return result.sessions;
   }
 
@@ -93,6 +91,14 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
     void save({ session_rules: next });
   };
 
+  const setSessionPending = (row: WechatSessionRow) => {
+    const next = { ...sessionRules, [row.id]: "pending" };
+    setSessionRules(next);
+    setRows(current => (current ?? []).map(item => item.id === row.id
+      ? { ...item, action: "archive_only", reason: "已从规则移除，待确认", source: "pending" } : item));
+    void save({ session_rules: next });
+  };
+
   const visible = (rows ?? []).filter(row => {
     if (tab !== "all" && row.action !== tab) return false;
     const needle = query.trim().toLowerCase();
@@ -100,6 +106,11 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
   });
   const collected = rows?.filter(row => row.action === "collect") ?? [];
   const collectedGroups = collected.filter(row => row.kind === "group").length;
+  const counts = {
+    collect: collected.length,
+    archive_only: rows?.filter(row => row.action === "archive_only").length ?? 0,
+    exclude: rows?.filter(row => row.action === "exclude").length ?? 0,
+  };
 
   const updateRule = (index: number, patch: Partial<WechatRule>) => {
     const next = rules.map((rule, position) => position === index ? { ...rule, ...patch } : rule);
@@ -184,13 +195,15 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
     </div>}
 
     {rows && <>
-      <div className="flex flex-wrap gap-1.5">
-        {([["all", `全部 ${rows.length}`], ["collect", `采集 ${counts.collect ?? 0}`],
-          ["archive_only", `仅归档 ${counts.archive_only ?? 0}`], ["exclude", `不采集 ${counts.exclude ?? 0}`]] as const)
-          .map(([value, label]) => <Button key={value} size="sm" variant={tab === value ? "primary" : "ghost"}
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="按状态筛选会话">
+        {([["all", `全部 ${rows.length}`], ["collect", `采集 ${counts.collect}`],
+          ["archive_only", `仅归档 ${counts.archive_only}`], ["exclude", `不采集 ${counts.exclude}`]] as const)
+          .map(([value, label]) => <Button key={value} size="sm" variant="ghost" aria-pressed={tab === value}
+            className={tab === value ? "bg-fill font-semibold" : "text-ink-muted"}
             onClick={() => setTab(value as Filter)}>{label}</Button>)}
       </div>
       <Field label="搜索会话"><Input value={query} onChange={event => setQuery(event.target.value)} placeholder="按名称或 ID 搜索" /></Field>
+      <p className="text-xs text-ink-muted">点「移除」会从当前规则的命中里排除该会话，改为「待确认」，不影响同组其他会话。</p>
       <div className="grid max-h-72 gap-1 overflow-auto">
         {!visible.length && <p className="text-xs text-ink-secondary">没有符合条件的会话。</p>}
         {visible.map(row => <div key={row.id} className="grid items-center gap-2 rounded-md bg-card px-2 py-1.5 sm:grid-cols-[auto_1fr_auto]">
@@ -199,10 +212,15 @@ export function WechatSessionRules({ setup, refresh }: { setup?: Setup; refresh:
             <div className="truncate text-sm" title={row.id}>{row.name}</div>
             <div className="truncate text-xs text-ink-secondary">{row.reason}</div>
           </div>
-          <Select aria-label={`${row.name}的采集状态`} value={row.action}
-            disabled={action.busy} onChange={event => setSessionAction(row, event.target.value)}>
-            {ACTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </Select>
+          <div className="flex items-center gap-1">
+            <Select aria-label={`${row.name}的采集状态`} value={row.action}
+              disabled={action.busy} onChange={event => setSessionAction(row, event.target.value)}>
+              {ACTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </Select>
+            {row.source !== "pending" && <Button size="sm" variant="ghost" aria-label={`移除 ${row.name}`}
+              title="从这条规则的命中里排除，改为「待确认」" disabled={action.busy}
+              onClick={() => setSessionPending(row)}>移除</Button>}
+          </div>
         </div>)}
       </div>
     </>}

@@ -146,7 +146,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
           {scheduleEntries.length > 0 && <span className="text-xs text-muted-foreground">未关联行动卡的日程，点击可在日历中查看</span>}
         </div>
         {!scheduleEntries.length && <p className="text-sm text-muted-foreground">暂无近期日程事务。</p>}
-        <div className="grid gap-4 sm:grid-cols-2">{scheduleEntries.map(entry => {
+        {!!scheduleEntries.length && <div role="region" aria-label="近期日程事务列表" className="grid max-h-scroll gap-4 overflow-auto pr-1 sm:grid-cols-2">{scheduleEntries.map(entry => {
           const catIdx = overview.categories.findIndex(item => item.id === entry.category);
           const cat = catIdx >= 0 ? overview.categories[catIdx] : undefined;
           const whenLabel = entry.when ? dateRangeLabel(entry.when, entry.end, overview.time_zone) : "无截止日期";
@@ -163,7 +163,7 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
               <Button variant="secondary" size="sm" onClick={() => openEntry?.(entry.id)}>查看日程 <ArrowRight className="size-3" /></Button>
             </div>
           </article>;
-        })}</div>
+        })}</div>}
       </section>
     </>}
     <section className="flow-section">

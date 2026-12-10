@@ -125,12 +125,12 @@ def _items_of(store: Store, item_type: str, state: str) -> List[Dict[str, Any]]:
         return _learning_review_items(store, state)
     if item_type == "suggestion":
         return _suggestion_items(store, state)
-    if item_type == "collection_scope" and state == "pending":
-        return _scope_items()
+    if item_type == "collection_scope":
+        return _scope_items(state)
     return []
 
 
-def _scope_items() -> List[Dict[str, Any]]:
+def _scope_items(state: str = "pending") -> List[Dict[str, Any]]:
     directory = resolve_wechat_child(WECHAT_DIR, WECHAT_ARCHIVE_ONLY_DIR)
     try:
         sessions = wechat_rules.pending_archive_sessions(directory)
@@ -142,6 +142,10 @@ def _scope_items() -> List[Dict[str, Any]]:
     rows = wechat_rules.summarize(sessions.values(), rules=preferences["rules"],
                                   session_rules=preferences["session_rules"],
                                   fixed_names=preferences["sessions"] if not preferences["dynamic_only"] else ())
+    if state == "handled":
+        return [{"type": "collection_scope", "id": row["id"], "state": "handled", "title": row["name"],
+                 "source": "微信", "kind": row["kind"], "action": row["action"], "reason": row["reason"]}
+                for row in reversed(rows["rows"]) if row["source"] != "pending"]
     return [{"type": "collection_scope", "id": row["id"], "state": "pending", "title": row["name"],
              "source": "微信", "kind": row["kind"]} for row in reversed(rows["rows"]) if row["source"] == "pending"]
 

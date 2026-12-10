@@ -11,12 +11,13 @@ export const SCOPE_COLUMNS: { value: ScopeColumn; label: string; hint: string }[
 
 type Props = {
   rows: ScopeRow[];
-  placement: Record<string, ScopeColumn>;
+  placement: Record<string, ScopeColumn | "pending">;
   onMove: (ids: string[], column: ScopeColumn) => void;
+  onRemove?: (id: string) => void;
 };
 
 /** 三列看板：会话平铺，不分类别。只靠拖动改变归属；勾选多个后拖动其中一个即可一起移动。 */
-export function ScopeBoard({ rows, placement, onMove }: Props) {
+export function ScopeBoard({ rows, placement, onMove, onRemove }: Props) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [over, setOver] = useState<ScopeColumn>();
@@ -78,7 +79,12 @@ export function ScopeBoard({ rows, placement, onMove }: Props) {
             className="grid cursor-grab gap-0.5 rounded-md border border-hairline bg-card px-2.5 py-1.5 active:cursor-grabbing">
             <div className="flex items-center justify-between gap-2">
               <Checkbox checked={selected.has(row.id)} onChange={on => toggle(row.id, on)} label={row.name} />
-              <Badge tone="neutral" className="shrink-0">{row.kind === "group" ? "群聊" : "私聊"}</Badge>
+              <div className="flex shrink-0 items-center gap-1">
+                <Badge tone="neutral">{row.kind === "group" ? "群聊" : "私聊"}</Badge>
+                {onRemove && <Button size="sm" variant="ghost" className="min-h-0 h-auto px-1.5 py-0.5 text-xs text-ink-muted"
+                  aria-label={`移除 ${row.name}`} title="从这条规则的命中里排除，改为「待确认」"
+                  onClick={() => onRemove(row.id)}>移除</Button>}
+              </div>
             </div>
             <p className="truncate pl-6 text-xs text-ink-secondary" title={`${row.reason} · 最近活跃 ${row.last_active}${row.message_count == null ? "" : ` · ${row.message_count} 条`}`}>
               {row.reason}<span className="text-ink-muted tabular-nums"> · {row.last_active.slice(5)}{row.message_count == null ? "" : ` · ${row.message_count} 条`}</span></p>

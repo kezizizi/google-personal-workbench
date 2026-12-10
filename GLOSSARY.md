@@ -70,7 +70,7 @@ One mention of a Matter in one conversation, with its evidence lines and the use
 _Avoid_: Proposal, snippet
 
 **Collection Scope** (采集范围):
-The rules deciding which WeChat conversations are collected and analysed, archived only, or ignored. A user sets them with the Scope Board, or edits the individual rules under "Advanced rules". The Built-in Assistant inspects configured rules read-only via `read_wechat_scope`, without exposing session IDs or per-ID session names.
+The rules deciding which WeChat conversations are collected and analysed, archived only, or ignored. A user sets them with the Scope Board, or edits the individual rules under "Advanced rules". A single conversation can also be removed (`pending` per-session override) to exclude it from a matching rule without affecting sibling conversations. The Built-in Assistant inspects configured rules read-only via `read_wechat_scope`, without exposing session IDs or per-ID session names.
 _Avoid_: Blacklist, filters
 
 **Scope Board** (采集范围看板):
@@ -84,7 +84,7 @@ The read-only listing of conversations active in the last 30 days (at most 300) 
 An optional suggestion below the Scope Board: a keyword pattern with the conversations it matches. A pattern that matches any conversation placed in "collect and analyse" is never offered. Accepting it moves its matches to "不采集" and stores one keyword rule so future similar conversations are blocked.
 
 **New Conversation Review** (新会话待确认):
-An Inbox item for an archived conversation that Collection Scope does not cover. Nothing in it is analysed until the user decides. Confirming it as "collect and analyse" (by Inbox confirmation, a rule, or a conversation override) also triggers a Backfill of the messages already saved; other choices never analyse them.
+An Inbox item for an archived conversation that Collection Scope does not cover. Nothing in it is analysed until the user decides; once decided, it moves to the Inbox Handled tab with the chosen result. Confirming it as "collect and analyse" (by Inbox confirmation, a rule, or a conversation override) also triggers a Backfill of the messages already saved; other choices never analyse them.
 
 **Backfill** (补分析):
 The one-time analysis, as a single batch, of messages from the last 30 days that were saved in the protected archive before their conversation was confirmed as "collect and analyse". Each message is analysed at most once; failures keep everything and can be retried. Candidates carry the source "新会话确认后补分析".
