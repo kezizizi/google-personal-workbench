@@ -48,11 +48,12 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [receipt, setReceipt] = useState(message || "");
-  const load = useAction();
+  const [loadError, setLoadError] = useState("");
   const action = useAction();
 
   const reload = useCallback(async (signal?: AbortSignal) => {
     const response = await api.inbox(state, type, signal);
+    if (signal?.aborted) return;
     setTypes(response.types);
     setItems(response.items);
     setSelected(current => current.filter(id => response.items.some(item => item.id === id)));
@@ -60,7 +61,10 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
 
   useEffect(() => {
     const controller = new AbortController();
-    void load.run(() => reload(controller.signal));
+    setLoadError("");
+    void reload(controller.signal).catch(error => {
+      if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "无法读取收件箱");
+    });
     return () => controller.abort();
   }, [reload]);
   useEffect(() => { if (message) setReceipt(message); }, [message]);
@@ -151,9 +155,9 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
       </>}
     </div>}
     {receipt && <Notice>{receipt}</Notice>}
-    {(load.error || action.error) && <Notice error>{load.error || action.error}</Notice>}
+    {(loadError || action.error) && <Notice error>{loadError || action.error}</Notice>}
     {items && !items.length && <Notice>{state === "pending" ? "收件箱里没有待处理的条目。" : "暂无处理记录。"}</Notice>}
-    {!items && !load.error && <Notice>正在读取收件箱…</Notice>}
+    {!items && !loadError && <Notice>正在读取收件箱…</Notice>}
     {items?.map(item => <article key={`${item.type}:${item.id}`} aria-label={item.title || "未命名条目"} className="grid gap-2 rounded-md border border-hairline bg-secondary/55 p-3">
       {item.type === "proposal" ? <ProposalCard proposal={item.proposal as AssistantProposal} busy={action.busy} error={errors[item.id]}
         apply={args => void answerProposal("apply", item, args)} dismiss={() => void answerProposal("dismiss", item)} />
