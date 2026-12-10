@@ -68,6 +68,15 @@ def _propose_collection_scope(ctx: ToolContext, args: Dict[str, Any]):
                     f"更新 {len(rules)} 条微信采集规则", reason)
 
 
+def _scan_wechat_sessions(ctx: ToolContext, args: Dict[str, Any]):
+    """只读扫描：对话里只返回会话数量。名称要等用户在设置里看过披露并同意后，才由那个流程发给模型（ADR-0044）。"""
+    import wechat_scope_board
+    try:
+        return wechat_scope_board.scan_summary()
+    except wechat_scope_board.ScopeError as exc:
+        raise ToolError("scan_failed", str(exc), exc.status) from exc
+
+
 def _find_card(ref: str, ctx: ToolContext) -> Optional[Dict[str, Any]]:
     """卡片引用：编号、current（当前打开的卡片）或卡片名称（唯一匹配）。找不到或有歧义就报错，不猜。"""
     ref = (ref or "").strip()
@@ -550,6 +559,12 @@ register(Tool(
         "action": {"type": "string", "enum": list(wechat_rules.ACTIONS)},
     }, ("match", "scope", "action"))}, "reason": _PROPOSE_REASON}, ("rules",)),
     (SCOPE_ASSISTANT,), _propose_collection_scope, writes=True))
+
+register(Tool(
+    "scan_wechat_sessions",
+    "只读扫描近 30 天活跃的微信会话（上限 300 个），只统计数量，不读取任何聊天内容，也不会把会话名放进对话。"
+    "用户想让你帮忙设置采集范围时先调用它，再请用户打开「设置 → 微信采集」点「让助手帮我设置」，由那个流程披露并取得同意。",
+    object_schema({}), (SCOPE_ASSISTANT,), _scan_wechat_sessions))
 
 register(Tool(
     "create_entry",

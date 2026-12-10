@@ -84,7 +84,7 @@ class ApiRoutes(unittest.TestCase):
             "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh", "/api/identity-profile",
             "/api/migration/legacy", "/api/tools/call", "/api/dispatch/orca/end", "/api/dispatch/orca/answer", "/api/runs",
             "/api/llm/chat", "/api/wechat/analyze/start", "/api/wechat/analyze/cancel",
- "/api/wechat/backfill", "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals",
+ "/api/wechat/backfill", "/api/wechat/scope", "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals",
             "/api/inbox/preferences", "/api/inbox/suggestions", "/api/learning-suggestions", "/api/dispatch-preferences",
             "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
             *STORE_WRITES,
@@ -94,7 +94,7 @@ class ApiRoutes(unittest.TestCase):
             "/api/attachments/link-local", "/api/projects/upsert", "/api/local-schedules/upsert",
             "/api/schedules/create", "/api/categories/upsert", "/api/tasks/complete",
             "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals", "/api/inbox/preferences", "/api/inbox/suggestions", "/api/learning-suggestions", "/api/dispatch-preferences",
-            "/api/tools/call", "/api/dispatch/orca/end", "/api/dispatch/orca/answer",
+            "/api/tools/call", "/api/dispatch/orca/end", "/api/dispatch/orca/answer", "/api/wechat/scope",
             *STORE_WRITES,
         }
         routes = server.POST_ROUTES

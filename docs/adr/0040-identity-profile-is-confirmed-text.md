@@ -2,6 +2,8 @@
 status: accepted
 ---
 
+> Revised by [ADR 0044](0044-assistant-guided-scope-board.md): conversation names may inform a draft after the user consents to sending them; the saved text must still not be a conversation list.
+
 # 40. The Identity Profile is one confirmed text
 
 ADR 0033 required users to organize their identity into fields and offered an unconfirmed migration draft. New installations can start with an empty editor. A short description also keeps the recurring WeChat analysis context focused on the user's identity.
