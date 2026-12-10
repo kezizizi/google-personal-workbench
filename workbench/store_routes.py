@@ -9,6 +9,8 @@
 写：POST /api/store/<collection>，请求体
     {"op": "create"|"update"|"delete", "id": …, "card_id": …,
      "expected_revision": n, "fields": {…}, "actor": {"kind", "name", "dispatch_id", "candidate_id", "source"}}
+    日程集合另有 op=create_card（#80）：把日程设为行动卡（建卡、关联、保存 fields 里的未保存修改，一个事务），
+    不带 card_id；item 是关联后的日程。
     成功 200 {"ok", "item", "activity"}；revision 不符 409 code=revision_conflict 并带 current。
 """
 
@@ -72,6 +74,12 @@ def _read(store: Store, collection: str, query: Dict[str, Any]) -> Dict[str, Any
 
 def _write(store: Store, collection: str, body: Dict[str, Any]):
     op = body.get("op")
+    if op == "create_card" and collection == "calendar-entries":
+        record_id = body.get("id")
+        if not isinstance(record_id, str) or not record_id.strip():
+            raise InvalidInput("缺少记录 id")
+        return store.create_card_from_entry(record_id, body.get("fields"), body.get("expected_revision"),
+                                            Actor.from_payload(body.get("actor")))
     if op not in {"create", "update", "delete"}:
         raise InvalidInput("op 必须是 create、update 或 delete")
     actor = Actor.from_payload(body.get("actor"))

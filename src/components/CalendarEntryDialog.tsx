@@ -7,7 +7,7 @@ import { Notice } from "./shared";
 
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
-export function CalendarEntryDialog({ entry, occurrence, initial, day, categories, cards, zone, openCard, close, changed }: {
+export function CalendarEntryDialog({ entry, occurrence, initial, day, categories, cards, zone, openCard, close, changed, linked }: {
   entry?: CalendarEntry;
   occurrence?: CalendarEntry;
   initial?: { start: string; end: string };
@@ -18,6 +18,7 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
   openCard?: (id: string) => void;
   close: () => void;
   changed: () => void;
+  linked?: () => void;
 }) {
   const startLocal = scheduleDateTime(entry?.start_at, zone);
   const endLocal = scheduleDateTime(entry?.end_at, zone);
@@ -41,6 +42,10 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // 设为行动卡后对话框不关闭：用返回的日程版本继续编辑，下拉框里补上新卡。
+  const [revision, setRevision] = useState(entry?.revision ?? 0);
+  const [linkedId, setLinkedId] = useState(entry?.card_id ?? ""); // 已保存的关联
+  const [created, setCreated] = useState<{ id: string; name: string }>();
   const occurrenceDay = occurrence?.occurrence_date;
   const occurrenceDone = occurrenceDay && entry?.completed_occurrence_dates?.includes(occurrenceDay);
   const recurring = frequency !== "none";
@@ -63,19 +68,18 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
     }
   }
 
-  function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function buildFields(withCard: boolean) {
     const date = (value: string) => allDay ? value.slice(0, 10) : value;
     const startAt = date(start);
     const endAt = end && (allDay ? shiftDate(end.slice(0, 10), 1) : end);
     if (kind === "event" && end && date(end) < startAt) {
       setError("结束时间不能早于开始时间。");
-      return;
+      return null;
     }
     const dueAt = due && (dueTime ? `${due}T${dueTime}` : due);
     if (frequency === "weekly" && !weekdays.length) {
       setError("请至少选择一个重复星期。");
-      return;
+      return null;
     }
     const ending = until ? { until } : {};
     let recurrence: Recurrence | null = null;
@@ -86,7 +90,7 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
       kind,
       title: title.trim(),
       ...(category !== entry?.category ? { category } : {}),
-      ...(cardId !== (entry?.card_id ?? "") || entry?.card_deleted ? { card_id: cardId } : {}),
+      ...(withCard && (cardId !== linkedId || (entry?.card_deleted && !created)) ? { card_id: cardId } : {}),
       notes,
       ...(recurrence || entry?.recurrence ? { recurrence } : {}),
       ...(kind === "event" ? {
@@ -98,7 +102,42 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
         ...(!recurring ? { status: done ? "done" as const : "open" as const } : {}),
       }),
     };
-    void write(entry ? { op: "update", id: entry.id, expected_revision: entry.revision, fields } : { op: "create", fields });
+    return fields;
+  }
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = buildFields(true);
+    if (fields) void write(entry ? { op: "update", id: entry.id, expected_revision: revision, fields } : { op: "create", fields });
+  }
+
+  // 以表单当前内容为准：未保存的修改和日程一起保存，再建卡并关联，后端一个事务完成。
+  async function makeCard() {
+    if (busy || !entry) return;
+    const fields = buildFields(false);
+    if (!fields) return;
+    setBusy(true);
+    setError("");
+    try {
+      const { item } = await api.writeCalendarEntry({ op: "create_card", id: entry.id, expected_revision: revision, fields });
+      if (item?.card_id) {
+        setRevision(item.revision);
+        setLinkedId(item.card_id);
+        setCardId(item.card_id);
+        setCreated({ id: item.card_id, name: item.title });
+        linked?.();
+      } else {
+        setError("创建行动卡失败，请稍后重试。");
+      }
+    } catch (reason) {
+      if (reason instanceof ApiError && (reason.status === 409 || reason.status === 404)) {
+        setError("日程已在别处修改或删除，请关闭后重新打开。");
+      } else {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    } finally {
+      setBusy(false);
+    }
   }
 
   function toggleAllDay(value: boolean) {
@@ -112,7 +151,7 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
     {error && <Notice error>{error}</Notice>}
     <div className="mt-4 flex justify-end gap-2">
       <Button variant="secondary" disabled={busy} onClick={() => { setError(""); setConfirmDelete(false); }}>返回</Button>
-      <Button disabled={busy} onClick={() => void write({ op: "delete", id: entry.id, expected_revision: entry.revision })}>
+      <Button disabled={busy} onClick={() => void write({ op: "delete", id: entry.id, expected_revision: revision })}>
         {busy ? "正在删除…" : "确认删除"}
       </Button>
     </div>
@@ -123,7 +162,7 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
       {entry?.recurrence && <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-ink-secondary">{occurrenceDay ? `本次发生于 ${occurrenceDay}，保存将更新整个系列。` : "保存将更新整个重复系列。"}</p>
         {entry.kind === "todo" && occurrenceDay && <Button type="button" variant="secondary" disabled={busy}
-          onClick={() => void write({ op: "update", id: entry.id, expected_revision: entry.revision,
+          onClick={() => void write({ op: "update", id: entry.id, expected_revision: revision,
             fields: { occurrence_completion: { date: occurrenceDay, done: !occurrenceDone } } })}>
           {occurrenceDone ? "撤销本次完成" : "完成本次"}
         </Button>}
@@ -176,7 +215,10 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
         <div className="grid min-w-0 gap-1">
           <div className="flex items-center justify-between gap-2">
             <span>关联行动卡</span>
-            {cardId && cards?.some(item => item.id === cardId) && openCard && (
+            {!cardId && !linkedId && <Button type="button" variant="secondary" size="sm" disabled={busy || !entry || !title.trim()} onClick={() => void makeCard()}>
+              设为行动卡
+            </Button>}
+            {cardId && (created?.id === cardId || cards?.some(item => item.id === cardId)) && openCard && (
               <Button type="button" variant="ghost" size="sm" className="h-auto px-1.5 py-0.5 text-xs text-primary"
                 onClick={() => { close(); openCard(cardId); }}>
                 查看行动卡
@@ -187,9 +229,12 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
             <option value="">不关联</option>
             {(cards || []).filter(item => (item.status !== "archived" && item.status !== "deprecated") || item.id === cardId)
               .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            {cardId && !cards?.some(item => item.id === cardId) && <option value={cardId}>原行动卡已删除</option>}
+            {created && !cards?.some(item => item.id === created.id) && <option value={created.id}>{created.name}</option>}
+            {cardId && created?.id !== cardId && !cards?.some(item => item.id === cardId) && <option value={cardId}>原行动卡已删除</option>}
           </Select>
-          {entry?.card_deleted && !cardId && <Notice>原关联的行动卡已删除，此日程已失去关联。</Notice>}
+          {created?.id === cardId && <Notice>已创建并关联行动卡</Notice>}
+          {!entry && <p className="text-xs text-ink-secondary">先保存日程，才能设为行动卡。</p>}
+          {entry?.card_deleted && !created && !cardId && <Notice>原关联的行动卡已删除，此日程已失去关联。</Notice>}
         </div>
       </fieldset>
       {error && <Notice error>{error}</Notice>}

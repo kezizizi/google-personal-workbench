@@ -77,6 +77,10 @@ An Inbox item for an archived conversation that Collection Scope does not cover.
 A reviewable proposal in the Inbox to create a Calendar Entry, create an Action Card, or append progress to an existing Action Card. Nothing is applied until the user confirms it, and it may carry attachments (local file paths) that travel with it.
 _Avoid_: Schedule Source, pending schedule, accepted candidate
 
+**Entry Promotion** (设为行动卡):
+The user's own click, in the Calendar Entry dialog, that turns a saved Calendar Entry with no linked card into a new Action Card and links the entry to it. One Store transaction (`Store.create_card_from_entry`, `op=create_card` on `POST /api/store/calendar-entries`): it first saves any unsaved form edits to the entry, then creates the card (name = title, category = entry category, background = time, location and notes, goal left empty), links the entry, and appends Card Activity for both records; if any part fails nothing is kept. A repeating entry gets one card for the whole series. It takes effect directly and never goes through a proposal or the Inbox.
+_Avoid_: Convert, upgrade, promote to board
+
 **Verification Item** (待核验):
 An Inbox item holding progress, completion or a blocker that a dispatched assistant reported through the write-back channel (MCP or `/api/projects/upsert`). It names the card, the assistant, the Dispatch and source session, and the proposed change. The card is not touched until the user confirms: confirming applies the change in one Store transaction and appends Card Activity attributed to the assistant (noting the user confirmed it); returning leaves the card unchanged and records a reason the assistant can read.
 _Avoid_: Agent write-back, pending progress
