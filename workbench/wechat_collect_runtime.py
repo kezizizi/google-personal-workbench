@@ -39,7 +39,7 @@ STAGES = {
 RUN_TIMEOUT_SECONDS = 1800
 TRIGGERS = {"manual", "scheduled", "cli"}
 TERMINAL = {"success", "partial", "failed", "interrupted"}
-UNITS = {"sessions", "chunks", "items"}
+UNITS = {"sessions", "batches", "items"}
 INTERRUPTED = "Collection ended before recording a result"
 _CURRENT = ContextVar("wechat_collection", default=None)
 _ACTIVE_RUN_IDS: set[str] = set()

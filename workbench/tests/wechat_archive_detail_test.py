@@ -5,7 +5,7 @@
 1. 归档明细带出实际窗口、消息数、会话分布（原来界面只有一个笼统的
    「微信消息归档」+ 修改时间，用户认不出自己说的是哪一份）
 2. 没有同目录 json 的老归档，退回到 markdown 抬头里的窗口与条数
-3. 明细同时带出这一轮分析跑到哪一段（分片数、未分析片数、输入是否被截断）
+3. 明细同时带出这一轮分析跑到哪一段（批数、输入字数）
    和自动落地逐条结果（新建 / 更新 / 跳过 / 失败）
 4. 只能查本机归档目录里的 *_wechat_raw.md，别处一律拒绝
 5. 近期归档列表也带上窗口与落地计数
@@ -89,10 +89,8 @@ class WechatArchiveDetailTests(unittest.TestCase):
         document = {
             "ok": True, "status": "partial", "run_id": ARCHIVE, "md_path": str(md),
             "model_used": "fixture-model", "generated_at": "2030-01-06 09:05:00",
-            "chunks": {"total": 23, "succeeded": 9, "failed": 14},
-            "unprocessed_chunks": 8, "incomplete_reason": "model_unavailable",
-            "input_chars": 43826, "analyzed_chars": 24000, "truncated": True,
-            "chunk_failures": [{"chunk": 2, "reason": "连接主力模型超时", "kind": "timeout"}],
+            "batches": {"total": 3, "succeeded": 3},
+            "input_chars": 43826, "analyzed_chars": 43826, "truncated": False,
             "proposals": [{"mode": "create", "kind": "task", "summary": "交学年材料",
                            "container_name": "工作", "due_at": "2030-01-08", "start_at": "",
                            "goal": "把学年材料交到学工办", "background": "来自班群",
@@ -138,11 +136,9 @@ class WechatArchiveDetailTests(unittest.TestCase):
         analysis = body["analysis"]
         self.assertEqual(analysis["status"], "partial")
         self.assertEqual(analysis["model_used"], "fixture-model")
-        self.assertEqual(analysis["chunks"], {"total": 23, "succeeded": 9, "failed": 14})
-        self.assertEqual(analysis["unprocessed_chunks"], 8)
-        self.assertEqual(analysis["incomplete_reason"], "model_unavailable")
-        self.assertTrue(analysis["truncated"])
-        self.assertEqual((analysis["input_chars"], analysis["analyzed_chars"]), (43826, 24000))
+        self.assertEqual(analysis["batches"], {"total": 3, "succeeded": 3})
+        self.assertFalse(analysis["truncated"])
+        self.assertEqual((analysis["input_chars"], analysis["analyzed_chars"]), (43826, 43826))
         self.assertEqual([row["summary"] for row in analysis["proposals"]], ["交学年材料"])
         self.assertEqual(analysis["proposals"][0]["goal"], "把学年材料交到学工办")
         self.assertNotIn("landed", body)

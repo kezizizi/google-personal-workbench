@@ -33,17 +33,11 @@ from config import TEST_MODE
 from storage import normalize_name
 from store import Store
 import collect_deadline
-from collect_deadline import (
-    CollectionTimeout,
-    call_transport,
-    checkpoint,
-    remaining,
-)
+from collect_deadline import call_transport, checkpoint
 from wechat_diagnostics import redact_error
 import wechat_collect_runtime as collect_runtime
 from llm_protocol import (
     ModelReply,
-    NO_REASONING_FIELD,
     claude_payload,
     claude_reply,
     gemini_payload,
@@ -51,7 +45,6 @@ from llm_protocol import (
     openai_payload,
     openai_reply,
     provider_error,
-    rejects_request_field,
     tool_rejection,
     tools_rejected,
 )
@@ -61,15 +54,8 @@ from dispatch_prompt import (
     prefilter_skills,
 )
 import workbench_runtime
-
-
-_TIMEOUT_HINTS = ("超时", "timeout", "timed out")
-
-
-def failure_kind(reason: Any) -> str:
-    """把失败原因归成 timeout / other，供分析状态与界面区分展示。"""
-    text = str(reason or "").lower()
-    return "timeout" if any(hint in text for hint in _TIMEOUT_HINTS) else "other"
+import analysis_stream
+from analysis_stream import AnalysisFailure
 
 
 def _get_env_or_hkcu(var_names: Tuple[str, ...]) -> Optional[str]:
@@ -281,8 +267,7 @@ def call_coding_plan_api(prompt_text: str, api_key: str, timeout: int = 65) -> T
     return ok, text
 
 
-def call_openai_compatible(prompt, base_url, model, api_key, timeout, *, messages=None, tools=None,
-                           no_reasoning=False):
+def call_openai_compatible(prompt, base_url, model, api_key, timeout, *, messages=None, tools=None):
     try:
         base = urllib.parse.urlsplit(base_url)
         _ = base.port
@@ -295,7 +280,7 @@ def call_openai_compatible(prompt, base_url, model, api_key, timeout, *, message
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
-    payload = openai_payload(model, prompt, messages, tools, no_reasoning=no_reasoning)
+    payload = openai_payload(model, prompt, messages, tools)
     endpoint = base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         endpoint += "/chat/completions"
@@ -317,14 +302,6 @@ def _call_chat_endpoint(endpoint, headers, payload, timeout, label, parse_reply)
         reply = parse_reply(json.loads(_read_model_body(opener.open, request, timeout)))
     except urllib.error.HTTPError as exc:
         body = _read_model_error(exc, 4096, status_only=timeout is None)
-        field = NO_REASONING_FIELD
-        if payload.get(field) and rejects_request_field(body, field):
-            # 有些兼容接口不认这个可选开关。为它丢掉整轮分析不值得：
-            # 去掉这一项重试一次，慢一点也比失败好。
-            LOGGER.info("Model endpoint rejected %s; retrying without it.", field)
-            return _call_chat_endpoint(endpoint, headers,
-                                       {key: value for key, value in payload.items() if key != field},
-                                       timeout, label, parse_reply)
         error = provider_error(exc.code, body)
         if payload.get("tools") and not error.error_kind and tools_rejected(exc.code, body):
             return False, tool_rejection(), ""
@@ -372,7 +349,6 @@ def call_llm_with_meta(
     messages=None,
     tools=None,
     single_attempt=False,
-    no_reasoning=False,
     source=None,
     callback=None,
 ) -> Tuple[bool, str, str]:
@@ -385,8 +361,6 @@ def call_llm_with_meta(
         options["messages"] = messages
     if tools:
         options["tools"] = tools
-    if no_reasoning:
-        options["no_reasoning"] = True
     try:
         from model_sources import selected, subscription_reply
         from onboarding import settings
@@ -461,140 +435,155 @@ def call_gemini_cli(prompt_text: str, timeout: int = 90) -> Tuple[bool, str]:
     return ok, text
 
 
-# --- 候选卡分析：分片 / 重试 / 合并 ---------------------------------------
-# 一轮采集记录可能有好几万字，一次性塞进一个请求会把主力模型拖到超时。
-# 这里按消息边界切片，逐片分析，最后合并去重。
-ANALYSIS_INPUT_CHAR_CAP = 100000     # 单轮分析的输入上限（分片本身已经限长，这里只防极端大包）
-ANALYSIS_CHUNK_MAX_CHARS = 3000      # 单片正文字符上限
-ANALYSIS_CHUNK_MAX_MESSAGES = 20     # 单片消息条数上限
-ANALYSIS_CHUNK_MAX_ATTEMPTS = 3      # 单片最多尝试几次（含第一次）
-ANALYSIS_RETRY_BASE_SECONDS = 0.4    # 重试退避基数：0.4s、0.8s
-# 时间预算按分片数给：单片 3 次尝试的上限约 195 秒，这里给 120 秒，
-# 让「分片多但模型正常」的归档能跑完，同时在模型变慢时逐片收紧。
-ANALYSIS_BASE_SECONDS = 120
-ANALYSIS_SECONDS_PER_CHUNK = 120
-# 连续多少个分片都只剩「传输超时」时，认定模型当前不可用，收手并把
-# 已完成的分片交出去。继续逐片重试只是把等待时间乘上剩余分片数。
-ANALYSIS_TIMEOUT_STREAK = 3
+# --- 候选卡分析：整批读取、分批、失败即停（ADR-0032）-----------------------
+# 一轮归档按会话分组，整份一次发给模型；装不下时按完整会话分批，单个会话本身
+# 超限才在消息边界切开。没有单次请求时限，也没有重试：失败就带着原因停下。
+ANALYSIS_IDLE_SECONDS = analysis_stream.DEFAULT_IDLE_SECONDS
+ANALYSIS_CLAUDE_MAX_OUTPUT = 16000          # Claude 必须显式给输出上限；整批回答不能被默认的 4096 截断
+ANALYSIS_PROMPT_OVERHEAD_TOKENS = 6000      # 规则、已有卡片与日程占用
+ANALYSIS_DEFAULT_CONTEXT_TOKENS = 64000     # 不认识的模型按保守值算
+ANALYSIS_LOCAL_CONTEXT_TOKENS = 16000       # 本机模型（Ollama、LM Studio）的默认上下文通常很小
+# 按模型名关键字估计上下文窗口（token）。保守取值，只用来决定一次请求装多少字。
+_CONTEXT_TOKENS = (
+    (("gemini",), 1000000),
+    (("gpt-4.1",), 1000000),
+    (("claude", "sonnet", "opus", "haiku"), 200000),
+    (("gpt-5", "gpt-4", "o3", "o4", "codex", "deepseek", "kimi", "moonshot", "qwen", "glm", "doubao"), 128000),
+)
 
 _MESSAGE_LINE_RE = re.compile(r"^(?:[-*]\s|\d+[.、]\s)")
-# 这些原因重试也没用，没必要把同一份配置错误再打三遍。
-_NON_RETRYABLE_HINTS = (
-    "认证", "密钥", "凭据", "未配置", "接口地址", "权限", "不存在", "本地模板", "额度",
-)
 
 
 def looks_like_message_line(line: str) -> bool:
     return bool(_MESSAGE_LINE_RE.match(str(line or "").strip()))
 
 
-def analysis_budget_seconds(chunks: int) -> int:
-    """一轮分片分析的执行预算：按片数给，而不是一个固定的统一上限。"""
-    return ANALYSIS_BASE_SECONDS + ANALYSIS_SECONDS_PER_CHUNK * max(0, int(chunks))
+def model_context_tokens(model_name: str) -> int:
+    name = str(model_name or "").lower()
+    if name.startswith(("ollama:", "lm studio:")):
+        return ANALYSIS_LOCAL_CONTEXT_TOKENS
+    for keys, tokens in _CONTEXT_TOKENS:
+        if any(key in name for key in keys):
+            return tokens
+    return ANALYSIS_DEFAULT_CONTEXT_TOKENS
 
 
-def analysis_input(source_text: str, *, manual: bool = False) -> Tuple[str, bool]:
-    """分析实际交给模型的那段正文，以及它是否被输入上限截断。
+def analysis_budget_chars(model_name: str = "") -> int:
+    """一次请求最多装多少字归档：上下文窗口减去回答空间和提示词本身；按一字约一个 token 保守折算。"""
+    window = model_context_tokens(model_name)
+    return max(4000, window - min(window // 4, 16000) - ANALYSIS_PROMPT_OVERHEAD_TOKENS)
 
-    上限是给极端大包兜底的（分片本身已经限长），不再默认丢掉整段会话：
-    旧口径只留 24000 字，而归档正文是按会话排的，被切掉的恰好常常是排在最
-    前面的几个大会话。截断仍然如实上报，界面不会把「只分析了多少」说成整份。
+
+def _message_blocks(lines: List[str]) -> List[str]:
+    """把会话正文切成消息块：一条消息行连同它后面的回复、续行为一块。"""
+    blocks: List[List[str]] = []
+    for raw in lines:
+        line = raw.rstrip()
+        if not line.strip():
+            continue
+        if looks_like_message_line(line) or not blocks:
+            blocks.append([line])
+        else:
+            blocks[-1].append(line)
+    return ["\n".join(block) for block in blocks]
+
+
+def _split_conversation(heading: str, body: List[str], limit: int) -> List[str]:
+    """一个会话装不进预算时，在消息边界切成几部分；每部分带会话标题，后续部分再带上一条消息。"""
+    blocks = _message_blocks(body)
+    parts: List[str] = []
+    current: List[str] = []
+    size = 0
+    previous = ""
+    for block in blocks:
+        prefix = [heading] if heading else []
+        if len(block) + len(heading) + 2 > limit:       # 单条消息自己就超限：只能按字数硬切
+            pieces = [block[i:i + max(limit - len(heading) - 2, 1)]
+                      for i in range(0, len(block), max(limit - len(heading) - 2, 1))]
+        else:
+            pieces = [block]
+        for piece in pieces:
+            if current and size + len(piece) + 1 > limit:
+                parts.append("\n".join(current))
+                current = prefix + ([previous] if previous and len(previous) + len(piece) + len(heading) + 3 <= limit else [])
+                size = sum(len(row) + 1 for row in current)
+            if not current:
+                current = list(prefix)
+                size = sum(len(row) + 1 for row in current)
+            current.append(piece)
+            size += len(piece) + 1
+            previous = piece if looks_like_message_line(piece) else previous
+    if current:
+        parts.append("\n".join(current))
+    return parts
+
+
+def split_run_batches(source_text: str, budget_chars: int) -> List[str]:
+    """把一轮归档切成批：每批带同一个抬头，装尽量多的完整会话。
+
+    会话（`### ` 标题起到下一个标题止）不会被拆开，只有单个会话自己超过预算时才在消息
+    边界切开。手动粘贴的文本没有会话标题，当作一个会话。
     """
     text = (source_text or "").strip()
-    if manual or len(text) <= ANALYSIS_INPUT_CHAR_CAP:
-        return text, False
-    return text[-ANALYSIS_INPUT_CHAR_CAP:], True
-
-
-def split_log_chunks(source_text: str, *, manual: bool = False, prepared: bool = False) -> List[str]:
-    """把一份采集记录切成若干片，每片不超过设定的字符数与消息条数。
-
-    切点落在消息行与标题行的边界上，不把一个会话的一份通知劈成两半；
-    采集记录开头的窗口说明作为公共抬头，每片都带上，让模型知道这批消息的时间范围。
-    `prepared` 表示调用方已经做过 analysis_input，不要再做一遍。
-    """
-    text = source_text if prepared else analysis_input(source_text, manual=manual)[0]
     if not text:
         return []
     lines = text.splitlines()
-    collected = not manual and any(looks_like_message_line(line) for line in lines)
-    header_end = next((index for index, line in enumerate(lines) if line.startswith("## ")), 0) if collected else 0
-    header = "\n".join(lines[:header_end]).strip()
-
-    blocks: List[List[str]] = []
-    for raw in lines[header_end:]:
-        line = raw.rstrip()
-        if not collected or line.startswith("#") or looks_like_message_line(line):
-            blocks.append([line])
-        elif blocks and line.strip():
-            blocks[-1].append(line)
-        elif line.strip():
-            blocks.append([line])
-
-    chunks: List[str] = []
+    first = next((i for i, line in enumerate(lines) if line.startswith("### ")), None)
+    header_lines = lines[:first] if first is not None else []
+    header = "\n".join(header_lines).strip()
+    if len(header) > budget_chars // 4:
+        header = header[:budget_chars // 4]
+    sections: List[Tuple[str, List[str]]] = []
+    if first is None:
+        sections.append(("", lines))
+    else:
+        for line in lines[first:]:
+            if line.startswith("### "):
+                sections.append((line, []))
+            else:
+                sections[-1][1].append(line)
+    room = max(budget_chars - len(header) - 2, 1)
+    units: List[str] = []
+    for heading, body in sections:
+        whole = "\n".join(([heading] if heading else []) + [row.rstrip() for row in body]).strip()
+        units.extend([whole] if len(whole) <= room else _split_conversation(heading, body, room))
+    batches: List[str] = []
     current: List[str] = []
-    session = ""
-    previous_message = ""
-    chars = 0
-    messages = 0
-    parts = (
-        (line[index:index + ANALYSIS_CHUNK_MAX_CHARS], 0)
-        for block in blocks for line in block
-        for index in range(0, max(len(line), 1), ANALYSIS_CHUNK_MAX_CHARS)
-    ) if not collected else (
-        ("\n".join(block), int(looks_like_message_line(block[0]))) for block in blocks
-    )
-    for block_text, block_messages in parts:
-        if collected and block_text.startswith("### "):
-            if current and messages:
-                chunks.append("\n".join(current))
-                current, chars, messages = [], 0, 0
-            session, previous_message = block_text, ""
-        block_chars = len(block_text) + 1
-        if current and (chars + block_chars > ANALYSIS_CHUNK_MAX_CHARS
-                        or messages + block_messages > ANALYSIS_CHUNK_MAX_MESSAGES):
-            chunks.append("\n".join(current))
-            current, chars, messages = [], 0, 0
-            if session and block_messages:
-                current = [session]
-                chars = len(session) + 1
-                if previous_message and chars + len(previous_message) + 1 + block_chars <= ANALYSIS_CHUNK_MAX_CHARS:
-                    current.append(previous_message)
-                    chars += len(previous_message) + 1
-                    messages = 1
-        current.append(block_text)
-        chars += block_chars
-        messages += block_messages
-        if block_messages:
-            previous_message = block_text
+    size = 0
+    for unit in units:
+        if current and size + len(unit) + 1 > room:
+            batches.append("\n".join(current))
+            current, size = [], 0
+        current.append(unit)
+        size += len(unit) + 1
     if current:
-        chunks.append("\n".join(current))
-    return [f"{header}\n\n{chunk.strip()}" if header else chunk.strip() for chunk in chunks if chunk.strip()]
+        batches.append("\n".join(current))
+    return [f"{header}\n\n{batch}" if header else batch for batch in batches]
 
 
-def merge_chunk_proposals(proposals: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """合并各片候选：同一条候选在多片里重复出现时只留最先出现的那条。
-
-    同名事项可能发生在不同日期。合并时保留时间和来源证据不同的候选。
-    """
-    merged: List[Dict[str, Any]] = []
-    seen = {}
-    for proposal in proposals:
+def merge_batch_proposals(found: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """把后一批的候选并进已有候选：同一事项合成一条，证据合并；日期不同的同名事项分开保留。"""
+    merged = list(found)
+    for proposal in new:
         if not isinstance(proposal, dict):
             continue
         mode = proposal.get("mode") or "create"
-        target = str(proposal.get("target_project_id") or "").strip() if mode == "append" else ""
-        identity = (mode, target, proposal.get("target_source_id"), proposal.get("kind"), proposal.get("source_session"),
-                    normalize_name(proposal.get("summary")),
-                    proposal.get("due_at"), proposal.get("start_at"), proposal.get("evidence"),
-                    proposal.get("goal") if mode == "append" else "")
-        if previous := seen.get(identity):
-            previous["supporting_evidence"] = sorted(set(
-                previous.get("supporting_evidence", []) + proposal.get("supporting_evidence", [])
-            ))
+        target = str(proposal.get("target_project_id") or "") if mode == "append" else ""
+        same = next((other for other in merged
+                     if (other.get("mode") or "create") == mode
+                     and (str(other.get("target_project_id") or "") if mode == "append" else "") == target
+                     and other.get("kind") == proposal.get("kind")
+                     and normalize_name(other.get("summary")) == normalize_name(proposal.get("summary"))
+                     and all(not other.get(f) or not proposal.get(f) or other[f] == proposal[f]
+                             for f in ("due_at", "start_at"))), None)
+        if same is None:
+            merged.append(proposal)
             continue
-        seen[identity] = proposal
-        merged.append(proposal)
+        same["supporting_evidence"] = sorted({
+            line for line in (same.get("supporting_evidence", []) + proposal.get("supporting_evidence", [])
+                              + [proposal.get("evidence", "")]) if line and line != same.get("evidence")})
+        for field in ("due_at", "start_at", "end_at", "location"):
+            same[field] = same.get(field) or proposal.get(field, "")
     return merged
 
 
@@ -628,7 +617,7 @@ def _proposal_context(source_label: str) -> Dict[str, Any]:
     }
 
 
-def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) -> str:
+def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str, found=()) -> str:
     actor = context["actor"]
     now_str = context["now_str"]
     existing_cards = context["existing_cards"]
@@ -641,6 +630,10 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
         if is_manual_paste
         else f"仅提取{actor}本人需要推进、参加、提交材料或跟进的事项。"
     )
+    found_block = (
+        "前面的批次已经找到以下候选。同一事项不要重复输出；这批消息里若有它的新进展（改期、确认、补充），"
+        "输出一条 summary 与之完全相同的候选，并在 evidence 里引用这批里的原文行：" + chr(10)
+        + chr(10).join(found) + chr(10) + chr(10) if found else "")
     tail_rule = (
         '若没有明确可执行的事项，请返回 {"proposals": []}。'
         if is_manual_paste
@@ -655,7 +648,7 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
 
 规则：
 1. {rule_1}
-2. 一件事一张卡，不要把多件独立事项合并到一张卡里。
+2. 一件事一张卡，不要把多件独立事项合并到一张卡里；同一件事在多个会话里出现时合成一张，把各会话里相关的原文行放进 supporting_evidence。
 3. 只有有新事实的进展才用 append。目标是现有行动卡，填写它的 ID。标题尽量沿用目标事项名。已存在且无新增信息就跳过。改期、取消和覆盖信息需要人工确认，在 review_reason 写清原因。新事项用 create。
    闲聊、仅转发、无本人责任的群通知、重复催办、礼貌确认均不立项。公开通知只有明确适用于本人且本人需要行动时才立项。按同一会话后续消息纠正较早的安排。
    背景记下已明确的材料、前置条件或地点，目标写具体动作或交付物，不补写原文没有的步骤。
@@ -663,7 +656,7 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str) 
    - 需要出席或占用时段的是活动。明确约定的开始、结束和全天日期如实提取，缺失时保留空白。
    - 引用提出或确认该事项的完整原始消息行，含原始时间戳。按该消息日期理解“今天”“明天”等相对日期。没有明确截止日期的待办保留空白。
    - 若是**跨多日的集中办理/截止窗口**（如“11月24日至11月27日 9:00—17:00”或“某日至某日办理”），优先将 `kind` 设为 `"task"`，`due_at` 取窗口截止日期（如 `YYYY-11-27`），并在 `background` 和 `goal` 中写明每日办理时段与地点、前置条件。
-现有工作台卡片：
+{found_block}现有工作台卡片：
 {chr(10).join(sorted(existing_cards, key=lambda card: card.split('] ', 1)[-1].split(' (', 1)[0] not in log_text)[:40]) or '- 暂无'}
 现有日历日程：
 {chr(10).join(existing_cal) or '- 暂无'}
@@ -784,62 +777,6 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
     return True, proposals, ""
 
 
-def _analyze_chunk(prompt: str, *, offset: int = 0) -> Tuple[bool, List[Dict[str, Any]], str, str]:
-    """单片分析：成功时返回候选和模型名，失败时按指数退避重试并返回最后一次失败原因。
-
-    解析失败也算这一片失败（模型偶尔会返回带解释的文本），同样重试。
-    """
-    attempts = max(1, int(ANALYSIS_CHUNK_MAX_ATTEMPTS))
-    reason = "模型未返回可用结果"
-    for attempt in range(1, attempts + 1):
-        checkpoint()
-        ok, output, model = call_llm_with_meta(prompt, timeout=remaining(75), no_reasoning=True)
-        if ok:
-            parsed_ok, proposals, error = _parse_proposal_payload(output, offset=offset)
-            if parsed_ok:
-                return True, proposals, "", model
-            reason = error
-        else:
-            reason = str(output or reason)
-        if attempt >= attempts or not _is_retryable(reason):
-            break
-        workbench_runtime.clock().sleep(remaining(ANALYSIS_RETRY_BASE_SECONDS * (2 ** (attempt - 1))))
-        checkpoint()
-    return False, [], reason, ""
-
-
-def _is_retryable(reason: str) -> bool:
-    text = str(reason or "")
-    return not any(hint in text for hint in _NON_RETRYABLE_HINTS)
-
-
-def analyze_text_to_proposals(source_text: str, source_label: str, *, progress=None, progress_sources=()) -> Dict[str, Any]:
-    """分析一份记录，产出候选卡片。
-
-    记录先按消息边界分片（见 split_log_chunks），每片单独请求模型并各自重试，
-    再合并去重。这样一份几万字的大包不会压成一次超时请求；
-    单片失败也不至于让整轮白跑，回执里按「全部成功 / 部分成功 / 失败」如实记录。
-
-    时间预算按片数给（analysis_budget_seconds），不是所有归档共用一个固定上限：
-    几十片的大归档在模型正常时本来就该跑得久。预算耗尽或模型连续超时时，
-    已经拿到的分片照常返回，剩下的分片记进 `unprocessed_chunks` 和
-    `incomplete_reason`，不再抛出去把整轮结果一起丢掉。
-    """
-    manual = source_label == "手动粘贴文本"
-    prepared, truncated = analysis_input(source_text, manual=manual)
-    chunks = split_log_chunks(prepared, manual=manual, prepared=True)
-    coverage = {"input_chars": len(prepared), "archive_chars": len((source_text or "").strip()),
-                "analyzed_chars": len(prepared), "truncated": truncated}
-    # 分析自己按片数收紧预算，但收紧只在这一轮分片内有效：整条采集链上后面还有
-    # 自动落地与简报，它们的额度不该被一份小归档的分析改掉。
-    outer_deadline = collect_deadline.deadline.get()
-    collect_deadline.limit(analysis_budget_seconds(len(chunks)))
-    try:
-        return _analyze_chunks(chunks, source_label, progress, coverage, progress_sources)
-    finally:
-        collect_deadline.deadline.set(outer_deadline)
-
-
 def _evidence_key(line: str) -> str:
     """证据行的比对口径：NFKC 归一、去掉行首列表符、压缩空白，其余必须逐字一致。"""
     text = unicodedata.normalize("NFKC", str(line or ""))
@@ -870,104 +807,210 @@ def resolve_evidence_line(lines: List[str], quote: Any) -> str:
     return lines[index] if index >= 0 else ""
 
 
-def _analyze_chunks(chunks, source_label, progress, coverage, progress_sources=()):
-    collect_runtime.set_progress("chunks", len(chunks))
-    if progress is not None:
-        progress(0, len(chunks), 0)
-    if not chunks:
-        return {
-            "ok": False, "status": "failed", "proposals": [],
-            "model_used": "", "chunks": {"total": 0, "succeeded": 0, "failed": 0},
-            "chunk_failures": [], "unprocessed_chunks": 0, "incomplete_reason": "",
-            **coverage, "error": "没有可分析的内容", "failure_kind": "other",
-        }
+def _analysis_target():
+    """配置好的主力模型的流式请求目标；没配好就带着原因停下。测试里只在补丁或假模型脚本下可用。"""
+    from onboarding import CHAT_ENDPOINTS, credential, custom_endpoint, model_key_optional, settings
+    if TEST_MODE:
+        raise AnalysisFailure(analysis_stream.CONFIG, "使用隔离实例的本地模板")
+    prefs = settings()
+    provider = prefs.get("builtin_provider") or prefs.get("provider")
+    model = prefs.get("builtin_model") or ""
+    if not provider or not model or (provider not in CHAT_ENDPOINTS and provider != "Gemini"):
+        raise AnalysisFailure(analysis_stream.CONFIG, "请在设置中配置主力模型")
+    custom = custom_endpoint(prefs.get("custom_api") or "")
+    key = credential(provider)
+    if not key and not model_key_optional(provider, custom):
+        raise AnalysisFailure(analysis_stream.CONFIG, "该服务尚未配置 API 密钥")
+    if provider == "Gemini":
+        base = custom or "https://generativelanguage.googleapis.com/v1beta"
+        name = urllib.parse.quote(model.removeprefix("models/"), safe="")
+        return {"protocol": "gemini", "model": model, "label": f"Gemini · {model}",
+                "endpoint": f"{base}/models/{name}:streamGenerateContent?alt=sse",
+                "headers": {"Content-Type": "application/json", "x-goog-api-key": key},
+                "payload": lambda prompt: gemini_payload(prompt, None, None)}
+    if provider == "Claude":
+        def claude(prompt):
+            return {**claude_payload(model, prompt, None, None), "max_tokens": ANALYSIS_CLAUDE_MAX_OUTPUT, "stream": True}
+        return {"protocol": "claude", "model": model, "label": f"Claude · {model}",
+                "endpoint": custom + "/messages" if custom else CHAT_ENDPOINTS[provider],
+                "headers": {"Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"},
+                "payload": claude}
+    base = custom or CHAT_ENDPOINTS[provider].removesuffix("/chat/completions")
+    if custom and provider == "Ollama" and not custom.endswith("/v1"):
+        base += "/v1"
+    endpoint = base.rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint += "/chat/completions"
+    headers = {"Content-Type": "application/json", **({"Authorization": "Bearer " + key} if key else {})}
+    # 推理开关保持模型默认：不传 reasoning_effort，也不传 thinking（ADR-0032）。
+    return {"protocol": "openai", "model": model, "label": model, "endpoint": endpoint, "headers": headers,
+            "payload": lambda prompt: {**openai_payload(model, prompt, None, None), "stream": True}}
 
-    context = _proposal_context(source_label)
-    context["progress_sources"] = list(progress_sources)
-    collected: List[Dict[str, Any]] = []
-    failures: List[Dict[str, Any]] = []
-    model_used = ""
-    succeeded = 0
-    timeout_streak = 0
-    incomplete_reason = ""
-    stopped_at = 0
-    for index, chunk in enumerate(chunks):
+
+ANALYSIS_SUBSCRIPTION_SECONDS = 3600     # 订阅助手不能流式读取，沿用它们自己的限制
+
+
+def call_analysis_model(prompt, *, idle_seconds=None, cancel=None, on_stage=None):
+    """一次整批请求：返回（回答正文, 模型名），失败抛出带原因的 AnalysisFailure。"""
+    idle_seconds = ANALYSIS_IDLE_SECONDS if idle_seconds is None else idle_seconds
+    from model_sources import SUBSCRIPTIONS, selected, subscription_reply
+    from onboarding import settings
+    source = selected(settings())
+    if source in SUBSCRIPTIONS:
+        if cancel is not None and cancel.is_set():
+            raise AnalysisFailure(analysis_stream.CANCELLED)
+        # 订阅助手的调用不能中途打断：放到后台线程里等，用户取消时立刻放手（它自己的限制到点会结束）。
+        box = {}
+        finished = threading.Event()
+
+        def work():
+            try:
+                box["reply"] = subscription_reply(source, prompt, ANALYSIS_SUBSCRIPTION_SECONDS)
+            finally:
+                finished.set()
+
         try:
-            ok, proposals, reason, model = _analyze_chunk(
-                _proposal_prompt(context, source_label, chunk), offset=len(collected))
-        except CollectionTimeout:
-            # 预算耗尽：已经完成的分片照常保留，这片与后面的分片如实记为未分析。
-            stopped_at = index + 1
-            failures.append({"chunk": stopped_at,
-                             "reason": "本轮分析超出时间预算，本片没有完成",
-                             "kind": "timeout"})
-            incomplete_reason = "budget"
-            break
-        error = redact_error(reason) if not ok else ""
-        collect_runtime.advance(failed=not ok, error_detail=error)
-        if progress is not None:
-            progress(index + 1, len(chunks), len(failures) + int(not ok))
+            workbench_runtime.spawn("analysis-subscription", work)
+        except RuntimeError:
+            raise AnalysisFailure(analysis_stream.CONNECTION, "工作台正在关闭，分析已停止") from None
+        while not finished.wait(0.5):
+            if cancel is not None and cancel.is_set():
+                raise AnalysisFailure(analysis_stream.CANCELLED)
+        ok, output, label = box.get("reply") or (False, "订阅助手没有返回结果", "")
         if not ok:
-            failures.append({
-                "chunk": index + 1,
-                "reason": error or "模型未返回可用结果",
-                "kind": failure_kind(reason),
-            })
-            timeout_streak = timeout_streak + 1 if failure_kind(reason) == "timeout" else 0
-            if timeout_streak >= ANALYSIS_TIMEOUT_STREAK:
-                stopped_at = index + 1
-                incomplete_reason = "model_unavailable"
-                break
-            continue
-        succeeded += 1
-        timeout_streak = 0
-        model_used = model_used or model
-        lines = chunk.splitlines()
-        for proposal in proposals:
-            at = resolve_evidence_index(lines, proposal.get("evidence", ""))
-            if at >= 0:
-                evidence = proposal["evidence"] = lines[at]
-                source_day = re.search(r"\b(\d{4}-\d{2}-\d{2})[ T]\d{2}:\d{2}", evidence)
-                if source_day:
-                    proposal["source_day"] = source_day[1]
-                session = next((line[4:] for line in reversed(lines[:at])
-                                if line.startswith("### ")), "")
-                proposal["source_session"] = re.sub(r"（\d+ 条）$", "", session)
-                proposal["supporting_evidence"] = sorted({
-                    line for line in (resolve_evidence_line(lines, quote)
-                                      for quote in proposal.get("supporting_evidence", []))
-                    if line and line != evidence
-                })
-            else:
-                proposal["evidence"] = ""
-                proposal["supporting_evidence"] = []
-            if source_label == "手动粘贴文本" and proposal["kind"] == "task" and not proposal["due_at"]:
-                proposal["needs_due_confirmation"] = True
-        collected.extend(proposals)
+            raise AnalysisFailure(analysis_stream.PROVIDER, redact_error(output))
+        if not str(output).strip():
+            raise AnalysisFailure(analysis_stream.EMPTY)
+        return str(output).strip(), label
+    if TEST_MODE and os.environ.get("WORKBENCH_FAKE_MODEL_SCRIPT"):
+        scripted = _scripted_reply()
+        return str(scripted[1]), scripted[2]
+    target = _analysis_target()
+    if on_stage:
+        on_stage("sending")
+    text = analysis_stream.stream_text(
+        target["protocol"], target["endpoint"], target["headers"], target["payload"](prompt),
+        idle_seconds=idle_seconds, cancel=cancel, on_event=lambda kind: on_stage and on_stage(
+            "writing" if kind == "text" else "thinking"))
+    return text, target["label"]
 
-    # 提前收手时，剩下的分片用一个区间行概括，不必逐片写一遍同样的理由。
-    unprocessed = len(chunks) - succeeded - len(failures)
-    if incomplete_reason and unprocessed:
-        failures.append({
-            "chunk": stopped_at + 1,
-            "reason": (f"第 {stopped_at + 1}–{len(chunks)} 个分片没有分析：模型连续多次超时，本轮分析已提前收手"
-                       if incomplete_reason == "model_unavailable"
-                       else f"第 {stopped_at + 1}–{len(chunks)} 个分片没有分析：时间预算已用完"),
-            "kind": "timeout",
-        })
-    result: Dict[str, Any] = {
-        "ok": succeeded > 0,
-        "status": "success" if not failures else ("partial" if succeeded else "failed"),
-        "proposals": merge_chunk_proposals(collected),
-        "model_used": model_used,
-        # failed 数的是「没产出结果的分片数」；chunk_failures 里可能有一行代表一段区间。
-        "chunks": {"total": len(chunks), "succeeded": succeeded, "failed": len(chunks) - succeeded},
-        "chunk_failures": failures,
-        "unprocessed_chunks": unprocessed,
-        "incomplete_reason": incomplete_reason,
+
+def _configured_model_name():
+    try:
+        from model_sources import SUBSCRIPTIONS, selected
+        from onboarding import settings
+        prefs = settings()
+        source = selected(prefs)
+        if source in SUBSCRIPTIONS:
+            return SUBSCRIPTIONS[source][1]
+        provider = str(prefs.get("builtin_provider") or prefs.get("provider") or "")
+        model = str(prefs.get("builtin_model") or "")
+        return f"{provider}:{model}" if provider in {"Ollama", "LM Studio"} else model
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def analyze_text_to_proposals(source_text: str, source_label: str, *, progress=None, progress_sources=(),
+                              cancel=None, budget_chars=None, idle_seconds=None) -> Dict[str, Any]:
+    """分析一份记录，产出候选卡片（ADR-0032）。
+
+    整轮归档一次发给模型（装不下时按完整会话分批、顺序执行），不关思考（沿用模型默认），
+    没有总时限和单次时限；第一次出问题就带着原因停下，不重试、不留部分结果。
+    `progress(stage, batch, batches)` 报告当前阶段；`cancel` 是用户取消的事件。
+    """
+    text = (source_text or "").strip()
+    coverage = {"input_chars": len(text), "archive_chars": len(text), "analyzed_chars": len(text),
+                "truncated": False}
+    # 分析不占用整条采集链的时限：期间摘掉它，结束后把分析花掉的时间补回去，
+    # 自动落地与简报仍然拿到原有的额度。
+    outer = collect_deadline.deadline.get()
+    started = workbench_runtime.clock().monotonic()
+    collect_deadline.deadline.set(None)
+    try:
+        return _analyze_run(text, source_label, progress, coverage, cancel,
+                            budget_chars, idle_seconds)
+    finally:
+        if outer is not None:
+            collect_deadline.deadline.set(outer + workbench_runtime.clock().monotonic() - started)
+
+
+def _analysis_failure(failure, batches, succeeded, coverage):
+    return {
+        "ok": False, "status": "cancelled" if failure.cause == analysis_stream.CANCELLED else "failed",
+        "proposals": [], "model_used": "",
+        "batches": {"total": batches, "succeeded": succeeded},
+        "error": redact_error(failure.reason), "failure_cause": failure.cause,
+        "failure_kind": "timeout" if failure.cause == analysis_stream.IDLE else "other",
         **coverage,
     }
-    if not result["ok"]:
-        result["error"] = failures[0]["reason"] if failures else "模型未返回可用结果"
-        result["failure_kind"] = failures[0]["kind"] if failures else "other"
-    return result
+
+
+def _found_lines(found):
+    return [f"- {row.get('summary', '')}（{row.get('start_at') or row.get('due_at') or '无日期'}）"
+            f" 目标：{str(row.get('goal') or '')[:80]}" for row in found]
+
+
+def _analyze_run(text, source_label, progress, coverage, cancel, budget_chars, idle_seconds):
+    budget = budget_chars or analysis_budget_chars(_configured_model_name())
+    batches = split_run_batches(text, budget)
+    collect_runtime.set_progress("batches", len(batches))
+    if not batches:
+        return _analysis_failure(AnalysisFailure(analysis_stream.EMPTY, "没有可分析的内容"), 0, 0, coverage)
+    context = _proposal_context(source_label)
+    found: List[Dict[str, Any]] = []
+    model_used = ""
+
+    beat = [0.0]
+
+    def report(stage, index):
+        if progress is not None:
+            progress(stage, index, len(batches))
+        now = workbench_runtime.clock().monotonic()
+        if now - beat[0] >= 20:        # 长时间思考期间让采集记录知道分析还活着，不被判为停滞
+            beat[0] = now
+            collect_runtime.heartbeat()
+
+    for index, batch in enumerate(batches, 1):
+        report("preparing", index)
+        prompt = _proposal_prompt(context, source_label, batch, found=_found_lines(found) if index > 1 else ())
+        try:
+            output, model = call_analysis_model(prompt, idle_seconds=idle_seconds, cancel=cancel,
+                                                on_stage=lambda stage, i=index: report(stage, i))
+            report("reviewing", index)
+            parsed, proposals, error = _parse_proposal_payload(output, offset=len(found))
+            if not parsed:
+                raise AnalysisFailure(analysis_stream.NOT_JSON,
+                                      f"{analysis_stream.CAUSE_TEXT[analysis_stream.NOT_JSON]}（{error}）")
+        except AnalysisFailure as failure:
+            collect_runtime.advance(failed=True, error_detail=redact_error(failure.reason))
+            return _analysis_failure(failure, len(batches), index - 1, coverage)
+        collect_runtime.advance()
+        model_used = model_used or model
+        _attach_evidence(proposals, batch.splitlines(), source_label)
+        found = merge_batch_proposals(found, proposals)
+    return {
+        "ok": True, "status": "success", "proposals": found, "model_used": model_used,
+        "batches": {"total": len(batches), "succeeded": len(batches)}, **coverage,
+    }
+
+
+def _attach_evidence(proposals, lines, source_label):
+    for proposal in proposals:
+        at = resolve_evidence_index(lines, proposal.get("evidence", ""))
+        if at >= 0:
+            evidence = proposal["evidence"] = lines[at]
+            source_day = re.search(r"\b(\d{4}-\d{2}-\d{2})[ T]\d{2}:\d{2}", evidence)
+            if source_day:
+                proposal["source_day"] = source_day[1]
+            session = next((line[4:] for line in reversed(lines[:at]) if line.startswith("### ")), "")
+            proposal["source_session"] = re.sub(r"（\d+ 条）$", "", session)
+            proposal["supporting_evidence"] = sorted({
+                line for line in (resolve_evidence_line(lines, quote)
+                                  for quote in proposal.get("supporting_evidence", []))
+                if line and line != evidence
+            })
+        else:
+            proposal["evidence"] = ""
+            proposal["supporting_evidence"] = []
+        if source_label == "手动粘贴文本" and proposal["kind"] == "task" and not proposal["due_at"]:
+            proposal["needs_due_confirmation"] = True

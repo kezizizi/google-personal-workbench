@@ -161,8 +161,7 @@ class WechatRoutes:
             try:
                 previous = wechat_proposals_path(md_path)
                 cached = load_json(previous) if previous.is_file() else None
-                # 只有完整跑完的一轮才当缓存复用；部分成功的那份留在盘上是给界面
-                # 看的，再点一次分析应该重跑，否则永远补不齐没跑完的分片。
+                # 只有成功的一轮才当缓存复用（失败的一轮根本不落盘）。
                 # 模型出过提案却因证据对不上被全部丢光的结果不复用：那是格式问题造成的假空，
                 # 重点一次应当真的重跑。合法的空结果（比如都与已有日程重复）照常复用。
                 # 没有 dropped_no_evidence 字段的是旧版结果，丢光了提案的也按假空处理。
@@ -175,7 +174,9 @@ class WechatRoutes:
                 if not job_id:
                     result = analyze_wechat_log(md_path)
                 else:
-                    result = analyze_wechat_log(md_path, progress=lambda *counts: wechat_jobs.progress(job_id, *counts))
+                    result = analyze_wechat_log(
+                        md_path, cancel=wechat_jobs.cancel_event(job_id),
+                        progress=lambda *counts: wechat_jobs.progress(job_id, *counts))
                 if result.get("ok"):
                     atomic_write_json(previous, result)
                     register_wechat_analysis(result, md_path)
@@ -185,6 +186,14 @@ class WechatRoutes:
 
         self.send_json(*(wechat_jobs.start("analysis", analyze, archive=str(md_path))
                          if background else analyze()))
+
+    def handle_wechat_analyze_cancel(self, body: Dict[str, Any]) -> None:
+        job_id = body.get("job_id")
+        job = wechat_jobs.cancel(job_id) if isinstance(job_id, str) else None
+        if job is None:
+            self.send_json(404, {"error": "没有正在进行的分析。"})
+            return
+        self.send_json(202, job)
 
     def handle_parse_text_proposals(self, body: Dict[str, Any]) -> None:
         raw_text = (body.get("text") or "").strip()

@@ -155,6 +155,7 @@ export const api = {
 
   wechatArchive: (path: string, signal?: AbortSignal) =>
     apiGet<ArchiveDetail>(`/api/wechat/archive?md_path=${encodeURIComponent(path)}`, signal),
+  cancelAnalysis: (body: { job_id: string }, signal?: AbortSignal) => apiPost<Job<Analysis>>("/api/wechat/analyze/cancel", body, signal),
   analysisJob: (id: string, signal?: AbortSignal) => apiGet<Job<Analysis>>(`/api/wechat/jobs/${id}`, signal),
   collectionJob: (id: string, signal?: AbortSignal) => apiGet<Job<Collection>>(`/api/wechat/jobs/${id}`, signal),
   dispatchHistory: (filters: { project_id: string; limit?: string }, signal?: AbortSignal) =>

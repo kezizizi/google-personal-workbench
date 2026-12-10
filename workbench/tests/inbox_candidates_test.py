@@ -298,7 +298,8 @@ class Registration(unittest.TestCase):
                     "due_at": "", "evidence": line}
         with patch.object(llm_service, "_proposal_context", return_value={}), \
                 patch.object(llm_service, "_proposal_prompt", return_value="prompt"), \
-                patch.object(llm_service, "_analyze_chunk", return_value=(True, [analyzed], "", "model")):
+                patch.object(llm_service, "call_analysis_model",
+                             return_value=(json.dumps({"proposals": [analyzed]}), "model")):
             result = llm_service.analyze_text_to_proposals(line + "\n" + more, "微信增量采集记录")
         proposal, = result["proposals"]
         self.assertEqual(proposal["due_at"], "")

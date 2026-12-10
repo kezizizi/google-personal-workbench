@@ -1,6 +1,8 @@
 # 9. Public WeChat archive destinations and operation status
 
 > v2 (2026-12): Auto apply superseded by ADR-0024; proposal analysis superseded by ADR-0026.
+>
+> Superseded by ADR-0032: the chunked analysis, its per-slice retries, the `120 + 120 × chunks` budget and early-stop/partial-result rules, the reasoning-off request switch, and the 100,000-character input cap. Analysis now reads a whole run per request (in batches of whole conversations only when it does not fit), keeps reasoning on, has no wall-clock limit, and stops at the first failure with a named cause. The rest of this record (operation receipts, coverage reporting, archive-only sessions) still applies.
 
 Status: accepted
 

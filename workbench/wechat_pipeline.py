@@ -20,6 +20,7 @@ from local_schedules import workspace_store
 from storage import atomic_write_json, load_json, normalize_name
 from onboarding import settings as onboarding_settings
 import onboarding
+import analysis_stream
 import wechat_collect_runtime as collect_runtime
 from daily_brief import maybe_generate_brief_from_collection
 from import_sources import import_titles_match, register_import_candidates
@@ -32,13 +33,13 @@ import workbench_runtime
 _CONFIG_RUN_CMD = run_cmd
 
 
-def analyze_wechat_log(raw_path, *, progress=None):
+def analyze_wechat_log(raw_path, *, progress=None, cancel=None):
     raw_path = raw_path.resolve()
     relative = raw_path.relative_to(WECHAT_DIR.resolve())
     if (is_protected_subtree(relative) or not raw_path.is_file()
             or not raw_path.name.endswith("_wechat_raw.md")):
         raise ValueError("Unknown WeChat collection record.")
-    options = {"progress": progress} if progress is not None else {}
+    options = {key: value for key, value in (("progress", progress), ("cancel", cancel)) if value is not None}
     text, excluded, unresolved = _archive_text_for_model(raw_path)
     analyzed = analyze_text_to_proposals(text, "微信增量采集记录", **options)
     analyzed["md_path"] = str(raw_path)
@@ -46,10 +47,14 @@ def analyze_wechat_log(raw_path, *, progress=None):
     analyzed["generated_at"] = workbench_now().strftime("%Y-%m-%d %H:%M:%S")
     analyzed["excluded_sessions"] = excluded
     analyzed["unresolved_off_model_rules"] = unresolved
-    if analyzed.get("ok") and analyzed.get("truncated"):
-        analyzed["status"] = "partial"
     if analyzed.get("ok"):
+        raw_count = len(analyzed.get("proposals") or [])
         qualify_wechat_proposals(analyzed)
+        if raw_count and analyzed.get("dropped_no_evidence") == raw_count:
+            # 模型给了候选，但没有一条能对上归档原文：这是失败，不是“没有提案”。
+            failure = analysis_stream.AnalysisFailure(analysis_stream.EVIDENCE)
+            analyzed.update(ok=False, status="failed", proposals=[], error=failure.reason,
+                            failure_cause=failure.cause, failure_kind="other")
     for index, proposal in enumerate(analyzed.get("proposals") or []):
         proposal["source_key"] = f"{relative.as_posix()}:{index}"
     return analyzed
@@ -129,7 +134,7 @@ def register_wechat_analysis(result, source):
 
 
 def run_wechat_follow_up(collection):
-    """采集成功后的链条：分析（分片）→ 写入待审候选 → 日报。
+    """采集成功后的链条：分析（整批）→ 写入待审候选 → 日报。
 
     定时任务与界面「立即采集」共用这一条路径。按 ADR-0024，分析结果只进入
     收件箱候选，不自动修改任何卡片或日程。
@@ -138,8 +143,9 @@ def run_wechat_follow_up(collection):
         "analyzed": False,
         "status": "",
         "pending_count": 0,
-        "chunks": {},
-        "failures": [],
+        "batches": {},
+        "error": "",
+        "failure_cause": "",
     }
     collect_runtime.begin("analysis")
     if collection.get("total_messages") and collection.get("md_path"):
@@ -151,8 +157,9 @@ def run_wechat_follow_up(collection):
                 proposals["status"] = "partial"
             outcome["analyzed"] = bool(proposals.get("ok"))
             outcome["status"] = str(proposals.get("status") or ("success" if proposals.get("ok") else "failed"))
-            outcome["chunks"] = proposals.get("chunks") if isinstance(proposals.get("chunks"), dict) else {}
-            outcome["failures"] = list(proposals.get("chunk_failures") or [])
+            outcome["batches"] = proposals.get("batches") if isinstance(proposals.get("batches"), dict) else {}
+            outcome["error"] = str(proposals.get("error") or "")
+            outcome["failure_cause"] = str(proposals.get("failure_cause") or "")
             if proposals.get("ok"):
                 rows = register_wechat_analysis(proposals, source)
                 outcome["pending_count"] = sum(1 for row in rows if row.get("state") == "pending")
@@ -162,7 +169,7 @@ def run_wechat_follow_up(collection):
                 collect_runtime.complete("partial" if outcome["status"] == "partial" else "success")
             else:
                 collect_runtime.complete("failed", error_detail=proposals.get("error"))
-                LOGGER.info("Scheduled proposal analysis could not obtain model output.")
+                LOGGER.info("Proposal analysis stopped (%s): %s", outcome["failure_cause"] or "unknown", outcome["error"])
         except (OSError, ValueError, KeyError, TypeError) as exc:
             collect_runtime.complete("failed", error_detail=exc)
             outcome["status"] = "failed"

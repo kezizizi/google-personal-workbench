@@ -56,24 +56,21 @@ class EvidenceMatchTest(unittest.TestCase):
         distinct = [*lines[:3], "- [2030-01-06 21:20] 乙: 收到！"]
         self.assertEqual(llm_service.resolve_evidence_index(distinct, distinct[3]), 3)
 
-    def test_chunk_analysis_restores_original_line_and_session(self):
-        chunk = "\n".join(["### 甲群（1 条）", "- [2030-01-06 21:20] 乙: 收到", "### 乙群（1 条）", LINES[2]])
+    def test_analysis_restores_original_line_and_session(self):
+        batch = chr(10).join(["### 甲群（1 条）", "- [2030-01-06 21:20] 乙: 收到", "### 乙群（1 条）", LINES[2]])
         proposal = {"temp_id": "P1", "mode": "create", "kind": "task", "summary": "x", "goal": "y",
                     "evidence": "[2030-01-06 21:19] 甲: [文件] 议程.docx",
                     "supporting_evidence": ["编造的一行"], "due_at": "", "start_at": "", "end_at": ""}
-        with unittest.mock.patch.object(llm_service, "_analyze_chunk", return_value=(True, [proposal], "", "m")),                 unittest.mock.patch.object(llm_service, "_proposal_context", return_value={}),                 unittest.mock.patch.object(llm_service, "_proposal_prompt", return_value=""):
-            result = llm_service._analyze_chunks([chunk], "微信增量采集记录", None, {})
-        kept = result["proposals"][0]
-        self.assertEqual(kept["evidence"], LINES[2])
-        self.assertEqual(kept["source_session"], "乙群")
-        self.assertEqual(kept["supporting_evidence"], [])
+        llm_service._attach_evidence([proposal], batch.splitlines(), "微信增量采集记录")
+        self.assertEqual(proposal["evidence"], LINES[2])
+        self.assertEqual(proposal["source_session"], "乙群")
+        self.assertEqual(proposal["supporting_evidence"], [])
 
     def test_unresolvable_evidence_clears_supporting_quotes_too(self):
         proposal = {"temp_id": "P1", "mode": "create", "kind": "task", "summary": "x", "goal": "y",
                     "evidence": "编造", "supporting_evidence": ["也是编造"], "due_at": "", "start_at": "", "end_at": ""}
-        with unittest.mock.patch.object(llm_service, "_analyze_chunk", return_value=(True, [proposal], "", "m")),                 unittest.mock.patch.object(llm_service, "_proposal_context", return_value={}),                 unittest.mock.patch.object(llm_service, "_proposal_prompt", return_value=""):
-            result = llm_service._analyze_chunks(["\n".join(LINES)], "微信增量采集记录", None, {})
-        self.assertEqual((result["proposals"][0]["evidence"], result["proposals"][0]["supporting_evidence"]), ("", []))
+        llm_service._attach_evidence([proposal], LINES, "微信增量采集记录")
+        self.assertEqual((proposal["evidence"], proposal["supporting_evidence"]), ("", []))
 
 
 if __name__ == "__main__":

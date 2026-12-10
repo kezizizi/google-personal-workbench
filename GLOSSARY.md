@@ -277,3 +277,15 @@ A selected conversation whose messages and eligible attachments stay in a separa
 **WeChat Collection Watermark**
 
 The saved end time used as the starting point for the next incremental collection. A collection can archive messages while keeping the previous watermark.
+
+**Analysis Batch**
+
+One request of a WeChat Archive Analysis. A small archive is one batch holding every conversation; a large one is split into batches of whole conversations. Only a conversation larger than a batch is cut, at message boundaries. Later batches are told which candidates earlier ones found.
+
+**Idle Window**
+
+How long an analysis waits without receiving any streamed data (reasoning tokens included) before it stops. It is the only time limit on an analysis.
+
+**Analysis Failure Cause**
+
+The named reason an analysis stopped: connection, HTTP error, provider message, truncated, filtered, empty answer, not JSON, idle, evidence lost, cancelled. A stopped analysis keeps no partial result.

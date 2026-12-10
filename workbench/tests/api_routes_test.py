@@ -83,7 +83,7 @@ class ApiRoutes(unittest.TestCase):
             "/api/schedules/create", "/api/local-schedules/upsert", "/api/tasks/complete",
             "/api/llm/chat/clear", "/api/memory", "/api/brief/refresh", "/api/identity-profile",
             "/api/migration/legacy", "/api/tools/call", "/api/dispatch/orca/end", "/api/dispatch/orca/answer", "/api/runs",
-            "/api/llm/chat", "/api/wechat/analyze/start", "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals",
+            "/api/llm/chat", "/api/wechat/analyze/start", "/api/wechat/analyze/cancel", "/api/inbox/candidates", "/api/inbox/verifications", "/api/inbox/proposals",
             "/api/inbox/preferences", "/api/dispatch-preferences",
             "/api/llm/parse-text-proposals", "/api/llm/generate-prompt",
             *STORE_WRITES,
