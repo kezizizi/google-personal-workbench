@@ -1,7 +1,7 @@
 import { type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowRight, CalendarDays, CheckCircle2, CircleAlert, GitBranch, GripVertical, Paperclip, Pin, Plus } from "lucide-react";
 import { CategoryIcon, categoryTintToken } from "@/lib/icons";
-import { cardScheduleLabel, closedCardStates, dateRangeLabel, unlinkedScheduleEntries, type Overview, type Project } from "@/lib/model";
+import { cardScheduleLabel, closedCardStates, type Overview, type Project } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import type { ActiveDrag, DragPayload, SectionKind } from "./BoardDrag";
 import { Badge, Button } from "@/components/ui";
@@ -11,7 +11,7 @@ export interface BoardProps {
   overview: Overview; pins: string[]; ordering: string[]; ongoingOrdering: string[];
   category: string; status: string; query: string;
   pin: (id: string) => void; unpin: (id: string) => void; complete: (card: Project) => void;
-  open: (id: string, dispatch?: boolean) => void; openEntry?: (id: string) => void; newCard: () => void;
+  open: (id: string, dispatch?: boolean) => void; newCard: () => void;
   activeDrag?: ActiveDrag;
   beginDrag: (payload: DragPayload, event: ReactPointerEvent<HTMLElement>) => void;
 }
@@ -54,7 +54,7 @@ function tiltProps(disabled?: boolean) {
   };
 }
 
-export function Board({ overview, pins, ordering, ongoingOrdering, category, status, query, open, openEntry, newCard, pin, unpin, complete, activeDrag, beginDrag }: BoardProps) {
+export function Board({ overview, pins, ordering, ongoingOrdering, category, status, query, open, newCard, pin, unpin, complete, activeDrag, beginDrag }: BoardProps) {
   const needle = query.trim().toLocaleLowerCase();
   const projects = overview.projects.filter(card => {
     const matches = category === "@done" ? closed(card) :
@@ -65,7 +65,6 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
   const activePins = ordered(projects.filter(card => pins.includes(card.id) && !closed(card)), pins).slice(0, 3);
   const remainder = projects.filter(card => !activePins.includes(card));
   const ongoing = ordered(remainder, ongoingOrdering);
-  const scheduleEntries = unlinkedScheduleEntries(overview, category, query);
 
   const dragCardProps = (kind: SectionKind, ids: string[], card: Project, index: number) => ({
     "data-drop-card": `${kind}:${index}`,
@@ -139,31 +138,6 @@ export function Board({ overview, pins, ordering, ongoingOrdering, category, sta
         })}
         {!activePins.length && <div className="surface-card flex items-center justify-between gap-2"><p className="text-sm text-ink-secondary">{status || query ? "没有符合筛选条件的置顶卡。" : "点击卡片的图钉，或把下方卡片拖到这里即可置顶。"}</p>
           {!overview.projects.length && <Button onClick={newCard}><Plus className="size-4" />新建</Button>}</div>}
-      </section>
-      <section className="flow-section">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="section-title">近期日程事务</h2>
-          {scheduleEntries.length > 0 && <span className="text-xs text-muted-foreground">未关联行动卡的日程，点击可在日历中查看</span>}
-        </div>
-        {!scheduleEntries.length && <p className="text-sm text-muted-foreground">暂无近期日程事务。</p>}
-        {!!scheduleEntries.length && <div role="region" aria-label="近期日程事务列表" className="grid max-h-scroll gap-4 overflow-auto pr-1 sm:grid-cols-2">{scheduleEntries.map(entry => {
-          const catIdx = overview.categories.findIndex(item => item.id === entry.category);
-          const cat = catIdx >= 0 ? overview.categories[catIdx] : undefined;
-          const whenLabel = entry.when ? dateRangeLabel(entry.when, entry.end, overview.time_zone) : "无截止日期";
-          return <article key={entry.id}
-            style={{ "--card-tint-rgb": categoryTintToken(cat?.color, Math.max(0, catIdx)) } as CSSProperties}
-            className="surface-card grid gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-1">
-              <Badge><CalendarDays className="size-3" />{whenLabel}{entry.location && ` · ${entry.location}`}</Badge>
-              <Badge tone="neutral">{entry.kind === "task" ? "待办" : "活动"}</Badge>
-            </div>
-            <h3 className="text-base font-semibold">{entry.summary}</h3>
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <Badge><CategoryIcon icon={cat?.icon} categoryId={cat?.id || entry.category} className="size-3" />{cat?.name || "未分类"}</Badge>
-              <Button variant="secondary" size="sm" onClick={() => openEntry?.(entry.id)}>查看日程 <ArrowRight className="size-3" /></Button>
-            </div>
-          </article>;
-        })}</div>}
       </section>
     </>}
     <section className="flow-section">

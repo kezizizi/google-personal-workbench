@@ -55,18 +55,10 @@ def check(browser, url: str, shots: Path | None = None):
     page.reload()
     _shot(page, shots, "01-board-desktop")
 
-    # Verify Item 2: Board 近期日程事务 shows at least 5 items and scrolls when 8 items
-    recent_list = page.get_by_role("region", name="近期日程事务列表")
-    expect(recent_list).to_be_visible()
-    dims = recent_list.evaluate("""el => {
-        const rect = el.getBoundingClientRect();
-        const cards = [...el.querySelectorAll('article')];
-        const visibleCount = cards.filter(c => c.getBoundingClientRect().bottom <= rect.bottom + 2).length;
-        return { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, cards: cards.length, visibleCount };
-    }""")
-    assert dims["cards"] >= 8, dims
-    assert dims["visibleCount"] >= 5, f"Expected at least 5 visible cards: {dims}"
-    assert dims["scrollHeight"] > dims["clientHeight"], f"Expected 8-item list to scroll: {dims}"
+    # Verify #88: Board has no 近期日程事务 section and schedules do not appear on Board
+    expect(page.get_by_text("近期日程事务")).to_have_count(0)
+    expect(page.get_by_role("region", name="近期日程事务列表")).to_have_count(0)
+    expect(page.get_by_text("近期活动1")).to_have_count(0)
 
     # Verify Item 1: CalendarEntryDialog quick time buttons & offsets
     page.get_by_role("link", name="日历", exact=True).click()
@@ -161,6 +153,11 @@ def check(browser, url: str, shots: Path | None = None):
 
     # Narrow viewport check (390x844)
     page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{url}#/")
+    expect(page.get_by_text("近期日程事务")).to_have_count(0)
+    expect(page.get_by_text("近期活动1")).to_have_count(0)
+    assert not page.evaluate("document.documentElement.scrollWidth > window.innerWidth"), "Horizontal overflow on narrow board"
+    _shot(page, shots, "06-board-narrow")
     page.get_by_role("link", name="日历", exact=True).click()
     page.get_by_role("button", name="新建日程").click()
     narrow_dialog = page.get_by_role("dialog", name="新建日程")

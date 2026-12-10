@@ -67,10 +67,12 @@ def run_browser_checks(url: str, csrf: str, shots: Path | None = None) -> None:
         if shots:
             page.screenshot(path=shots / "calendar-desktop.png")
 
-        # 3) 回到总览/看板：已设为行动卡的事项只出现一次（在持续推进里带时间徽章），未关联日程出现在近期日程事务
+        # 3) 回到总览/看板：看板只显示行动卡，不显示「近期日程事务」与未关联日程
         page.goto(f"{url}#/", wait_until="networkidle")
         expect(page.get_by_text("今日待办转卡")).to_have_count(1)
-        expect(page.get_by_text("院系周会")).to_have_count(1)
+        expect(page.get_by_text("院系周会")).to_have_count(0)
+        expect(page.get_by_text("近期日程事务")).to_have_count(0)
+        expect(page.get_by_role("region", name="近期日程事务列表")).to_have_count(0)
         if shots:
             page.screenshot(path=shots / "board-desktop.png")
 
@@ -96,6 +98,8 @@ def run_browser_checks(url: str, csrf: str, shots: Path | None = None) -> None:
         # 6) 窄屏（390px）不横向溢出并截图
         page.set_viewport_size({"width": 390, "height": 844})
         page.goto(f"{url}#/", wait_until="networkidle")
+        expect(page.get_by_text("近期日程事务")).to_have_count(0)
+        expect(page.get_by_text("院系周会")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if shots:
             page.screenshot(path=shots / "board-narrow.png")

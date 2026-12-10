@@ -20,17 +20,6 @@ export interface NextSchedule {
   id: string; kind: "event" | "task"; title: string;
   start_at: string; end_at: string; due_at: string; location: string; status: string;
 }
-export interface OverviewEvent {
-  id: string; kind: "event"; date: string; time_label: string; summary: string;
-  sort_ts?: string; raw_start?: string; raw_end?: string; end_at?: string;
-  location?: string; description?: string; category: string; status?: string;
-  bound_project_id?: string | null;
-}
-export interface OverviewTask {
-  id: string; kind: "task"; summary: string; due_date: string; raw_start?: string;
-  bucket?: string; notes?: string; category: string; status?: string;
-  bound_project_id?: string | null;
-}
 export interface Project {
   id: string; name: string; category: string; status: string; owners?: string[];
   background?: string; goal?: string; completion_criteria?: string; completed?: string[]; blockers?: string[]; next_actions?: string[];
@@ -52,7 +41,6 @@ export interface Adapters { local_cli?: { agents?: Record<string, Availability &
 export interface Overview {
   candidate_count?: number;
   projects: Project[]; categories: Category[];
-  calendar_events?: OverviewEvent[]; tasks?: { items: OverviewTask[] };
   human_brief?: { filename: string; content: string } | null;
   brief_generation?: { mode: string; error?: string } | null; messages_mode?: string;
   agent_catalog: Agent[]; dispatch_adapters?: Adapters; model_configured?: boolean; time_zone?: string; warnings?: string[];
@@ -107,28 +95,6 @@ export function cardScheduleLabel(card: Project, timeZone?: string): string {
   const range = dateRangeLabel(start, endOf(card), timeZone);
   const loc = locationOf(card);
   return loc ? `${range} · ${loc}` : range;
-}
-export function unlinkedScheduleEntries(overview: Overview, category: string, query: string) {
-  const needle = query.trim().toLocaleLowerCase();
-  return [
-    ...(overview.calendar_events || []).map(item => ({
-      id: item.id, kind: "event" as const, summary: item.summary, category: item.category,
-      when: item.raw_start || item.date || "", end: item.end_at || item.raw_end || "",
-      location: item.location || "", notes: item.description || "", bound_project_id: item.bound_project_id,
-    })),
-    ...(overview.tasks?.items || []).map(item => ({
-      id: item.id, kind: "task" as const, summary: item.summary, category: item.category,
-      when: item.raw_start || item.due_date || "", end: "",
-      location: "", notes: item.notes || "", bound_project_id: item.bound_project_id,
-    })),
-  ].filter(item => {
-    if (item.bound_project_id) return false;
-    const catMatch = category === "@all" || (category === "@none"
-      ? !overview.categories.some(c => c.id === item.category)
-      : item.category === category);
-    if (!catMatch) return false;
-    return !needle || [item.summary, item.location, item.notes].filter(Boolean).join(" ").toLocaleLowerCase().includes(needle);
-  }).sort((a, b) => (!a.when && !b.when ? 0 : !a.when ? 1 : !b.when ? -1 : a.when.localeCompare(b.when)));
 }
 const scheduleFormatters = new Map<string | undefined, Intl.DateTimeFormat>();
 export function scheduleDateTime(value?: string, timeZone?: string | null): string {
