@@ -92,6 +92,8 @@ _DOC_TABLES: Dict[str, Tuple[str, Dict[str, str], Callable[[Dict[str, Any]], Dic
     "proposals": ("proposal", {"state": "TEXT"}, lambda record: {"state": str(record.get("state") or "")}),
     "dispatch_preferences": ("dispatch_preference", {"state": "TEXT"},
                              lambda record: {"state": str(record.get("state") or "")}),
+    "learning_suggestions": ("learning_suggestion", {"state": "TEXT"},
+                             lambda record: {"state": str(record.get("state") or "")}),
 }
 
 
@@ -280,6 +282,9 @@ class Database:
     def load_proposals(self) -> Dict[str, Dict[str, Any]]:
         return {str(row.get("id")): row for row in self._load_rows("proposals")}
 
+    def load_learning_suggestions(self) -> Dict[str, Dict[str, Any]]:
+        return {str(row.get("id")): row for row in self._load_rows("learning_suggestions")}
+
     def load_dispatch_preferences(self) -> Dict[str, Dict[str, Any]]:
         return {str(row.get("id")): row for row in self._load_rows("dispatch_preferences")}
 
@@ -312,6 +317,7 @@ class Database:
                        verifications: Optional[Dict[str, Dict[str, Any]]] = None,
                        proposals: Optional[Dict[str, Dict[str, Any]]] = None,
                        dispatch_preferences: Optional[Dict[str, Dict[str, Any]]] = None,
+                       learning_suggestions: Optional[Dict[str, Dict[str, Any]]] = None,
                        assign_revisions: bool = True) -> List[Change]:
         """把给出的文档与库里现状比较并落库，返回变化的记录。必须在 `transaction()` 内调用。
 
@@ -366,6 +372,12 @@ class Database:
                 row.setdefault("id", key)
                 rows.append(row)
             changes += self._save_table("dispatch_preferences", rows, assign_revisions)
+        if learning_suggestions is not None:
+            rows = []
+            for key, row in learning_suggestions.items():
+                row.setdefault("id", key)
+                rows.append(row)
+            changes += self._save_table("learning_suggestions", rows, assign_revisions)
         return changes
 
     def _save_table(self, table: str, records: List[Dict[str, Any]], assign_revisions: bool = True) -> List[Change]:

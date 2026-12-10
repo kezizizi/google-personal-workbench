@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 import dispatch_preferences
+import learning_suggestions
 from candidate_landing import suggest_landing
 from config import WECHAT_ARCHIVE_ONLY_DIR, WECHAT_DIR, resolve_wechat_child
 from store import Actor, InvalidInput, Store, StoreError
@@ -25,7 +26,8 @@ CANDIDATE_ACTIONS = ("confirm", "ignore", "restore")
 
 # 条目类型：(id, 中文名)。新增类型时在这里登记并在 `_items_of` 里补一个分支。
 ITEM_TYPES = (("candidate", "候选卡"), ("verification", "待核验"), ("proposal", "未答复提议"),
-              ("collection_scope", "新会话"), ("review", "派单回顾"), ("preference", "派单偏好建议"))
+              ("collection_scope", "新会话"), ("review", "派单回顾"), ("preference", "派单偏好建议"),
+              ("learning_review", "学习回顾"), ("suggestion", "学习建议"))
 VERIFICATION_ACTIONS = ("confirm", "return")
 VERIFICATION_HANDLED = ("confirmed", "returned")
 PROPOSAL_ACTIONS = ("apply", "dismiss", "defer")
@@ -86,6 +88,23 @@ def _preference_items(store: Store, state: str) -> List[Dict[str, Any]]:
              "source": "派单回顾", "preference": row} for row in reversed(rows)]
 
 
+def _learning_review_items(store: Store, state: str) -> List[Dict[str, Any]]:
+    """累计 5 条未分析的处理记录或本人消息后的提醒（ADR 0038）：只有一条，分析运行后消失。"""
+    if state != "pending":
+        return []
+    count = learning_suggestions.review_due(store)
+    return [{"type": "learning_review", "id": "learning-review", "state": "pending",
+             "title": f"有 {count} 条新的处理记录，可以看看有没有值得更新档案或采集范围的地方", "source": "学习建议",
+             "review": {"count": count}}] if count else []
+
+
+def _suggestion_items(store: Store, state: str) -> List[Dict[str, Any]]:
+    states = ("suggested",) if state == "pending" else ("accepted", "dismissed")
+    return [{"type": "suggestion", "id": row["id"], "state": row["state"], "title": row["reason"] or "学习建议",
+             "source": "身份档案" if row["kind"] == "identity" else "采集范围", "suggestion": row}
+            for row in reversed(store.list_learning_suggestions(states=states))]
+
+
 def _items_of(store: Store, item_type: str, state: str) -> List[Dict[str, Any]]:
     if item_type == "candidate":
         return _candidate_items(store, state)
@@ -97,6 +116,10 @@ def _items_of(store: Store, item_type: str, state: str) -> List[Dict[str, Any]]:
         return _review_items(store, state)
     if item_type == "preference":
         return _preference_items(store, state)
+    if item_type == "learning_review":
+        return _learning_review_items(store, state)
+    if item_type == "suggestion":
+        return _suggestion_items(store, state)
     if item_type == "collection_scope" and state == "pending":
         return _scope_items()
     return []
@@ -139,6 +162,10 @@ def _pending_of(store: Store, item_type: str) -> int:
         return 1 if dispatch_preferences.review_due(store) else 0
     if item_type == "preference":
         return len(store.list_dispatch_preferences(states=("suggested",)))
+    if item_type == "learning_review":
+        return 1 if learning_suggestions.review_due(store) else 0
+    if item_type == "suggestion":
+        return len(store.list_learning_suggestions(states=("suggested",)))
     if item_type == "collection_scope":
         return len(_scope_items())
     return 0
@@ -185,7 +212,8 @@ def apply_candidates(store: Store, action: str, items: Any) -> List[Dict[str, An
                 results.append({"id": candidate_id, "ok": True, "candidate": candidate, "result": result})
             else:
                 method = store.ignore_candidate if action == "ignore" else store.restore_candidate
-                candidate, _ = method(candidate_id, expected, Actor(source="inbox"))
+                extra = (item.get("reason"),) if action == "ignore" else ()
+                candidate, _ = method(candidate_id, expected, Actor(source="inbox"), *extra)
                 results.append({"id": candidate_id, "ok": True, "candidate": candidate})
         except StoreError as exc:
             results.append({"id": candidate_id, "ok": False, "error": str(exc), "code": exc.code})
@@ -276,4 +304,23 @@ def apply_preferences(store: Store, action: str, items: Any) -> List[Dict[str, A
             results.append({"id": preference_id, "ok": True, "preference": row})
         except StoreError as exc:
             results.append({"id": preference_id, "ok": False, "error": str(exc), "code": exc.code})
+    return results
+
+
+def apply_suggestions(store: Store, action: str, items: Any) -> List[Dict[str, Any]]:
+    """接受或拒绝学习建议；接受时可带用户改过的 change。每条各自处理，写入路径与手动编辑相同。"""
+    if action not in ("accept", "dismiss"):
+        raise InvalidInput("操作必须是 accept 或 dismiss")
+    if not isinstance(items, list) or not items or len(items) > MAX_BATCH:
+        raise InvalidInput(f"items 必须是 1 到 {MAX_BATCH} 条")
+    results: List[Dict[str, Any]] = []
+    for item in items:
+        suggestion_id = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(suggestion_id, str) or not suggestion_id:
+            raise InvalidInput("每条都需要学习建议 id")
+        try:
+            row = learning_suggestions.answer(store, suggestion_id, item.get("expected_revision"), action == "accept", item)
+            results.append({"id": suggestion_id, "ok": True, "suggestion": row})
+        except StoreError as exc:
+            results.append({"id": suggestion_id, "ok": False, "error": str(exc), "code": exc.code})
     return results

@@ -8,7 +8,7 @@ import type {
   ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
   ProjectUpdate, Report, Runs, ScheduleValues,
   SettingsResult, Snapshot, SwitchPreview, SwitchResult,
-  UpdateResult, IdentityProfile, IdentityProfileState, DispatchPreference, PreferenceAction, PreferenceResult, PreferenceScope,
+  UpdateResult, IdentityProfile, IdentityProfileState, DispatchPreference, SuggestionAction, SuggestionResult, PreferenceAction, PreferenceResult, PreferenceScope,
 } from "./apiTypes";
 
 export class ApiError extends Error {
@@ -101,6 +101,10 @@ export const api = {
     apiPost<{ results: ProposalResult[] }>("/api/inbox/proposals", body, signal),
   inboxPreferences: (body: { action: "accept" | "dismiss"; items: PreferenceAction[] }, signal?: AbortSignal) =>
     apiPost<{ results: PreferenceResult[] }>("/api/inbox/preferences", body, signal),
+  inboxSuggestions: (body: { action: "accept" | "dismiss"; items: SuggestionAction[] }, signal?: AbortSignal) =>
+    apiPost<{ results: SuggestionResult[] }>("/api/inbox/suggestions", body, signal),
+  reviewLearning: (signal?: AbortSignal) =>
+    apiPost<{ created: number; reviewed: number }>("/api/learning-suggestions", { action: "review" }, signal),
   dispatchPreferences: (signal?: AbortSignal) =>
     apiGet<{ preferences: DispatchPreference[]; suggestions: DispatchPreference[] }>("/api/dispatch-preferences", signal),
   saveDispatchPreference: (body: { action: "create" | "update" | "delete"; id?: string; expected_revision?: number;

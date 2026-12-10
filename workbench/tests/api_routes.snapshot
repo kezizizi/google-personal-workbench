@@ -52,7 +52,9 @@ POST /api/identity-profile
 POST /api/inbox/candidates
 POST /api/inbox/preferences
 POST /api/inbox/proposals
+POST /api/inbox/suggestions
 POST /api/inbox/verifications
+POST /api/learning-suggestions
 POST /api/llm/chat
 POST /api/llm/chat/clear
 POST /api/llm/generate-prompt

@@ -80,7 +80,7 @@ export type ImportCandidate = {
   id: string; state: string; revision: number; summary: string; source: string; evidence: string;
   kind: string; mode: string; category: string; target_project_id: string; background: string;
   goal: string; start_at: string; end_at: string; due_at: string; location: string;
-  source_day?: string; review_reason?: string; attachments: string[];
+  source_day?: string; review_reason?: string; ignore_reason?: string; attachments: string[];
   result?: { kind: LandingAction; id: string; card_id: string };
 };
 
@@ -117,7 +117,8 @@ export type ProposalResult = { id: string; ok: boolean; error?: string; proposal
 export type PaletteContext = { view?: string; card_id?: string; calendar_range?: { start: string; end: string }; inbox_selection?: string[] };
 export type CollectionScopeItem = { type: "collection_scope"; id: string; state: "pending"; title: string;
   source: string; kind: "group" | "private" };
-export type InboxItem = CandidateItem | VerificationItem | ProposalItem | CollectionScopeItem | PreferenceItem | ReviewItem;
+export type InboxItem = CandidateItem | VerificationItem | ProposalItem | CollectionScopeItem | PreferenceItem | ReviewItem
+  | LearningReviewItem | SuggestionItem;
 export type VerificationAction = { id: string; expected_revision: number; reason?: string };
 export type VerificationResult = { id: string; ok: boolean; error?: string; verification?: Verification };
 /** 卡片动态：一次变更是谁、因为什么、从哪来。额外字段（候选、待核验、会话）随条目带回。 */
@@ -132,7 +133,7 @@ export type ActivityEntry = {
 export type InboxTypeCount = { type: string; label: string; count: number };
 export type Landing = { action: LandingAction; card_id?: string; progress?: string; attachments?: string[];
   fields?: Record<string, string> };
-export type InboxAction = { id: string; expected_revision: number; landing?: Landing };
+export type InboxAction = { id: string; expected_revision: number; landing?: Landing; reason?: string };
 export type InboxResult = { id: string; ok: boolean; error?: string; candidate?: ImportCandidate;
   result?: { kind: LandingAction; id: string; card_id: string } };
 
@@ -254,3 +255,17 @@ export type PreferenceItem = { type: "preference"; id: string; state: string; ti
 export type ReviewItem = { type: "review"; id: string; state: string; title: string; source: string; review: { count: number } };
 export type PreferenceAction = { id: string; expected_revision: number; scope?: PreferenceScope; content?: string };
 export type PreferenceResult = { id: string; ok: boolean; error?: string; preference?: DispatchPreference };
+
+/** 学习建议（ADR 0038）：对身份档案或采集范围的修改建议，带依据引用；接受才生效。 */
+export type ScopeRuleChange = { match: "kind" | "keyword" | "name"; value: string; scope: "group" | "private" | "any";
+  action: "collect" | "archive_only" | "exclude" };
+export type IdentityChange = { field: "names" | "roles" | "organizations"; value: string }
+  | { field: "conversations"; conversation: string; role: string };
+export type LearningSuggestion = {
+  id: string; revision: number; state: "suggested" | "accepted" | "dismissed"; reason: string; created_at: string; handled_at: string;
+  evidence: { ref: string; kind: "candidate" | "message"; text: string }[];
+} & ({ kind: "identity"; change: IdentityChange } | { kind: "scope"; change: ScopeRuleChange });
+export type SuggestionItem = { type: "suggestion"; id: string; state: string; title: string; source: string; suggestion: LearningSuggestion };
+export type LearningReviewItem = { type: "learning_review"; id: string; state: string; title: string; source: string; review: { count: number } };
+export type SuggestionAction = { id: string; expected_revision: number; change?: IdentityChange | ScopeRuleChange };
+export type SuggestionResult = { id: string; ok: boolean; error?: string; suggestion?: LearningSuggestion };
