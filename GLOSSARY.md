@@ -339,3 +339,7 @@ A five-section summary of today's and 48-hour Calendar Entries, active Action Ca
 
 The browser-local (`localStorage`) toggle per UI unit (`shell`, `board`, `card`, `dispatch`, `calendar`, `inbox`, `settings`) in Settings → Interface Version ("界面版本"). Each unit defaults to `legacy` and falls back to `legacy` when storage is unavailable or when no `next` component is registered for that unit.
 _Avoid_: Feature flag service, backend UI toggle
+
+**Fixture Instance** (合成数据实例)
+
+An isolated local Workbench server (default port `19066`, `WORKBENCH_MODE=test` and `WORKBENCH_FIXTURE_MODE=1`) seeded with deterministic, privacy-clean synthetic data across every region and settings tab. It refuses to target `~/.personal-workbench` or any non-empty directory without a fixture marker, disables WeChat collection, and routes all model calls and endpoint probes through deterministic local mocks with zero external network requests.

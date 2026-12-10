@@ -180,6 +180,27 @@ python workbench/server.py
 
 也可用 `WORKBENCH_DATA_DIR` 指定独立数据目录。`WORKBENCH_PORT` 显式指定时端口被占用会直接报错退出，不会静默退化。
 
+### 合成数据实例（19066）
+
+用于前端巡检、截图与设计素材，全部使用虚构数据且不访问任何外部模型或网络：
+
+```powershell
+# 前台启动（默认端口 19066，每次启动自动重置为同一份合成数据；Ctrl+C 关闭）
+py -3.15 workbench/fixture_instance.py
+
+# 后台启动 / 重置 / 关闭
+py -3.15 workbench/fixture_instance.py --background
+py -3.15 workbench/fixture_instance.py --background --reset   # 停掉旧进程并重置合成数据
+py -3.15 workbench/fixture_instance.py --stop                 # 关闭后台实例
+
+# 可选参数：自定义端口或空目录
+py -3.15 workbench/fixture_instance.py --port 19067 --data-dir C:\path\to\empty_dir
+```
+
+护栏与 mock 机制：
+- **目录护栏**：`validate_fixture_data_dir` 与 `config.py` 拒绝指向 `~/.personal-workbench`、源码目录（`.workbench-test*` 除外）、符号链接或任何非空且缺少 `.fixture_instance.json` 标记的目录；端口拒绝 `19065` 与 `18765`。
+- **模型与外部来源 mock**：实例以 `WORKBENCH_MODE=test` 与 `WORKBENCH_FIXTURE_MODE=1` 运行。`fixture_data.fixture_model_reply` 为简报、对话、派单提示词生成和文本/微信分析返回固定的合成结果，不触发任何外部 HTTP 请求或订阅 CLI；`endpoint_profiles` 返回合成余额；`WORKBENCH_TEST_FAKE_ASSISTANT=1` 与沙盒 `WORKBENCH_ASSISTANT_CONFIG_ROOT` 隔离本地助手配置；微信采集在实例配置中关闭（`wechat.json` 的 `enabled=false`、`cli_path=""`），且 `server.py` 在 `TEST_MODE` 下拒绝 `/api/collect/wechat` 等采集路由并跳过定时采集，只保留合成归档样本。
+
 ### 源码头直接启动
 
 ```powershell

@@ -365,6 +365,9 @@ WORKBENCH_MODE = os.environ.get("WORKBENCH_MODE", "production")
 if WORKBENCH_MODE not in {"production", "test"}:
     raise SystemExit("WORKBENCH_MODE must be production or test")
 TEST_MODE = WORKBENCH_MODE == "test"
+FIXTURE_MODE = os.environ.get("WORKBENCH_FIXTURE_MODE", "").strip() == "1"
+if FIXTURE_MODE and not TEST_MODE:
+    raise SystemExit("WORKBENCH_FIXTURE_MODE=1 requires WORKBENCH_MODE=test")
 STATIC_DIR = BASE_DIR / "workbench" / "static"
 TIME_ZONE_DATA = BASE_DIR / "workbench" / "timezones.zip"
 
@@ -488,7 +491,22 @@ def _resolve_port() -> Tuple[int, str]:
 
 
 PORT, PORT_SOURCE = _resolve_port()
-DATA_DIR = TEST_DATA_ROOT / str(PORT) if TEST_MODE else PRODUCTION_DATA_DIR
+if FIXTURE_MODE:
+    _fixture_raw = os.environ.get("WORKBENCH_FIXTURE_DATA_DIR", "").strip()
+    if not _fixture_raw:
+        raise SystemExit("WORKBENCH_FIXTURE_MODE=1 requires WORKBENCH_FIXTURE_DATA_DIR")
+    _fixture_candidate = Path(os.path.expandvars(os.path.expanduser(_fixture_raw)))
+    _reject_reparse_points(_fixture_candidate)
+    _fixture_resolved = _fixture_candidate.resolve()
+    _real_dir = (Path.home() / ".personal-workbench").resolve()
+    if (_fixture_resolved == _real_dir or _real_dir in _fixture_resolved.parents
+            or _fixture_resolved in _real_dir.parents):
+        raise SystemExit("拒绝启动：合成数据实例不能指向真实数据目录 ~/.personal-workbench。")
+    DATA_DIR = _fixture_resolved
+    os.environ.setdefault("WORKBENCH_TEST_FAKE_ASSISTANT", "1")
+    os.environ.setdefault("WORKBENCH_ASSISTANT_CONFIG_ROOT", str(DATA_DIR / "assistant_configs"))
+else:
+    DATA_DIR = TEST_DATA_ROOT / str(PORT) if TEST_MODE else PRODUCTION_DATA_DIR
 _reject_reparse_points(DATA_DIR)
 if TEST_MODE:
     if DATA_DIR.resolve() != DATA_DIR:
