@@ -366,6 +366,33 @@ class WholeRunTest(unittest.TestCase):
         self.assertEqual(caught.exception.cause, stream.CANCELLED)
         self.assertLess(time.monotonic() - started, 3)
 
+    def test_confirmed_identity_profile_reaches_the_whole_run_request(self):
+        marker = json.dumps({"names": ["测试称呼甲"], "roles": ["夹具角色"]}, ensure_ascii=False)
+        model = self.model(reply_steps(answer()))
+        with patch("identity_profile.prompt_text", return_value=marker):
+            result = llm_service.analyze_text_to_proposals(archive(self.small_chats()), "微信增量采集记录")
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(len(model.requests), 1)
+        self.assertIn(marker, model.requests[0]["messages"][0]["content"])
+
+    def test_conversations_outside_the_collection_scope_never_reach_the_request(self):
+        import onboarding
+        cfg = config.DATA_DIR / "config" / "wechat-whole-run-scope.json"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(json.dumps({"isolated_sessions": [{"chat": "被排除的群", "subfolder": "fixture-only"}]},
+                                  ensure_ascii=False), encoding="utf-8")
+        self.addCleanup(cfg.unlink, missing_ok=True)
+        path = self.write_archive([("被排除的群", [message(1, "不该外发的内容")]),
+                                   ("普通群", [message(2, "周六开转正大会")])])
+        model = self.model(reply_steps(answer()))
+        with patch.object(onboarding, "wechat_config_path", return_value=cfg):
+            result = wechat_pipeline.analyze_wechat_log(path)
+        self.assertTrue(result["ok"], result.get("error"))
+        prompt = model.requests[0]["messages"][0]["content"]
+        self.assertIn("普通群", prompt)
+        self.assertNotIn("被排除的群", prompt)
+        self.assertNotIn("不该外发的内容", prompt)
+
     def test_context_budget_follows_the_model_window_and_leaves_room_for_the_answer(self):
         self.assertGreater(llm_service.analysis_budget_chars("gemini-2.5-pro"),
                            llm_service.analysis_budget_chars("deepseek-chat"))

@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# 33. A running analysis can be cancelled, and batch size follows the model's context window
+# 37. A running analysis can be cancelled, and batch size follows the model's context window
 
 ADR-0032 removed the wall-clock limit from WeChat analysis, so the user needs a way to stop one, and it made batch size depend on the configured model without saying how the workbench learns that model's context window. Both are new boundaries.
 
