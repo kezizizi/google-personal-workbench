@@ -1,0 +1,287 @@
+{
+  "version": 1,
+  "description": "个人工作台 UI/UX 巡检状态清单（仅用于 19066 合成数据实例）",
+  "states": [
+    {
+      "id": "BOARD-01",
+      "page": "board",
+      "title": "看板默认视图",
+      "route": "#/",
+      "actions": [],
+      "safe_expand": true
+    },
+    {
+      "id": "BOARD-02",
+      "page": "board",
+      "title": "看板 · 已完成筛选",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "已完成", "exact": true }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "BOARD-03",
+      "page": "board",
+      "title": "看板 · 新建事务弹窗（行动卡）",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "新建", "exact": true }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "BOARD-04",
+      "page": "board",
+      "title": "看板 · 新建事务弹窗（日程与待办）",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "新建", "exact": true },
+        { "type": "click", "role": "tab", "name": "日程与待办", "exact": true }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "BOARD-05",
+      "page": "board",
+      "title": "看板 · 管理分类弹窗",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "分类", "exact": true }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "BOARD-06",
+      "page": "board",
+      "title": "看板 · 删除分类确认弹窗",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "分类", "exact": true },
+        { "type": "select_index", "selector": "[role='dialog'] select", "index": 1 },
+        { "type": "click", "role": "button", "name": "删除分类", "exact": true }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "SHELL-01",
+      "page": "shell",
+      "title": "全局 · 每日简报抽屉",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "每日简报" }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "SHELL-02",
+      "page": "shell",
+      "title": "全局 · 命令面板（AI 助手）",
+      "route": "#/",
+      "actions": [
+        { "type": "press", "key": "Control+k" }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CARD-01",
+      "page": "card",
+      "title": "行动卡详情 · 行动图",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "展开", "first": true }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CARD-02",
+      "page": "card",
+      "title": "行动卡详情 · 工作区视图",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "展开", "first": true },
+        { "type": "click", "role": "tab", "name": "工作区", "exact": true }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CARD-03",
+      "page": "card",
+      "title": "行动卡详情 · 微信原件选择弹窗",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "展开", "first": true },
+        { "type": "click", "role": "button", "name": "参考原件" },
+        { "type": "click", "role": "button", "name": "从微信原件中选择", "exact": true }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CARD-04",
+      "page": "card",
+      "title": "行动卡详情 · 删除行动卡确认弹窗",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "展开", "first": true },
+        { "type": "click", "role": "button", "name": "删除行动卡", "exact": true }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-01",
+      "page": "calendar",
+      "title": "日历 · 周视图",
+      "route": "#/calendar",
+      "actions": [],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-02",
+      "page": "calendar",
+      "title": "日历 · 日视图",
+      "route": "#/calendar",
+      "actions": [
+        { "type": "click", "role": "button", "name": "日视图", "exact": true }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-03",
+      "page": "calendar",
+      "title": "日历 · 月视图",
+      "route": "#/calendar",
+      "actions": [
+        { "type": "click", "role": "button", "name": "月视图", "exact": true }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-04",
+      "page": "calendar",
+      "title": "日历 · 新建日程弹窗",
+      "route": "#/calendar",
+      "actions": [
+        { "type": "click", "role": "button", "name": "新建日程" }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-01",
+      "page": "inbox",
+      "title": "收件箱 · 待处理队列",
+      "route": "#/inbox",
+      "actions": [],
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-02",
+      "page": "inbox",
+      "title": "收件箱 · 已处理列表",
+      "route": "#/inbox",
+      "actions": [
+        { "type": "click", "role": "tab", "name": "已处理" }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-03",
+      "page": "inbox",
+      "title": "收件箱 · 文本提案",
+      "route": "#/inbox",
+      "actions": [
+        { "type": "click", "role": "tab", "name": "文本提案" }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-04",
+      "page": "inbox",
+      "title": "收件箱 · 微信采集",
+      "route": "#/inbox",
+      "actions": [
+        { "type": "click", "role": "tab", "name": "微信采集", "exact": true }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "DISPATCH-01",
+      "page": "dispatch",
+      "title": "派单工作台",
+      "route": "#/dispatch",
+      "actions": [],
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-01",
+      "page": "settings",
+      "title": "设置 · 消息来源",
+      "route": "#/settings/messages",
+      "actions": [],
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-02",
+      "page": "settings",
+      "title": "设置 · 模型",
+      "route": "#/settings/models",
+      "actions": [],
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-03",
+      "page": "settings",
+      "title": "设置 · 助手",
+      "route": "#/settings/assistants",
+      "actions": [],
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-04",
+      "page": "settings",
+      "title": "设置 · 派单偏好",
+      "route": "#/settings/preferences",
+      "actions": [],
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-05",
+      "page": "settings",
+      "title": "设置 · 身份档案",
+      "route": "#/settings/identity",
+      "actions": [],
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-06",
+      "page": "settings",
+      "title": "设置 · 时区与更新",
+      "route": "#/settings/time",
+      "actions": [],
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-07",
+      "page": "settings",
+      "title": "设置 · 界面版本",
+      "route": "#/settings/interface",
+      "actions": [],
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-08",
+      "page": "settings",
+      "title": "设置 · 旧数据迁移",
+      "route": "#/settings/legacy",
+      "actions": [],
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-09",
+      "page": "settings",
+      "title": "设置 · 诊断",
+      "route": "#/settings/diagnostics",
+      "actions": [],
+      "safe_expand": true
+    }
+  ]
+}

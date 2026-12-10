@@ -343,3 +343,7 @@ _Avoid_: Feature flag service, backend UI toggle
 **Fixture Instance** (合成数据实例)
 
 An isolated local Workbench server (default port `19066`, `WORKBENCH_MODE=test` and `WORKBENCH_FIXTURE_MODE=1`) seeded with deterministic, privacy-clean synthetic data across every region and settings tab. It refuses to target `~/.personal-workbench` or any non-empty directory without a fixture marker, disables WeChat collection, and routes all model calls and endpoint probes through deterministic local mocks with zero external network requests.
+
+**UI Patrol** (界面巡检)
+
+The automated Playwright + `axe-core` pass (`workbench/patrol.py`) that visits states in `docs/ux/patrol-states.json` on the Fixture Instance (`19066`) at desktop (`1440x900`) and mobile (`390x844`) viewports, safely expands non-mutating controls, collects screenshots, accessibility snapshots, `data-feature` markers, and DOM metrics, and runs deterministic detectors (`workbench/patrol_detectors.py`) into an untracked report directory (`report.json` and `report.md`). It refuses to target `19065` or the real `Data Dir`.

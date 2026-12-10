@@ -201,6 +201,25 @@ py -3.15 workbench/fixture_instance.py --port 19067 --data-dir C:\path\to\empty_
 - **目录护栏**：`validate_fixture_data_dir` 与 `config.py` 拒绝指向 `~/.personal-workbench`、源码目录（`.workbench-test*` 除外）、符号链接或任何非空且缺少 `.fixture_instance.json` 标记的目录；端口拒绝 `19065` 与 `18765`。
 - **模型与外部来源 mock**：实例以 `WORKBENCH_MODE=test` 与 `WORKBENCH_FIXTURE_MODE=1` 运行。`fixture_data.fixture_model_reply` 为简报、对话、派单提示词生成和文本/微信分析返回固定的合成结果，不触发任何外部 HTTP 请求或订阅 CLI；`endpoint_profiles` 返回合成余额；`WORKBENCH_TEST_FAKE_ASSISTANT=1` 与沙盒 `WORKBENCH_ASSISTANT_CONFIG_ROOT` 隔离本地助手配置；微信采集在实例配置中关闭（`wechat.json` 的 `enabled=false`、`cli_path=""`），且 `server.py` 在 `TEST_MODE` 下拒绝 `/api/collect/wechat` 等采集路由并跳过定时采集，只保留合成归档样本。
 
+### 前端巡检（19066）
+
+巡检脚本 `workbench/patrol.py` 基于 Python Playwright 与 `axe-core`（`devDependencies` 中唯一批准的例外，见 `AGENTS.md`，通过 `npm ci` 安装到 `node_modules/axe-core/axe.min.js`），按状态清单 [`docs/ux/patrol-states.json`](docs/ux/patrol-states.json) 在桌面（1440×900）与手机（390×844）两个尺寸采集全页截图、可访问性树、axe-core 违规、控制台/网络报错、可见文本、`data-feature` 标记与元素尺寸，并运行 `workbench/patrol_detectors.py` 中的确定性检测器。
+
+```powershell
+# 一键自启 19066 合成数据实例并全站巡检（产出到 .workbench-patrol/，不入 git）
+py -3.15 workbench/patrol.py --start-fixture
+
+# 只跑某一页的状态（如 board、card、calendar、inbox、dispatch、settings、shell）
+py -3.15 workbench/patrol.py --start-fixture --page board
+
+# 对已运行的 19066 合成实例巡检并指定输出目录
+py -3.15 workbench/patrol.py --base-url http://127.0.0.1:19066 --out-dir .workbench-patrol
+```
+
+护栏与测试：
+- **目标护栏**：`validate_patrol_target` 拒绝 `19065`、`18765`、非回环主机及 `~/.personal-workbench` 真实数据目录，并在运行前校验 `/api/health` 处于 `mode=test`。
+- **测试归属**：巡检本身耗时较长，不进入 `run_all.py`；确定性检测器与护栏单测在 `workbench/tests/patrol_detectors_test.py`，随 `run_all.py` 执行。
+
 ### 源码头直接启动
 
 ```powershell
