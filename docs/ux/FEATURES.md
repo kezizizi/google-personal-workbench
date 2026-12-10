@@ -135,7 +135,7 @@
 - **CARD-04.06 拖动移动步骤节点**：入口：非触屏设备按下步骤节点拖动超过 4px；效果：移动节点坐标，松手后自动保存；隐性规则：最小坐标限制为 8px，触屏设备禁用。
 - **CARD-04.07 拖拽端口或点击连线**：入口：悬停步骤节点出现上下左右 4 个端口圆点并拖向目标节点松手，或在底部编辑区点击「连线」后再点击目标节点；效果：创建有向依赖连线并保存；隐性规则：同向重复连线或起止相同不创建，触屏设备禁用端口拖拽。
 - **CARD-04.08 选择与删除连线**：入口：点击画布连线，底部出现「已选连线」条，点击「取消选择」或「删除连线」；效果：删除连线并保存；隐性规则：未选中连线时不显示操作条。
-- **CARD-04.09 编辑与删除选中步骤**：入口：选中步骤后底部「编辑步骤」栏（步骤内容文本框支持 `Ctrl/⌘+Enter` 或失焦保存、步骤负责人、步骤状态、负责助手、阻塞原因支持 `Enter` 或失焦保存、「删除步骤」按钮）；效果：更新或删除节点及相关连线并自动保存；隐性规则：步骤内容清空失焦会恢复原文本，仅 `owner === "agent"` 时显示「负责助手」下拉框。
+- **CARD-04.09 编辑与删除选中步骤**：入口：选中步骤后底部「编辑步骤」栏（步骤内容文本框支持 `Ctrl/⌘+Enter` 或失焦保存、步骤负责人可选「人负责 / 助手负责」、步骤状态、负责助手可选「选择助手」或已启用助手、阻塞原因支持 `Enter` 或失焦保存、「删除步骤」按钮）；效果：更新或删除节点及相关连线并自动保存；隐性规则：步骤内容清空失焦会恢复原文本，仅 `owner === "agent"` 时显示「负责助手」下拉框，原指派助手若已停用仍以「`<name>` · 原指派」禁用项保留。
 
 ### CARD-05 · 工作区标签页与执行目录绑定
 代码位置：`src/components/CardWorkspace.tsx`
@@ -168,7 +168,7 @@
 
 - **DISPATCH-01.01 选择执行助手**：入口：派单面板「选择执行助手 / 已选 N 位助手」摘要按钮展开复选框浮层；效果：勾选或取消勾选已启用助手（内置通道显示 CLI 可用状态），未手动选择且有匹配分类偏好时自动预选默认助手；隐性规则：所有草稿按卡片 ID 持久化在 `localStorage`（`workbench.dispatchDraft.v1.<id>`）。
 - **DISPATCH-01.02 切换派单通道与 Orca 配置**：入口：「派单通道」下拉框（内置执行器 / 发送到 Orca），选 Orca 时显示「Orca 工作区」「Orca 首发助手」下拉框与「发送后聚焦到 Orca」复选框；效果：选 Orca 时调 `GET /api/dispatch/orca/options` 加载工作区与可用助手；隐性规则：未选定有效工作区或 Orca 首发助手时禁用发送。
-- **DISPATCH-01.03 选择模型、推理强度与查看额度**：入口：各目标/主导助手旁的「模型」「推理强度」下拉框；效果：调 `GET /api/assistant-accounts` 获取可用模型、强度选项及剩余额度；隐性规则：所选模型或强度不可用时标注「（不可用）」并拦截发送。
+- **DISPATCH-01.03 选择模型、推理强度与查看额度**：入口：各目标/主导助手旁的「模型」「推理强度」下拉框；效果：调 `GET /api/assistant-accounts` 获取可用模型、强度选项及剩余额度；隐性规则：模型与推理强度下拉默认提供「使用助手默认模型」与「默认强度」空值选项（留空由助手自身配置决定），所选模型或强度不可用时标注「（不可用）」并拦截发送。
 - **DISPATCH-01.04 多助手指定主导助手**：入口：内置执行器模式下选中 `>= 2` 位助手时出现的「主导助手」下拉框；效果：指定负责拆分任务与启动分工（最多 3 个）的主导助手；隐性规则：多助手派单未选定有效主导助手时禁用发送。
 - **DISPATCH-01.05 派单模式开关（先出方案/隔离工作区/内置生成）**：入口：派单面板「先出方案」「隔离工作区」（仅内置通道）、「使用内置助手生成」三个 Switch 开关（含悬停提示）；效果：更新派单草稿对应偏好；隐性规则：「使用内置助手生成」默认值取自 `overview.model_configured`。
 
@@ -238,9 +238,9 @@
 代码位置：`src/components/CalendarEntryDialog.tsx`
 
 - **CAL-06.01 打开新建/编辑日程弹窗**：入口：日历页头「新建日程」、时间格拖拽、点击日历/待办条目、卡片「关联日程」跳转或收件箱「查看结果」；效果：打开 `CalendarEntryDialog`；隐性规则：编辑时锁定「类型（活动/待办）」不可修改。
-- **CAL-06.02 填写时间、常用时间栏与待办完成态**：入口：名称、分类、备注、全天开关、起止/截止时间（含「开始/结束/截止常用时间」快捷按钮及 `+30 分钟/+1 小时/+2 小时` 偏移按钮）、地点、非重复待办「已完成」复选框；效果：编辑表单字段，点击「保存」调 `POST /api/store/calendar-entries`（`create`/`update`）；隐性规则：结束时间不得早于开始时间，并发冲突（409/404）提示关闭重开。
+- **CAL-06.02 填写时间、常用时间栏与待办完成态**：入口：名称、类型、分类、备注、全天开关、起止/截止时间（含「开始/结束/截止常用时间」快捷按钮及 `+30 分钟/+1 小时/+2 小时` 偏移按钮）、地点、非重复待办「已完成」复选框；效果：编辑表单字段，点击「保存」调 `POST /api/store/calendar-entries`（`create`/`update`）；隐性规则：结束时间不得早于开始时间，并发冲突（409/404）提示关闭重开，若原所属分类已被删除则分类下拉保留显示「原分类已移除」占位项。
 - **CAL-06.03 重复规则与单次发生完成**：入口：「重复」下拉框（不重复/每天/每周多选星期/每月几日）、重复结束日期，以及从具体发生点开重复待办时顶部的「完成本次 / 撤销本次完成」按钮；效果：配置重复系列或调用 `occurrence_completion` 切换单日完成状态；隐性规则：每周重复至少选一天，重复待办截止日期必填。
-- **CAL-06.04 关联行动卡与「设为行动卡」**：入口：「关联行动卡」下拉框、「设为行动卡」按钮、「查看行动卡」按钮；效果：「设为行动卡」在单事务中保存日程并创建关联卡片（`op: "create_card"`）且不关闭弹窗；点击「查看行动卡」跳转 `#/card/<id>`；隐性规则：未保存的新建日程禁用「设为行动卡」，已删除原卡时提示失去关联。
+- **CAL-06.04 关联行动卡与「设为行动卡」**：入口：「关联行动卡」下拉框（含「不关联」与各未归档行动卡）、「设为行动卡」按钮、「查看行动卡」按钮；效果：「设为行动卡」在单事务中保存日程并创建关联卡片（`op: "create_card"`）且不关闭弹窗；点击「查看行动卡」跳转 `#/card/<id>`；隐性规则：未保存的新建日程禁用「设为行动卡」，若原关联行动卡已删除则下拉框保留显示「原行动卡已删除」占位项并提示失去关联。
 - **CAL-06.05 删除日程（含二次确认）**：入口：编辑弹窗左下角「删除」→「确认删除 / 返回」；效果：调用 `POST /api/store/calendar-entries`（`op: "delete"`）删除日程（重复日程删除整个系列）；隐性规则：必须经二次确认。
 
 ---
@@ -320,7 +320,7 @@
 ### SETTINGS-04 · 模型：模型来源选择、API 服务配置与助手账号/额度管理
 代码位置：`src/components/ModelSettings.tsx`、`src/components/SetupControls.tsx`、`src/components/AssistantAccounts.tsx`、`src/components/EndpointProfiles.tsx`
 
-- **SETTINGS-04.01 模型来源选择**：入口：「设置 → 模型」标签页「对话」「后台工作」下拉框与「保存模型来源」按钮；效果：调用 `POST /api/setup/model-sources` 保存；隐性规则：Antigravity 订阅禁用标注暂不可用，未修改时禁用保存。
+- **SETTINGS-04.01 模型来源选择**：入口：「设置 → 模型」标签页「对话」「后台工作」下拉框与「保存模型来源」按钮；效果：调用 `POST /api/setup/model-sources` 保存；隐性规则：后台工作模型来源默认选中「跟随对话」（随对话来源同步），「Antigravity 订阅 · 暂不可用」选项禁用，未修改时禁用保存。
 - **SETTINGS-04.02 API 服务配置与测试**：入口：「API 服务」卡片「接口地址 Base URL」、常用接口示例快捷按钮（硅基流动/玻尔/DeepSeek/OpenRouter）、「模型名称」「API 密钥」与「测试并保存模型」；效果：调用 `POST /api/setup/credential`；隐性规则：密钥留空沿用已保存密钥，地址或模型为空时禁用提交。
 - **SETTINGS-04.03 Codex / Antigravity 账号与额度管理**：入口：「助手账号与额度」区块内「刷新额度」、Codex「Codex 账号名称 + 添加账号并登录」「登录」「启用」「删除」、Antigravity「Antigravity 账号名称 + 保存当前 agy 登录」「启用」「删除」，以及切换受影响运行时的「确认切换 / 取消」；效果：调用 `/api/assistant-accounts` 对应动作并派发 `assistant-account-changed`；隐性规则：每 30 秒及窗口聚焦自动轮询，非 Windows 平台禁用 Antigravity 凭据槽保存。
 - **SETTINGS-04.04 DeepSeek 计费平台档案管理**：入口：「DeepSeek」区块内已保存档案的「启用」「删除」、切换受影响运行时的「确认切换 / 取消」、以及新增表单（平台名称、平台、接口地址、默认模型、API 密钥、「保存平台档案」）；效果：调用 `/api/endpoint-profiles` 查询余额、保存（DPAPI 密封密钥）、切换或删除；隐性规则：未接入本机执行的平台标记为不可启用、仅查余额不参与派单。
@@ -335,7 +335,7 @@
 代码位置：`src/components/DispatchPreferences.tsx`
 
 - **SETTINGS-06.01 旧记忆只读查看与忽略**：入口：「设置 → 派单偏好」标签页顶部「旧记忆（只读，可复制）」`<details>` 折叠区与「已处理，不再显示」按钮；效果：展示旧 `memory.md` 只读文本，点击按钮调 `POST /api/setup/dismiss-legacy-memory` 隐藏；隐性规则：仅存在未忽略内容时显示。
-- **SETTINGS-06.02 编辑、启停、删除与新增派单偏好**：入口：偏好卡片「启用」开关、「偏好范围」与子值选择器、「默认交给」下拉框、「偏好内容」文本框、「保存修改」「删除」按钮，及底部「新增偏好」表单「添加偏好」按钮；效果：调用 `POST /api/dispatch-preferences`（`create`/`update`/`delete`）；隐性规则：内容与默认交给不可同时为空，非全局范围必须选子值，未修改时禁用「保存修改」。
+- **SETTINGS-06.02 编辑、启停、删除与新增派单偏好**：入口：偏好卡片「启用」开关、「偏好范围」与子值选择器、「默认交给」下拉框、「偏好内容」文本框、「保存修改」「删除」按钮，及底部「新增偏好」表单「添加偏好」按钮；效果：调用 `POST /api/dispatch-preferences`（`create`/`update`/`delete`）；隐性规则：已有偏好卡片中「默认交给」使用「默认交给：不指定」（新增表单对应「不指定」）表示不自动预选助手，内容与默认交给不可同时为空，非全局范围必须选子值，未修改时禁用「保存修改」。
 
 ### SETTINGS-07 · 身份档案：编辑与保存个人身份描述
 代码位置：`src/components/IdentityProfile.tsx`
@@ -378,7 +378,7 @@
 
 ## 附录：界面文案对照
 
-下表基于对 `src/` 目录下全部 `.tsx` / `.ts` 文件（不含测试文件）的实际扫描结果整理，列出所有用户可见按钮、链接、标签页、菜单项、开关、复选框及 `aria-label` 与原子功能编号的映射关系。
+下表基于对 `src/` 目录下全部 `.tsx` / `.ts` 文件（不含测试文件）的实际扫描结果整理，覆盖全部用户可见按钮、链接、标签页（`Tabs`/`TabsTrigger`）、菜单项、开关（`Switch`）、复选框（`Checkbox`）、下拉选项（`option`/`SelectItem`）、表单标签（`Field`/`Label`/`label`）、折叠摘要（`summary`）及 `aria-label` 与原子功能编号的映射关系。
 
 | 文件 | 类型 | 界面文案 / aria-label | 对应原子编号 | 未对应原因（如有） |
 | :--- | :--- | :--- | :--- | :--- |
@@ -391,7 +391,7 @@
 | `src/App.tsx` | 按钮 | `命令面板`（aria-label / Tooltip `命令面板 (Ctrl+K)`） | `SHELL-04.01` | — |
 | `src/App.tsx` | 按钮 | 重新连接 | `SHELL-06.01` | — |
 | `src/App.tsx` | 输入框 | `aria-label="搜索行动卡"` | `BOARD-02.01` | — |
-| `src/App.tsx` | 下拉框 | `aria-label="行动卡状态"` | `BOARD-02.02` | — |
+| `src/App.tsx` | 下拉框/选项 | `aria-label="行动卡状态"` / 全部状态 / `{label}` | `BOARD-02.02` | — |
 | `src/App.tsx` | 按钮 | 新建 | `BOARD-03.01` | — |
 | `src/App.tsx` | 导航容器 | `aria-label="卡片分类"` | — | 无障碍筛选导航容器标签 |
 | `src/App.tsx` | 按钮 | 全部 / `{item.name}` / 未分类 / 已完成 | `BOARD-01.01` | — |
@@ -401,7 +401,7 @@
 | `src/components/ui/dialog.tsx` | 按钮 | `aria-label="关闭"` | `SHELL-02.02` | — |
 | `src/components/ui/toast.tsx` | 按钮 | `aria-label="关闭提示"` | `SHELL-02.03` | — |
 | `src/components/ui/tabs.tsx` | 标签容器 | `aria-label="切换内容"`（默认） | — | 无障碍标签页容器默认标签 |
-| `src/components/ui/datetime.tsx` | 按钮/选择 | `上个月` / `下个月` / `今天` / `清除` / `小时` / `分钟` | `BOARD-03.03`、`SETTINGS-01.01`、`SETTINGS-08.01` | — |
+| `src/components/ui/datetime.tsx` | 按钮/选择 | `上个月` / `下个月` / `今天` / `清除` / `小时` / `分钟` / `{h} 时` / `{m} 分` | `BOARD-03.03`、`SETTINGS-01.01`、`SETTINGS-08.01` | — |
 | `src/components/AssistantPanels.tsx` | 按钮 | 手动刷新 / 正在生成 | `SHELL-03.02` | — |
 | `src/components/CommandPalette.tsx` | 按钮 | 起草身份档案 | `SHELL-04.04` | — |
 | `src/components/CommandPalette.tsx` | 按钮 | 清空对话 | `SHELL-04.03` | — |
@@ -416,7 +416,7 @@
 | `src/components/DispatchCopilot.tsx` | 区块/文本框/按钮 | `派单进展` / `派单结果` / `回答助手的提问` / 送达助手 / `退回原因` / 退回 / 确认 | `SHELL-04.07` | — |
 | `src/components/SetupWizard.tsx` | 列表 | `aria-label="配置步骤"` | — | 无障碍进度步骤容器标签 |
 | `src/components/SetupWizard.tsx` | 按钮 | 跳过，直接使用 / 开始配置 | `SHELL-05.02` | — |
-| `src/components/SetupWizard.tsx` | 控件/按钮 | `aria-label="采集频率"` / 上一步 / 下一步，连接 AI | `SHELL-05.03` | — |
+| `src/components/SetupWizard.tsx` | 单选/下拉/折叠/按钮 | 仅手动触发 / 每 N 小时采集一次 / 每天 ... 采集 / `aria-label="采集频率"` / 上一步 / 下一步，连接 AI | `SHELL-05.03` | — |
 | `src/components/SetupWizard.tsx` | 折叠区/按钮 | 配置内置模型（可稍后在设置中填写） / 下一步，设置日程 | `SHELL-05.04` | — |
 | `src/components/SetupWizard.tsx` | 按钮 | 下一步 / 稍后添加 / 新建日程 / 新建行动卡 | `SHELL-05.05` | — |
 | `src/components/Board.tsx` | 按钮 | `aria-label="标记完成 ..."` | `BOARD-06.01` | — |
@@ -426,9 +426,9 @@
 | `src/components/Board.tsx` | 按钮 | `aria-label="置顶 ..."` | `BOARD-05.01` | — |
 | `src/components/Board.tsx` | 按钮 | 展开 | `BOARD-06.03` | — |
 | `src/components/BoardForms.tsx` | 标签页 | 行动卡 / 日程与待办 | `BOARD-03.01` | — |
-| `src/components/BoardForms.tsx` | 按钮 | 新建行动卡 / 创建中… | `BOARD-03.02` | — |
-| `src/components/BoardForms.tsx` | 按钮 | `aria-label="清除时间"` / 创建日程 / 保存中… | `BOARD-03.03` | — |
-| `src/components/BoardForms.tsx` | 按钮 | 图标选择按钮（`item.label`）/ 颜色选择按钮（`item.label`）/ 保存分类 / 添加分类 / 删除分类 | `BOARD-04.01`、`BOARD-04.02` | — |
+| `src/components/BoardForms.tsx` | 表单/选项/按钮 | 行动卡标题 / 分类 / 状态 / 目标 / 未分类 / 新建行动卡 / 创建中… | `BOARD-03.02` | — |
+| `src/components/BoardForms.tsx` | 表单/选项/按钮 | 事项名称 / 类型（活动 / 待办）/ 分类（未分类）/ 日期类型（指定时间 / 全天）/ 开始时间 / 截止日期 / 结束时间 / 地点 / 备注 / `aria-label="清除时间"` / 创建日程 / 保存中… | `BOARD-03.03` | — |
+| `src/components/BoardForms.tsx` | 表单/选项/按钮 | 添加分类 / 分类名称 / 选择图标 / 分类颜色 / 图标选择按钮（`item.label`）/ 颜色选择按钮（`item.label`）/ 保存分类 / 添加分类 / 删除分类 | `BOARD-04.01`、`BOARD-04.02` | — |
 | `src/components/CategoryDeleteDialog.tsx` | 单选组/按钮 | `aria-label="删除方式"` / 只删除分类 / 同时删除其下日程 / 取消 / 删除分类 / 删除分类和日程 | `BOARD-04.02`、`CAL-02.03` | — |
 | `src/components/CardWorkspace.tsx` | 区块/表单 | `aria-label="行动卡编排"` / `aria-label="记录进展"` / 记录 | `CARD-01.01`、`CARD-02.01` | — |
 | `src/components/CardWorkspace.tsx` | 标签页 | 行动图 / 工作区 | `CARD-05.01` | — |
@@ -449,13 +449,13 @@
 | `src/components/ActionGraph.tsx` | 节点按钮 | 步骤节点卡片（点击/框选/拖动） | `CARD-04.05`、`CARD-04.06` | — |
 | `src/components/ActionGraph.tsx` | 端口 | 4 个连线端口圆点（`data-port`） | `CARD-04.07` | — |
 | `src/components/ActionGraph.tsx` | 按钮 | 取消选择 / 删除连线 | `CARD-04.08` | — |
-| `src/components/ActionGraph.tsx` | 表单/按钮 | `步骤内容` / `步骤负责人` / `步骤状态` / `负责助手` / `阻塞原因` / 连线 / `删除步骤` | `CARD-04.07`、`CARD-04.09` | — |
+| `src/components/ActionGraph.tsx` | 表单/选项/按钮 | `步骤内容` / `步骤负责人`（人负责 / 助手负责）/ `步骤状态` / `负责助手`（选择助手 / `{step.agents[0]} · 原指派` / `{agent.name}`）/ `阻塞原因` / 连线 / `删除步骤` | `CARD-04.07`、`CARD-04.09` | — |
 | `src/components/Dispatch.tsx` | 区块/摘要 | `aria-label="派单工作区"` / 选择执行助手 / 已选 N 位助手 | `DISPATCH-01.01` | — |
-| `src/components/Dispatch.tsx` | 下拉/复选 | `派单通道` / `Orca 工作区` / `Orca 首发助手` / 发送后聚焦到 Orca | `DISPATCH-01.02` | — |
-| `src/components/Dispatch.tsx` | 下拉框 | `${target.name} 模型` / `${target.name} 推理强度` | `DISPATCH-01.03` | — |
+| `src/components/Dispatch.tsx` | 下拉/复选/选项 | `派单通道`（内置执行器 / 发送到 Orca）/ `Orca 工作区` / `Orca 首发助手`（选择 Orca 首发助手）/ 发送后聚焦到 Orca | `DISPATCH-01.02` | — |
+| `src/components/Dispatch.tsx` | 下拉框/选项 | `${target.name} 模型`（使用助手默认模型 / `{model}（不可用）`）/ `${target.name} 推理强度`（默认强度 / `{effort}（不可用）`） | `DISPATCH-01.03` | — |
 | `src/components/Dispatch.tsx` | 下拉框 | `aria-label="主导助手"` | `DISPATCH-01.04` | — |
 | `src/components/Dispatch.tsx` | 开关 | 先出方案 / 隔离工作区 / 使用内置助手生成 | `DISPATCH-01.05` | — |
-| `src/components/Dispatch.tsx` | 按钮 | 生成指令 / 重新生成 / 生成中… / 取消生成 | `DISPATCH-02.02` | — |
+| `src/components/Dispatch.tsx` | 按钮/表单 | 目标 / 完成标准 / 补充交付要求 / 派单提示词 / 生成指令 / 重新生成 / 生成中… / 取消生成 | `DISPATCH-02.02`、`DISPATCH-02.03` | — |
 | `src/components/Dispatch.tsx` | 按钮 | `取消关联 ${name}` / `{name} ×` / `aria-label="已手选 Skills"` | `DISPATCH-02.01` | — |
 | `src/components/Dispatch.tsx` | 按钮 | 发给助手 / 发送到 Orca / 发送中… | `DISPATCH-03.01` | — |
 | `src/components/DispatchSkillField.tsx` | 列表 | `aria-label="本地 Skills"` | `DISPATCH-02.01` | — |
@@ -473,14 +473,14 @@
 | `src/components/CalendarMini.tsx` | 组/按钮 | `迷你月历` / 上个月 / 下个月 / `跳转到...` | `CAL-02.01` | — |
 | `src/components/CalendarTimeGrid.tsx` | 网格/按钮/线 | 每日(周)日程网格 / 日程条目按钮 / `当前时间 ...` | `CAL-03.01`、`CAL-03.02`、`CAL-03.03` | — |
 | `src/components/CalendarMonth.tsx` | 网格/按钮 | `每月日程网格` / `查看...` / 还有 N 项 | `CAL-04.01` | — |
-| `src/components/CalendarEntryDialog.tsx` | 表单/按钮 | 类型 / 分类 / 全天 / `开始常用时间` / `结束常用时间` / `截止常用时间` / `+30 分钟` / `+1 小时` / `+2 小时` / 已完成 / 保存 / 取消 | `CAL-06.02` | — |
-| `src/components/CalendarEntryDialog.tsx` | 表单/按钮 | 重复 / `每周重复日期` / 完成本次 / 撤销本次完成 | `CAL-06.03` | — |
-| `src/components/CalendarEntryDialog.tsx` | 表单/按钮 | `关联行动卡` / 设为行动卡 / 查看行动卡 | `CAL-06.04` | — |
+| `src/components/CalendarEntryDialog.tsx` | 表单/选项/按钮 | 名称 / 类型（活动 / 待办）/ 分类（未分类 / 原分类已移除）/ 全天 / 开始日期 / 开始时间 / 最后一天（可选）/ 结束时间（可选）/ 地点 / 截止日期 / 截止日期（可选）/ 截止时间（可选）/ `开始常用时间` / `结束常用时间` / `截止常用时间` / `+30 分钟` / `+1 小时` / `+2 小时` / 已完成 / 备注 / 保存 / 取消 | `CAL-06.02` | — |
+| `src/components/CalendarEntryDialog.tsx` | 表单/选项/按钮 | 重复（不重复 / 每天 / 每周 / 每月）/ `每周重复日期` / 每月几日 / 重复结束日期（可选）/ 完成本次 / 撤销本次完成 | `CAL-06.03` | — |
+| `src/components/CalendarEntryDialog.tsx` | 表单/选项/按钮 | `关联行动卡`（不关联 / 原行动卡已删除）/ 设为行动卡 / 查看行动卡 | `CAL-06.04` | — |
 | `src/components/CalendarEntryDialog.tsx` | 按钮 | 删除 / 返回 / 确认删除 | `CAL-06.05` | — |
 | `src/components/InboxQueue.tsx` | 标签页/按钮 | `收件箱状态`（待处理/已处理）/ `条目类型`（全部 + 各类型） | `INBOX-01.01` | — |
 | `src/components/InboxQueue.tsx` | 复选/按钮 | `批量处理` / 全选 / 确认所选 / 忽略所选 | `INBOX-01.02` | — |
 | `src/components/InboxQueue.tsx` | 复选/按钮 | `批量确认新会话` / 全选新会话 / 批量三态按钮 | `INBOX-01.03` | — |
-| `src/components/InboxQueue.tsx` | 表单/按钮 | 原文 / 附件 / `落地方式` / `目标行动卡` / `追加的进展` / 标题 / 分类 / 日程类型 / 地点 / 来源消息 / 编辑 / 收起 / `忽略原因（可选）` / 忽略 / 确认 / 恢复待处理 / 查看结果 | `INBOX-02.01`、`INBOX-02.02` | — |
+| `src/components/InboxQueue.tsx` | 表单/选项/按钮 | 原文 / 附件 / `落地方式`（请选择）/ `目标行动卡`（选择行动卡）/ `追加的进展` / 标题 / 分类（不设分类）/ 日程类型（活动 / 待办）/ 地点 / 来源消息 / 编辑 / 收起 / `忽略原因（可选）` / 忽略 / 确认 / 恢复待处理 / 查看结果 | `INBOX-02.01`、`INBOX-02.02` | — |
 | `src/components/InboxQueue.tsx` | 区块/按钮 | `拟变更内容` / 卡片名按钮 / `退回原因` / 退回 / 取消退回 / 确认退回 / 确认：应用到行动卡 | `INBOX-03.01` | — |
 | `src/components/InboxQueue.tsx` | 区块/按钮 | `派单回顾`（开始回顾）/ `学习回顾`（开始分析）/ `派单偏好建议`（不要/修改/采用） | `INBOX-04.03`、`INBOX-04.04` | — |
 | `src/components/InboxQueue.tsx` | 按钮/区块 | 单会话三态按钮 / `新会话补分析`（开始补分析/重试补分析/收起） | `INBOX-05.01`、`INBOX-05.02` | — |
@@ -492,9 +492,9 @@
 | `src/components/ImportPanel.tsx` | 按钮 | 查看近期归档 / 查看分析结果 / 分析 / 分析本轮提案 | `INBOX-07.04` | — |
 | `src/components/ImportPanel.tsx` | 区块/按钮 | `确认发送范围` / 确认分析 / 取消 / 取消分析 | `INBOX-07.05` | — |
 | `src/components/SettingsPanels.tsx` | 标签页 | 消息来源 / 模型 / 助手 / 派单偏好 / 身份档案 / 时区与更新 / 旧数据迁移 / 诊断 | `SETTINGS-01`..`SETTINGS-10` | — |
-| `src/components/SettingsPanels.tsx` | 控件/按钮 | 启用微信采集 / 采集调度方式 / 间隔小时数 / 添加时间点 / `移除时间点` / 保存消息来源 | `SETTINGS-01.01` | — |
+| `src/components/SettingsPanels.tsx` | 控件/选项/按钮 | 启用微信采集 / 采集调度方式（仅手动触发 / 按固定间隔 / 每日定点采集）/ 间隔小时数（每 N 小时）/ 添加时间点 / `移除时间点` / 保存消息来源 | `SETTINGS-01.01` | — |
 | `src/components/SettingsPanels.tsx` | 按钮 | 检测采集工具 / 前往旧数据迁移 | `SETTINGS-01.02` | — |
-| `src/components/SettingsPanels.tsx` | 控件/按钮 | 时区 / 保存时区 / 简报生成 / `每日生成时间` / 保存简报设置 | `SETTINGS-08.01` | — |
+| `src/components/SettingsPanels.tsx` | 控件/选项/按钮 | 时区（自动跟随浏览器时区等）/ 保存时区 / 简报生成（每日定时 / 微信采集后 / 关闭定时生成）/ `每日生成时间` / 保存简报设置 | `SETTINGS-08.01` | — |
 | `src/components/SettingsPanels.tsx` | 区块/按钮 | `已保存的 Google 授权` / 移除已保存的 Google 授权 / `确认移除 Google 授权` / 确认移除 / 取消 | `SETTINGS-09.01` | — |
 | `src/components/SettingsPanels.tsx` | 按钮 | 确认迁移 | `SETTINGS-09.02` | — |
 | `src/components/SetupControls.tsx` | 按钮 | 检测本机助手 / 添加任务类别 / `删除任务类别` | `SHELL-05.04` | — |
@@ -507,13 +507,13 @@
 | `src/components/ScopeAssistant.tsx` | 按钮/列表 | 开始只读扫描 / 取消 / `将发送的会话` / 关闭 / 同意并发送 / 不发送，退出 / 确认并保存身份 / 退出，不保存 / 重试生成看板 | `SETTINGS-02.02` | — |
 | `src/components/ScopeAssistant.tsx` | 区块/按钮 | `屏蔽关键词建议` / 接受并移到不采集 / 应用 / 取消，不写入 / 完成 | `SETTINGS-02.03` | — |
 | `src/components/ScopeBoard.tsx` | 输入/按钮 | `搜索会话` / 清除选择 / `全选「...」里显示的会话` / `移除 ...` | `SETTINGS-02.03` | — |
-| `src/components/ModelSettings.tsx` | 区块/按钮 | `模型来源` / `对话` / `后台工作` / 保存模型来源 | `SETTINGS-04.01` | — |
+| `src/components/ModelSettings.tsx` | 区块/选项/按钮 | `模型来源` / `对话` / `后台工作`（API 服务 / Claude Code 订阅 / Codex 订阅 / `Antigravity 订阅 · 暂不可用` / 跟随对话）/ 保存模型来源 | `SETTINGS-04.01` | — |
 | `src/components/AssistantAccounts.tsx` | 区块/表单/按钮 | `助手账号与额度` / 刷新额度 / `Codex 账号名称` / 添加账号并登录 / 登录 / 启用 / 删除 / `Antigravity 账号名称` / 保存当前 agy 登录 / `确认切换 ... 账号` / 确认切换 / 取消 | `SETTINGS-04.03` | — |
 | `src/components/EndpointProfiles.tsx` | 表单/按钮 | 启用 / 删除 / `确认切换 DeepSeek 平台` / 确认切换 / 取消 / `平台名称` / `平台` / `接口地址` / `默认模型` / `API 密钥` / 保存平台档案 | `SETTINGS-04.04` | — |
 | `src/components/AssistantConnections.tsx` | 按钮/复选 | 检测本机助手 / 保存启用助手 / 助手复选框 | `SETTINGS-05.01` | — |
 | `src/components/AssistantConnections.tsx` | 按钮/确认 | 安装 / 更新 / 移除 / 撤销令牌 / 重新生成令牌 / 移除旧条目 / `确认修改 ... 的配置` / 确认修改 / 取消 | `SETTINGS-05.02` | — |
 | `src/components/DispatchPreferences.tsx` | 折叠/按钮 | 旧记忆（只读，可复制）/ `旧记忆内容` / 已处理，不再显示 | `SETTINGS-06.01` | — |
-| `src/components/DispatchPreferences.tsx` | 表单/按钮 | 启用 / `偏好范围` / `默认交给` / `偏好内容` / 保存修改 / 删除 / `新增派单偏好` / `新偏好默认交给` / `新偏好内容` / 添加偏好 | `SETTINGS-06.02` | — |
+| `src/components/DispatchPreferences.tsx` | 表单/选项/按钮 | 启用 / `偏好范围`（请选择）/ `默认交给`（默认交给：不指定）/ `偏好内容` / 保存修改 / 删除 / `新增派单偏好` / 范围 / `默认交给（可选）`/`新偏好默认交给`（不指定）/ `内容（可选）`/`新偏好内容` / 添加偏好 | `SETTINGS-06.02` | — |
 | `src/components/IdentityProfile.tsx` | 表单/按钮 | `aria-label="身份档案"` / 保存档案 / 放弃修改并重新读取 / 重试 | `SETTINGS-07.01` | — |
 | `src/components/UpdatePanel.tsx` | 按钮 | 检查更新 / 下载并校验 | `SETTINGS-08.02` | — |
-| `src/components/DiagnosticsPanel.tsx` | 表单/折叠 | `诊断` / `记录类型` / 查询 / `查询结果` / 查看详情 | `SETTINGS-10.01` | — |
+| `src/components/DiagnosticsPanel.tsx` | 表单/选项/折叠 | `诊断` / `记录类型`（派单 / 微信采集）/ 查询 / `查询结果` / 查看详情 | `SETTINGS-10.01` | — |
