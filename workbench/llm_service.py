@@ -10,7 +10,6 @@ import http.client
 import json
 import os
 import re
-import unicodedata
 import socket
 import ssl
 import threading
@@ -31,6 +30,9 @@ from config import (
 )
 from config import TEST_MODE
 from storage import normalize_name
+from evidence_lines import (  # noqa: F401  (re-exported: tests and callers import them from here)
+    _evidence_key, merge_source_lines, resolve_evidence_index, resolve_evidence_line, resolve_source_lines,
+)
 from store import Store
 import collect_deadline
 from collect_deadline import call_transport, checkpoint
@@ -582,6 +584,8 @@ def merge_batch_proposals(found: List[Dict[str, Any]], new: List[Dict[str, Any]]
         same["supporting_evidence"] = sorted({
             line for line in (same.get("supporting_evidence", []) + proposal.get("supporting_evidence", [])
                               + [proposal.get("evidence", "")]) if line and line != same.get("evidence")})
+        same["source_text"] = merge_source_lines(same.get("source_text", []), proposal.get("source_text", []))
+        same["source_text_unmatched"] = not same["source_text"]
         for field in ("due_at", "start_at", "end_at", "location"):
             same[field] = same.get(field) or proposal.get(field, "")
     return merged
@@ -652,6 +656,8 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str, 
 3. 只有有新事实的进展才用 append。目标是现有行动卡，填写它的 ID。标题尽量沿用目标事项名。已存在且无新增信息就跳过。改期、取消和覆盖信息需要人工确认，在 review_reason 写清原因。新事项用 create。
    闲聊、仅转发、无本人责任的群通知、重复催办、礼貌确认均不立项。公开通知只有明确适用于本人且本人需要行动时才立项。按同一会话后续消息纠正较早的安排。
    背景记下已明确的材料、前置条件或地点，目标写具体动作或交付物，不补写原文没有的步骤。
+   凡是他人（老师、领导、组织通知、同学）对{actor}提出的要求、任务、反馈、安排，background、goal、progress 里必须逐字保留原话，不要概括、不要改写；可以在原话前加一句极短的概括做标题。
+   source_text 必填：支撑该事项的原始消息行（含发言人、时间、原文，附件行 `[文件] 名称` 也保留），按时间顺序，包含同一话题下相关的后续澄清与回复；每行必须与输入逐字一致，不得改写、合并或编造。
 4. 时间识别口径：
    - 需要出席或占用时段的是活动。明确约定的开始、结束和全天日期如实提取，缺失时保留空白。
    - 引用提出或确认该事项的完整原始消息行，含原始时间戳。按该消息日期理解“今天”“明天”等相对日期。没有明确截止日期的待办保留空白。
@@ -675,6 +681,7 @@ def _proposal_prompt(context: Dict[str, Any], source_label: str, log_text: str, 
       "category": "独立选择工作台分类 ID：{json.dumps(categories, ensure_ascii=False)}",
       "evidence": "支持该事项的一整行输入原文，包含该行时间戳；无法定位时留空",
       "supporting_evidence": ["其他支持此事项的完整原文行，例如接单或确认时间"],
+      "source_text": ["支撑该事项的原始消息行（含发言人、时间、原文），按时间顺序，含相关后续澄清与回复；逐字照抄输入"],
       "due_at": "仅 task 填 YYYY-MM-DD，无明确截止日期则空字符串",
       "start_at": "仅 event 填 YYYY-MM-DDTHH:MM:SS 或全天 YYYY-MM-DD，task 填空字符串",
       "end_at": "仅 event 填 YYYY-MM-DDTHH:MM:SS 或全天 YYYY-MM-DD，task 填空字符串",
@@ -763,6 +770,8 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
             "evidence": str(item.get("evidence") or "").strip(),
             "supporting_evidence": [line for line in item.get("supporting_evidence", []) if isinstance(line, str)]
             if isinstance(item.get("supporting_evidence"), list) else [],
+            "source_text": [line for line in item.get("source_text", []) if isinstance(line, str)]
+            if isinstance(item.get("source_text"), list) else [],
             "summary": summary,
             "due_at": due_at,
             "start_at": start_at,
@@ -775,36 +784,6 @@ def _parse_proposal_payload(llm_out: str, *, offset: int = 0) -> Tuple[bool, Lis
             "local_file_path": str(item.get("local_file_path") or "").strip(),
         })
     return True, proposals, ""
-
-
-def _evidence_key(line: str) -> str:
-    """证据行的比对口径：NFKC 归一、去掉行首列表符、压缩空白，其余必须逐字一致。"""
-    text = unicodedata.normalize("NFKC", str(line or ""))
-    return re.sub(r"\s+", " ", re.sub(r"^\s*[-*•·]\s*", "", text)).strip()
-
-
-def resolve_evidence_index(lines: List[str], quote: Any) -> int:
-    """把模型引用的证据对回输入里的那一行，返回行号；对不上或有歧义返回 -1。
-
-    模型常常去掉行首的「- 」或改动空白，逐字比对会把这类提案的证据清空，
-    后面的审核就会把整条提案当作无证据丢掉。这里只放宽格式，不放宽内容。
-    逐字相同的行优先；否则归一后必须恰好对上一行，几行都对得上（不同会话里
-    同一分钟的同一句话）就当作无法确认，宁可没有证据也不张冠李戴。
-    """
-    text = str(quote or "")
-    exact = [index for index, line in enumerate(lines) if line == text] if text.strip() else []
-    if exact:
-        return exact[0] if len(exact) == 1 else -1
-    key = _evidence_key(text)
-    if not key:
-        return -1
-    hits = [index for index, line in enumerate(lines) if _evidence_key(line) == key]
-    return hits[0] if len(hits) == 1 else -1
-
-
-def resolve_evidence_line(lines: List[str], quote: Any) -> str:
-    index = resolve_evidence_index(lines, quote)
-    return lines[index] if index >= 0 else ""
 
 
 def _analysis_target():
@@ -1012,5 +991,8 @@ def _attach_evidence(proposals, lines, source_label):
         else:
             proposal["evidence"] = ""
             proposal["supporting_evidence"] = []
+        # 原文只保留归档里真实存在的行（ADR 0042）；全部对不上时退回只有 evidence，并标记。
+        proposal["source_text"] = resolve_source_lines(lines, proposal.get("source_text"))
+        proposal["source_text_unmatched"] = not proposal["source_text"]
         if source_label == "手动粘贴文本" and proposal["kind"] == "task" and not proposal["due_at"]:
             proposal["needs_due_confirmation"] = True

@@ -15,6 +15,7 @@ from config import (
     run_cmd,
     workbench_now,
 )
+from evidence_lines import merge_source_lines
 from llm_service import analyze_text_to_proposals
 from local_schedules import workspace_store
 from storage import atomic_write_json, load_json, normalize_name
@@ -117,6 +118,8 @@ def qualify_wechat_proposals(result):
                 similar["review_reason"] = "同一事项有不同时间或地点，请核对来源"
             similar["evidence_refs"] = sorted(set(similar["evidence_refs"] + row["evidence_refs"]))
             similar["evidence"] = "\n".join(similar["evidence_refs"])
+            similar["source_text"] = merge_source_lines(similar.get("source_text", []), row.get("source_text", []))
+            similar["source_text_unmatched"] = not similar["source_text"]
         else:
             qualified.append((key, row))
     result["dropped_no_evidence"] = no_evidence

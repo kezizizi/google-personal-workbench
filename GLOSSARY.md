@@ -77,6 +77,10 @@ An Inbox item for an archived conversation that Collection Scope does not cover.
 A reviewable proposal in the Inbox to create a Calendar Entry, create an Action Card, or append progress to an existing Action Card. Nothing is applied until the user confirms it, and it may carry attachments (local file paths) that travel with it.
 _Avoid_: Schedule Source, pending schedule, accepted candidate
 
+**Source Text** (原文):
+The archive rows, verbatim with speaker and time, that support an Import Candidate, so a request, task or feedback from someone else reaches the card in the other person's own words. Every row is an archive row (matched like evidence; unmatched or ambiguous rows are dropped, never the model's rewording), ordered by message time, capped at 3000 characters when landed. It is shown editable in the Inbox before confirming and lands in the new card's background (an `原文` section), a calendar entry's notes, or the appended progress as a quote block. A Candidate whose rows cannot be matched keeps only its evidence and is marked unmatched.
+_Avoid_: Summary, quote, excerpt
+
 **Verification Item** (待核验):
 An Inbox item holding progress, completion or a blocker that a dispatched assistant reported through the write-back channel (MCP or `/api/projects/upsert`). It names the card, the assistant, the Dispatch and source session, and the proposed change. The card is not touched until the user confirms: confirming applies the change in one Store transaction and appends Card Activity attributed to the assistant (noting the user confirmed it); returning leaves the card unchanged and records a reason the assistant can read.
 _Avoid_: Agent write-back, pending progress

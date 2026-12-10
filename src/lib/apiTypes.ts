@@ -82,6 +82,7 @@ export type ImportCandidate = {
   kind: string; mode: string; category: string; target_project_id: string; background: string;
   goal: string; start_at: string; end_at: string; due_at: string; location: string;
   source_day?: string; review_reason?: string; ignore_reason?: string; attachments: string[];
+  source_text: string; source_text_unmatched: boolean;
   result?: { kind: LandingAction; id: string; card_id: string };
 };
 
@@ -132,7 +133,7 @@ export type ActivityEntry = {
   candidate_id?: string; candidate_source?: string; landing?: string; category_name?: string; entries_deleted?: number; moved?: boolean;
 };
 export type InboxTypeCount = { type: string; label: string; count: number };
-export type Landing = { action: LandingAction; card_id?: string; progress?: string; attachments?: string[];
+export type Landing = { action: LandingAction; card_id?: string; progress?: string; attachments?: string[]; source_text?: string;
   fields?: Record<string, string> };
 export type InboxAction = { id: string; expected_revision: number; landing?: Landing; reason?: string };
 export type InboxResult = { id: string; ok: boolean; error?: string; candidate?: ImportCandidate;

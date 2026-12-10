@@ -15,6 +15,12 @@ from local_schedules import workspace_store
 IMPORT_CANDIDATE_LOCK = threading.RLock()
 
 
+def source_text_of(value):
+    """候选里的原文是换行连接的字符串；分析阶段给的是行列表。"""
+    lines = value if isinstance(value, list) else str(value or "").splitlines()
+    return "\n".join(line for line in lines if isinstance(line, str) and line.strip())
+
+
 IMPORT_CANDIDATE_FIELDS = ("summary", "kind", "mode", "category",
                            "target_project_id", "target_source_id", "due_at", "start_at", "end_at", "date_type",
                            "location", "background", "goal")
@@ -56,6 +62,8 @@ def register_import_candidates(items, source, batch, applied_keys=()):
                 "source_day": item.get("source_day", ""),
                 "source_session": session, "evidence_refs": references, "action_key": action_key,
                 "review_reason": item.get("review_reason", ""),
+                "source_text": source_text_of(item.get("source_text")),
+                "source_text_unmatched": bool(item.get("source_text_unmatched")),
                 "attachments": [path.strip() for path in item.get("attachments") or []
                                 if isinstance(path, str) and path.strip()],
                 "needs_due_confirmation": bool(item.get("needs_due_confirmation")), "revision": 0,
