@@ -352,3 +352,7 @@ _Avoid_: `data-testid` for feature conservation, CSS class selectors
 **Feature Check** (功能核对脚本)
 
 The verification command (`scripts/check_features.py`) that parses `docs/ux/FEATURES.md` and approved deletions in `docs/ux/pages/*.md`, then verifies that every non-deleted feature ID in enabled pages has at least one `data-feature` marker in the built frontend bundle (`workbench/static/dist`).
+
+**UI Patrol** (界面巡检)
+
+The automated Playwright + `axe-core` pass (`workbench/patrol.py`) that visits states in `docs/ux/patrol-states.json` on the Fixture Instance (`19066`) at desktop (`1440x900`) and mobile (`390x844`) viewports, safely expands non-mutating controls, collects screenshots, accessibility snapshots, `data-feature` markers, and DOM metrics, and runs deterministic detectors (`workbench/patrol_detectors.py`) into an untracked report directory (`report.json` and `report.md`). It refuses to target `19065` or the real `Data Dir`.
