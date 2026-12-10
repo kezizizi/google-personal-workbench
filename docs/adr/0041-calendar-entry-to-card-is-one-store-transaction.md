@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# 39. Turning a calendar entry into an action card is one Store transaction on the existing entries route
+# 41. Turning a calendar entry into an action card is one Store transaction on the existing entries route
 
 Linking a Calendar Entry to an Action Card required creating the card on the board first and then choosing it in the entry dialog. Doing this as two client calls (create card, then update entry) can leave an orphan card or an unlinked entry when the second call fails or the entry changed in between.
 
