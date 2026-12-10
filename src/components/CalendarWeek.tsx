@@ -253,6 +253,7 @@ export function CalendarWeek({ categories, cards, zone, revision, creating, clos
     }} />}
     {(creating || editing || draft) && <CalendarEntryDialog key={occurrence?.occurrence_id || editing?.id || draft?.start || "new"} entry={editing} occurrence={occurrence} initial={draft}
       day={days.includes(today) ? today : anchor} categories={categories} cards={cards} zone={zone} openCard={openCard} close={close}
-      changed={() => { setReload(value => value + 1); close(); }} />}
+      changed={() => { setReload(value => value + 1); close(); }}
+      linked={() => setReload(value => value + 1)} />}
   </section>;
 }

@@ -34,6 +34,7 @@ type Revision = { id: string; expected_revision: number };
 export type CalendarWrite =
   | { op: "create"; fields: CalendarFields }
   | ({ op: "update"; fields: CalendarFields } & Revision)
+  | ({ op: "create_card"; fields: CalendarFields } & Revision)
   | ({ op: "delete" } & Revision);
 
 export const DAY_MINUTES = 24 * 60;

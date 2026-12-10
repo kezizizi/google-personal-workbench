@@ -23,7 +23,7 @@ import threading
 import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -60,6 +60,7 @@ ENTRY_STATUSES = ("open", "done", "archived")
 CANDIDATE_STATES = ("pending", "ignored", "applied", "historical")
 _TEXT_LIMIT = 20000
 _SHORT_LIMIT = 200
+_ENTRY_NOTES_IN_BACKGROUND = 1000
 _DEFAULT_STORE_LOCK = threading.Lock()
 _default_store = None
 
@@ -356,6 +357,47 @@ def _entry_view(raw: Dict[str, Any]) -> Dict[str, Any]:
             "recurrence": raw.get("recurrence"), "recurrence_zone": raw.get("recurrence_zone"),
             "completed_occurrence_dates": list(raw.get("completed_occurrence_dates") or []),
             "attachments": list(raw.get("attachments") or [])}
+
+
+def _entry_clock_text(value: str, zone) -> str:
+    """日程时间在卡片背景里的写法：`YYYY-MM-DD HH:MM`（按显示时区），全天只写日期。"""
+    text = str(value or "").strip()
+    if len(text) <= 10:
+        return text
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text.replace("T", " ")[:16]
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(zone)
+    return moment.strftime("%Y-%m-%d %H:%M")
+
+
+def entry_card_background(entry: Dict[str, Any], zone=None) -> str:
+    """日程变成行动卡时的“背景”：时间（活动写起止、待办写截止）、地点、备注，有什么写什么。"""
+    zone = zone or effective_time_zone()
+    lines = []
+    if entry["kind"] == "todo":
+        if entry["due_at"]:
+            lines.append("截止：" + _entry_clock_text(entry["due_at"], zone))
+    elif entry["start_at"]:
+        start = _entry_clock_text(entry["start_at"], zone)
+        end = entry["end_at"]
+        if entry["all_day"]:  # 全天日程存的是“最后一天的次日”
+            try:
+                end = (calendar_date(end[:10]) - timedelta(days=1)).isoformat() if end else ""
+            except ValueError:
+                end = ""
+            end = end if end > start else ""
+        else:
+            end = _entry_clock_text(end, zone) if end else ""
+        lines.append(f"开始：{start}" + (f"；结束：{end}" if end else ""))
+    if entry["location"]:
+        lines.append("地点：" + entry["location"])
+    if entry["notes"]:
+        notes = entry["notes"]
+        lines.append("备注：" + (notes if len(notes) <= _ENTRY_NOTES_IN_BACKGROUND else notes[:_ENTRY_NOTES_IN_BACKGROUND] + "…"))
+    return "\n".join(lines)
 
 
 def _entry_anchor(entry):
@@ -1219,6 +1261,44 @@ class Store:
 
     def delete_calendar_entry(self, entry_id: str, expected_revision: Any, actor: Actor):
         return self._write_entry(entry_id, None, expected_revision, actor, op="delete")
+
+    def create_card_from_entry(self, entry_id: str, fields: Any, expected_revision: Any, actor: Actor):
+        """把一条日程设为行动卡（#80）：新建卡、日程关联到它、表单里未保存的修改先应用，一个事务。
+
+        卡片用保存后的日程内容：名称 = 标题，分类 = 日程分类，背景 = 时间、地点、备注，目标留空。
+        重复日程整个系列共用这一张卡。已关联行动卡的日程不能再用。先校验后写，任一步失败整体回滚。
+        返回 (日程, 日程的动态)。
+        """
+        raw = _fields(fields, ("kind", "title", "category", "start_at", "end_at", "due_at", "location",
+                               "notes", "status", "recurrence"))
+        with STATE_LOCK:
+            doc = self._db.load_projects_doc()
+            categories = get_categories(doc)
+            items = self._db.load_schedules()
+            target = next((item for item in items if item.get("id") == entry_id), None)
+            _expect("calendar_entry", entry_id, expected_revision, target, _entry_view)
+            before = _entry_view(target)
+            if before["card_id"]:
+                raise InvalidInput("这条日程已关联行动卡")
+            if raw:
+                self._apply_entry_fields(target, raw, categories, self._db.card_exists)
+            saved = _entry_view(target)
+            category = saved["category"] if any(cat.get("id") == saved["category"] for cat in categories) else ""
+            clean = self._clean_card_fields({"name": saved["title"], "category": category,
+                                             "background": entry_card_background(saved)}, categories)
+            now = self._now()
+            card = self._new_card(doc, clean, now)
+            target.pop("card_deleted", None)
+            target.update(card_id=card["id"], revision=_revision(target) + 1, updated_at=now)
+            after = _entry_view(target)
+            entries = [
+                self._entry(entity="card", record_id=card["id"], card_id=card["id"], action="created",
+                            before=None, after=_card_view(card), actor=actor,
+                            extra={"from_entry_id": entry_id}),
+                self._entry(entity="calendar_entry", record_id=entry_id, card_id=card["id"], action="updated",
+                            before=before, after=after, actor=actor)]
+            self._apply(doc, items, None, (), lambda changes: entries, assign_revisions=False)
+        return after, entries[1]
 
     # ------------------------------------------------------------ 候选卡
 
