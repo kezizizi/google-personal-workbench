@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# 33. Archive uncovered WeChat conversations locally and review them in the Inbox
+# 34. Archive uncovered WeChat conversations locally and review them in the Inbox
 
 Collection Scope in ADR 0026 requires consent before analysing a newly discovered conversation. An empty rule list used to grant analysis by default. The collector now places messages from uncovered active conversations in the protected archive. It records one review per conversation ID once messages have been saved. The Inbox resolves those reviews against the current rules, so a newly confirmed category covers all matching reviews. Previously protected messages stay in their local archives.
 
