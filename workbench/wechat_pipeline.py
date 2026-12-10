@@ -71,8 +71,11 @@ def qualify_wechat_proposals(result):
     by_card = {card["id"]: card.get("name", "") for card in projects}
     known_titles = [normalize_name(title) for title in by_card.values()]
     qualified = []
+    no_evidence = 0
     for row in result.get("proposals") or []:
         if not row.get("evidence") or not row.get("summary") or not row.get("goal"):
+            if not row.get("evidence"):
+                no_evidence += 1
             continue
         evidence = [row["evidence"], *row.get("supporting_evidence", [])]
         row["evidence_refs"] = sorted(set(evidence))
@@ -111,6 +114,7 @@ def qualify_wechat_proposals(result):
             similar["evidence"] = "\n".join(similar["evidence_refs"])
         else:
             qualified.append((key, row))
+    result["dropped_no_evidence"] = no_evidence
     result["filtered_count"] = len(result.get("proposals") or []) - len(qualified)
     result["proposals"] = [row for _, row in qualified]
 

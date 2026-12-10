@@ -162,10 +162,13 @@ class WechatRoutes:
                 cached = load_json(previous) if previous.is_file() else None
                 # 只有完整跑完的一轮才当缓存复用；部分成功的那份留在盘上是给界面
                 # 看的，再点一次分析应该重跑，否则永远补不齐没跑完的分片。
-                # 模型出过提案却被审核全部丢光的结果（0 条且 filtered_count>0）不复用：
-                # 那多半是格式问题造成的假空，重点一次应当真的重跑，而不是 2 秒返回同样的空。
-                emptied = not (cached or {}).get("proposals") and (cached or {}).get("filtered_count")
-                if isinstance(cached, dict) and cached.get("status") == "success" and not emptied:
+                # 模型出过提案却因证据对不上被全部丢光的结果不复用：那是格式问题造成的假空，
+                # 重点一次应当真的重跑。合法的空结果（比如都与已有日程重复）照常复用。
+                # 没有 dropped_no_evidence 字段的是旧版结果，丢光了提案的也按假空处理。
+                if (isinstance(cached, dict) and cached.get("status") == "success"
+                        and (cached.get("proposals")
+                             or not (cached.get("dropped_no_evidence")
+                                     or ("dropped_no_evidence" not in cached and cached.get("filtered_count"))))):
                     register_wechat_analysis(cached, md_path)
                     return 200, cached
                 if not job_id:

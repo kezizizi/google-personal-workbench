@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 import re
+import unicodedata
 import socket
 import ssl
 import threading
@@ -834,21 +835,33 @@ def analyze_text_to_proposals(source_text: str, source_label: str, *, progress=N
 
 
 def _evidence_key(line: str) -> str:
-    """证据行的比对口径：去掉行首列表符与首尾空白、压缩空白，其余必须逐字一致。"""
-    return re.sub(r"\s+", " ", re.sub(r"^\s*[-*]\s+", "", str(line or ""))).strip()
+    """证据行的比对口径：NFKC 归一、去掉行首列表符、压缩空白，其余必须逐字一致。"""
+    text = unicodedata.normalize("NFKC", str(line or ""))
+    return re.sub(r"\s+", " ", re.sub(r"^\s*[-*•·]\s*", "", text)).strip()
+
+
+def resolve_evidence_index(lines: List[str], quote: Any) -> int:
+    """把模型引用的证据对回输入里的那一行，返回行号；对不上或有歧义返回 -1。
+
+    模型常常去掉行首的「- 」或改动空白，逐字比对会把这类提案的证据清空，
+    后面的审核就会把整条提案当作无证据丢掉。这里只放宽格式，不放宽内容。
+    逐字相同的行优先；否则归一后必须恰好对上一行，几行都对得上（不同会话里
+    同一分钟的同一句话）就当作无法确认，宁可没有证据也不张冠李戴。
+    """
+    text = str(quote or "")
+    exact = [index for index, line in enumerate(lines) if line == text] if text.strip() else []
+    if exact:
+        return exact[0] if len(exact) == 1 else -1
+    key = _evidence_key(text)
+    if not key:
+        return -1
+    hits = [index for index, line in enumerate(lines) if _evidence_key(line) == key]
+    return hits[0] if len(hits) == 1 else -1
 
 
 def resolve_evidence_line(lines: List[str], quote: Any) -> str:
-    """把模型引用的证据对回输入里真正的那一行；对不上返回空串。
-
-    模型常常去掉行首的「- 」或改动空白，逐字比对会把这类提案的证据清空，
-    后面的审核就会把整条提案当作无证据丢掉。这里只放宽格式，不放宽内容：
-    去掉列表符、压缩空白后仍须与某一行完全相同。返回的永远是输入里的原行。
-    """
-    key = _evidence_key(quote)
-    if not key:
-        return ""
-    return next((line for line in lines if _evidence_key(line) == key), "")
+    index = resolve_evidence_index(lines, quote)
+    return lines[index] if index >= 0 else ""
 
 
 def _analyze_chunks(chunks, source_label, progress, coverage, progress_sources=()):
@@ -903,15 +916,15 @@ def _analyze_chunks(chunks, source_label, progress, coverage, progress_sources=(
         succeeded += 1
         timeout_streak = 0
         model_used = model_used or model
+        lines = chunk.splitlines()
         for proposal in proposals:
-            lines = chunk.splitlines()
-            evidence = resolve_evidence_line(lines, proposal.get("evidence", ""))
-            if evidence:
-                proposal["evidence"] = evidence
+            at = resolve_evidence_index(lines, proposal.get("evidence", ""))
+            if at >= 0:
+                evidence = proposal["evidence"] = lines[at]
                 source_day = re.search(r"\b(\d{4}-\d{2}-\d{2})[ T]\d{2}:\d{2}", evidence)
                 if source_day:
                     proposal["source_day"] = source_day[1]
-                session = next((line[4:] for line in reversed(lines[:lines.index(evidence)])
+                session = next((line[4:] for line in reversed(lines[:at])
                                 if line.startswith("### ")), "")
                 proposal["source_session"] = re.sub(r"（\d+ 条）$", "", session)
                 proposal["supporting_evidence"] = sorted({
@@ -921,6 +934,7 @@ def _analyze_chunks(chunks, source_label, progress, coverage, progress_sources=(
                 })
             else:
                 proposal["evidence"] = ""
+                proposal["supporting_evidence"] = []
             if source_label == "手动粘贴文本" and proposal["kind"] == "task" and not proposal["due_at"]:
                 proposal["needs_due_confirmation"] = True
         collected.extend(proposals)
