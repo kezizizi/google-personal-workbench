@@ -536,7 +536,7 @@ def save_wechat_filters(body, cli_path=None, schedule=None):
         before = _wechat_document()
         _save_wechat_filters(body, cli_path, schedule)
         after = _wechat_document()
-    # 会话从「待确认/仅归档」变成「采集并分析」时，补分析已保存的消息（ADR-0040）。所有规则写入都经过这里。
+    # 会话从「待确认/仅归档」变成「采集并分析」时，补分析已保存的消息（ADR-0043）。所有规则写入都经过这里。
     try:
         from wechat_backfill import on_scope_saved
         on_scope_saved(before, after)

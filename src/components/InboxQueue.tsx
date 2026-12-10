@@ -295,7 +295,7 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
     value={state} onChange={value => { setState(value as "pending" | "handled"); setItems(undefined); }}>{queue}</Tabs>;
 }
 
-/** 新会话确认后补分析（ADR 0040）：等待数量 → 进度 → 结果；失败可重试。 */
+/** 新会话确认后补分析（ADR 0043）：等待数量 → 进度 → 结果；失败可重试。 */
 function BackfillNotice({ status, busy, run }: { status: BackfillStatus; busy: boolean; run: (command: "start" | "dismiss") => void }) {
   const { job, last } = status;
   const running = job?.state === "running";

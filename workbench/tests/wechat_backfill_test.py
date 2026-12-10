@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ADR-0040 验收：新会话确认为「采集并分析」后，补分析已保存的消息。夹具全部合成。"""
+"""ADR-0043 验收：新会话确认为「采集并分析」后，补分析已保存的消息。夹具全部合成。"""
 from __future__ import annotations
 
 import atexit

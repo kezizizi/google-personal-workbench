@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# 40. Messages saved before a conversation is confirmed are analysed when the user confirms it
+# 43. Messages saved before a conversation is confirmed are analysed when the user confirms it
 
 ADR 0034 archives messages from conversations no rule covers and lists them in the Inbox as New Conversation Review. It said previously protected messages stay in their local archives. The collector's watermark moves past them, so the first messages of every new conversation could never be analysed: confirming "collect and analyse" only affected later collections. In one real run 21 uncovered conversations held 127 messages and 7 were analysed.
 

@@ -188,7 +188,7 @@ class WechatRoutes:
                          if background else analyze()))
 
     def handle_wechat_backfill(self, body: Dict[str, Any]) -> None:
-        """新会话确认后补分析：start 开始/重试一批，dismiss 收起上一次的结果（ADR-0040）。"""
+        """新会话确认后补分析：start 开始/重试一批，dismiss 收起上一次的结果（ADR-0043）。"""
         import wechat_backfill
         action = body.get("action")
         if action == "dismiss":

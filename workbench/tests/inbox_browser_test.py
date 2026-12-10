@@ -162,7 +162,7 @@ def check(browser, url, shots):
     if shots:
         page.screenshot(path=shots / "inbox-narrow.png", full_page=True)
 
-    # 7. 新会话：单个选择“仅归档”不分析；批量确认为“采集并分析”后显示“等待补分析”和结果（ADR 0040）
+    # 7. 新会话：单个选择“仅归档”不分析；批量确认为“采集并分析”后显示“等待补分析”和结果（ADR 0043）
     queue.get_by_role("button", name="新会话 3").click()
     review = queue.get_by_role("article", name="示例新会话", exact=True)
     expect(review).to_contain_text("确认为“采集并分析”后，已经保存的消息会补分析；其他选择不会分析这些消息")
