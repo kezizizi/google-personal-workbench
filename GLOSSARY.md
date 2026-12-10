@@ -273,3 +273,7 @@ A selected conversation whose messages and eligible attachments stay in a separa
 **WeChat Collection Watermark**
 
 The saved end time used as the starting point for the next incremental collection. A collection can archive messages while keeping the previous watermark.
+
+**Diagnostic Timeline** (诊断时间线)
+
+The recorded events, progress, and failures for one Dispatch or WeChat Collection Run, viewed by its identifier. A Dispatch timeline covers the lead and its Assignments.

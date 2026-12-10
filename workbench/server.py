@@ -68,6 +68,7 @@ from overview import build_overview, overview_adapters  # noqa: E402
 from daily_brief import start_brief_schedule  # noqa: E402
 from wechat_pipeline import run_wechat_follow_up  # noqa: E402
 from dispatch_routes import _DISPATCH_RUNTIME_LOCK, _dispatch_error, DispatchRoutes  # noqa: E402
+from diagnostics_routes import DiagnosticsRoutes  # noqa: E402
 import workbench_runtime  # noqa: E402
 from schedule_routes import ScheduleRoutes  # noqa: E402
 from wechat_routes import WechatRoutes  # noqa: E402
@@ -173,6 +174,7 @@ STREAM_PREFIX_ROUTES = (
 )
 
 GET_ROUTES: Dict[str, Handler] = {
+    "/api/diagnostics": lambda h, parsed, body: DiagnosticsRoutes.handle_diagnostics(h, parsed),
     "/api/runs": lambda h, parsed, body: RunRoutes.handle_runs(h, parsed),
     "/api/runs/events": lambda h, parsed, body: RunRoutes.handle_runs(h, parsed),
     "/api/assistant-accounts": lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h),
@@ -303,7 +305,7 @@ def route_test_allowed(route: Optional[PostRoute], body: Dict[str, Any]) -> bool
     return bool(allowed(body)) if callable(allowed) else bool(allowed)
 
 
-class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRoutes,
+class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRoutes, DiagnosticsRoutes,
                        CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, StoreRoutes, InboxRoutes, ToolRoutes, RunRoutes,
                        BaseHTTPRequestHandler):
     def handle_overview(self) -> None:
@@ -354,7 +356,7 @@ class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRo
             self.end_headers()
             self.wfile.write(raw)
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
-            LOGGER.debug("Client disconnected during send_json: %s", self.path)
+            LOGGER.debug("Client disconnected during send_json")
 
     def read_body_json(self, max_bytes: int = MAX_JSON_BODY_BYTES) -> Dict[str, Any]:
         self._body_consumed = True
@@ -614,7 +616,7 @@ def main() -> None:
         proxy_used = None if TEST_MODE else ensure_proxy_env()
         msg = (
             f"Personal Workbench running at http://{host}:{PORT}/ "
-            f"({WORKBENCH_MODE}, port={PORT_SOURCE}, data={DATA_DIR}, proxy={proxy_used or 'direct'})"
+            f"({WORKBENCH_MODE}, port={PORT_SOURCE}, proxy={proxy_used or 'direct'})"
         )
         LOGGER.info(msg)
         overview_adapters()

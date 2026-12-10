@@ -4,7 +4,7 @@ import type { DetectedAgent, InstallResult } from "./setup";
 import type {
   AgentEvent, AgentRun, RunStart,
   AiSettings, Analysis, PaletteContext, AssistantProposal, ProposalAction, ProposalResult, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
-  DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
+  DiagnosticKind, DiagnosticResult, DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
   ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
   ProjectUpdate, Report, Runs, ScheduleValues,
   SettingsResult, Snapshot, SwitchPreview, SwitchResult,
@@ -76,6 +76,8 @@ const endpointProfiles = "/api/endpoint-profiles";
 const dispatchSend = "/api/dispatch/send";
 
 export const api = {
+  diagnostics: (kind: DiagnosticKind, id: string) =>
+    apiGet<DiagnosticResult>(`/api/diagnostics?${new URLSearchParams({ kind, id })}`),
   calendarEntries: (signal?: AbortSignal) => apiGet<{ items: CalendarEntry[] }>("/api/store/calendar-entries", signal),
   cardCalendarEntries: (cardId: string, signal?: AbortSignal) =>
     apiGet<{ items: CalendarEntry[] }>(`/api/store/calendar-entries?${new URLSearchParams({ card_id: cardId })}`, signal),

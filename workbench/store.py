@@ -50,6 +50,7 @@ from candidate_landing import LANDING_ACTIONS, landing_defaults
 from import_sources import IMPORT_CANDIDATE_FIELDS, IMPORT_CANDIDATE_LOCK
 from local_schedules import CompoundStateWriteError, _write_state_steps, normalize_local_schedule
 from store_db import DB_NAME, Change, Database, StoreDataError, forget, get_database
+from wechat_diagnostics import redact_log
 
 ENTITIES = ("card", "step", "relation", "category", "calendar_entry", "candidate", "verification", "proposal", "dispatch")
 ACTOR_KINDS = ("user", "assistant", "candidate", "system")
@@ -405,6 +406,10 @@ def _verification_view(raw: Dict[str, Any]) -> Dict[str, Any]:
 _RUN_PRIVATE = {"pending", "announced", "queued_text", "queued_resume", "queued_at"}
 
 
+def _redacted_run(run: Dict[str, Any]) -> Dict[str, Any]:
+    return {**run, **{key: redact_log(run[key]) for key in ("error", "conclusion") if key in run}}
+
+
 def run_view(run: Dict[str, Any]) -> Dict[str, Any]:
     """推送与接口里的运行视图：不含内部排队字段，只给出排队条数。"""
     view = {key: value for key, value in run.items() if key not in _RUN_PRIVATE}
@@ -435,16 +440,18 @@ class Store:
     def _bootstrap(self, database: Database) -> None:
         store_migration.prepare(database, self.state_dir, self.backup_root, self.clock())
 
-    def _now(self) -> str:
-        return self.clock().isoformat(timespec="seconds")
+    def _now(self, *, timespec="seconds") -> str:
+        return self.clock().isoformat(timespec=timespec)
 
     def _entry(self, *, entity: str, record_id: str, card_id: Optional[str], action: str,
                before: Optional[Dict[str, Any]], after: Optional[Dict[str, Any]], actor: Actor,
                extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return {"id": uuid.uuid4().hex, "at": self._now(), "card_id": card_id, "entity": entity,
-                "entity_id": record_id, "action": action,
-                "revision": (after or {}).get("revision"), "actor": actor.as_dict(),
-                "changes": _changes(before, after), **(extra or {})}
+        dispatch_activity = entity == "dispatch" or bool(actor.dispatch_id)
+        entry = {"id": uuid.uuid4().hex, "at": self._now(timespec="microseconds" if dispatch_activity else "seconds"),
+                 "card_id": card_id, "entity": entity, "entity_id": record_id, "action": action,
+                 "revision": (after or {}).get("revision"), "actor": actor.as_dict(),
+                 "changes": _changes(before, after), **(extra or {})}
+        return redact_log(entry) if dispatch_activity else entry
 
     def _commit(self, *, projects: Optional[Dict[str, Any]] = None, schedules: Optional[List[Dict[str, Any]]] = None,
                 candidates: Optional[Dict[str, Dict[str, Any]]] = None, ledger_steps=(), entity: str,
@@ -1674,17 +1681,35 @@ class Store:
                 raise NotFound("行动卡不存在")
             entry = self._entry(entity="dispatch", record_id=dispatch_id, card_id=card_id, action=action,
                                 before=None, after=None, actor=actor, extra=extra)
-            self._apply(None, None, None, (), lambda changes: [entry], assign_revisions=False)
+
+            def entries(_changes):
+                key = {"asked": "question", "answered": "answer"}.get(action)
+                message = (extra or {}).get(key)
+                if isinstance(message, str):
+                    self._db.save_dispatch_message(entry["id"], message)
+                return [entry]
+
+            self._apply(None, None, None, (), entries, assign_revisions=False)
         return entry
 
+    def list_dispatch_answers(self, card_id: str, dispatch_id: str) -> List[Dict[str, str]]:
+        """Answer body for the waiting assistant, alongside the redacted activity entry."""
+        return self._db.list_dispatch_answers(card_id, dispatch_id)
+
+    def pending_dispatch_question(self, card_id: str, dispatch_id: str) -> str:
+        return self._db.pending_dispatch_question(card_id, dispatch_id)
+
     def list_activity(self, *, card_id: Optional[str] = None, entity: Optional[str] = None,
-                      entity_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+                      entity_id: Optional[str] = None, dispatch_id: Optional[str] = None,
+                      limit: Optional[int] = 200) -> List[Dict[str, Any]]:
         """按时间倒序返回动态；可按卡片、实体类型或记录筛选。"""
-        return self._db.list_activity(card_id=card_id, entity=entity, entity_id=entity_id, limit=limit)
+        return self._db.list_activity(card_id=card_id, entity=entity, entity_id=entity_id,
+                                      dispatch_id=dispatch_id, limit=limit)
 
     # ------------------------------------------------------------ 内置执行器的运行与助手事件
 
     def save_run(self, run: Dict[str, Any]) -> None:
+        run = _redacted_run(run)
         self._db.save_run(run)
         self.changes.publish({"type": "run_state", "run": run_view(run)})
 
@@ -1694,22 +1719,24 @@ class Store:
             raise NotFound("运行不存在")
         return run
 
-    def list_runs(self, *, card_id: Optional[str] = None, states=None) -> List[Dict[str, Any]]:
-        return self._db.list_runs(card_id=card_id, states=states)
+    def list_runs(self, *, card_id: Optional[str] = None, states=None, dispatch_id: Optional[str] = None,
+                  limit: Optional[int] = 200) -> List[Dict[str, Any]]:
+        return self._db.list_runs(card_id=card_id, states=states, dispatch_id=dispatch_id, limit=limit)
 
     def append_agent_event(self, run_id: str, event: Dict[str, Any]) -> Dict[str, Any]:
-        at = self._now()
+        at = self._now(timespec="microseconds")
+        event = redact_log(event)
         seq = self._db.append_agent_event(run_id, at, event)
         stored = {**event, "seq": seq, "at": at}
         self.changes.publish({"type": "agent_event", "run_id": run_id, "event": stored})
         return stored
 
-    def list_agent_events(self, run_id: str, *, after: int = 0) -> List[Dict[str, Any]]:
-        return self._db.list_agent_events(run_id, after=after)
+    def list_agent_events(self, run_id: str, *, after: int = 0, limit: Optional[int] = 1000) -> List[Dict[str, Any]]:
+        return self._db.list_agent_events(run_id, after=after, limit=limit)
 
     def publish_run_notice(self, run: Dict[str, Any], notice: str) -> None:
         """浏览器通知的触发点：派单结束或助手提问（notice = finished / question）。"""
-        self.changes.publish({"type": "run_notice", "notice": notice, "run": run_view(run)})
+        self.changes.publish({"type": "run_notice", "notice": notice, "run": run_view(_redacted_run(run))})
 
     # ------------------------------------------------------------ 卡片上下文与附件绑定
 

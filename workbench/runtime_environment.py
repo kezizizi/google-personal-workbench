@@ -13,8 +13,14 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 import workbench_runtime
+from wechat_diagnostics import redact_log
 
 LOGGER = logging.getLogger("workbench")
+
+
+class _DiagnosticFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return redact_log(super().format(record))
 
 
 def test_data_root(app_dir: Path) -> Path:
@@ -30,7 +36,7 @@ def setup_logging() -> None:
         return
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     LOGGER.setLevel(logging.INFO)
-    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+    fmt = _DiagnosticFormatter("%(asctime)s [%(levelname)s] %(message)s")
     fh = RotatingFileHandler(LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=2, encoding="utf-8")
     fh.setFormatter(fmt)
     LOGGER.addHandler(fh)

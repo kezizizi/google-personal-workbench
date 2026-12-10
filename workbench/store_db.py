@@ -107,6 +107,7 @@ def _schema_statements() -> List[str]:
         "at TEXT NOT NULL, card_id TEXT, entity TEXT NOT NULL, entity_id TEXT NOT NULL, body TEXT NOT NULL)",
         "CREATE INDEX IF NOT EXISTS activity_card ON activity(card_id, seq)",
         "CREATE INDEX IF NOT EXISTS activity_entity ON activity(entity, entity_id, seq)",
+        "CREATE TABLE IF NOT EXISTS dispatch_messages (activity_id TEXT PRIMARY KEY, message TEXT NOT NULL)",
     ]
     return statements
 
@@ -186,9 +187,12 @@ class Database:
     # ------------------------------------------------------------ 初始化
 
     def initialized(self) -> bool:
+        return self._table_exists("meta")
+
+    def _table_exists(self, table: str) -> bool:
         with self.lock:
             return self.conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone() is not None
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
 
     def create_schema(self) -> None:
         """在事务里建表并记录版本；已存在时什么也不做（`IF NOT EXISTS`）。"""
@@ -413,12 +417,16 @@ class Database:
             (entry["id"], entry["at"], entry.get("card_id"), entry["entity"], entry["entity_id"], _dumps(entry)))
 
     def list_activity(self, *, card_id: Optional[str] = None, entity: Optional[str] = None,
-                      entity_id: Optional[str] = None, limit: Optional[int] = 200) -> List[Dict[str, Any]]:
+                      entity_id: Optional[str] = None, dispatch_id: Optional[str] = None,
+                      limit: Optional[int] = 200) -> List[Dict[str, Any]]:
         clauses, args = [], []
         for column, value in (("card_id", card_id), ("entity", entity), ("entity_id", entity_id)):
             if value is not None:
                 clauses.append(f"{column}=?")
                 args.append(value)
+        if dispatch_id is not None:
+            clauses.append("((entity='dispatch' AND entity_id=?) OR json_extract(body, '$.actor.dispatch_id')=?)")
+            args.extend((dispatch_id, dispatch_id))
         sql = "SELECT body FROM activity" + (" WHERE " + " AND ".join(clauses) if clauses else "")
         sql += " ORDER BY seq DESC" + (" LIMIT ?" if limit is not None else "")
         if limit is not None:
@@ -426,6 +434,29 @@ class Database:
         with self.lock:
             rows = self.conn.execute(sql, args).fetchall()
         return [json.loads(row[0]) for row in rows]
+
+    def save_dispatch_message(self, activity_id: str, message: str) -> None:
+        self.conn.execute("INSERT INTO dispatch_messages(activity_id, message) VALUES (?, ?)", (activity_id, message))
+
+    def list_dispatch_answers(self, card_id: str, dispatch_id: str) -> List[Dict[str, str]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT a.at, COALESCE(r.message, json_extract(a.body, '$.answer'), '') "
+                "FROM activity a LEFT JOIN dispatch_messages r ON r.activity_id=a.id "
+                "WHERE a.card_id=? AND a.entity='dispatch' AND a.entity_id=? "
+                "AND json_extract(a.body, '$.action')='answered' ORDER BY a.seq DESC LIMIT 200",
+                (card_id, dispatch_id)).fetchall()
+        return [{"at": at, "answer": answer} for at, answer in reversed(rows)]
+
+    def pending_dispatch_question(self, card_id: str, dispatch_id: str) -> str:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT json_extract(a.body, '$.action'), COALESCE(r.message, json_extract(a.body, '$.question'), '') "
+                "FROM activity a LEFT JOIN dispatch_messages r ON r.activity_id=a.id "
+                "WHERE a.card_id=? AND a.entity='dispatch' AND a.entity_id=? "
+                "AND json_extract(a.body, '$.action') IN ('asked','answered') ORDER BY a.seq DESC LIMIT 1",
+                (card_id, dispatch_id)).fetchone()
+        return row[1] if row and row[0] == "asked" else ""
 
     # ------------------------------------------------------------ 内置执行器：运行与助手事件（ADR 0022）
 
@@ -455,8 +486,8 @@ class Database:
             row = self.conn.execute("SELECT body FROM runs WHERE id=?", (run_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
-    def list_runs(self, *, card_id: Optional[str] = None, states=None, limit: int = 200) -> List[Dict[str, Any]]:
-        self.ensure_run_tables()
+    def list_runs(self, *, card_id: Optional[str] = None, states=None, dispatch_id: Optional[str] = None,
+                  limit: Optional[int] = 200) -> List[Dict[str, Any]]:
         clauses, args = [], []
         if card_id is not None:
             clauses.append("card_id=?")
@@ -464,9 +495,15 @@ class Database:
         if states:
             clauses.append(f"state IN ({', '.join('?' * len(states))})")
             args.extend(states)
+        if dispatch_id is not None:
+            clauses.append("(id=? OR json_extract(body, '$.dispatch_id')=?)")
+            args.extend((dispatch_id, dispatch_id))
         sql = "SELECT body FROM runs" + (" WHERE " + " AND ".join(clauses) if clauses else "")
         with self.lock:
-            rows = self.conn.execute(sql + " ORDER BY updated_at DESC, id DESC LIMIT ?", (*args, limit)).fetchall()
+            if not self._table_exists("runs"):
+                return []
+            rows = self.conn.execute(sql + " ORDER BY updated_at DESC, id DESC LIMIT ?",
+                                     (*args, -1 if limit is None else limit)).fetchall()
         return [json.loads(row[0]) for row in rows]
 
     def append_agent_event(self, run_id: str, at: str, event: Dict[str, Any]) -> int:
@@ -476,12 +513,13 @@ class Database:
                                   (run_id, at, _dumps(event)))
             return int(cursor.lastrowid)
 
-    def list_agent_events(self, run_id: str, *, after: int = 0, limit: int = 1000) -> List[Dict[str, Any]]:
-        self.ensure_run_tables()
+    def list_agent_events(self, run_id: str, *, after: int = 0, limit: Optional[int] = 1000) -> List[Dict[str, Any]]:
         with self.lock:
+            if not self._table_exists("agent_events"):
+                return []
             rows = self.conn.execute(
                 "SELECT seq, at, body FROM agent_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?",
-                (run_id, after, limit)).fetchall()
+                (run_id, after, -1 if limit is None else limit)).fetchall()
         return [{**json.loads(body), "seq": seq, "at": at} for seq, at, body in rows]
 
     # ------------------------------------------------------------ 备份与恢复

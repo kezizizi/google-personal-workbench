@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import orca_dispatch
 from agent_catalog import agent_option_args, canonical_agent_name
-from config import ALLOWED_AGENTS, DATA_DIR, LOCAL_AGENTS, LOGGER, TEST_MODE
+from config import ALLOWED_AGENTS, DATA_DIR, LOCAL_AGENTS, LOGGER, TEST_MODE, workbench_now
 from dispatch_grants import GRANT_PLACEHOLDER, default_grants, redact_grant_tokens
 from dispatch_history import draft_record, read_dispatch_history, record_dispatch_history
 import workbench_runtime
@@ -286,6 +286,7 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
                             if token else "")
     transport_prompt = sent_prompt
     state = "launched"
+    attempted_at = workbench_now().isoformat(timespec="microseconds")
     try:
         receipt, transport_prompt = orca_dispatch.launch(
             target, selector, model, effort, focus, sent_prompt, envelope, envelope_instruction=envelope_instruction,
@@ -300,7 +301,7 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
         result["error"] = detail if exc.rejected else f"{detail} 启动结果待确认，请先在 Orca 中检查。"
     try:
         record_dispatch_history({
-            "id": dispatch_id, "channel": "orca", "project_id": pid,
+            "id": dispatch_id, "channel": "orca", "project_id": pid, "timestamp": attempted_at,
             "project_name": body.get("project_name"), "category": body.get("category"),
             "agents": [canonical_agent_name(agent) for agent in agents] or [target],
             "lead_agent": target, "workspace_dir": workspace["path"], "final_prompt": prompt,
@@ -314,7 +315,7 @@ def send_orca_dispatch(body: Dict[str, Any], sessions=None) -> Tuple[int, Dict[s
             **dispatch_lists,
         })
     except OSError:
-        LOGGER.exception("Cannot record Orca dispatch %s", dispatch_id)
+        LOGGER.warning("Cannot record Orca dispatch %s", dispatch_id)
         result["error"] = "派单历史写入失败，请根据 Orca 会话及本地信封核对本次发送。"
     else:
         if pid:
@@ -402,11 +403,15 @@ def read_dispatch_status(project_id: str, dispatch_id: str) -> Tuple[int, Dict[s
         return 404, {"error": "找不到该派单记录。"}
     channel = rec.get("channel") or ""
     if channel == "orca":
+        from store import default_store
+
         orca = rec.get("orca") or {}
         outcome = rec.get("outcome") or {}
         state = _orca_state(rec)
         return 200, {"ok": True, "kind": channel, "state": state,
                      "orca_launch": orca.get("launch"), "output": outcome.get("last_summary", ""),
+                     "pending_question": (default_store().pending_dispatch_question(project_id, dispatch_id)
+                                          if state in {"launched", "unknown"} else ""),
                      "warning": "" if state in {"done", "closed"} else outcome.get("error", orca.get("error", ""))}
     return 200, {"ok": True, "kind": channel, "state": "manual", "output": "", "warning": ""}
 

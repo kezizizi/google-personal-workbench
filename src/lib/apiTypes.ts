@@ -57,6 +57,7 @@ export interface DispatchRecord {
 
 export interface DispatchStatus {
   state: string;
+  pending_question?: string;
   warning?: string;
   orca_launch?: { outcome?: { handle?: string }; receipt?: { detail?: string } };
 }
@@ -147,6 +148,18 @@ export type Run = { run_id: string; state: string; stage: string; stages: Stage[
 
 export type Runs = { active_runs: Run[]; recent_runs: Run[]; watermark?: { end: string | null; source: "file" | "legacy_archive" | "unset"; undo_run_id?: string } };
 
+export type DiagnosticKind = "dispatch" | "collection";
+export type DiagnosticEvent = {
+  kind: string; at: string; seq?: number; source_run_id?: string; stage?: string; state?: string;
+  text?: string; summary?: string; error_detail?: string; skip_reason?: string; progress?: Progress;
+  activity?: { action: string; summary?: string; question?: string; answer?: string };
+  outcome?: { state?: string; error?: string; last_summary?: string };
+};
+export type DiagnosticResult = { id: string; events: DiagnosticEvent[] } & (
+  | { kind: "dispatch"; runs: { id: string; agent?: string; state: string; error?: string; conclusion?: string }[] }
+  | { kind: "collection"; run: Run }
+);
+
 export type Log = { filename: string; md_path: string; mtime: string;
   window?: ArchiveWindow | null; messages?: number; chats_count?: number; analyzed?: boolean };
 
@@ -225,7 +238,7 @@ export type AgentRun = {
   error: string; model: string; effort: string; prompt: string; created_at: string; updated_at: string; finished_at: string | null;
   /** 多助手派单（ADR 0022）：lead 主导、assignment 是主导启动的分工，同一派单共用 dispatch_id（= 主导运行的编号）。 */
   role?: "solo" | "lead" | "assignment"; team?: string[]; dispatch_id?: string; parent_run_id?: string;
-  instruction?: string; conclusion?: string;
+  instruction?: string; conclusion?: string; open_question?: string;
   /** 同目录排队（#56）：state 为 queued 时 queue_position 是位次（1 = 下一个开始）、queue_holder 是占用目录的派单；
    *  isolated 为真时运行在隔离工作区（origin_dir 是原目录）；restart_interrupted 表示工作台重启时被中断，可一键恢复。 */
   queue_position?: number; queue_holder?: string; isolated?: boolean; origin_dir?: string; restart_interrupted?: boolean;

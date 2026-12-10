@@ -43,6 +43,7 @@ function DispatchLog({ projectId, item }: { projectId: string; item: DispatchRec
   }
 
   return <div className="grid min-w-0 gap-2 border-t border-hairline pt-2">
+    <p className="break-all text-xs text-ink-muted">派单编号 {item.id}</p>
     <div className="flex flex-wrap items-center gap-2 text-sm">
       <span className="text-muted-foreground">派单状态</span>
       <span role="status">{action.busy ? "读取中…" : status ? dispatchStates[status.state] || status.state : "未读取"}</span>
