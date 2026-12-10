@@ -833,6 +833,24 @@ def analyze_text_to_proposals(source_text: str, source_label: str, *, progress=N
         collect_deadline.deadline.set(outer_deadline)
 
 
+def _evidence_key(line: str) -> str:
+    """证据行的比对口径：去掉行首列表符与首尾空白、压缩空白，其余必须逐字一致。"""
+    return re.sub(r"\s+", " ", re.sub(r"^\s*[-*]\s+", "", str(line or ""))).strip()
+
+
+def resolve_evidence_line(lines: List[str], quote: Any) -> str:
+    """把模型引用的证据对回输入里真正的那一行；对不上返回空串。
+
+    模型常常去掉行首的「- 」或改动空白，逐字比对会把这类提案的证据清空，
+    后面的审核就会把整条提案当作无证据丢掉。这里只放宽格式，不放宽内容：
+    去掉列表符、压缩空白后仍须与某一行完全相同。返回的永远是输入里的原行。
+    """
+    key = _evidence_key(quote)
+    if not key:
+        return ""
+    return next((line for line in lines if _evidence_key(line) == key), "")
+
+
 def _analyze_chunks(chunks, source_label, progress, coverage, progress_sources=()):
     collect_runtime.set_progress("chunks", len(chunks))
     if progress is not None:
@@ -886,9 +904,10 @@ def _analyze_chunks(chunks, source_label, progress, coverage, progress_sources=(
         timeout_streak = 0
         model_used = model_used or model
         for proposal in proposals:
-            evidence = proposal.get("evidence", "")
             lines = chunk.splitlines()
-            if evidence and evidence in lines:
+            evidence = resolve_evidence_line(lines, proposal.get("evidence", ""))
+            if evidence:
+                proposal["evidence"] = evidence
                 source_day = re.search(r"\b(\d{4}-\d{2}-\d{2})[ T]\d{2}:\d{2}", evidence)
                 if source_day:
                     proposal["source_day"] = source_day[1]
@@ -896,7 +915,9 @@ def _analyze_chunks(chunks, source_label, progress, coverage, progress_sources=(
                                 if line.startswith("### ")), "")
                 proposal["source_session"] = re.sub(r"（\d+ 条）$", "", session)
                 proposal["supporting_evidence"] = sorted({
-                    line for line in proposal.get("supporting_evidence", []) if line != evidence and line in lines
+                    line for line in (resolve_evidence_line(lines, quote)
+                                      for quote in proposal.get("supporting_evidence", []))
+                    if line and line != evidence
                 })
             else:
                 proposal["evidence"] = ""
