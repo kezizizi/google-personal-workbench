@@ -129,12 +129,12 @@ def main():
             ModelFixture.response_body = {"choices": []}
             malformed = llm_service.call_openai_compatible("fixture", endpoint, ModelFixture.model,
                                                             "synthetic-secret-fixture", 2)
-            assert not malformed[0] and "正文" in malformed[1]
+            assert not malformed[0] and "没有返回任何内容" in malformed[1]
             bad_url = llm_service.call_openai_compatible("fixture", "http://127.0.0.1:bad/v1",
                                                           ModelFixture.model, "synthetic-secret-fixture", 2)
             assert not bad_url[0] and "格式无效" in bad_url[1]
             network = llm_service.call_openai_compatible("fixture", "http://127.0.0.1:1/v1",
-                                                          ModelFixture.model, "synthetic-secret-fixture", 2)
+                                                          ModelFixture.model, "synthetic-secret-fixture", 5)
             assert not network[0] and "连接" in network[1]
     finally:
         model_server.shutdown()

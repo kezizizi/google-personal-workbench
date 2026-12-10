@@ -395,7 +395,7 @@ def _assistant_tool_result(name, arguments, ctx):
 
 def _call_chat_model(**options):
     try:
-        return call_llm_with_meta(timeout=45, **options)
+        return call_llm_with_meta(timeout=None, **options)
     except urllib.error.HTTPError as exc:
         with exc:
             body = exc.read(4096).decode("utf-8", errors="replace")

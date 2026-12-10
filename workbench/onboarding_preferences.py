@@ -312,7 +312,7 @@ def routing_for(kind, scoped=False):
     return "\n".join(lines)
 
 
-def generate_for_provider(provider, model, prompt, timeout=55, **options):
+def generate_for_provider(provider, model, prompt, timeout=None, **options):
     from onboarding import (
         CHAT_ENDPOINTS,
         TEST_MODE,

@@ -24,7 +24,7 @@ from wechat_diagnostics import redact_error
 _MIGRATE_LOCK = threading.Lock()
 _REVIEW_LOCK = threading.Lock()
 REVIEW_THRESHOLD = 10
-REVIEW_BUDGET_SECONDS = 90
+REVIEW_BUDGET_SECONDS = None
 MAX_CONTENT = 300
 MAX_EVIDENCE = 600
 MAX_SUGGESTIONS = 5
@@ -295,14 +295,17 @@ def _run_review(store: Store, call_model: Callable[..., Any], rows: Optional[Lis
     digests = [_digest(item) for item in pending]
     known = store.list_dispatch_preferences()  # 含已拒绝的：不再提议
     request = _review_request(digests, known)
-    token = collect_deadline.start(REVIEW_BUDGET_SECONDS)
-    try:
-        ok, output, _provider = collect_deadline.call_transport(
-            lambda budget: call_model(request, timeout=budget, single_attempt=True), REVIEW_BUDGET_SECONDS)
-    except collect_deadline.CollectionTimeout:
-        return {"ok": False, "error": "模型分析超时，稍后可以再点一次回顾。", "created": 0}
-    finally:
-        collect_deadline.deadline.reset(token)
+    if REVIEW_BUDGET_SECONDS is None:
+        ok, output, _provider = call_model(request, timeout=None, single_attempt=True)
+    else:
+        token = collect_deadline.start(REVIEW_BUDGET_SECONDS)
+        try:
+            ok, output, _provider = collect_deadline.call_transport(
+                lambda budget: call_model(request, timeout=budget, single_attempt=True), REVIEW_BUDGET_SECONDS)
+        except collect_deadline.CollectionTimeout:
+            return {"ok": False, "error": "模型分析超时，稍后可以再点一次回顾。", "created": 0}
+        finally:
+            collect_deadline.deadline.reset(token)
     if not ok:
         return {"ok": False, "error": redact_error(output) or "模型暂不可用", "created": 0}
     try:

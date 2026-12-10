@@ -31,7 +31,6 @@ from action_graph import format_graph_summary
 from onboarding import settings as onboarding_settings
 from local_schedules import inject_local_schedules
 from store import Store
-from wechat_archive import _latest_wechat_excerpt
 import workbench_runtime
 
 
@@ -124,32 +123,6 @@ def _brief_events(events, today):
     return [event for event in events if first <= (event.get("date") or "") <= last]
 
 
-def _wechat_brief_lines(excerpt):
-    suggestions, decisions = [], []
-    in_messages = None
-    for raw in excerpt.splitlines():
-        line = raw.strip()
-        if line.startswith("#"):
-            if not line.startswith("###"):
-                in_messages = "消息原文" in line
-            continue
-        if in_messages is False or not line or line.startswith(("|", ">", "```")):
-            continue
-        if in_messages is True and not re.match(r"^[-*]\s", line):
-            continue
-        line = re.sub(r"^[-*]\s+", "", line)
-        line = re.sub(r"^\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?\]?\s*", "", line)
-        line = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", line)).strip()
-        if not line or line.startswith(("**", "实际窗口", "消息总数")):
-            continue
-        line = line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        text = "- 微信摘录：" + (line[:117] + "…" if len(line) > 120 else line)
-        rows = decisions if re.search(r"(?:请|需要|麻烦|待)\s*[^。！？]{0,18}(?:确认|拍板|回复|答复|决定)", line) else suggestions
-        if text not in rows:
-            rows.append(text)
-    return suggestions[-3:], decisions[-3:]
-
-
 def _brief_context(now):
     active_cards = []
     for p in Store().list_card_contexts():
@@ -176,7 +149,7 @@ def _brief_context(now):
                  for t in tasks_data.get("items", [])
                  if t.get("status") not in {"completed", "done"}][:25]
 
-    return active_cards, events, tasks_data, cal_snip, task_snip, _latest_wechat_excerpt()
+    return active_cards, events, tasks_data, cal_snip, task_snip
 
 
 _BRIEF_GENERATION_META: Dict[str, Any] = {}
@@ -199,7 +172,7 @@ def _build_brief_content(now):
     if now.tzinfo is not None:
         now = now.astimezone(effective_time_zone())
     now_str = now.strftime("%Y-%m-%d %H:%M")
-    active_cards, events, tasks_data, cal_snip, task_snip, latest_wx_snip = _brief_context(now)
+    active_cards, events, tasks_data, cal_snip, task_snip, *_ = _brief_context(now)
     actor = owner_name()
     prompt = f"""你是{actor}的个人工作台简报官。现在时间是 {now_str} {now.strftime("%z")}。
 只生成用户阅读的人看版 Markdown，不生成 Agent 证据版。严格使用以下五个二级标题，标题文字必须逐字一致、顺序固定；每节即使没有内容也必须保留标题并写“暂无”。不要增加其他标题，不要编造。
@@ -213,10 +186,9 @@ def _build_brief_content(now):
 
 当前在推卡片：{json.dumps(active_cards, ensure_ascii=False)}
 今日与未来 48 小时日程：{json.dumps(cal_snip, ensure_ascii=False)}
-本地待办：{json.dumps(task_snip, ensure_ascii=False)}
-最新微信记录片段：{latest_wx_snip or '暂无'}"""
+本地待办：{json.dumps(task_snip, ensure_ascii=False)}"""
 
-    ok, llm_out, model_used = call_llm_with_meta(prompt, timeout=75)
+    ok, llm_out, model_used = call_llm_with_meta(prompt, timeout=None, single_attempt=True)
     if ok and llm_out.strip():
         _BRIEF_GENERATION_META = {"model_used": model_used, "error": ""}
         return _normalize_brief_sections(llm_out), "llm"
@@ -232,12 +204,11 @@ def _build_brief_content(now):
     agenda.extend(f"- [{t.get('list_title')}] {t.get('summary')} · {t.get('due_date')}" for t in upcoming)
     if overdue:
         agenda.extend(f"- [逾期] [{t.get('list_title')}] {t.get('summary')} · {t.get('due_date')}" for t in overdue)
-    wx_suggestions, wx_decisions = _wechat_brief_lines(latest_wx_snip)
     suggestions = [f"- {p.get('name')}: {p['next'][0]}" for p in active_cards if p.get("next")][:3]
     sections = [
         "\n".join(agenda) or "暂无",
-        "\n".join(suggestions + wx_suggestions) or "暂无",
-        "\n".join(wx_decisions) or "暂无",
+        "\n".join(suggestions) or "暂无建议",
+        "暂无",
         "暂无",
         "暂无",
     ]

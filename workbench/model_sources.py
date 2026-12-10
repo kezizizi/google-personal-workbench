@@ -150,7 +150,7 @@ class _Session:
                     pass
 
     def turn(self, prompt, env, timeout, callback):
-        budget = remaining(90 if timeout is None else min(timeout, 90))
+        budget = remaining(3600 if timeout is None else timeout)
         deadline = workbench_runtime.clock().monotonic() + budget
         keep_open = self.conversation and self.agent == "Claude"
         spec = mcp_server_spec(self.token, PORT, scopes=(SCOPE_ASSISTANT,)) if callback else {}
