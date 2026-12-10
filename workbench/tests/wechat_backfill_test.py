@@ -2,14 +2,25 @@
 """ADR-0040 验收：新会话确认为「采集并分析」后，补分析已保存的消息。夹具全部合成。"""
 from __future__ import annotations
 
+import atexit
 import datetime as dt
 import json
+import os
+import random
 import shutil
 import sys
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+# 直接运行本文件时也不能碰真实数据：没有 run_all 提供的隔离环境，就自己切到测试模式和一个随机端口的临时数据目录。
+if os.environ.get("WORKBENCH_MODE") != "test":
+    os.environ["WORKBENCH_MODE"] = "test"
+    os.environ["WORKBENCH_PORT"] = str(random.randrange(20000, 49000))
+    _own_data_dir = True
+else:
+    _own_data_dir = False
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "workbench"))
@@ -27,6 +38,8 @@ import inbox  # noqa: E402
 from wechat_whole_run_stream_test import FakeModel, delta  # noqa: E402
 from wechat_whole_run_test import answer, proposal, reply_steps, target_for  # noqa: E402
 
+if _own_data_dir:
+    atexit.register(lambda: shutil.rmtree(config.DATA_DIR, ignore_errors=True))
 SENTINEL = "哨兵文本甲乙丙"
 
 
@@ -41,6 +54,11 @@ def line(text, days_ago=0, minute=0):
 
 class BackfillTest(unittest.TestCase):
     def setUp(self):
+        # 硬保护：不是测试模式、或数据目录落在真实数据目录里，一律拒绝（下面会清空库、删目录、删配置）。
+        store_fixtures.require_isolated()
+        for path in (config.WECHAT_DIR, onboarding.wechat_config_path()):
+            if config.DATA_DIR.resolve() not in Path(path).resolve().parents:
+                raise RuntimeError(f"拒绝执行：{path} 不在隔离的测试数据目录里。")
         store_fixtures.reset()
         self.directory = config.WECHAT_DIR / config.WECHAT_ARCHIVE_ONLY_DIR
         shutil.rmtree(self.directory, ignore_errors=True)
