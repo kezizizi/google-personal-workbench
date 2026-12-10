@@ -20,6 +20,15 @@ def drag(page, x0, y0, x1, y1):
     page.mouse.up()
 
 
+def _all_day_metrics(region):
+    return region.locator("[data-all-day-list]").evaluate_all("""els => els.map(el => {
+        const rect = el.getBoundingClientRect();
+        const items = [...el.querySelectorAll('button')];
+        const visibleCount = items.filter(b => b.getBoundingClientRect().bottom <= rect.bottom + 2).length;
+        return { count: items.length, visibleCount, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight };
+    })""")
+
+
 def check(browser, url, shots):
     page = browser.new_page(viewport={"width": 1440, "height": 960}, timezone_id="America/Denver")
     page.clock.set_fixed_time(datetime(2031, 5, 8, 3, 15, tzinfo=timezone.utc))  # 11:15 on 2031-05-08 in Shanghai
@@ -72,12 +81,7 @@ def check(browser, url, shots):
     expect(week.get_by_role("button", name="待处理任务")).to_have_count(0)
     expect(week.get_by_role("button", name="收起")).to_have_count(0)
     expect(week.get_by_role("button", name="待办0")).to_be_visible()
-    all_day_metrics = week.locator("[data-all-day-list]").evaluate_all("""els => els.map(el => {
-        const rect = el.getBoundingClientRect();
-        const items = [...el.querySelectorAll('button')];
-        const visibleCount = items.filter(b => b.getBoundingClientRect().bottom <= rect.bottom + 2).length;
-        return { count: items.length, visibleCount, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight };
-    })""")
+    all_day_metrics = _all_day_metrics(week)
     five_cell = next(m for m in all_day_metrics if m["count"] == 5)
     one_cell = next(m for m in all_day_metrics if m["count"] == 1)
     empty_cell = next(m for m in all_day_metrics if m["count"] == 0)
@@ -117,6 +121,23 @@ def check(browser, url, shots):
     expect(day.locator("time")).to_have_attribute("datetime", "2031-05-08")
     if shots:
         page.screenshot(path=shots / "calendar-day-desktop.png")
+    # Day view all-day cell also keeps fixed 3-item height and scrolls when >3 items.
+    day_empty_m = _all_day_metrics(day)[0]
+    page.get_by_role("group", name="迷你月历").get_by_role("button", name="跳转到5月14日").click()
+    expect(day.locator("time")).to_have_attribute("datetime", "2031-05-14")
+    expect(day.get_by_role("button", name="待处理任务")).to_have_count(0)
+    expect(day.get_by_role("button", name="收起")).to_have_count(0)
+    day_five_m = _all_day_metrics(day)[0]
+    assert day_five_m["count"] == 5 and day_five_m["visibleCount"] == 3, day_five_m
+    assert day_five_m["scrollHeight"] > day_five_m["clientHeight"], day_five_m
+    assert abs(day_five_m["clientHeight"] - day_empty_m["clientHeight"]) <= 1, (day_five_m, day_empty_m)
+    day.locator("[data-all-day-list]").first.evaluate("el => { el.scrollTop = el.scrollHeight; }")
+    day.get_by_role("button", name="待办4").click()
+    expect(page.get_by_role("dialog", name="编辑日程")).to_be_visible()
+    page.get_by_role("button", name="取消").click()
+    if shots:
+        page.screenshot(path=shots / "calendar-day-allday-desktop.png")
+    page.get_by_role("button", name="今天").click()
 
     # Month view: cells, paging, jump to a day.
     page.get_by_role("button", name="月视图").click()
@@ -258,17 +279,25 @@ def check(browser, url, shots):
             narrow.screenshot(path=shots / f"calendar-{shot}-narrow.png")
     narrow.get_by_role("button", name="周视图").click()
     narrow.get_by_role("button", name="下一周").click()
-    narrow_metrics = narrow.get_by_role("region", name="每周日程网格").locator("[data-all-day-list]").evaluate_all("""els => els.map(el => {
-        const rect = el.getBoundingClientRect();
-        const items = [...el.querySelectorAll('button')];
-        const visibleCount = items.filter(b => b.getBoundingClientRect().bottom <= rect.bottom + 2).length;
-        return { count: items.length, visibleCount, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight };
-    })""")
+    narrow_metrics = _all_day_metrics(narrow.get_by_role("region", name="每周日程网格"))
     n_five = next(m for m in narrow_metrics if m["count"] == 5)
     n_one = next(m for m in narrow_metrics if m["count"] == 1)
     assert n_five["visibleCount"] == 3, n_five
     assert n_five["scrollHeight"] > n_five["clientHeight"], n_five
     assert abs(n_five["clientHeight"] - n_one["clientHeight"]) <= 1, (n_five, n_one)
+    # Narrow day view: 0-item height == 5-item height, 3 visible, scrolls to click 5th.
+    narrow.get_by_role("button", name="今天").click()
+    narrow.get_by_role("button", name="日视图").click()
+    narrow_day = narrow.get_by_role("region", name="每日日程网格")
+    n_day_empty = _all_day_metrics(narrow_day)[0]
+    narrow.get_by_role("group", name="迷你月历").get_by_role("button", name="跳转到5月14日").click()
+    expect(narrow_day.locator("time")).to_have_attribute("datetime", "2031-05-14")
+    n_day_five = _all_day_metrics(narrow_day)[0]
+    assert n_day_five["count"] == 5 and n_day_five["visibleCount"] == 3, n_day_five
+    assert n_day_five["scrollHeight"] > n_day_five["clientHeight"], n_day_five
+    assert abs(n_day_five["clientHeight"] - n_day_empty["clientHeight"]) <= 1, (n_day_five, n_day_empty)
+    if shots:
+        narrow.screenshot(path=shots / "calendar-day-allday-narrow.png")
     narrow.get_by_role("button", name="今天").click()
     narrow.get_by_role("button", name="月视图").click()
     narrow.get_by_role("button", name="查看5月8日").click()
