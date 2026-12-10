@@ -40,7 +40,7 @@ STAGES = {
 RUN_TIMEOUT_SECONDS = 1800
 TRIGGERS = {"manual", "scheduled", "cli"}
 TERMINAL = {"success", "partial", "failed", "interrupted"}
-UNITS = {"sessions", "batches", "items"}
+UNITS = {"sessions", "chunks", "batches", "items"}  # chunks：旧版分片分析写下的历史记录仍要能读
 INTERRUPTED = "Collection ended before recording a result"
 _CURRENT = ContextVar("wechat_collection", default=None)
 _ACTIVE_RUN_IDS: set[str] = set()
