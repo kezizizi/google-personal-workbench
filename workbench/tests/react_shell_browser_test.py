@@ -116,11 +116,10 @@ def check(page, url, width, shots):
     assert current["background_model_source"] == "codex"
     no_overflow(page)
     page.screenshot(path=str(shots / f"models-{width}.png"), full_page=True)
-    page.get_by_role("tab", name="旧数据迁移").click()
+    expect(page.get_by_role("tab", name="旧数据迁移")).to_have_count(0)
     expect(page.get_by_role("region", name="Google 一次性导入")).to_have_count(0)
     expect(page.get_by_text(retired_ui)).to_have_count(0)
     no_overflow(page)
-    page.screenshot(path=str(shots / f"legacy-migration-{width}.png"), full_page=True)
 
 
 def main():

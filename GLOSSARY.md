@@ -52,11 +52,11 @@ The single review queue for everything awaiting the user's confirmation, filtera
 _Avoid_: Pending list, pending schedule, auto apply
 
 **Identity Profile** (身份档案):
-The user's confirmed description of themselves: the names and titles others use for them, their roles and organizations, and their role in particular conversations. Analysis uses it to decide whether a message asks the user to act.
+A short, user-confirmed description of their identity, such as a name or alias, current role and organization. The workbench sends the description with each WeChat analysis so the model can tell whether a message calls for the user's action.
 _Avoid_: User profile, persona
 
 **Identity Profile Draft** (身份档案草稿):
-An unconfirmed description of the user's identity, carried forward from the old free-form profile or prepared by the Built-in Assistant from information the user supplies. The user can revise or decline the draft. Only confirmed information forms the Identity Profile.
+An editable description proposed by the Built-in Assistant from information the user supplies. It becomes the Identity Profile only after the user applies it.
 
 **Matter** (事项):
 A real-world thing to do or follow that may be mentioned in several conversations over time. Analysis yields at most one Import Candidate per Matter.

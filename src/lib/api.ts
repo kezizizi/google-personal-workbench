@@ -9,7 +9,7 @@ import type {
   ActivityEntry, InboxAction, InboxItem, InboxResult, InboxTypeCount, VerificationAction, VerificationResult, Job, LocalFile, Log, MessageSettings, OrcaLaunch, OrcaOptions, Preview,
   ProjectUpdate, Report, Runs, ScheduleValues,
   SettingsResult, Snapshot, SwitchPreview, SwitchResult,
-  UpdateResult, IdentityProfile, IdentityProfileState, DispatchPreference, SuggestionAction, SuggestionResult, PreferenceAction, PreferenceResult, PreferenceScope,
+  UpdateResult, IdentityProfileState, DispatchPreference, SuggestionAction, SuggestionResult, PreferenceAction, PreferenceResult, PreferenceScope,
 } from "./apiTypes";
 
 export class ApiError extends Error {
@@ -97,8 +97,8 @@ export const api = {
   chatHistory: (signal?: AbortSignal) => apiGet<ChatHistory>("/api/llm/chat/history", signal),
   memory: (signal?: AbortSignal) => apiGet<{ content: string }>("/api/memory", signal),
   identityProfile: () => apiGet<IdentityProfileState>("/api/identity-profile"),
-  saveIdentityProfile: (profile: IdentityProfile, expected_revision: string) =>
-    apiPost<IdentityProfileState>("/api/identity-profile", { profile, expected_revision }),
+  saveIdentityProfile: (text: string, expected_revision: string) =>
+    apiPost<IdentityProfileState>("/api/identity-profile", { text, expected_revision }),
   chat: (body: { message: string; context?: PaletteContext }, signal?: AbortSignal) => apiPost<{ ok: boolean; mode: string; reply: string; error?: string; fallback_reason?: string; proposals: AssistantProposal[] }>("/api/llm/chat", body, signal),
   inboxProposals: (body: { action: "apply" | "dismiss" | "defer"; items?: ProposalAction[] }, signal?: AbortSignal) =>
     apiPost<{ results: ProposalResult[] }>("/api/inbox/proposals", body, signal),

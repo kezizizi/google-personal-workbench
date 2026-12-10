@@ -155,8 +155,8 @@ class Review(Base):
         self.assertEqual(result["created"], 0)
 
     def test_already_known_changes_are_not_suggested(self):
-        state = identity_profile.confirmed()
-        identity_profile.save({"names": [], "roles": ["班主任"], "organizations": [], "conversations": []}, state["revision"])
+        state = identity_profile.read()
+        identity_profile.save("示例小学班主任", state["revision"])
         self.rules.append({"match": "keyword", "value": "团购", "scope": "group", "action": "exclude"})
         result = learning.run_review(self.store, self.model(self.role_suggestion(), self.scope_suggestion()))
         self.assertEqual(result["created"], 0)
@@ -193,8 +193,8 @@ class Answering(Base):
         row = next(item for item in self.make(self.role_suggestion()))
         result = inbox.apply_suggestions(self.store, "accept", [{"id": row["id"], "expected_revision": row["revision"]}])
         self.assertTrue(result[0]["ok"], result)
-        state = identity_profile.confirmed()
-        self.assertEqual(state["profile"]["roles"], ["班主任"])
+        state = identity_profile.read()
+        self.assertEqual(state["text"], "角色：班主任")
         self.assertTrue(state["revision"])
         self.assertEqual(self.store.get_learning_suggestion(row["id"])["state"], "accepted")
 
@@ -205,8 +205,7 @@ class Answering(Base):
         inbox.apply_suggestions(self.store, "accept", [{"id": row["id"], "expected_revision": row["revision"],
                                                         "change": {"field": "conversations", "conversation": "家委群",
                                                                    "role": "三年级二班班主任"}}])
-        self.assertEqual(identity_profile.confirmed()["profile"]["conversations"],
-                         [{"conversation": "家委群", "role": "三年级二班班主任"}])
+        self.assertEqual(identity_profile.read()["text"], "在「家委群」中的角色：三年级二班班主任")
 
     def test_accepting_scope_writes_one_rule(self):
         row = self.make(self.scope_suggestion())[0]
@@ -235,8 +234,8 @@ class Answering(Base):
     def test_accepted_suggestion_is_not_proposed_again_after_manual_removal(self):
         row = self.make(self.role_suggestion())[0]
         inbox.apply_suggestions(self.store, "accept", [{"id": row["id"], "expected_revision": row["revision"]}])
-        state = identity_profile.confirmed()
-        identity_profile.save({**state["profile"], "roles": []}, state["revision"])
+        state = identity_profile.read()
+        identity_profile.save("", state["revision"])
         seed(self.store, confirmed=1, ignored=5)
         self.assertEqual(learning.run_review(self.store, self.model(self.role_suggestion()))["created"], 0)
 

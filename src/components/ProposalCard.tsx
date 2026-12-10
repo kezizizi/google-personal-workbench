@@ -1,9 +1,9 @@
 import { useState } from "react";
-import type { AssistantProposal, IdentityProfile } from "@/lib/apiTypes";
+import type { AssistantProposal } from "@/lib/apiTypes";
 import type { WechatRule } from "@/lib/model";
 import { Badge, Button, Input, Textarea } from "@/components/ui";
 import { Field, Notice } from "./shared";
-import { IdentityProfileFields } from "./IdentityProfile";
+import { IdentityTextArea, identityTooLong } from "./IdentityProfile";
 
 const labels: Record<string, string> = {
   add_progress: "追加进展", status: "状态", name: "名称", title: "名称", goal: "目标", background: "背景", content: "记忆内容",
@@ -12,7 +12,7 @@ const labels: Record<string, string> = {
 };
 const toolNames: Record<string, string> = {
   update_card: "修改行动卡", upsert_schedule: "日程", save_memory: "写入记忆", refresh_brief: "刷新简报", collect_wechat: "微信采集", start_dispatch: "派单",
-  create_entry: "新建日程", create_card: "新建行动卡", inbox_batch: "整理收件箱", save_identity_profile: "身份档案",
+  create_entry: "新建日程", create_card: "新建行动卡", inbox_batch: "整理收件箱",
   propose_collection_scope: "微信采集范围",
 };
 const scopeNames = { group: "群聊", private: "私聊", any: "全部会话" };
@@ -28,8 +28,10 @@ export function ProposalCard({ proposal, busy, error, apply, dismiss }: {
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Record<string, string>>({});
-  const [profileDraft, setProfileDraft] = useState<IdentityProfile>();
-  const profile = proposal.tool === "save_identity_profile" ? proposal.arguments.profile as IdentityProfile : undefined;
+  const [identityDraft, setIdentityDraft] = useState<string>();
+  const identity = proposal.tool === "save_identity_profile" && typeof proposal.arguments.text === "string"
+    ? proposal.arguments.text : undefined;
+  const identityText = identityDraft ?? identity;
   const fields = editable(proposal);
   const pending = proposal.state === "pending";
   const shown = error || proposal.error;
@@ -37,7 +39,7 @@ export function ProposalCard({ proposal, busy, error, apply, dismiss }: {
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0 break-words text-sm font-semibold">{proposal.summary}</div>
       <div className="flex flex-wrap gap-1">
-        <Badge tone="attention">{toolNames[proposal.tool] || proposal.tool}</Badge>
+        {proposal.tool !== "save_identity_profile" && <Badge tone="attention">{toolNames[proposal.tool] || proposal.tool}</Badge>}
         {!pending && <Badge tone={proposal.state === "applied" ? "success" : "neutral"}>{proposal.state === "applied" ? "已应用" : "已拒绝"}</Badge>}
       </div>
     </div>
@@ -47,8 +49,9 @@ export function ProposalCard({ proposal, busy, error, apply, dismiss }: {
         <li key={index} className="break-words">{scopeNames[rule.scope]}{rule.match === "kind" ? "" :
           ` · ${rule.match === "keyword" ? "关键词" : "名称"}「${rule.value}」`} · {scopeActions[rule.action]}</li>)}</ul>}
     {shown && pending && <Notice error>{shown}</Notice>}
-    {pending && profile && <IdentityProfileFields profile={profileDraft ?? profile} disabled={busy}
-      edit={editing ? setProfileDraft : undefined} />}
+    {identityText !== undefined && (pending
+      ? <IdentityTextArea text={identityText} onChange={setIdentityDraft} disabled={busy} rows={3} />
+      : <p className="whitespace-pre-wrap break-words text-sm">{identity ?? identityText}</p>)}
     {pending && !editing && proposal.tool === "start_dispatch" && typeof proposal.arguments.prompt === "string" &&
       <details className="rounded-md bg-secondary p-2 text-xs"><summary className="cursor-pointer font-semibold">查看将发出的提示词</summary>
         <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words" aria-label="派单提示词预览">{proposal.arguments.prompt}</pre></details>}
@@ -61,11 +64,12 @@ export function ProposalCard({ proposal, busy, error, apply, dismiss }: {
     </div>}
     {pending && <div className="flex flex-wrap justify-end gap-2">
       <Button size="sm" variant="ghost" disabled={busy} onClick={dismiss}>不要</Button>
-      {(profile || fields.length > 0) && <Button size="sm" variant="secondary" disabled={busy} onClick={() => {
+      {(identityText === undefined && fields.length > 0) && <Button size="sm" variant="secondary" disabled={busy} onClick={() => {
         if (!editing) { setEditing(true); return; }
-        apply(profile ? { ...proposal.arguments, profile: profileDraft ?? profile } : { ...proposal.arguments, ...draft });
+        apply({ ...proposal.arguments, ...draft });
       }}>{editing ? "应用修改" : "修改"}</Button>}
-      {!editing && <Button size="sm" disabled={busy} onClick={() => apply()}>{proposal.tool === "propose_collection_scope" ? "应用整组规则" : "应用"}</Button>}
+      {!editing && <Button size="sm" disabled={busy || (identityText !== undefined && identityTooLong(identityText))}
+        onClick={() => apply(identityDraft === undefined ? undefined : { ...proposal.arguments, text: identityDraft })}>{proposal.tool === "propose_collection_scope" ? "应用整组规则" : "应用"}</Button>}
     </div>}
   </section>;
 }
