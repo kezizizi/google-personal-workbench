@@ -99,6 +99,7 @@ POST /api/update
 POST /api/wechat/analyze-proposals
 POST /api/wechat/analyze/cancel
 POST /api/wechat/analyze/start
+POST /api/wechat/backfill
 POST /api/wechat/collect
 POST /api/wechat/collect/start
 POST /api/wechat/collect/undo-watermark

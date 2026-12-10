@@ -228,7 +228,13 @@ export type SettingsResult = Report & ApiResult & { warning?: string; message?: 
 export type AiSettings = ReturnType<typeof aiSetupPayload>;
 export type MessageSettings = { wechat?: boolean; schedule_mode?: string; interval_hours?: number;
   fixed_times?: string[]; rules?: WechatRule[]; sources?: { groups: boolean; private: boolean };
-  session_rules?: Record<string, string>; scope_decision?: { id: string; action: "collect" | "archive_only" | "exclude" } };
+  session_rules?: Record<string, string>; scope_decision?: ScopeDecision | ScopeDecision[] };
+export type ScopeDecision = { id: string; action: "collect" | "archive_only" | "exclude" };
+/** 新会话确认后补分析（ADR 0040）：等待数量、正在跑的任务、最近一次结果。 */
+export type BackfillStatus = { messages: number; sessions: number; skipped_old: number;
+  last: { ok: boolean; at: string; error?: string; messages?: number; candidates?: number; skipped_old?: number } | null;
+  job: { job_id: string; state: "running" | "finished"; stage: string; elapsed_seconds: number;
+    progress?: { completed: number; total: number } | null } | null };
 
 /** 内置执行器的一次运行与它的助手事件（ADR 0022）。 */
 export type RunState = "queued" | "running" | "done" | "failed" | "interrupted";

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { SuggestionItem, SuggestionAction, PreferenceItem, ReviewItem, PreferenceScope, CandidateItem, AssistantProposal, ProposalItem, ImportCandidate, InboxAction, InboxItem, InboxResult, InboxTypeCount, Landing, LandingAction, VerificationItem, VerificationResult } from "@/lib/apiTypes";
+import type { BackfillStatus, CollectionScopeItem, ScopeDecision, SuggestionItem, SuggestionAction, PreferenceItem, ReviewItem, PreferenceScope, CandidateItem, AssistantProposal, ProposalItem, ImportCandidate, InboxAction, InboxItem, InboxResult, InboxTypeCount, Landing, LandingAction, VerificationItem, VerificationResult } from "@/lib/apiTypes";
 import { api } from "@/lib/api";
 import { cardStates, scheduleDateTime, type Overview } from "@/lib/model";
 import { publishInboxSelection } from "@/lib/paletteContext";
@@ -13,6 +13,10 @@ import { Field, Notice, Status, useAction } from "./shared";
 const landingNames: Record<LandingAction, string> = { entry: "建为日程", card: "建为行动卡", append: "追加到某张卡" };
 const resultNames: Record<LandingAction, string> = { entry: "已建为日程", card: "已建为行动卡", append: "已追加到行动卡" };
 const openStatuses = ["pending", "in_progress", "blocked", "needs_verification"];
+const backfillStages: Record<string, string> = {
+  preparing: "准备请求", sending: "已发送，等待模型", thinking: "模型正在思考", writing: "模型正在作答", reviewing: "核对原文证据",
+};
+const scopeChoices = [["archive_only", "保留仅归档"], ["collect", "采集并分析"], ["exclude", "今后不采集"]] as const;
 const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
 
 /** 用户在卡片上的选择：落地方式、目标卡、改过的字段、保留哪些附件。没改的字段由服务端用候选自己的内容。 */
@@ -53,6 +57,7 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
   const [receipt, setReceipt] = useState(message || "");
   const [agentNames, setAgentNames] = useState<string[]>([]);
   const [loadError, setLoadError] = useState("");
+  const [backfill, setBackfill] = useState<BackfillStatus>();
   const action = useAction();
   useEffect(() => { api.setup().then(setup => setAgentNames(Object.keys(setup.assistants_catalog || {}))).catch(() => undefined); }, []);
 
@@ -61,6 +66,7 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
     if (signal?.aborted) return;
     setTypes(response.types);
     setItems(response.items);
+    setBackfill(response.backfill);
     setSelected(current => current.filter(id => response.items.some(item => item.id === id)));
   }, [state, type]);
 
@@ -73,6 +79,12 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
     return () => controller.abort();
   }, [reload]);
   useEffect(() => { if (message) setReceipt(message); }, [message]);
+  const backfillRunning = backfill?.job?.state === "running";
+  useEffect(() => { // 补分析在后台跑：运行期间每 2 秒刷新进度，结束后停下
+    if (!backfillRunning) return;
+    const timer = window.setInterval(() => { void reload().catch(() => undefined); }, 2000);
+    return () => window.clearInterval(timer);
+  }, [backfillRunning, reload]);
 
   useEffect(() => { // 命令面板提问时附带收件箱里选中的条目
     publishInboxSelection(selected);
@@ -180,6 +192,18 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
     });
   }
 
+  async function decideScopes(decisions: ScopeDecision[], names: string) {
+    await action.run(async () => {
+      await api.saveMessages({ scope_decision: decisions.length === 1 ? decisions[0] : decisions });
+      setReceipt(`已保存${names}的采集设置`);
+      setSelected(current => current.filter(id => !decisions.some(decision => decision.id === id)));
+      await reload();
+      await refresh();
+    });
+  }
+
+  const scopeItems = (items || []).filter((item): item is CollectionScopeItem => item.type === "collection_scope");
+  const scopePicked = scopeItems.filter(item => selected.includes(item.id));
   const pickable = (items || []).filter((item): item is CandidateItem => item.type === "candidate" && item.state === "pending");
   const picked = pickable.filter(item => selected.includes(item.id));
   const queue = <div className="grid gap-3">
@@ -201,6 +225,20 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
         <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => void submit("ignore", picked)}>忽略所选</Button>
       </>}
     </div>}
+    {state === "pending" && !!scopeItems.length && <div className="flex flex-wrap items-center gap-2" aria-label="批量确认新会话">
+      <Checkbox label="全选新会话" checked={scopePicked.length === scopeItems.length}
+        onChange={checked => setSelected(current => [...current.filter(id => !scopeItems.some(item => item.id === id)),
+          ...(checked ? scopeItems.map(item => item.id) : [])])} />
+      {!!scopePicked.length && <>
+        <span className="text-sm text-ink-muted">已选 {scopePicked.length} 个会话</span>
+        {scopeChoices.map(([value, label]) => <Button key={value} size="sm" variant={value === "collect" ? "primary" : "secondary"} disabled={action.busy}
+          onClick={() => void decideScopes(scopePicked.map(item => ({ id: item.id, action: value })), `所选 ${scopePicked.length} 个会话`)}>{label}</Button>)}
+      </>}
+    </div>}
+    {state === "pending" && backfill && <BackfillNotice status={backfill} busy={action.busy} run={command => void action.run(async () => {
+      await api.wechatBackfill(command);
+      await reload();
+    })} />}
     {receipt && <Notice>{receipt}</Notice>}
     {(loadError || action.error) && <Notice error>{loadError || action.error}</Notice>}
     {items && !items.length && <Notice>{state === "pending" ? "收件箱里没有待处理的条目。" : "暂无处理记录。"}</Notice>}
@@ -228,16 +266,13 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
       : item.type === "proposal" ? <ProposalCard proposal={item.proposal as AssistantProposal} busy={action.busy} error={errors[item.id]}
         apply={args => void answerProposal("apply", item, args)} dismiss={() => void answerProposal("dismiss", item)} />
       : item.type === "collection_scope" ? <>
-        <p className="break-words text-sm font-semibold">{item.title}</p>
-        <p className="text-xs text-ink-muted">{item.kind === "group" ? "群聊" : "私聊"} · 已保存在本机，等待确认采集范围</p>
+        <Checkbox label={item.title} checked={selected.includes(item.id)}
+          onChange={checked => setSelected(current => checked ? [...current, item.id] : current.filter(id => id !== item.id))} />
+        <p className="text-xs text-ink-muted">{item.kind === "group" ? "群聊" : "私聊"} · 消息已保存在本机。确认为“采集并分析”后，已经保存的消息会补分析；其他选择不会分析这些消息</p>
         <div className="flex flex-wrap gap-2">
-          {([["archive_only", "保留仅归档"], ["collect", "今后采集并分析"], ["exclude", "今后不采集"]] as const).map(([value, label]) =>
-            <Button key={value} size="sm" variant="secondary" disabled={action.busy} onClick={() => void action.run(async () => {
-              await api.saveMessages({ scope_decision: { id: item.id, action: value } });
-              setReceipt(`已保存「${item.title}」的采集设置`);
-              await reload();
-              await refresh();
-            })}>{label}</Button>)}
+          {scopeChoices.map(([value, label]) =>
+            <Button key={value} size="sm" variant="secondary" disabled={action.busy}
+              onClick={() => void decideScopes([{ id: item.id, action: value }], `「${item.title}」`)}>{label}</Button>)}
         </div>
       </> : item.type === "verification" ? <Verifying item={item} cards={overview?.projects || []} busy={action.busy} error={errors[item.id]}
         returning={returning === item.id} reason={reasons[item.id] || ""}
@@ -258,6 +293,25 @@ export function InboxQueue({ overview, message, refresh, openCard, openEntry }: 
 
   return <Tabs label="收件箱状态" items={[{ value: "pending", label: "待处理" }, { value: "handled", label: "已处理" }]}
     value={state} onChange={value => { setState(value as "pending" | "handled"); setItems(undefined); }}>{queue}</Tabs>;
+}
+
+/** 新会话确认后补分析（ADR 0040）：等待数量 → 进度 → 结果；失败可重试。 */
+function BackfillNotice({ status, busy, run }: { status: BackfillStatus; busy: boolean; run: (command: "start" | "dismiss") => void }) {
+  const { job, last } = status;
+  const running = job?.state === "running";
+  const failed = !running && last && !last.ok;
+  const skipped = (last?.skipped_old ?? status.skipped_old) ? `；另有 ${last?.skipped_old ?? status.skipped_old} 条超过 30 天，已跳过` : "";
+  return <section aria-label="新会话补分析" aria-live="polite" className="grid gap-1.5 rounded-md border border-hairline bg-card p-3 text-sm">
+    {!!status.messages && <p className="font-semibold">已保存的 {status.messages} 条消息等待补分析</p>}
+    {running && <p className="text-ink-secondary">{job?.progress && job.progress.total > 1 ? `第 ${Math.min(job.progress.completed + 1, job.progress.total)}/${job.progress.total} 批 · ` : ""}{backfillStages[job?.stage ?? ""] || "准备中"} · 已用 {job?.elapsed_seconds ?? 0} 秒</p>}
+    {failed && <p className="break-words text-ink-secondary">补分析失败：{last?.error || "未知原因"}。没有登记任何结果，消息仍在等待。</p>}
+    {!running && last?.ok && <p className="text-ink-secondary">补分析完成：分析了 {last.messages ?? 0} 条消息，生成 {last.candidates ?? 0} 个候选{skipped}。</p>}
+    {!running && !last?.ok && !failed && !!status.skipped_old && <p className="text-xs text-ink-muted">另有 {status.skipped_old} 条超过 30 天的消息，将被跳过。</p>}
+    {!running && <div className="flex flex-wrap gap-2">
+      {!!status.messages && <Button size="sm" variant={failed ? "primary" : "secondary"} disabled={busy} onClick={() => run("start")}>{failed ? "重试补分析" : "开始补分析"}</Button>}
+      {last && <Button size="sm" variant="ghost" disabled={busy} onClick={() => run("dismiss")}>收起</Button>}
+    </div>}
+  </section>;
 }
 
 function Candidate({ item, state, draft, cards, categories, timeZone, busy, error, editing, selected, toggleSelected, toggleEditing,

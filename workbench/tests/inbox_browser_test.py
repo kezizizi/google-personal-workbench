@@ -162,14 +162,33 @@ def check(browser, url, shots):
     if shots:
         page.screenshot(path=shots / "inbox-narrow.png", full_page=True)
 
-    queue.get_by_role("button", name="新会话 1").click()
-    review = queue.get_by_role("article", name="示例新会话")
-    expect(review).to_contain_text("已保存在本机")
+    # 7. 新会话：单个选择“仅归档”不分析；批量确认为“采集并分析”后显示“等待补分析”和结果（ADR 0040）
+    queue.get_by_role("button", name="新会话 3").click()
+    review = queue.get_by_role("article", name="示例新会话", exact=True)
+    expect(review).to_contain_text("确认为“采集并分析”后，已经保存的消息会补分析；其他选择不会分析这些消息")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     review.get_by_role("button", name="保留仅归档").click()
     expect(review).to_have_count(0)
+    expect(page.get_by_role("region", name="新会话补分析")).to_have_count(0)
+    queue.get_by_role("checkbox", name="全选新会话").click()
+    expect(queue).to_contain_text("已选 2 个会话")
+    if shots:
+        page.screenshot(path=shots / "inbox-scope-narrow.png", full_page=True)
+    queue.get_by_label("批量确认新会话").get_by_role("button", name="采集并分析").click()
+    backfill = page.get_by_role("region", name="新会话补分析")
+    expect(backfill).to_contain_text("已保存的 3 条消息等待补分析")
+    expect(backfill).to_contain_text("补分析失败")  # 隔离实例没有模型：如实显示原因，可重试
+    expect(backfill.get_by_role("button", name="重试补分析")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if shots:
+        page.screenshot(path=shots / "inbox-backfill-narrow.png", full_page=True)
+    page.set_viewport_size({"width": 1440, "height": 960})
+    expect(backfill).to_be_visible()
+    if shots:
+        page.screenshot(path=shots / "inbox-backfill-desktop.png", full_page=True)
     page.reload()
     expect(queue.get_by_role("button", name="新会话 0")).to_be_visible()
+    expect(page.get_by_role("region", name="新会话补分析")).to_contain_text("已保存的 3 条消息等待补分析")
 
     assert not errors, errors
     assert not http_errors, http_errors
@@ -191,8 +210,15 @@ def main():
         update_settings(complete=True, time_zone="Asia/Shanghai")
         pending = WECHAT_DIR / "_archive_only" / "pending_sessions.json"
         pending.parent.mkdir(parents=True, exist_ok=True)
-        pending.write_text(json.dumps({"fixture-new": {"username": "fixture-new", "chat": "示例新会话",
-                                                         "is_group": True}}), encoding="utf-8")
+        names = {"fixture-new": "示例新会话", "fixture-two": "示例新会话二", "fixture-three": "示例新会话三"}
+        pending.write_text(json.dumps({sid: {"username": sid, "chat": name, "is_group": True}
+                                       for sid, name in names.items()}, ensure_ascii=False), encoding="utf-8")
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        for index, (sid, count) in enumerate((("fixture-new", 1), ("fixture-two", 1), ("fixture-three", 2)), start=1):
+            rows = [f"[{now}] 张三: 示例消息{number}" for number in range(count)]
+            (pending.parent / f"20300101_isolated_{index}.json").write_text(json.dumps({
+                "window": {"end": f"{now}:00"}, "result": {"chat": sid, "ok": True, "count": count, "messages": rows}},
+                ensure_ascii=False), encoding="utf-8")
         edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
         use_edge = not Path(playwright.chromium.executable_path).is_file() and edge.is_file()
         browser = playwright.chromium.launch(executable_path=str(edge) if use_edge else None)

@@ -2,6 +2,7 @@ import type { CalendarEntry, CalendarWrite } from "./calendarWeek";
 import type { Adapters, Overview, Setup, WechatSessionRow } from "./model";
 import type { DetectedAgent, InstallResult } from "./setup";
 import type {
+  BackfillStatus,
   AgentEvent, AgentRun, RunStart,
   AiSettings, Analysis, PaletteContext, AssistantProposal, ProposalAction, ProposalResult, ApiResult, ArchiveDetail, AssistantStatus, AttachmentCandidate, ChatHistory, Collection,
   DiagnosticKind, DiagnosticResult, DispatchRecord, DispatchRequest, DispatchScope, DispatchStatus, GeneratedDispatch,
@@ -125,7 +126,7 @@ export const api = {
   categoryUsage: (id: string, signal?: AbortSignal) => apiGet<{ usage: { cards: number; entries: number } }>(`/api/store/categories?id=${encodeURIComponent(id)}&usage=1`, signal),
   saveCategory: (body: { action: "create" | "rename"; id?: string; name: string; icon: string; color: string } | { action: "delete"; id: string; delete_entries?: boolean }, signal?: AbortSignal) => apiPost<ApiResult>("/api/categories/upsert", body, signal),
   saveLocalSchedule: (body: ScheduleValues & { action: "create" | "update"; id: string; bound_project_id?: string; notes?: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/local-schedules/upsert", body, signal),
-  inbox: (state: "pending" | "handled", type = "", signal?: AbortSignal) => apiGet<{ types: InboxTypeCount[]; items: InboxItem[] }>(
+  inbox: (state: "pending" | "handled", type = "", signal?: AbortSignal) => apiGet<{ types: InboxTypeCount[]; items: InboxItem[]; backfill?: BackfillStatus }>(
     `/api/inbox?state=${state}${type ? `&type=${encodeURIComponent(type)}` : ""}`, signal),
   inboxCandidates: (body: { action: "confirm" | "ignore" | "restore"; items: InboxAction[] }, signal?: AbortSignal) =>
     apiPost<{ results: InboxResult[] }>("/api/inbox/candidates", body, signal),
@@ -161,6 +162,7 @@ export const api = {
 
   wechatArchive: (path: string, signal?: AbortSignal) =>
     apiGet<ArchiveDetail>(`/api/wechat/archive?md_path=${encodeURIComponent(path)}`, signal),
+  wechatBackfill: (action: "start" | "dismiss", signal?: AbortSignal) => apiPost<ApiResult>("/api/wechat/backfill", { action }, signal),
   cancelAnalysis: (body: { job_id: string }, signal?: AbortSignal) => apiPost<Job<Analysis>>("/api/wechat/analyze/cancel", body, signal),
   analysisJob: (id: string, signal?: AbortSignal) => apiGet<Job<Analysis>>(`/api/wechat/jobs/${id}`, signal),
   collectionJob: (id: string, signal?: AbortSignal) => apiGet<Job<Collection>>(`/api/wechat/jobs/${id}`, signal),

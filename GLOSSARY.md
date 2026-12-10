@@ -71,7 +71,11 @@ The rules deciding which WeChat conversations are collected and analysed, archiv
 _Avoid_: Blacklist, filters
 
 **New Conversation Review** (新会话待确认):
-An Inbox item for an archived conversation that Collection Scope does not cover. Confirming a rule or a conversation override decides how future messages are handled.
+An Inbox item for an archived conversation that Collection Scope does not cover. Nothing in it is analysed until the user decides. Confirming it as "collect and analyse" (by Inbox confirmation, a rule, or a conversation override) also triggers a Backfill of the messages already saved; other choices never analyse them.
+
+**Backfill** (补分析):
+The one-time analysis, as a single batch, of messages from the last 30 days that were saved in the protected archive before their conversation was confirmed as "collect and analyse". Each message is analysed at most once; failures keep everything and can be retried. Candidates carry the source "新会话确认后补分析".
+_Avoid_: Re-collection, replay
 
 **Import Candidate** (候选卡):
 A reviewable proposal in the Inbox to create a Calendar Entry, create an Action Card, or append progress to an existing Action Card. Nothing is applied until the user confirms it, and it may carry attachments (local file paths) that travel with it.
