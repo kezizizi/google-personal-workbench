@@ -42,13 +42,21 @@ def _now() -> dt.datetime:
     return workbench_runtime.clock().now().replace(tzinfo=None)
 
 
+class StateCorrupt(RuntimeError):
+    """The state file exists but cannot be read: never fall back to "nothing analysed yet"."""
+
+
+CORRUPT_MESSAGE = "补分析的记录文件已损坏，为避免重复分析已停止。请检查受保护归档目录里的 backfill_state.json。"
+
+
 def _load_state() -> Dict[str, Any]:
     path = _directory() / _STATE_NAME
     try:
         state = load_json(path) if path.is_file() else {}
     except (OSError, ValueError):
-        state = {}
-    state = state if isinstance(state, dict) else {}
+        raise StateCorrupt(CORRUPT_MESSAGE) from None
+    if not isinstance(state, dict):
+        raise StateCorrupt(CORRUPT_MESSAGE)
     return {"requested": dict(state.get("requested") or {}), "marks": dict(state.get("marks") or {}),
             "last": state.get("last") if isinstance(state.get("last"), dict) else None}
 
@@ -61,7 +69,12 @@ def _save_state(state: Dict[str, Any]) -> None:
 
 def known_sessions() -> Dict[str, Dict[str, Any]]:
     """已保存消息、等待确认的会话（采集器记录的索引）。"""
-    sessions = wechat_rules.pending_archive_sessions(_directory())
+    try:
+        sessions = wechat_rules.pending_archive_sessions(_directory())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(sessions, dict):
+        return {}
     return {sid: {"username": sid, "chat": str(row.get("chat") or sid), "is_group": bool(row.get("is_group"))}
             for sid, row in sessions.items() if isinstance(row, dict)}
 
@@ -148,7 +161,11 @@ def on_scope_saved(before: Dict[str, Any], after: Dict[str, Any]) -> None:
         return
     previous, current = decisions(before, sessions), decisions(after, sessions)
     with _state_lock:
-        state = _load_state()
+        try:
+            state = _load_state()
+        except StateCorrupt:
+            LOGGER.warning("Backfill state is unreadable; backfill paused.")
+            return
         changed = False
         stamp = _now().strftime("%Y-%m-%d %H:%M:%S")
         for sid in sessions:
@@ -170,7 +187,10 @@ def on_scope_saved(before: Dict[str, Any], after: Dict[str, Any]) -> None:
 def waiting(document: Optional[Dict[str, Any]] = None) -> Dict[str, int]:
     """已确认会话里，还在等补分析的消息数。"""
     with _state_lock:
-        state = _load_state()
+        try:
+            state = _load_state()
+        except StateCorrupt:
+            return {"messages": 0, "sessions": 0, "skipped_old": 0}
     document = _current_document() if document is None else document
     now = _now()
     messages = skipped = sessions = 0
@@ -185,7 +205,11 @@ def waiting(document: Optional[Dict[str, Any]] = None) -> Dict[str, int]:
 def inbox_status() -> Optional[Dict[str, Any]]:
     """收件箱显示用：等待数量、正在跑的任务、最近一次结果（没有任何内容时为 None）。"""
     with _state_lock:
-        state = _load_state()
+        try:
+            state = _load_state()
+        except StateCorrupt:
+            return {"messages": 0, "sessions": 0, "skipped_old": 0, "job": None,
+                    "last": {"ok": False, "error": CORRUPT_MESSAGE, "at": ""}}
     counts = waiting()
     job = wechat_jobs.status(_job_id) if _job_id else None
     running = bool(job and job["state"] == "running")
@@ -225,8 +249,11 @@ def run(*, progress=None, cancel=None) -> Dict[str, Any]:
         document = _current_document()
         sessions = known_sessions()
         now = _now()
-        with _state_lock:
-            state = _load_state()
+        try:
+            with _state_lock:
+                state = _load_state()
+        except StateCorrupt:
+            return {"ok": False, "error": CORRUPT_MESSAGE}
         actions = decisions(document, sessions)
         # 只处理此刻仍是「采集并分析」的会话：改回仅归档的不再分析，已存消息保留。
         requested = [sid for sid in state["requested"] if actions.get(sid) == "collect"]
@@ -245,8 +272,11 @@ def run(*, progress=None, cancel=None) -> Dict[str, Any]:
                 for sid, lines in handled.items():
                     latest["marks"].setdefault(sid, [])
                     latest["marks"][sid] = sorted({*latest["marks"][sid], *(_fingerprint(line) for line in lines)})
-                    latest["requested"].pop(sid, None)
-                for sid in [sid for sid in latest["requested"] if actions.get(sid) != "collect"]:
+                    # 运行期间被重新确认过的会话（时间戳变了）保留请求，由下一轮处理。
+                    if latest["requested"].get(sid) == state["requested"].get(sid):
+                        latest["requested"].pop(sid, None)
+                for sid in [sid for sid in latest["requested"] if actions.get(sid) != "collect"
+                            and latest["requested"][sid] == state["requested"].get(sid)]:
                     del latest["requested"][sid]
                 latest["last"] = {**fields, "at": _now().strftime("%Y-%m-%d %H:%M:%S")}
                 _save_state(latest)
@@ -293,9 +323,7 @@ def start() -> Tuple[int, Dict[str, Any]]:
                           cancel=wechat_jobs.cancel_event(job_id))
             if not outcome.get("ok"):
                 break
-            with _state_lock:
-                state = _load_state()
-            if not waiting()["messages"] or not _requested_collect(state, _current_document()):
+            if not waiting()["messages"]:
                 break
         return 200, outcome
 

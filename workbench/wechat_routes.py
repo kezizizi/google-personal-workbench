@@ -195,7 +195,8 @@ class WechatRoutes:
             wechat_backfill.dismiss()
             self.send_json(200, {"ok": True})
         elif action == "start":
-            if not wechat_backfill.waiting()["messages"]:
+            status = wechat_backfill.inbox_status() or {}
+            if not (status.get("messages") or (status.get("last") or {}).get("ok") is False):
                 self.send_json(409, {"error": "没有等待补分析的消息。"})
                 return
             code, job = wechat_backfill.start()

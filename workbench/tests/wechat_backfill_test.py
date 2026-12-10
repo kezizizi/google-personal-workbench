@@ -217,6 +217,26 @@ class BackfillTest(unittest.TestCase):
         self.assertEqual(queue["backfill"]["messages"], 2)
         self.assertEqual(queue["items"] and [i for i in queue["items"] if i["type"] == "collection_scope"], [])
 
+    def test_a_corrupt_state_file_never_means_nothing_was_analysed(self):
+        model = self.model(reply_steps(answer()))
+        self.seed("100@chatroom", "示例新群", [line(SENTINEL)])
+        (self.directory / "backfill_state.json").write_text("{not json", encoding="utf-8")
+        self.decide(("100@chatroom", "collect"))
+        self.assertIsNone(self.wait())
+        self.assertEqual(model.requests, [])
+        outcome = wechat_backfill.run()
+        self.assertFalse(outcome["ok"])
+        self.assertEqual(model.requests, [])
+        queue = inbox.build_queue(store_fixtures.default_store())  # 收件箱照常打开，并说明原因
+        self.assertFalse(queue["backfill"]["last"]["ok"])
+
+    def test_a_damaged_session_index_does_not_break_the_inbox(self):
+        self.seed("100@chatroom", "示例新群", [line("甲")])
+        (self.directory / "pending_sessions.json").write_text("[1, 2", encoding="utf-8")
+        self.assertEqual(inbox.build_queue(store_fixtures.default_store())["items"] is not None, True)
+        (self.directory / "pending_sessions.json").write_text("[]", encoding="utf-8")
+        self.assertEqual(wechat_backfill.waiting()["messages"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
