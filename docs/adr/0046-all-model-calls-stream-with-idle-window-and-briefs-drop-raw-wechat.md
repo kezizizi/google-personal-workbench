@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# 45. All Built-in Assistant model calls stream with an idle window, and Daily Briefs drop raw WeChat excerpts
+# 46. All Built-in Assistant model calls stream with an idle window, and Daily Briefs drop raw WeChat excerpts
 
 ADR 0032 moved WeChat analysis to streaming SSE with an idle window (`DEFAULT_IDLE_SECONDS`, counting reasoning tokens as activity) and named failure causes, while leaving Daily Briefs and other Built-in Assistant turns unchanged. In practice, reasoning models continued to exceed the remaining per-request wall-clock caps (`min(timeout, 65)` in `_route_llm`, `15s` in `dispatch_brief.model_fields`, `45s` in `assistant_chat`, `75s` in `daily_brief`, `90s` in `learning_suggestions` and `dispatch_preferences`, and `90s` in `model_sources`), failing with a generic "连接主力模型超时，请检查网络后重试" notice. At the same time, `daily_brief._wechat_brief_lines` and `_brief_context` fed raw, unprocessed WeChat archive lines (including `me:` messages sent by the user) into the Daily Brief and its local fallback template as "suggestions" or "items to decide".
 
