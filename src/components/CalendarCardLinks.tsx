@@ -29,7 +29,7 @@ export function CardLinkedSchedules({ cardId, revision, zone, openEntry }: {
   }, [cardId, revision]);
 
   return (
-    <section aria-label="关联日程" data-feature="CARD-03.01" className="grid gap-2 rounded-md border border-hairline bg-canvas p-3.5">
+    <section aria-label="关联日程" data-feature="CARD-03.01 CAL-06.01" className="grid gap-2 rounded-md border border-hairline bg-canvas p-3.5">
       <div className="flex items-center justify-between gap-2">
         <h2 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
           <CalendarDays className="size-3.5 text-primary/80" aria-hidden="true" />

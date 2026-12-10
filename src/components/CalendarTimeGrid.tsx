@@ -44,7 +44,7 @@ type Preview = { mode: DragMode; day: string; start: number; end: number; entry?
 function AllDayCell({ column, tints, open }: {
   column: DayColumn; tints: Map<string, string>; open: (entry: CalendarEntry) => void;
 }) {
-  return <div data-all-day-list="" data-feature="CAL-03.01" className="calendar-allday-cell flex flex-col gap-0.5 overflow-y-auto overflow-x-hidden p-1">
+  return <div data-all-day-list="" data-feature="CAL-03.01 CAL-06.01" className="calendar-allday-cell flex flex-col gap-0.5 overflow-y-auto overflow-x-hidden p-1">
     {column.allDay.map(entry => <EntryButton key={entry.occurrence_id || entry.id} entry={entry} tint={tints.get(entry.category)} open={open} />)}
   </div>;
 }
@@ -158,7 +158,7 @@ export function CalendarTimeGrid({ columns, today, now, lunar, zone, tints, labe
       <div className="sticky left-0 z-10 bg-card text-right text-xs tabular-nums text-ink-muted">
         {HOURS.map(hour => <div className="calendar-hour border-b border-hairline px-2" key={hour}>{hour}</div>)}
       </div>
-      {columns.map(({ day, timed }) => <div key={day} data-day-column={day} data-feature="CAL-03.02" onPointerDown={event => begin(event, "create", day)}
+      {columns.map(({ day, timed }) => <div key={day} data-day-column={day} data-feature="CAL-03.02 CAL-06.01" onPointerDown={event => begin(event, "create", day)}
         className={cn("relative min-w-0 select-none border-l border-hairline", day === today && "bg-primary-soft/50")}>
         {HOURS.map(hour => <div aria-hidden="true" key={hour} className="calendar-hour border-b border-hairline" />)}
         {timedLayout(timed).map(({ entry, top, bottom, label: time, lane, lanes }) => {
@@ -167,7 +167,7 @@ export function CalendarTimeGrid({ columns, today, now, lunar, zone, tints, labe
           const draggable = !!span && day === span.day;
           const dragging = preview?.entry?.id === entry.id;
           return <EntryButton key={entry.occurrence_id || entry.id} entry={entry} tint={tints.get(entry.category)} open={openUnlessDragged} time={time}
-            data-feature="CAL-03.01 CAL-03.03"
+            data-feature="CAL-03.01 CAL-03.03 CAL-06.01"
             data-draggable={draggable ? "true" : undefined}
             onPointerDown={event => { if (draggable || repeating) begin(event, "move", day, entry); else event.stopPropagation(); }}
             className={cn("touch-none", draggable && "cursor-grab", dragging && "opacity-40")}

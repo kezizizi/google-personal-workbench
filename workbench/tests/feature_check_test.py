@@ -14,6 +14,17 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import check_features  # noqa: E402
 
 
+def _copy_dist_without_marker(dist_dir: Path, copied_dist: Path, target_id: str) -> bool:
+    shutil.copytree(dist_dir, copied_dist)
+    replaced = False
+    for js_file in copied_dist.rglob("*.js"):
+        text = js_file.read_text(encoding="utf-8")
+        if target_id in text:
+            js_file.write_text(text.replace(target_id, "REMOVED-00.00"), encoding="utf-8")
+            replaced = True
+    return replaced
+
+
 class FeatureCheckTest(unittest.TestCase):
     def test_current_build_passes(self) -> None:
         missing, required, _deleted = check_features.check_features()
@@ -25,15 +36,11 @@ class FeatureCheckTest(unittest.TestCase):
         self.assertTrue(dist_dir.is_dir(), "Build artifacts must exist before running feature_check_test")
         with temp_directory() as scratch:
             copied_dist = Path(scratch) / "dist"
-            shutil.copytree(dist_dir, copied_dist)
             target_id = "CARD-04.03"
-            replaced = False
-            for js_file in copied_dist.rglob("*.js"):
-                text = js_file.read_text(encoding="utf-8")
-                if target_id in text:
-                    js_file.write_text(text.replace(target_id, "REMOVED-00.00"), encoding="utf-8")
-                    replaced = True
-            self.assertTrue(replaced, f"Expected {target_id} in built JS bundle")
+            self.assertTrue(
+                _copy_dist_without_marker(dist_dir, copied_dist, target_id),
+                f"Expected {target_id} in built JS bundle",
+            )
             missing, _required, _deleted = check_features.check_features(dist_dir=copied_dist)
             self.assertIn(target_id, missing)
             self.assertEqual(check_features.main(["--dist", str(copied_dist)]), 1)
@@ -42,12 +49,8 @@ class FeatureCheckTest(unittest.TestCase):
         dist_dir = ROOT / "workbench/static/dist"
         with temp_directory() as scratch:
             copied_dist = Path(scratch) / "dist"
-            shutil.copytree(dist_dir, copied_dist)
             target_id = "CARD-04.03"
-            for js_file in copied_dist.rglob("*.js"):
-                text = js_file.read_text(encoding="utf-8")
-                if target_id in text:
-                    js_file.write_text(text.replace(target_id, "REMOVED-00.00"), encoding="utf-8")
+            _copy_dist_without_marker(dist_dir, copied_dist, target_id)
             pages_dir = Path(scratch) / "pages"
             pages_dir.mkdir()
             (pages_dir / "card.md").write_text(

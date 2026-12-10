@@ -259,8 +259,8 @@ export function Dispatch({ card, categoryName = "", graph, selected, agents, bef
   return <section id="dispatch-panel" className="grid scroll-m-3 gap-3 rounded-lg bg-secondary p-4" aria-label="派单工作区">
     <div className="flex flex-wrap items-center gap-2">
       <Badge tone="success">{selected.length ? `已选 ${selected.length} 步${scope.length === 1 ? ` · ${scope[0]}` : ""}` : "整卡派单"}</Badge>
-      <details className="relative" ref={recipientPicker} data-feature="DISPATCH-01.01">
-        <summary className="cursor-pointer rounded-md bg-card px-3 py-2 text-sm">
+      <details className="relative" ref={recipientPicker}>
+        <summary data-feature="DISPATCH-01.01" className="cursor-pointer rounded-md bg-card px-3 py-2 text-sm">
           {recipients.length ? `已选 ${recipients.length} 位助手` : "选择执行助手"}
         </summary>
         <div className="absolute z-10 mt-1 grid min-w-48 gap-2 rounded-md border border-strong bg-card p-3 shadow-raised">

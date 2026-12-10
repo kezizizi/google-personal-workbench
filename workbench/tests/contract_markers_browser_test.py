@@ -51,13 +51,14 @@ def check(browser, url: str, work_dir: Path) -> None:
     page.goto(url, wait_until="networkidle")
     csrf = page.locator('meta[name="workbench-csrf"]').get_attribute("content")
 
-    # Seed a category so category filter has an explicit target.
-    cat_resp = page.request.post(
-        f"{url}api/categories/upsert",
-        headers={"X-CSRF-Token": csrf},
-        data={"action": "create", "name": "契约测试分类", "icon": "leaf", "color": "sage"},
-    )
-    assert cat_resp.ok, cat_resp.text()
+    # Complete onboarding, enable fake assistants, and seed a category via HTTP API.
+    for path, payload in (
+        ("api/setup/complete", {}),
+        ("api/setup/ai", {"selected": ["Claude", "Codex CLI"], "preserve_routes": True, "roles": {}, "routing": {}}),
+        ("api/categories/upsert", {"action": "create", "name": "契约测试分类", "icon": "leaf", "color": "sage"}),
+    ):
+        resp = page.request.post(f"{url}{path}", headers={"X-CSRF-Token": csrf}, data=payload)
+        assert resp.ok, resp.text()
     page.reload(wait_until="networkidle")
 
     # 1. BOARD: 新建 / 拖入焦点区 / 筛选
@@ -87,7 +88,7 @@ def check(browser, url: str, work_dir: Path) -> None:
     # Drag card from ongoing list into focus drop zone.
     ongoing_card = _feature(page, "BOARD-06.02").filter(has_text="契约测试卡片").first
     expect(ongoing_card).to_be_visible()
-    focus_zone = page.locator('[data-drop-zone="pins"]')
+    focus_zone = _feature(page, "BOARD-05.01").first
     _drag_into(page, ongoing_card, focus_zone)
     expect(_feature(page, "BOARD-05.02").first).to_be_visible()
 
@@ -129,7 +130,7 @@ def check(browser, url: str, work_dir: Path) -> None:
     dispatch_panel = page.get_by_role("region", name="派单工作区")
     expect(dispatch_panel).to_be_visible()
 
-    _feature(dispatch_panel, "DISPATCH-01.01").get_by_text(re.compile(r"选择执行助手|已选 \d+ 位助手")).click()
+    _feature(dispatch_panel, "DISPATCH-01.01").click()
     dispatch_panel.get_by_role("checkbox", name=re.compile(r"^Claude")).check()
     dispatch_panel.get_by_role("textbox", name="补充交付要求").fill("请输出简短完成确认")
     _feature(dispatch_panel, "DISPATCH-02.02").click()
@@ -145,7 +146,7 @@ def check(browser, url: str, work_dir: Path) -> None:
     page.get_by_role("navigation", name="工作台区域").get_by_role("link", name="日历").click()
     expect(page.get_by_role("heading", level=1, name="日历")).to_be_visible()
 
-    _feature(page, "CAL-06.01").click()
+    _feature(page, "CAL-06.01").first.click()
     cal_dialog = page.get_by_role("dialog", name="新建日程")
     expect(cal_dialog).to_be_visible()
     cal_dialog.get_by_role("textbox", name="名称").fill("契约测试待办")
@@ -178,10 +179,6 @@ def check(browser, url: str, work_dir: Path) -> None:
 def main() -> None:
     os.environ["WORKBENCH_TEST_FAKE_ASSISTANT"] = "1"
     with live_server() as (port, _data_dir, scratch), sync_playwright() as playwright:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from onboarding import update_settings
-
-        update_settings(complete=True, time_zone="Asia/Shanghai", tools=["Claude", "Codex CLI"])
         work_dir = scratch / "work"
         work_dir.mkdir()
         edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"

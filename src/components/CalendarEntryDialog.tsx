@@ -203,10 +203,10 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
       <fieldset data-feature="CAL-06.02" disabled={busy} className="grid min-w-0 gap-3">
         <label className="grid gap-1">名称<Input value={title} onChange={event => setTitle(event.target.value)} required /></label>
         <div className="grid grid-cols-2 gap-3">
-          <div data-feature="CAL-06.04" className="grid min-w-0 gap-1">类型<Select aria-label="类型" value={kind} disabled={!!entry} onChange={event => setKind(event.target.value === "todo" ? "todo" : "event")}>
+          <div className="grid min-w-0 gap-1">类型<Select aria-label="类型" value={kind} disabled={!!entry} onChange={event => setKind(event.target.value === "todo" ? "todo" : "event")}>
             <option value="event">活动</option><option value="todo">待办</option>
           </Select></div>
-          <div data-feature="CAL-06.04" className="grid min-w-0 gap-1">分类<Select aria-label="分类" value={category} onChange={event => setCategory(event.target.value)}>
+          <div className="grid min-w-0 gap-1">分类<Select aria-label="分类" value={category} onChange={event => setCategory(event.target.value)}>
             <option value="">未分类</option>
             {categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
             {category && !categories.some(item => item.id === category) && <option value={category}>原分类已移除</option>}
