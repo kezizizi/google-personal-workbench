@@ -78,7 +78,7 @@ export interface Setup {
   routing?: Record<string, unknown>;
   wechat_filters?: {
     dynamic_only?: boolean;
-    session_rules?: Record<string, "collect" | "archive_only" | "exclude">;
+    session_rules?: Record<string, "collect" | "archive_only" | "exclude" | "pending">;
     legacy_archive_names?: string[];
     rules?: WechatRule[];
     sources?: { groups: boolean; private: boolean };

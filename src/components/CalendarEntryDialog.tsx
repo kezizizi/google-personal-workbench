@@ -1,11 +1,41 @@
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { Button, Checkbox, Dialog, Input, Select, Textarea } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { shiftDate, type CalendarEntry, type CalendarWrite, type Recurrence } from "@/lib/calendarWeek";
 import { scheduleDateTime, type Category, type Project } from "@/lib/model";
+import { cn } from "@/lib/utils";
 import { Notice } from "./shared";
 
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const QUICK_TIMES = ["08:00", "09:00", "10:00", "12:00", "14:00", "15:00", "16:00", "18:00", "20:00", "21:00"];
+const END_OFFSETS = [
+  { label: "+30 分钟", minutes: 30 },
+  { label: "+1 小时", minutes: 60 },
+  { label: "+2 小时", minutes: 120 },
+];
+
+function addMinutesLocal(value: string, minutes: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value.slice(0, 16));
+  if (!m) return "";
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]) + minutes));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}T${pad(dt.getUTCHours())}:${pad(dt.getUTCMinutes())}`;
+}
+
+function QuickTimeBar({ label, value, onPick, extra }: {
+  label: string; value: string; onPick: (time: string) => void; extra?: ReactNode;
+}) {
+  return <div role="group" aria-label={label} className="flex flex-wrap gap-1">
+    {extra}
+    {QUICK_TIMES.map(time => {
+      const active = value === time;
+      return <Button key={time} type="button" variant="ghost" size="sm" aria-pressed={active}
+        className={cn("min-h-0 h-auto border px-1.5 py-0.5 text-xs tabular-nums",
+          active ? "border-transparent bg-fill font-semibold" : "border-hairline bg-card text-ink-secondary")}
+        onClick={() => onPick(time)}>{time}</Button>;
+    })}
+  </div>;
+}
 
 export function CalendarEntryDialog({ entry, occurrence, initial, day, categories, cards, zone, openCard, close, changed, linked }: {
   entry?: CalendarEntry;
@@ -46,6 +76,9 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
   const [revision, setRevision] = useState(entry?.revision ?? 0);
   const [linkedId, setLinkedId] = useState(entry?.card_id ?? ""); // 已保存的关联
   const [created, setCreated] = useState<{ id: string; name: string }>();
+  const startId = useId();
+  const endId = useId();
+  const dueTimeId = useId();
   const occurrenceDay = occurrence?.occurrence_date;
   const occurrenceDone = occurrenceDay && entry?.completed_occurrence_dates?.includes(occurrenceDay);
   const recurring = frequency !== "none";
@@ -181,17 +214,35 @@ export function CalendarEntryDialog({ entry, occurrence, initial, day, categorie
         </div>
         {kind === "event" ? <>
           <Checkbox label="全天" checked={allDay} onChange={toggleAllDay} disabled={busy} />
-          <label className="grid gap-1">{allDay ? "开始日期" : "开始时间"}
-            <Input type={allDay ? "date" : "datetime-local"} value={start} required onChange={event => setStart(event.target.value)} />
-          </label>
-          <label className="grid gap-1">{allDay ? "最后一天（可选）" : "结束时间（可选）"}
-            <Input type={allDay ? "date" : "datetime-local"} value={end} onChange={event => setEnd(event.target.value)} />
-          </label>
+          <div className="grid gap-1.5">
+            <label htmlFor={startId}>{allDay ? "开始日期" : "开始时间"}</label>
+            <Input id={startId} type={allDay ? "date" : "datetime-local"} value={start} required onChange={event => setStart(event.target.value)} />
+            {!allDay && <QuickTimeBar label="开始常用时间" value={start.slice(11, 16)}
+              onPick={time => setStart(`${start.slice(0, 10) || day}T${time}`)} />}
+          </div>
+          <div className="grid gap-1.5">
+            <label htmlFor={endId}>{allDay ? "最后一天（可选）" : "结束时间（可选）"}</label>
+            <Input id={endId} type={allDay ? "date" : "datetime-local"} value={end} onChange={event => setEnd(event.target.value)} />
+            {!allDay && <QuickTimeBar label="结束常用时间" value={end.slice(11, 16)}
+              onPick={time => setEnd(`${end.slice(0, 10) || start.slice(0, 10) || day}T${time}`)}
+              extra={/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(start) ? END_OFFSETS.map(offset => (
+                <Button key={offset.label} type="button" variant="secondary" size="sm"
+                  className="min-h-0 h-auto px-1.5 py-0.5 text-xs tabular-nums"
+                  onClick={() => {
+                    const next = addMinutesLocal(start, offset.minutes);
+                    if (next) setEnd(next);
+                  }}>{offset.label}</Button>
+              )) : null} />}
+          </div>
           <label className="grid gap-1">地点<Input value={location} onChange={event => setLocation(event.target.value)} /></label>
         </> : <>
           <label className="grid gap-1">{recurring ? "截止日期" : "截止日期（可选）"}<Input type="date" value={due}
             required={recurring} onChange={event => setDue(event.target.value)} /></label>
-          {due && <label className="grid gap-1">截止时间（可选）<Input type="time" value={dueTime} onChange={event => setDueTime(event.target.value)} /></label>}
+          {due && <div className="grid gap-1.5">
+            <label htmlFor={dueTimeId}>截止时间（可选）</label>
+            <Input id={dueTimeId} type="time" value={dueTime} onChange={event => setDueTime(event.target.value)} />
+            <QuickTimeBar label="截止常用时间" value={dueTime.slice(0, 5)} onPick={setDueTime} />
+          </div>}
           {!recurring && <Checkbox label="已完成" checked={done} onChange={setDone} disabled={busy} />}
         </>}
         <div className="grid gap-1">重复<Select aria-label="重复" value={frequency} disabled={busy} onChange={event => {

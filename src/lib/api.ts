@@ -144,7 +144,7 @@ export const api = {
     apiPost<IdentityProfileState>("/api/wechat/scope", { action: "confirm_identity", scan_id, text, expected_revision }),
   scopeClassify: (scan_id: string, signal?: AbortSignal) =>
     apiPost<ScopeBoardResult>("/api/wechat/scope", { action: "classify", scan_id }, signal),
-  scopeApply: (scan_id: string, placement: Record<string, ScopeColumn>, keywords: string[]) =>
+  scopeApply: (scan_id: string, placement: Record<string, ScopeColumn | "pending">, keywords: string[]) =>
     apiPost<{ ok: boolean; changed: number; keyword_rules: number; undo_available: boolean }>(
       "/api/wechat/scope", { action: "apply", scan_id, placement, keywords }),
   scopeUndo: () => apiPost<{ ok: boolean }>("/api/wechat/scope", { action: "undo" }),

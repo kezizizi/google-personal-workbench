@@ -16,7 +16,7 @@ export function ScopeAssistant({ onClose, onApplied }: { onClose: () => void; on
   const [scan, setScan] = useState<ScopeScan>();
   const [identity, setIdentity] = useState({ text: "", revision: "" });
   const [result, setResult] = useState<ScopeBoardResult>();
-  const [placement, setPlacement] = useState<Record<string, ScopeColumn>>({});
+  const [placement, setPlacement] = useState<Record<string, ScopeColumn | "pending">>({});
   const [accepted, setAccepted] = useState<string[]>([]);
   const [applied, setApplied] = useState({ changed: 0, keywords: 0 });
   const abort = useRef(new AbortController());
@@ -89,7 +89,10 @@ export function ScopeAssistant({ onClose, onApplied }: { onClose: () => void; on
   const keywords = (result?.keywords ?? []).filter(item => !item.hits.some(id => placement[id] === "collect"));
   const validAccepted = accepted.filter(pattern => keywords.some(item => item.pattern === pattern));
   const rows = result?.board ?? [];
-  const changes = rows.filter(row => placement[row.id] !== row.current.action || row.current.source === "pending").length;
+  const changes = rows.filter(row => placement[row.id] === "pending"
+    ? row.current.source !== "pending"
+    : placement[row.id] !== row.current.action || row.current.source === "pending").length;
+  const removedCount = rows.filter(row => placement[row.id] === "pending").length;
   const names = new Map(rows.map(row => [row.id, row.name]));
 
   const apply = () => action.run(async () => {
@@ -152,9 +155,10 @@ export function ScopeAssistant({ onClose, onApplied }: { onClose: () => void; on
       </>}
 
       {phase === "board" && result && <>
-        <p className="text-sm text-ink-secondary">把会话拖到别的列来调整；勾选多个后拖动其中一个可一起移动。点「应用」后才会写入规则。
+        <p className="text-sm text-ink-secondary">把会话拖到别的列来调整；勾选多个后拖动其中一个可一起移动。点「移除」会从规则中排除该会话，改为「待确认」，不影响同组其他会话。点「应用」后才会写入规则。
           {result.dropped > 0 && ` 已忽略 ${result.dropped} 个助手给出的未知会话。`}</p>
-        <ScopeBoard rows={rows} placement={placement} onMove={move} />
+        <ScopeBoard rows={rows} placement={placement} onMove={move}
+          onRemove={id => setPlacement(current => ({ ...current, [id]: "pending" }))} />
 
         {keywords.length > 0 && <section aria-label="屏蔽关键词建议" className="grid gap-2 rounded-lg border border-hairline p-3">
           <h4 className="text-sm font-semibold">屏蔽关键词建议（可选）</h4>
@@ -180,7 +184,7 @@ export function ScopeAssistant({ onClose, onApplied }: { onClose: () => void; on
         <div className="sticky bottom-0 -mx-1 flex flex-wrap items-center gap-2 border-t border-hairline bg-popover px-1 py-3">
           <Button disabled={action.busy} onClick={() => void apply()}>{action.operation === "apply" ? "正在应用…" : "应用"}</Button>
           <Button variant="ghost" disabled={action.busy} onClick={() => void decline()}>取消，不写入</Button>
-          <span role="status" className="text-xs text-ink-muted tabular-nums">{counts} · {changes} 个会话将写入规则</span>
+          <span role="status" className="text-xs text-ink-muted tabular-nums">{counts}{removedCount > 0 ? ` · 已移除（待确认） ${removedCount}` : ""} · {changes} 个会话将写入规则</span>
         </div>
       </>}
 

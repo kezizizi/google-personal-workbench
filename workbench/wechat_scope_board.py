@@ -382,6 +382,13 @@ def _plan(scan_state: _Scan, placement: Dict[str, str], keyword_patterns: List[s
     for row in scan_state.rows:
         wanted = placement[row["id"]]
         current = _decide(row, document)
+        if wanted == "pending":
+            if current["source"] == "pending":
+                continue
+            changed += 1
+            rules = [rule for rule in rules if not (rule["match"] == "id" and rule["value"] == row["id"])]
+            session_rules[row["id"]] = "pending"
+            continue
         if current["action"] == wanted and current["source"] in ("session", "rule", "fixed"):
             continue
         changed += 1
@@ -403,7 +410,7 @@ def apply(scan_id: Any, placement: Any, keywords: Any) -> Dict[str, Any]:
         raise ScopeError(409, "请先生成看板。")
     ids = {row["id"] for row in scan_state.rows}
     if (not isinstance(placement, dict) or set(placement) != ids
-            or any(column not in COLUMNS for column in placement.values())):
+            or any(column not in COLUMNS and column != "pending" for column in placement.values())):
         raise ScopeError(400, "看板内容与扫描结果不一致，请重新生成。")
     suggested = {item["pattern"]: item for item in scan_state.keywords}
     keywords = keywords if isinstance(keywords, list) else []
@@ -418,7 +425,9 @@ def apply(scan_id: Any, placement: Any, keywords: Any) -> Dict[str, Any]:
             scan_state, placement, list(dict.fromkeys(keywords)), document)
         # 先在内存里核对：写入之前就确认结果与看板一致，免得写了又回滚时补分析已经起跑。
         planned = {**document, "rules": rules, "session_rules": session_rules}
-        if any(_decide(row, planned)["action"] != placement[row["id"]] for row in scan_state.rows):
+        if any((_decide(row, planned)["source"] != "pending" if placement[row["id"]] == "pending"
+                else _decide(row, planned)["action"] != placement[row["id"]])
+               for row in scan_state.rows):
             raise ScopeError(500, "按这些规则得出的结果与看板不一致，没有写入。")
         backup = {"applied_at": workbench_runtime.clock().now().isoformat(timespec="seconds"),
                   "previous_config": document, "rules": old_rules, "session_rules": old_session_rules,

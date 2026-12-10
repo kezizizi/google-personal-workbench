@@ -29,7 +29,7 @@ export function EntryButton({ entry, tint, open, time, style, className, childre
     className={cn("flex min-h-0 min-w-0 justify-start gap-1 overflow-hidden px-1 text-left",
       time && "absolute flex-col items-start gap-0 border border-hairline bg-card py-0.5 hover:border-strong",
       done && "text-ink-muted", className)}>
-    <span className="flex w-full min-w-0 items-center gap-1">
+    <span className={cn("flex min-w-0 items-center gap-1", time ? "w-full" : "flex-1")}>
       {entry.kind === "todo" && <TodoIcon aria-hidden="true" className="size-3 shrink-0" />}
       <CalendarDot tint={tint} />
       <span className={cn("truncate", done && "line-through")}>{entry.title}</span>
@@ -49,7 +49,7 @@ function AllDayCell({ column, tints, open }: {
   const total = items.length;
   const pending = items.filter(entry => entry.status !== "done").length;
   const collapsed = total > ALL_DAY_LIMIT && !expanded;
-  return <div className="grid max-h-28 min-h-9 content-start gap-0.5 overflow-auto p-1">
+  return <div data-all-day-list="" className="grid max-h-48 min-h-9 content-start gap-0.5 overflow-auto p-1">
     {collapsed
       ? <Button variant="ghost" size="sm" className="justify-start px-1" aria-expanded="false" onClick={() => setExpanded(true)}>
         {pending ? `${pending} 项待处理任务` : `${items.length} 项已完成`}

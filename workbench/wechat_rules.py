@@ -160,6 +160,8 @@ def resolve_action(
     """Decide one conversation's action, with the reason the UI shows."""
     username = str(session.get("username") or "")
     explicit = (session_rules or {}).get(username)
+    if explicit == "pending":
+        return {"action": "archive_only", "reason": "已从规则移除，待确认", "source": "pending"}
     if explicit in ACTIONS:
         return {"action": explicit, "reason": "手动设定", "source": "session"}
 

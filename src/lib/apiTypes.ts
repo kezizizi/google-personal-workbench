@@ -122,8 +122,8 @@ export type ProposalItem = { type: "proposal"; id: string; state: string; title:
 export type ProposalAction = { id: string; expected_revision: number; arguments?: Record<string, unknown> };
 export type ProposalResult = { id: string; ok: boolean; error?: string; proposal?: AssistantProposal };
 export type PaletteContext = { view?: string; card_id?: string; calendar_range?: { start: string; end: string }; inbox_selection?: string[] };
-export type CollectionScopeItem = { type: "collection_scope"; id: string; state: "pending"; title: string;
-  source: string; kind: "group" | "private" };
+export type CollectionScopeItem = { type: "collection_scope"; id: string; state: "pending" | "handled"; title: string;
+  source: string; kind: "group" | "private"; action?: "collect" | "archive_only" | "exclude"; reason?: string };
 export type InboxItem = CandidateItem | VerificationItem | ProposalItem | CollectionScopeItem | PreferenceItem | ReviewItem
   | LearningReviewItem | SuggestionItem;
 export type VerificationAction = { id: string; expected_revision: number; reason?: string };
