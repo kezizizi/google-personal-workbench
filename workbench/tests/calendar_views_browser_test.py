@@ -127,6 +127,7 @@ def check(browser, url, shots):
     expect(day.locator("time")).to_have_attribute("datetime", "2031-05-14")
     expect(day.get_by_role("button", name="待处理任务")).to_have_count(0)
     expect(day.get_by_role("button", name="收起")).to_have_count(0)
+    expect(day.locator("[data-all-day-list] button")).to_have_count(5)
     day_five_m = _all_day_metrics(day)[0]
     assert day_five_m["count"] == 5 and day_five_m["visibleCount"] == 3, day_five_m
     assert day_five_m["scrollHeight"] > day_five_m["clientHeight"], day_five_m
