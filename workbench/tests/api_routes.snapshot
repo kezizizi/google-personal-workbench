@@ -104,4 +104,5 @@ POST /api/wechat/backfill
 POST /api/wechat/collect
 POST /api/wechat/collect/start
 POST /api/wechat/collect/undo-watermark
+POST /api/wechat/scope
 WS /ws/events

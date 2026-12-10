@@ -204,6 +204,30 @@ class WechatRoutes:
         else:
             self.send_json(400, {"error": "action 必须是 start 或 dismiss"})
 
+    def handle_wechat_scope(self, body: Dict[str, Any]) -> None:
+        """助手引导的采集范围，按步骤把关（ADR-0044）：scan、decline、identity、confirm_identity、classify、apply、undo、status。"""
+        import wechat_scope_board as scope
+        action = body.get("action")
+        steps = {
+            "scan": lambda: scope.scan(),
+            "decline": lambda: scope.decline(body.get("scan_id")),
+            "identity": lambda: scope.draft_identity(body.get("scan_id"), body.get("consent")),
+            "confirm_identity": lambda: scope.confirm_identity(
+                body.get("scan_id"), body.get("text"), body.get("expected_revision")),
+            "classify": lambda: scope.classify(body.get("scan_id")),
+            "apply": lambda: scope.apply(body.get("scan_id"), body.get("placement"), body.get("keywords")),
+            "undo": scope.undo,
+            "status": scope.status,
+        }
+        step = steps.get(action) if isinstance(action, str) else None
+        if step is None:
+            self.send_json(400, {"error": "不支持的步骤。"})
+            return
+        try:
+            self.send_json(200, step())
+        except scope.ScopeError as exc:
+            self.send_json(exc.status, {"error": str(exc)})
+
     def handle_wechat_analyze_cancel(self, body: Dict[str, Any]) -> None:
         job_id = body.get("job_id")
         job = wechat_jobs.cancel(job_id) if isinstance(job_id, str) else None
