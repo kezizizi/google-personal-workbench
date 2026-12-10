@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict
 
 from dispatch_grants import default_grants
+from standing_grants import default_standing_grants, looks_like_token
 from workbench_tools import CALL_ID_LIMIT, ToolError
 
 
@@ -25,7 +26,9 @@ class ToolRoutes:
             token = bearer_token(self.headers)
             arguments = body.get("arguments") or {}
             result, handled = call_conversation_tool(token, name, arguments, call_id)
-            if not handled:
+            if not handled and looks_like_token(token):
+                result = default_standing_grants().execute(token, name, arguments, call_id)
+            elif not handled:
                 result = default_grants().execute(token, name, arguments, call_id)
         except ToolError as exc:
             self.send_json(exc.status, {"ok": False, "code": exc.code, "error": str(exc)})

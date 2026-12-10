@@ -18,6 +18,10 @@ SCOPE_ASSISTANT = "assistant"
 # 主导助手专属：启动分工与查询分工结果（ADR 0022）。分工助手的授权不带这个范围，所以无法嵌套启动分工。
 SCOPE_LEAD = "dispatch:lead"
 DISPATCH_SCOPES = (SCOPE_READ, SCOPE_WRITE, SCOPE_CONTROL)
+# 手动会话：用户自己在助手里开的会话，凭"助手连接"安装时生成的长期令牌调用（ADR 0039）。
+# 只含只读、只进收件箱的写入和提问；没有 dispatch:lead，也没有 end_dispatch。每个与卡片有关的工具都要显式 card_id。
+SCOPE_MANUAL = "manual"
+CARD_ID_DESCRIPTION = "要操作的行动卡编号（可先用 list_cards 查看）。"
 
 CALL_ID_LIMIT = 80
 
@@ -49,27 +53,41 @@ class Tool:
     scopes: Tuple[str, ...]
     handler: Callable[[ToolContext, Dict[str, Any]], Any]
     writes: bool = False
+    # 手动会话没有派单绑定的卡片，调用方必须显式给出 card_id（只对持有 SCOPE_MANUAL 的调用者列出）。
+    card_bound: bool = False
 
 
-_TOOLS: Dict[str, Tool] = {}
+# 同名工具可以有几个版本，各面向不同的授权范围（例如内置助手与手动会话各有自己的 list_cards）。
+_TOOLS: Dict[str, List[Tool]] = {}
 _TYPES = {"string": str, "boolean": bool, "array": list, "object": dict, "integer": int, "number": (int, float)}
 
 
 def register(tool: Tool) -> Tool:
-    _TOOLS[tool.name] = tool
+    variants = _TOOLS.setdefault(tool.name, [])
+    for index, existing in enumerate(variants):
+        if set(existing.scopes) == set(tool.scopes):
+            variants[index] = tool
+            break
+    else:
+        variants.append(tool)
     return tool
 
 
-def get(name: str) -> Optional[Tool]:
+def get(name: str, scopes: Optional[Iterable[str]] = None) -> Optional[Tool]:
+    """按名称取工具；给了 scopes 就取调用者能用的那个版本，没给取最先登记的版本。"""
     _load_builtin()
-    return _TOOLS.get(name)
+    variants = _TOOLS.get(name, [])
+    if scopes is None:
+        return variants[0] if variants else None
+    held = set(scopes)
+    return next((tool for tool in variants if held & set(tool.scopes)), None)
 
 
 def tools_for(scopes: Iterable[str]) -> List[Tool]:
     """调用者拥有的授权范围能用到的全部工具，按注册顺序。"""
     _load_builtin()
     held = set(scopes)
-    return [tool for tool in _TOOLS.values() if held & set(tool.scopes)]
+    return [tool for variants in _TOOLS.values() for tool in variants if held & set(tool.scopes)]
 
 
 def object_schema(properties: Dict[str, Any], required: Iterable[str] = ()) -> Dict[str, Any]:
@@ -116,8 +134,8 @@ def validate(schema: Dict[str, Any], value: Any, path: str = "参数") -> None:
 
 def call(name: str, arguments: Any, ctx: ToolContext) -> Any:
     """校验授权范围与参数后执行；这是三个入口共用的唯一执行点。"""
-    tool = get(name)
-    if tool is None or not (set(ctx.scopes) & set(tool.scopes)):
+    tool = get(name, ctx.scopes)
+    if tool is None:
         # 没有授权的工具和不存在的工具对调用者表现一致，不泄露工具表。
         raise ToolError("unknown_tool", f"没有这个工具：{name}", 404)
     if arguments is None:
@@ -129,8 +147,13 @@ def call(name: str, arguments: Any, ctx: ToolContext) -> Any:
 def mcp_tool_list(scopes: Iterable[str] = DISPATCH_SCOPES) -> List[Dict[str, Any]]:
     """MCP tools/list 与内部工具命令使用的工具描述；写类工具多一个可选的 call_id（重试幂等）。"""
     listed = []
-    for tool in tools_for(scopes):
+    held = set(scopes)
+    for tool in tools_for(held):
         schema = copy.deepcopy(tool.schema)
+        if SCOPE_MANUAL in held and tool.card_bound:
+            schema["properties"]["card_id"] = {"type": "string", "minLength": 1, "maxLength": 80,
+                                               "description": CARD_ID_DESCRIPTION}
+            schema["required"] = ["card_id", *schema.get("required", [])]
         if tool.writes:
             schema["properties"]["call_id"] = {
                 "type": "string", "maxLength": CALL_ID_LIMIT,

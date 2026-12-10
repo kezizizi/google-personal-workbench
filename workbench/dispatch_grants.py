@@ -26,7 +26,7 @@ KEEP_ENDED_SECONDS = 7 * 24 * 3600
 MAX_CALLS_PER_DISPATCH = 500
 TOKEN_PREFIX = "pwg_"
 GRANT_PLACEHOLDER = "<WORKBENCH_GRANT_TOKEN>"
-_GRANT_TOKEN = re.compile(TOKEN_PREFIX + r"[A-Za-z0-9_-]{43}")
+_GRANT_TOKEN = re.compile(r"pw[gl]_[A-Za-z0-9_-]{43}")
 
 
 def redact_grant_tokens(value):
@@ -191,15 +191,15 @@ class GrantStore:
                 raise ToolError("grant_ended", "派单已结束，授权已失效", 401)
             ctx = ToolContext(scopes=frozenset(grant.scopes), grant=grant)
             result = call(name, arguments, ctx)
-            if call_id and self._is_write(name):
+            if call_id and self._is_write(name, grant.scopes):
                 self._remember(grant.dispatch_id, ledger_key, digest, result)
             return result
 
     @staticmethod
-    def _is_write(name: str) -> bool:
+    def _is_write(name: str, scopes) -> bool:
         from workbench_tools import get
 
-        tool = get(name)
+        tool = get(name, scopes)
         return bool(tool and tool.writes)
 
     def _remember(self, dispatch_id: str, call_id: str, digest: str, result: Any) -> None:

@@ -250,6 +250,14 @@ _Avoid_: In-Process Tool, MCP tool, plugin
 The permission a dispatched assistant carries when calling Workbench Tools, limited to one Dispatch's card and selected steps and ending with that Dispatch.
 _Avoid_: Token, MCP binding
 
+**Assistant Connection** (助手连接):
+The opt-in MCP entry the user installs into Claude Code, Codex, Antigravity or DeepSeek Harness from Settings so that an assistant opened by hand can write back without a Dispatch. The workbench edits only its own `workbench` entry, only on the user's click, after a backup. Not installing it leaves the assistant on Dispatch Grants only.
+_Avoid_: MCP Binding (the removed ADR-0010 switch), skill install
+
+**Standing Token** (长期令牌):
+The per-assistant token an Assistant Connection stores in that assistant's config (the workbench keeps only a hash). It allows reads and inbox-only writes with an explicit `card_id`, never direct card or calendar changes, Lead Assistant tools or `end_dispatch`. The user can revoke or regenerate it; removing the connection revokes it. Its writes are labelled "（手动会话）" (Manual Session).
+_Avoid_: API key, long-lived Dispatch Grant
+
 **User Confirmation**:
 An explicit action by the user in the workbench UI that authorizes a destructive change or applies an Import Candidate.
 

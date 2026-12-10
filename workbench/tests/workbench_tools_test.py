@@ -376,9 +376,11 @@ class ToolSurfaceTests(unittest.TestCase):
             self.assertEqual(client.tool_command("t", 1)["args"], ["--tool"])
 
     def test_workbench_writes_no_assistant_config_files(self):
-        # 助手自己的 MCP 配置只能经启动命令临时传入，工作台代码里不能再出现写这些配置的痕迹。
+        # 助手自己的 MCP 配置只能经启动命令临时传入；唯一会写它们的是用户点击后的 assistant_connections。
         forbidden = (r"mcp_bindings", r"mcpServers", r"mcp_servers", r"\.claude\.json", r"\.mcp\.json")
-        transport_keys = {"builtin_runner.py": (r"mcpServers", r"mcp_servers"), "agy_acp.py": (r"mcpServers",)}
+        # 唯一例外是"助手连接"（ADR 0039）：只在用户点击时写助手配置，由 assistant_connections_test 守住。
+        transport_keys = {"builtin_runner.py": (r"mcpServers", r"mcp_servers"), "agy_acp.py": (r"mcpServers",),
+                          "assistant_connections.py": (r"mcpServers", r"mcp_servers", r"\.claude\.json")}
         offenders = []
         for path in sorted(WORKBENCH.glob("*.py")):
             text = path.read_text(encoding="utf-8")

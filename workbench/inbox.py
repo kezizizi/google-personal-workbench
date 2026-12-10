@@ -274,7 +274,7 @@ def apply_proposals(store: Store, action: str, items: Any, runner: Any = None) -
                 results.append({"id": proposal_id, "ok": True, "proposal": store.dismiss_proposal(proposal_id, expected)})
                 continue
             if arguments is not None:
-                tool = get_tool(store.get_proposal(proposal_id)["tool"])
+                tool = get_tool(store.get_proposal(proposal_id)["tool"], ("assistant",))
                 try:
                     validate(tool.schema, arguments)
                 except ToolError as exc:

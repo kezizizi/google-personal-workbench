@@ -21,3 +21,7 @@ files in a report.
   rest under that Windows account; it does not protect a key from malware,
   code, or a person already running as that user, and it does not encrypt
   unrelated application data.
+- Assistant Connections (Settings) are opt-in. Only when the user confirms, the workbench writes one `workbench`
+  MCP entry, including a standing token, into that assistant's own config file and restricts the file to the current
+  user where the platform allows. The workbench keeps only a hash of the token; the token allows reads and
+  inbox-only writes (never direct card or calendar changes), works only over loopback, and can be revoked at any time.

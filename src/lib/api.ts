@@ -1,5 +1,6 @@
 import type { CalendarEntry, CalendarWrite } from "./calendarWeek";
 import type { Adapters, Overview, Setup, WechatSessionRow } from "./model";
+import type { ConnectionAction, ConnectionOverview, ConnectionResult } from "./connections";
 import type { DetectedAgent, InstallResult } from "./setup";
 import type {
   AgentEvent, AgentRun, RunStart,
@@ -136,6 +137,9 @@ export const api = {
   saveMessages: (body: MessageSettings, signal?: AbortSignal) => apiPost<SettingsResult>("/api/setup/messages", body, signal),
   wechatSessions: (signal?: AbortSignal) => apiGet<{ sessions: WechatSessionRow[]; counts: Record<string, number> }>("/api/wechat/sessions", signal),
   endpointProfiles: (signal?: AbortSignal) => apiGet<Snapshot>(endpointProfiles, signal),
+  assistantConnections: (signal?: AbortSignal) => apiGet<ConnectionOverview>("/api/assistant-connections", signal),
+  assistantConnectionAction: (body: { agent: string; action: ConnectionAction; confirm?: boolean }, signal?: AbortSignal) =>
+    apiPost<ConnectionResult>("/api/assistant-connections", body, signal),
   detectAgents: (signal?: AbortSignal) => apiPost<SettingsResult & { installed?: DetectedAgent[] }>("/api/setup/detect-agents", undefined, signal),
   installWechatCollector: (signal?: AbortSignal) => apiPost<InstallResult>("/api/setup/install-wechat-collector", undefined, signal),
   saveCredential: (body: { provider: string; key: string; builtin_model: string; custom_api: string }, signal?: AbortSignal) => apiPost<ApiResult>("/api/setup/credential", body, signal),

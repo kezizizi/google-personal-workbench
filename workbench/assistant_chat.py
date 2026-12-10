@@ -364,7 +364,7 @@ def _parse_assistant_call(call, scopes):
         raise ValueError("invalid tool call")
     function = call["function"]
     name = function["name"]
-    tool = get_tool(name)
+    tool = get_tool(name, (SCOPE_ASSISTANT,))
     if tool is None or not set(tool.scopes) & set(scopes):
         raise KeyError(name)
     arguments = json.loads(function["arguments"])

@@ -14,7 +14,7 @@ _ASSIGNMENT = re.compile(
     rf"""(?ix)(["']?\b{_CREDENTIAL_FIELD}\b["']?\s*[:=]\s*)"""
     r"""(?:Bearer\s+)?(?:\[redacted\]|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;}\]&]+)"""
 )
-_SECRET = re.compile(r"(?i)\b(?:Bearer\s+[^\s,;]+|(?:sk-|gh[pousr]_|github_pat_|AIza|pwg_|wxid[_]|xox[baprs]-)[\w-]+)")
+_SECRET = re.compile(r"(?i)\b(?:Bearer\s+[^\s,;]+|(?:sk-|gh[pousr]_|github_pat_|AIza|pwg_|pwl_|wxid[_]|xox[baprs]-)[\w-]+)")
 _COMMAND_SECRET = re.compile(
     rf"""(?ix)(--{_CREDENTIAL_FIELD}["']?\s+)(?:"[^"]*"|'[^']*'|[^\s,;]+)"""
 )

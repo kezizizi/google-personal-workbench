@@ -1,5 +1,6 @@
 GET /
 GET /api/assistant-accounts
+GET /api/assistant-connections
 GET /api/attachments/candidates
 GET /api/calendar/lunar
 GET /api/diagnostics
@@ -39,6 +40,7 @@ GET /api/wechat/sessions
 GET /index.html
 GET /{static-file}
 POST /api/assistant-accounts
+POST /api/assistant-connections
 POST /api/attachments/link-local
 POST /api/attachments/upload
 POST /api/brief/refresh

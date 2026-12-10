@@ -10,6 +10,7 @@ import { Field, Notice, useAction } from "./shared";
 import { WechatSessionRules } from "./WechatSessionRules";
 import { ModelSettings } from "./ModelSettings";
 import { DispatchPreferencesPanel } from "./DispatchPreferences";
+import { AssistantConnections } from "./AssistantConnections";
 import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, RoutingEditor } from "./SetupControls";
 import { aiSetupPayload, type RoutingRule } from "@/lib/setup";
 import { UpdatePanel } from "./UpdatePanel";
@@ -242,6 +243,7 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
         <div className="flex flex-wrap gap-2">
           <Button disabled={action.busy} onClick={() => void saveSetting(() => api.detectAgents(), undefined, true)}>检测本机助手</Button>
         </div>
+        <AssistantConnections />
       </>}
       {tab === "time" && <>
         <Field label="时区"><Select value={timezone} onChange={event => setTimezone(event.target.value)}>

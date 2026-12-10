@@ -100,7 +100,8 @@ class ApiRoutes(unittest.TestCase):
         self.assertEqual({path for path, route in routes.items() if route.test_allowed is True}, test_allowed)
         self.assertEqual({path for path, route in routes.items() if route.state_write}, state_handlers)
         conditional = {path: route.test_allowed for path, route in routes.items() if callable(route.test_allowed)}
-        self.assertFalse(conditional)
+        # 助手连接写的是助手自己的配置文件：隔离测试实例只在指定了假配置根目录时才放行（ADR 0039）。
+        self.assertEqual(set(conditional), {"/api/assistant-connections"})
         # 只有工具调用凭派单授权令牌认证，其余 POST 都用网页防伪令牌（ADR 0023）。
         self.assertEqual({path for path, route in routes.items() if route.auth}, {"/api/tools/call"})
         early = {path for path, route in routes.items() if route.stage == "early"}

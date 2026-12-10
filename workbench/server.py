@@ -68,6 +68,8 @@ from overview import build_overview, overview_adapters  # noqa: E402
 from daily_brief import start_brief_schedule  # noqa: E402
 from wechat_pipeline import run_wechat_follow_up  # noqa: E402
 from dispatch_routes import _DISPATCH_RUNTIME_LOCK, _dispatch_error, DispatchRoutes  # noqa: E402
+from assistant_connections import sandboxed as connections_sandboxed  # noqa: E402
+from connection_routes import ConnectionRoutes  # noqa: E402
 from diagnostics_routes import DiagnosticsRoutes  # noqa: E402
 import workbench_runtime  # noqa: E402
 from schedule_routes import ScheduleRoutes  # noqa: E402
@@ -175,6 +177,7 @@ STREAM_PREFIX_ROUTES = (
 
 GET_ROUTES: Dict[str, Handler] = {
     "/api/diagnostics": lambda h, parsed, body: DiagnosticsRoutes.handle_diagnostics(h, parsed),
+    "/api/assistant-connections": lambda h, parsed, body: ConnectionRoutes.handle_assistant_connections(h),
     "/api/runs": lambda h, parsed, body: RunRoutes.handle_runs(h, parsed),
     "/api/runs/events": lambda h, parsed, body: RunRoutes.handle_runs(h, parsed),
     "/api/assistant-accounts": lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h),
@@ -225,6 +228,10 @@ GET_PREFIX_ROUTES = (
 
 POST_ROUTES: Dict[str, PostRoute] = {
     "/api/runs": PostRoute(lambda h, parsed, body: RunRoutes.handle_runs(h, parsed, body), test_allowed=True),
+    # 写助手自己的配置文件；隔离测试实例只在指定了假配置根目录时才放行（见 assistant_connections._roots）。
+    "/api/assistant-connections": PostRoute(
+        lambda h, parsed, body: ConnectionRoutes.handle_assistant_connection_action(h, body),
+        test_allowed=lambda body: connections_sandboxed()),
     "/api/assistant-accounts": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_assistant_accounts(h, body), stage="early"),
     "/api/endpoint-profiles": PostRoute(lambda h, parsed, body: DispatchRoutes.handle_endpoint_profiles(h, body), stage="early"),
     "/api/update": PostRoute(_installation, stage="installation"),
@@ -318,6 +325,7 @@ def route_test_allowed(route: Optional[PostRoute], body: Dict[str, Any]) -> bool
 
 class WorkbenchHandler(DispatchRoutes, ScheduleRoutes, WechatRoutes, AssistantRoutes, DiagnosticsRoutes,
                        CardDispatchRoutes, AttachmentRoutes, SettingsRoutes, StoreRoutes, InboxRoutes, ToolRoutes, RunRoutes,
+                       ConnectionRoutes,
                        BaseHTTPRequestHandler):
     def handle_overview(self) -> None:
         try:
