@@ -61,14 +61,15 @@ def main():
                     {"name": "窗口外活动", "kind": "event", "start_at": "2031-04-07"},
                     {"name": "逾期待办示例", "kind": "task", "start_at": "2031-04-03"}])
     with patch_server_multiple(load_local_schedules=lambda: schedules,
-                        _latest_wechat_excerpt=lambda: wx, call_llm_with_meta=lambda *a, **kw: (False, "限流", "")):
+                        call_llm_with_meta=lambda *a, **kw: (False, "限流", "")):
         brief, mode = daily_brief._build_brief_content(now)
     assert mode == "local_fallback", mode
     assert_five_sections(brief, daily_brief.BRIEF_SECTION_TITLES)
     assert "窗口末日活动" in brief and "过期活动" not in brief and "窗口外活动" not in brief, brief
     assert "逾期待办示例" in brief, brief
     parts = brief.split("\n## ")
-    assert "请准备样例材料" in parts[1] and "请确认交付时间" in parts[2], brief
+    assert "暂无建议" in parts[1] and "微信摘录" not in brief, brief
+    assert "请准备样例材料" not in brief and "请确认交付时间" not in brief, brief
     assert "扫描元数据" not in brief, brief
 
     # Defaults and persisted mode/time are profile-local and timezone-aware.
@@ -108,7 +109,9 @@ def main():
             dt.datetime(2031, 4, 5, 10, 0, tzinfo=config.named_time_zone("Asia/Shanghai")))
     assert generation_mode == "local_fallback"
     assert_five_sections(fallback_content, daily_brief.BRIEF_SECTION_TITLES)
-    assert all(f"## {title}\n\n暂无" in fallback_content for title in daily_brief.BRIEF_SECTION_TITLES)
+    for index, title in enumerate(daily_brief.BRIEF_SECTION_TITLES):
+        expected = "暂无建议" if index == 1 else "暂无"
+        assert f"## {title}\n\n{expected}" in fallback_content, fallback_content
     assert "agent_brief" not in overview.build_overview()
 
     # Startup catch-up is due after 09:00, happens once, and respects the user's timezone.

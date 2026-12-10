@@ -86,8 +86,7 @@ class Batch1Tests(unittest.TestCase):
                     "project_id": "P-CLEAN", "agents": ["Codex"], "online": True, "channel": "local_cli",
                 })
                 llm_call.assert_called_once()
-                self.assertGreater(llm_call.call_args.kwargs["timeout"], 0)
-                self.assertLessEqual(llm_call.call_args.kwargs["timeout"], 15)
+                self.assertIsNone(llm_call.call_args.kwargs["timeout"])
                 self.assertTrue(llm_call.call_args.kwargs["single_attempt"])
                 code, resp = handler.send_json.call_args.args
                 self.assertEqual(code, 200)

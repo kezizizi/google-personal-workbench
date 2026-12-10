@@ -321,7 +321,7 @@ One request of a WeChat Archive Analysis. A small archive is one batch holding e
 
 **Idle Window**
 
-How long an analysis waits without receiving any streamed data (reasoning tokens included) before it stops. It is the only time limit on an analysis.
+How long a streamed model request waits without receiving any streamed data (reasoning tokens included) before it stops. It is the only time limit on all Built-in Assistant, Daily Brief, Dispatch Brief, review, and WeChat analysis model calls.
 
 **Analysis Failure Cause**
 
@@ -330,3 +330,7 @@ The named reason an analysis stopped: connection, HTTP error, provider message, 
 **Diagnostic Timeline** (诊断时间线)
 
 The recorded events, progress, and failures for one Dispatch or WeChat Collection Run, viewed by its identifier. A Dispatch timeline covers the lead and its Assignments.
+
+**Daily Brief** (每日简报)
+
+A five-section summary of today's and 48-hour Calendar Entries, active Action Cards, and next steps, streamed from the configured model with an Idle Window and no wall-clock limit. It reads only structured cards, Calendar Entries, and tasks (never raw WeChat messages); on model failure it falls back to a local template built from those same structured records, showing "暂无建议" when no suggestions exist, and displays the exact failure cause in the UI.

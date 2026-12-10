@@ -146,7 +146,7 @@ def _read_model_error(error, limit, *, status_only=False):
     return call_transport(read, 10)
 
 
-def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 65,
+def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: Optional[int] = None,
                                  opener=urllib.request.urlopen, model_name: str = "", *,
                                  messages=None, tools=None, single_attempt=False,
                                  endpoint="https://generativelanguage.googleapis.com/v1beta") -> Tuple[bool, str, str]:
@@ -163,53 +163,34 @@ def _call_gemini_rest_with_model(prompt_text: str, api_key: str, timeout: int = 
     pinned = next((item["_gemini_model"] for item in reversed(messages or []) if "_gemini_model" in item), "")
     if pinned or single_attempt:
         models = [pinned or preferred]
-    payload = json.dumps(gemini_payload(prompt_text, messages, tools)).encode("utf-8")
-    per_req_timeout = None if timeout is None else max(25, min(timeout, 65))
+    payload = gemini_payload(prompt_text, messages, tools)
+    idle_seconds = analysis_stream.DEFAULT_IDLE_SECONDS if timeout is None else timeout
+    headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
     last_err = "未知错误"
     for model in models:
-        url = f"{endpoint}/models/{urllib.parse.quote(model.removeprefix('models/'), safe='')}:generateContent"
+        url = f"{endpoint}/models/{urllib.parse.quote(model.removeprefix('models/'), safe='')}:streamGenerateContent?alt=sse"
         for attempt in range(1 if single_attempt else 2):
-            req = urllib.request.Request(
-                url,
-                data=payload,
-                headers={
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": api_key,
-                },
-                method="POST",
-            )
             try:
-                data = json.loads(_read_model_body(opener, req, per_req_timeout))
-                reply = gemini_reply(data, model)
-                if reply or reply.tool_calls:
-                    return True, reply, f"Gemini · {model}"
-                last_err = f"{model} 返回空响应"
-                if tools:
-                    return False, last_err, ""
-                break
-            except urllib.error.HTTPError as exc:
-                body = _read_model_error(exc, 4096, status_only=timeout is None)
-                error = provider_error(exc.code, body)
-                if tools and not error.error_kind and tools_rejected(exc.code, body):
-                    return False, tool_rejection(), ""
-                last_err = error
-                if exc.code == 403 and "free tier is not available" in body.lower():
+                reply = analysis_stream.stream_reply(
+                    "gemini", url, headers, payload,
+                    idle_seconds=idle_seconds, opener=opener, has_tools=bool(tools), model=model,
+                )
+                if not reply.tools_supported:
+                    return False, reply, ""
+                return True, reply, f"Gemini · {model}"
+            except AnalysisFailure as exc:
+                last_err = exc.reply if exc.reply is not None else exc.reason
+                if exc.cause == analysis_stream.HTTP and "HTTP 403" in exc.reason and "free tier is not available" in exc.body.lower():
                     _GEMINI_COOLDOWN.update({"key_hash": key_hash, "until": workbench_runtime.clock().time() + 600, "reason": last_err})
                     return False, last_err, ""
-                if not tools and exc.code in (404, 429, 500, 502, 503, 504):
-                    break
-                return False, last_err, ""
-            except (urllib.error.URLError, ssl.SSLError, OSError) as exc:
-                last_err = f"{model} 请求失败: {exc}"
-                if tools:
+                if tools or exc.cause in (analysis_stream.PROVIDER, analysis_stream.TRUNCATED, analysis_stream.FILTERED, analysis_stream.IDLE):
                     return False, last_err, ""
-                if not single_attempt and attempt == 0 and not isinstance(exc, (TimeoutError, socket.timeout)):
+                if exc.cause == analysis_stream.HTTP and not any(f"HTTP {code}" in exc.reason for code in (404, 429, 500, 502, 503, 504)):
+                    return False, last_err, ""
+                if exc.cause == analysis_stream.CONNECTION and not single_attempt and attempt == 0:
                     workbench_runtime.clock().sleep(0.5)
                     continue
                 break
-            except Exception as exc:
-                last_err = f"{model} 请求失败: {exc}"
-                return False, last_err, ""
     return False, last_err, ""
 
 
@@ -282,56 +263,34 @@ def call_openai_compatible(prompt, base_url, model, api_key, timeout, *, message
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
-    payload = openai_payload(model, prompt, messages, tools)
+    payload = {**openai_payload(model, prompt, messages, tools), "stream": True}
     endpoint = base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         endpoint += "/chat/completions"
-    return _call_chat_endpoint(endpoint, headers, payload, timeout, model, openai_reply)
+    return _stream_chat_endpoint(endpoint, headers, payload, timeout, model, "openai",
+                                 has_tools=bool(tools), model=model)
 
 
 def call_claude(prompt, endpoint, model, api_key, timeout, *, messages=None, tools=None):
     headers = {"Content-Type": "application/json", "x-api-key": api_key, "anthropic-version": "2023-06-01"}
-    return _call_chat_endpoint(endpoint, headers, claude_payload(model, prompt, messages, tools),
-                               timeout, f"Claude · {model}", claude_reply)
+    payload = {**claude_payload(model, prompt, messages, tools),
+               "max_tokens": ANALYSIS_CLAUDE_MAX_OUTPUT, "stream": True}
+    return _stream_chat_endpoint(endpoint, headers, payload, timeout, f"Claude · {model}", "claude",
+                                 has_tools=bool(tools), model=model)
 
 
-def _call_chat_endpoint(endpoint, headers, payload, timeout, label, parse_reply):
-    from onboarding import provider_opener
-
+def _stream_chat_endpoint(endpoint, headers, payload, timeout, label, protocol, *, has_tools=False, model=""):
+    idle_seconds = analysis_stream.DEFAULT_IDLE_SECONDS if timeout is None else timeout
     try:
-        request = urllib.request.Request(endpoint, json.dumps(payload).encode(), headers=headers)
-        opener = provider_opener(endpoint, wait_for_model=timeout is None)
-        reply = parse_reply(json.loads(_read_model_body(opener.open, request, timeout)))
-    except urllib.error.HTTPError as exc:
-        body = _read_model_error(exc, 4096, status_only=timeout is None)
-        error = provider_error(exc.code, body)
-        if payload.get("tools") and not error.error_kind and tools_rejected(exc.code, body):
-            return False, tool_rejection(), ""
-        if exc.code >= 500:
-            return False, f"模型服务暂时异常（HTTP {exc.code}），请稍后重试。", ""
-        return False, error, ""
-    except (TimeoutError, socket.timeout):
-        return False, "连接主力模型超时，请检查网络后重试。", ""
-    except urllib.error.URLError as exc:
-        reason = exc.reason
-        if isinstance(reason, (TimeoutError, socket.timeout)):
-            return False, "连接主力模型超时，请检查网络后重试。", ""
-        if isinstance(reason, ssl.SSLError):
-            return False, "与主力模型建立安全连接失败，请检查网络或接口地址。", ""
-        if isinstance(reason, socket.gaierror):
-            return False, "无法解析主力模型服务地址，请检查接口地址和网络。", ""
-        return False, "无法连接主力模型服务，请检查接口地址和网络。", ""
-    except ssl.SSLError:
-        return False, "与主力模型建立安全连接失败，请检查网络或接口地址。", ""
-    except (OSError, http.client.HTTPException):
-        return False, "无法连接主力模型服务，请检查接口地址和网络。", ""
-    except (UnicodeDecodeError, json.JSONDecodeError, AttributeError, TypeError, KeyError, IndexError):
-        return False, "模型服务返回了无法解析的响应，请检查接口地址是否指向兼容的聊天接口。", ""
-    except ValueError:
-        return False, "模型接口地址无效，请检查设置中的主力模型接口地址。", ""
-    if reply or reply.tool_calls:
-        return True, reply, label
-    return False, "模型服务已响应，但没有返回可识别的正文；请检查模型名称与接口兼容性。", ""
+        reply = analysis_stream.stream_reply(
+            protocol, endpoint, headers, payload,
+            idle_seconds=idle_seconds, has_tools=has_tools, model=model,
+        )
+    except AnalysisFailure as exc:
+        return False, exc.reply if exc.reply is not None else exc.reason, ""
+    if not reply.tools_supported:
+        return False, reply, ""
+    return True, reply, label
 
 
 _last_llm_status: Dict[str, Any] = {}
@@ -345,7 +304,7 @@ def get_last_llm_status() -> Dict[str, Any]:
 
 def call_llm_with_meta(
     prompt_text: str = "",
-    timeout: Optional[int] = 90,
+    timeout: Optional[int] = None,
     prefer_model: Optional[str] = None,
     *,
     messages=None,
@@ -425,14 +384,13 @@ def _route_llm(prompt_text, timeout, prefer_model, target, *, single_attempt=Fal
         target.update(provider=chosen, model=model)
         if chosen == "Gemini" and single_attempt:
             options["single_attempt"] = True
-        return generate_for_provider(chosen, model, prompt_text,
-                                     None if timeout is None else min(timeout, 65), **options)
+        return generate_for_provider(chosen, model, prompt_text, timeout, **options)
     # Ambient environment credentials are never treated as configuration: the
     # assistant only calls the model the user configured on the settings page.
     return False, "请在设置中配置主力模型", ""
 
 
-def call_gemini_cli(prompt_text: str, timeout: int = 90) -> Tuple[bool, str]:
+def call_gemini_cli(prompt_text: str, timeout: Optional[int] = None) -> Tuple[bool, str]:
     ok, text, _ = call_llm_with_meta(prompt_text, timeout=timeout)
     return ok, text
 
