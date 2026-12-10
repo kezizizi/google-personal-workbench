@@ -152,7 +152,7 @@ export function ScopeAssistant({ onClose, onApplied }: { onClose: () => void; on
       </>}
 
       {phase === "board" && result && <>
-        <p className="text-sm text-ink-secondary">拖动会话，或用每个会话的「移到…」菜单调整；也可以勾选多个再批量移动。点「应用」后才会写入规则。
+        <p className="text-sm text-ink-secondary">把会话拖到别的列来调整；勾选多个后拖动其中一个可一起移动。点「应用」后才会写入规则。
           {result.dropped > 0 && ` 已忽略 ${result.dropped} 个助手给出的未知会话。`}</p>
         <ScopeBoard rows={rows} placement={placement} onMove={move} />
 

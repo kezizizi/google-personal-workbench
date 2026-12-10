@@ -71,7 +71,7 @@ The rules deciding which WeChat conversations are collected and analysed, archiv
 _Avoid_: Blacklist, filters
 
 **Scope Board** (采集范围看板):
-The three-column board (采集并分析 / 仅归档 / 不采集) where the Built-in Assistant places every recently active conversation with a one-line reason and the user adjusts it by dragging, by a per-item "move to…" menu or by multi-select. Nothing is written until the user presses Apply; Apply writes one exact-ID rule per changed conversation in a single save and can be undone once. Conversations are listed flat, never grouped by category.
+The three-column board (采集并分析 / 仅归档 / 不采集) where the Built-in Assistant places every recently active conversation with a one-line reason and the user adjusts it by dragging (several ticked conversations move together). Nothing is written until the user presses Apply; Apply writes one exact-ID rule per changed conversation in a single save and can be undone once. Conversations are listed flat, never grouped by category.
 _Avoid_: Category setup, scope wizard
 
 **Scope Scan** (会话扫描):

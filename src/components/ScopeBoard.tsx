@@ -1,14 +1,13 @@
 import { useMemo, useState, type DragEvent } from "react";
 import { Search } from "lucide-react";
 import type { ScopeColumn, ScopeRow } from "@/lib/apiTypes";
-import { Badge, Button, Checkbox, Input, Select } from "@/components/ui";
+import { Badge, Button, Checkbox, Input } from "@/components/ui";
 
 export const SCOPE_COLUMNS: { value: ScopeColumn; label: string; hint: string }[] = [
   { value: "collect", label: "采集并分析", hint: "保存消息，并发给模型提取事项" },
   { value: "archive_only", label: "仅归档", hint: "只保存在本机，不分析" },
   { value: "exclude", label: "不采集", hint: "不保存也不分析" },
 ];
-const labelOf = (column: ScopeColumn) => SCOPE_COLUMNS.find(item => item.value === column)?.label ?? column;
 
 type Props = {
   rows: ScopeRow[];
@@ -16,7 +15,7 @@ type Props = {
   onMove: (ids: string[], column: ScopeColumn) => void;
 };
 
-/** 三列看板：会话平铺，不分类别。拖动、「移到…」菜单、批量移动三种方式改变归属。 */
+/** 三列看板：会话平铺，不分类别。只靠拖动改变归属；勾选多个后拖动其中一个即可一起移动。 */
 export function ScopeBoard({ rows, placement, onMove }: Props) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -51,14 +50,8 @@ export function ScopeBoard({ rows, placement, onMove }: Props) {
         <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-muted" />
         <Input aria-label="搜索会话" className="pl-8" placeholder="按会话名搜索" value={query} onChange={event => setQuery(event.target.value)} />
       </div>
-      {selected.size > 0 && <div className="flex flex-wrap items-center gap-2" role="group" aria-label="批量移动">
-        <span className="text-sm text-ink-secondary">已选 {selected.size} 个</span>
-        <Select aria-label="把所选会话移到…" value="" onChange={event => {
-          if (event.target.value) move([...selected], event.target.value as ScopeColumn);
-        }}>
-          <option value="">移到…</option>
-          {SCOPE_COLUMNS.map(column => <option key={column.value} value={column.value}>{column.label}</option>)}
-        </Select>
+      {selected.size > 0 && <div className="flex items-center gap-2">
+        <span className="text-sm text-ink-secondary">已选 {selected.size} 个，拖动其中任意一个即可一起移动</span>
         <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>清除选择</Button>
       </div>}
     </div>
@@ -78,26 +71,17 @@ export function ScopeBoard({ rows, placement, onMove }: Props) {
           {column.shown.length > 0 && <Button size="sm" variant="ghost" aria-label={`全选「${column.label}」里显示的会话`}
             onClick={() => setSelected(current => new Set([...current, ...column.shown.map(row => row.id)]))}>全选</Button>}
         </header>
-        <ul className="grid max-h-80 content-start gap-1.5 overflow-auto lg:max-h-[55vh]">
+        <ul className="grid max-h-80 content-start gap-1.5 overflow-auto lg:max-h-[68vh]">
           {!column.shown.length && <li className="px-1 py-3 text-xs text-ink-muted">{needle ? "没有符合搜索的会话。" : "这一列还没有会话。"}</li>}
           {column.shown.map(row => <li key={row.id} draggable data-session={row.id}
             onDragStart={event => { event.dataTransfer.setData("text/plain", row.id); event.dataTransfer.effectAllowed = "move"; }}
-            className="grid cursor-grab gap-1.5 rounded-md border border-hairline bg-card p-2.5 active:cursor-grabbing">
-            <div className="flex items-start justify-between gap-2">
+            className="grid cursor-grab gap-0.5 rounded-md border border-hairline bg-card px-2.5 py-1.5 active:cursor-grabbing">
+            <div className="flex items-center justify-between gap-2">
               <Checkbox checked={selected.has(row.id)} onChange={on => toggle(row.id, on)} label={row.name} />
               <Badge tone="neutral" className="shrink-0">{row.kind === "group" ? "群聊" : "私聊"}</Badge>
             </div>
-            <p className="pl-6 text-xs text-ink-secondary">{row.reason}</p>
-            <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
-              <p className="text-xs text-ink-muted tabular-nums">最近活跃 {row.last_active}{row.message_count == null ? "" : ` · ${row.message_count} 条`}</p>
-              <Select className="w-28 shrink-0" aria-label={`移动「${row.name}」`} value="" onChange={event => {
-                if (event.target.value) move([row.id], event.target.value as ScopeColumn);
-              }}>
-                <option value="">移到…</option>
-                {SCOPE_COLUMNS.filter(item => item.value !== column.value)
-                  .map(item => <option key={item.value} value={item.value}>{labelOf(item.value)}</option>)}
-              </Select>
-            </div>
+            <p className="truncate pl-6 text-xs text-ink-secondary" title={`${row.reason} · 最近活跃 ${row.last_active}${row.message_count == null ? "" : ` · ${row.message_count} 条`}`}>
+              {row.reason}<span className="text-ink-muted tabular-nums"> · {row.last_active.slice(5)}{row.message_count == null ? "" : ` · ${row.message_count} 条`}</span></p>
           </li>)}
         </ul>
       </section>)}

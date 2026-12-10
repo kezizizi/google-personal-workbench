@@ -22,7 +22,7 @@ function Overlay({ title, onClose, children, sheet, wide, full }: OverlayProps) 
         }}
         className={cn("fixed z-overlay flex flex-col border border-hairline bg-popover text-foreground shadow-overlay outline-none",
           sheet ? "inset-y-0 right-0 w-full max-w-xl animate-sheet-in" : "left-1/2 top-1/2 max-h-dialog w-[calc(100%_-_2rem)] max-w-lg rounded-xl animate-dialog-in",
-          wide && "max-w-3xl", full && "max-w-6xl")}>
+          wide && "max-w-3xl", full && "max-w-[96vw] 2xl:max-w-[110rem]")}>
         <header className="flex shrink-0 items-center justify-between gap-4 px-6 py-4">
           <DialogPrimitive.Title className="text-lg font-semibold">{title}</DialogPrimitive.Title>
           <DialogPrimitive.Close asChild>

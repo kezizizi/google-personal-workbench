@@ -104,11 +104,9 @@ def check(browser, url, shots, viewport, tag):
     expect(collect.get_by_text("课程通知，你是助教")).to_be_visible()
     shot(page, shots, f"{tag}-4-board.png")
 
-    # 「移到…」菜单（不依赖拖拽）：键盘也能操作。
-    mover = dialog.get_by_role("combobox", name="移动「示例朋友」")
-    mover.focus()
-    page.keyboard.press("Enter")
-    page.get_by_role("option", name="采集并分析").click()
+    # 只靠拖动改变归属（没有“移到…”菜单）。
+    expect(dialog.get_by_role("combobox")).to_have_count(0)
+    dialog.locator('[data-session="p-friend"]').drag_to(collect)
     expect(count("collect")).to_have_text("3")
     expect(count("archive_only")).to_have_text("0")
     expect(collect.get_by_text("示例朋友")).to_be_visible()
@@ -123,23 +121,11 @@ def check(browser, url, shots, viewport, tag):
     dialog.get_by_role("checkbox", name="示例课程群").click()
     dialog.get_by_role("checkbox", name="示例实验室群").click()
     expect(dialog.get_by_text("已选 2 个")).to_be_visible()
-    dialog.get_by_role("combobox", name="把所选会话移到…").click()
-    page.get_by_role("option", name="仅归档").click()
+    dialog.locator('[data-session="g-lab@chatroom"]').drag_to(archive)  # 拖动其中一个，所选一起移动
     expect(count("archive_only")).to_have_text("2")
     expect(count("collect")).to_have_text("1")
-
-    # 拖动
-    if viewport["width"] >= 1024:
-        dialog.locator('[data-session="g-lab@chatroom"]').drag_to(collect)
-        expect(count("collect")).to_have_text("2")
-        expect(count("archive_only")).to_have_text("1")
-    else:
-        mover = dialog.get_by_role("combobox", name="移动「示例实验室群」")
-        mover.click()
-        page.get_by_role("option", name="采集并分析").click()
-        expect(count("collect")).to_have_text("2")
-    dialog.get_by_role("combobox", name="移动「示例课程群」").click()
-    page.get_by_role("option", name="采集并分析").click()
+    dialog.locator('[data-session="g-lab@chatroom"]').drag_to(collect)
+    dialog.locator('[data-session="g-course@chatroom"]').drag_to(collect)
     expect(count("collect")).to_have_text("3")
     expect(count("archive_only")).to_have_text("0")
 
@@ -152,11 +138,9 @@ def check(browser, url, shots, viewport, tag):
     expect(suggestions.get_by_text("已接受")).to_be_visible()
     expect(exclude.get_by_text("示例外卖福利群")).to_be_visible()
     # 用户又把命中的会话挪进「采集并分析」：这条建议立刻不再推荐。
-    dialog.get_by_role("combobox", name="移动「示例外卖福利群」").click()
-    page.get_by_role("option", name="采集并分析").click()
+    dialog.locator('[data-session="g-food@chatroom"]').drag_to(collect)
     expect(dialog.get_by_role("region", name="屏蔽关键词建议")).to_have_count(0)
-    dialog.get_by_role("combobox", name="移动「示例外卖福利群」").click()
-    page.get_by_role("option", name="不采集").click()
+    dialog.locator('[data-session="g-food@chatroom"]').drag_to(exclude)
     expect(dialog.get_by_role("region", name="屏蔽关键词建议").get_by_text("已接受")).to_be_visible()
 
     dialog.get_by_role("button", name="应用", exact=True).click()
