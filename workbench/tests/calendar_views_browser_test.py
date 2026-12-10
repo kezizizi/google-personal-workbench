@@ -293,6 +293,7 @@ def check(browser, url, shots):
     n_day_empty = _all_day_metrics(narrow_day)[0]
     narrow.get_by_role("group", name="迷你月历").get_by_role("button", name="跳转到5月14日").click()
     expect(narrow_day.locator("time")).to_have_attribute("datetime", "2031-05-14")
+    expect(narrow_day.locator("[data-all-day-list] button")).to_have_count(5)
     n_day_five = _all_day_metrics(narrow_day)[0]
     assert n_day_five["count"] == 5 and n_day_five["visibleCount"] == 3, n_day_five
     assert n_day_five["scrollHeight"] > n_day_five["clientHeight"], n_day_five
