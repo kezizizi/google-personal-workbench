@@ -77,6 +77,131 @@ def _scan_wechat_sessions(ctx: ToolContext, args: Dict[str, Any]):
         raise ToolError("scan_failed", str(exc), exc.status) from exc
 
 
+_SCOPE_OVERVIEW_KEYWORDS = ("采集范围", "采集规则", "微信规则", "微信采集")
+_DEFAULT_SCOPE_NOTE = "新会话默认先仅归档、等你确认。"
+_COLLECT_STATE_LABELS = {
+    "done": "完成", "partial": "部分完成", "failed": "失败",
+    "interrupted": "已中断", "running": "进行中", "stalled": "停滞",
+}
+
+
+def _pending_new_sessions_count(document: Dict[str, Any], rules: List[Dict[str, str]]) -> int:
+    from config import WECHAT_ARCHIVE_ONLY_DIR, resolve_wechat_child
+
+    directory = resolve_wechat_child(_wechat_dir(), WECHAT_ARCHIVE_ONLY_DIR)
+    try:
+        sessions = wechat_rules.pending_archive_sessions(directory)
+    except (OSError, ValueError):
+        return 0
+    if not sessions or not isinstance(sessions, dict):
+        return 0
+    raw_session_rules = document.get("session_rules") if isinstance(document.get("session_rules"), dict) else {}
+    fixed = document.get("sessions") or () if not document.get("dynamic_only") else ()
+    summary = wechat_rules.summarize(
+        sessions.values(), rules=rules, session_rules=raw_session_rules,
+        filters=wechat_rules.builtin_filters(document), fixed_names=fixed,
+    )
+    return sum(1 for row in summary["rows"] if row["source"] == "pending")
+
+
+def _last_collection_summary() -> Dict[str, Any]:
+    try:
+        runs = collect_runtime.status(1)
+    except Exception:  # noqa: BLE001
+        runs = {}
+    last_run = runs.get("last_run") if isinstance(runs, dict) else None
+    if isinstance(last_run, dict):
+        at = last_run.get("finished_at") or last_run.get("started_at")
+        state = last_run.get("state")
+        state_label = _COLLECT_STATE_LABELS.get(str(state or ""), str(state or "未知"))
+        parts = [f"最近一次采集{state_label}"]
+        if at:
+            parts[0] += f"（{at}）"
+        outcomes = last_run.get("outcomes")
+        if isinstance(outcomes, dict):
+            nums = [f"{k}={v}" for k, v in outcomes.items() if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            if nums:
+                parts.append("，".join(nums))
+        if last_run.get("error"):
+            parts.append(f"原因：{_clip(str(last_run['error']), 80)}")
+        return {"at": at, "state": state, "summary": "；".join(parts)}
+    try:
+        from scripts.wechat_collector import last_collection_start
+        stamp = last_collection_start(_wechat_dir() / "_watermark.json")
+    except (OSError, ValueError, ImportError):
+        stamp = None
+    if stamp:
+        return {"at": stamp, "state": None, "summary": f"最近一次采集于 {stamp}"}
+    return {"at": None, "state": None, "summary": "尚无采集记录"}
+
+
+def _read_wechat_scope_summary() -> Dict[str, Any]:
+    """只读读取当前微信采集范围概况，绝不返回会话 ID 或按 ID 设置的会话名称。"""
+    document = _wechat_document()
+    try:
+        rules = wechat_rules.effective_rules(document)
+    except ValueError:
+        rules = []
+    raw_session_rules = document.get("session_rules") if isinstance(document.get("session_rules"), dict) else {}
+    session_rules = {str(k): v for k, v in raw_session_rules.items() if v in wechat_rules.ACTIONS}
+
+    per_id_map: Dict[str, str] = {}
+    for rule in rules:
+        if rule["match"] == "id":
+            per_id_map[rule["value"]] = rule["action"]
+    for sid, action in session_rules.items():
+        per_id_map[sid] = action
+
+    per_id = {"collect": 0, "archive_only": 0, "exclude": 0, "total": 0}
+    for action in per_id_map.values():
+        per_id[action] += 1
+    per_id["total"] = len(per_id_map)
+
+    counts = {k: per_id[k] for k in ("collect", "archive_only", "exclude")}
+    user_rules: Dict[str, List[Dict[str, str]]] = {"keyword": [], "name": [], "kind": []}
+    for rule in rules:
+        if rule["match"] == "id":
+            continue
+        counts[rule["action"]] += 1
+        entry = {
+            "scope": rule["scope"],
+            "action": rule["action"],
+            "action_label": wechat_rules.ACTION_LABELS[rule["action"]],
+        }
+        if rule["match"] != "kind":
+            entry["value"] = rule["value"]
+        if rule["match"] in user_rules:
+            user_rules[rule["match"]].append(entry)
+    counts["total"] = counts["collect"] + counts["archive_only"] + counts["exclude"]
+
+    configured = counts["total"] > 0
+    pending_count = _pending_new_sessions_count(document, rules)
+    last_collection = _last_collection_summary()
+    if not configured:
+        summary = f"尚未配置微信采集规则。待确认新会话 {pending_count} 个；{last_collection['summary']}。{_DEFAULT_SCOPE_NOTE}"
+    else:
+        summary = (
+            f"当前共有 {counts['total']} 条采集范围规则/设定（采集并分析 {counts['collect']}、"
+            f"仅归档 {counts['archive_only']}、不采集 {counts['exclude']}），"
+            f"其中按会话 ID 设置 {per_id['total']} 个；待确认新会话 {pending_count} 个；"
+            f"{last_collection['summary']}。{_DEFAULT_SCOPE_NOTE}"
+        )
+    return {
+        "configured": configured,
+        "counts": counts,
+        "rules": user_rules,
+        "per_id": per_id,
+        "pending_new_sessions": pending_count,
+        "last_collection": last_collection,
+        "default_behavior": _DEFAULT_SCOPE_NOTE,
+        "summary": summary,
+    }
+
+
+def _read_wechat_scope(ctx: ToolContext, args: Dict[str, Any]):
+    return _read_wechat_scope_summary()
+
+
 def _find_card(ref: str, ctx: ToolContext) -> Optional[Dict[str, Any]]:
     """卡片引用：编号、current（当前打开的卡片）或卡片名称（唯一匹配）。找不到或有歧义就报错，不猜。"""
     ref = (ref or "").strip()
@@ -384,6 +509,8 @@ def _explain_why(ctx: ToolContext, args: Dict[str, Any]):
         decision = _scope_decision(topic)
         if decision:
             evidence.append({"kind": "wechat_scope", "id": topic, "text": f"会话「{topic}」{decision['reason']}，所以不会进入分析"})
+        elif any(keyword in topic for keyword in _SCOPE_OVERVIEW_KEYWORDS):
+            evidence.append({"kind": "wechat_scope", "id": "scope", "text": _read_wechat_scope_summary()["summary"]})
         for row in store.list_proposals():
             if _similar(topic, row["summary"]) or topic in row["summary"]:
                 evidence.append({"kind": "proposal", "id": row["id"], "at": row["created_at"],
@@ -565,6 +692,13 @@ register(Tool(
     "只读扫描近 30 天活跃的微信会话（上限 300 个），只统计数量，不读取任何聊天内容，也不会把会话名放进对话。"
     "用户想让你帮忙设置采集范围时先调用它，再请用户打开「设置 → 微信采集」点「让助手帮我设置」，由那个流程披露并取得同意。",
     object_schema({}), (SCOPE_ASSISTANT,), _scan_wechat_sessions))
+
+register(Tool(
+    "read_wechat_scope",
+    "只读读取当前已配置的微信采集范围概况：三种状态（采集并分析/仅归档/不采集）的规则命中数、"
+    "用户手写的关键词/会话名/整类规则原文、按会话 ID 设置的数量分布（不返回会话 ID 或这些会话的名称）、"
+    "待确认新会话数量、最近一次采集时间与结果摘要，以及默认策略说明。不读取任何聊天内容。",
+    object_schema({}), (SCOPE_ASSISTANT,), _read_wechat_scope))
 
 register(Tool(
     "create_entry",

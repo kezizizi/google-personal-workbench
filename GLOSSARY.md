@@ -67,7 +67,7 @@ One mention of a Matter in one conversation, with its evidence lines and the use
 _Avoid_: Proposal, snippet
 
 **Collection Scope** (采集范围):
-The rules deciding which WeChat conversations are collected and analysed, archived only, or ignored. A user sets them with the Scope Board, or edits the individual rules under "Advanced rules".
+The rules deciding which WeChat conversations are collected and analysed, archived only, or ignored. A user sets them with the Scope Board, or edits the individual rules under "Advanced rules". The Built-in Assistant inspects configured rules read-only via `read_wechat_scope`, without exposing session IDs or per-ID session names.
 _Avoid_: Blacklist, filters
 
 **Scope Board** (采集范围看板):
