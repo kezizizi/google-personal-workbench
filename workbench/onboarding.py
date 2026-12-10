@@ -20,6 +20,7 @@ from agent_catalog import (
     SELECTABLE_ASSISTANTS,
     SETTINGS_KEY_ALIASES as ASSISTANT_ALIASES,
     assistant_to_agent_map,
+    canonical_agent_name,
 )
 from config import (
     BASE_DIR,
@@ -61,7 +62,9 @@ def normalize_assistant_keys(keys):
         text = key.strip() if isinstance(key, str) else ""
         if not text:
             continue
-        canon = ASSISTANT_ALIASES.get(text, text)
+        canon = ASSISTANT_ALIASES.get(text) or canonical_agent_name(text)
+        if canon not in SELECTABLE_ASSISTANTS:
+            canon = ASSISTANT_ALIASES.get(text, text)
         if canon not in out:
             out.append(canon)
     return out
@@ -84,7 +87,7 @@ AI = {
 AI.update({key: AI.get(key, ("", "")) for key in SELECTABLE_ASSISTANTS})
 ROLES = {"code": "工程实现", "writing": "文案与统筹", "research": "检索与取证",
          "organize": "整理与批处理", "review": "审校与第二意见"}
-PRESET = dict(zip(ROLES, ("Codex CLI", "Claude", "Antigravity", "DeepSeek", "Claude")))
+PRESET = dict(zip(ROLES, ("Codex", "Claude", "Antigravity", "DeepSeek", "Claude")))
 CHAT_ENDPOINTS = {
     "ChatGPT": "https://api.openai.com/v1/chat/completions",
     "OpenAI 兼容": "https://api.openai.com/v1/chat/completions",

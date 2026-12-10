@@ -28,9 +28,9 @@ import workbench_tool_client as client  # noqa: E402
 import workbench_tools as tools  # noqa: E402
 from split_patch import patch_server  # noqa: E402
 
-DISPATCH_TOOLS = {"read_card", "read_schedule", "read_memory", "update_steps", "append_progress", "report_blocker",
+DISPATCH_TOOLS = {"read_card", "read_schedule", "update_steps", "append_progress", "report_blocker",
                   "register_artifact", "ask_user", "end_dispatch", "propose_schedule"}
-MANUAL_TOOLS = {"list_cards", "read_card", "read_schedule", "read_memory", "update_steps", "append_progress",
+MANUAL_TOOLS = {"list_cards", "read_card", "read_schedule", "update_steps", "append_progress",
                 "report_blocker", "register_artifact", "ask_user", "propose_schedule"}
 
 

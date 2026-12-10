@@ -96,7 +96,8 @@ export const api = {
   saveProject: (body: ProjectUpdate, signal?: AbortSignal) => apiPost<{ id: string }>("/api/projects/upsert", body, signal),
   refreshBrief: (signal?: AbortSignal) => apiPost<Pick<Overview, "human_brief" | "brief_generation"> & ApiResult & { skipped?: string }>("/api/brief/refresh", undefined, signal),
   chatHistory: (signal?: AbortSignal) => apiGet<ChatHistory>("/api/llm/chat/history", signal),
-  memory: (signal?: AbortSignal) => apiGet<{ content: string }>("/api/memory", signal),
+  memory: (signal?: AbortSignal) => apiGet<{ content: string; dismissed?: boolean }>("/api/memory", signal),
+  dismissLegacyMemory: (signal?: AbortSignal) => apiPost<{ ok: boolean; dismissed: boolean }>("/api/setup/dismiss-legacy-memory", undefined, signal),
   identityProfile: () => apiGet<IdentityProfileState>("/api/identity-profile"),
   saveIdentityProfile: (text: string, expected_revision: string) =>
     apiPost<IdentityProfileState>("/api/identity-profile", { text, expected_revision }),
@@ -112,7 +113,7 @@ export const api = {
   dispatchPreferences: (signal?: AbortSignal) =>
     apiGet<{ preferences: DispatchPreference[]; suggestions: DispatchPreference[] }>("/api/dispatch-preferences", signal),
   saveDispatchPreference: (body: { action: "create" | "update" | "delete"; id?: string; expected_revision?: number;
-    scope?: PreferenceScope; content?: string; enabled?: boolean }, signal?: AbortSignal) =>
+    scope?: PreferenceScope; content?: string; default_agent?: string; enabled?: boolean }, signal?: AbortSignal) =>
     apiPost<{ preference?: DispatchPreference }>("/api/dispatch-preferences", body, signal),
   reviewDispatches: (signal?: AbortSignal) =>
     apiPost<{ created: number; reviewed: number }>("/api/dispatch-preferences", { action: "review" }, signal),

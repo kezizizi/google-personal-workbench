@@ -69,3 +69,33 @@ export function wechatPrerequisite(setup?: Pick<Setup, "settings" | "wechat_avai
   if (!setup.wechat_available) return "not_installed";
   return setup.settings.wechat ? "ready" : "disabled";
 }
+
+export type DefaultAgentRule = {
+  enabled: boolean;
+  scope: { kind: string; value: string };
+  default_agent?: string;
+};
+
+/**
+ * Pick pre-selected dispatch assistants from active rules by priority:
+ * category match > task_type match > global fallback.
+ */
+export function pickDefaultAgents(
+  rules: readonly DefaultAgentRule[],
+  { categoryName = "", taskType = "", availableAgents }: { categoryName?: string; taskType?: string; availableAgents: readonly string[] },
+): string[] {
+  const allowed = new Set(availableAgents);
+  const candidates: Array<[number, string]> = [];
+  for (const row of rules) {
+    if (!row.enabled || !row.default_agent || !allowed.has(row.default_agent)) continue;
+    if (row.scope.kind === "category" && categoryName && row.scope.value === categoryName) {
+      candidates.push([0, row.default_agent]);
+    } else if (row.scope.kind === "task_type" && ((taskType && row.scope.value === taskType) || (categoryName && row.scope.value === categoryName))) {
+      candidates.push([1, row.default_agent]);
+    } else if (row.scope.kind === "global") {
+      candidates.push([2, row.default_agent]);
+    }
+  }
+  candidates.sort((a, b) => a[0] - b[0]);
+  return candidates.length ? [candidates[0][1]] : [];
+}

@@ -269,11 +269,11 @@ export type RunStart = { generated_prompt?: string; recommended_agents?: string[
   /** 多助手派单：全部成员与主导（必须同时给出，主导是 agents 之一）。 */
   agents?: string[]; lead_agent?: string };
 
-/** 派单偏好（ADR 0036）：范围、内容、依据、启用、使用次数；suggested 是回顾给出、等用户处理的建议。 */
-export type PreferenceScope = { kind: "global" | "category" | "agent"; value: string };
+/** 派单偏好（ADR 0036）：范围、内容、默认交给、依据、启用、使用次数；suggested 是回顾给出、等用户处理的建议。 */
+export type PreferenceScope = { kind: "global" | "category" | "task_type" | "agent"; value: string };
 export type DispatchPreference = {
   id: string; revision: number; state: "suggested" | "active" | "dismissed"; scope: PreferenceScope; content: string;
-  evidence: string; enabled: boolean; use_count: number; source: string; created_at: string; handled_at: string;
+  default_agent?: string; evidence: string; enabled: boolean; use_count: number; source: string; created_at: string; handled_at: string;
 };
 export type PreferenceItem = { type: "preference"; id: string; state: string; title: string; source: string; preference: DispatchPreference };
 export type ReviewItem = { type: "review"; id: string; state: string; title: string; source: string; review: { count: number } };

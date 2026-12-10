@@ -167,7 +167,8 @@ class CommandPaletteTests(unittest.TestCase):
         self.assertFalse(assistant_chat.MEMORY_MD.exists())
         item = queue["items"][0]["proposal"]
         self.assertTrue(inbox.apply_proposals(self.store, "apply", [{"id": item["id"], "expected_revision": item["revision"]}])[0]["ok"])
-        self.assertIn("喜欢早上开会", assistant_chat.MEMORY_MD.read_text(encoding="utf-8"))
+        self.assertFalse(assistant_chat.MEMORY_MD.exists())
+        self.assertEqual([row["content"] for row in self.store.list_dispatch_preferences(states=("active",))], ["喜欢早上开会"])
         self.assertEqual(inbox.pending_count(self.store), 0)
         handled = inbox.build_queue(self.store, item_type="proposal", state="handled")["items"]
         self.assertEqual({row["state"] for row in handled}, {"applied", "dismissed"})

@@ -199,7 +199,9 @@ export function CardWorkspace({ card, overview, selectedAssistantKeys, openDesk,
       {workspaceError && <Notice error>{workspaceError}</Notice>}
       {workspaceNotice && <p className="text-xs text-accent-foreground">{workspaceNotice}</p>}
     </div>
-    <Dispatch card={{ ...card, ...values, completed: lines(values.completed) }} graph={graph} selected={selected} agents={selectedAssistants}
+    <Dispatch card={{ ...card, ...values, completed: lines(values.completed) }}
+      categoryName={overview.categories.find(c => c.id === values.category)?.name || values.category}
+      graph={graph} selected={selected} agents={selectedAssistants}
       initialAdapters={overview.dispatch_adapters} modelConfigured={overview.model_configured} localSkills={overview.skills}
       beforeDispatch={beforeDispatch} openRun={runId => openDesk(card.id, runId)} reload={reloadDispatch} />
     <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => openDesk(card.id)}>打开派单工作台</Button>

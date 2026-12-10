@@ -11,11 +11,13 @@ from __future__ import annotations
 import difflib
 import json
 import re
+import shutil
 import threading
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import collect_deadline
-from agent_catalog import canonical_agent_name
+import config
+from agent_catalog import ALLOWED_AGENTS, canonical_agent_name
 from dispatch_brief import _SCOPE_OVERRIDE, text_suggestion
 from dispatch_history import read_dispatch_history
 from store import InvalidInput, Store
@@ -28,8 +30,15 @@ REVIEW_BUDGET_SECONDS = None
 MAX_CONTENT = 300
 MAX_EVIDENCE = 600
 MAX_SUGGESTIONS = 5
-SCOPE_KINDS = ("global", "category", "agent")
-SCOPE_LABELS = {"global": "全局", "category": "分类", "agent": "执行助手"}
+SCOPE_KINDS = ("global", "category", "task_type", "agent")
+SCOPE_LABELS = {"global": "全局", "category": "分类", "task_type": "任务类型", "agent": "执行助手"}
+TASK_TYPE_LABELS = {
+    "code": "工程实现",
+    "writing": "文案与统筹",
+    "research": "检索与取证",
+    "organize": "整理与批处理",
+    "review": "审校与第二意见",
+}
 ENDED_ORCA = {"done", "closed", "expired", "failed"}
 ENDED_RUN = {"done", "failed", "interrupted"}
 _PROMPT_CLIP = 1600
@@ -39,19 +48,39 @@ _PROMPT_CLIP = 1600
 
 def clean_scope(scope: Any) -> Dict[str, str]:
     if not isinstance(scope, dict) or scope.get("kind") not in SCOPE_KINDS:
-        raise InvalidInput("范围必须是全局、分类或执行助手")
+        raise InvalidInput("范围必须是全局、分类、任务类型或执行助手")
     kind = scope["kind"]
     value = str(scope.get("value") or "").strip()
     if kind == "global":
         return {"kind": kind, "value": ""}
     if not value:
         raise InvalidInput("请选择" + SCOPE_LABELS[kind])
-    return {"kind": kind, "value": canonical_agent_name(value) if kind == "agent" else value}
+    if kind == "agent":
+        return {"kind": kind, "value": canonical_agent_name(value)}
+    if kind == "task_type":
+        return {"kind": kind, "value": TASK_TYPE_LABELS.get(value, value)}
+    return {"kind": kind, "value": value}
 
 
-def clean_content(content: Any) -> str:
+def clean_default_agent(value: Any) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise InvalidInput("默认交给的助手格式无效")
+    text = value.strip()
+    if not text:
+        return ""
+    canon = canonical_agent_name(text)
+    if canon not in ALLOWED_AGENTS:
+        raise InvalidInput("默认交给的助手不在支持列表中")
+    return canon
+
+
+def clean_content(content: Any, *, allow_empty: bool = False) -> str:
     text = str(content or "").strip() if isinstance(content, (str, type(None))) else ""
     if not text:
+        if allow_empty:
+            return ""
         raise InvalidInput("偏好内容不能为空")
     if len(text) > MAX_CONTENT:
         raise InvalidInput(f"偏好内容不能超过 {MAX_CONTENT} 个字")
@@ -60,25 +89,39 @@ def clean_content(content: Any) -> str:
     return text
 
 
-def fingerprint(scope: Dict[str, str], content: str) -> str:
-    return scope["kind"] + "|" + scope["value"] + "|" + re.sub(r"[\s，。,.；;：:！!？?、]+", "", content).casefold()
+def fingerprint(scope: Dict[str, str], content: str, default_agent: str = "") -> str:
+    return (scope["kind"] + "|" + scope["value"] + "|" + default_agent + "|"
+            + re.sub(r"[\s，。,.；;：:！!？?、]+", "", content).casefold())
 
 
 # ------------------------------------------------------------------ 管理
 
 def create(store: Store, body: Dict[str, Any]) -> Dict[str, Any]:
-    scope, content = clean_scope(body.get("scope")), clean_content(body.get("content"))
+    scope = clean_scope(body.get("scope"))
+    default_agent = clean_default_agent(body.get("default_agent"))
+    content = clean_content(body.get("content"), allow_empty=bool(default_agent))
+    if not content and not default_agent:
+        raise InvalidInput("偏好内容和默认交给至少填写一项")
     evidence = str(body.get("evidence") or "").strip()[:MAX_EVIDENCE]
-    return store.create_dispatch_preference(scope, content, evidence=evidence, source="user",
-                                            enabled=body.get("enabled") is not False)
+    return store.create_dispatch_preference(scope, content, default_agent=default_agent, evidence=evidence,
+                                            source="user", enabled=body.get("enabled") is not False)
 
 
 def update(store: Store, preference_id: str, expected_revision: Any, body: Dict[str, Any]) -> Dict[str, Any]:
+    current = store.get_dispatch_preference(preference_id)
     fields: Dict[str, Any] = {}
     if "scope" in body:
         fields["scope"] = clean_scope(body["scope"])
+    final_agent = current.get("default_agent", "")
+    if "default_agent" in body:
+        final_agent = clean_default_agent(body["default_agent"])
+        fields["default_agent"] = final_agent
+    final_content = current.get("content", "")
     if "content" in body:
-        fields["content"] = clean_content(body["content"])
+        final_content = clean_content(body["content"], allow_empty=bool(final_agent))
+        fields["content"] = final_content
+    if not final_content and not final_agent:
+        raise InvalidInput("偏好内容和默认交给至少保留一项")
     if "evidence" in body:
         fields["evidence"] = str(body["evidence"] or "").strip()[:MAX_EVIDENCE]
     if "enabled" in body:
@@ -117,28 +160,49 @@ def listing(store: Store) -> Dict[str, Any]:
 # ------------------------------------------------------------------ 迁移
 
 def migrate_routing(store: Store, matrix: Dict[str, Any], names: Dict[str, str]) -> int:
-    """把旧的“任务分工偏好”各行迁移成派单偏好（每位助手一条，没有助手的行为全局）；只做一次，已有同样内容的不重复建。"""
+    """把旧的“任务分工偏好”各行迁移成任务类型范围的派单偏好（写默认交给）；只做一次，已有同样内容的不重复建。"""
     disabled = {str(item) for item in matrix.get("_disabled_tasks") or []}
-    existing = {fingerprint(row["scope"], row["content"]) for row in store.list_dispatch_preferences()}
+    existing = {fingerprint(row["scope"], row["content"], row.get("default_agent", ""))
+                for row in store.list_dispatch_preferences()}
     created = 0
     for kind, label in names.items():
         row = matrix.get(kind)
         if kind in disabled or not isinstance(row, dict):
             continue
-        agents = [name for name in (row.get("agents") or [row.get("agent")]) if name and name != "手动选择"]
+        raw_agents = row.get("agents") or ([row.get("agent")] if row.get("agent") else [])
+        agents: List[str] = []
+        for name in raw_agents:
+            if not name or name == "手动选择":
+                continue
+            canon = canonical_agent_name(str(name))
+            if canon in ALLOWED_AGENTS and canon not in agents:
+                agents.append(canon)
         instruction = str(row.get("instruction") or "").strip()
         if not agents and not instruction:
             continue
-        targets = [{"kind": "agent", "value": canonical_agent_name(name)} for name in agents] or [
-            {"kind": "global", "value": ""}]
-        for scope in targets:  # 每位助手一条：和原来“只对所选助手生效”的筛选保持一致
-            content = f"「{label}」类任务" + (f"交给{scope['value']}" if scope["value"] else "")
-            content = (content + (f"：{instruction}" if instruction else "。"))[:MAX_CONTENT]
-            if fingerprint(scope, content) in existing:
-                continue
-            store.create_dispatch_preference(scope, content, evidence="由原“任务分工偏好”迁移而来", source="migrated")
-            created += 1
+        scope = {"kind": "task_type", "value": label}
+        default_agent = agents[0] if agents else ""
+        extra = f"备选助手：{'、'.join(agents[1:])}" if len(agents) > 1 else ""
+        content = "；".join(part for part in (instruction, extra) if part)[:MAX_CONTENT]
+        if fingerprint(scope, content, default_agent) in existing:
+            continue
+        store.create_dispatch_preference(scope, content, default_agent=default_agent,
+                                         evidence="由原“任务分工偏好”迁移而来", source="migrated")
+        created += 1
     return created
+
+
+def _backup_legacy_files(*paths) -> None:
+    existing = [path for path in paths if path is not None and path.exists()]
+    if not existing:
+        return
+    stamp = config.workbench_now().strftime("%Y%m%d-%H%M%S")
+    target_dir = config.BACKUPS_DIR / f"legacy-settings-{stamp}"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for path in existing:
+        dest = target_dir / path.name
+        if not dest.exists():
+            shutil.copy2(path, dest)
 
 
 def ensure_migrated(store: Store) -> None:
@@ -152,10 +216,11 @@ def _migrate_once(store: Store) -> None:
     state = store.dispatch_review_state()
     if state.get("migrated"):
         return
-    from onboarding import ROLES, ROUTING
+    from onboarding import ROLES, ROUTING, SETTINGS
     from storage import load_json
 
     if ROUTING.exists():
+        _backup_legacy_files(ROUTING, SETTINGS)
         matrix = load_json(ROUTING)
         names = {**ROLES, **{key: value for key, value in (matrix.get("_roles") or {}).items()
                              if isinstance(value, str) and value.strip()}}
@@ -170,20 +235,59 @@ def _category_names(store: Store) -> Dict[str, str]:
     return {row["id"]: row["name"] for row in store.list_categories()}
 
 
-def matching(store: Store, category: str, agents: Sequence[str]) -> List[Dict[str, Any]]:
-    """已启用且范围匹配（全局、本卡分类、所选执行助手）的偏好。"""
+def matching(store: Store, category: str, agents: Sequence[str], *, task_type: str = "") -> List[Dict[str, Any]]:
+    """已启用且范围匹配（全局、本卡分类、任务类型、所选执行助手）的文字偏好。"""
     ensure_migrated(store)
     chosen = {canonical_agent_name(name) for name in agents}
     category = _category_names(store).get(category, category)
+    task_name = TASK_TYPE_LABELS.get(task_type, task_type) if task_type else ""
     rows = []
     for row in store.list_dispatch_preferences(states=("active",)):
-        scope = row["scope"]
-        if not row["enabled"]:
+        if not row["enabled"] or not row["content"]:
             continue
-        if scope["kind"] == "global" or (scope["kind"] == "category" and scope["value"] == (category or "")) \
-                or (scope["kind"] == "agent" and scope["value"] in chosen):
+        scope = row["scope"]
+        default_agent = canonical_agent_name(row.get("default_agent") or "")
+        if scope["kind"] == "global" \
+                or (scope["kind"] == "category" and scope["value"] == (category or "")) \
+                or (scope["kind"] == "agent" and scope["value"] in chosen) \
+                or (scope["kind"] == "task_type" and (
+                    (task_name and scope["value"] == task_name)
+                    or (category and scope["value"] == category)
+                    or (default_agent and default_agent in chosen)
+                )):
             rows.append({"id": row["id"], "scope": scope, "content": row["content"]})
     return rows
+
+
+def default_agents(store: Store, *, category: str = "", task_type: str = "",
+                   available_agents: Optional[Sequence[str]] = None) -> List[str]:
+    """按 分类 > 任务类型 > 全局 优先级，从启用中的偏好里取最匹配的“默认交给”助手。"""
+    ensure_migrated(store)
+    category_name = _category_names(store).get(category, category) or ""
+    task_name = TASK_TYPE_LABELS.get(task_type, task_type) or ""
+    allowed = {canonical_agent_name(a) for a in available_agents} if available_agents is not None else None
+    candidates = []
+    for row in store.list_dispatch_preferences(states=("active",)):
+        if not row["enabled"]:
+            continue
+        agent = canonical_agent_name(row.get("default_agent") or "")
+        if not agent:
+            continue
+        if allowed is not None and agent not in allowed:
+            continue
+        scope = row["scope"]
+        if scope["kind"] == "category" and category_name and scope["value"] == category_name:
+            candidates.append((0, agent))
+        elif scope["kind"] == "task_type" and (
+            (task_name and scope["value"] == task_name) or (category_name and scope["value"] == category_name)
+        ):
+            candidates.append((1, agent))
+        elif scope["kind"] == "global":
+            candidates.append((2, agent))
+    if not candidates:
+        return []
+    candidates.sort(key=lambda item: item[0])
+    return [candidates[0][1]]
 
 
 # ------------------------------------------------------------------ 已结束的派单

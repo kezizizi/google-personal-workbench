@@ -4,8 +4,8 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "@/lib/api";
 import type { Overview } from "@/lib/model";
-import { Badge, Button, Textarea } from "@/components/ui";
-import { Field, Notice, useAction } from "./shared";
+import { Badge, Button } from "@/components/ui";
+import { Notice, useAction } from "./shared";
 
 const sections = ["① 今日与 48h 日程速览", "② 今日行动建议", "③ 需你拍板 / 回复", "④ 新增硬 DDL / 突发变动", "⑤ 自动执行回执"];
 
@@ -67,24 +67,5 @@ export function BriefPanel({ overview, model, refresh }: { overview?: Overview; 
       <h3 className="text-sm font-semibold">{title}</h3>
       <Markdown content={markdown.get(title) || "暂无"} />
     </section>) : <Markdown content={content} />)}
-  </div>;
-}
-
-/** 个人记忆：助手只能提议写入，这里是随时可手动整理的完整文本。 */
-export function MemoryPanel() {
-  const [memory, setMemory] = useState<string>();
-  const [notice, setNotice] = useState("");
-  const action = useAction();
-  useEffect(() => { void action.run(async () => { setMemory((await api.memory()).content); }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  return <div className="grid gap-3">
-    {action.error && <Notice error>{action.error}</Notice>}
-    <p className="text-xs leading-relaxed text-muted-foreground">助手发现值得记住的内容时会在命令面板里给出提议卡，你确认后才会写到这里；你也可以直接编辑。</p>
-    <Field label="个人记忆"><Textarea rows={13} value={memory || ""} disabled={memory === undefined} maxLength={16000}
-      onChange={event => { setMemory(event.target.value); setNotice(""); }} /></Field>
-    <Button className="justify-self-start" disabled={action.busy || memory === undefined} onClick={() => void action.run(async () => {
-      await api.saveMemory({ content: memory });
-      setNotice("记忆已保存");
-    })}>保存记忆</Button>
-    {notice && <Notice>{notice}</Notice>}
   </div>;
 }

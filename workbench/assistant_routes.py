@@ -28,7 +28,12 @@ class AssistantRoutes:
         self.send_json(200, {"ok": True, "messages": _chat_history(), **_assistant_state()})
 
     def handle_memory_get(self) -> None:
-        self.send_json(200, {"ok": True, "content": _read_memory_file(MEMORY_MD)})
+        from onboarding import settings
+        self.send_json(200, {
+            "ok": True,
+            "content": _read_memory_file(MEMORY_MD),
+            "dismissed": bool(settings().get("legacy_memory_dismissed")),
+        })
 
     def handle_llm_chat(self, body: Dict[str, Any]) -> None:
         question_raw = body.get("message")

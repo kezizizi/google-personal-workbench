@@ -9,6 +9,7 @@ import { Notice, useAction } from "./shared";
 import { DispatchSkillField } from "./DispatchSkillField";
 import { AssistantQuota, hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
 import { cancelDispatchGeneration, clearDispatchDraft, generateDispatchDraft, getDispatchDraft, syncBriefFieldsInPrompt, updateDispatchDraft, useDispatchDraft, type DispatchDraft } from "@/lib/dispatchDrafts";
+import { pickDefaultAgents } from "@/lib/setup";
 
 const availability: Record<string, string> = { available: "可用", not_installed: "未安装", unsupported: "未接入", unavailable: "不可用", unknown: "无法确认" };
 
@@ -20,14 +21,14 @@ const orcaPath = (path: string) => {
   return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
 };
 
-export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRun, reload, initialAdapters, modelConfigured, localSkills = [] }: {
-  card: Project; graph: Graph; selected: string[]; agents: Agent[]; initialAdapters?: Adapters;
+export function Dispatch({ card, categoryName = "", graph, selected, agents, beforeDispatch, openRun, reload, initialAdapters, modelConfigured, localSkills = [] }: {
+  card: Project; categoryName?: string; graph: Graph; selected: string[]; agents: Agent[]; initialAdapters?: Adapters;
   modelConfigured?: boolean; localSkills?: LocalSkill[];
   beforeDispatch: () => Promise<void>; openRun: (runId: string) => void;
   reload: () => Promise<void>;
 }) {
   const draft = useDispatchDraft(card.id);
-  const { recipients, options, channel, objective, prompt, promptScope, promptMeta, manualSkills,
+  const { recipients, recipientsTouched, options, channel, objective, prompt, promptScope, promptMeta, manualSkills,
     planPreference, onlinePreference, lead, isolate = false, controller } = draft;
   const update = (fields: Partial<DispatchDraft>) => updateDispatchDraft(card.id, fields);
   const [adapters, setAdapters] = useState(initialAdapters);
@@ -44,6 +45,23 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
   useEffect(() => {
     api.dispatchAdapters().then(setAdapters).catch(error => setAdapterError(error.message));
   }, []);
+  useEffect(() => {
+    if (recipientsTouched || recipients.length > 0 || !agents.length) return;
+    let current = true;
+    void api.dispatchPreferences()
+      .then(result => {
+        if (!current) return;
+        const latest = getDispatchDraft(card.id);
+        if (latest.recipientsTouched || latest.recipients.length > 0) return;
+        const matched = pickDefaultAgents(result.preferences, {
+          categoryName: categoryName || card.category || "",
+          availableAgents: agents.map(item => item.name),
+        });
+        if (matched.length) updateDispatchDraft(card.id, { recipients: matched });
+      })
+      .catch(() => undefined);
+    return () => { current = false; };
+  }, [card.id, card.category, categoryName, agents, recipients.length, recipientsTouched]);
   useEffect(() => {
     if (!orca) return;
     let current = true;
@@ -115,7 +133,7 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
         recipientPicker.current.open = true;
         recipientPicker.current.querySelector<HTMLElement>('[role="checkbox"]')?.focus();
       }
-      setNotice(agents.length ? "请先选择已启用的执行助手。" : "请先在设置的「AI 与分工」中启用助手。");
+      setNotice(agents.length ? "请先选择已启用的执行助手。" : "请先在设置的「助手」中启用助手。");
       return false;
     }
     if (scope.length !== selected.length) {
@@ -248,7 +266,10 @@ export function Dispatch({ card, graph, selected, agents, beforeDispatch, openRu
         <div className="absolute z-10 mt-1 grid min-w-48 gap-2 rounded-md border border-strong bg-card p-3 shadow-raised">
           {agents.map(item => <Checkbox key={item.id} checked={recipients.includes(item.name)}
             disabled={busy} label={orca ? item.name : `${item.name} · ${availability[available(item.name, !!item.structured_chat)] || "无法确认"}`}
-            onChange={checked => update({ recipients: checked ? [...recipients, item.name] : recipients.filter(name => name !== item.name) })} />)}
+            onChange={checked => update({
+              recipients: checked ? [...recipients, item.name] : recipients.filter(name => name !== item.name),
+              recipientsTouched: true,
+            })} />)}
         </div>
       </details>
       <Select aria-label="派单通道" value={channel} disabled={busy} onChange={event => update({ channel: event.target.value as DispatchDraft["channel"] })}>

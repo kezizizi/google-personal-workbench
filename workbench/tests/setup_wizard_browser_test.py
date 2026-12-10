@@ -110,8 +110,8 @@ def check_viewport(playwright, name, size, shots):
         with page.expect_request(lambda r: r.url.endswith("/api/setup/ai")) as ai_request:
             wizard.get_by_role("button", name="下一步，设置日程").click()
         ai_body = ai_request.value.post_data_json
-        assert ai_body["selected"] == ["Codex CLI"], ai_body
-        assert ai_body["routing"]["code"]["agents"] == ["Codex CLI"], ai_body
+        assert ai_body["selected"] == ["Codex"], ai_body
+        assert ai_body["routing"]["code"]["agents"] == ["Codex"], ai_body
         assert "builtin_model" not in ai_body and ai_body["preserve_routes"] is True
 
         expect(wizard.get_by_text("日程和待办保存在本机。")).to_be_visible()
@@ -141,18 +141,13 @@ def check_viewport(playwright, name, size, shots):
         expect(settings.get_by_text("未安装微信采集工具")).to_be_visible()
         settings.get_by_role("tab", name="模型", exact=True).click()
         expect(settings.get_by_role("region", name="助手账号与额度")).to_be_visible()
-        settings.get_by_role("tab", name="AI 与分工").click()
+        settings.get_by_role("tab", name="助手", exact=True).click()
         expect(settings.get_by_role("button", name="检测本机助手")).to_be_visible()
         expect(settings.get_by_role("checkbox", name="Codex", exact=True).first).to_have_attribute("data-state", "checked")
-        ai_section = settings.locator("section").filter(has_text="外部派单与协作助手")
         for removed in ("Gemini", "Cursor", "Kimi", "WorkBuddy", "ChatGPT", "Muse"):
-            expect(ai_section.get_by_role("checkbox", name=removed, exact=True)).to_have_count(0)
-        snap("7-settings-ai")
-        settings.get_by_role("tab", name="助手连接").click()
+            expect(settings.get_by_role("checkbox", name=removed, exact=True)).to_have_count(0)
         expect(settings.get_by_text("工作台技能")).to_have_count(0)
-        expect(settings.get_by_text("正在读取各助手的 MCP 配置")).to_have_count(0)
-        page.wait_for_timeout(300)
-        snap("8-settings-tools")
+        snap("7-settings-assistants")
 
         assert not console, console
         assert not failures, failures

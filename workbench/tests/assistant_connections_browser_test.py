@@ -42,11 +42,11 @@ def run(playwright, name, size, shots):
                 problems = []
                 page.on("pageerror", lambda error: problems.append(str(error)))
                 page.on("console", lambda message: message.type == "error" and problems.append(message.text))
-                page.goto(f"http://127.0.0.1:{port}/#/settings/tools")
-                panel = page.get_by_role("region", name="助手连接", exact=True)
+                page.goto(f"http://127.0.0.1:{port}/#/settings/assistants")
+                panel = page.get_by_role("tabpanel")
                 expect(panel).to_be_visible()
-                codex = panel.locator("div.rounded-md").filter(has_text="Codex").first
-                claude = panel.locator("div.rounded-md").filter(has_text="Claude").first
+                codex = panel.get_by_role("article", name="Codex")
+                claude = panel.get_by_role("article", name="Claude")
                 expect(panel.get_by_text("未检测到助手")).to_have_count(2)  # Antigravity and DeepSeek have no config here
                 expect(codex.get_by_text("未安装")).to_be_visible()
                 expect(codex.get_by_text("发现旧版遗留条目")).to_be_visible()

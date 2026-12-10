@@ -181,8 +181,8 @@ _Avoid_: Assistant map, agent list
 The assistants, among Antigravity, DeepSeek Harness, Codex and Claude Code, that the user enables for step assignments and Dispatches. Past assignments and conversations retain their original assistant.
 
 **Dispatch Preference** (派单偏好):
-A user-accepted rule about how Dispatches should be written or staffed, scoped globally, to a category, or to one execution assistant, with the Dispatches that motivated it. The workbench renders it into every Dispatch Brief in its scope.
-A preference is either active (editable, can be disabled, counts its uses) or a suggestion from a **Dispatch Review** waiting in the Inbox; a dismissed suggestion is never raised again. The old Task Routing rows were migrated into Dispatch Preferences scoped to their assistants.
+A user-accepted rule about how Dispatches should be written or staffed, scoped globally, to a category, to a task type, or to one execution assistant, with an optional default assistant (`default_agent`) for Dispatch pre-selection and the Dispatches that motivated it. The workbench renders active preferences with text content into every Dispatch Brief in their scope.
+A preference is either active (editable, can be disabled, counts its uses) or a suggestion from a **Dispatch Review** waiting in the Inbox; a dismissed suggestion is never raised again. The old Task Routing rows migrate idempotently (with pre-write backup) into `task_type` Dispatch Preferences with `default_agent`.
 _Avoid_: Task Routing Preference, learned style, prompt memory
 
 **Dispatch Review** (派单回顾):
@@ -250,7 +250,7 @@ _Avoid_: Auto action, suggestion card
 The Built-in Assistant's dispatch flow for the card open in the command palette: it checks that the card has a goal and Completion Criteria (a missing field is filled through a Proposal), shows the Dispatch Prompt rendered from the Dispatch Brief on a Proposal, and sends the Dispatch only when the user applies that Proposal. While the Dispatch runs, the assistant's questions are answered in the palette and go straight to the assistant; afterwards it summarises the outcome and walks the user through the Dispatch's pending verifications. It never writes the prompt itself and does not cover Orca Dispatches yet.
 
 **Suggestion** (建议):
-An Inbox item proposing a change to Dispatch Preferences, the Identity Profile, the Collection Scope or User Memory, derived from the user's history and carrying its evidence. A dismissed Suggestion is not raised again.
+An Inbox item proposing a change to Dispatch Preferences, the Identity Profile, or the Collection Scope, derived from the user's history and carrying its evidence. A dismissed Suggestion is not raised again.
 The Identity Profile and Collection Scope kinds are **Learning Suggestions**: each cites at least one existing record as evidence, takes effect only when accepted (through the same save path as a manual edit), and, once dismissed or accepted, is never raised again.
 _Avoid_: Learned setting, recommendation
 
@@ -287,8 +287,8 @@ An explicit action by the user in the workbench UI that authorizes a destructive
 The reduced answer mode used when the configured model rejects tool calling: the Built-in Assistant answers from a bounded snapshot of the latest brief and collected messages instead of making live queries.
 _Avoid_: Silent retry, degraded prompt
 
-**User Memory**:
-Durable, user-owned notes that the Built-in Assistant carries into every conversation. New entries come from the user or from an accepted Suggestion or Proposal; the user can edit them directly.
+**User Memory** (retired):
+Replaced by **Dispatch Preference** (global scope) and **Identity Profile**. The `memory.md` file is no longer injected into Built-in Assistant chats or read by `read_memory`, and `save_memory` now proposes a global Dispatch Preference or Identity Profile update. Existing non-empty `memory.md` content is preserved untouched on disk and shown read-only once in Dispatch Preferences until dismissed.
 _Avoid_: Chat history, training data, fine-tuning
 
 **WeChat Collector**:

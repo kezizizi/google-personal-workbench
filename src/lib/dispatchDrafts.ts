@@ -5,6 +5,7 @@ type AgentOptions = { model?: string; effort?: string };
 type DispatchRequest = { fingerprint: string; key: string };
 export type DispatchDraft = {
   recipients: string[];
+  recipientsTouched?: boolean;
   options: Record<string, AgentOptions>;
   channel: "local_cli" | "orca";
   orcaWorktree?: string;

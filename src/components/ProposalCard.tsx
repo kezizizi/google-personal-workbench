@@ -11,7 +11,7 @@ const labels: Record<string, string> = {
   completion_criteria: "完成标准", prompt: "派单提示词",
 };
 const toolNames: Record<string, string> = {
-  update_card: "修改行动卡", upsert_schedule: "日程", save_memory: "写入记忆", refresh_brief: "刷新简报", collect_wechat: "微信采集", start_dispatch: "派单",
+  update_card: "修改行动卡", upsert_schedule: "日程", save_memory: "记为偏好 / 档案", refresh_brief: "刷新简报", collect_wechat: "微信采集", start_dispatch: "派单",
   create_entry: "新建日程", inbox_batch: "整理收件箱",
   propose_collection_scope: "微信采集范围",
 };

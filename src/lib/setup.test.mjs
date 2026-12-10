@@ -1,23 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  aiSetupPayload, assistantKeys, normalizedRules, collectorInstallOutcome, detectedAssistantKeys, routingRules,
+  aiSetupPayload, assistantKeys, normalizedRules, collectorInstallOutcome, detectedAssistantKeys, pickDefaultAgents, routingRules,
   wechatPrerequisite,
 } from "./setup.ts";
 
-const catalog = { "Codex CLI": "Codex", Claude: "Claude", "Gemini CLI": "Gemini", DeepSeek: "DeepSeek" };
+const catalog = { Codex: "Codex", Claude: "Claude", "Gemini CLI": "Gemini", DeepSeek: "DeepSeek" };
 const aliases = { "Codex CLI": "Codex", Claude: "Claude", "Claude Code": "Claude", "Gemini CLI": "Gemini", Codex: "Codex", DeepSeek: "DeepSeek" };
 
 test("detected CLI labels become selectable assistant keys without duplicates", () => {
   const installed = [{ label: "Codex CLI", command: "codex" }, { label: "Claude", command: "claude" },
     { label: "Claude", command: "claude" }, { label: "WorkBuddy", command: "wb" }];
-  assert.deepEqual(detectedAssistantKeys(installed, catalog, aliases), ["Codex CLI", "Claude"]);
+  assert.deepEqual(detectedAssistantKeys(installed, catalog, aliases), ["Codex", "Claude"]);
   assert.deepEqual(detectedAssistantKeys(undefined, catalog, aliases), []);
 });
 
 test("saved assistant names are normalized to catalog keys through aliases", () => {
-  assert.deepEqual(assistantKeys(["Claude Code", "Codex", "Claude", "Unknown", "Gemini CLI"], catalog, aliases),
-    ["Claude", "Codex CLI", "Gemini CLI"]);
+  assert.deepEqual(assistantKeys(["Claude Code", "Codex CLI", "Codex", "Claude", "Unknown", "Gemini CLI"], catalog, aliases),
+    ["Claude", "Codex", "Gemini CLI"]);
 });
 
 test("routing rules read saved agents, custom roles and hide disabled tasks", () => {
@@ -33,13 +33,13 @@ test("routing rules read saved agents, custom roles and hide disabled tasks", ()
 });
 
 test("the AI step payload keeps only selected assistants in each route and leaves model settings untouched", () => {
-  const payload = aiSetupPayload(["Codex CLI"], {
-    code: { name: "工程实现", agents: ["Codex CLI", "Claude"], model: "", instruction: "" },
+  const payload = aiSetupPayload(["Codex"], {
+    code: { name: "工程实现", agents: ["Codex", "Claude"], model: "", instruction: "" },
     custom_a: { name: "排期", agents: ["Claude"], model: "", instruction: "x" },
   });
-  assert.deepEqual(payload.selected, ["Codex CLI"]);
-  assert.deepEqual(payload.routing.code.agents, ["Codex CLI"]);
-  assert.equal(payload.routing.code.agent, "Codex CLI");
+  assert.deepEqual(payload.selected, ["Codex"]);
+  assert.deepEqual(payload.routing.code.agents, ["Codex"]);
+  assert.equal(payload.routing.code.agent, "Codex");
   assert.deepEqual(payload.routing.custom_a.agents, []);
   assert.equal(payload.routing.custom_a.agent, "");
   assert.deepEqual(payload.roles, { code: "工程实现", custom_a: "排期" });
@@ -63,12 +63,12 @@ test("wechat prerequisite separates missing collector from disabled collection",
 });
 
 test("saved route agents are normalized to the same keys as the assistant picker", () => {
-  const rules = routingRules({ roles: { code: "工程实现" }, routing: { code: { agents: ["Claude Code", "Codex", "Gone"] } } });
-  assert.deepEqual(normalizedRules(rules, catalog, aliases).code.agents, ["Claude", "Codex CLI"]);
+  const rules = routingRules({ roles: { code: "工程实现" }, routing: { code: { agents: ["Claude Code", "Codex CLI", "Gone"] } } });
+  assert.deepEqual(normalizedRules(rules, catalog, aliases).code.agents, ["Claude", "Codex"]);
 });
 
 test("saved assistant names match regardless of case", () => {
-  assert.deepEqual(assistantKeys(["codex", "CLAUDE CODE", "deepseek"], catalog, aliases), ["Codex CLI", "Claude", "DeepSeek"]);
+  assert.deepEqual(assistantKeys(["codex", "CLAUDE CODE", "deepseek"], catalog, aliases), ["Codex", "Claude", "DeepSeek"]);
 });
 
 test("a non-ready collector install is reported as a failure", () => {
@@ -77,10 +77,23 @@ test("a non-ready collector install is reported as a failure", () => {
 });
 
 test("unsaved model input typed in the wizard travels with the AI step like the legacy wizard", () => {
-  const payload = aiSetupPayload(["Codex CLI"], {}, { customApi: "https://api.deepseek.com/v1/", model: " deepseek-chat " });
+  const payload = aiSetupPayload(["Codex"], {}, { customApi: "https://api.deepseek.com/v1/", model: " deepseek-chat " });
   assert.equal(payload.builtin_provider, "OpenAI 兼容");
   assert.equal(payload.provider, "OpenAI 兼容");
   assert.equal(payload.builtin_model, "deepseek-chat");
   assert.equal(payload.custom_api, "https://api.deepseek.com/v1");
-  assert.deepEqual(payload.selected, ["Codex CLI"]);
+  assert.deepEqual(payload.selected, ["Codex"]);
+});
+
+test("pickDefaultAgents prioritizes category over task_type over global and respects availableAgents", () => {
+  const rules = [
+    { enabled: true, scope: { kind: "global", value: "" }, default_agent: "DeepSeek" },
+    { enabled: true, scope: { kind: "task_type", value: "工程实现" }, default_agent: "Codex" },
+    { enabled: true, scope: { kind: "category", value: "工作" }, default_agent: "Claude" },
+    { enabled: false, scope: { kind: "category", value: "禁用" }, default_agent: "Codex" },
+  ];
+  assert.deepEqual(pickDefaultAgents(rules, { categoryName: "工作", taskType: "工程实现", availableAgents: ["Codex", "Claude", "DeepSeek"] }), ["Claude"]);
+  assert.deepEqual(pickDefaultAgents(rules, { categoryName: "工程实现", availableAgents: ["Codex", "Claude", "DeepSeek"] }), ["Codex"]);
+  assert.deepEqual(pickDefaultAgents(rules, { categoryName: "禁用", availableAgents: ["Codex", "Claude", "DeepSeek"] }), ["DeepSeek"]);
+  assert.deepEqual(pickDefaultAgents(rules, { categoryName: "工作", availableAgents: ["Codex", "DeepSeek"] }), ["DeepSeek"]);
 });

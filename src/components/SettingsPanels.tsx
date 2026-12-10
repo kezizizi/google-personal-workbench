@@ -3,16 +3,14 @@ import { useEffect, useState } from "react";
 import { CheckCircle2, CircleAlert, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Setup } from "@/lib/model";
-import { MemoryPanel } from "./AssistantPanels";
 import { IdentityProfilePanel } from "./IdentityProfile";
 import { Badge, Button, Select, Separator, Switch, TimePicker, Tabs, useToast } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 import { WechatSessionRules } from "./WechatSessionRules";
 import { ModelSettings } from "./ModelSettings";
 import { DispatchPreferencesPanel } from "./DispatchPreferences";
-import { AssistantConnections } from "./AssistantConnections";
-import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, RoutingEditor } from "./SetupControls";
-import { aiSetupPayload, type RoutingRule } from "@/lib/setup";
+import { AssistantsSettings } from "./AssistantConnections";
+import { CollectorInstaller } from "./SetupControls";
 import { UpdatePanel } from "./UpdatePanel";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 
@@ -38,8 +36,8 @@ function GoogleCredentialSettings({ present, refresh }: { present: boolean; refr
   </section>;
 }
 
-const tabs = [{ value: "messages", label: "消息来源" }, { value: "models", label: "模型" }, { value: "ai", label: "AI 与分工" }, { value: "preferences", label: "派单偏好" },
-  { value: "tools", label: "助手连接" }, { value: "identity", label: "身份档案" }, { value: "memory", label: "个人记忆" },
+const tabs = [{ value: "messages", label: "消息来源" }, { value: "models", label: "模型" }, { value: "assistants", label: "助手" },
+  { value: "preferences", label: "派单偏好" }, { value: "identity", label: "身份档案" },
   { value: "time", label: "时区与更新" }, { value: "legacy", label: "旧数据迁移" }, { value: "diagnostics", label: "诊断" }];
 
 type InstalledTool = { label?: string; command?: string; path?: string };
@@ -141,24 +139,8 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
   const [timezone, setTimezone] = useState(setup?.settings.time_zone || setup?.time_zone || "auto");
   const [briefMode, setBriefMode] = useState(setup?.settings.brief_mode || "daily");
   const [briefTime, setBriefTime] = useState(setup?.settings.brief_time || "09:00");
-  const [agents, setAgents] = useState(() => initialAssistants(setup));
-  const [rules, setRules] = useState(() => initialRules(setup));
-  const [rulesDirty, setRulesDirty] = useState(false);
   const toast = useToast();
   const action = useAction();
-
-  useEffect(() => {
-    if (!setup) return;
-    if (!rulesDirty) setRules(initialRules(setup));
-  }, [setup]);
-
-  const editRule = (id: string, rule?: RoutingRule) => {
-    setRulesDirty(true);
-    setRules(current => {
-      const { [id]: _removed, ...rest } = current;
-      return rule ? { ...current, [id]: rule } : rest;
-    });
-  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -182,7 +164,6 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
     <div className="grid gap-3">
       {(action.error || message) && <Notice error={!!action.error}>{action.error || message}</Notice>}
       {tab === "identity" && <IdentityProfilePanel />}
-      {tab === "memory" && <MemoryPanel />}
       {tab === "models" && <ModelSettings setup={setup} refresh={refresh} />}
       {tab === "diagnostics" && <DiagnosticsPanel />}
       {tab === "messages" && <>
@@ -226,28 +207,8 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
 </div>
         <CollectorInstaller setup={setup} refresh={refresh} />
       </>}
-      {tab === "ai" && <div className="grid gap-4">
-        <section className="grid gap-3 rounded-md border border-hairline bg-secondary/70 p-4">
-          <div className="grid gap-0.5">
-            <h3 className="text-sm font-semibold text-foreground">外部派单与协作助手</h3>
-            <p className="text-xs text-muted-foreground">勾选你常用的 AI 工具，用于行动卡步骤分配与一键派单</p>
-          </div>
-          <AssistantPicker setup={setup} selected={agents} onChange={setAgents} />
-          <details className="grid gap-2" open>
-            <summary className="mb-3 cursor-pointer font-semibold">各类任务交给谁</summary>
-            <RoutingEditor rules={rules} agents={agents} labels={assistantOptions(setup)} onChange={editRule} />
-          </details>
-          <Button className="justify-self-start" disabled={action.busy || Object.values(rules).some(rule => !rule.name.trim())}
-            onClick={() => void saveSetting(api.saveAi, aiSetupPayload(agents, rules))}>保存助手与分工</Button>
-        </section>
-      </div>}
+      {tab === "assistants" && <AssistantsSettings setup={setup} refresh={refresh} />}
       {tab === "preferences" && <DispatchPreferencesPanel setup={setup} />}
-      {tab === "tools" && <>
-        <div className="flex flex-wrap gap-2">
-          <Button disabled={action.busy} onClick={() => void saveSetting(() => api.detectAgents(), undefined, true)}>检测本机助手</Button>
-        </div>
-        <AssistantConnections />
-      </>}
       {tab === "time" && <>
         <Field label="时区"><Select value={timezone} onChange={event => setTimezone(event.target.value)}>
           {timeZones.map(zone => <option value={zone.value} key={zone.value}>{zone.label}</option>)}

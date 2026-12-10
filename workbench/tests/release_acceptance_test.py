@@ -409,8 +409,8 @@ def run(artifact):
                 "disabled_tasks": ["organize"],
             })
             saved = request(selected, "/api/setup")["routing"]
-            assert saved["code"]["agents"] == ["Codex CLI", "DeepSeek"], saved
-            assert saved["code"]["agent"] == "Codex CLI", saved
+            assert saved["code"]["agents"] == ["Codex", "DeepSeek"], saved
+            assert saved["code"]["agent"] == "Codex", saved
             assert saved["_roles"]["custom_demo"] == "演示任务", saved
             assert saved["organize"]["model"] == "local-fixture", saved
             assert saved["_disabled_tasks"] == ["organize"], saved

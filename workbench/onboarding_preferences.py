@@ -39,6 +39,9 @@ def save_step(step, body):
         update_settings,
     )
 
+    if step == "dismiss-legacy-memory":
+        update_settings(legacy_memory_dismissed=True)
+        return {"dismissed": True}
     if step == "remove-google-credential":
         # 只由用户在设置页确认后调用；旧版保存的 Google 授权已不再被使用（#63），这里只删这一个条目。
         from onboarding import credential_names
@@ -119,8 +122,10 @@ def save_step(step, body):
         from dispatch_preferences import ensure_migrated
         from store import default_store
 
+        from onboarding import normalize_assistant_keys
         ensure_migrated(default_store())
-        selected = [name for name in AI if name in body.get("selected", [])]
+        normalized_selected = normalize_assistant_keys(body.get("selected", []))
+        selected = [name for name in AI if name in normalized_selected]
         matrix = body.get("routing", {})
         roles = dict(ROLES)
         for kind, name in (body.get("roles") or {}).items():
@@ -129,9 +134,12 @@ def save_step(step, body):
         routing = {}
         for kind in roles:
             row = matrix.get(kind, {})
-            agents = [agent for agent in row.get("agents", []) if agent in selected]
-            if not agents and row.get("agent") in selected:
-                agents = [row["agent"]]
+            agents = [canon for agent in row.get("agents", [])
+                      for canon in [canonical_agent_name(agent)] if canon in selected]
+            if not agents:
+                single = canonical_agent_name(row.get("agent"))
+                if single in selected:
+                    agents = [single]
             agents = list(dict.fromkeys(agents))[:6]
             model = str(row.get("model", "")).strip()[:100]
             routing[kind] = {"agent": agents[0] if agents else "手动选择",

@@ -74,6 +74,7 @@ POST /api/setup/complete
 POST /api/setup/credential
 POST /api/setup/demo
 POST /api/setup/detect-agents
+POST /api/setup/dismiss-legacy-memory
 POST /api/setup/install-wechat-collector
 POST /api/setup/messages
 POST /api/setup/model-sources

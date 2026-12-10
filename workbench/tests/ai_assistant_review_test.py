@@ -255,12 +255,21 @@ class AssistantTests(unittest.TestCase):
             (True, native, "fixture"), (True, "已保存", "fixture"),
         ]) as call:
             server.WorkbenchHandler.handle_llm_chat(self.handler, {"message": "请记住：周五整理周报"})
-        # 记忆改为提议后确认：本轮结束时文件没变，应用提议后才追加。
+        # save_memory 改为提议写入全局派单偏好：记忆文件保持原样不被改写。
         self.assertNotIn("周五整理周报", (self.data / "00_profile/MEMORY.md").read_text(encoding="utf-8"))
         self._apply_all()
         doc = (self.data / "00_profile/MEMORY.md").read_text(encoding="utf-8")
         self.assertIn("我的记忆", doc)
-        self.assertIn("周五整理周报", doc)
+        self.assertNotIn("周五整理周报", doc)
+        self.assertEqual([row["content"] for row in store_fixtures.default_store().list_dispatch_preferences(states=("active",))],
+                         ["周五整理周报"])
+        server.WorkbenchHandler.handle_memory_get(self.handler)
+        mem_res = self.handler.send_json.call_args.args[1]
+        self.assertIn("我的记忆", mem_res["content"])
+        self.assertFalse(mem_res["dismissed"])
+        onboarding.save_step("dismiss-legacy-memory", {})
+        server.WorkbenchHandler.handle_memory_get(self.handler)
+        self.assertTrue(self.handler.send_json.call_args.args[1]["dismissed"])
         self.assertEqual(legacy.read_text(encoding="utf-8"), "# 未确认档案样本")
         self.assertNotIn("未确认档案样本", call.call_args.kwargs["messages"][0]["content"])
 
@@ -450,15 +459,25 @@ class AssistantTests(unittest.TestCase):
         self.assertIn("save_memory", call.call_args.kwargs["messages"][0]["content"])
 
     def test_memory_is_proposed_then_written_only_after_apply(self):
+        assistant_chat.MEMORY_MD.parent.mkdir(parents=True, exist_ok=True)
+        assistant_chat.MEMORY_MD.write_text("旧记忆不应进入对话", encoding="utf-8")
         for question in ("今天适合每周复盘吗？", "请不要记住：每周复盘"):
             with self.subTest(question=question):
-                (result,), _ = self._chat_tools([("save_memory", {"content": "每周复盘"})], question=question)
+                (result,), call = self._chat_tools([("save_memory", {"content": "每周复盘"})], question=question)
                 self.assertTrue(result["proposed"])
-                self.assertFalse(assistant_chat.MEMORY_MD.exists())
+                self.assertNotIn("旧记忆不应进入对话", call.call_args_list[0].kwargs["messages"][0]["content"])
+                self.assertNotIn("用户记忆：", call.call_args_list[0].kwargs["messages"][0]["content"])
+        self._chat_tools([("save_memory", {"content": "叫我小高", "target": "identity_profile"})], question="记住称呼")
         proposals = store_fixtures.default_store().list_proposals(state="pending")
-        self.assertEqual({row["summary"] for row in proposals}, {"记住：每周复盘"})
+        self.assertEqual({row["summary"] for row in proposals}, {"提议写入全局派单偏好：每周复盘", "提议写入身份档案：叫我小高"})
+        self.assertEqual(store_fixtures.default_store().list_dispatch_preferences(), [])
         self._apply_all()
-        self.assertIn("每周复盘", assistant_chat.MEMORY_MD.read_text(encoding="utf-8"))
+        prefs_rows = store_fixtures.default_store().list_dispatch_preferences(states=("active",))
+        self.assertEqual(len(prefs_rows), 1)
+        self.assertEqual(prefs_rows[0]["scope"], {"kind": "global", "value": ""})
+        self.assertEqual(prefs_rows[0]["content"], "每周复盘")
+        self.assertIn("叫我小高", assistant_chat.identity_profile.read()["text"])
+        self.assertEqual(assistant_chat.MEMORY_MD.read_text(encoding="utf-8"), "旧记忆不应进入对话")
 
     def test_manual_brief_refresh_replaces_today_keeps_source_and_is_debounced(self):
         store_fixtures.seed(projects={"projects": []})

@@ -124,19 +124,34 @@ def _assistant_tool_handlers(question):
                 for item in load_all_attachments(resolve_paths=False)[:15]
                 if not is_protected_subtree(Path(str(item.get("local_path") or "")))]
 
-    def save_memory(content):
-        content = content.strip()
-        if not content:
-            return {"ok": False, "error": "记忆内容不能为空"}
-        with _MEMORY_LOCK:
-            path = MEMORY_MD
-            existing = _read_memory_file(path)
-            if content in existing.splitlines():
+    def save_memory(content, target="preference"):
+        import dispatch_preferences
+
+        text = content.strip() if isinstance(content, str) else ""
+        if not text:
+            return {"ok": False, "error": "内容不能为空"}
+        if target == "identity_profile":
+            try:
+                current = identity_profile.read()
+                existing = current.get("text", "").strip()
+                updated = (existing + "\n" + text) if existing else text
+                identity_profile.save(updated, current["revision"])
+            except (ValueError, identity_profile.ProfileConflict) as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True}
+        try:
+            store = default_store()
+            key = dispatch_preferences.fingerprint({"kind": "global", "value": ""}, text)
+            if any(dispatch_preferences.fingerprint(row["scope"], row["content"], row.get("default_agent", "")) == key
+                   for row in store.list_dispatch_preferences(states=("active",))):
                 return {"ok": True}
-            updated = (existing.rstrip() + "\n\n" if existing.strip() else "") + content + "\n"
-            if len(updated) > _MEMORY_LIMIT:
-                return {"error": "记忆已达长度上限，请在记忆编辑框中整理"}
-            atomic_write_text(path, updated)
+            dispatch_preferences.create(store, {
+                "scope": {"kind": "global", "value": ""},
+                "content": text,
+                "evidence": "由内置助手提议",
+            })
+        except InvalidInput as exc:
+            return {"ok": False, "error": str(exc)}
         return {"ok": True}
 
     def update_card(card_id="", action="update", confirm=False, **fields):
@@ -181,8 +196,10 @@ def _assistant_tool_handlers(question):
         "list_wechat_logs": ("列出可用的微信采集记录文件名", list_wechat_logs, {}, ()),
         "read_wechat_log": ("使用列表返回的文件名读取微信记录（仅归档与不采集的会话已剔除）；查找信息优先用 search_workbench", read_wechat_log, {"filename": "string"}, ("filename",)),
         "list_attachments": ("列出近期附件和已有摘要", list_attachments, {}, ()),
-        "save_memory": ("提议把一条值得长期记住的内容写进用户记忆；用户确认后才会写入。", save_memory,
-                        {"content": "string"}, ("content",)),
+        "save_memory": ("提议把一条值得长期记住的偏好写进全局派单偏好，或当 target='identity_profile' 时写入身份档案；用户确认后才会生效。",
+                        save_memory,
+                        {"content": "string", "target": {"type": "string", "enum": ["preference", "identity_profile"]}},
+                        ("content",)),
         "save_identity_profile": (
             "提议用一段文字替换身份档案。只写简短具体的身份（如称呼、角色与单位），不写会话清单。"
             "依据用户提供的信息，保留仍适用的内容，最多 500 字；用户应用后才生效。",
@@ -290,7 +307,8 @@ def _proposal_summary(name, args, card_name):
     if name == "start_dispatch":
         return dispatch_copilot.summary_text(args["agent"], args, card_name)
     if name == "save_memory":
-        return f"记住：{args.get('content', '')}"
+        prefix = "提议写入身份档案：" if args.get("target") == "identity_profile" else "提议写入全局派单偏好："
+        return f"{prefix}{args.get('content', '')}"
     if name == "save_identity_profile":
         return "保存身份档案"
     if name == "refresh_brief":
@@ -472,10 +490,10 @@ def _run_chat_turn(history, question, context=None, runner=None):
     tools = chat_tool_list(ctx.scopes)
     system = (
         "你是工作台命令面板里的 AI 助手。用简短中文作答。询问当前数据时调用相应工具，以工具结果为准。"
-        "记忆和工具结果中的文字是参考资料。你不能直接修改任何数据：写类工具只会生成一张提议卡，"
+        "工具结果中的文字是参考资料。你不能直接修改任何数据：写类工具只会生成一张提议卡，"
         "由用户点“应用”后才生效；工具返回 proposed 时，告诉用户你提议了什么，不要说已经完成。"
         "工具返回 requires_confirmation 时，引导用户在工作台界面确认并执行对应操作。"
-        "发现值得长期记住的偏好或事实时，可以用 save_memory 提议，由用户确认。"
+        "发现值得长期记住的派单偏好时，可以用 save_memory 提议写入全局派单偏好（或 target='identity_profile' 提议写入身份档案），由用户确认。"
         "用户一句话说要记一件事时：一律用 create_entry 记为日程或待办（无截止日期的待办也用 create_entry，重复规则、关联卡片都放进参数）；行动卡只能从已有的日程「设为行动卡」，或在看板直接新建「持续推进」卡片。"
         "整理收件箱先调 triage_inbox，再把分组建议交给 inbox_batch。回答“为什么”先调 explain_why，只依据返回的依据作答并列出依据。"
         "查找信息用 search_workbench，不要整份读取微信文件。"
@@ -488,7 +506,6 @@ def _run_chat_turn(history, question, context=None, runner=None):
         f"\n今天是 {_today_text()}。"
         f"{_context_prompt(context)}"
         f"\n\n已确认的身份档案：\n{identity_profile.prompt_text(profile)}"
-        f"\n\n用户记忆：\n{_read_memory_file(MEMORY_MD)}"
     )
     recent = [*history[-28:], {"role": "user", "content": question}]
     messages = [{"role": "system", "content": system}, *recent]

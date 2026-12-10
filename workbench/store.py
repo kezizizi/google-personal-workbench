@@ -440,7 +440,9 @@ def _preference_view(raw: Dict[str, Any]) -> Dict[str, Any]:
     return {"id": raw["id"], "revision": _revision(raw), "state": str(raw.get("state") or "active"),
             "scope": {"kind": str((raw.get("scope") or {}).get("kind") or "global"),
                       "value": str((raw.get("scope") or {}).get("value") or "")},
-            "content": str(raw.get("content") or ""), "evidence": str(raw.get("evidence") or ""),
+            "content": str(raw.get("content") or ""),
+            "default_agent": str(raw.get("default_agent") or ""),
+            "evidence": str(raw.get("evidence") or ""),
             "enabled": raw.get("enabled") is not False, "use_count": int(raw.get("use_count") or 0),
             "source": str(raw.get("source") or "user"), "created_at": str(raw.get("created_at") or ""),
             "handled_at": str(raw.get("handled_at") or "")}
@@ -1705,25 +1707,26 @@ class Store:
             raise NotFound("派单偏好不存在")
         return _preference_view(found)
 
-    def create_dispatch_preference(self, scope: Dict[str, str], content: str, *, evidence: str = "", state: str = "active",
+    def create_dispatch_preference(self, scope: Dict[str, str], content: str, *, default_agent: str = "",
+                                   evidence: str = "", state: str = "active",
                                    source: str = "user", enabled: bool = True) -> Dict[str, Any]:
         with STATE_LOCK:
             rows = self._db.load_dispatch_preferences()
             preference_id = uuid.uuid4().hex
             record = {"id": preference_id, "revision": 1, "state": state, "scope": dict(scope), "content": content,
-                      "evidence": evidence, "enabled": enabled, "use_count": 0, "source": source,
-                      "created_at": self._now(), "handled_at": ""}
+                      "default_agent": default_agent, "evidence": evidence, "enabled": enabled, "use_count": 0,
+                      "source": source, "created_at": self._now(), "handled_at": ""}
             rows[preference_id] = record
             self._apply(None, None, None, (), lambda changes: [], assign_revisions=False, dispatch_preferences=rows)
         return _preference_view(record)
 
     def update_dispatch_preference(self, preference_id: str, expected_revision: Any, **fields: Any) -> Dict[str, Any]:
-        """改范围、内容、依据、启用，或变更状态（接受建议 = suggested -> active，拒绝 = dismissed）。"""
+        """改范围、内容、默认交给、依据、启用，或变更状态（接受建议 = suggested -> active，拒绝 = dismissed）。"""
         with STATE_LOCK:
             rows = self._db.load_dispatch_preferences()
             target = rows.get(preference_id) if isinstance(rows.get(preference_id), dict) else None
             _expect("dispatch_preference", preference_id, expected_revision, target, _preference_view)
-            for key in ("scope", "content", "evidence", "enabled", "state"):
+            for key in ("scope", "content", "default_agent", "evidence", "enabled", "state"):
                 if key in fields:
                     target[key] = fields[key]
             if fields.get("state") in ("active", "dismissed"):

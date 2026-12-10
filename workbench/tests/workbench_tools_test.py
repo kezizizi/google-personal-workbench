@@ -36,7 +36,7 @@ import workbench_tools as tools  # noqa: E402
 from split_patch import patch_server  # noqa: E402
 
 WORKBENCH = Path(__file__).resolve().parents[1]
-DISPATCH_TOOLS = {"read_card", "read_schedule", "read_memory", "update_steps", "append_progress", "report_blocker",
+DISPATCH_TOOLS = {"read_card", "read_schedule", "update_steps", "append_progress", "report_blocker",
                   "register_artifact", "ask_user", "end_dispatch", "propose_schedule"}
 
 
@@ -117,7 +117,8 @@ class ToolSurfaceTests(unittest.TestCase):
         import assistant_chat  # noqa: F401  注册内置助手工具
 
         assistant = {tool.name for tool in tools.tools_for({tools.SCOPE_ASSISTANT})}
-        self.assertTrue({"list_cards", "get_card_detail", "update_card", "read_memory", "read_schedule"} <= assistant)
+        self.assertTrue({"list_cards", "get_card_detail", "update_card", "read_schedule"} <= assistant)
+        self.assertNotIn("read_memory", assistant)
         self.assertFalse(assistant & {"update_steps", "end_dispatch", "ask_user"})
         self.assertFalse({tool.name for tool in tools.tools_for(tools.DISPATCH_SCOPES)} - DISPATCH_TOOLS
                          - {"list_cards"} - assistant)
@@ -190,14 +191,12 @@ class ToolSurfaceTests(unittest.TestCase):
                 "schedule": self.call(port, "propose_schedule", summary="评审会", kind="event",
                                       start_at="2026-12-20T10:00"),
                 "schedule_bad_kind": self.call(port, "propose_schedule", summary="x", kind="card"),
-                "memory": self.call(port, "read_memory"),
                 "calendar": self.call(port, "read_schedule", days=7),
             }
             self.assertTrue(all(not failed for key, (failed, _) in outputs.items() if key != "schedule_bad_kind"),
                             outputs)
             self.assertTrue(outputs["schedule_bad_kind"][0])
             self.assertEqual(outputs["calendar"][1]["items"], [])
-            self.assertIn("memory", outputs["memory"][1])
         summaries = sorted(row["summary"] for row in self.store.list_verifications())
         self.assertEqual(len(summaries), 4)
         attachments = [row["changes"].get("attachments") for row in self.store.list_verifications()]
@@ -291,7 +290,7 @@ class ToolSurfaceTests(unittest.TestCase):
 
                 request = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/tools/call", method="POST",
-                    data=json.dumps(body or {"name": "read_memory", "arguments": {}}).encode(),
+                    data=json.dumps(body or {"name": "read_schedule", "arguments": {}}).encode(),
                     headers={"Content-Type": "application/json", **headers})
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
                 try:
@@ -310,7 +309,7 @@ class ToolSurfaceTests(unittest.TestCase):
 
     def test_rejected_post_with_unread_body_still_gets_its_status(self):
         # 回归 #74：拒绝路径先回应、没读请求体就关连接，Windows 上客户端会收到连接中止而非状态码。
-        big = {"name": "read_memory", "arguments": {"pad": "x" * 400_000}}
+        big = {"name": "read_schedule", "arguments": {"pad": "x" * 400_000}}
         with self.service() as port:
             for _ in range(40):
                 for headers, want in (({"Origin": "http://evil.example", "Authorization": f"Bearer {self.token}"}, 403),

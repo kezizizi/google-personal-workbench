@@ -49,12 +49,14 @@ class Batch1Tests(unittest.TestCase):
         self.assertNotIn("Kimi", onboarding.AGENT_COMMANDS)
         # Settings/onboarding read the same four; removed assistant CLIs no longer appear.
         self.assertEqual(dict(onboarding.SELECTABLE_ASSISTANTS),
-                         {"Codex CLI": "Codex", "Claude": "Claude",
+                         {"Codex": "Codex", "Claude": "Claude",
                           "Antigravity": "Antigravity", "DeepSeek": "DeepSeek"})
         for removed in ("Gemini CLI", "Cursor", "Claude Code", "Windsurf", "Trae", "OpenCode", "Cline/Roo"):
             self.assertNotIn(removed, onboarding.AI)
         self.assertEqual(set(onboarding.PRESET.values()),
-                         {"Codex CLI", "Claude", "Antigravity", "DeepSeek"})
+                         {"Codex", "Claude", "Antigravity", "DeepSeek"})
+        self.assertEqual(onboarding.normalize_assistant_keys(["Codex CLI", "Claude Code", "codex"]),
+                         ["Codex", "Claude"])
         catalog = {entry["name"]: entry for entry in agent_catalog.catalog_for_client()}
 
     def test_prompt_clean_and_portable_online_uses_main_model(self):
@@ -172,7 +174,7 @@ class Batch1Tests(unittest.TestCase):
             routing.write_text(json.dumps({"_roles": {"mixed": "混合规则", "ignored": "无关规则",
                                                      "single": "单助手规则", "disabled": "禁用规则"},
                                            "_disabled_tasks": ["disabled"],
-                                           "mixed": {"agents": ["Claude", "Codex"], "instruction": "MIXED_SENTINEL"},
+                                           "mixed": {"agents": ["Codex", "Claude"], "instruction": "MIXED_SENTINEL"},
                                            "single": {"agent": "Claude", "instruction": "CLAUDE_SENTINEL"},
                                            "ignored": {"agent": "Cursor", "instruction": "CURSOR_SENTINEL"},
                                            "disabled": {"agent": "Codex", "instruction": "DISABLED_SENTINEL"}}),

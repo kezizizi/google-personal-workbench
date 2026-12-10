@@ -58,9 +58,35 @@ class Management(unittest.TestCase):
         self.store.delete_dispatch_preference(row["id"], edited["revision"])
         self.assertEqual(self.store.list_dispatch_preferences(), [])
 
+    def test_create_task_type_and_default_agent_rules(self):
+        only_agent = prefs.create(self.store, {
+            "scope": {"kind": "task_type", "value": "工程实现"},
+            "default_agent": "Codex CLI",
+            "content": "",
+        })
+        self.assertEqual(only_agent["scope"], {"kind": "task_type", "value": "工程实现"})
+        self.assertEqual(only_agent["default_agent"], "Codex")
+        self.assertEqual(only_agent["content"], "")
+        both = prefs.create(self.store, {
+            "scope": {"kind": "category", "value": "工作"},
+            "default_agent": "Claude",
+            "content": "先给提纲再动手",
+        })
+        self.assertEqual(both["default_agent"], "Claude")
+        self.assertEqual(both["content"], "先给提纲再动手")
+        updated = prefs.update(self.store, only_agent["id"], only_agent["revision"],
+                               {"default_agent": "", "content": "补充文字偏好"})
+        self.assertEqual(updated["default_agent"], "")
+        self.assertEqual(updated["content"], "补充文字偏好")
+
     def test_rejects_bad_input(self):
-        for body in ({"scope": GLOBAL, "content": "  "}, {"scope": {"kind": "agent", "value": ""}, "content": "x"},
-                     {"scope": {"kind": "other", "value": "a"}, "content": "x"}, {"scope": GLOBAL, "content": "字" * 301}):
+        for body in ({"scope": GLOBAL, "content": "  "},
+                     {"scope": GLOBAL, "content": "", "default_agent": ""},
+                     {"scope": GLOBAL, "content": "", "default_agent": "UnknownAgent"},
+                     {"scope": {"kind": "agent", "value": ""}, "content": "x"},
+                     {"scope": {"kind": "task_type", "value": ""}, "default_agent": "Codex"},
+                     {"scope": {"kind": "other", "value": "a"}, "content": "x"},
+                     {"scope": GLOBAL, "content": "字" * 301}):
             with self.assertRaises(InvalidInput):
                 prefs.create(self.store, body)
 
@@ -97,8 +123,18 @@ class Rendering(unittest.TestCase):
         self.store.create_dispatch_preference(GLOBAL, "已拒绝H", state="dismissed")
 
     def test_only_matching_enabled_active_preferences(self):
+        prefs.create(self.store, {"scope": {"kind": "task_type", "value": "工程实现"}, "default_agent": "Codex", "content": ""})
         got = [row["content"] for row in prefs.matching(self.store, "工作", ["Codex"])]
         self.assertEqual(sorted(got), ["全局偏好A", "助手偏好D", "工作分类偏好B"])
+
+    def test_default_agents_priority_category_then_task_type_then_global(self):
+        prefs.create(self.store, {"scope": GLOBAL, "default_agent": "DeepSeek", "content": ""})
+        prefs.create(self.store, {"scope": {"kind": "task_type", "value": "工程实现"}, "default_agent": "Codex", "content": ""})
+        prefs.create(self.store, {"scope": {"kind": "category", "value": "工作"}, "default_agent": "Claude", "content": ""})
+        self.assertEqual(prefs.default_agents(self.store, category="工作", task_type="工程实现", available_agents=["Codex", "Claude", "DeepSeek"]), ["Claude"])
+        self.assertEqual(prefs.default_agents(self.store, category="生活", task_type="工程实现", available_agents=["Codex", "Claude", "DeepSeek"]), ["Codex"])
+        self.assertEqual(prefs.default_agents(self.store, category="生活", task_type="文案与统筹", available_agents=["Codex", "Claude", "DeepSeek"]), ["DeepSeek"])
+        self.assertEqual(prefs.default_agents(self.store, category="工作", task_type="工程实现", available_agents=["Codex", "DeepSeek"]), ["Codex"])
 
     def test_accepted_preference_appears_in_next_prompt(self):
         rows = prefs.matching(self.store, "工作", ["Codex"])
@@ -121,20 +157,41 @@ class Rendering(unittest.TestCase):
 
 
 class Migration(unittest.TestCase):
-    def test_routing_rows_become_per_assistant_preferences_once(self):
+    def test_routing_rows_become_task_type_preferences_with_backup_and_idempotency(self):
+        import config
+        import onboarding
+
         with temp_directory() as root:
-            store = make_store(root)
+            root_path = Path(root)
+            cfg_dir = root_path / "config"
+            backups_dir = root_path / "backups"
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            routing_file = cfg_dir / "agent_routing.json"
+            routing_file.write_text(json.dumps({
+                "code": {"agents": ["Codex CLI"], "instruction": "先读代码"},
+                "writing": {"agents": ["Claude"], "instruction": ""},
+                "doc": {"agents": []},
+                "off": {"agents": ["Claude"]},
+                "_disabled_tasks": ["off"],
+            }, ensure_ascii=False), encoding="utf-8")
+            store = make_store(root_path)
             self.addCleanup(store.close)
-            matrix = {"code": {"agents": ["Codex"], "instruction": "先读代码"}, "doc": {"agents": []},
-                      "off": {"agents": ["Claude"]}, "_disabled_tasks": ["off"]}
-            names = {"code": "工程实现", "doc": "文档", "off": "已隐藏"}
-            self.assertEqual(prefs.migrate_routing(store, matrix, names), 1)
-            self.assertEqual(prefs.migrate_routing(store, matrix, names), 0)
-            row = store.list_dispatch_preferences()[0]
-            self.assertEqual((row["scope"], row["source"]), ({"kind": "agent", "value": "Codex"}, "migrated"))
-            self.assertIn("工程实现", row["content"])
-            self.assertIn("Codex", row["content"])
-            self.assertIn("先读代码", row["content"])
+            with patch.object(onboarding, "ROUTING", routing_file), \
+                    patch.object(onboarding, "SETTINGS", cfg_dir / "missing.json"), \
+                    patch.object(config, "BACKUPS_DIR", backups_dir):
+                prefs.ensure_migrated(store)
+                prefs.ensure_migrated(store)
+            rows = store.list_dispatch_preferences()
+            self.assertEqual(len(rows), 2)
+            by_type = {row["scope"]["value"]: row for row in rows}
+            self.assertEqual(by_type["工程实现"]["scope"], {"kind": "task_type", "value": "工程实现"})
+            self.assertEqual(by_type["工程实现"]["default_agent"], "Codex")
+            self.assertEqual(by_type["工程实现"]["content"], "先读代码")
+            self.assertEqual(by_type["工程实现"]["source"], "migrated")
+            self.assertEqual(by_type["文案与统筹"]["default_agent"], "Claude")
+            self.assertEqual(by_type["文案与统筹"]["content"], "")
+            backup_files = list(backups_dir.glob("legacy-settings-*/agent_routing.json"))
+            self.assertEqual(len(backup_files), 1)
 
 
 class Reminder(unittest.TestCase):

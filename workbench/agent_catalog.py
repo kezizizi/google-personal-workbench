@@ -27,7 +27,7 @@ AGENT_CATALOG: List[Dict[str, Any]] = [
         "id": "codex",
         "name": "Codex",
         "order": 1,
-        "settings_key": "Codex CLI",
+        "settings_key": "Codex",
         "aliases": ["Codex CLI", "codex"],
         "kind": "local_cli",
         "default_public": True,
@@ -128,7 +128,7 @@ AGENT_CAPABILITY_BRIEF: Dict[str, str] = {
 }
 
 # Onboarding / settings layer keys & aliases
-SETTINGS_KEY_ALIASES: Dict[str, str] = {"Claude Code": "Claude"}
+SETTINGS_KEY_ALIASES: Dict[str, str] = {"Claude Code": "Claude", "Codex CLI": "Codex"}
 PUBLIC_ASSISTANTS: List[str] = [
     item["settings_key"] for item in AGENT_CATALOG if item.get("default_public") and item.get("settings_key")
 ]

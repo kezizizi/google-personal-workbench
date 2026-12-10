@@ -109,7 +109,7 @@ def check(browser, url, shots):
     # 2. 修改后应用日程提议；拒绝记忆提议
     ask("下周三下午三点组会，每周重复")
     schedule = palette.get_by_role("region", name=re.compile("^提议：新建日程「组会」"))
-    memory = palette.get_by_role("region", name=re.compile("^提议：记住：组会都排在周三下午"))
+    memory = palette.get_by_role("region", name=re.compile("^提议：提议写入全局派单偏好：组会都排在周三下午"))
     expect(schedule).to_be_visible()
     expect(memory).to_be_visible()
     assert api("api/store/calendar-entries")["items"] == []

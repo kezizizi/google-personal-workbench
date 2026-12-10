@@ -109,7 +109,7 @@ class ConnectionsTests(unittest.TestCase):
             result = connections.perform(agent, "install")
             self.assertTrue(result["handshake"]["ok"], (agent, result["handshake"]))
             self.assertEqual(self.row(agent)["state"], "current", agent)
-            self.assertEqual(self.row(agent)["handshake"]["tool_count"], 10)
+            self.assertEqual(self.row(agent)["handshake"]["tool_count"], 9)
         for agent in self.paths:
             self.assertEqual(self.row(agent)["token"]["state"], "active")
 
