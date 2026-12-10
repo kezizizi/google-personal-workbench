@@ -29,7 +29,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from config import LOGGER
+from config import FIXTURE_MODE, LOGGER
 from storage import atomic_write_json, load_json
 import workbench_runtime
 
@@ -259,6 +259,8 @@ class EndpointProfiles:
             reader = _READERS.get((platform or {}).get("balance", "")) if platform else None
             if reader is None:
                 reading = _Reading(False, error="该平台未接入余额查询")
+            elif FIXTURE_MODE:
+                reading = _Reading(True, [{"label": "账户余额（合成）", "amount": 42.5, "unit": "CNY"}])
             else:
                 try:
                     key = self._key(profile)

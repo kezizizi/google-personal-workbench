@@ -28,7 +28,7 @@ from config import (
     normalize_schedule_time,
     owner_name,
 )
-from config import TEST_MODE
+from config import FIXTURE_MODE, TEST_MODE
 from storage import normalize_name
 from evidence_lines import (  # noqa: F401  (re-exported: tests and callers import them from here)
     _evidence_key, merge_source_lines, resolve_evidence_index, resolve_evidence_line, resolve_source_lines,
@@ -323,15 +323,20 @@ def call_llm_with_meta(
     if tools:
         options["tools"] = tools
     try:
-        from model_sources import selected, subscription_reply
-        from onboarding import settings
-        source = selected(settings()) if source is None else source
-        if source == "api":
-            ok, output, label = _route_llm(prompt_text, timeout, prefer_model, target,
-                                          single_attempt=single_attempt, **options)
+        if _use_fixture_model():
+            from fixture_data import fixture_model_reply
+            target["provider"] = "fixture-mock"
+            ok, output, label = fixture_model_reply(prompt_text, messages=messages)
         else:
-            target["provider"] = source
-            ok, output, label = subscription_reply(source, prompt_text, timeout, messages=messages, callback=callback)
+            from model_sources import selected, subscription_reply
+            from onboarding import settings
+            source = selected(settings()) if source is None else source
+            if source == "api":
+                ok, output, label = _route_llm(prompt_text, timeout, prefer_model, target,
+                                              single_attempt=single_attempt, **options)
+            else:
+                target["provider"] = source
+                ok, output, label = subscription_reply(source, prompt_text, timeout, messages=messages, callback=callback)
     except (OSError, ValueError):
         ok, output, label = False, "无法读取模型配置或凭据，请检查设置", ""
     checkpoint()
@@ -347,6 +352,10 @@ def call_llm_with_meta(
 
 _SCRIPT_LOCK = threading.Lock()
 _SCRIPT: Dict[str, Any] = {"path": "", "replies": []}
+
+
+def _use_fixture_model() -> bool:
+    return FIXTURE_MODE and TEST_MODE and not os.environ.get("WORKBENCH_FAKE_MODEL_SCRIPT")
 
 
 def _scripted_reply():
@@ -792,6 +801,14 @@ ANALYSIS_SUBSCRIPTION_SECONDS = 3600     # 订阅助手不能流式读取，沿�
 def call_analysis_model(prompt, *, idle_seconds=None, cancel=None, on_stage=None):
     """一次整批请求：返回（回答正文, 模型名），失败抛出带原因的 AnalysisFailure。"""
     idle_seconds = ANALYSIS_IDLE_SECONDS if idle_seconds is None else idle_seconds
+    if cancel is not None and cancel.is_set():
+        raise AnalysisFailure(analysis_stream.CANCELLED)
+    if _use_fixture_model():
+        from fixture_data import fixture_model_reply
+        if on_stage:
+            on_stage("writing")
+        _, text, label = fixture_model_reply(prompt, analysis=True)
+        return text, label
     from model_sources import SUBSCRIPTIONS, selected, subscription_reply
     from onboarding import settings
     source = selected(settings())
