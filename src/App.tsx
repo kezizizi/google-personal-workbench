@@ -32,6 +32,7 @@ import "@/components/NextShell";
 import "@/components/NextBoard";
 import "@/components/NextDispatchDesk";
 import "@/components/NextCardPage";
+import "@/components/NextSettings";
 import "@/components/NextCalendar";
 import { NextButton } from "@/components/next-ui";
 import { Button, Input, Select, Tooltip, useToast } from "@/components/ui";

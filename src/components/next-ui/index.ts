@@ -13,3 +13,4 @@ export { NextTimePicker, type NextTimePickerProps } from "./NextTimePicker";
 export { placePopoverFallback, isPopoverOpen } from "./popover";
 export { NextCheckbox, type NextCheckboxProps } from "./NextCheckbox";
 export { NextPopover, type NextPopoverProps } from "./NextPopover";
+export { NextNotice, type NextNoticeProps } from "./NextNotice";

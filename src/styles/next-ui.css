@@ -931,3 +931,43 @@ dialog.next-modal-dialog.next-modal-dialog-wide {
   gap: 4px;
   align-content: start;
 }
+
+/* === 提示条（NextNotice） === */
+.next-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-subtle);
+  background-color: var(--next-bg-surface-soft);
+  color: var(--next-text-secondary);
+  font-size: var(--next-text-base);
+  line-height: var(--next-leading-base);
+}
+
+.next-notice-text {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+
+.next-notice.is-success {
+  background-color: var(--next-status-done-bg);
+  border-color: transparent;
+  color: var(--next-status-done-text);
+}
+
+.next-notice.is-danger {
+  background-color: var(--next-danger-bg);
+  border-color: transparent;
+  color: var(--next-danger-text);
+}
+
+.next-notice.is-attention {
+  background-color: var(--next-lilac-soft);
+  border-color: transparent;
+  color: var(--next-lilac-text);
+}
