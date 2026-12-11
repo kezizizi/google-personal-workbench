@@ -17,13 +17,19 @@ test("parseTimeInput accepts common typed forms", () => {
   assert.equal(parseTimeInput("14:30"), "14:30");
   assert.equal(parseTimeInput("14：30"), "14:30");
   assert.equal(parseTimeInput("  8.15 "), "08:15");
-  assert.equal(parseTimeInput("24:00"), "24:00");
+  assert.equal(parseTimeInput("23:59"), "23:59");
 });
 
 test("parseTimeInput rejects invalid values", () => {
-  for (const bad of ["", "abc", "25:00", "12:60", "24:30", "1:2:3", "-1:00"]) {
+  for (const bad of ["", "abc", "24:00", "25:00", "12:60", "24:30", "1:2:3", "-1:00"]) {
     assert.equal(parseTimeInput(bad), undefined, bad);
   }
+});
+
+test("a parsed time never reaches 24:00, so stepping and offsets never move earlier", () => {
+  assert.equal(stepTime("23:59", 1), "23:59");
+  assert.equal(addMinutesToTime("23:45", 30), "23:59");
+  assert.equal(addMinutesToTime("23:59", 30), "23:59");
 });
 
 test("formatMinutes and step size", () => {

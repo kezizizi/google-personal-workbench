@@ -62,7 +62,7 @@ export default {
       rules: {
         "selector-disallowed-list": [
           [
-            "/(^|[\s>+~,(])(dialog)?\.next-(btn|switch|tab|tabs-bar|seg|menu|popover|toast|disclosure|reason|field-select|pill-select|time|dialog-(header|title|body)|modal-dialog|empty-(card|text|inline|panel|title|desc))(-|\b)/",
+            /\.next-(btn|switch|tab|tabs-bar|seg|menu|popover|toast|disclosure|reason|field-select|pill-select|time|dialog-(header|title|body)|modal-dialog|empty-(card|text|inline|panel|title|desc))(-|\b)/,
           ],
           {
             message:

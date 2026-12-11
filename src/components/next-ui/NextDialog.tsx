@@ -19,6 +19,7 @@ export interface NextDialogProps extends Omit<DialogHTMLAttributes<HTMLDialogEle
  */
 export function NextDialog({ open = true, title, onClose, wide, className, children, ...props }: NextDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const programmaticCloseRef = useRef(false);
   const openerRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const onCloseRef = useRef(onClose);
@@ -31,6 +32,7 @@ export function NextDialog({ open = true, title, onClose, wide, className, child
       openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       el.showModal();
     } else if (!open && el.open) {
+      programmaticCloseRef.current = true;
       el.close();
     }
   }, [open]);
@@ -46,6 +48,11 @@ export function NextDialog({ open = true, title, onClose, wide, className, child
       const active = document.activeElement;
       const focusLost = !active || active === document.body || el.contains(active);
       if (opener?.isConnected && focusLost) opener.focus({ preventScroll: true });
+      // 父组件把 open 设为 false 引起的关闭不再回调 onClose；只在用户关闭（Esc、X）时回调。
+      if (programmaticCloseRef.current) {
+        programmaticCloseRef.current = false;
+        return;
+      }
       onCloseRef.current();
     };
     el.addEventListener("close", handleClose);

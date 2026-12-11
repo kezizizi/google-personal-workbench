@@ -27,7 +27,7 @@ import {
 import type { Project } from "@/lib/model";
 import { matchAssistantIcon } from "./NextBoardStatus";
 import { Notice, useAction } from "./shared";
-import { NextButton, NextDisclosure } from "./next-ui";
+import { NextButton, NextDisabledReason, NextDisclosure } from "./next-ui";
 
 const fileActions: Record<string, string> = {
   write: "新建/覆盖",
@@ -486,13 +486,13 @@ export function NextRunTimeline({
             </NextButton>
           )}
           {action.busy && (
-            <span id={busyReasonId} className="next-dispatch-disabled-reason">
+            <NextDisabledReason id={busyReasonId}>
               {pendingAction === "interrupt"
                 ? "正在中断…"
                 : pendingAction === "resume"
                   ? "正在恢复…"
                   : "正在发送…"}
-            </span>
+            </NextDisabledReason>
           )}
         </div>
       </header>
@@ -593,9 +593,9 @@ export function NextRunTimeline({
         />
         <div className="next-dispatch-composer-footer">
           {sendDisabled && (
-            <span id={sendReasonId} className="next-dispatch-disabled-reason">
+            <NextDisabledReason id={sendReasonId}>
               {sendReason}
-            </span>
+            </NextDisabledReason>
           )}
           <NextButton
             type="submit"

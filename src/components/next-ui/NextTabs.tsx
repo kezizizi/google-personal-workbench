@@ -1,4 +1,4 @@
-import { useRef, type HTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, type HTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 export interface NextTabItem {
@@ -16,9 +16,19 @@ export interface NextTabsProps extends Omit<HTMLAttributes<HTMLDivElement>, "onC
   "aria-label": string;
 }
 
+// 键盘切换后要聚焦的标签 id。页面可能在两处渲染同一标签栏（切换后原标签栏被卸载），
+// 所以用模块级变量跨实例传递，由当前挂载的标签栏在提交后聚焦。
+let pendingFocusId: string | null = null;
+
 /** 标签页（role="tablist"）：选中态按 DESIGN.md §2.2；左右方向键、Home/End 切换。 */
 export function NextTabs({ tabs, value, onValueChange, className, ...props }: NextTabsProps) {
   const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (pendingFocusId !== value) return;
+    pendingFocusId = null;
+    listRef.current?.querySelector<HTMLButtonElement>(`[data-tab-id="${CSS.escape(value)}"]`)?.focus();
+  });
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -32,8 +42,8 @@ export function NextTabs({ tabs, value, onValueChange, className, ...props }: Ne
     else if (event.key === "ArrowRight") next = (current + 1) % enabled.length;
     else next = (current - 1 + enabled.length) % enabled.length;
     const target = enabled[next];
+    pendingFocusId = target.id;
     onValueChange(target.id);
-    listRef.current?.querySelector<HTMLButtonElement>(`[data-tab-id="${CSS.escape(target.id)}"]`)?.focus();
   }
 
   return (

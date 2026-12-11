@@ -32,7 +32,7 @@ export function parseTimeInput(raw: string): string | undefined {
   } else {
     return undefined;
   }
-  if (minutes > 59 || hours > 24 || (hours === 24 && minutes !== 0)) return undefined;
+  if (minutes > 59 || hours > 23) return undefined;
   return formatMinutes(hours * 60 + minutes);
 }
 
@@ -48,7 +48,9 @@ export function stepTime(value: string, direction: 1 | -1): string {
   const slot = direction === 1
     ? (Math.floor(current / TIME_STEP_MINUTES) + 1) * TIME_STEP_MINUTES
     : (Math.ceil(current / TIME_STEP_MINUTES) - 1) * TIME_STEP_MINUTES;
-  return formatMinutes(Math.max(0, Math.min(DAY_MINUTES - TIME_STEP_MINUTES, slot)));
+  const bounded = Math.max(0, Math.min(DAY_MINUTES - TIME_STEP_MINUTES, slot));
+  // 上调永不变早、下调永不变晚（例如 23:59 上调保持 23:59）。
+  return formatMinutes(direction === 1 ? Math.max(current, bounded) : Math.min(current, bounded));
 }
 
 /** 在当前时间上加分钟数（「+30 分钟」「+1 小时」），不跨天；当前时间无效返回 undefined。 */

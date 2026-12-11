@@ -25,7 +25,18 @@ export function NextCatalog() {
   const [seg, setSeg] = useState("local");
   const [time, setTime] = useState("09:00");
   const [picked, setPicked] = useState("");
+  const [timeChanges, setTimeChanges] = useState(0);
   const { toast, show, dismiss } = useNextToast();
+
+  // 标签栏在两处渲染（与行动卡页一致）：切换后原标签栏被卸载，用来验证键盘切换后焦点仍在选中标签上。
+  const TABS = (
+            <NextTabs
+              aria-label="示例页签"
+              value={tab}
+              onValueChange={setTab}
+              tabs={[{ id: "one", label: "行动图" }, { id: "two", label: "派单" }]}
+            />
+  );
 
   return (
     <div className="ui-shell-next">
@@ -70,12 +81,7 @@ export function NextCatalog() {
           <div className="next-catalog-row">
             <NextSwitch aria-label="示例开关" checked={on} onCheckedChange={setOn} />
             <NextSegmented aria-label="运行方式" value={seg} onValueChange={setSeg} options={[{ value: "local", label: "本机运行" }, { value: "orca", label: "交给 Orca" }]} />
-            <NextTabs
-              aria-label="示例页签"
-              value={tab}
-              onValueChange={setTab}
-              tabs={[{ id: "one", label: "行动图" }, { id: "two", label: "派单" }]}
-            />
+            {tab === "one" ? <div>{TABS}</div> : <span><span className="next-empty-inline">第二页</span>{TABS}</span>}
           </div>
         </section>
 
@@ -107,7 +113,8 @@ export function NextCatalog() {
 
         <section className="next-catalog-section" aria-label="时间选择器">
           <h2 className="next-dialog-title">时间选择器</h2>
-          <NextTimePicker label="开始时间" value={time} onChange={setTime} offsets />
+          <NextTimePicker label="开始时间" value={time} onChange={(next) => { setTime(next); setTimeChanges((n) => n + 1); }} offsets />
+          <p data-testid="time-changes">变更次数：{timeChanges}</p>
           <p data-testid="time-value">当前值：{time || "未设置"}</p>
           <NextTimePicker label="结束时间" value={picked} onChange={setPicked} offsets />
           <p data-testid="time-value-2">当前值：{picked || "未设置"}</p>

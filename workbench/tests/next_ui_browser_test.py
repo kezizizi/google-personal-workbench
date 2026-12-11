@@ -143,9 +143,26 @@ def run_suite():
             listbox = page.get_by_role("listbox", name="开始时间档位")
             expect(listbox).to_be_visible()
             expect(listbox.get_by_role("option")).to_have_count(96)
+            expect(page.get_by_role("button", name="开始时间：选择 15 分钟档位")).to_have_attribute("aria-expanded", "true")
+            expect(start).to_have_attribute("aria-expanded", "true")
+            changes_before = int(page.get_by_test_id("time-changes").inner_text().split("：")[1])
+            start.fill("10:10")  # draft is dirty when the list option is clicked
+            page.keyboard.press("Tab")  # (blur is ignored while the list is open)
             listbox.get_by_role("option", name="08:45").click()
             expect(start).to_have_value("08:45")
             expect(listbox).to_be_hidden()
+            expect(start).to_have_attribute("aria-expanded", "false")
+            changes_after = int(page.get_by_test_id("time-changes").inner_text().split("：")[1])
+            assert changes_after == changes_before + 1, f"onChange fired {changes_after - changes_before} times for one pick"
+            # Arrow keys move between list options; Esc closes and returns to the input.
+            page.get_by_role("button", name="开始时间：选择 15 分钟档位").click()
+            expect(listbox.get_by_role("option", name="08:45")).to_be_focused()  # opens on the selected slot
+            page.keyboard.press("ArrowDown")
+            expect(listbox.get_by_role("option", name="09:00")).to_be_focused()
+            page.keyboard.press("Escape")
+            expect(listbox).to_be_hidden()
+            expect(start).to_be_focused()
+            expect(start).to_have_value("08:45")
             # Empty second picker: offsets disabled with a reason.
             end_offsets = page.get_by_role("group", name="结束时间偏移")
             expect(end_offsets.get_by_role("button", name="+1 小时")).to_be_disabled()
@@ -164,8 +181,10 @@ def run_suite():
             first, second = tabs.get_by_role("tab", name="行动图"), tabs.get_by_role("tab", name="派单")
             first.focus()
             page.keyboard.press("ArrowRight")
-            expect(second).to_have_attribute("aria-selected", "true")
-            expect(second).to_be_focused()
+            expect(page.get_by_role("tab", name="派单")).to_have_attribute("aria-selected", "true")
+            expect(page.get_by_role("tab", name="派单")).to_be_focused()  # tab bar is re-mounted; focus must follow
+            page.keyboard.press("ArrowLeft")
+            expect(page.get_by_role("tab", name="行动图")).to_be_focused()
             switch = page.get_by_role("switch", name="示例开关")
             switch.click()
             expect(switch).to_have_attribute("aria-checked", "true")
@@ -176,6 +195,15 @@ def run_suite():
             # Disclosure shows its count.
             summary = page.locator("summary", has_text="进展记录")
             expect(summary).to_contain_text("（2 条）")
+
+            # Programmatic close (parent sets open=false) must not call onClose again: the catalog dialog
+            # button closes through state, and reopening still works.
+            opener.click()
+            page.get_by_role("dialog", name="示例弹窗").get_by_role("button", name="确定").click()
+            expect(page.get_by_role("dialog", name="示例弹窗")).to_be_hidden()
+            opener.click()
+            expect(page.get_by_role("dialog", name="示例弹窗")).to_be_visible()
+            page.keyboard.press("Escape")
 
             page.wait_for_timeout(3600)  # let the toast expire before axe
             _run_axe(page, "next-ui catalog")
