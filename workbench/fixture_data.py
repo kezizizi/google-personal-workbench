@@ -710,6 +710,8 @@ def seed_fixture_data(data_dir: Path, *, today: Optional[dt.date] = None) -> Dic
     _seed_configs(data_dir, anchor)
     attachment = _seed_wechat_and_attachments(data_dir, anchor)
     summary = _seed_store(data_dir, anchor, attachment)
+    _seed_inbox_settings_extras(data_dir, anchor)
+    _seed_wechat_archives(data_dir, anchor)
     atomic_write_json(data_dir / FIXTURE_MARKER, {
         "fixture": True,
         "today": anchor.isoformat(),
@@ -736,3 +738,138 @@ def snapshot_fixture_summary(data_dir: Path) -> Dict[str, Any]:
     finally:
         store.close()
         forget_default_store()
+
+
+# ---------------------------------------------------------------------------
+# 收件箱 / 设置页巡检（#131）补充的合成数据：只写文件，不动 Store，计数不变。
+# ---------------------------------------------------------------------------
+
+def _epoch(day: dt.date, hour: int, minute: int = 0, second: int = 0) -> float:
+    return dt.datetime(day.year, day.month, day.day, hour, minute, second).timestamp()
+
+
+def _fixture_run_record(run_id: str, started: float, elapsed: float, state: str, stages: list,
+                        *, outcomes: Optional[Dict[str, Any]] = None, error_detail: str = "") -> Dict[str, Any]:
+    rows = []
+    cursor = started
+    for name, result, progress, extra in stages:
+        rows.append({"stage": name, "state": result, "started_at": cursor, "progress": progress, **extra})
+        cursor += max(1.0, elapsed / max(1, len(stages)))
+    record: Dict[str, Any] = {
+        "run_id": run_id, "trigger": "manual", "state": state, "pid": 0, "process_start": None,
+        "started_at": started, "last_progress_at": started + elapsed, "finished_at": started + elapsed,
+        "stages": rows, "artifact_paths": [], "events": [
+            {"run_id": run_id, "kind": "collection_started", "at": dt.datetime.fromtimestamp(
+                started, dt.timezone.utc).isoformat(timespec="milliseconds"), "trigger": "manual"},
+        ],
+    }
+    if outcomes:
+        record["outcomes"] = outcomes
+    if error_detail:
+        record["error_code"] = "history_failed"
+        record["error_detail"] = error_detail
+    return record
+
+
+def _seed_inbox_settings_extras(data_dir: Path, today: dt.date) -> None:
+    day = today.isoformat()
+    wechat_dir = data_dir / "02_inbox" / "wechat"
+    protected = wechat_dir / "_archive_only"
+    protected.mkdir(parents=True, exist_ok=True)
+
+    # 1. 新会话：两个待确认，一个已确认「采集并分析」并带着等待补分析的已保存消息。
+    atomic_write_json(protected / "pending_sessions.json", {
+        "wxid_d": {"username": "wxid_d", "chat": "合成读书交流群", "is_group": True},
+        "wxid_e": {"username": "wxid_e", "chat": "合成同学私聊", "is_group": False},
+        "wxid_c": {"username": "wxid_c", "chat": "合成运营周报群", "is_group": True},
+    })
+    cfg_path = data_dir / "config" / "wechat.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["session_rules"] = {**cfg.get("session_rules", {}), "wxid_c": "collect"}
+    atomic_write_json(cfg_path, cfg)
+    atomic_write_json(protected / f"{day}_0900_isolated_wxid_c.json", {
+        "window": {"start": f"{day} 08:00:00", "end": f"{day} 09:00:00"},
+        "result": {"chat": "wxid_c", "ok": True, "messages": [
+            f"[{day} 08:20] 王宁：本周运营周报请在周五前补充数据来源。",
+            f"[{day} 08:41] 周明：合成数据示例：下周起周报改为每周一早上发送。",
+            f"[{day} 08:55] 陈安：收到，我来整理模板。",
+        ]},
+    })
+    atomic_write_json(protected / "backfill_state.json", {
+        "requested": {"wxid_c": f"{day} 09:05:00"},
+        "marks": {},
+        "last": {"ok": False, "error": "模型暂时不可用（合成示例）", "at": f"{day} 09:10:00"},
+    })
+
+    # 2. 采集轮次：一次成功、一次失败；水位线指向最新一轮，使「撤销」可见。
+    ok_id, bad_id = "a1" * 16, "b2" * 16
+    ok_stages = [
+        ("prepare", "success", None, {}),
+        ("discover", "success", {"unit": "sessions", "completed": 3, "total": 3, "failed": 0}, {}),
+        ("history", "success", {"unit": "sessions", "completed": 3, "total": 3, "failed": 0}, {}),
+        ("archive", "success", None, {}),
+        ("attachments", "skipped", None, {"skip_reason": "附件采集未开启"}),
+        ("isolated", "success", None, {}),
+        ("binding", "skipped", None, {"skip_reason": "没有附件需要绑定"}),
+        ("watermark", "success", None, {}),
+        ("analysis", "success", {"unit": "batches", "completed": 1, "total": 1, "failed": 0}, {}),
+        ("brief", "success", None, {}),
+    ]
+    bad_stages = [
+        ("prepare", "success", None, {}),
+        ("discover", "success", {"unit": "sessions", "completed": 3, "total": 3, "failed": 0}, {}),
+        ("history", "failed", {"unit": "sessions", "completed": 1, "total": 3, "failed": 1},
+         {"error_code": "history_failed", "error_detail": "读取「合成项目协作群」历史消息超时（合成示例）"}),
+    ]
+    run_dir = data_dir / "runtime" / "wechat-collect"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(run_dir / f"{ok_id}.json", _fixture_run_record(
+        ok_id, _epoch(today, 9, 30), 42, "success", ok_stages,
+        outcomes={"messages": 3, "watermark_before": f"{day} 08:00:00", "watermark_after": f"{day} 09:30:00"}))
+    atomic_write_json(run_dir / f"{bad_id}.json", _fixture_run_record(
+        bad_id, _epoch(today, 7, 30), 18, "failed", bad_stages,
+        error_detail="读取「合成项目协作群」历史消息超时（合成示例）"))
+    atomic_write_json(wechat_dir / "_watermark.json", {
+        "last_end_time": f"{day} 09:30:00", "previous_end_time": f"{day} 08:00:00", "run_id": ok_id,
+    })
+
+    # 3. 旧记忆（派单偏好页顶部只读折叠区）。
+    atomic_write_text(data_dir / "config" / "memory.md",
+                      "# 旧记忆（合成示例）\n\n- 代码类任务先给变更摘要再贴测试结果。\n- 周报统一周五下午发送。\n")
+
+
+def _seed_wechat_archives(data_dir: Path, today: dt.date) -> None:
+    """近期归档：今天一份未分析，昨天一份已分析（含候选），带窗口与会话分布。"""
+    day = today.isoformat()
+    prev = (today - dt.timedelta(days=1)).isoformat()
+    wechat_dir = data_dir / "02_inbox" / "wechat"
+
+    def write(stamp: str, date: str, start: str, end: str, chats: list, body: str) -> Path:
+        total = sum(count for _, count in chats)
+        md = wechat_dir / f"{date}_{stamp}_wechat_raw.md"
+        atomic_write_text(
+            md,
+            f"# 微信消息归档（合成示例 {date}）\n\n"
+            f"- **实际窗口**：`{date} {start}` ~ `{date} {end}`（跨度 1.5 小时）\n"
+            f"- **消息总数**：{total} 条\n- **补扫触发**：否\n\n{body}",
+        )
+        atomic_write_json(md.with_suffix(".json"), {
+            "window": {"actual_start": f"{date} {start}", "end": f"{date} {end}", "window_hours": 1.5,
+                       "nominal_start": f"{date} {start}"},
+            "tiers": {"collect": [{"chat": name, "count": count} for name, count in chats]},
+        })
+        return md
+
+    write("0930", day, "08:00:00", "09:30:00", [("合成项目协作群", 2), ("合成资料备份群", 1)],
+          "## 合成项目协作群 (wxid_a)\n- [09:12] 周明：请明天下午前把季度路线图评审材料发到群里。\n"
+          "- [09:15] 林知行：收到，今天下午整理完。\n\n## 合成资料备份群 (wxid_b)\n- [09:20] 陈安：已上传本周参考文档归档。\n")
+    old = write("1800", prev, "16:30:00", "18:00:00", [("合成项目协作群", 3)],
+                "## 合成项目协作群 (wxid_a)\n- [16:40] 周明：周五前补齐接口契约测试用例。\n"
+                "- [17:05] 王宁：测试夹具说明我来补。\n- [17:50] 林知行：好的。\n")
+    atomic_write_json(old.with_name(old.stem + "_proposals.json"), {
+        "ok": True, "status": "done", "model_used": "合成假模型", "generated_at": f"{prev} 18:05:00",
+        "batches": {"total": 1, "succeeded": 1}, "input_chars": 4000, "analyzed_chars": 220, "archive_chars": 220,
+        "truncated": False, "excluded_sessions": [], "unresolved_off_model_rules": 0,
+        "proposals": [{"summary": "补齐接口契约测试用例", "kind": "task", "mode": "create", "category": "",
+                       "due_at": day, "start_at": "", "goal": "周五前完成"}],
+    })

@@ -207,6 +207,55 @@ def _verify_live_health(base_url: str) -> Dict[str, Any]:
     return payload
 
 
+
+def _deep_merge(base: Any, patch: Any) -> Any:
+    """Recursively merge `patch` into `base` (dicts merge, everything else is replaced)."""
+    if isinstance(base, dict) and isinstance(patch, dict):
+        merged = dict(base)
+        for key, value in patch.items():
+            merged[key] = _deep_merge(base.get(key), value) if key in base else value
+        return merged
+    return patch
+
+
+def _install_routes(page: Any, state: Dict[str, Any], blocked: List[Any]) -> None:
+    """Install per-state response stubs and (optionally) block un-stubbed writes.
+
+    `stubs`: [{"url": substring of path+query, "method": "GET" (default), "body_contains": substring of the
+    request body (optional), "json": body | "patch": partial body, "status": 200}]. `block_writes`: abort every un-stubbed non-GET /api request so a state can never mutate data.
+    """
+    stubs = state.get("stubs") or []
+    block_writes = bool(state.get("block_writes"))
+    if not stubs and not block_writes:
+        return
+
+    def handler(route: Any) -> None:
+        request = route.request
+        method = request.method.upper()
+        path = request.url.split("://", 1)[-1].split("/", 1)[-1]
+        path = "/" + path
+        for stub in stubs:
+            if stub["url"] not in path or stub.get("method", "GET").upper() != method:
+                continue
+            if stub.get("body_contains") and stub["body_contains"] not in (request.post_data or ""):
+                continue
+            if "json" in stub:
+                body = stub["json"]
+            else:
+                response = route.fetch()
+                body = _deep_merge(response.json(), stub.get("patch", {}))
+            route.fulfill(status=int(stub.get("status", 200)), content_type="application/json",
+                          body=json.dumps(body, ensure_ascii=False))
+            return
+        if block_writes and method != "GET":
+            blocked.append(request)
+            route.abort()
+            return
+        route.continue_()
+
+    page.route("**/api/**", handler)
+
+
 def _action_locator(page: Any, act: Dict[str, Any]) -> Any:
     target_name = act.get("name", "")
     if act.get("regex"):
@@ -241,8 +290,14 @@ def _perform_actions(page: Any, actions: List[Dict[str, Any]]) -> None:
             page.locator(act["selector"]).first.select_option(index=int(act.get("index", 1)))
         elif kind == "select_value":
             _action_locator(page, act).select_option(value=str(act.get("value", "")))
+        elif kind == "select_label":
+            _action_locator(page, act).select_option(label=str(act.get("label", "")))
         elif kind == "wait":
             page.wait_for_timeout(int(act.get("ms", 200)))
+        elif kind == "expect_text":
+            # Fails loudly when a state silently landed somewhere else (wrong tab, stub URL typo, ...).
+            page.get_by_text(str(act["text"]), exact=bool(act.get("exact", False))).first.wait_for(
+                state="visible", timeout=int(act.get("timeout", 5000)))
         else:
             raise ValueError(f"未知的状态动作类型：{kind}")
         page.wait_for_timeout(150)
@@ -316,9 +371,11 @@ def _patrol_state_viewport(
 
     page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
     page.on("pageerror", lambda exc: console_errors.append(str(exc)))
+    blocked_requests: List[Any] = []
     page.on(
         "requestfailed",
-        lambda req: failed_requests.append({"url": req.url, "status": None, "error": req.failure or "requestfailed"}),
+        lambda req: failed_requests.append({"url": req.url, "status": None, "error": req.failure or "requestfailed"})
+        if req not in blocked_requests else None,
     )
     page.on(
         "response",
@@ -333,6 +390,7 @@ def _patrol_state_viewport(
     screenshot_path = out_dir / screenshot_rel
 
     try:
+        _install_routes(page, state, blocked_requests)
         route = state.get("route", "#/")
         url = f"{base_url}/{route.lstrip('/')}"
         page.goto(url, wait_until="domcontentloaded", timeout=15000)
@@ -353,6 +411,10 @@ def _patrol_state_viewport(
         (state_dir / "axe.json").write_text(json.dumps(axe_result, ensure_ascii=False, indent=2), encoding="utf-8")
 
         snapshot = page.evaluate(DOM_COLLECTOR_JS)
+        if blocked_requests:
+            # Aborted writes log a generic "ERR_FAILED" console line; that is the harness, not the page.
+            console_errors[:] = [m for m in console_errors if m != "Failed to load resource: net::ERR_FAILED"]
+        snapshot["blocked_writes"] = len(blocked_requests)
         snapshot["console_errors"] = console_errors
         snapshot["failed_requests"] = failed_requests
         (state_dir / "snapshot.json").write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
