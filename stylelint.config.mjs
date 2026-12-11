@@ -58,6 +58,7 @@ export default {
         "src/styles/next-card.css",
         "src/styles/next-dispatch.css",
         "src/styles/next-dispatch-panel.css",
+        "src/styles/next-calendar.css",
         "src/styles/next-inbox.css",
       ],
       rules: {

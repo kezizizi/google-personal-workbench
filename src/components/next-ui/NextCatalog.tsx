@@ -11,6 +11,7 @@ import {
   NextMenu,
   NextNotice,
   NextProgress,
+  NextPopover,
   NextReason,
   NextSegmented,
   NextSelect,
@@ -31,7 +32,7 @@ export function NextCatalog() {
   const [picked, setPicked] = useState("");
   const [timeChanges, setTimeChanges] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [checked, setChecked] = useState(false);
+  const [checked, setChecked] = useState(true);
   const { toast, show, dismiss } = useNextToast();
 
   // 标签栏在两处渲染（与行动卡页一致）：切换后原标签栏被卸载，用来验证键盘切换后焦点仍在选中标签上。
@@ -126,11 +127,26 @@ export function NextCatalog() {
           <p data-testid="time-value-2">当前值：{picked || "未设置"}</p>
         </section>
 
+        <section className="next-catalog-section" aria-label="勾选框与浮层">
+          <h2 className="next-dialog-title">勾选框与浮层</h2>
+          <div className="next-catalog-row">
+            <NextCheckbox label="示例勾选" checked={checked} onCheckedChange={setChecked} />
+            <NextCheckbox label="禁用勾选" checked={false} onCheckedChange={() => undefined} disabled />
+            <NextPopover trigger="示例浮层" triggerLabel="示例浮层" panelLabel="示例浮层内容">
+              {(close) => (
+                <>
+                  <NextCheckbox label="浮层内勾选" checked={checked} onCheckedChange={setChecked} />
+                  <NextButton size="sm" onClick={close}>收起</NextButton>
+                </>
+              )}
+            </NextPopover>
+          </div>
+        </section>
+
         <section className="next-catalog-section" aria-label="抽屉、复选框、提示条与进度条">
           <h2 className="next-dialog-title">抽屉、复选框、提示条与进度条</h2>
           <div className="next-catalog-row">
             <NextButton onClick={() => setDrawerOpen(true)}>打开抽屉</NextButton>
-            <NextCheckbox label="示例复选框" checked={checked} onCheckedChange={setChecked} />
           </div>
           <NextNotice tone="info">这是一条说明。</NextNotice>
           <NextNotice tone="attention" action={<NextButton size="sm">重试</NextButton>}>这是一条需要你介入的提示。</NextNotice>

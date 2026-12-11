@@ -220,12 +220,28 @@ def run_suite():
             drawer.get_by_role("button", name="关闭", exact=True).click()
             expect(drawer).to_be_hidden()
 
-            # Checkbox, notice and progress.
-            check = page.get_by_role("checkbox", name="示例复选框")
-            check.check()
-            expect(check).to_be_checked()
+            # Notice and progress.
             expect(page.locator(".next-notice.is-attention")).to_have_attribute("role", "status")
             expect(page.get_by_role("progressbar", name="示例进度")).to_have_count(1)
+
+            # Checkbox and general popover (#137): label is the accessible name, popover closes on Esc and returns focus.
+            check = page.get_by_role("checkbox", name="示例勾选")
+            expect(check).to_be_checked()
+            check.click()
+            expect(check).not_to_be_checked()
+            expect(page.get_by_role("checkbox", name="禁用勾选")).to_be_disabled()
+            trigger = page.get_by_role("button", name="示例浮层")
+            trigger.click()
+            panel = page.get_by_role("group", name="示例浮层内容")
+            expect(panel).to_be_visible()
+            panel.get_by_role("checkbox", name="浮层内勾选").click()
+            expect(check).to_be_checked()
+            page.keyboard.press("Escape")
+            expect(panel).to_be_hidden()
+            expect(trigger).to_be_focused()
+            trigger.click()
+            panel.get_by_role("button", name="收起").click()
+            expect(panel).to_be_hidden()
 
             page.wait_for_timeout(3600)  # let the toast expire before axe
             _run_axe(page, "next-ui catalog")

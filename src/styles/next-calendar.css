@@ -1,0 +1,701 @@
+/* ==========================================================================
+ * 个人工作台 · 新版日历页样式（作用域 .ui-calendar-next）
+ * 依据：DESIGN.md v1.2 · docs/ux/pages/calendar.md · docs/ux/audit/2026-12-11-calendar.md
+ * 共享控件（按钮、下拉、分段、弹窗、浮层、折叠区、勾选、时间选择）样式只在 next-ui.css，这里不重写。
+ * ========================================================================== */
+
+.ui-calendar-next {
+  --ncal-hour-height: 3rem;
+  --ncal-axis-width: 3.25rem;
+  --ncal-day-min-width: 5.75rem;
+  --ncal-allday-height: 4.75rem;
+  --ncal-month-cell-height: 6.75rem;
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 16px;
+  padding-bottom: calc(var(--next-tabbar-height) + 24px);
+}
+
+@media (min-width: 768px) {
+  .ui-calendar-next {
+    padding-bottom: 16px;
+  }
+}
+
+/* === 页头：标题与翻页在左，分类与视图切换在右 === */
+.ncal-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.ncal-bar-start,
+.ncal-bar-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ncal-title {
+  margin: 0;
+  font-family: var(--next-font-display);
+  font-size: var(--next-text-h2);
+  line-height: var(--next-leading-h2);
+  font-weight: 400;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--next-text-primary);
+}
+
+.ncal-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ncal-hidden-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 8px;
+  border-radius: var(--next-radius-pill);
+  background-color: var(--next-bg-selected);
+  color: var(--next-text-primary);
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  font-weight: 700;
+}
+
+.ncal-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--next-radius-md);
+  background-color: var(--next-bg-surface-soft);
+  color: var(--next-text-secondary);
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+}
+
+.ncal-notice.is-error {
+  background-color: var(--next-danger-bg);
+  color: var(--next-danger-text);
+}
+
+/* === 分类浮层 === */
+.ncal-cat-list {
+  display: grid;
+  gap: 2px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.ncal-cat-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--next-radius-pill);
+  background-color: var(--ncal-c, var(--next-text-muted));
+}
+
+.ncal-cat-foot {
+  display: grid;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--next-border-subtle);
+}
+
+/* === 版面：桌面左栏 + 网格；窄屏纵向堆叠 === */
+.ncal-layout {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+}
+
+@media (min-width: 1024px) {
+  .ncal-layout {
+    grid-template-columns: 15rem minmax(0, 1fr);
+    align-items: start;
+  }
+}
+
+.ncal-main {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.ncal-side {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  align-content: start;
+}
+
+.ncal-panel {
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--next-radius-lg);
+  border: 1px solid var(--next-border-panel);
+  background-color: var(--next-bg-surface);
+  box-shadow: var(--next-shadow-card);
+}
+
+/* === 迷你月历 === */
+.ncal-mini {
+  display: grid;
+  gap: 4px;
+}
+
+.ncal-mini-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ncal-mini-title {
+  font-weight: 700;
+  font-size: var(--next-text-base);
+  font-variant-numeric: tabular-nums;
+}
+
+.ncal-mini-week,
+.ncal-mini-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.ncal-mini-week {
+  text-align: center;
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  color: var(--next-text-muted);
+}
+
+.ncal-mini-week span {
+  padding: 4px 0;
+}
+
+.ncal-mini-day {
+  display: grid;
+  height: 32px;
+  place-items: center;
+  border: 0;
+  border-radius: var(--next-radius-sm);
+  background-color: transparent;
+  color: var(--next-text-primary);
+  font-family: var(--next-font-sans);
+  font-size: var(--next-text-xs);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color var(--next-dur-fast) var(--next-ease-settle);
+}
+
+.ncal-mini-day:hover {
+  background-color: var(--next-bg-fill);
+}
+
+.ncal-mini-day.is-outside {
+  color: var(--next-text-muted);
+}
+
+.ncal-mini-day.is-range {
+  background-color: var(--next-bg-selected);
+}
+
+.ncal-mini-day.is-today {
+  background-color: var(--next-bg-anchor);
+  color: var(--next-text-on-anchor);
+  font-weight: 700;
+}
+
+/* === 左栏的待办列表（逾期 / 无截止日期） === */
+.ncal-todo-list {
+  display: grid;
+  gap: 4px;
+  max-height: 13rem;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.ncal-todo-row {
+  display: grid;
+  gap: 2px;
+}
+
+.ncal-count {
+  display: inline-grid;
+  min-width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0 6px;
+  border-radius: var(--next-radius-pill);
+  background-color: var(--next-bg-selected);
+  color: var(--next-text-primary);
+  font-size: var(--next-text-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.ncal-overdue-note {
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--next-status-overdue-text);
+}
+
+/* === 条目：活动 = 分类浅底 + 左色条；待办 = 胶囊 + 勾选圆圈 === */
+.ncal-entry {
+  --ncal-c: var(--next-text-muted);
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-left: 4px solid var(--ncal-c);
+  border-radius: var(--next-radius-sm);
+  background-color: color-mix(in srgb, var(--ncal-c) 15%, var(--next-bg-surface));
+  color: var(--next-text-primary);
+  font-family: var(--next-font-sans);
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    background-color var(--next-dur-fast) var(--next-ease-settle),
+    box-shadow var(--next-dur-fast) var(--next-ease-settle);
+}
+
+.ncal-entry:hover {
+  background-color: color-mix(in srgb, var(--ncal-c) 26%, var(--next-bg-surface));
+  box-shadow: var(--next-shadow-card);
+}
+
+.ncal-entry.is-todo {
+  align-items: center;
+  border: 1.5px solid color-mix(in srgb, var(--ncal-c) 55%, var(--next-bg-surface));
+  border-radius: var(--next-radius-pill);
+  background-color: var(--next-bg-surface);
+  padding: 2px 8px 2px 4px;
+}
+
+.ncal-entry.is-todo:hover {
+  background-color: color-mix(in srgb, var(--ncal-c) 12%, var(--next-bg-surface));
+}
+
+.ncal-entry.is-done {
+  color: var(--next-text-muted);
+}
+
+.ncal-entry.is-done .ncal-entry-title {
+  text-decoration: line-through;
+}
+
+.ncal-entry.is-timed {
+  position: absolute;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  padding-block: 2px;
+  touch-action: none;
+}
+
+.ncal-entry.is-draggable {
+  cursor: grab;
+}
+
+.ncal-entry.is-dragging {
+  opacity: 0.4;
+}
+
+.ncal-entry-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--ncal-c);
+}
+
+.ncal-entry-time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--next-text-secondary);
+}
+
+.ncal-entry-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.ncal-entry.is-timed .ncal-entry-title {
+  max-width: 100%;
+  flex: none;
+}
+
+.ncal-entry-extra {
+  margin-left: auto;
+}
+
+.ncal-resize {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  height: 8px;
+  cursor: ns-resize;
+}
+
+/* === 时间网格（日 / 周） === */
+.ncal-scroll {
+  min-width: 0;
+  max-height: clamp(24rem, calc(100dvh - 11rem), 60rem);
+  overflow: auto;
+  border-radius: var(--next-radius-lg);
+  border: 1px solid var(--next-border-panel);
+  background-color: var(--next-bg-surface);
+  box-shadow: var(--next-shadow-card);
+}
+
+.ncal-grid {
+  display: grid;
+  min-width: calc(var(--ncal-axis-width) + var(--calendar-columns, 7) * var(--ncal-day-min-width));
+  grid-template-columns: var(--ncal-axis-width) repeat(var(--calendar-columns, 7), minmax(var(--ncal-day-min-width), 1fr));
+}
+
+.ncal-head {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  border-bottom: 1px solid var(--next-border-panel);
+  background-color: var(--next-bg-surface);
+}
+
+.ncal-axis {
+  position: sticky;
+  left: 0;
+  z-index: 10;
+  background-color: var(--next-bg-surface);
+  text-align: right;
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--next-text-muted);
+}
+
+.ncal-axis-label {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 0 8px 8px;
+}
+
+.ncal-hour {
+  height: var(--ncal-hour-height);
+  padding: 0 8px;
+  border-bottom: 1px solid var(--next-border-subtle);
+}
+
+.ncal-day-head {
+  min-width: 0;
+  border-left: 1px solid var(--next-border-subtle);
+}
+
+.ncal-day-head.is-weekend,
+.ncal-day-col.is-weekend {
+  background-color: var(--next-bg-weekend);
+}
+
+.ncal-day-head.is-today,
+.ncal-day-col.is-today {
+  background-color: var(--next-bg-surface-soft);
+}
+
+.ncal-day-title {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 6px 4px 4px;
+  border-bottom: 1px solid var(--next-border-subtle);
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+}
+
+.ncal-day-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--next-text-secondary);
+}
+
+.ncal-day-num {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: var(--next-radius-pill);
+  color: var(--next-text-primary);
+  font-size: var(--next-text-base);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.ncal-day-num[aria-current="date"] {
+  background-color: var(--next-bg-anchor);
+  color: var(--next-text-on-anchor);
+}
+
+.ncal-lunar {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--next-text-secondary);
+}
+
+.ncal-allday {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  height: var(--ncal-allday-height);
+  padding: 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.ncal-allday > .ncal-entry {
+  flex: none;
+}
+
+.ncal-day-col {
+  position: relative;
+  min-width: 0;
+  border-left: 1px solid var(--next-border-subtle);
+  user-select: none;
+}
+
+.ncal-day-col .ncal-hour {
+  padding: 0;
+}
+
+.ncal-now {
+  position: absolute;
+  inset-inline: 0;
+  z-index: 10;
+  height: 2px;
+  margin-top: -1px;
+  background-color: var(--next-danger-solid);
+  pointer-events: none;
+}
+
+.ncal-now::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--next-radius-pill);
+  background-color: var(--next-danger-solid);
+}
+
+.ncal-preview {
+  position: absolute;
+  inset-inline: 4px;
+  z-index: 10;
+  overflow: hidden;
+  padding: 2px 6px;
+  border: 2px dashed var(--next-border-selected-bar);
+  border-radius: var(--next-radius-sm);
+  background-color: color-mix(in srgb, var(--next-bg-selected) 70%, transparent);
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* === 月视图 === */
+.ncal-month-head,
+.ncal-month-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.ncal-month-head {
+  border-bottom: 1px solid var(--next-border-panel);
+  text-align: center;
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  color: var(--next-text-muted);
+}
+
+.ncal-month-head span {
+  padding: 8px 0;
+}
+
+.ncal-month-cell {
+  display: grid;
+  min-width: 0;
+  min-height: var(--ncal-month-cell-height);
+  align-content: start;
+  gap: 3px;
+  padding: 4px;
+  border-left: 1px solid var(--next-border-subtle);
+  border-top: 1px solid var(--next-border-subtle);
+}
+
+.ncal-month-cell.is-weekend {
+  background-color: var(--next-bg-weekend);
+}
+
+.ncal-month-cell.is-outside {
+  background-color: var(--next-bg-surface-soft);
+  color: var(--next-text-muted);
+}
+
+.ncal-month-cell.is-today {
+  background-color: var(--next-bg-selected);
+}
+
+.ncal-month-day {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  border-radius: var(--next-radius-pill);
+  background-color: transparent;
+  cursor: pointer;
+}
+
+.ncal-month-more {
+  justify-self: start;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--next-radius-sm);
+  background-color: transparent;
+  color: var(--next-text-secondary);
+  font-family: var(--next-font-sans);
+  font-size: var(--next-text-xs);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ncal-month-more:hover {
+  background-color: var(--next-bg-fill);
+}
+
+/* === 日程弹窗 === */
+.ncal-dialog-form {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ncal-fieldset {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ncal-occurrence-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--next-radius-md);
+  background-color: var(--next-bg-surface-soft);
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  color: var(--next-text-secondary);
+}
+
+.ncal-when {
+  display: grid;
+  gap: 8px;
+}
+
+.ncal-when-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 12px;
+}
+
+.ncal-when-row .next-field-input {
+  width: auto;
+  min-width: 10.5rem;
+}
+
+.ncal-offsets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ncal-weekdays {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.ncal-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ncal-hint {
+  margin: 0;
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  color: var(--next-text-muted);
+}
+
+.ncal-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 弹窗底栏吸在可视区底部：长表单里保存、删除始终可达 */
+.ncal-dialog-form > .ncal-foot {
+  position: sticky;
+  bottom: -22px;
+  z-index: 1;
+  margin: 0 -22px -22px;
+  padding: 12px 22px;
+  border-top: 1px solid var(--next-border-subtle);
+  background-color: var(--next-bg-surface);
+}
+
+.ncal-foot-start {
+  margin-right: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ncal-entry,
+  .ncal-mini-day {
+    transition: none;
+  }
+}
+
+.ncal-dialog-form .next-field-row-2 {
+  align-items: start;
+}

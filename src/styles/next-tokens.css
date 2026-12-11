@@ -31,6 +31,7 @@
 .ui-board-next,
 .ui-board-next-actions,
 .ui-card-next,
+.ui-calendar-next,
 .ui-inbox-next,
 .ui-inbox-next-actions,
 .next-drawer,
@@ -159,8 +160,8 @@
 }
 
 /* === 备选主题「浅雾绿」（Soft Celadon）：覆盖整组表面令牌，暂不提供切换按钮 === */
-:is(.ui-shell-next, .ui-board-next, .ui-board-next-actions, .ui-card-next, .ui-inbox-next, .ui-inbox-next-actions, .next-drawer, .next-modal-dialog, .next-toast)[data-theme="celadon"],
-[data-theme="celadon"] :is(.ui-shell-next, .ui-board-next, .ui-board-next-actions, .ui-card-next, .ui-inbox-next, .ui-inbox-next-actions, .next-drawer, .next-modal-dialog, .next-toast) {
+:is(.ui-shell-next, .ui-board-next, .ui-board-next-actions, .ui-card-next, .ui-calendar-next, .ui-inbox-next, .ui-inbox-next-actions, .next-drawer, .next-modal-dialog, .next-toast)[data-theme="celadon"],
+[data-theme="celadon"] :is(.ui-shell-next, .ui-board-next, .ui-board-next-actions, .ui-card-next, .ui-calendar-next, .ui-inbox-next, .ui-inbox-next-actions, .next-drawer, .next-modal-dialog, .next-toast) {
   --next-bg-canvas: #e6efea;
   --next-bg-surface: #f6fbf8;
   --next-bg-surface-soft: #eef5f1;
@@ -185,7 +186,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-:is(.ui-shell-next, .ui-board-next, .ui-board-next-actions, .ui-card-next, .ui-inbox-next, .ui-inbox-next-actions, .next-drawer, .next-modal-dialog, .next-toast, .next-popover) :is(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
+:is(.ui-shell-next, .ui-board-next, .ui-board-next-actions, .ui-card-next, .ui-calendar-next, .ui-inbox-next, .ui-inbox-next-actions, .next-drawer, .next-modal-dialog, .next-toast, .next-popover) :is(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
   outline: 2.5px solid var(--next-border-focus);
   outline-offset: 2px;
 }

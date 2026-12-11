@@ -9,6 +9,8 @@ export interface NextDialogProps extends Omit<DialogHTMLAttributes<HTMLDialogEle
   title: ReactNode;
   onClose: () => void;
   wide?: boolean;
+  /** 请求进行中：拦截 Esc 并禁用关闭按钮（悬停说明「正在保存」），避免弹窗关了请求结果却无处显示。 */
+  busy?: boolean;
   children: ReactNode;
 }
 
@@ -17,7 +19,7 @@ export interface NextDialogProps extends Omit<DialogHTMLAttributes<HTMLDialogEle
  * 关闭后可再次打开，并把焦点归还给打开前的元素（DESIGN.md §5.2）。
  * <dialog> 始终保持挂载，内容仅在打开时渲染，所以关闭不会丢失浏览器的焦点归还。
  */
-export function NextDialog({ open = true, title, onClose, wide, className, children, ...props }: NextDialogProps) {
+export function NextDialog({ open = true, title, onClose, wide, busy, className, children, onCancel, ...props }: NextDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const programmaticCloseRef = useRef(false);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -67,13 +69,17 @@ export function NextDialog({ open = true, title, onClose, wide, className, child
       ref={dialogRef}
       className={cn("next-modal-dialog", wide && "next-modal-dialog-wide", className)}
       aria-labelledby={titleId}
+      onCancel={(event) => {
+        if (busy) event.preventDefault();
+        onCancel?.(event);
+      }}
       {...props}
     >
       <div className="next-dialog-header">
         <h1 id={titleId} className="next-dialog-title">
           {title}
         </h1>
-        <NextButton variant="ghost" size="icon" aria-label="关闭" onClick={() => dialogRef.current?.close()}>
+        <NextButton variant="ghost" size="icon" aria-label="关闭" disabled={busy} title={busy ? "正在保存，请稍候" : undefined} onClick={() => dialogRef.current?.close()}>
           <X className="size-4" aria-hidden="true" />
         </NextButton>
       </div>
