@@ -45,8 +45,9 @@
       gap: 8px;
     }
     .step-node.is-selected {
-      border-color: var(--border-focus);
-      box-shadow: 0 0 0 3px var(--lilac-soft), var(--shadow-card);
+      background-color: var(--bg-selected);
+      border-color: var(--border-selected-bar);
+      box-shadow: inset 3.5px 0 0 var(--border-selected-bar), var(--shadow-card);
     }
     .owner-tag {
       display: inline-flex;
@@ -195,7 +196,7 @@
 
                   <div class="step-node is-selected">
                     <div style="display:flex;justify-content:space-between;align-items:center">
-                      <span class="owner-tag" style="color:var(--lilac-text)">
+                      <span class="owner-tag">
                         <span class="avatar-circle is-sm"><img src="./assistant-icons/codex.svg" alt="Codex" class="icon-boost"></span>
                         Codex
                       </span>

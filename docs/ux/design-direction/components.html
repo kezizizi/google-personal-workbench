@@ -158,16 +158,16 @@
 
           <!-- 8 个分类色（与 src/index.css 一致） -->
           <div>
-            <div class="state-label" style="margin-bottom:8px">8 个分类色（与 src/lib/icons.ts 严格一致，只上圆点与日历条）</div>
+            <div class="state-label" style="margin-bottom:8px">8 个分类色（v1.1 重设计色板：两两最小 ΔE = 13.76，只上圆点与日历条）</div>
             <div style="display:flex;flex-wrap:wrap;gap:10px">
-              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-sage)"></span>sage 青绿</span>
-              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-moss)"></span>moss 绿</span>
-              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-mist)"></span>mist 天蓝</span>
-              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-amber)"></span>amber 深橙</span>
-              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-sand)"></span>sand 棕</span>
-              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-clay)"></span>clay 橙</span>
-              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-lavender)"></span>lavender 紫</span>
-              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-rose)"></span>rose 粉</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-slate)"></span>slate 石板灰</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-teal)"></span>teal 松石青</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-sky)"></span>sky 晴空蓝</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-indigo)"></span>indigo 靛青</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-plum)"></span>plum 梅紫</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-ochre)"></span>ochre 赭石黄</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-terracotta)"></span>terracotta 陶土橙</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-olive)"></span>olive 橄榄绿</span>
             </div>
           </div>
         </section>
@@ -182,9 +182,9 @@
             <span class="status-pill status-in-progress"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>进行中</span>
             <span class="status-pill status-pending"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>待办</span>
             <span class="status-pill status-blocked"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>阻塞</span>
-            <span class="status-pill status-overdue"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>逾期</span>
+            <span class="status-pill status-overdue"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></svg>逾期</span>
             <span class="status-pill status-needs-verification"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>待核验</span>
-            <span class="status-pill status-needs-decision"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>待拍板</span>
+            <span class="status-pill status-needs-decision"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>待拍板</span>
             <span class="status-pill status-done"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>已完成</span>
             <span class="status-pill status-archived"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect width="16" height="16" x="4" y="4" rx="2"/></svg>已归档</span>
           </div>
@@ -329,7 +329,7 @@
             <div class="state-cell">
               <span class="state-label">放置区高亮 + 占位间隙</span>
               <div class="dropzone-active" style="display:grid;gap:8px">
-                <div class="text-xs" style="color:var(--lilac-text);font-weight:700">松手置顶到此位置</div>
+                <div class="text-xs" style="color:var(--border-focus);font-weight:700">松手置顶到此位置</div>
                 <div class="drop-placeholder"></div>
               </div>
             </div>
@@ -416,17 +416,17 @@
               <div class="timegrid-col">
                 <div class="timegrid-allday">
                   <span class="text-xs text-muted">全天日程</span>
-                  <div class="cal-entry-bar" style="border-left-color:var(--cat-sage)">版本发布冻结日</div>
-                  <div class="cal-entry-bar" style="border-left-color:var(--cat-amber)">提交季度预算初稿</div>
+                  <div class="cal-entry-bar" style="border-left-color:var(--cat-teal)">版本发布冻结日</div>
+                  <div class="cal-entry-bar" style="border-left-color:var(--cat-ochre)">提交季度预算初稿</div>
                 </div>
                 <div class="timegrid-slots">
                   <div class="timegrid-hour"><span class="tabular-nums">13:00</span></div>
                   <div class="timegrid-hour"><span class="tabular-nums">14:00</span>
-                    <div class="cal-entry-bar" style="border-left-color:var(--cat-lavender);flex:1">季度路线图评审会 · 3号会议室</div>
+                    <div class="cal-entry-bar" style="border-left-color:var(--cat-indigo);flex:1">季度路线图评审会 · 3号会议室</div>
                   </div>
                   <div class="now-line" aria-label="当前时间 14:40"></div>
                   <div class="timegrid-hour"><span class="tabular-nums">15:00</span>
-                    <div class="cal-entry-bar" style="border-left-color:var(--cat-mist);flex:1">接口契约联调 · 语音会议</div>
+                    <div class="cal-entry-bar" style="border-left-color:var(--cat-sky);flex:1">接口契约联调 · 语音会议</div>
                   </div>
                 </div>
               </div>

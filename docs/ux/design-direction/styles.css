@@ -23,6 +23,7 @@ body {
   font-family: var(--font-sans);
   font-size: var(--text-base);
   line-height: var(--leading-base);
+  font-synthesis: none;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -49,8 +50,13 @@ button, input, textarea, select {
   color: inherit;
 }
 
-code, kbd, pre, samp {
+code, kbd, samp {
   font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+pre {
+  font-family: ui-monospace, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
 
@@ -402,6 +408,10 @@ code, kbd, pre, samp {
   padding: 0 10px;
 }
 
+.btn-secondary.btn-icon:not(.has-label) {
+  border-color: var(--border-subtle);
+}
+
 @media (min-width: 768px) {
   .btn-icon.has-label {
     padding: 0 14px;
@@ -419,6 +429,10 @@ code, kbd, pre, samp {
   box-shadow: var(--shadow-card);
 }
 
+.btn-primary:active:not(:disabled) {
+  background-color: var(--bg-anchor-active);
+}
+
 .btn-primary:disabled {
   background-color: var(--bg-fill);
   color: var(--text-disabled);
@@ -433,13 +447,13 @@ code, kbd, pre, samp {
 
 .btn-lilac:hover:not(:disabled),
 .btn-lilac.is-hover {
-  background-color: #e2d4fb;
+  background-color: color-mix(in srgb, var(--lilac-soft) 88%, var(--lilac-text));
 }
 
 .btn-secondary {
   background-color: var(--bg-surface);
   color: var(--text-primary);
-  border-color: var(--border-control);
+  border-color: var(--border-subtle);
 }
 
 .btn-secondary:hover:not(:disabled),
@@ -460,14 +474,14 @@ code, kbd, pre, samp {
 }
 
 .btn-danger {
-  background-color: var(--status-blocked-bg);
-  color: var(--status-blocked-text);
-  border-color: var(--border-control);
+  background-color: var(--danger-bg);
+  color: var(--danger-text);
+  border-color: var(--border-subtle);
 }
 
 .btn-danger:hover:not(:disabled),
 .btn-danger.is-hover {
-  background-color: #f3bcc2;
+  background-color: color-mix(in srgb, var(--danger-bg) 88%, var(--danger-text));
 }
 
 /* === 表单控件（搜索框与输入、原生 select 外观对齐） === */
@@ -537,7 +551,7 @@ code, kbd, pre, samp {
 .is-focus.field-input {
   outline: none;
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--lilac-soft);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--border-focus) 18%, transparent);
 }
 
 .field-input:disabled,
@@ -551,8 +565,8 @@ code, kbd, pre, samp {
 
 .field-input[aria-invalid="true"],
 .field-textarea[aria-invalid="true"] {
-  border-color: var(--status-blocked-icon);
-  background-color: #fffafb;
+  border-color: var(--danger-solid);
+  background-color: color-mix(in srgb, var(--danger-bg) 18%, var(--bg-surface));
 }
 
 .field-textarea {
@@ -1131,7 +1145,7 @@ dialog.modal-dialog::backdrop {
 
 .mini-cal-day.is-outside { color: var(--text-disabled); }
 .mini-cal-day.is-weekend { background-color: var(--bg-weekend); color: var(--text-secondary); border-radius: var(--radius-sm); }
-.mini-cal-day.is-scheduled { background-color: var(--lilac-soft); color: var(--lilac-text); font-weight: 700; }
+.mini-cal-day.is-scheduled { background-color: var(--bg-selected); color: var(--text-primary); font-weight: 700; }
 .mini-cal-day.is-pending { background-color: var(--status-pending-bg); color: var(--status-pending-text); font-weight: 700; }
 .mini-cal-day.is-holiday { background-color: var(--status-done-bg); color: var(--status-done-text); font-weight: 700; }
 .mini-cal-day.is-today { border-color: var(--text-primary); font-weight: 700; }
@@ -1145,7 +1159,7 @@ dialog.modal-dialog::backdrop {
 
 .dropzone-active {
   border: 2px dashed var(--border-focus);
-  background-color: var(--lilac-soft);
+  background-color: color-mix(in srgb, var(--border-focus) 10%, var(--bg-surface));
   border-radius: var(--radius-lg);
   padding: var(--space-4);
 }

@@ -33,11 +33,13 @@
   --bg-canvas: #f5f2eb;          /* 燕麦暖底：页面、侧栏 */
   --bg-surface: #ffffff;         /* 纯白卡片与面板 */
   --bg-surface-soft: #faf8f4;    /* 次级表面：折叠区底、表头、禁用控件底 */
-  --bg-fill: #ede9df;            /* 悬停行、未选中胶囊底 */
-  --bg-selected: #ebe6dc;        /* 统一选中态暖中性底（不借用任何状态色） */
-  --bg-weekend: #e7e4dc;         /* 日历周末中性块 */
-  --bg-anchor: #152921;          /* 深松绿：仅用于每屏最多一个的主操作按钮（或空状态重点） */
+  --bg-fill: #efece4;            /* 悬停行、技能标签底（与选中态 ΔE >= 5.5） */
+  --bg-selected: #e3ddd0;        /* 统一选中态暖中性底（不借用任何状态色） */
+  --bg-weekend: #ebe7dd;         /* 日历周末中性块（与已归档 ΔE >= 5.5） */
+  --bg-anchor: #152921;          /* 深松绿：仅用于每个独立任务区最多一个的主操作按钮（或空状态重点） */
   --bg-anchor-hover: #1f3a2f;    /* 深松绿悬停态 */
+  --bg-anchor-active: #0e1c16;   /* 深松绿按下态 */
+  --bg-backdrop: rgba(23, 34, 29, 0.36); /* 模态弹窗与抽屉遮罩层 */
 
   /* === 2. 文字与墨色 === */
   --text-primary: #17221d;       /* 主标题与正文（白底 15.8:1，燕麦底 14.1:1） */
@@ -45,15 +47,19 @@
   --text-muted: #5c6a62;         /* 辅助说明、时间戳（白底 5.4:1，燕麦底 4.8:1） */
   --text-placeholder: #68736d;   /* 占位文字（白底 >= 4.5:1） */
   --text-disabled: #76817b;      /* 禁用文字（soft 底 >= 3.0:1） */
-  --text-on-anchor: #f6f4ee;     /* 深松绿底上的暖白文字（13.8:1） */
+  --text-on-anchor: #f6f4ee;     /* 深松绿底上的暖白文字（13.93:1） */
+  --text-link: #145c4b;          /* 常规正文链接（与淡紫待处理入口区分） */
+  --danger-bg: #f8d2d6;          /* 错误/危险软底（复用 blocked 色组） */
+  --danger-text: #851822;        /* 字段红字错误、拒绝态与危险操作描边文字 */
+  --danger-solid: #b82532;       /* 危险确认按钮、日历当前时间红线 */
 
   /* === 3. 线条与控件边界 === */
-  --border-subtle: #dcd7cc;      /* 卡片与面板发丝描边（非交互容器） */
-  --border-control: #828780;     /* 交互控件边界：输入框、按钮、胶囊、开关（对白底/燕麦底均 >= 3.0:1） */
-  --border-focus: #6d44b8;       /* 键盘焦点环（高可见度淡紫，>= 3.0:1） */
+  --border-subtle: #dcd7cc;      /* 卡片、面板、次要按钮与无文字图标按钮默认描边 */
+  --border-control: #828780;     /* 交互控件边界：输入框、下拉框、开关（对白底/燕麦底均 >= 3.0:1） */
+  --border-focus: #1b4d7a;       /* 独立高对比键盘焦点环（2.5px solid，与淡紫彻底解耦） */
   --border-selected-bar: #17221d;/* 统一选中态指示条（深墨色） */
 
-  /* === 4. 淡紫（仅用于待用户处理事项与助手相关元素） === */
+  /* === 4. 淡紫（仅用于待核验与提问高亮） === */
   --lilac-soft: #ece2fc;
   --lilac-dot: #6d44b8;
   --lilac-text: #4b2a85;
@@ -95,23 +101,23 @@
   --status-done-icon: #24782b;
 
   /* 已归档：中性暖石 + 方框 */
-  --status-archived-bg: #e5e1d8;
-  --status-archived-text: #3f4642;
-  --status-archived-icon: #5c6660;
+  --status-archived-bg: #dad5ca;
+  --status-archived-text: #2f3632;
+  --status-archived-icon: #4a544e;
 
-  /* === 6. 8 个分类色（与 src/index.css / src/lib/icons.ts 完全一致） === */
-  --cat-sage: rgb(42, 157, 153);      /* #2a9d99 */
-  --cat-moss: rgb(26, 174, 57);       /* #1aae39 */
-  --cat-mist: rgb(98, 174, 240);      /* #62aef0 */
-  --cat-amber: rgb(121, 52, 0);       /* #793400 */
-  --cat-sand: rgb(82, 52, 16);        /* #523410 */
-  --cat-clay: rgb(221, 91, 0);        /* #dd5b00 */
-  --cat-lavender: rgb(147, 105, 196); /* #9369c4 */
-  --cat-rose: rgb(255, 100, 200);     /* #ff64c8 */
+  /* === 6. 8 个分类色（v1.1 重设计色板：两两最小 ΔE = 13.76，白底/燕麦底均 >= 3.35:1） === */
+  --cat-slate: #546e7a;
+  --cat-teal: #0d9488;
+  --cat-sky: #0284c7;
+  --cat-indigo: #4f46e5;
+  --cat-plum: #a21caf;
+  --cat-ochre: #b45309;
+  --cat-terracotta: #c2410c;
+  --cat-olive: #4d7c0f;
 
   /* === 7. 字体与字号阶梯（最多 2 个字体族；正文 3 档 + 显示 2 档） === */
   --font-display: "Smiley Sans", "Noto Sans SC", system-ui, -apple-system, sans-serif;
-  --font-sans: "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  --font-sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
 
   /* 正文三档：13px / 15px / 17px */
   --text-xs: 0.8125rem;   --leading-xs: 1.45;   /* 13px：辅助说明、状态标签、计数 */
@@ -119,7 +125,7 @@
   --text-md: 1.0625rem;   --leading-md: 1.45;   /* 17px：区块标题 */
 
   /* 显示字号（不计入正文三档；中文标题 letter-spacing: 0） */
-  --text-h2: 1.375rem;    --leading-h2: 1.42;   /* 22px：二级标题 */
+  --text-h2: 1.375rem;    --leading-h2: 1.30;   /* 22px：二级标题 */
   --text-h1: 2rem;        --leading-h1: 1.22;   /* 32px：一级页面标题 */
 
   /* === 8. 间距（4px / 8px 基准） === */

@@ -28,13 +28,25 @@ module.exports = {
         fill: "var(--next-bg-fill)",
         selected: "var(--next-bg-selected)",
         weekend: "var(--next-bg-weekend)",
-        anchor: { DEFAULT: "var(--next-bg-anchor)", hover: "var(--next-bg-anchor-hover)", foreground: "var(--next-text-on-anchor)" },
+        backdrop: "var(--next-bg-backdrop)",
+        anchor: {
+          DEFAULT: "var(--next-bg-anchor)",
+          hover: "var(--next-bg-anchor-hover)",
+          active: "var(--next-bg-anchor-active)",
+          foreground: "var(--next-text-on-anchor)",
+        },
         text: {
           primary: "var(--next-text-primary)",
           secondary: "var(--next-text-secondary)",
           muted: "var(--next-text-muted)",
           placeholder: "var(--next-text-placeholder)",
           disabled: "var(--next-text-disabled)",
+          link: "var(--next-text-link)",
+        },
+        danger: {
+          bg: "var(--next-danger-bg)",
+          text: "var(--next-danger-text)",
+          solid: "var(--next-danger-solid)",
         },
         border: {
           subtle: "var(--next-border-subtle)",
@@ -43,6 +55,16 @@ module.exports = {
           bar: "var(--next-border-selected-bar)",
         },
         lilac: { soft: "var(--next-lilac-soft)", dot: "var(--next-lilac-dot)", text: "var(--next-lilac-text)" },
+        cat: {
+          slate: "var(--next-cat-slate)",
+          teal: "var(--next-cat-teal)",
+          sky: "var(--next-cat-sky)",
+          indigo: "var(--next-cat-indigo)",
+          plum: "var(--next-cat-plum)",
+          ochre: "var(--next-cat-ochre)",
+          terracotta: "var(--next-cat-terracotta)",
+          olive: "var(--next-cat-olive)",
+        },
       },
     },
     borderRadius: {
