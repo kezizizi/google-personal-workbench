@@ -61,6 +61,33 @@ class FeatureCheckTest(unittest.TestCase):
             self.assertIn(target_id, deleted)
             self.assertNotIn(target_id, missing)
 
+    def test_shell_is_checked_by_default(self) -> None:
+        self.assertIn("SHELL", check_features.DEFAULT_PAGES)
+        _missing, required, _deleted = check_features.check_features()
+        self.assertIn("SHELL-04.04", required)
+        self.assertIn("SHELL-05.05", required)
+
+    def test_headless_feature_needs_no_marker(self) -> None:
+        # SHELL-06.02 是后台通知，没有界面元素；页面决定文档写「保留（无界面）」后核对脚本不再要求标记。
+        _missing, required, _deleted = check_features.check_features()
+        self.assertNotIn("SHELL-06.02", required)
+        with temp_directory() as scratch:
+            pages_dir = Path(scratch) / "pages"
+            pages_dir.mkdir()
+            (pages_dir / "shell.md").write_text("| SHELL-06.02 | 通知 | 保留 | 无 |
+", encoding="utf-8")
+            missing, required, _deleted = check_features.check_features(pages_dir=pages_dir)
+            self.assertIn("SHELL-06.02", required)
+            self.assertIn("SHELL-06.02", missing)
+
+    def test_kept_without_ui_is_not_a_deletion(self) -> None:
+        with temp_directory() as scratch:
+            pages_dir = Path(scratch)
+            (pages_dir / "x.md").write_text("| `SHELL-06.02` | 通知 | 保留（无界面） | 后台 |
+", encoding="utf-8")
+            self.assertEqual(check_features.parse_headless_features(pages_dir), {"SHELL-06.02"})
+            self.assertEqual(check_features.parse_deleted_features(pages_dir), set())
+
 
 if __name__ == "__main__":
     unittest.main()

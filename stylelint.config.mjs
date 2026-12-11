@@ -60,6 +60,7 @@ export default {
         "src/styles/next-dispatch-panel.css",
         "src/styles/next-calendar.css",
         "src/styles/next-inbox.css",
+        "src/styles/next-overlays.css",
       ],
       rules: {
         "selector-disallowed-list": [
