@@ -441,6 +441,7 @@
       "title": "收件箱 · 待处理队列",
       "route": "#/inbox",
       "actions": [],
+      "block_writes": true,
       "safe_expand": true
     },
     {
@@ -451,6 +452,7 @@
       "actions": [
         { "type": "click", "role": "tab", "name": "已处理" }
       ],
+      "block_writes": true,
       "safe_expand": true
     },
     {
@@ -461,6 +463,7 @@
       "actions": [
         { "type": "click", "role": "tab", "name": "文本提案" }
       ],
+      "block_writes": true,
       "safe_expand": true
     },
     {
@@ -471,6 +474,343 @@
       "actions": [
         { "type": "click", "role": "tab", "name": "微信采集", "exact": true }
       ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-05",
+      "page": "inbox",
+      "title": "收件箱 · 类型筛选（候选卡）",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "button", "name": "^候选卡", "regex": true},
+        {"type": "wait", "ms": 500},
+        {"type": "expect_text", "text": "确认：建为日程"}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-06",
+      "page": "inbox",
+      "title": "收件箱 · 勾选候选卡后的批量操作栏",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "button", "name": "^候选卡", "regex": true},
+        {"type": "wait", "ms": 500},
+        {"type": "check", "role": "checkbox", "name": "全选", "exact": true},
+        {"type": "expect_text", "text": "确认所选"}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-07",
+      "page": "inbox",
+      "title": "收件箱 · 候选卡「编辑」展开",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "button", "name": "^候选卡", "regex": true},
+        {"type": "wait", "ms": 500},
+        {"type": "click", "role": "button", "name": "编辑", "exact": true, "first": true},
+        {"type": "expect_text", "text": "收起"}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-08",
+      "page": "inbox",
+      "title": "收件箱 · 待核验「退回」展开",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "button", "name": "^待核验", "regex": true},
+        {"type": "wait", "ms": 500},
+        {"type": "click", "role": "button", "name": "退回", "exact": true},
+        {"type": "expect_text", "text": "确认退回"}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-09",
+      "page": "inbox",
+      "title": "收件箱 · 助手提议卡「修改」展开",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "button", "name": "^未答复提议", "regex": true},
+        {"type": "wait", "ms": 500},
+        {"type": "expect_text", "text": "不要"}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-10",
+      "page": "inbox",
+      "title": "收件箱 · 派单偏好建议「修改」展开",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "button", "name": "^派单偏好建议", "regex": true},
+        {"type": "wait", "ms": 500},
+        {"type": "click", "role": "button", "name": "修改", "exact": true},
+        {"type": "expect_text", "text": "采用修改后的偏好"}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-11",
+      "page": "inbox",
+      "title": "收件箱 · 学习建议「修改」展开",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "button", "name": "^学习建议", "regex": true},
+        {"type": "wait", "ms": 500},
+        {"type": "click", "role": "button", "name": "修改", "exact": true},
+        {"type": "expect_text", "text": "采用修改后的内容"}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-12",
+      "page": "inbox",
+      "title": "收件箱 · 新会话与新会话批量栏",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "button", "name": "^新会话", "regex": true},
+        {"type": "wait", "ms": 500},
+        {"type": "check", "role": "checkbox", "name": "全选新会话", "exact": true},
+        {"type": "expect_text", "text": "今后不采集"}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-13",
+      "page": "inbox",
+      "title": "收件箱 · 派单回顾与学习回顾提醒",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "expect_text", "text": "开始回顾"}
+      ],
+      "stubs": [
+        {"url": "/api/inbox", "json": {"ok": true, "types": [{"type": "candidate", "label": "候选卡", "count": 0}, {"type": "verification", "label": "待核验", "count": 0}, {"type": "proposal", "label": "未答复提议", "count": 0}, {"type": "collection_scope", "label": "新会话", "count": 0}, {"type": "review", "label": "派单回顾", "count": 1}, {"type": "preference", "label": "派单偏好建议", "count": 0}, {"type": "learning_review", "label": "学习回顾", "count": 1}, {"type": "suggestion", "label": "学习建议", "count": 0}], "items": [{"type": "review", "id": "dispatch-review", "state": "pending", "title": "已有 12 次派单结束，可以回顾一下派单习惯", "source": "派单回顾", "review": {"count": 12}}, {"type": "learning_review", "id": "learning-review", "state": "pending", "title": "有 6 条新的处理记录，可以看看有没有值得更新档案或采集范围的地方", "source": "学习建议", "review": {"count": 6}}]}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-14",
+      "page": "inbox",
+      "title": "收件箱 · 已处理（新会话已处理记录）",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "tab", "name": "已处理"},
+        {"type": "click", "role": "button", "name": "^新会话", "regex": true},
+        {"type": "wait", "ms": 500},
+        {"type": "expect_text", "text": "合成运营周报群"}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-15",
+      "page": "inbox",
+      "title": "收件箱 · 空队列",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "expect_text", "text": "收件箱里没有待处理的条目"}
+      ],
+      "stubs": [
+        {"url": "/api/inbox", "json": {"ok": true, "types": [], "items": []}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-16",
+      "page": "inbox",
+      "title": "收件箱 · 读取失败",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "wait", "ms": 600}
+      ],
+      "stubs": [
+        {"url": "/api/inbox", "status": 500, "json": {"ok": false, "error": "收件箱读取失败（合成示例）"}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-17",
+      "page": "inbox",
+      "title": "收件箱 · 新会话补分析进行中",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "expect_text", "text": "补分析"}
+      ],
+      "stubs": [
+        {"url": "/api/inbox", "patch": {"backfill": {"job": {"job_id": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4", "state": "running", "stage": "", "progress": {"completed": 0, "total": 2}, "elapsed_seconds": 12}}}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-18",
+      "page": "inbox",
+      "title": "收件箱 · 新会话补分析完成",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "expect_text", "text": "补分析完成"}
+      ],
+      "stubs": [
+        {"url": "/api/inbox", "patch": {"backfill": {"messages": 0, "sessions": 0, "job": null, "last": {"ok": true, "messages": 3, "candidates": 2, "skipped_old": 1, "at": "2026-12-11 09:20:00"}}}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-19",
+      "page": "inbox",
+      "title": "导入 · 文本提案（已粘贴文本）",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "fill", "role": "textbox", "name": "待解析文本", "value": "周一上午十点评审会，需要提前准备路线图材料；周三前把巡检脚本说明补齐。"},
+        {"type": "expect_text", "text": "解析提案"}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-20",
+      "page": "inbox",
+      "title": "导入 · 微信采集（已开启但未检测到采集工具）",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "tab", "name": "微信采集", "exact": true},
+        {"type": "expect_text", "text": "已开启微信采集，但本机未检测到采集工具"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"settings": {"wechat": true}}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-21",
+      "page": "inbox",
+      "title": "导入 · 微信采集（就绪空闲）",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "tab", "name": "微信采集", "exact": true},
+        {"type": "expect_text", "text": "采集增量消息"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-22",
+      "page": "inbox",
+      "title": "导入 · 微信采集（采集运行中）",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "tab", "name": "微信采集", "exact": true},
+        {"type": "wait", "ms": 800},
+        {"type": "expect_text", "text": "当前阶段"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}},
+        {"url": "/api/wechat/collect/status", "patch": {"active_runs": [{"run_id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3", "trigger": "manual", "state": "running", "stage": "history", "started_at": "2026-12-11T09:40:00.000+00:00", "stage_started_at": "2026-12-11T09:40:20.000+00:00", "last_progress_at": "2026-12-11T09:40:50.000+00:00", "elapsed_seconds": 57, "finished_at": null, "artifact_paths": [], "outcomes": null, "stages": [{"stage": "prepare", "state": "success", "progress": null}, {"stage": "discover", "state": "success", "progress": {"unit": "sessions", "completed": 3, "total": 3, "failed": 0}}, {"stage": "history", "state": "running", "progress": {"unit": "sessions", "completed": 1, "total": 3, "failed": 0}}], "progress": {"unit": "sessions", "completed": 1, "total": 3, "failed": 0}, "error": null, "error_code": null, "error_detail": null}]}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-23",
+      "page": "inbox",
+      "title": "导入 · 微信采集（进展停滞）",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "tab", "name": "微信采集", "exact": true},
+        {"type": "wait", "ms": 800},
+        {"type": "expect_text", "text": "进展停滞"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}},
+        {"url": "/api/wechat/collect/status", "patch": {"active_runs": [{"run_id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3", "trigger": "manual", "state": "stalled", "stage": "history", "started_at": "2026-12-11T09:40:00.000+00:00", "stage_started_at": "2026-12-11T09:40:20.000+00:00", "last_progress_at": "2026-12-11T09:40:50.000+00:00", "elapsed_seconds": 640, "finished_at": null, "artifact_paths": [], "outcomes": null, "stages": [{"stage": "prepare", "state": "success", "progress": null}, {"stage": "discover", "state": "success", "progress": {"unit": "sessions", "completed": 3, "total": 3, "failed": 0}}, {"stage": "history", "state": "running", "progress": {"unit": "sessions", "completed": 1, "total": 3, "failed": 0}}], "progress": {"unit": "sessions", "completed": 1, "total": 3, "failed": 0}, "error": null, "error_code": null, "error_detail": null}]}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-24",
+      "page": "inbox",
+      "title": "导入 · 微信采集（撤销水位线确认态）",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "tab", "name": "微信采集", "exact": true},
+        {"type": "click", "role": "button", "name": "撤销最近一次推进", "exact": true},
+        {"type": "expect_text", "text": "确认撤销推进"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-25",
+      "page": "inbox",
+      "title": "导入 · 微信采集（近期归档列表）",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "tab", "name": "微信采集", "exact": true},
+        {"type": "click", "role": "button", "name": "查看近期归档", "exact": true},
+        {"type": "expect_text", "text": "未分析"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-26",
+      "page": "inbox",
+      "title": "导入 · 微信采集（已分析归档结果）",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "tab", "name": "微信采集", "exact": true},
+        {"type": "click", "role": "button", "name": "查看近期归档", "exact": true},
+        {"type": "click", "role": "button", "name": "查看分析结果", "first": true},
+        {"type": "expect_text", "text": "分析了什么"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "INBOX-27",
+      "page": "inbox",
+      "title": "导入 · 微信采集（确认发送范围，未配置模型）",
+      "route": "#/inbox",
+      "actions": [
+        {"type": "click", "role": "tab", "name": "微信采集", "exact": true},
+        {"type": "click", "role": "button", "name": "查看近期归档", "exact": true},
+        {"type": "click", "role": "button", "name": "分析", "exact": true, "first": true},
+        {"type": "expect_text", "text": "确认发送范围"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}}
+      ],
+      "block_writes": true,
       "safe_expand": true
     },
     {
@@ -621,6 +961,7 @@
       "title": "设置 · 消息来源",
       "route": "#/settings/messages",
       "actions": [],
+      "block_writes": true,
       "safe_expand": true
     },
     {
@@ -629,6 +970,7 @@
       "title": "设置 · 模型",
       "route": "#/settings/models",
       "actions": [],
+      "block_writes": true,
       "safe_expand": true
     },
     {
@@ -637,6 +979,7 @@
       "title": "设置 · 助手",
       "route": "#/settings/assistants",
       "actions": [],
+      "block_writes": true,
       "safe_expand": true
     },
     {
@@ -645,6 +988,7 @@
       "title": "设置 · 派单偏好",
       "route": "#/settings/preferences",
       "actions": [],
+      "block_writes": true,
       "safe_expand": true
     },
     {
@@ -653,6 +997,7 @@
       "title": "设置 · 身份档案",
       "route": "#/settings/identity",
       "actions": [],
+      "block_writes": true,
       "safe_expand": true
     },
     {
@@ -661,6 +1006,7 @@
       "title": "设置 · 时区与更新",
       "route": "#/settings/time",
       "actions": [],
+      "block_writes": true,
       "safe_expand": true
     },
     {
@@ -669,6 +1015,7 @@
       "title": "设置 · 界面版本",
       "route": "#/settings/interface",
       "actions": [],
+      "block_writes": true,
       "safe_expand": true
     },
     {
@@ -676,7 +1023,14 @@
       "page": "settings",
       "title": "设置 · 旧数据迁移",
       "route": "#/settings/legacy",
-      "actions": [],
+      "actions": [
+        { "type": "expect_text", "text": "确认迁移" }
+      ],
+      "stubs": [
+        { "url": "/api/migration/legacy", "json": { "dry_run": true, "actions": [{ "kind": "config", "label": "个人配置" }], "failures": [], "applied": 0, "skipped": 0, "changed": true } },
+        { "url": "/api/setup", "patch": { "keys": ["google:bundle"] } }
+      ],
+      "block_writes": true,
       "safe_expand": true
     },
     {
@@ -685,6 +1039,331 @@
       "title": "设置 · 诊断",
       "route": "#/settings/diagnostics",
       "actions": [],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-10",
+      "page": "settings",
+      "title": "设置 · 消息来源（已启用，每日定点）",
+      "route": "#/settings/messages",
+      "actions": [
+        {"type": "expect_text", "text": "采集调度方式"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true, "wechat_schedule_mode": "fixed_times", "fixed_times": ["09:00", "18:30"]}, "wechat_schedule": {"schedule_mode": "fixed_times", "fixed_times": ["09:00", "18:30"]}}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-11",
+      "page": "settings",
+      "title": "设置 · 消息来源（高级规则展开）",
+      "route": "#/settings/messages",
+      "actions": [
+        {"type": "click", "role": "button", "name": "高级规则"},
+        {"type": "expect_text", "text": "包含群聊"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-12",
+      "page": "settings",
+      "title": "设置 · 消息来源（管理规则编辑器）",
+      "route": "#/settings/messages",
+      "actions": [
+        {"type": "click", "role": "button", "name": "高级规则"},
+        {"type": "click", "role": "button", "name": "管理规则"},
+        {"type": "expect_text", "text": "批量规则"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}, "wechat_filters": {"rules": [{"match": "keyword", "value": "合成广告", "scope": "group", "action": "exclude"}, {"match": "name", "value": "合成资料备份群", "scope": "group", "action": "archive_only"}, {"match": "kind", "value": "", "scope": "private", "action": "collect"}]}}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-13",
+      "page": "settings",
+      "title": "设置 · 消息来源（近期会话列表）",
+      "route": "#/settings/messages",
+      "actions": [
+        {"type": "click", "role": "button", "name": "高级规则"},
+        {"type": "click", "role": "button", "name": "读取近期微信会话"},
+        {"type": "expect_text", "text": "合成项目协作群"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}},
+        {"url": "/api/wechat/sessions", "json": {"counts": {"collect": 1, "archive_only": 1, "exclude": 1}, "total": 3, "sessions": [{"id": "wxid_a", "name": "合成项目协作群", "kind": "group", "action": "collect", "reason": "手动设定", "source": "session"}, {"id": "wxid_b", "name": "合成资料备份群", "kind": "group", "action": "archive_only", "reason": "手动设定", "source": "session"}, {"id": "wxid_x", "name": "合成广告通知", "kind": "group", "action": "exclude", "reason": "命中屏蔽关键词", "source": "keyword"}]}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-14",
+      "page": "settings",
+      "title": "设置 · 消息来源（读取近期会话失败）",
+      "route": "#/settings/messages",
+      "actions": [
+        {"type": "click", "role": "button", "name": "高级规则"},
+        {"type": "click", "role": "button", "name": "读取近期微信会话"},
+        {"type": "wait", "ms": 800}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-15",
+      "page": "settings",
+      "title": "设置 · 采集范围助手（第 1 步：说明）",
+      "route": "#/settings/messages",
+      "actions": [
+        {"type": "click", "role": "button", "name": "让助手帮我设置"},
+        {"type": "expect_text", "text": "开始只读扫描"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-16",
+      "page": "settings",
+      "title": "设置 · 采集范围助手（第 2 步：披露并同意）",
+      "route": "#/settings/messages",
+      "actions": [
+        {"type": "click", "role": "button", "name": "让助手帮我设置"},
+        {"type": "click", "role": "button", "name": "开始只读扫描"},
+        {"type": "expect_text", "text": "同意并发送"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}},
+        {"url": "/api/wechat/scope", "method": "POST", "body_contains": "\"scan\"", "json": {"ok": true, "scan_id": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5", "count": 3, "disclosure": "将把以下会话的名称与最近消息数发送给后台模型，用于生成采集范围建议；不会发送消息正文。", "sessions": [{"id": "wxid_a", "name": "合成项目协作群", "kind": "group", "last_active": "2026-12-11 09:15", "message_count": 42}, {"id": "wxid_b", "name": "合成资料备份群", "kind": "group", "last_active": "2026-12-11 09:20", "message_count": 18}, {"id": "wxid_p", "name": "合成同学私聊", "kind": "private", "last_active": "2026-12-10 21:00", "message_count": 7}]}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-17",
+      "page": "settings",
+      "title": "设置 · 采集范围助手（第 3 步：确认身份）",
+      "route": "#/settings/messages",
+      "actions": [
+        {"type": "click", "role": "button", "name": "让助手帮我设置"},
+        {"type": "click", "role": "button", "name": "开始只读扫描"},
+        {"type": "click", "role": "button", "name": "同意并发送"},
+        {"type": "expect_text", "text": "确认并保存身份"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}},
+        {"url": "/api/wechat/scope", "method": "POST", "body_contains": "\"scan\"", "json": {"ok": true, "scan_id": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5", "count": 3, "disclosure": "将把以下会话的名称与最近消息数发送给后台模型，用于生成采集范围建议；不会发送消息正文。", "sessions": [{"id": "wxid_a", "name": "合成项目协作群", "kind": "group", "last_active": "2026-12-11 09:15", "message_count": 42}, {"id": "wxid_b", "name": "合成资料备份群", "kind": "group", "last_active": "2026-12-11 09:20", "message_count": 18}, {"id": "wxid_p", "name": "合成同学私聊", "kind": "private", "last_active": "2026-12-10 21:00", "message_count": 7}]}},
+        {"url": "/api/wechat/scope", "method": "POST", "body_contains": "\"identity\"", "json": {"text": "称呼与别名：林知行、知行\n角色：产品研发负责人（合成示例）", "revision": "fixture-rev-1"}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-18",
+      "page": "settings",
+      "title": "设置 · 采集范围助手（第 4 步：三列看板）",
+      "route": "#/settings/messages",
+      "actions": [
+        {"type": "click", "role": "button", "name": "让助手帮我设置"},
+        {"type": "click", "role": "button", "name": "开始只读扫描"},
+        {"type": "click", "role": "button", "name": "同意并发送"},
+        {"type": "click", "role": "button", "name": "确认并保存身份"},
+        {"type": "wait", "ms": 600},
+        {"type": "expect_text", "text": "接受并移到不采集"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}},
+        {"url": "/api/wechat/scope", "method": "POST", "body_contains": "\"scan\"", "json": {"ok": true, "scan_id": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5", "count": 3, "disclosure": "将把以下会话的名称与最近消息数发送给后台模型，用于生成采集范围建议；不会发送消息正文。", "sessions": [{"id": "wxid_a", "name": "合成项目协作群", "kind": "group", "last_active": "2026-12-11 09:15", "message_count": 42}, {"id": "wxid_b", "name": "合成资料备份群", "kind": "group", "last_active": "2026-12-11 09:20", "message_count": 18}, {"id": "wxid_p", "name": "合成同学私聊", "kind": "private", "last_active": "2026-12-10 21:00", "message_count": 7}]}},
+        {"url": "/api/wechat/scope", "method": "POST", "body_contains": "\"identity\"", "json": {"text": "称呼与别名：林知行、知行\n角色：产品研发负责人（合成示例）", "revision": "fixture-rev-1"}},
+        {"url": "/api/wechat/scope", "method": "POST", "body_contains": "confirm_identity", "json": {"text": "称呼与别名：林知行、知行\n角色：产品研发负责人（合成示例）", "revision": "fixture-rev-2"}},
+        {"url": "/api/wechat/scope", "method": "POST", "body_contains": "classify", "json": {"dropped": 0, "board": [{"id": "wxid_a", "name": "合成项目协作群", "kind": "group", "last_active": "2026-12-11 09:15", "message_count": 20, "column": "collect", "reason": "与你的项目协作直接相关", "suggested": "collect", "current": {"action": "archive_only", "reason": "新会话，尚无规则", "source": "pending"}}, {"id": "wxid_b", "name": "合成资料备份群", "kind": "group", "last_active": "2026-12-11 09:15", "message_count": 20, "column": "archive_only", "reason": "多为资料转发，适合只归档", "suggested": "archive_only", "current": {"action": "archive_only", "reason": "手动设定", "source": "session"}}, {"id": "wxid_p", "name": "合成同学私聊", "kind": "private", "last_active": "2026-12-11 09:15", "message_count": 20, "column": "exclude", "reason": "闲聊为主，建议不采集", "suggested": "exclude", "current": {"action": "archive_only", "reason": "新会话，尚无规则", "source": "pending"}}], "keywords": [{"pattern": "合成广告", "reason": "名称含推广字样的群通常与你的事务无关", "hits": ["wxid_b"]}]}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-19",
+      "page": "settings",
+      "title": "设置 · 采集范围（可撤销最近一次应用）",
+      "route": "#/settings/messages",
+      "actions": [
+        {"type": "expect_text", "text": "撤销最近一次应用"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"wechat_available": true, "settings": {"wechat": true}}},
+        {"url": "/api/wechat/scope", "method": "POST", "body_contains": "status", "json": {"ok": true, "undo_available": true}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-20",
+      "page": "settings",
+      "title": "设置 · 模型（点选 DeepSeek 示例填充表单）",
+      "route": "#/settings/models",
+      "actions": [
+        {"type": "click", "role": "button", "name": "DeepSeek", "exact": true, "first": true},
+        {"type": "wait", "ms": 300}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-21",
+      "page": "settings",
+      "title": "设置 · 助手（已连接的助手与令牌）",
+      "route": "#/settings/assistants",
+      "actions": [
+        {"type": "wait", "ms": 600},
+        {"type": "expect_text", "text": "尚未生成长期令牌"}
+      ],
+      "stubs": [
+        {"url": "/api/assistant-connections", "json": {"enabled": true, "reason": "", "revision": "r1", "agents": [{"id": "codex", "name": "Codex", "config_path": "/synthetic-home/.config/assistant/codex.toml", "format": "toml", "state": "current", "issues": [], "legacy": false, "handshake": {"ok": true, "tool_count": 9, "error": ""}, "token": {"state": "active", "created_at": 1765000000, "last_used_at": 1765100000, "revoked_at": 0}, "available": true}, {"id": "claude", "name": "Claude", "config_path": "/synthetic-home/.config/assistant/claude.json", "format": "json", "state": "outdated", "issues": ["连接配置落后于当前版本"], "legacy": true, "handshake": null, "token": {"state": "none", "created_at": 0, "last_used_at": 0, "revoked_at": 0}, "available": true}, {"id": "antigravity", "name": "Antigravity", "config_path": "/synthetic-home/.config/assistant/mcp.json", "format": "json", "state": "not_installed", "issues": [], "legacy": false, "handshake": null, "token": {"state": "revoked", "created_at": 1765000000, "last_used_at": 0, "revoked_at": 1765200000}, "available": true}, {"id": "deepseek", "name": "DeepSeek", "config_path": "", "format": "json", "state": "unavailable", "issues": ["没有找到这个助手的配置目录，请先安装并启动一次该助手"], "legacy": false, "handshake": null, "token": {"state": "none", "created_at": 0, "last_used_at": 0, "revoked_at": 0}, "available": false}]}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-22",
+      "page": "settings",
+      "title": "设置 · 助手（移除连接的二次确认）",
+      "route": "#/settings/assistants",
+      "actions": [
+        {"type": "wait", "ms": 600},
+        {"type": "click", "role": "button", "name": "移除", "exact": true, "first": true},
+        {"type": "expect_text", "text": "确认修改"}
+      ],
+      "stubs": [
+        {"url": "/api/assistant-connections", "json": {"enabled": true, "reason": "", "revision": "r1", "agents": [{"id": "codex", "name": "Codex", "config_path": "/synthetic-home/.config/assistant/codex.toml", "format": "toml", "state": "current", "issues": [], "legacy": false, "handshake": {"ok": true, "tool_count": 9, "error": ""}, "token": {"state": "active", "created_at": 1765000000, "last_used_at": 1765100000, "revoked_at": 0}, "available": true}]}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-23",
+      "page": "settings",
+      "title": "设置 · 身份档案（超过 500 字）",
+      "route": "#/settings/identity",
+      "actions": [
+        {"type": "fill", "role": "textbox", "name": "身份档案", "value": "合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。合成示例档案内容。"},
+        {"type": "wait", "ms": 300}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-24",
+      "page": "settings",
+      "title": "设置 · 诊断（采集轮次查询结果）",
+      "route": "#/settings/diagnostics",
+      "actions": [
+        {"type": "click", "role": "combobox", "name": "记录类型"},
+        {"type": "click", "role": "option", "name": "微信采集", "exact": true},
+        {"type": "fill", "role": "textbox", "name": "采集轮次编号", "value": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"},
+        {"type": "click", "role": "button", "name": "查询", "exact": true},
+        {"type": "wait", "ms": 600}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-25",
+      "page": "settings",
+      "title": "设置 · 诊断（派单事件流查询结果）",
+      "route": "#/settings/diagnostics",
+      "actions": [
+        {"type": "fill", "role": "textbox", "name": "派单编号", "value": "disp-fixture-001"},
+        {"type": "click", "role": "button", "name": "查询", "exact": true},
+        {"type": "wait", "ms": 600}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-26",
+      "page": "settings",
+      "title": "设置 · 诊断（查无记录）",
+      "route": "#/settings/diagnostics",
+      "actions": [
+        {"type": "fill", "role": "textbox", "name": "派单编号", "value": "disp-not-exist"},
+        {"type": "click", "role": "button", "name": "查询", "exact": true},
+        {"type": "wait", "ms": 600}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-27",
+      "page": "settings",
+      "title": "设置 · 旧数据迁移（有迁移预览）",
+      "route": "#/settings/legacy",
+      "actions": [
+        {"type": "expect_text", "text": "确认迁移"}
+      ],
+      "stubs": [
+        {"url": "/api/migration/legacy", "json": {"dry_run": true, "actions": [{"kind": "config", "label": "个人配置"}, {"kind": "calendar", "label": "本地日程"}], "failures": [], "applied": 0, "skipped": 0, "changed": true}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-28",
+      "page": "settings",
+      "title": "设置 · 旧数据迁移（移除 Google 授权确认）",
+      "route": "#/settings/legacy",
+      "actions": [
+        {"type": "click", "role": "button", "name": "移除已保存的 Google 授权", "exact": true},
+        {"type": "expect_text", "text": "确定移除已保存的 Google 授权吗"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"keys": ["google:bundle"]}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-29",
+      "page": "settings",
+      "title": "设置 · 消息来源（仅有 Google 授权时无「前往旧数据迁移」）",
+      "route": "#/settings/messages",
+      "actions": [
+        {"type": "click", "role": "button", "name": "检测采集工具", "exact": true},
+        {"type": "wait", "ms": 500},
+        {"type": "expect_text", "text": "微信采集工具状态"}
+      ],
+      "stubs": [
+        {"url": "/api/setup", "patch": {"keys": ["google:bundle"]}},
+        {"url": "/api/setup/probe-wechat", "method": "POST", "json": {"available": false, "ready": false, "reason": "尚未检测到可用的微信采集工具（合成示例）"}}
+      ],
+      "block_writes": true,
+      "safe_expand": true
+    },
+    {
+      "id": "SETTINGS-30",
+      "page": "settings",
+      "title": "设置 · 时区与更新（更新检查，无新版本）",
+      "route": "#/settings/time",
+      "actions": [
+        {"type": "click", "role": "button", "name": "检查更新", "exact": true},
+        {"type": "wait", "ms": 500}
+      ],
+      "stubs": [
+        {"url": "/api/update", "method": "POST", "json": {"ok": true, "current": "2.2.0", "latest": "2.2.0", "update_available": false, "message": "当前已是最新版本"}}
+      ],
+      "block_writes": true,
       "safe_expand": true
     }
   ]
