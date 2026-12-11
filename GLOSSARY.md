@@ -356,3 +356,16 @@ The verification command (`scripts/check_features.py`) that parses `docs/ux/FEAT
 **UI Patrol** (界面巡检)
 
 The automated Playwright + `axe-core` pass (`workbench/patrol.py`) that visits states in `docs/ux/patrol-states.json` on the Fixture Instance (`19066`) at desktop (`1440x900`) and mobile (`390x844`) viewports, safely expands non-mutating controls, collects screenshots, accessibility snapshots, `data-feature` markers, and DOM metrics, and runs deterministic detectors (`workbench/patrol_detectors.py`) into an untracked report directory (`report.json` and `report.md`). It refuses to target `19065` or the real `Data Dir`.
+
+**Design Direction** (设计方向)
+
+The frozen visual direction for the UI/UX rebuild (`DESIGN.md` and `docs/ux/design-direction/`), adopting a light-only Softroster-inspired palette (warm oat canvas, deep pine reserved for at most one primary action per screen, lilac strictly for user-action-needed items and assistant elements, 8 statuses with pairwise ΔE >= 8 and unique icon shapes, and neutral warm selected states with an indicator bar) while conserving all `FEATURES.md` capabilities.
+
+**Design Tokens** (设计令牌)
+
+The single authoritative set of CSS custom properties (`docs/ux/design-direction/tokens.css`, verified by `docs/ux/design-direction/check_tokens.py`, later wired into `src/index.css`) defining surface/ink/border colors, 8-status palettes, 8 real category colors, 3-step body typography scale (`13px`/`15px`/`17px`) plus `22px`/`32px` display headings, spacing, radii, shadows, motion curves, and shell dimensions.
+_Avoid_: Raw hex values or ad-hoc pixel sizes in components
+
+**Pending Summary Bar** (待处理摘要条)
+
+The lightweight greeting and count banner at the top of the Board linking directly to the Inbox (lilac accent on the count only, empty-state copy when zero items await review), without duplicating Inbox approve/reject controls on the Board.

@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>设计方向原型总览 · 个人工作台</title>
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./styles.css">
+  <style>
+    .index-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: var(--space-4);
+    }
+    .shot-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: var(--space-4);
+    }
+    .shot-card {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      box-shadow: var(--shadow-card);
+      display: grid;
+    }
+    .shot-card img {
+      width: 100%;
+      height: 190px;
+      object-fit: cover;
+      object-position: top;
+      display: block;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .shot-card-body {
+      padding: var(--space-4);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+  </style>
+</head>
+<body>
+  <header class="page-header">
+    <div class="page-header-inner">
+      <div class="page-title-group">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg>
+        </span>
+        <h1 class="page-h1">个人工作台 · 设计方向原型总览</h1>
+      </div>
+      <div class="header-actions">
+        <a href="./tokens.css" class="btn btn-secondary btn-sm">tokens.css</a>
+        <a href="./assistant-icons/SOURCES.md" class="btn btn-secondary btn-sm">图标来源</a>
+        <a href="./components.html" class="btn btn-primary btn-sm">打开组件目录</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-container">
+    <section class="surface-card" style="display:grid;gap:8px" aria-labelledby="overview-hero">
+      <h2 id="overview-hero" class="page-h2">贴近 Softroster 的浅色工作区视觉语言（第 1 轮修订版）</h2>
+      <p style="color:var(--text-secondary)">
+        燕麦暖底（#F5F2EB）、深松绿仅留给每屏最多一个的主操作按钮、淡紫仅用于待用户处理事项与助手相关元素、8 状态均带独立图标与 ΔE ≥ 8 软底分离。以下页面全部使用合成数据，不删减既有功能。
+      </p>
+    </section>
+
+    <section aria-labelledby="pages-heading">
+      <h2 id="pages-heading" class="section-heading" style="margin-bottom:var(--space-3)">静态原型与压测页</h2>
+      <div class="index-grid">
+        <a href="./components.html" class="surface-card is-interactive" style="display:grid;gap:8px">
+          <strong class="section-heading">组件与令牌目录</strong>
+          <p class="text-xs text-muted">完整令牌展示、8 状态与 8 分类色、编辑日程表单弹窗、撤销 Toast、拖拽态、时间线、日历列与紧凑密度。</p>
+        </a>
+
+        <a href="./board.html" class="surface-card is-interactive" style="display:grid;gap:8px">
+          <strong class="section-heading">看板原型</strong>
+          <p class="text-xs text-muted">待处理摘要条、8 色分类溢出条、最多 3 张「此刻聚焦」白卡片与「持续推进」列表。</p>
+        </a>
+
+        <a href="./card.html" class="surface-card is-interactive" style="display:grid;gap:8px">
+          <strong class="section-heading">行动卡原型</strong>
+          <p class="text-xs text-muted">单一标题/目标编辑区、1440×900 首屏可见的行动图画布、右侧属性与可复制执行目录。</p>
+        </a>
+
+        <a href="./dispatch.html" class="surface-card is-interactive" style="display:grid;gap:8px">
+          <strong class="section-heading">派单原型</strong>
+          <p class="text-xs text-muted">官方助手头像选择卡、统一选中态、次要配置折叠与右侧运行时间线看台。</p>
+        </a>
+
+        <a href="./fonts-compare.html" class="surface-card is-interactive" style="display:grid;gap:8px">
+          <strong class="section-heading">标题字体候选对比</strong>
+          <p class="text-xs text-muted">已选定得意黑（Smiley Sans），与站酷小薇 LOGO 体、Noto Sans SC 同屏对比。</p>
+        </a>
+
+        <a href="./stress.html" class="surface-card is-interactive" style="display:grid;gap:8px">
+          <strong class="section-heading">极端数据压测页</strong>
+          <p class="text-xs text-muted">80+ 字标题、120+ 字符路径、168 条归档（双密度）、0% 额度、采集失败、20 分类与全助手不可用。</p>
+        </a>
+      </div>
+    </section>
+
+    <section aria-labelledby="shots-heading">
+      <h2 id="shots-heading" class="section-heading" style="margin-bottom:var(--space-3)">桌面（1440×900）与手机（390×844）截图归档</h2>
+      <div class="shot-grid">
+        <a href="./screenshots/components-desktop.png" class="shot-card">
+          <img src="./screenshots/components-desktop.png" alt="组件目录桌面整页截图">
+          <div class="shot-card-body"><strong>组件目录 · 桌面</strong><span class="text-xs text-muted tabular-nums">1440×900</span></div>
+        </a>
+        <a href="./screenshots/board-desktop.png" class="shot-card">
+          <img src="./screenshots/board-desktop.png" alt="看板桌面整页截图">
+          <div class="shot-card-body"><strong>看板 · 桌面</strong><span class="text-xs text-muted tabular-nums">1440×900</span></div>
+        </a>
+        <a href="./screenshots/card-desktop.png" class="shot-card">
+          <img src="./screenshots/card-desktop.png" alt="行动卡桌面整页截图">
+          <div class="shot-card-body"><strong>行动卡 · 桌面</strong><span class="text-xs text-muted tabular-nums">1440×900</span></div>
+        </a>
+        <a href="./screenshots/dispatch-desktop.png" class="shot-card">
+          <img src="./screenshots/dispatch-desktop.png" alt="派单桌面整页截图">
+          <div class="shot-card-body"><strong>派单 · 桌面</strong><span class="text-xs text-muted tabular-nums">1440×900</span></div>
+        </a>
+        <a href="./screenshots/stress-desktop.png" class="shot-card">
+          <img src="./screenshots/stress-desktop.png" alt="极端数据压测桌面整页截图">
+          <div class="shot-card-body"><strong>极端压测 · 桌面</strong><span class="text-xs text-muted tabular-nums">1440×900</span></div>
+        </a>
+        <a href="./screenshots/fonts-compare-desktop.png" class="shot-card">
+          <img src="./screenshots/fonts-compare-desktop.png" alt="标题字体候选对比桌面整页截图">
+          <div class="shot-card-body"><strong>字体对比 · 桌面</strong><span class="text-xs text-muted tabular-nums">1440×900</span></div>
+        </a>
+        <a href="./screenshots/board-mobile.png" class="shot-card">
+          <img src="./screenshots/board-mobile.png" alt="看板手机截图">
+          <div class="shot-card-body"><strong>看板 · 手机</strong><span class="text-xs text-muted tabular-nums">390×844</span></div>
+        </a>
+        <a href="./screenshots/card-mobile.png" class="shot-card">
+          <img src="./screenshots/card-mobile.png" alt="行动卡手机截图">
+          <div class="shot-card-body"><strong>行动卡 · 手机</strong><span class="text-xs text-muted tabular-nums">390×844</span></div>
+        </a>
+        <a href="./screenshots/dispatch-mobile.png" class="shot-card">
+          <img src="./screenshots/dispatch-mobile.png" alt="派单手机截图">
+          <div class="shot-card-body"><strong>派单 · 手机</strong><span class="text-xs text-muted tabular-nums">390×844</span></div>
+        </a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

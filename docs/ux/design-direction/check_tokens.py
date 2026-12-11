@@ -1,0 +1,242 @@
+"""Verify WCAG AA contrast and pairwise Delta-E separation from tokens.css.
+
+Stdlib only (Python 3.15). Exits non-zero if any check fails.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import sys
+from pathlib import Path
+
+TOKENS_PATH = Path(__file__).resolve().parent / "tokens.css"
+
+
+def parse_tokens(css_text: str) -> dict[str, str]:
+    tokens: dict[str, str] = {}
+    for m in re.finditer(r"(--[a-z0-9-]+)\s*:\s*([^;]+);", css_text, re.IGNORECASE):
+        tokens[m.group(1).strip()] = m.group(2).strip()
+    return tokens
+
+
+def hex_to_rgb(value: str) -> tuple[int, int, int]:
+    h = value.strip().lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    if len(h) != 6:
+        raise ValueError(f"Unsupported color format: {value}")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def relative_luminance(rgb: tuple[int, int, int]) -> float:
+    def chan(c: int) -> float:
+        s = c / 255.0
+        return s / 12.92 if s <= 0.03928 else ((s + 0.055) / 1.055) ** 2.4
+
+    r, g, b = rgb
+    return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b)
+
+
+def contrast_ratio(c1: str, c2: str) -> float:
+    l1 = relative_luminance(hex_to_rgb(c1))
+    l2 = relative_luminance(hex_to_rgb(c2))
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def rgb_to_lab(rgb: tuple[int, int, int]) -> tuple[float, float, float]:
+    def lin(c: int) -> float:
+        s = c / 255.0
+        return s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4
+
+    r, g, b = lin(rgb[0]), lin(rgb[1]), lin(rgb[2])
+    # sRGB to XYZ (D65)
+    x = (r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047
+    y = (r * 0.2126729 + g * 0.7151522 + b * 0.0721750) / 1.00000
+    z = (r * 0.0193339 + g * 0.1191920 + b * 0.9503041) / 1.08883
+
+    def f(t: float) -> float:
+        return t ** (1 / 3) if t > 0.008856 else (7.787 * t) + (16 / 116)
+
+    fx, fy, fz = f(x), f(y), f(z)
+    return (116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz))
+
+
+def delta_e_76(c1: str, c2: str) -> float:
+    l1, a1, b1 = rgb_to_lab(hex_to_rgb(c1))
+    l2, a2, b2 = rgb_to_lab(hex_to_rgb(c2))
+    return math.sqrt((l1 - l2) ** 2 + (a1 - a2) ** 2 + (b1 - b2) ** 2)
+
+
+def delta_e_2000(c1: str, c2: str) -> float:
+    l1, a1, b1 = rgb_to_lab(hex_to_rgb(c1))
+    l2, a2, b2 = rgb_to_lab(hex_to_rgb(c2))
+    c_1 = math.hypot(a1, b1)
+    c_2 = math.hypot(a2, b2)
+    c_bar = 0.5 * (c_1 + c_2)
+    c_bar7 = c_bar ** 7
+    g = 0.5 * (1 - math.sqrt(c_bar7 / (c_bar7 + 25 ** 7)))
+    a1_p = (1 + g) * a1
+    a2_p = (1 + g) * a2
+    c1_p = math.hypot(a1_p, b1)
+    c2_p = math.hypot(a2_p, b2)
+
+    def hp(b_val: float, a_p: float) -> float:
+        if b_val == 0 and a_p == 0:
+            return 0.0
+        ang = math.degrees(math.atan2(b_val, a_p))
+        return ang + 360 if ang < 0 else ang
+
+    h1_p = hp(b1, a1_p)
+    h2_p = hp(b2, a2_p)
+    dl_p = l2 - l1
+    dc_p = c2_p - c1_p
+    if c1_p * c2_p == 0:
+        dh_p = 0.0
+    elif abs(h2_p - h1_p) <= 180:
+        dh_p = h2_p - h1_p
+    elif h2_p - h1_p > 180:
+        dh_p = h2_p - h1_p - 360
+    else:
+        dh_p = h2_p - h1_p + 360
+    dH_p = 2 * math.sqrt(c1_p * c2_p) * math.sin(math.radians(dh_p / 2))
+
+    l_bar_p = 0.5 * (l1 + l2)
+    c_bar_p = 0.5 * (c1_p + c2_p)
+    if c1_p * c2_p == 0:
+        h_bar_p = h1_p + h2_p
+    elif abs(h1_p - h2_p) <= 180:
+        h_bar_p = 0.5 * (h1_p + h2_p)
+    elif h1_p + h2_p < 360:
+        h_bar_p = 0.5 * (h1_p + h2_p + 360)
+    else:
+        h_bar_p = 0.5 * (h1_p + h2_p - 360)
+
+    t = (
+        1
+        - 0.17 * math.cos(math.radians(h_bar_p - 30))
+        + 0.24 * math.cos(math.radians(2 * h_bar_p))
+        + 0.32 * math.cos(math.radians(3 * h_bar_p + 6))
+        - 0.20 * math.cos(math.radians(4 * h_bar_p - 63))
+    )
+    dtheta = 30 * math.exp(-(((h_bar_p - 275) / 25) ** 2))
+    c_bar_p7 = c_bar_p ** 7
+    r_c = 2 * math.sqrt(c_bar_p7 / (c_bar_p7 + 25 ** 7))
+    l_term = (l_bar_p - 50) ** 2
+    s_l = 1 + (0.015 * l_term) / math.sqrt(20 + l_term)
+    s_c = 1 + 0.045 * c_bar_p
+    s_h = 1 + 0.015 * c_bar_p * t
+    r_t = -math.sin(math.radians(2 * dtheta)) * r_c
+    return math.sqrt(
+        (dl_p / s_l) ** 2
+        + (dc_p / s_c) ** 2
+        + (dH_p / s_h) ** 2
+        + r_t * (dc_p / s_c) * (dH_p / s_h)
+    )
+
+
+def main() -> int:
+    tokens = parse_tokens(TOKENS_PATH.read_text(encoding="utf-8"))
+    failures: list[str] = []
+
+    print("=== 1. Text & Surface Contrast Checks ===")
+    text_checks = [
+        ("text-primary on bg-surface", "--text-primary", "--bg-surface", 4.5),
+        ("text-primary on bg-canvas", "--text-primary", "--bg-canvas", 4.5),
+        ("text-secondary on bg-surface", "--text-secondary", "--bg-surface", 4.5),
+        ("text-secondary on bg-canvas", "--text-secondary", "--bg-canvas", 4.5),
+        ("text-muted on bg-surface", "--text-muted", "--bg-surface", 4.5),
+        ("text-muted on bg-canvas", "--text-muted", "--bg-canvas", 4.5),
+        ("text-placeholder on bg-surface", "--text-placeholder", "--bg-surface", 4.5),
+        ("text-disabled on bg-surface-soft", "--text-disabled", "--bg-surface-soft", 3.0),
+        ("text-on-anchor on bg-anchor", "--text-on-anchor", "--bg-anchor", 4.5),
+        ("text-primary on bg-selected", "--text-primary", "--bg-selected", 4.5),
+    ]
+    for label, fg_k, bg_k, target in text_checks:
+        ratio = contrast_ratio(tokens[fg_k], tokens[bg_k])
+        ok = ratio >= target
+        print(f"  [{'PASS' if ok else 'FAIL'}] {label}: {ratio:.2f}:1 (min {target}:1)")
+        if not ok:
+            failures.append(f"{label} ({ratio:.2f}:1 < {target}:1)")
+
+    print("\n=== 2. Control Border Contrast Checks (min 3.0:1) ===")
+    border_checks = [
+        ("border-control on bg-surface", "--border-control", "--bg-surface", 3.0),
+        ("border-control on bg-canvas", "--border-control", "--bg-canvas", 3.0),
+        ("border-focus on bg-surface", "--border-focus", "--bg-surface", 3.0),
+    ]
+    for label, fg_k, bg_k, target in border_checks:
+        ratio = contrast_ratio(tokens[fg_k], tokens[bg_k])
+        ok = ratio >= target
+        print(f"  [{'PASS' if ok else 'FAIL'}] {label}: {ratio:.2f}:1 (min {target}:1)")
+        if not ok:
+            failures.append(f"{label} ({ratio:.2f}:1 < {target}:1)")
+
+    print("\n=== 3. Status Text (>=4.5:1) & Icon (>=3.0:1) Contrast Checks ===")
+    statuses = [
+        "in-progress",
+        "pending",
+        "blocked",
+        "needs-verification",
+        "needs-decision",
+        "done",
+        "overdue",
+        "archived",
+    ]
+    for st in statuses:
+        bg = tokens[f"--status-{st}-bg"]
+        tx = tokens[f"--status-{st}-text"]
+        ic = tokens[f"--status-{st}-icon"]
+        r_tx = contrast_ratio(tx, bg)
+        r_ic = contrast_ratio(ic, bg)
+        ok_tx = r_tx >= 4.5
+        ok_ic = r_ic >= 3.0
+        print(
+            f"  [{'PASS' if ok_tx else 'FAIL'}] {st} text: {r_tx:.2f}:1 | "
+            f"[{'PASS' if ok_ic else 'FAIL'}] icon: {r_ic:.2f}:1"
+        )
+        if not ok_tx:
+            failures.append(f"{st} text ({r_tx:.2f}:1 < 4.5:1)")
+        if not ok_ic:
+            failures.append(f"{st} icon ({r_ic:.2f}:1 < 3.0:1)")
+
+    print("\n=== 4. 8-Status Soft Background Pairwise Delta-E Matrix (min 8.0) ===")
+    short = {
+        "in-progress": "prog",
+        "pending": "pend",
+        "blocked": "blok",
+        "needs-verification": "veri",
+        "needs-decision": "decs",
+        "done": "done",
+        "overdue": "over",
+        "archived": "arch",
+    }
+    header = "      " + " ".join(f"{short[s]:>6}" for s in statuses)
+    print(header)
+    for i, s1 in enumerate(statuses):
+        row = [f"{short[s1]:>5} "]
+        for j, s2 in enumerate(statuses):
+            if j <= i:
+                row.append(f"{'--':>6}")
+            else:
+                de = delta_e_76(tokens[f"--status-{s1}-bg"], tokens[f"--status-{s2}-bg"])
+                de2k = delta_e_2000(tokens[f"--status-{s1}-bg"], tokens[f"--status-{s2}-bg"])
+                val = min(de, de2k)
+                row.append(f"{val:6.1f}")
+                if val < 8.0:
+                    failures.append(f"Delta-E({s1}, {s2}) = {val:.2f} < 8.0")
+        print(" ".join(row))
+
+    if failures:
+        print("\nFAILED CHECKS:")
+        for f in failures:
+            print(f"  - {f}")
+        return 1
+
+    print("\nALL TOKEN CHECKS PASSED.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
