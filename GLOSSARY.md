@@ -356,3 +356,12 @@ The verification command (`scripts/check_features.py`) that parses `docs/ux/FEAT
 **UI Patrol** (界面巡检)
 
 The automated Playwright + `axe-core` pass (`workbench/patrol.py`) that visits states in `docs/ux/patrol-states.json` on the Fixture Instance (`19066`) at desktop (`1440x900`) and mobile (`390x844`) viewports, safely expands non-mutating controls, collects screenshots, accessibility snapshots, `data-feature` markers, and DOM metrics, and runs deterministic detectors (`workbench/patrol_detectors.py`) into an untracked report directory (`report.json` and `report.md`). It refuses to target `19065` or the real `Data Dir`.
+
+**Design Direction** (设计方向)
+
+The frozen visual direction for the UI/UX rebuild (`DESIGN.md` and `docs/ux/design-direction/`), adopting a light-only Softroster-inspired palette (warm oat canvas, deep pine anchor, lilac for person-centred moments, sage for completion, coral for pending) with pill controls, generous radii, and gentle settle motion while conserving all `FEATURES.md` capabilities.
+
+**Design Tokens** (设计令牌)
+
+The single authoritative set of CSS custom properties (`docs/ux/design-direction/tokens.css`, later wired into `src/index.css`) defining surface/ink colors, semantic status mappings, 4-step body typography scale, spacing, radii, shadows, motion curves, and shell dimensions.
+_Avoid_: Raw hex values or ad-hoc pixel sizes in components
