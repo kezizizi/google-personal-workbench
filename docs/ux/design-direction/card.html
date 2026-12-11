@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-zone-scheme="a">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>行动卡 · 整理季度产品路线图 · 方案 A（暖沙与松雾）</title>
+  <title>行动卡 · 整理季度产品路线图 · 个人工作台</title>
   <link rel="stylesheet" href="./tokens.css">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./card-prototype.css">
@@ -71,13 +71,13 @@
 
       <main class="page-container card-page-container">
         <div id="card-workspace-grid" class="card-workspace-grid">
-          <!-- 左主栏：深松绿标题与目标区 + 行动图/派单标签页（首屏可见顶部节点） -->
+          <!-- 左主栏：奶油暖黄标题与目标区 + 行动图/派单标签页（首屏可见顶部节点） -->
           <div class="card-main-col">
-            <section class="anchor-hero-card" aria-label="行动卡标题与目标">
-              <div class="anchor-meta-row">
-                <div class="anchor-meta-left">
+            <section class="card-hero-panel" aria-label="行动卡标题与目标">
+              <div class="hero-meta-row">
+                <div class="hero-meta-left">
                   <label for="card-status" class="sr-only">状态</label>
-                  <select id="card-status" class="anchor-pill-select" data-dirty-track>
+                  <select id="card-status" class="pill-select" data-dirty-track>
                     <option selected>进行中</option>
                     <option>待办</option>
                     <option>待拍板</option>
@@ -88,34 +88,34 @@
                     <option>已归档</option>
                   </select>
                   <label for="card-cat" class="sr-only">分类</label>
-                  <select id="card-cat" class="anchor-pill-select" data-dirty-track>
+                  <select id="card-cat" class="pill-select" data-dirty-track>
                     <option selected>工作台</option>
                     <option>工作</option>
                     <option>学习</option>
                     <option>个人生活</option>
                   </select>
-                  <span class="anchor-step-count tabular-nums">3 个步骤（已完成 1 步）</span>
+                  <span class="hero-step-count tabular-nums">3 个步骤（已完成 1 步）</span>
                 </div>
-                <div class="anchor-meta-right">
+                <div class="hero-meta-right">
                   <div class="avatar-stack" aria-label="参与助手：Codex、Claude">
                     <span class="avatar-circle"><img src="./assistant-icons/codex.svg" alt="Codex" class="icon-boost"></span>
                     <span class="avatar-circle"><img src="./assistant-icons/claude.svg" alt="Claude"></span>
                   </div>
-                  <label class="anchor-switch-row">
-                    <button id="pin-switch" type="button" role="switch" aria-checked="false" class="anchor-switch-track" aria-label="置顶焦点"><span class="anchor-switch-thumb"></span></button>
-                    <span>置顶焦点</span>
+                  <label class="switch-row">
+                    <button id="pin-switch" type="button" role="switch" aria-checked="false" class="switch-track" aria-label="置顶焦点"><span class="switch-thumb"></span></button>
+                    <span class="text-xs">置顶焦点</span>
                   </label>
                 </div>
               </div>
 
               <div>
                 <label for="card-title-inline" class="sr-only">行动卡标题</label>
-                <input id="card-title-inline" class="anchor-title-input" type="text" value="整理季度产品路线图" data-dirty-track>
+                <input id="card-title-inline" class="hero-title-input" type="text" value="整理季度产品路线图" data-dirty-track>
               </div>
 
-              <div class="anchor-goal-row">
-                <label class="anchor-goal-label" for="card-goal">目标</label>
-                <textarea id="card-goal" class="anchor-goal-textarea" rows="1" placeholder="写下这张卡要达成的最终结果…" data-dirty-track>输出一页清晰的路线图与风险清单，并完成内部对齐。</textarea>
+              <div class="hero-goal-row">
+                <label class="hero-goal-label" for="card-goal">目标</label>
+                <textarea id="card-goal" class="hero-goal-textarea" rows="1" placeholder="写下这张卡要达成的最终结果…" data-dirty-track>输出一页清晰的路线图与风险清单，并完成内部对齐。</textarea>
               </div>
             </section>
 
@@ -219,8 +219,8 @@
             </button>
 
             <div class="card-side-content">
-              <!-- 区域底色 1：背景与完成标准 -->
-              <section class="zone-props-card" aria-label="背景与完成标准">
+              <!-- 背景与完成标准 -->
+              <section class="side-panel-card" aria-label="背景与完成标准">
                 <div class="zone-card-head">
                   <h2 class="section-heading">背景与完成标准</h2>
                   <button id="collapse-right-btn" type="button" class="btn btn-ghost btn-sm" aria-expanded="true" aria-label="收起右栏">收起</button>
@@ -237,8 +237,8 @@
                 </div>
               </section>
 
-              <!-- 区域底色 2：关联日程与执行目录 -->
-              <section class="zone-meta-card" aria-label="关联日程与执行目录">
+              <!-- 关联日程与执行目录 -->
+              <section class="side-panel-card" aria-label="关联日程与执行目录">
                 <div class="zone-card-head">
                   <h2 class="section-heading">关联日程</h2>
                   <span class="text-xs text-muted">点击跳转日历</span>
@@ -276,9 +276,9 @@
           </aside>
         </div>
 
-        <!-- 底部三个默认折叠区（区域底色 3） -->
+        <!-- 底部三个默认折叠区 -->
         <section class="card-disclosures" aria-label="次要记录与动态">
-          <details class="disclosure zone-disclosure">
+          <details class="disclosure">
             <summary>进展记录（1 条）</summary>
             <div class="disclosure-body" style="display:grid;gap:10px">
               <div style="display:flex;justify-content:space-between;align-items:center">
@@ -292,7 +292,7 @@
             </div>
           </details>
 
-          <details class="disclosure zone-disclosure">
+          <details class="disclosure">
             <summary>参考原件（1 份）</summary>
             <div class="disclosure-body" style="display:grid;gap:12px">
               <div class="list-row" style="background-color:var(--bg-surface)">
@@ -307,7 +307,7 @@
             </div>
           </details>
 
-          <details class="disclosure zone-disclosure">
+          <details class="disclosure">
             <summary>卡片动态（3 条）</summary>
             <div class="disclosure-body" style="display:grid;gap:8px">
               <div class="list-row" style="background-color:var(--bg-surface)"><span>林知行 将步骤「收集各子模块需求与排期」标记为已完成</span><span class="text-xs text-muted tabular-nums">今天 10:15</span></div>

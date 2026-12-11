@@ -253,11 +253,22 @@
               <input id="c-inp" class="field-input" type="text" placeholder="输入行动卡标题…">
             </div>
             <div class="state-cell">
-              <label class="field-label" for="c-sel">原生下拉（appearance 对齐）</label>
-              <select id="c-sel" class="field-select">
-                <option>内置执行器（本地运行）</option>
-                <option>发送到 Orca 工作区</option>
-              </select>
+              <label class="field-label" for="c-sel">可定制原生下拉（appearance: base-select）</label>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+                <select id="c-sel" class="field-select" style="flex:1;min-width:180px">
+                  <option selected>内置执行器（本地运行）</option>
+                  <option>发送到 Orca 工作区</option>
+                  <option>仅生成派单草稿</option>
+                </select>
+                <select id="c-pill-sel" class="pill-select" aria-label="胶囊下拉示例">
+                  <option selected>进行中</option>
+                  <option>待办</option>
+                  <option>待拍板</option>
+                  <option>待核验</option>
+                  <option>已完成</option>
+                </select>
+              </div>
+              <span class="field-hint">圆角浮层、暖色阴影、悬停底色、选中项前打勾；不支持时退回原生。</span>
             </div>
             <div class="state-cell">
               <label class="field-label" for="c-err">校验错误态</label>

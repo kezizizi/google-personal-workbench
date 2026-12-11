@@ -532,6 +532,105 @@ pre {
   background-size: 16px;
 }
 
+.pill-select {
+  width: auto;
+  min-height: 34px;
+  padding: 0 32px 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-control);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2344524a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 14px;
+  transition: background-color var(--dur-fast) var(--ease-settle), border-color var(--dur-fast) var(--ease-settle);
+}
+
+.pill-select:hover:not(:disabled) {
+  background-color: var(--bg-fill);
+  border-color: var(--text-primary);
+}
+
+/* 可定制原生下拉菜单（appearance: base-select，不支持的浏览器自动退回上方原生样式） */
+@supports (appearance: base-select) {
+  .field-select,
+  .pill-select,
+  .field-select::picker(select),
+  .pill-select::picker(select) {
+    appearance: base-select;
+  }
+
+  .field-select,
+  .pill-select {
+    background-image: none;
+    padding-right: 12px;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .field-select::picker-icon,
+  .pill-select::picker-icon {
+    color: var(--text-secondary);
+    transition: rotate var(--dur-fast) var(--ease-settle);
+  }
+
+  .field-select:open::picker-icon,
+  .pill-select:open::picker-icon {
+    rotate: 180deg;
+  }
+
+  .field-select::picker(select),
+  .pill-select::picker(select) {
+    min-width: max(anchor-size(width), 168px);
+    margin-block: 4px;
+    padding: 6px;
+    border: 1px solid var(--border-panel);
+    border-radius: var(--radius-md);
+    background-color: var(--bg-surface);
+    box-shadow: var(--shadow-overlay);
+    color: var(--text-primary);
+  }
+
+  .field-select option,
+  .pill-select option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    font-size: var(--text-base);
+    font-weight: 400;
+    color: var(--text-primary);
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-settle);
+  }
+
+  .field-select option:hover,
+  .field-select option:focus-visible,
+  .pill-select option:hover,
+  .pill-select option:focus-visible {
+    background-color: var(--bg-fill);
+  }
+
+  .field-select option:checked,
+  .pill-select option:checked {
+    background-color: var(--bg-selected);
+    font-weight: 700;
+  }
+
+  .field-select option::checkmark,
+  .pill-select option::checkmark {
+    color: var(--bg-anchor);
+    font-weight: 700;
+  }
+}
+
 .field-input::placeholder,
 .field-textarea::placeholder {
   color: var(--text-placeholder);
@@ -820,10 +919,10 @@ pre {
 .status-archived { background-color: var(--status-archived-bg); color: var(--status-archived-text); }
 .status-archived .status-icon { color: var(--status-archived-icon); }
 
-/* === 卡片与胶囊列表行 === */
+/* === 卡片与胶囊列表行（v1.2 奶油暖黄面板 + 淡琥珀细边框） === */
 .surface-card {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-panel);
   border-radius: var(--radius-lg);
   padding: var(--space-5);
   box-shadow: var(--shadow-card);
@@ -868,8 +967,8 @@ pre {
   gap: var(--space-3);
   padding: 12px 18px;
   border-radius: var(--radius-lg);
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-panel);
   box-shadow: var(--shadow-card);
 }
 
@@ -888,8 +987,8 @@ pre {
 
 /* === 折叠区（原生 details/summary） === */
 .disclosure {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-panel);
   border-radius: var(--radius-lg);
   overflow: hidden;
 }
