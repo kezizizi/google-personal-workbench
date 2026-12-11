@@ -22,6 +22,7 @@ import {
   disabledSendReason,
   isDuplicateAssignmentPrompt,
   runStateLabels,
+  stepLabels,
   type PendingRunAction,
 } from "@/lib/dispatchDeskHelpers";
 import type { Project } from "@/lib/model";
@@ -107,9 +108,11 @@ function EventRow({
 function NextEventItem({
   event,
   openRun,
+  card,
 }: {
   event: AgentEvent;
   openRun?: (runId: string) => void;
+  card?: Project;
 }) {
   const size = 16;
   const openAssignment =
@@ -134,9 +137,14 @@ function NextEventItem({
         >
           <p className="next-dispatch-event-text">{event.instruction}</p>
           {!!event.step_ids?.length && (
-            <p className="next-dispatch-event-code">
-              相关步骤：{event.step_ids.join("、")}
-            </p>
+            <>
+              <p className="next-dispatch-event-code">
+                相关步骤：{stepLabels(card, event.step_ids).map((step) => step.label).join("、")}
+              </p>
+              <ToggleDetails closedLabel="详情" openLabel="收起详情" className="next-dispatch-event-details">
+                <p className="next-dispatch-event-code">步骤编号：{event.step_ids.join("、")}</p>
+              </ToggleDetails>
+            </>
           )}
           {openAssignment}
         </EventRow>
@@ -551,7 +559,7 @@ export function NextRunTimeline({
         className="next-dispatch-events"
       >
         {visibleEvents.map((event) => (
-          <NextEventItem key={event.seq} event={event} openRun={openRun} />
+          <NextEventItem key={event.seq} event={event} openRun={openRun} card={card} />
         ))}
         {!events.length && (
           <li className="py-3 text-sm text-ink-muted">等待助手的第一条事件…</li>

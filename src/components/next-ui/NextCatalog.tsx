@@ -2,11 +2,15 @@ import { useState } from "react";
 import { Plus } from "lucide-react";
 import {
   NextButton,
+  NextCheckbox,
   NextDialog,
   NextDisabledReason,
   NextDisclosure,
+  NextDrawer,
   NextEmpty,
   NextMenu,
+  NextNotice,
+  NextProgress,
   NextReason,
   NextSegmented,
   NextSelect,
@@ -26,6 +30,8 @@ export function NextCatalog() {
   const [time, setTime] = useState("09:00");
   const [picked, setPicked] = useState("");
   const [timeChanges, setTimeChanges] = useState(0);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [checked, setChecked] = useState(false);
   const { toast, show, dismiss } = useNextToast();
 
   // 标签栏在两处渲染（与行动卡页一致）：切换后原标签栏被卸载，用来验证键盘切换后焦点仍在选中标签上。
@@ -119,7 +125,23 @@ export function NextCatalog() {
           <NextTimePicker label="结束时间" value={picked} onChange={setPicked} offsets />
           <p data-testid="time-value-2">当前值：{picked || "未设置"}</p>
         </section>
+
+        <section className="next-catalog-section" aria-label="抽屉、复选框、提示条与进度条">
+          <h2 className="next-dialog-title">抽屉、复选框、提示条与进度条</h2>
+          <div className="next-catalog-row">
+            <NextButton onClick={() => setDrawerOpen(true)}>打开抽屉</NextButton>
+            <NextCheckbox label="示例复选框" checked={checked} onCheckedChange={setChecked} />
+          </div>
+          <NextNotice tone="info">这是一条说明。</NextNotice>
+          <NextNotice tone="attention" action={<NextButton size="sm">重试</NextButton>}>这是一条需要你介入的提示。</NextNotice>
+          <NextProgress aria-label="示例进度" value={40} />
+        </section>
       </main>
+
+      <NextDrawer open={drawerOpen} title="示例抽屉" onClose={() => setDrawerOpen(false)}>
+        <input aria-label="抽屉里的输入" className="next-field-input" defaultValue="" />
+        <NextButton variant="primary" onClick={() => setDrawerOpen(false)}>完成</NextButton>
+      </NextDrawer>
 
       <NextDialog open={dialogOpen} title="示例弹窗" onClose={() => setDialogOpen(false)}>
         <p className="next-empty-inline">按 Esc 或点关闭，可再次打开。</p>

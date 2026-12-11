@@ -361,3 +361,8 @@
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
+
+.next-inbox-import > .next-inbox-stack {
+  gap: 12px;
+  margin-top: 4px;
+}

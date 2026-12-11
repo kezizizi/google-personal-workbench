@@ -81,7 +81,7 @@ export function NextInboxImport({ open, overview, setup, refresh, openSettings, 
   const lastRun = runs?.recent_runs[0];
   const collectBlock = !enabled ? "微信采集未开启，请先到设置里开启" : prerequisite === "not_installed" ? "未检测到采集工具，请先到设置里检测" : wechat.collecting ? "正在采集，请等待完成" : "";
   const progress = runs?.watermark;
-  const progressText = wechat.runError ? "暂时无法读取" : progress?.end ?? (progress ? "尚未建立" : runs ? "重启工作台后可读取" : "读取中…");
+  const progressText = wechat.runError ? "暂时无法读取" : progress?.end ? formatMoment(progress.end) : (progress ? "尚未建立" : runs ? "重启工作台后可读取" : "读取中…");
   const previewBlock = !preview?.model_scope?.sessions.length ? "本轮没有可发送的会话消息" : !preview.model_scope.model_label ? "请先在设置里配置模型" : wechat.analyzing ? "正在分析" : "";
   const analysisLine = wechat.analysis?.progress
     ? `正在分析归档 · ${wechat.analysis.progress.total > 1 ? `第 ${Math.min(wechat.analysis.progress.completed + 1, wechat.analysis.progress.total)}/${wechat.analysis.progress.total} 批 · ` : ""}${analysisStageText(wechat.analysis.stage)}`
@@ -114,7 +114,7 @@ export function NextInboxImport({ open, overview, setup, refresh, openSettings, 
         action={<NextButton size="sm" onClick={openSettings}>前往设置</NextButton>}>微信采集未开启。可在「设置 → 消息来源」开启微信采集。</NextNotice>}
 
       <div className="next-inbox-statusline" aria-label="采集状态">
-        <p className="next-inbox-body">{wechat.runError ? wechat.runError : runs ? lastRunLine(lastRun) : "读取采集状态中…"}</p>
+        <p className="next-inbox-body">{wechat.runError ? wechat.runError : activeRun ? "这一轮采集进行中" : runs ? lastRunLine(lastRun) : "读取采集状态中…"}</p>
         <div className="next-inbox-actions">
           <NextButton data-feature="INBOX-07.03" variant="primary" disabled={!!collectBlock} aria-describedby={collectBlock ? collectReason : undefined}
             onClick={() => void wechat.startCollect()}><Play className="size-4" aria-hidden="true" />{wechat.collecting ? "采集中…" : "采集新消息"}</NextButton>

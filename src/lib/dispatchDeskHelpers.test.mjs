@@ -77,3 +77,13 @@ test("disabledSendReason explains why send is disabled", () => {
   assert.equal(disabledSendReason(false, "继续", { state: "running" }, false), "");
   assert.equal(disabledSendReason(false, "继续", { state: "done" }, true), "");
 });
+
+test("stepLabels shows step text and keeps ids for the details fold", async () => {
+  const { stepLabels } = await import("./dispatchDeskHelpers.ts");
+  const card = { action_graph: { version: 1, nodes: [{ id: "s_4fbd16d4", text: "实现三层精简卡片" }], edges: [] } };
+  assert.deepEqual(stepLabels(card, ["s_4fbd16d4", "s_gone"]), [
+    { id: "s_4fbd16d4", label: "实现三层精简卡片" },
+    { id: "s_gone", label: "已删除的步骤" },
+  ]);
+  assert.deepEqual(stepLabels(undefined, ["s_1"]), [{ id: "s_1", label: "已删除的步骤" }]);
+});

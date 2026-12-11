@@ -946,7 +946,6 @@ dialog.next-drawer::backdrop {
   @keyframes next-drawer-in {
     from {
       transform: translateX(32px);
-      opacity: 0;
     }
   }
 }

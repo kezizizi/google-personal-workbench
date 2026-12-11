@@ -39,7 +39,7 @@ def _seed(data_dir: Path):
 
 def run_suite(shots_dir: Path | None = None):
     units = ["导航框架", "看板", "行动卡", "派单", "日历", "收件箱", "设置"]
-    available_units = {"导航框架", "看板", "行动卡", "派单"}
+    available_units = {"导航框架", "看板", "行动卡", "派单", "收件箱"}
 
     with live_server(_seed) as (port, _data_dir, _scratch), sync_playwright() as p:
         browser = _launch_browser(p)
@@ -86,22 +86,22 @@ def run_suite(shots_dir: Path | None = None):
             page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
 
             page.goto(f"{base}/#/settings/interface")
-            inbox_group = page.get_by_role("radiogroup", name="收件箱界面版本")
-            inbox_next = inbox_group.get_by_role("radio", name="新版")
-            expect(inbox_next).to_be_enabled()
-            inbox_next.click()
-            expect(inbox_next).to_have_attribute("aria-checked", "true")
+            settings_group = page.get_by_role("radiogroup", name="设置界面版本")
+            settings_next = settings_group.get_by_role("radio", name="新版")
+            expect(settings_next).to_be_enabled()
+            settings_next.click()
+            expect(settings_next).to_have_attribute("aria-checked", "true")
 
-            page.goto(f"{base}/#/inbox")
-            placeholder = page.locator('[data-testid="next-page-placeholder"][data-page-switch="inbox"]')
+            page.goto(f"{base}/#/settings")
+            placeholder = page.locator('[data-testid="next-page-placeholder"][data-page-switch="settings"]')
             expect(placeholder).to_be_visible()
-            expect(placeholder.get_by_text("新版占位：收件箱")).to_be_visible()
+            expect(placeholder.get_by_text("新版占位：设置")).to_be_visible()
 
             page.goto(f"{base}/#/settings/interface")
-            page.get_by_role("radiogroup", name="收件箱界面版本").get_by_role("radio", name="旧版").click()
-            page.goto(f"{base}/#/inbox")
+            page.get_by_role("radiogroup", name="设置界面版本").get_by_role("radio", name="旧版").click()
+            page.goto(f"{base}/#/settings")
             expect(page.locator('[data-testid="next-page-placeholder"]')).to_have_count(0)
-            expect(page.get_by_role("region", name="候选卡")).to_be_visible()
+            expect(page.get_by_role("region", name="设置")).to_be_visible()
 
             # Switch shell to next (real NextShell), then restore via settings
             page.goto(f"{base}/#/settings/interface")
