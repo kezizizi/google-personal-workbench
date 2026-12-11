@@ -494,9 +494,13 @@ function NextCardWorkspace({
           return false;
         }
       },
+      onDiscard: () => {
+        setEdited({});
+        setDraft(draftFrom(card));
+      },
     });
     return () => setGuard(null);
-  }, [isDirty, save, setGuard]);
+  }, [isDirty, save, setGuard, card]);
 
   useEffect(() => {
     if (!isDirty) return;

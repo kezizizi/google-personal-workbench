@@ -482,7 +482,10 @@ export function App() {
         <p className="next-muted-xs mb-4">当前行动卡有未保存的修改，直接离开将丢失本次编辑。</p>
         {leaveError && <Notice error>{leaveError}</Notice>}
         <div className="mt-4 flex flex-wrap justify-end gap-2">
-          <button type="button" className="next-btn next-btn-secondary" disabled={leaveSaving} onClick={runLeaveAction}>
+          <button type="button" className="next-btn next-btn-secondary" disabled={leaveSaving} onClick={() => {
+            guardRef.current?.onDiscard?.();
+            runLeaveAction();
+          }}>
             不保存，离开
           </button>
           <button type="button" className="next-btn next-btn-secondary" autoFocus disabled={leaveSaving} onClick={closeLeaveDialog}>
