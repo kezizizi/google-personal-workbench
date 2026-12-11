@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronLeft, Copy, FolderOpen, Paperclip, Plus, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, Copy, FolderOpen, Paperclip, Plus, Trash2, X } from "lucide-react";
 import { api } from "@/lib/api";
 import type { ActivityEntry, AttachmentCandidate } from "@/lib/apiTypes";
 import { describeActivity } from "@/lib/cardActivity";
@@ -97,8 +97,6 @@ function NativeCardDialog({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
 
   useEffect(() => {
     const el = dialogRef.current;
@@ -110,17 +108,6 @@ function NativeCardDialog({
     }
   }, [open]);
 
-  useEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return;
-    const handleClose = () => {
-      el.returnValue = "";
-      onCloseRef.current();
-    };
-    el.addEventListener("close", handleClose);
-    return () => el.removeEventListener("close", handleClose);
-  }, []);
-
   if (!open) return null;
 
   return (
@@ -129,6 +116,10 @@ function NativeCardDialog({
       data-feature={dataFeature}
       className={cn("next-modal-dialog", wide && "next-modal-dialog-wide")}
       aria-labelledby={titleId}
+      onClose={() => {
+        if (dialogRef.current) dialogRef.current.returnValue = "";
+        onClose();
+      }}
     >
       <div className="next-dialog-header">
         <h1 id={titleId} className="next-dialog-title">
@@ -138,7 +129,7 @@ function NativeCardDialog({
           type="button"
           className="next-btn next-btn-ghost next-btn-icon"
           aria-label="关闭"
-          onClick={() => dialogRef.current?.close()}
+          onClick={onClose}
         >
           <X className="size-4" aria-hidden="true" />
         </button>
@@ -212,7 +203,15 @@ function NextCardLinkedSchedules({
   );
 }
 
-function NextCardActivityList({ cardId, revision }: { cardId: string; revision: number }) {
+function NextCardActivityList({
+  cardId,
+  revision,
+  onCountChange,
+}: {
+  cardId: string;
+  revision: number;
+  onCountChange?: (count: number) => void;
+}) {
   const [entries, setEntries] = useState<ActivityEntry[]>();
   const [error, setError] = useState("");
 
@@ -223,6 +222,7 @@ function NextCardActivityList({ cardId, revision }: { cardId: string; revision: 
       .then((result) => {
         if (controller.signal.aborted) return;
         setEntries(result.items);
+        onCountChange?.(result.items.length);
         setError("");
       })
       .catch((reason) => {
@@ -289,6 +289,7 @@ export function NextCardPage({
 
   return (
     <NextCardWorkspace
+      key={card.id}
       card={card}
       overview={overview}
       openDesk={openDesk}
@@ -346,6 +347,7 @@ function NextCardWorkspace({
   const [progress, setProgress] = useState("");
   const [editingProgress, setEditingProgress] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
+  const [activityCount, setActivityCount] = useState<number | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [candidates, setCandidates] = useState<AttachmentCandidate[] | null>(null);
   const [pickerQuery, setPickerQuery] = useState("");
@@ -559,8 +561,8 @@ function NextCardWorkspace({
         value={progress}
         onChange={(event) => setProgress(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) {
+            event.preventDefault();
           }
         }}
       />
@@ -783,6 +785,7 @@ function NextCardWorkspace({
             <details className="next-disclosure">
               <summary data-feature="CARD-06.01" className="next-disclosure-summary">
                 <span>进展记录（{card.completed?.length || 0} 条）</span>
+                <ChevronDown className="next-disclosure-chevron size-4" aria-hidden="true" />
               </summary>
               <div className="next-disclosure-body">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -823,6 +826,7 @@ function NextCardWorkspace({
             <details className="next-disclosure">
               <summary data-feature="CARD-06.03" className="next-disclosure-summary">
                 <span>参考原件（{card.attachments?.length || 0} 份）</span>
+                <ChevronDown className="next-disclosure-chevron size-4" aria-hidden="true" />
               </summary>
               <div className="next-disclosure-body">
                 <div className="flex flex-wrap items-center gap-2">
@@ -943,12 +947,14 @@ function NextCardWorkspace({
               onToggle={(event) => setActivityOpen(event.currentTarget.open)}
             >
               <summary data-feature="CARD-06.02" className="next-disclosure-summary">
-                <span>卡片动态</span>
+                <span>{activityCount === null ? "卡片动态" : `卡片动态（${activityCount} 条）`}</span>
+                <ChevronDown className="next-disclosure-chevron size-4" aria-hidden="true" />
               </summary>
               {activityOpen && (
                 <NextCardActivityList
                   cardId={card.id}
                   revision={(calendarRevision ?? 0) + dispatchRevision + (card.completed?.length ?? 0)}
+                  onCountChange={setActivityCount}
                 />
               )}
             </details>
@@ -1067,8 +1073,13 @@ function NextCardWorkspace({
                           else setWorkspaceNotice("未选择目录");
                           return;
                         }
-                        setField("workspace_dir", result.path);
                         await api.saveProject({ action: "update", id: card.id, workspace_dir: result.path });
+                        setEdited((current) => {
+                          if (!("workspace_dir" in current)) return current;
+                          const next = { ...current };
+                          delete next.workspace_dir;
+                          return next;
+                        });
                         await refresh();
                         setWorkspaceNotice(`已绑定工作区：${result.path}`);
                       }, "workspace")

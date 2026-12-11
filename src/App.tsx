@@ -242,7 +242,7 @@ export function App() {
     const navigate = () => {
       if (guardRef.current?.isDirty && !bypassGuardRef.current && location.hash !== lastSafeHashRef.current) {
         const targetHash = location.hash;
-        history.replaceState(null, "", lastSafeHashRef.current || "#/");
+        history.pushState(null, "", lastSafeHashRef.current || "#/");
         requestNavigate(() => {
           bypassGuardRef.current = true;
           location.hash = targetHash;
@@ -471,7 +471,7 @@ export function App() {
       aria-labelledby="next-leave-dialog-title"
       onCancel={(event) => {
         event.preventDefault();
-        closeLeaveDialog();
+        if (!leaveSaving) closeLeaveDialog();
       }}
     >
       <div className="next-dialog-header">

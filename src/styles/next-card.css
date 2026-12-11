@@ -711,6 +711,16 @@ button.next-list-row:hover {
   background-color: var(--next-bg-fill);
 }
 
+.next-disclosure-chevron {
+  flex-shrink: 0;
+  color: var(--next-text-muted);
+  transition: transform var(--next-dur-fast) var(--next-ease-settle);
+}
+
+.next-disclosure[open] .next-disclosure-chevron {
+  transform: rotate(180deg);
+}
+
 .next-disclosure-body {
   display: grid;
   gap: 10px;

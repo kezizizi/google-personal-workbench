@@ -386,7 +386,7 @@ export function NextActionGraph({
           </p>
         )}
         {!graph.nodes.length ? (
-          <div className="next-graph-canvas-scroll">
+          <div className="next-graph-canvas-scroll" tabIndex={0} aria-label="行动图画布">
             <div className="next-graph-canvas flex items-center justify-center p-6">
               <p className="next-muted-xs">暂无步骤，点击上方「新建步骤」开始拆解。</p>
             </div>
@@ -394,7 +394,7 @@ export function NextActionGraph({
         ) : (
           <>
             <span className="next-graph-mobile-hint">左右滑动查看完整行动图</span>
-            <div ref={canvasWrapRef} className="next-graph-canvas-scroll">
+            <div ref={canvasWrapRef} className="next-graph-canvas-scroll" tabIndex={0} aria-label="行动图画布">
               <div
                 ref={canvasRef}
                 data-feature="CARD-04.05"
