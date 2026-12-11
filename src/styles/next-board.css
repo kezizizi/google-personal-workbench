@@ -121,6 +121,13 @@
   border-color: var(--next-border-subtle);
 }
 
+.next-btn-ghost:disabled {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--next-text-disabled);
+  opacity: 0.45;
+}
+
 /* === 页头搜索、原生状态筛选与新建按钮 === */
 .ui-board-next-actions {
   display: flex;
@@ -818,14 +825,22 @@ dialog.next-modal-dialog::backdrop {
 }
 
 .next-color-grid {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(4, 28px);
+  gap: 10px 16px;
   padding: 10px 12px;
   border-radius: var(--next-radius-md);
   background-color: var(--next-bg-surface-soft);
   border: 1px solid var(--next-border-subtle);
+}
+
+@media (min-width: 520px) {
+  .next-color-grid {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
 }
 
 .next-color-choice {
@@ -843,19 +858,25 @@ dialog.next-modal-dialog::backdrop {
 }
 
 .next-dialog-footer {
+  display: grid;
+  gap: 8px;
+  justify-items: end;
+  padding-top: 4px;
+}
+
+.next-dialog-footer-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
-  padding-top: 4px;
+  gap: 8px;
 }
 
 .next-disabled-reason {
   font-size: var(--next-text-xs);
   line-height: var(--next-leading-xs);
   color: var(--next-text-muted);
-  margin-right: auto;
+  text-align: right;
 }
 
 .next-alert-danger {
@@ -910,7 +931,7 @@ dialog.next-modal-dialog::backdrop {
 /* === Top Layer Toast (popover="manual") === */
 .next-toast[popover] {
   position: fixed;
-  inset: auto 20px 80px auto;
+  inset: 16px 16px auto auto;
   margin: 0;
   padding: 10px 14px;
   border-radius: var(--next-radius-pill);

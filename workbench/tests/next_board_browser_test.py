@@ -175,9 +175,12 @@ def run_suite():
             toast_region = board_root.get_by_role("region", name="看板操作提示")
             expect(toast_region).to_contain_text("此刻聚焦最多置顶 3 张卡片")
 
-            # BOARD-05.03 keyboard reorder in pins
+            # BOARD-05.03 keyboard reorder in pins & disabled ghost button has no circle fill
             focus_section = board_root.get_by_role("region", name="此刻聚焦")
             first_title_before = focus_section.locator(".next-card-title").first.inner_text()
+            disabled_up = focus_section.get_by_role("button", name=f"上移 {first_title_before}")
+            expect(disabled_up).to_be_disabled()
+            assert disabled_up.evaluate("el => getComputedStyle(el).backgroundColor") == "rgba(0, 0, 0, 0)"
             focus_section.get_by_role("button", name=f"下移 {first_title_before}").click()
             first_title_after = focus_section.locator(".next-card-title").first.inner_text()
             assert first_title_before != first_title_after, "Keyboard move down should reorder focus cards"
@@ -240,13 +243,30 @@ def run_suite():
             _assert_no_overflow(page, "board-mobile")
             _run_axe(page, "board-mobile")
 
-            # Mobile dialog should not overflow or clip header
+            # Mobile dialog should not overflow, clip header, or wrap footer buttons
             page.locator('[data-feature="BOARD-03.01"]').first.click()
             mobile_dialog = page.locator("dialog[open]")
             expect(mobile_dialog).to_be_visible()
+            # Toast should be auto-dismissed when dialog opens
+            expect(page.locator(".next-toast:popover-open")).to_have_count(0)
             box = mobile_dialog.bounding_box()
             assert box and box["y"] >= 0 and box["height"] <= 844, f"Mobile dialog clipped: {box}"
+            cancel_box = mobile_dialog.get_by_role("button", name="取消").bounding_box()
+            submit_box = mobile_dialog.get_by_role("button", name="新建行动卡").bounding_box()
+            assert cancel_box and submit_box and abs(cancel_box["y"] - submit_box["y"]) <= 2, (
+                f"Mobile dialog footer buttons wrapped: cancel={cancel_box}, submit={submit_box}"
+            )
             mobile_dialog.get_by_role("button", name="关闭").click()
+
+            # Mobile manage category dialog: 4x2 color grid and cancel button
+            page.locator('[data-feature="BOARD-04.01"]').click()
+            mobile_cat = page.locator("dialog[open]")
+            expect(mobile_cat.get_by_role("button", name="取消")).to_be_visible()
+            color_ys = mobile_cat.locator(".next-color-choice").evaluate_all(
+                "els => els.map(e => Math.round(e.getBoundingClientRect().top))"
+            )
+            assert len(color_ys) == 8 and len(set(color_ys)) == 2, f"Expected 4x2 color grid, got tops={color_ys}"
+            mobile_cat.get_by_role("button", name="取消").click()
 
             assert not console_errors, f"Console errors: {console_errors}"
             assert not http_errors, f"HTTP errors: {http_errors}"

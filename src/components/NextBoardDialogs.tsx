@@ -178,17 +178,19 @@ export function NextCreateCardDialog({
               填写行动卡标题后可创建
             </span>
           )}
-          <button type="button" className="next-btn next-btn-secondary" onClick={onClose} disabled={action.busy}>
-            取消
-          </button>
-          <button
-            type="submit"
-            className="next-btn next-btn-primary"
-            disabled={action.busy || missingName}
-            aria-describedby={missingName ? reasonId : undefined}
-          >
-            {action.busy ? "创建中…" : "新建行动卡"}
-          </button>
+          <div className="next-dialog-footer-actions">
+            <button type="button" className="next-btn next-btn-secondary" onClick={onClose} disabled={action.busy}>
+              取消
+            </button>
+            <button
+              type="submit"
+              className="next-btn next-btn-primary"
+              disabled={action.busy || missingName}
+              aria-describedby={missingName ? reasonId : undefined}
+            >
+              {action.busy ? "创建中…" : "新建行动卡"}
+            </button>
+          </div>
         </div>
       </form>
     </NativeModalDialog>
@@ -354,25 +356,30 @@ export function NextCategoryDialog({
                 输入分类名称后可{selected ? "保存" : "添加"}
               </span>
             )}
-            {selected && (
-              <button
-                type="button"
-                data-feature="BOARD-04.02"
-                className="next-btn next-btn-danger-outline"
-                disabled={action.busy}
-                onClick={() => setMode("delete")}
-              >
-                删除分类
+            <div className="next-dialog-footer-actions">
+              {selected && (
+                <button
+                  type="button"
+                  data-feature="BOARD-04.02"
+                  className="next-btn next-btn-danger-outline"
+                  disabled={action.busy}
+                  onClick={() => setMode("delete")}
+                >
+                  删除分类
+                </button>
+              )}
+              <button type="button" className="next-btn next-btn-secondary" onClick={onClose} disabled={action.busy}>
+                取消
               </button>
-            )}
-            <button
-              type="submit"
-              className="next-btn next-btn-primary"
-              disabled={action.busy || missingName}
-              aria-describedby={missingName ? reasonId : undefined}
-            >
-              {action.busy ? "保存中…" : selected ? "保存分类" : "添加分类"}
-            </button>
+              <button
+                type="submit"
+                className="next-btn next-btn-primary"
+                disabled={action.busy || missingName}
+                aria-describedby={missingName ? reasonId : undefined}
+              >
+                {action.busy ? "保存中…" : selected ? "保存分类" : "添加分类"}
+              </button>
+            </div>
           </div>
         </form>
       ) : (
@@ -432,33 +439,35 @@ export function NextCategoryDialog({
                 正在统计分类用量，请稍候
               </span>
             )}
-            <button
-              type="button"
-              autoFocus
-              className="next-btn next-btn-secondary"
-              disabled={action.busy}
-              onClick={() => setMode("edit")}
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              className="next-btn next-btn-danger-solid"
-              disabled={action.busy || !usage}
-              aria-describedby={!usage ? deleteReasonId : undefined}
-              onClick={() =>
-                void action.run(async () => {
-                  await api.saveCategory({
-                    action: "delete",
-                    id: selected,
-                    delete_entries: deleteEntries,
-                  });
-                  await onDone();
-                })
-              }
-            >
-              {action.busy ? "删除中…" : deleteEntries ? "删除分类和日程" : "删除分类"}
-            </button>
+            <div className="next-dialog-footer-actions">
+              <button
+                type="button"
+                autoFocus
+                className="next-btn next-btn-secondary"
+                disabled={action.busy}
+                onClick={() => setMode("edit")}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="next-btn next-btn-danger-solid"
+                disabled={action.busy || !usage}
+                aria-describedby={!usage ? deleteReasonId : undefined}
+                onClick={() =>
+                  void action.run(async () => {
+                    await api.saveCategory({
+                      action: "delete",
+                      id: selected,
+                      delete_entries: deleteEntries,
+                    });
+                    await onDone();
+                  })
+                }
+              >
+                {action.busy ? "删除中…" : deleteEntries ? "删除分类和日程" : "删除分类"}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -484,10 +493,11 @@ export function NextBoardToast({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (!toast) {
+    if (!toast || document.querySelector("dialog[open]")) {
       if (typeof el.hidePopover === "function" && el.matches(":popover-open")) {
         el.hidePopover();
       }
+      if (toast) onDismiss();
       return;
     }
     if (typeof el.showPopover === "function") {
@@ -497,12 +507,21 @@ export function NextBoardToast({
         // Ignore if already open or unsupported in headless test shim
       }
     }
+    const observer = new MutationObserver(() => {
+      if (document.querySelector("dialog[open]")) {
+        onDismiss();
+      }
+    });
+    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"], childList: true });
     const timer = window.setTimeout(() => {
       if (!el.contains(document.activeElement)) {
         onDismiss();
       }
     }, 3400);
-    return () => window.clearTimeout(timer);
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
   }, [toast, onDismiss]);
 
   return (
