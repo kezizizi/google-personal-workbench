@@ -14,9 +14,11 @@ TOKENS_PATH = Path(__file__).resolve().parent / "tokens.css"
 NEXT_TOKENS_PATH = Path(__file__).resolve().parents[3] / "src" / "styles" / "next-tokens.css"
 
 
-def parse_tokens(css_text: str) -> dict[str, str]:
+def parse_tokens(css_text: str, selector: str = r":root") -> dict[str, str]:
+    block_match = re.search(rf"{selector}\s*\{{([^}}]*)\}}", css_text, re.DOTALL)
+    scope = block_match.group(1) if block_match else css_text
     tokens: dict[str, str] = {}
-    for m in re.finditer(r"(--[a-z0-9-]+)\s*:\s*([^;]+);", css_text, re.IGNORECASE):
+    for m in re.finditer(r"(--[a-z0-9-]+)\s*:\s*([^;]+);", scope, re.IGNORECASE):
         tokens[m.group(1).strip()] = m.group(2).strip()
     return tokens
 
@@ -138,7 +140,10 @@ def delta_e_2000(c1: str, c2: str) -> float:
 
 
 def main() -> int:
-    tokens = parse_tokens(TOKENS_PATH.read_text(encoding="utf-8"))
+    css_text = TOKENS_PATH.read_text(encoding="utf-8")
+    tokens = parse_tokens(css_text, r":root")
+    celadon_overrides = parse_tokens(css_text, r'\[data-theme="celadon"\]')
+    celadon_tokens = {**tokens, **celadon_overrides}
     failures: list[str] = []
 
     print("=== 1. Text & Surface Contrast Checks ===")
@@ -270,11 +275,59 @@ def main() -> int:
                 failures.append(f"Category DE76({c1}, {c2}) = {de:.2f} < 10.0")
     print(f"  [{'PASS' if min_cat_de >= 10.0 else 'FAIL'}] 8-category min pairwise DE76: {min_cat_de:.2f} (min 10.0)")
 
-    print("\n=== 7. Sync Check: tokens.css vs src/styles/next-tokens.css ===")
+    print("\n=== 7. Global Themes (v1.2 Butter-Cream & Celadon): Contrast, Neutral & 8-Status Separation ===")
+    for theme_label, th in [("Butter-Cream (default)", tokens), ("Celadon ([data-theme='celadon'])", celadon_tokens)]:
+        print(f"  -- Theme: {theme_label} --")
+        theme_text_checks = [
+            ("text-primary on bg-canvas", "--text-primary", "--bg-canvas", 4.5),
+            ("text-primary on bg-surface", "--text-primary", "--bg-surface", 4.5),
+            ("text-secondary on bg-canvas", "--text-secondary", "--bg-canvas", 4.5),
+            ("text-secondary on bg-surface", "--text-secondary", "--bg-surface", 4.5),
+            ("text-muted on bg-canvas", "--text-muted", "--bg-canvas", 4.5),
+            ("text-muted on bg-surface", "--text-muted", "--bg-surface", 4.5),
+            ("text-placeholder on bg-surface", "--text-placeholder", "--bg-surface", 4.5),
+            ("text-disabled on bg-surface-soft", "--text-disabled", "--bg-surface-soft", 3.0),
+            ("text-primary on bg-selected", "--text-primary", "--bg-selected", 4.5),
+            ("border-control on bg-canvas", "--border-control", "--bg-canvas", 3.0),
+            ("border-control on bg-surface", "--border-control", "--bg-surface", 3.0),
+            ("border-selected-bar on bg-selected", "--border-selected-bar", "--bg-selected", 3.0),
+        ]
+        for lbl, fg_k, bg_k, target in theme_text_checks:
+            ratio = contrast_ratio(th[fg_k], th[bg_k])
+            ok = ratio >= target
+            if not ok:
+                failures.append(f"[{theme_label}] {lbl} ({ratio:.2f}:1 < {target}:1)")
+            print(f"    [{'PASS' if ok else 'FAIL'}] {lbl}: {ratio:.2f}:1 (min {target}:1)")
+
+        for surf_k in ["--bg-canvas", "--bg-surface"]:
+            min_de = min(delta_e_76(th[surf_k], th[f"--status-{st}-bg"]) for st in statuses)
+            ok_de = min_de >= 8.0
+            if not ok_de:
+                failures.append(f"[{theme_label}] {surf_k} min status DE76 = {min_de:.2f} < 8.0")
+            print(f"    [{'PASS' if ok_de else 'FAIL'}] {surf_k} ({th[surf_k]}) min status DE76 = {min_de:.2f} (min 8.0)")
+
+        for lbl, k1, k2 in [
+            ("fill vs selected", "--bg-fill", "--bg-selected"),
+            ("weekend vs archived", "--bg-weekend", "--status-archived-bg"),
+        ]:
+            de = delta_e_76(th[k1], th[k2])
+            ok_n = de >= 5.5
+            if not ok_n:
+                failures.append(f"[{theme_label}] {lbl} DE76 = {de:.2f} < 5.5")
+            print(f"    [{'PASS' if ok_n else 'FAIL'}] {lbl}: DE76 = {de:.2f} (min 5.5)")
+
+    print("\n=== 8. Sync Check: tokens.css vs src/styles/next-tokens.css ===")
     next_tokens = parse_tokens(NEXT_TOKENS_PATH.read_text(encoding="utf-8"))
+    # v1.2 global surface tokens await implementation PR to sync into src/styles/next-tokens.css
+    v12_surface_tokens = {
+        "--bg-canvas", "--bg-surface", "--bg-surface-soft",
+        "--bg-fill", "--bg-selected", "--bg-weekend",
+        "--bg-graph-canvas", "--border-panel",
+    }
     color_keys = [
         k for k, v in tokens.items()
-        if v.startswith("#") or v.startswith("rgba(")
+        if (v.startswith("#") or v.startswith("rgba("))
+        and k not in v12_surface_tokens
     ]
     missing_in_next: list[str] = []
     mismatched_in_next: list[str] = []

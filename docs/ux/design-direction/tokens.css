@@ -29,13 +29,15 @@
 }
 
 :root {
-  /* === 1. 表面与画布 === */
-  --bg-canvas: #f5f2eb;          /* 燕麦暖底：页面、侧栏 */
-  --bg-surface: #ffffff;         /* 纯白卡片与面板 */
-  --bg-surface-soft: #faf8f4;    /* 次级表面：折叠区底、表头、禁用控件底 */
-  --bg-fill: #efece4;            /* 悬停行、技能标签底（与选中态 ΔE >= 5.5） */
-  --bg-selected: #e3ddd0;        /* 统一选中态暖中性底（不借用任何状态色） */
-  --bg-weekend: #ebe7dd;         /* 日历周末中性块（与已归档 ΔE >= 5.5） */
+  /* === 1. 表面与画布（v1.2 全局「奶油暖黄」默认主题） === */
+  --bg-canvas: #faf4e5;          /* 奶油暖黄：页面画布、侧栏、页头 */
+  --bg-surface: #fffbf2;         /* 略浅暖白：卡片、面板、输入框、弹窗 */
+  --bg-surface-soft: #f5eedc;    /* 次级表面：列表行底、折叠区内容、禁用控件底 */
+  --bg-fill: #efe6cf;            /* 悬停行、技能标签底（与选中态 ΔE >= 5.5） */
+  --bg-selected: #e4d8bb;        /* 统一选中态暖中性底（不借用任何状态色） */
+  --bg-weekend: #ebe2ca;         /* 日历周末中性块（与已归档 ΔE >= 5.5） */
+  --bg-graph-canvas: #ffffff;    /* 行动图画布专用纯白底（配点阵） */
+  --border-panel: #e3d6b8;       /* 淡琥珀细边框（界定面板与画布边界） */
   --bg-anchor: #152921;          /* 深松绿：仅用于每个独立任务区最多一个的主操作按钮（或空状态重点） */
   --bg-anchor-hover: #1f3a2f;    /* 深松绿悬停态 */
   --bg-anchor-active: #0e1c16;   /* 深松绿按下态 */
@@ -167,4 +169,15 @@
   --page-max: 1200px;
   --page-narrow: 880px;
   --tabbar-height: 64px;
+}
+
+/* === 备选主题「浅雾绿」（Soft Celadon）：覆盖整组表面令牌，暂不提供切换按钮 === */
+[data-theme="celadon"] {
+  --bg-canvas: #e6efea;
+  --bg-surface: #f6fbf8;
+  --bg-surface-soft: #eef5f1;
+  --bg-fill: #e2ede7;
+  --bg-selected: #cadcd2;
+  --bg-weekend: #dbe7e0;
+  --border-panel: #c6d8ce;
 }
