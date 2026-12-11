@@ -39,7 +39,7 @@ def _seed(data_dir: Path):
 
 def run_suite(shots_dir: Path | None = None):
     units = ["导航框架", "看板", "行动卡", "派单", "日历", "收件箱", "设置"]
-    available_units = {"导航框架", "看板", "行动卡", "派单"}
+    available_units = {"导航框架", "看板", "行动卡", "派单", "日历"}
 
     with live_server(_seed) as (port, _data_dir, _scratch), sync_playwright() as p:
         browser = _launch_browser(p)

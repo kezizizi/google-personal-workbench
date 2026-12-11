@@ -205,6 +205,25 @@ def run_suite():
             expect(page.get_by_role("dialog", name="示例弹窗")).to_be_visible()
             page.keyboard.press("Escape")
 
+            # Checkbox and general popover (#137): label is the accessible name, popover closes on Esc and returns focus.
+            check = page.get_by_role("checkbox", name="示例勾选")
+            expect(check).to_be_checked()
+            check.click()
+            expect(check).not_to_be_checked()
+            expect(page.get_by_role("checkbox", name="禁用勾选")).to_be_disabled()
+            trigger = page.get_by_role("button", name="示例浮层")
+            trigger.click()
+            panel = page.get_by_role("group", name="示例浮层内容")
+            expect(panel).to_be_visible()
+            panel.get_by_role("checkbox", name="浮层内勾选").click()
+            expect(check).to_be_checked()
+            page.keyboard.press("Escape")
+            expect(panel).to_be_hidden()
+            expect(trigger).to_be_focused()
+            trigger.click()
+            panel.get_by_role("button", name="收起").click()
+            expect(panel).to_be_hidden()
+
             page.wait_for_timeout(3600)  # let the toast expire before axe
             _run_axe(page, "next-ui catalog")
             overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")

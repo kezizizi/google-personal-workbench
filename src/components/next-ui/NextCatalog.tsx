@@ -2,11 +2,13 @@ import { useState } from "react";
 import { Plus } from "lucide-react";
 import {
   NextButton,
+  NextCheckbox,
   NextDialog,
   NextDisabledReason,
   NextDisclosure,
   NextEmpty,
   NextMenu,
+  NextPopover,
   NextReason,
   NextSegmented,
   NextSelect,
@@ -26,6 +28,7 @@ export function NextCatalog() {
   const [time, setTime] = useState("09:00");
   const [picked, setPicked] = useState("");
   const [timeChanges, setTimeChanges] = useState(0);
+  const [checked, setChecked] = useState(true);
   const { toast, show, dismiss } = useNextToast();
 
   // 标签栏在两处渲染（与行动卡页一致）：切换后原标签栏被卸载，用来验证键盘切换后焦点仍在选中标签上。
@@ -118,6 +121,22 @@ export function NextCatalog() {
           <p data-testid="time-value">当前值：{time || "未设置"}</p>
           <NextTimePicker label="结束时间" value={picked} onChange={setPicked} offsets />
           <p data-testid="time-value-2">当前值：{picked || "未设置"}</p>
+        </section>
+
+        <section className="next-catalog-section" aria-label="勾选框与浮层">
+          <h2 className="next-dialog-title">勾选框与浮层</h2>
+          <div className="next-catalog-row">
+            <NextCheckbox label="示例勾选" checked={checked} onCheckedChange={setChecked} />
+            <NextCheckbox label="禁用勾选" checked={false} onCheckedChange={() => undefined} disabled />
+            <NextPopover trigger="示例浮层" triggerLabel="示例浮层" panelLabel="示例浮层内容">
+              {(close) => (
+                <>
+                  <NextCheckbox label="浮层内勾选" checked={checked} onCheckedChange={setChecked} />
+                  <NextButton size="sm" onClick={close}>收起</NextButton>
+                </>
+              )}
+            </NextPopover>
+          </div>
         </section>
       </main>
 

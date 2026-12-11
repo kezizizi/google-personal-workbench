@@ -886,3 +886,48 @@ dialog.next-modal-dialog.next-modal-dialog-wide {
   padding: 8px 12px 12px;
   gap: 6px;
 }
+
+/* === 勾选框（NextCheckbox） === */
+.next-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  color: var(--next-text-primary);
+  font-family: var(--next-font-sans);
+  font-size: var(--next-text-base);
+  line-height: var(--next-leading-base);
+  cursor: pointer;
+}
+
+.next-check.is-disabled {
+  color: var(--next-text-disabled);
+  cursor: not-allowed;
+}
+
+.next-check-input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--next-bg-anchor);
+  cursor: inherit;
+}
+
+.next-check-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* === 通用浮层面板（NextPopover）：放勾选框、说明等自由内容 === */
+.next-popover-panel[popover] {
+  display: none;
+  max-width: calc(100vw - 16px);
+  padding: 8px;
+}
+
+.next-popover-panel[popover]:is(:popover-open, .\:popover-open) {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+}
