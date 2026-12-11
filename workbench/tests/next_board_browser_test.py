@@ -103,6 +103,14 @@ def _seed(data_dir: Path):
                     "action_graph": {"version": 1, "nodes": [], "edges": []},
                 },
                 {
+                    "id": "CARD-NB-NOGOAL",
+                    "name": "无目标测试卡",
+                    "category": "work",
+                    "status": "pending",
+                    "goal": "",
+                    "action_graph": {"version": 1, "nodes": [], "edges": []},
+                },
+                {
                     "id": "CARD-NB-DONE",
                     "name": "已完成归档示例",
                     "category": "workbench",
@@ -164,29 +172,86 @@ def run_suite():
             title_font = board_root.locator(".next-card-title").first.evaluate("el => getComputedStyle(el).fontFamily")
             assert "Smiley Sans" in title_font, f"Expected Smiley Sans on card title, got {title_font}"
 
+            # Verify top row only has category and status (no action buttons)
+            expect(board_root.locator(".next-card-top-row button")).to_have_count(0)
+
+            # Verify empty goal renders no .next-card-goal
+            no_goal_card = board_root.locator("article.next-surface-card", has_text="无目标测试卡")
+            expect(no_goal_card.locator(".next-card-goal")).to_have_count(0)
+
+            # Verify ongoing card footer button order: 完成, 置顶, 更多操作, 打开
+            first_ongoing = board_root.locator(".next-ongoing-grid article.next-surface-card").first
+            ongoing_btns = first_ongoing.locator(".next-card-footer-row > button, .next-card-footer-row .next-card-footer-actions > button")
+            expect(ongoing_btns.nth(0)).to_have_attribute("data-feature", "BOARD-06.01")
+            expect(ongoing_btns.nth(1)).to_have_attribute("data-feature", "BOARD-05.01")
+            expect(ongoing_btns.nth(2)).to_have_attribute("aria-label", "更多操作")
+            expect(ongoing_btns.nth(3)).to_have_attribute("data-feature", "BOARD-06.03")
+
             # 2. Pin up to 3 cards, 4th triggers Top Layer Toast + aria-live
             board_root.get_by_role("button", name="置顶 梳理看板重构需求").click()
             board_root.get_by_role("button", name="置顶 核对接口契约测试").click()
             board_root.get_by_role("button", name="置顶 待核验卡片示例").click()
             expect(board_root.get_by_text("已置顶 3 / 3")).to_be_visible()
 
+            # Focus card shows permanent single-line goal with title attribute
+            focus_section = board_root.get_by_role("region", name="此刻聚焦")
+            nb1_focus_card = focus_section.locator("article.next-surface-card", has_text="梳理看板重构需求")
+            focus_goal = nb1_focus_card.locator(".next-card-goal")
+            expect(focus_goal).to_be_visible()
+            expect(focus_goal).to_have_text("完成新版看板的卡片精简与无障碍修复")
+            expect(focus_goal).to_have_attribute("title", "完成新版看板的卡片精简与无障碍修复")
+
+            # Focus card footer button order: 完成, 取消置顶, 更多操作, 打开
+            first_focus_card = focus_section.locator("article.next-surface-card").first
+            focus_btns = first_focus_card.locator(".next-card-footer-row .next-card-footer-actions > button")
+            expect(focus_btns.nth(0)).to_have_attribute("data-feature", "BOARD-06.01")
+            expect(focus_btns.nth(1)).to_have_attribute("data-feature", "BOARD-05.02")
+            expect(focus_btns.nth(2)).to_have_attribute("aria-label", "更多操作")
+            expect(focus_btns.nth(3)).to_have_attribute("data-feature", "BOARD-05.04")
+
             # 4th pin shows Top Layer Toast
             board_root.get_by_role("button", name="置顶 第四张推进卡").click()
             toast_region = board_root.get_by_role("region", name="看板操作提示")
             expect(toast_region).to_contain_text("此刻聚焦最多置顶 3 张卡片")
 
-            # BOARD-05.03 keyboard reorder in pins & disabled ghost button has no circle fill
-            focus_section = board_root.get_by_role("region", name="此刻聚焦")
+            # BOARD-05.03 keyboard reorder via native popover "更多" menu
             first_title_before = focus_section.locator(".next-card-title").first.inner_text()
-            disabled_up = focus_section.get_by_role("button", name=f"上移 {first_title_before}")
+            more_trigger = first_focus_card.get_by_role("button", name="更多操作")
+            expect(more_trigger).to_have_attribute("aria-haspopup", "menu")
+            more_trigger.click()
+            open_menu = page.locator("[popover]:popover-open [role='menu']")
+            expect(open_menu).to_be_visible()
+            disabled_up = open_menu.get_by_role("menuitem", name=f"上移 {first_title_before}")
             expect(disabled_up).to_be_disabled()
-            assert disabled_up.evaluate("el => getComputedStyle(el).backgroundColor") == "rgba(0, 0, 0, 0)"
-            focus_section.get_by_role("button", name=f"下移 {first_title_before}").click()
+            expect(open_menu).to_contain_text("已在最前")
+            move_down_item = open_menu.get_by_role("menuitem", name=f"下移 {first_title_before}")
+            expect(move_down_item).to_be_enabled()
+            expect(move_down_item).to_have_attribute("data-feature", "BOARD-05.03")
+
+            # Keyboard Escape closes menu and restores focus to trigger
+            page.keyboard.press("Escape")
+            expect(open_menu).to_be_hidden()
+            expect(more_trigger).to_be_focused()
+
+            # Open with keyboard ArrowDown and activate move down
+            more_trigger.press("ArrowDown")
+            expect(open_menu).to_be_visible()
+            expect(move_down_item).to_be_focused()
+            move_down_item.click()
+            expect(open_menu).to_be_hidden()
             first_title_after = focus_section.locator(".next-card-title").first.inner_text()
-            assert first_title_before != first_title_after, "Keyboard move down should reorder focus cards"
+            assert first_title_before != first_title_after, "Menu move down should reorder focus cards"
+
+            # Last focus card has 下移 disabled with reason
+            last_focus_card = focus_section.locator("article.next-surface-card").last
+            last_title = last_focus_card.locator(".next-card-title").inner_text()
+            last_focus_card.get_by_role("button", name="更多操作").click()
+            expect(open_menu).to_be_visible()
+            expect(open_menu.get_by_role("menuitem", name=f"下移 {last_title}")).to_be_disabled()
+            expect(open_menu).to_contain_text("已在最后")
+            page.keyboard.press("Escape")
 
             # BOARD-05.02 unpin
-            board_root.get_by_role("button", name="取消置顶 第四张推进卡").click() if False else None
             board_root.get_by_role("button", name="取消置顶 核对接口契约测试").click()
             expect(board_root.get_by_text("已置顶 2 / 3")).to_be_visible()
 
@@ -240,6 +305,7 @@ def run_suite():
             # Mobile viewport 390x844
             page.set_viewport_size({"width": 390, "height": 844})
             page.goto(f"{base}/#/", wait_until="networkidle")
+            expect(page.locator(".ui-board-next .next-card-action-label").first).to_be_hidden()
             _assert_no_overflow(page, "board-mobile")
             _run_axe(page, "board-mobile")
 
