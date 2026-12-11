@@ -280,7 +280,13 @@ def check(browser, url, shots):
             narrow.screenshot(path=shots / f"calendar-{shot}-narrow.png")
     narrow.get_by_role("button", name="周视图").click()
     narrow.get_by_role("button", name="下一周").click()
-    narrow_metrics = _all_day_metrics(narrow.get_by_role("region", name="每周日程网格"))
+    narrow_grid = narrow.get_by_role("region", name="每周日程网格")
+    # 翻周后条目异步加载，等全天区出现 5 条的那一天再量，避免偶发 StopIteration。
+    narrow.wait_for_function(
+        "el => [...el.querySelectorAll('[data-all-day-list]')].some(list => list.querySelectorAll('button').length === 5)",
+        arg=narrow_grid.element_handle(),
+    )
+    narrow_metrics = _all_day_metrics(narrow_grid)
     n_five = next(m for m in narrow_metrics if m["count"] == 5)
     n_one = next(m for m in narrow_metrics if m["count"] == 1)
     assert n_five["visibleCount"] == 3, n_five
