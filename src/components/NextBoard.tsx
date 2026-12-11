@@ -71,8 +71,9 @@ function CardMoreMenu({ cardName, isFirst, isLast, kind, onMoveUp, onMoveDown }:
     if (!pop) return;
     const onToggle = (event: Event) => {
       const nextOpen = (event as ToggleEvent).newState === "open";
-      setOpen(nextOpen);
-      if (nextOpen) {
+      const domOpen = pop.matches(":popover-open");
+      setOpen(domOpen);
+      if (nextOpen && domOpen) {
         if (typeof CSS !== "undefined" && !CSS.supports("position-area: block-end") && triggerRef.current) {
           const rect = triggerRef.current.getBoundingClientRect();
           const menuWidth = 176;
@@ -86,7 +87,7 @@ function CardMoreMenu({ cardName, isFirst, isLast, kind, onMoveUp, onMoveDown }:
           enterModeRef.current = null;
           focusEdgeItem(mode);
         }
-      } else {
+      } else if (!domOpen) {
         enterModeRef.current = null;
         if (menuRef.current?.contains(document.activeElement)) {
           triggerRef.current?.focus({ preventScroll: true });
@@ -98,17 +99,18 @@ function CardMoreMenu({ cardName, isFirst, isLast, kind, onMoveUp, onMoveDown }:
   }, [focusEdgeItem]);
 
   const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const isOpen = popoverRef.current?.matches(":popover-open") ?? open;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const mode = event.key === "ArrowUp" ? "last" : "first";
-      if (open) {
+      if (isOpen) {
         focusEdgeItem(mode);
       } else {
         enterModeRef.current = mode;
         popoverRef.current?.showPopover?.();
       }
     } else if (event.key === "Enter" || event.key === " ") {
-      if (!open) enterModeRef.current = "first";
+      if (!isOpen) enterModeRef.current = "first";
     }
   };
 
