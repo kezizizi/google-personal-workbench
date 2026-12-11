@@ -67,7 +67,7 @@ export function NextPopover({
         variant={triggerVariant}
         size={triggerSize}
         aria-label={triggerLabel}
-        aria-haspopup="dialog"
+        aria-haspopup="true"
         aria-expanded={open}
         popoverTarget={panelId}
         {...triggerProps}

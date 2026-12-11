@@ -26,6 +26,7 @@ export function NextEntry({ entry, colors, open, time, extra, className, style, 
   const todo = entry.kind === "todo";
   const Icon = done ? Check : Circle;
   return <button type="button" onClick={() => open(entry)} {...rest}
+    title={time ? `${time} ${entry.title}` : entry.title}
     className={cn("ncal-entry", todo ? "is-todo" : "is-event", done && "is-done", time && "is-timed", className)}
     style={{ "--ncal-c": entryColor(colors, entry.category), ...style } as CSSProperties}>
     {todo && <Icon aria-hidden="true" className="ncal-entry-icon" strokeWidth={done ? 3 : 2} />}

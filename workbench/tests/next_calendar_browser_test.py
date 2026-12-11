@@ -279,6 +279,36 @@ def run_suite():
             confirm.click()
             expect(grid.get_by_role("button", name="资料核对")).to_have_count(0)
 
+            # 6b. review fixes: same-day end follows the start date, all-day off keeps start + 1h, busy dialog cannot be dismissed
+            page.get_by_role("button", name="新建日程").click()
+            dialog = page.get_by_role("dialog", name="新建日程")
+            dialog.get_by_label("名称").fill("跨日检查")
+            dialog.get_by_label("开始", exact=True).fill("2031-05-12")
+            dialog.get_by_role("combobox", name="开始时间").fill("14:00")
+            dialog.get_by_role("combobox", name="开始时间").blur()
+            dialog.get_by_role("button", name="+1 小时").click()
+            expect(dialog.get_by_role("combobox", name="结束时间")).to_have_value("15:00")
+            dialog.get_by_role("checkbox", name="全天").check()
+            dialog.get_by_role("checkbox", name="全天").uncheck()
+            expect(dialog.get_by_role("combobox", name="开始时间")).to_have_value("14:00")
+            dialog.get_by_label("开始", exact=True).fill("2031-05-13")
+            dialog.get_by_role("button", name="保存").click()  # no "end before start" error: end date is left empty
+            expect(dialog).to_have_count(0)
+            page.get_by_role("button", name="下一周").click()
+            expect(page.get_by_role("region", name="每周日程网格").get_by_role("button", name="跨日检查")).to_contain_text("14:00")
+            page.get_by_role("button", name="今天").click()
+            page.get_by_role("button", name="新建日程").click()
+            dialog = page.get_by_role("dialog", name="新建日程")
+            dialog.get_by_label("名称").fill("慢请求")
+            page.route("**/api/store/calendar-entries", lambda route: (page.wait_for_timeout(1200), route.continue_())
+                       if route.request.method == "POST" else route.continue_())
+            dialog.get_by_role("button", name="保存").click()
+            expect(dialog.get_by_role("button", name="关闭")).to_be_disabled()
+            page.keyboard.press("Escape")
+            expect(dialog).to_be_visible()
+            expect(dialog).to_have_count(0)  # closes once the request finishes
+            page.unroute("**/api/store/calendar-entries")
+
             # 7. recurring to-do opened from the action card lands on the nearest open occurrence and can be completed
             page.goto(url + f"#/card/{card['id']}", wait_until="networkidle")
             linked = page.get_by_role("region", name="关联日程")

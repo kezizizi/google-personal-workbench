@@ -41,7 +41,8 @@ export function NextCalendarEntryDialog({ entry, occurrence, initial, day, categ
   const [allDay, setAllDay] = useState(entry?.all_day ?? false);
   const [startDate, setStartDate] = useState(firstStart.date);
   const [startTime, setStartTime] = useState(entry?.all_day ? "" : firstStart.time);
-  const [endDate, setEndDate] = useState(firstEnd.date);
+  // 同一天时结束日期留空（沿用「默认同一天」），开始日期改了结束日期不会被甩在旧日期上
+  const [endDate, setEndDate] = useState(entry?.all_day || firstEnd.date !== firstStart.date ? firstEnd.date : "");
   const [endTime, setEndTime] = useState(entry?.all_day ? "" : firstEnd.time);
   const [due, setDue] = useState(entry ? dueLocal.slice(0, 10) : day);
   const [dueTime, setDueTime] = useState(dueLocal.slice(11));
@@ -170,7 +171,8 @@ export function NextCalendarEntryDialog({ entry, occurrence, initial, day, categ
     setAllDay(value);
     if (value) return;
     setStartTime(current => current || "09:00");
-    setEndTime(current => current || (endDate ? "10:00" : ""));
+    const begin = startTime || "09:00";
+    setEndTime(current => current || (endDate ? addMinutesLocal(`${startDate || day}T${begin}`, 60).slice(11, 16) : ""));
   }
 
   function changeFrequency(value: Frequency) {
@@ -184,7 +186,7 @@ export function NextCalendarEntryDialog({ entry, occurrence, initial, day, categ
 
   const onClose = () => { if (!busy) close(); };
 
-  if (entry && confirmDelete) return <NextDialog title="删除日程" onClose={onClose}>
+  if (entry && confirmDelete) return <NextDialog title="删除日程" busy={busy} onClose={onClose}>
     <p className="ncal-hint" style={{ fontSize: "var(--next-text-base)", color: "var(--next-text-primary)" }}>
       确定删除「{entry.title}」{entry.recurrence ? "的整个重复系列" : ""}？
     </p>
@@ -211,7 +213,7 @@ export function NextCalendarEntryDialog({ entry, occurrence, initial, day, categ
     </div>
   );
 
-  return <NextDialog wide title={entry ? "编辑日程" : "新建日程"} onClose={onClose}>
+  return <NextDialog wide busy={busy} title={entry ? "编辑日程" : "新建日程"} onClose={onClose}>
     <form className="ncal-dialog-form" onSubmit={save}>
       {entry?.recurrence && <div className="ncal-occurrence-bar">
         <span>{occurrenceDay ? `本次发生于 ${occurrenceDay}，保存将更新整个系列。` : "保存将更新整个重复系列。"}</span>

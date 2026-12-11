@@ -265,7 +265,7 @@ export function NextCalendarPage({ categories, cards, zone, revision, creating, 
         <div className="ncal-todo-list">
           {overdue.map(({ entry, overdueDays, day }) => <div key={entry.occurrence_id || entry.id} className="ncal-todo-row">
             <NextEntry entry={entry} colors={colors} open={open} />
-            <span className="ncal-overdue-note">{day.slice(5).replace("-", "月")}日 · 逾期 {overdueDays} 天</span>
+            <span className="ncal-overdue-note">{dateLabel(day, false)} · 逾期 {overdueDays} 天</span>
           </div>)}
         </div>
       </NextDisclosure>
