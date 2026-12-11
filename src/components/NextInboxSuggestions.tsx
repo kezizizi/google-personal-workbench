@@ -67,6 +67,7 @@ export function NextProposal({ proposal, busy, error, apply, dismiss }: {
     </div>}
     {pending && <div className="next-inbox-actions is-end">
       <NextButton size="sm" variant="ghost" disabled={busy} onClick={dismiss}>不要</NextButton>
+      {editing && <NextButton size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(false); setDraft({}); }}>取消修改</NextButton>}
       {identityText === undefined && fields.length > 0 && <NextButton size="sm" disabled={busy} onClick={() => {
         if (!editing) { setEditing(true); return; }
         apply({ ...proposal.arguments, ...draft });
@@ -103,6 +104,7 @@ export function NextLearningSuggestion({ suggestion, busy, error, answer }: {
   const ready = suggestion.kind === "identity"
     ? ("value" in change ? !!change.value.trim() : !!(change as unknown as { conversation: string; role: string }).conversation.trim() && !!(change as unknown as { role: string }).role.trim())
     : (change as ScopeRuleChange).match === "kind" || !!(change as ScopeRuleChange).value.trim();
+  const changed = JSON.stringify(change) !== JSON.stringify(suggestion.change);
   const patch = (fields: Record<string, string>) => setChange(current => ({ ...current, ...fields }) as Change);
   const rule = change as ScopeRuleChange;
   const convo = change as unknown as { conversation: string; role: string };
@@ -137,8 +139,8 @@ export function NextLearningSuggestion({ suggestion, busy, error, answer }: {
       <NextButton size="sm" variant="ghost" disabled={busy} onClick={() => answer("dismiss")}>不要</NextButton>
       <NextButton size="sm" disabled={busy} onClick={() => setEditing(value => !value)}>{editing ? "收起" : "修改"}</NextButton>
       <NextReason reason={!ready ? "请先填完必填内容" : undefined}>
-        <NextButton size="sm" variant="primary" disabled={busy || !ready} onClick={() => answer("accept", editing ? change : undefined)}>
-          {editing ? "采用修改后的内容" : "采用"}</NextButton>
+        <NextButton size="sm" variant="primary" disabled={busy || !ready} onClick={() => answer("accept", JSON.stringify(change) !== JSON.stringify(suggestion.change) ? change : undefined)}>
+          {changed ? "采用修改后的内容" : "采用"}</NextButton>
       </NextReason>
     </div>}
   </section>;
@@ -153,6 +155,7 @@ export function NextPreference({ item, categories, agents, busy, error, answer }
   const [editing, setEditing] = useState(false);
   const [scope, setScope] = useState<PreferenceScope>(row.scope);
   const [content, setContent] = useState(row.content);
+  const changed = content !== row.content || scope.kind !== row.scope.kind || scope.value !== row.scope.value;
   const pending = row.state === "suggested";
   const ready = !!content.trim() && (scope.kind === "global" || !!scope.value);
   const options = scope.kind === "category" ? categories : scope.kind === "task_type" ? taskTypeOptions : agents;
@@ -180,8 +183,8 @@ export function NextPreference({ item, categories, agents, busy, error, answer }
       <NextButton size="sm" variant="ghost" disabled={busy} onClick={() => answer("dismiss")}>不要</NextButton>
       <NextButton size="sm" disabled={busy} onClick={() => setEditing(value => !value)}>{editing ? "收起" : "修改"}</NextButton>
       <NextReason reason={ready ? undefined : reason}>
-        <NextButton size="sm" variant="primary" disabled={busy || !ready} onClick={() => answer("accept", editing ? { scope, content } : undefined)}>
-          {editing ? "采用修改后的偏好" : "采用"}</NextButton>
+        <NextButton size="sm" variant="primary" disabled={busy || !ready} onClick={() => answer("accept", changed ? { scope, content } : undefined)}>
+          {changed ? "采用修改后的偏好" : "采用"}</NextButton>
       </NextReason>
     </div>}
   </section>;

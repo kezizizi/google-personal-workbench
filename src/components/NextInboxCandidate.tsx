@@ -75,7 +75,7 @@ export function NextCandidate({ item, draft, cards, categories, timeZone, busy, 
       </NextField>}
       {suggestion?.reason && <p className="next-inbox-meta next-inbox-wide">建议：{suggestion.reason}</p>}
       {!!suggestion?.similar_entries.length && <p className="next-inbox-meta next-inbox-wide">
-        已有相似日程：{suggestion.similar_entries.map(entry => `${entry.title} ${formatMoment(entry.when)}`).join("、")}
+        已有相似日程：{suggestion.similar_entries.map(entry => `${entry.title} ${formatMoment(entry.when, timeZone)}`).join("、")}
       </p>}
     </div>}
     {pending && editing && <fieldset disabled={busy} className="next-inbox-edit" aria-label="编辑候选内容">
@@ -135,8 +135,8 @@ export function NextCandidate({ item, draft, cards, categories, timeZone, busy, 
 }
 
 /** 助手回写的待核验条目：看清拟变更后确认（应用到卡片）或退回（写原因，助手可见）。 */
-export function NextVerification({ item, busy, error, openCard, answer }: {
-  item: VerificationItem; busy: boolean; error?: string; openCard: (id: string) => void;
+export function NextVerification({ item, busy, error, timeZone, openCard, answer }: {
+  item: VerificationItem; busy: boolean; timeZone?: string; error?: string; openCard: (id: string) => void;
   answer: (command: "confirm" | "return", reason: string) => Promise<boolean>;
 }) {
   const row = item.verification;
@@ -170,7 +170,7 @@ export function NextVerification({ item, busy, error, openCard, answer }: {
       </li>)}
       {changes.attachments?.map(path => <li key={path}>随确认挂上附件：{fileNameOf(path)}</li>)}
     </ul>
-    <p className="next-inbox-meta">{row.created_at && formatMoment(row.created_at)}</p>
+    <p className="next-inbox-meta">{row.created_at && formatMoment(row.created_at, timeZone)}</p>
     {detail && <NextDisclosure compact title="详情"><p className="next-inbox-meta">{detail}</p></NextDisclosure>}
     {row.state === "returned" && <p className="next-inbox-meta">退回原因：{row.return_reason || "未写原因"}（助手可读取）</p>}
     {error && <NextNotice tone="danger">{error}</NextNotice>}

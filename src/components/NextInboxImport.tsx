@@ -4,19 +4,20 @@ import type { ArchiveDetail, Log, Run } from "@/lib/apiTypes";
 import type { Overview, Setup } from "@/lib/model";
 import { wechatPrerequisite } from "@/lib/setup";
 import {
-  collectStateNames, currentStageSentence, failureSentence, fileNameOf, formatClock, formatMoment, lastRunLine, overallPercent, stalledHint,
+  collectStateNames, currentStageSentence, failureSentence, fileNameOf, formatClock, formatMoment, friendlyWechatError, lastRunLine, overallPercent, stalledHint,
 } from "@/lib/nextInbox";
 import { analysisStageText, useNextWechat } from "@/hooks/useNextWechat";
 import { NextButton, NextCheckbox, NextDisabledReason, NextDisclosure, NextEmpty, NextNotice, NextProgress, NextTabs } from "./next-ui";
 
-const windowLine = (window?: { start?: string; end?: string; hours?: number | null } | null) =>
-  !window?.end ? "没有写明时间范围" : `${window.start ? formatMoment(window.start) : "未记录"} → ${formatMoment(window.end)}${typeof window.hours === "number" ? `（${window.hours} 小时）` : ""}`;
+const windowLine = (window: { start?: string; end?: string; hours?: number | null } | null | undefined, tz?: string) =>
+  !window?.end ? "没有写明时间范围" : `${window.start ? formatMoment(window.start, tz) : "未记录"} → ${formatMoment(window.end, tz)}${typeof window.hours === "number" ? `（${window.hours} 小时）` : ""}`;
 
 /** 归档要点：时间范围、消息数、分析得到的提案；完整路径与分析细节收进「详情」。 */
 function ArchiveSummary({ detail, overview }: { detail: ArchiveDetail; overview?: Overview }) {
+  const tz = overview?.time_zone;
   const { archive, analysis } = detail;
   return <div className="next-inbox-archive-detail">
-    <p className="next-inbox-body">{windowLine(archive.window)}</p>
+    <p className="next-inbox-body">{windowLine(archive.window, tz)}</p>
     <p className="next-inbox-meta">{archive.messages} 条消息 · {archive.chats_count} 个会话{archive.attachments ? " · 另有附件归档" : ""}</p>
     {analysis ? (analysis.proposals.length
       ? <ul className="next-inbox-changes" aria-label="分析得到的提案">{analysis.proposals.map((proposal, index) => <li key={index}>
@@ -30,7 +31,7 @@ function ArchiveSummary({ detail, overview }: { detail: ArchiveDetail; overview?
       <p className="next-inbox-meta next-inbox-path">完整路径：{archive.md_path}</p>
       {!!archive.chats.length && <p className="next-inbox-meta">会话分布：{archive.chats.slice(0, 8).map(row => `${row.chat} ${row.count}`).join(" · ")}{archive.chats.length > 8 ? ` 等 ${archive.chats.length} 个` : ""}</p>}
       {analysis && <>
-        <p className="next-inbox-meta">归档正文 {analysis.archive_chars} 字{analysis.excluded_sessions ? `，按「仅归档」规则跳过 ${analysis.excluded_sessions} 个会话后` : ""}本轮读了 {analysis.analyzed_chars} 字。{analysis.generated_at ? `分析时间 ${formatMoment(analysis.generated_at)}。` : ""}</p>
+        <p className="next-inbox-meta">归档正文 {analysis.archive_chars} 字{analysis.excluded_sessions ? `，按「仅归档」规则跳过 ${analysis.excluded_sessions} 个会话后` : ""}本轮读了 {analysis.analyzed_chars} 字。{analysis.generated_at ? `分析时间 ${formatMoment(analysis.generated_at, tz)}。` : ""}</p>
         {analysis.truncated && <p className="next-inbox-meta">只读了其中一部分：输入上限 {analysis.input_chars} 字。</p>}
         {!!analysis.unresolved_off_model_rules && <p className="next-inbox-meta">另有 {analysis.unresolved_off_model_rules} 条按会话 ID 或关键词写的规则在归档这一层判断不了，没有生效。</p>}
       </>}
@@ -38,9 +39,9 @@ function ArchiveSummary({ detail, overview }: { detail: ArchiveDetail; overview?
   </div>;
 }
 
-function RunRow({ run }: { run: Run }) {
+function RunRow({ run, tz }: { run: Run; tz?: string }) {
   const failed = run.state === "failed" || run.state === "interrupted" || run.state === "partial";
-  const when = formatMoment(run.finished_at || run.started_at);
+  const when = formatMoment(run.finished_at || run.started_at, tz);
   const count = run.outcomes ? `${run.outcomes.messages} 条消息` : "";
   return <NextDisclosure compact title={[when, collectStateNames[run.state] || run.state, count].filter(Boolean).join(" · ")}>
     <p className="next-inbox-meta">耗时 {run.elapsed_seconds} 秒{run.outcomes ? ` · 采集进度 ${run.outcomes.watermark_before ?? "未建立"} → ${run.outcomes.watermark_after ?? "未建立"}` : ""}</p>
@@ -49,28 +50,28 @@ function RunRow({ run }: { run: Run }) {
   </NextDisclosure>;
 }
 
-function LogRow({ log, detail, busy, analyzing, openingPath, open, analyze, overview }: {
-  log: Log; detail?: ArchiveDetail; busy: boolean; analyzing: boolean; openingPath?: string; open: () => void; analyze: () => void; overview?: Overview;
+function LogRow({ log, detail, busy, analyzing, openingPath, previewingPath, open, analyze, overview }: {
+  log: Log; detail?: ArchiveDetail; busy: boolean; analyzing: boolean; openingPath?: string; previewingPath?: string; open: () => void; analyze: () => void; overview?: Overview;
 }) {
   return <div className="next-inbox-log">
     <div className="next-inbox-item-head">
-      <span className="next-inbox-item-title">{formatMoment(log.window?.end || log.mtime)}</span>
+      <span className="next-inbox-item-title">{formatMoment(log.window?.end || log.mtime, overview?.time_zone)}</span>
       <span className="next-inbox-meta">{log.analyzed ? "已分析" : "未分析"}</span>
     </div>
     <p className="next-inbox-meta">{log.messages ? `${log.messages} 条消息` : "消息数未记录"}{log.chats_count ? ` · ${log.chats_count} 个会话` : ""} · {fileNameOf(log.filename)}</p>
     <div className="next-inbox-actions">
       <NextButton size="sm" variant="ghost" disabled={busy} onClick={open}>{openingPath === log.md_path ? "读取中…" : "查看分析结果"}</NextButton>
-      <NextButton size="sm" disabled={analyzing || busy} onClick={analyze}>分析</NextButton>
+      <NextButton size="sm" disabled={analyzing || busy} onClick={analyze}>{previewingPath === log.md_path ? "读取中…" : "分析"}</NextButton>
     </div>
     {detail?.archive.md_path === log.md_path && <ArchiveSummary detail={detail} overview={overview} />}
   </div>;
 }
 
-export function NextInboxImport({ open, overview, setup, refresh, openSettings, openCandidates }: {
-  open: boolean; overview?: Overview; setup?: Setup; refresh: () => Promise<void>; openSettings: () => void; openCandidates: (message?: string) => void;
+export function NextInboxImport({ open, overview, setup, refresh, openSettings, openCandidates, notify }: {
+  open: boolean; overview?: Overview; setup?: Setup; refresh: () => Promise<void>; openSettings: () => void; openCandidates: (message?: string) => void; notify?: (message: string) => void;
 }) {
   const [tab, setTab] = useState("text");
-  const wechat = useNextWechat(open && tab === "wechat", refresh, openCandidates);
+  const wechat = useNextWechat(open && tab === "wechat", refresh, openCandidates, notify);
   const textReason = useId();
   const collectReason = useId();
   const confirmReason = useId();
@@ -81,18 +82,20 @@ export function NextInboxImport({ open, overview, setup, refresh, openSettings, 
   const lastRun = runs?.recent_runs[0];
   const collectBlock = !enabled ? "微信采集未开启，请先到设置里开启" : prerequisite === "not_installed" ? "未检测到采集工具，请先到设置里检测" : wechat.collecting ? "正在采集，请等待完成" : "";
   const progress = runs?.watermark;
-  const progressText = wechat.runError ? "暂时无法读取" : progress?.end ? formatMoment(progress.end) : (progress ? "尚未建立" : runs ? "重启工作台后可读取" : "读取中…");
+  const progressText = wechat.runError ? "暂时无法读取" : progress?.end ? formatMoment(progress.end, overview?.time_zone) : (progress ? "尚未建立" : runs ? "重启工作台后可读取" : "读取中…");
   const previewBlock = !preview?.model_scope?.sessions.length ? "本轮没有可发送的会话消息" : !preview.model_scope.model_label ? "请先在设置里配置模型" : wechat.analyzing ? "正在分析" : "";
   const analysisLine = wechat.analysis?.progress
     ? `正在分析归档 · ${wechat.analysis.progress.total > 1 ? `第 ${Math.min(wechat.analysis.progress.completed + 1, wechat.analysis.progress.total)}/${wechat.analysis.progress.total} 批 · ` : ""}${analysisStageText(wechat.analysis.stage)}`
     : "正在准备分析归档…";
-  const errorText = wechat.collectionStart.error || wechat.archiveList.error || wechat.analysisStart.error || wechat.jobError || wechat.progressUndo.error || wechat.detailLoad.error;
+  const errorText = wechat.collectionStart.error || wechat.archiveList.error || wechat.analysisStart.error || wechat.jobError || wechat.progressUndo.error || wechat.detailLoad.error || wechat.previewLoad.error;
 
   return <div className="next-inbox-import">
-    <NextTabs aria-label="导入方式" value={tab} onValueChange={next => { if (!wechat.textAction.busy) setTab(next); }}
+    <NextTabs aria-label="导入方式" value={tab} onValueChange={next => { if (wechat.textAction.busy) return;
+      wechat.resetNotices();
+      setTab(next); }}
       tabs={[{ id: "text", label: "文本提案", panelId: "next-import-text" }, { id: "wechat", label: "微信采集", panelId: "next-import-wechat" }]} />
     {tab === "text" ? <section id="next-import-text" role="tabpanel" aria-labelledby="next-tab-text" className="next-inbox-stack">
-      {wechat.textAction.error && <NextNotice tone="danger">{wechat.textAction.error}</NextNotice>}
+      {wechat.textAction.error && <NextNotice tone="danger">{friendlyWechatError(wechat.textAction.error)}</NextNotice>}
       {wechat.message && <NextNotice>{wechat.message}</NextNotice>}
       <textarea rows={8} aria-label="待解析文本" className="next-field-textarea" placeholder="粘贴待整理的消息、会议纪要或笔记…" value={text}
         onChange={event => wechat.setText(event.target.value)} />
@@ -114,7 +117,7 @@ export function NextInboxImport({ open, overview, setup, refresh, openSettings, 
         action={<NextButton size="sm" onClick={openSettings}>前往设置</NextButton>}>微信采集未开启。可在「设置 → 消息来源」开启微信采集。</NextNotice>}
 
       <div className="next-inbox-statusline" aria-label="采集状态">
-        <p className="next-inbox-body">{wechat.runError ? wechat.runError : activeRun ? "这一轮采集进行中" : runs ? lastRunLine(lastRun) : "读取采集状态中…"}</p>
+        <p className="next-inbox-body">{wechat.runError ? wechat.runError : activeRun ? "这一轮采集进行中" : runs ? lastRunLine(lastRun, overview?.time_zone) : "读取采集状态中…"}</p>
         <div className="next-inbox-actions">
           <NextButton data-feature="INBOX-07.03" variant="primary" disabled={!!collectBlock} aria-describedby={collectBlock ? collectReason : undefined}
             onClick={() => void wechat.startCollect()}><Play className="size-4" aria-hidden="true" />{wechat.collecting ? "采集中…" : "采集新消息"}</NextButton>
@@ -123,7 +126,7 @@ export function NextInboxImport({ open, overview, setup, refresh, openSettings, 
         <p className="next-inbox-meta">将用<a href="#/settings/models">设置里的模型</a>分析</p>
       </div>
 
-      {errorText && <NextNotice tone="danger">{errorText}</NextNotice>}
+      {errorText && <NextNotice tone="danger">{friendlyWechatError(errorText)}</NextNotice>}
       {wechat.message && <NextNotice>{wechat.message}</NextNotice>}
       {wechat.collectionId && !activeRun && <p role="status" className="next-inbox-meta">正在确认采集任务状态…</p>}
       {activeRun && <div className="next-inbox-running" aria-label="采集进行中">
@@ -172,7 +175,7 @@ export function NextInboxImport({ open, overview, setup, refresh, openSettings, 
       <section aria-label="近期采集轮次" className="next-inbox-stack">
         <h3 className="next-inbox-subtitle">近期采集轮次</h3>
         {runs && !runs.active_runs.length && !runs.recent_runs.length && <NextEmpty>暂无采集记录。</NextEmpty>}
-        {runs?.recent_runs.map(run => <RunRow key={run.run_id} run={run} />)}
+        {runs?.recent_runs.map(run => <RunRow key={run.run_id} run={run} tz={overview?.time_zone} />)}
       </section>
 
       <section aria-label="近期归档" className="next-inbox-stack" data-feature="INBOX-07.04">
@@ -181,8 +184,8 @@ export function NextInboxImport({ open, overview, setup, refresh, openSettings, 
           <NextButton size="sm" disabled={wechat.archiveList.busy} onClick={() => void wechat.loadLogs()}>{wechat.archiveList.busy ? "读取归档列表…" : "查看近期归档"}</NextButton>
         </div>
         {wechat.logs && !wechat.logs.length && <NextEmpty>暂无可分析的近期归档。</NextEmpty>}
-        {wechat.logs?.map(log => <LogRow key={log.md_path} log={log} detail={wechat.detail} busy={wechat.detailLoad.busy} analyzing={wechat.analyzing}
-          openingPath={wechat.detailLoad.operation} open={() => wechat.openDetail(log.md_path)} analyze={() => wechat.previewAnalysis(log.md_path)} overview={overview} />)}
+        {wechat.logs?.map(log => <LogRow key={log.md_path} log={log} detail={wechat.detail} busy={wechat.detailLoad.busy || wechat.previewLoad.busy} analyzing={wechat.analyzing}
+          openingPath={wechat.detailLoad.operation} previewingPath={wechat.previewLoad.operation} open={() => wechat.openDetail(log.md_path)} analyze={() => wechat.previewAnalysis(log.md_path)} overview={overview} />)}
       </section>
     </section>}
   </div>;
@@ -191,7 +194,7 @@ export function NextInboxImport({ open, overview, setup, refresh, openSettings, 
 function archiveSummaryButton(wechat: ReturnType<typeof useNextWechat>) {
   if (!wechat.archive) return null;
   return <div className="next-inbox-actions">
-    <NextButton disabled={wechat.analyzing || wechat.detailLoad.busy} onClick={() => wechat.previewAnalysis(wechat.archive)}>
+    <NextButton disabled={wechat.analyzing || wechat.previewLoad.busy} onClick={() => wechat.previewAnalysis(wechat.archive)}>
       {wechat.analysisId && wechat.analysis?.archive === wechat.archive ? "分析中…" : "分析本轮提案"}</NextButton>
   </div>;
 }

@@ -133,6 +133,8 @@ class Stub:
     def __init__(self):
         self.removed: set[str] = set()
         self.inbox_status = 200
+        self.analysis_finished = False
+        self.parse_error = ""
         self.setup_patch = {"wechat_available": True, "wechat": True}
         self.runs = _runs(recent=[_run(RUN_A, "success", "brief")], undo=RUN_A)
         self.posts: list[tuple[str, dict]] = []
@@ -215,11 +217,20 @@ def _install_routes(page, stub: Stub):
                     "window": {"start": "2026-12-10T09:30:00", "end": "2026-12-11T09:30:00", "hours": 24},
                     "messages": 3, "chats": [{"chat": "示例群", "count": 2}], "chats_count": 2, "attachments": False, "analyzed": False},
         "analysis": None, "model_scope": {"sessions": ["示例群", "示例私聊"], "model_label": "示例模型"}}))
-    page.route(re.compile(r"/api/wechat/analyze/start$"),
-               post_ok({"job_id": "job-2", "state": "running", "elapsed_seconds": 0, "archive": ARCHIVE_PATH}))
+    def analyze_start(route):
+        stub.posts.append((urlparse(route.request.url).path, body_of(route)))
+        fulfill(route, {"job_id": "job-2", "state": "finished", "elapsed_seconds": 2, "archive": ARCHIVE_PATH,
+                        "result": {"ok": True, "proposals": []}} if stub.analysis_finished else
+                {"job_id": "job-2", "state": "running", "elapsed_seconds": 0, "archive": ARCHIVE_PATH})
+
+    page.route(re.compile(r"/api/wechat/analyze/start$"), analyze_start)
     page.route(re.compile(r"/api/wechat/jobs/job-2$"),
                lambda route: fulfill(route, {"job_id": "job-2", "state": "running", "elapsed_seconds": 1, "archive": ARCHIVE_PATH}))
-    page.route(re.compile(r"/api/llm/parse-text-proposals$"), post_ok({"ok": True, "proposals": [{"summary": "示例提案"}]}))
+    def parse_text(route):
+        stub.posts.append((urlparse(route.request.url).path, body_of(route)))
+        fulfill(route, {"ok": False, "error": stub.parse_error} if stub.parse_error else {"ok": True, "proposals": [{"summary": "示例提案"}]})
+
+    page.route(re.compile(r"/api/llm/parse-text-proposals$"), parse_text)
 
     def setup_get(route):
         response = route.fetch()
@@ -329,12 +340,30 @@ def run_suite(shots_dir: Path | None = None):
             page.reload(wait_until="networkidle")
             proposal = root.get_by_role("article", name="新建日程：路线图复盘")
             expect(proposal).not_to_contain_text("create_calendar_entry")
+            proposal.get_by_role("button", name="修改", exact=True).click()
+            expect(proposal.get_by_role("button", name="取消修改")).to_be_visible()
+            proposal.get_by_role("button", name="取消修改").click()
+            expect(proposal.get_by_role("button", name="修改", exact=True)).to_be_visible()
             proposal.get_by_role("button", name="应用", exact=True).click()
             assert stub.last("/proposals")["action"] == "apply"
             stub.removed.clear()
             page.reload(wait_until="networkidle")
-            root.get_by_role("region", name=re.compile("^学习建议")).get_by_role("button", name="采用", exact=True).click()
-            assert stub.last("/suggestions")["action"] == "accept"
+            learning = root.get_by_role("region", name=re.compile("^学习建议"))
+            learning.get_by_role("button", name="修改").click()
+            learning.get_by_label("内容").fill("产品负责人")
+            learning.get_by_role("button", name="收起").click()  # collapsed after editing: the edited value must still be submitted
+            learning.get_by_role("button", name=re.compile("^采用")).click()
+            accepted = stub.last("/suggestions")
+            assert accepted["action"] == "accept" and accepted["items"][0]["change"]["value"] == "产品负责人", accepted
+            preference = root.get_by_role("region", name=re.compile("^派单偏好建议"))
+            preference.get_by_role("button", name="修改").click()
+            preference.get_by_label("偏好内容").fill("先给方案，再动手")
+            preference.get_by_role("button", name="收起").click()
+            preference.get_by_role("button", name=re.compile("^采用")).click()
+            adopted = stub.last("/preferences")
+            assert adopted["action"] == "accept" and adopted["items"][0]["content"] == "先给方案，再动手", adopted
+            stub.removed.clear()
+            page.reload(wait_until="networkidle")
             root.get_by_role("region", name=re.compile("^派单偏好建议")).get_by_role("button", name="不要").click()
             assert stub.last("/preferences")["action"] == "dismiss"
             root.get_by_role("region", name="派单回顾").get_by_role("button", name="开始回顾").click()
@@ -395,6 +424,11 @@ def run_suite(shots_dir: Path | None = None):
             _run_axe(page, "inbox-drawer-text")
             if shots_dir:
                 page.screenshot(path=str(shots_dir / "drawer-text-desktop.png"))
+            stub.parse_error = "wechat log not found or restricted"
+            drawer.get_by_role("button", name="解析提案").click()
+            expect(drawer.get_by_text("该归档位于受保护子树，工作台无法分析。")).to_be_visible()
+            expect(drawer).not_to_contain_text("wechat log")
+            stub.parse_error = ""
             page.keyboard.press("Escape")
             expect(drawer).to_be_hidden()
             page.get_by_role("button", name="导入").click()
@@ -465,8 +499,18 @@ def run_suite(shots_dir: Path | None = None):
                           [{"stage": "discover", "state": "success"},
                            {"stage": "history", "state": "failed", "error_detail": "读取示例群历史消息超时"}],
                           error="读取示例群历史消息超时", outcomes=None)
+            page.keyboard.press("Escape")  # close the drawer while the job is still tracked
+            expect(drawer).to_be_hidden()
+            gets_before = len(stub.gets)
             stub.runs = _runs(recent=[failed])
+            expect(root.get_by_role("status", name="操作回执")).to_contain_text("已归档 3 条消息", timeout=8000)
+            assert len(stub.gets) > gets_before, "finishing a collection must reload the queue"
+            page.get_by_role("button", name="导入").click()
             expect(drawer.get_by_label("上次采集失败")).to_contain_text("在「读取历史消息」阶段失败：读取示例群历史消息超时", timeout=6000)
+            expect(drawer.get_by_text("已归档 3 条消息，采集进度没有前移")).to_be_visible()
+            drawer.get_by_role("tab", name="文本提案").click()
+            expect(drawer.get_by_text("已归档 3 条消息，采集进度没有前移")).to_have_count(0)
+            drawer.get_by_role("tab", name="微信采集").click()
             expect(drawer.get_by_role("progressbar")).to_have_count(0)
             if shots_dir:
                 page.screenshot(path=str(shots_dir / "drawer-wechat-failed-desktop.png"))
@@ -506,6 +550,19 @@ def run_suite(shots_dir: Path | None = None):
             assert stub.last("analyze/start") == {"md_path": ARCHIVE_PATH}
             expect(drawer.get_by_role("button", name="取消分析")).to_be_visible()
             _run_axe(page, "inbox-drawer-wechat-archive")
+
+            # An analysis that is already finished when it starts must not stay in sessionStorage (it would be resumed forever)
+            page.evaluate("() => sessionStorage.clear()")
+            page.reload(wait_until="networkidle")
+            stub.analysis_finished = True
+            page.get_by_role("button", name="导入").click()
+            drawer.get_by_role("tab", name="微信采集").click()
+            drawer.get_by_role("button", name="查看近期归档").click()
+            drawer.locator(".next-inbox-log").get_by_role("button", name="分析", exact=True).click()
+            drawer.get_by_label("确认发送范围").get_by_role("button", name="确认分析").click()
+            expect(drawer.get_by_text("分析完成，没有发现可纳管的提案。")).to_be_visible()
+            assert page.evaluate("() => sessionStorage.getItem('workbench-wechat-analysis')") is None
+            stub.analysis_finished = False
 
             # Mobile: queue and drawer fill the width without horizontal scroll
             page.keyboard.press("Escape")

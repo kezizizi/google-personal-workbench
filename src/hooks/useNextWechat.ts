@@ -14,7 +14,7 @@ export const analysisStageText = (stage?: string) => analysisStageNames[stage ??
  * sessionStorage 续接与旧版 ImportPanel 一致，只是文案与流程按新版决定改写。
  * active 为 false（抽屉关闭或不在「微信采集」标签页）时停止轮询。
  */
-export function useNextWechat(active: boolean, refresh: () => Promise<void>, openCandidates: (message?: string) => void) {
+export function useNextWechat(active: boolean, refresh: () => Promise<void>, openCandidates: (message?: string) => void, notify?: (message: string) => void) {
   const [text, setText] = useState("");
   const [runs, setRuns] = useState<Runs>();
   const [runError, setRunError] = useState("");
@@ -36,6 +36,9 @@ export function useNextWechat(active: boolean, refresh: () => Promise<void>, ope
   const archiveList = useAction();
   const progressUndo = useAction();
   const detailLoad = useAction<string>();
+  const previewLoad = useAction<string>();
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
   const statusListener = useRef(refresh);
   statusListener.current = refresh;
   const openCandidatesRef = useRef(openCandidates);
@@ -56,18 +59,18 @@ export function useNextWechat(active: boolean, refresh: () => Promise<void>, ope
       items.length ? `分析完成 · 得到 ${items.length} 条提案` : "分析完成，没有发现可纳管的提案。";
     setAnalysisMessage(note);
     if (result.ok && items.length) openCandidatesRef.current(note);
+    else notifyRef.current?.(note);
   }
 
-  useEffect(() => { // 刷新页面后续接进行中的任务
-    if (!active) return;
+  useEffect(() => { // 刷新页面后续接进行中的任务（不依赖抽屉是否打开）
     const saved = sessionStorage.getItem("workbench-wechat-analysis");
     if (saved) setAnalysis(value => value ?? { job_id: saved, state: "running", elapsed_seconds: 0 });
     const savedCollection = sessionStorage.getItem("workbench-wechat-collection");
     if (savedCollection) setCollection(value => value ?? { job_id: savedCollection, state: "running", elapsed_seconds: 0 });
-  }, [active]);
+  }, []);
 
   useEffect(() => {
-    if (!active || !analysisId) return;
+    if (!analysisId) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
@@ -97,10 +100,10 @@ export function useNextWechat(active: boolean, refresh: () => Promise<void>, ope
     };
     void poll();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [active, analysisId]);
+  }, [analysisId]);
 
   useEffect(() => {
-    if (!active || !collectionId) return;
+    if (!collectionId) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
@@ -114,6 +117,7 @@ export function useNextWechat(active: boolean, refresh: () => Promise<void>, ope
           setMessage(collectionResultLine(job.result));
           if (job.result?.md_path) openDetail(job.result.md_path);
           void statusListener.current().catch(() => {});
+          notifyRef.current?.(collectionResultLine(job.result));
           return;
         }
       } catch (error) {
@@ -130,7 +134,7 @@ export function useNextWechat(active: boolean, refresh: () => Promise<void>, ope
     };
     void poll();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [active, collectionId]);
+  }, [collectionId]);
 
   useEffect(() => {
     if (!active) return;
@@ -153,7 +157,8 @@ export function useNextWechat(active: boolean, refresh: () => Promise<void>, ope
   return {
     text, setText, runs, runError, keepProgress, setKeepProgress, logs, archive, message, setMessage, analysis, collection,
     jobError, analysisMessage, detail, preview, setPreview, confirmUndo, setConfirmUndo,
-    textAction, analysisStart, cancelRequest, collectionStart, archiveList, progressUndo, detailLoad,
+    textAction, analysisStart, cancelRequest, collectionStart, archiveList, progressUndo, detailLoad, previewLoad,
+    resetNotices() { setMessage(""); setPreview(undefined); setAnalysisMessage(""); },
     collecting, analyzing, analysisId, collectionId, openDetail,
     parseText() {
       return textAction.run(async () => {
@@ -170,13 +175,18 @@ export function useNextWechat(active: boolean, refresh: () => Promise<void>, ope
         setAnalysisMessage("");
         setJobError("");
         const job = await api.startAnalysis({ md_path: path }, AbortSignal.timeout(10000));
+        if (job.state === "finished") {
+          sessionStorage.removeItem("workbench-wechat-analysis");
+          setAnalysis(job);
+          showAnalysis(job.result ?? { ok: false });
+          return;
+        }
         sessionStorage.setItem("workbench-wechat-analysis", job.job_id);
         setAnalysis(job);
-        if (job.state === "finished") showAnalysis(job.result ?? { ok: false });
       });
     },
     previewAnalysis(path: string) {
-      void detailLoad.run(async () => { setPreview(await api.wechatArchive(path, AbortSignal.timeout(10000))); }, path);
+      void previewLoad.run(async () => { setPreview(await api.wechatArchive(path, AbortSignal.timeout(10000))); }, path);
     },
     cancelAnalysis(jobId: string) {
       void cancelRequest.run(async () => { await api.cancelAnalysis({ job_id: jobId }, AbortSignal.timeout(8000)); });

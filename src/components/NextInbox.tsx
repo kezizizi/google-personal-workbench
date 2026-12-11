@@ -42,7 +42,7 @@ export function NextInboxPage({ overview, setup, candidateMessage, refresh, open
       case "collection_scope": return <NextScopeItem item={item} selected={selected.includes(item.id)} busy={busy}
         toggle={checked => inbox.setSelection(item.id, checked)}
         decide={value => void inbox.decideScopes([{ id: item.id, action: value }], `「${label}」`)} />;
-      case "verification": return <NextVerification item={item as VerificationItem} busy={busy} error={error} openCard={openCard}
+      case "verification": return <NextVerification item={item as VerificationItem} busy={busy} error={error} timeZone={timeZone} openCard={openCard}
         answer={(command, reason) => inbox.submitVerification(command, item as VerificationItem, reason)} />;
       default: {
         const candidate = item as CandidateItem;
@@ -105,6 +105,7 @@ export function NextInboxPage({ overview, setup, candidateMessage, refresh, open
     <NextDrawer open={importOpen} title="导入" onClose={() => setImportOpen(false)}>
       <NextInboxImport open={importOpen} overview={overview} setup={setup} refresh={refresh}
         openSettings={() => { setImportOpen(false); openSettings(); }}
+        notify={message => { inbox.setReceipt(message); inbox.retry(); void refresh().catch(() => undefined); }}
         openCandidates={message => {
           setImportOpen(false);
           if (message) inbox.setReceipt(message);

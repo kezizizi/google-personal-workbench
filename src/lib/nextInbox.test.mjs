@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  collectionResultLine, currentStageSentence, failureSentence, formatMoment, lastRunLine, overallPercent,
+  collectionResultLine, currentStageSentence, failureSentence, formatMoment, friendlyWechatError, lastRunLine, overallPercent,
   sourceLabel, stalledHint, toolLabel, visibleTypes,
 } from "./nextInbox.ts";
 
@@ -50,4 +50,17 @@ test("类型筛选：待处理隐藏 0 项，已处理只留有记录的", () =>
   assert.deepEqual(visibleTypes(types, "pending", [], "").map(row => row.type), ["candidate"]);
   assert.deepEqual(visibleTypes(types, "pending", [], "review").map(row => row.type), ["candidate", "review"]);
   assert.deepEqual(visibleTypes(types, "handled", ["proposal"], "").map(row => row.type), ["proposal"]);
+});
+
+test("带时区的时间按工作台时区换算，不跟浏览器时区", () => {
+  const browser = process.env.TZ;
+  assert.equal(formatMoment("2026-12-11T01:30:00Z", "Asia/Shanghai"), "2026-12-11 09:30");
+  assert.equal(formatMoment("2026-12-11T01:30:00Z", "America/New_York"), "2026-12-10 20:30");
+  assert.equal(lastRunLine(run({ state: "success", finished_at: "2026-12-11T01:30:00Z", elapsed_seconds: 1 }), "Asia/Shanghai"), "上次采集 2026-12-11 09:30 · 成功 · 耗时 1 秒");
+  assert.ok(browser === undefined || typeof browser === "string");
+});
+
+test("后端英文错误换成中文", () => {
+  assert.equal(friendlyWechatError("wechat log not found or restricted"), "该归档位于受保护子树，工作台无法分析。");
+  assert.equal(friendlyWechatError("模型超时"), "模型超时");
 });

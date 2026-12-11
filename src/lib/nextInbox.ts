@@ -1,5 +1,7 @@
 /** 新版收件箱的纯函数：大白话文案、采集进度与时间格式。无副作用，由 nextInbox.test.mjs 覆盖。 */
 
+import { scheduleDateTime } from "./model.ts";
+
 export const COLLECT_STAGE_ORDER = [
   "prepare", "discover", "history", "archive", "attachments", "isolated", "binding", "watermark", "analysis", "brief",
 ] as const;
@@ -34,13 +36,18 @@ export function formatClock(value?: string | null): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-/** YYYY-MM-DD HH:MM（本机时区）；不带时区的文本只做截断。 */
-export function formatMoment(value?: string | null): string {
+/** YYYY-MM-DD HH:MM；带时区的时间按工作台时区换算（没有指定时才用浏览器时区），不带时区的只做截断。 */
+export function formatMoment(value?: string | null, timeZone?: string | null): string {
   if (!value) return "";
-  if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return value.slice(0, 16).replace("T", " ");
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return value.slice(0, 16).replace("T", " ");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return scheduleDateTime(value, timeZone).replace("T", " ");
+}
+
+/** 后端的英文错误换成中文；没登记的原样返回。 */
+export function friendlyWechatError(text: string): string {
+  if (!text) return text;
+  if (/restricted/i.test(text)) return "该归档位于受保护子树，工作台无法分析。";
+  if (/not found/i.test(text)) return "找不到这份归档，可能已被移动或删除。";
+  return text;
 }
 
 export const fileNameOf = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
@@ -71,9 +78,9 @@ export function failureSentence(run: RunLike): string {
 }
 
 /** 顶部一行状态：上次采集时间、结果、耗时。 */
-export function lastRunLine(run?: RunLike): string {
+export function lastRunLine(run?: RunLike, timeZone?: string | null): string {
   if (!run) return "还没有采集记录";
-  const when = formatMoment(run.finished_at || run.started_at);
+  const when = formatMoment(run.finished_at || run.started_at, timeZone);
   return `上次采集${when ? ` ${when}` : ""} · ${collectStateNames[run.state] || run.state} · 耗时 ${run.elapsed_seconds} 秒`;
 }
 
