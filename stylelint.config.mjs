@@ -28,7 +28,7 @@ const noHardcodedHex = createPlugin("workbench/no-hardcoded-hex", (enabled) => {
       const rule = decl.parent;
       const selector = rule && rule.type === "rule" ? rule.selector : "";
       const isTokenDef =
-        decl.prop.startsWith("--") && (selector.includes(":root") || selector.includes(".ui-shell-next"));
+        decl.prop.startsWith("--") && (selector.includes(":root") || selector.includes(".ui-shell-next") || selector.includes("[data-theme="));
       if (isTokenDef) return;
       utils.report({
         message: `Hardcoded hex color "${decl.value}" bypasses design tokens (DESIGN.md 8).`,
