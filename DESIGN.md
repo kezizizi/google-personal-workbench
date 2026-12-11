@@ -70,11 +70,11 @@
 
 ### 3.1 字体族与授权（最多 2 个字体族）
 
-全部字体文件均为 **SIL Open Font License 1.1**，裁剪为 WOFF2 并附授权文件于 [`docs/ux/design-direction/fonts/`](docs/ux/design-direction/fonts/)（核心运行时两族 3 文件共约 **2.00 MB**，含对比页子集共 **2.06 MB**，≤ 3 MB 上限）：
+全部字体文件均为 **SIL Open Font License 1.1**，裁剪为 WOFF2 并附授权文件于 [`docs/ux/design-direction/fonts/`](docs/ux/design-direction/fonts/)（核心运行时两族 3 文件共约 **1.56 MB**，含对比页子集共 **1.60 MB**，≤ 3 MB 上限）：
 
-- **标题字体（`--font-display`）**：`ZCOOL QingKe HuangYou`（站酷庆科黄油体，1 字重 `400`，直立圆角几何无衬线）。仅用于 `h1`、`h2`、区块标题与大数字。
-- **正文字体（`--font-sans`）**：`Noto Sans SC`（`400`、`700` 两字重）。用于全部正文、表单控件、列表与路径编号。
-- **字距与数字**：中文标题 `letter-spacing: 0`；负字距（`-0.02em`）仅用于纯拉丁/数字展示；计数、日期、路径与编号统一启用 `font-variant-numeric: tabular-nums`，不新增第三套等宽字体。
+- **标题字体（`--font-display`）**：`Smiley Sans`（得意黑，1 字重 `400`，现代几何斜体）。统一用于一级标题（`.page-h1`）、二级标题（`.page-h2`）、区块标题（`.section-heading`）、看板卡片标题（`.card-title`）、侧栏品牌名（`.brand-link`）与大数字（`.display-num`）。
+- **正文字体（`--font-sans`）**：`Noto Sans SC`（`400`、`700` 两字重）。用于全部正文、表单控件、列表、路径与编号（包含 `code` / `kbd`）。
+- **字距与数字**：中文标题 `letter-spacing: 0`；负字距（`-0.02em`）仅用于纯拉丁/数字展示；计数、日期、路径、快捷键提示与编号统一启用 `var(--font-sans)` + `font-variant-numeric: tabular-nums`，**严禁第三套等宽字体**（不声明 `monospace` / `Consolas` / `Courier`）。
 
 ### 3.2 字号阶梯（正文 3 档 + 显示 2 档）
 
@@ -122,4 +122,4 @@
 ## 7. 图标规则（仓库图标与助手官方图标）
 
 - **界面图标**：复用仓库现有 `lucide-react`（线性圆角 `stroke-width="2"`），不新增图标 npm 包。
-- **助手官方图标**：Codex（OpenAI）、Claude（Anthropic）、Antigravity（Google）、DeepSeek 均使用官方站点或官方品牌页取得的本地 SVG（[`assistant-icons/SOURCES.md`](docs/ux/design-direction/assistant-icons/SOURCES.md)），置于白底圆形淡边框（`--border-control`）内，并区分运行中 / 空闲 / 不可用状态点；「人负责」使用中性人物线性图标，与助手官方图标明确区分。
+- **助手官方图标**：Codex（OpenAI）、Claude（Anthropic）、Antigravity（Google）、DeepSeek 均使用官方站点或官方品牌页取得的本地 SVG（[`assistant-icons/SOURCES.md`](docs/ux/design-direction/assistant-icons/SOURCES.md)），置于白底圆形淡边框（`--border-control`）内（其中 `codex.svg` 与 `antigravity.svg` 略微放大至 `22px` 以对齐四者视觉分量），并区分运行中 / 空闲 / 不可用状态点；「人负责」使用中性人物线性图标，与助手官方图标明确区分。

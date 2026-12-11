@@ -8,13 +8,6 @@
   <link rel="stylesheet" href="./styles.css">
   <style>
     @font-face {
-      font-family: "Cmp Smiley Sans";
-      src: url("./fonts/compare-SmileySans.woff2") format("woff2");
-      font-weight: 400;
-      font-style: normal;
-      font-display: swap;
-    }
-    @font-face {
       font-family: "Cmp ZCOOL XiaoWei";
       src: url("./fonts/compare-ZCOOLXiaoWei.woff2") format("woff2");
       font-weight: 400;
@@ -43,9 +36,9 @@
       display: grid;
       gap: 6px;
     }
-    .f-huangyou { font-family: "ZCOOL QingKe HuangYou", "Noto Sans SC", sans-serif; letter-spacing: 0; }
-    .f-smiley { font-family: "Cmp Smiley Sans", "Noto Sans SC", sans-serif; letter-spacing: 0; }
+    .f-smiley { font-family: "Smiley Sans", "Noto Sans SC", sans-serif; letter-spacing: 0; }
     .f-xiaowei { font-family: "Cmp ZCOOL XiaoWei", "Noto Sans SC", sans-serif; letter-spacing: 0; }
+    .f-noto { font-family: "Noto Sans SC", sans-serif; font-weight: 700; letter-spacing: 0; }
   </style>
 </head>
 <body>
@@ -63,40 +56,17 @@
 
   <main class="page-container">
     <p style="max-width:72ch">
-      三个候选均核实为 <strong>SIL Open Font License 1.1</strong>，允许随应用裁剪打包与再分发；正文与控件统一采用 <strong>Noto Sans SC</strong>。在 <code>tokens.css</code> 中只需修改 <code>--font-display</code> 一处即可整体切换。
+      候选均核实为 <strong>SIL Open Font License 1.1</strong>，允许随应用裁剪打包与再分发；正文与控件统一采用 <strong>Noto Sans SC</strong>。第 2 轮已正式选定 <strong>得意黑（Smiley Sans）</strong> 作为所有标题与大数字字体（<code>--font-display</code>）。
     </p>
 
     <div class="compare-grid">
-      <!-- 候选 1（已选用）：站酷庆科黄油体 -->
+      <!-- 已选用：得意黑 Smiley Sans -->
       <section class="surface-card font-col is-chosen" aria-labelledby="f1-name">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-          <h2 id="f1-name" class="page-h2 f-huangyou">站酷庆科黄油体</h2>
+          <h2 id="f1-name" class="page-h2 f-smiley">得意黑 Smiley Sans</h2>
           <span class="status-pill status-done"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>已选用</span>
         </div>
-        <p class="text-xs text-muted">OFL-1.1 · 直立圆角几何无衬线 · 笔画饱满友好，在 17px–32px 各档均保持高可读性，与 Softroster 胶囊圆角最契合。</p>
-
-        <div class="sample-box">
-          <span class="text-xs text-muted">短标题（32px）</span>
-          <div class="f-huangyou" style="font-size:32px;line-height:1.22">整理季度产品路线图</div>
-        </div>
-        <div class="sample-box">
-          <span class="text-xs text-muted">40 字长标题（22px）</span>
-          <div class="f-huangyou" style="font-size:22px;line-height:1.3">核对接口契约测试，确保新版字段与旧版兼容边界清晰、全量测试用例通过且无破坏性变更</div>
-        </div>
-        <div class="sample-box">
-          <span class="text-xs text-muted">含数字与英文（17px 区块标题 + 正文搭配）</span>
-          <div class="f-huangyou" style="font-size:17px;line-height:1.45">2026 年 Q4 · Sprint 12 · API v2.4 接口契约与 Action Graph 协同评审</div>
-          <p style="font-size:15px;color:var(--text-secondary)">正文搭配 Noto Sans SC：今天下午在 3 号会议室对齐里程碑与阻塞项。</p>
-        </div>
-      </section>
-
-      <!-- 候选 2：得意黑 Smiley Sans -->
-      <section class="surface-card font-col" aria-labelledby="f2-name">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-          <h2 id="f2-name" class="page-h2 f-smiley">得意黑 Smiley Sans</h2>
-          <span class="status-pill status-archived"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect width="16" height="16" x="4" y="4" rx="2"/></svg>备选 A</span>
-        </div>
-        <p class="text-xs text-muted">OFL-1.1 · 窄体几何斜体（约 6° 倾角）· 视觉张力强，但 17px 小标题与长标题略显紧凑且倾斜。</p>
+        <p class="text-xs text-muted">OFL-1.1 · 窄体现代几何斜体（约 6° 倾角）· 锐利有性格，与 Softroster 的几何张力高度契合。</p>
 
         <div class="sample-box">
           <span class="text-xs text-muted">短标题（32px）</span>
@@ -104,7 +74,7 @@
         </div>
         <div class="sample-box">
           <span class="text-xs text-muted">40 字长标题（22px）</span>
-          <div class="f-smiley" style="font-size:22px;line-height:1.3">核对接口契约测试，确保新版字段与旧版兼容边界清晰、全量测试用例通过且无破坏性变更</div>
+          <div class="f-smiley" style="font-size:22px;line-height:1.42">核对接口契约测试，确保新版字段与旧版兼容边界清晰、全量测试用例通过且无破坏性变更</div>
         </div>
         <div class="sample-box">
           <span class="text-xs text-muted">含数字与英文（17px 区块标题 + 正文搭配）</span>
@@ -113,13 +83,13 @@
         </div>
       </section>
 
-      <!-- 候选 3：站酷小薇LOGO体 -->
-      <section class="surface-card font-col" aria-labelledby="f3-name">
+      <!-- 备选 A：站酷小薇LOGO体 -->
+      <section class="surface-card font-col" aria-labelledby="f2-name">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-          <h2 id="f3-name" class="page-h2 f-xiaowei">站酷小薇LOGO体</h2>
-          <span class="status-pill status-archived"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect width="16" height="16" x="4" y="4" rx="2"/></svg>备选 B</span>
+          <h2 id="f2-name" class="page-h2 f-xiaowei">站酷小薇LOGO体</h2>
+          <span class="status-pill status-archived"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect width="16" height="16" x="4" y="4" rx="2"/></svg>备选 A</span>
         </div>
-        <p class="text-xs text-muted">OFL-1.1 · 高对比微衬线展示体 · 优雅有辨识度，但偏人文期刊感，不如几何无衬线贴近 Softroster。</p>
+        <p class="text-xs text-muted">OFL-1.1 · 高对比微衬线展示体 · 优雅有辨识度，但偏人文期刊感，不如几何无衬线贴近工作台。</p>
 
         <div class="sample-box">
           <span class="text-xs text-muted">短标题（32px）</span>
@@ -127,11 +97,34 @@
         </div>
         <div class="sample-box">
           <span class="text-xs text-muted">40 字长标题（22px）</span>
-          <div class="f-xiaowei" style="font-size:22px;line-height:1.3">核对接口契约测试，确保新版字段与旧版兼容边界清晰、全量测试用例通过且无破坏性变更</div>
+          <div class="f-xiaowei" style="font-size:22px;line-height:1.42">核对接口契约测试，确保新版字段与旧版兼容边界清晰、全量测试用例通过且无破坏性变更</div>
         </div>
         <div class="sample-box">
           <span class="text-xs text-muted">含数字与英文（17px 区块标题 + 正文搭配）</span>
           <div class="f-xiaowei" style="font-size:17px;line-height:1.45">2026 年 Q4 · Sprint 12 · API v2.4 接口契约与 Action Graph 协同评审</div>
+          <p style="font-size:15px;color:var(--text-secondary)">正文搭配 Noto Sans SC：今天下午在 3 号会议室对齐里程碑与阻塞项。</p>
+        </div>
+      </section>
+
+      <!-- 备选 B：Noto Sans SC Bold（单族兜底对比） -->
+      <section class="surface-card font-col" aria-labelledby="f3-name">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <h2 id="f3-name" class="page-h2 f-noto">Noto Sans SC Bold</h2>
+          <span class="status-pill status-archived"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect width="16" height="16" x="4" y="4" rx="2"/></svg>备选 B</span>
+        </div>
+        <p class="text-xs text-muted">OFL-1.1 · 标准思源黑体 700 字重 · 稳妥中性，但标题缺乏几何性格区分度。</p>
+
+        <div class="sample-box">
+          <span class="text-xs text-muted">短标题（32px）</span>
+          <div class="f-noto" style="font-size:32px;line-height:1.22">整理季度产品路线图</div>
+        </div>
+        <div class="sample-box">
+          <span class="text-xs text-muted">40 字长标题（22px）</span>
+          <div class="f-noto" style="font-size:22px;line-height:1.42">核对接口契约测试，确保新版字段与旧版兼容边界清晰、全量测试用例通过且无破坏性变更</div>
+        </div>
+        <div class="sample-box">
+          <span class="text-xs text-muted">含数字与英文（17px 区块标题 + 正文搭配）</span>
+          <div class="f-noto" style="font-size:17px;line-height:1.45">2026 年 Q4 · Sprint 12 · API v2.4 接口契约与 Action Graph 协同评审</div>
           <p style="font-size:15px;color:var(--text-secondary)">正文搭配 Noto Sans SC：今天下午在 3 号会议室对齐里程碑与阻塞项。</p>
         </div>
       </section>

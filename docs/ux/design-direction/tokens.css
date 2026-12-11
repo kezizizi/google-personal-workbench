@@ -5,8 +5,8 @@
    ========================================================================== */
 
 @font-face {
-  font-family: "ZCOOL QingKe HuangYou";
-  src: url("./fonts/ZCOOLQingKeHuangYou.woff2") format("woff2");
+  font-family: "Smiley Sans";
+  src: url("./fonts/SmileySans.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
@@ -110,7 +110,7 @@
   --cat-rose: rgb(255, 100, 200);     /* #ff64c8 */
 
   /* === 7. 字体与字号阶梯（最多 2 个字体族；正文 3 档 + 显示 2 档） === */
-  --font-display: "ZCOOL QingKe HuangYou", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  --font-display: "Smiley Sans", "Noto Sans SC", system-ui, -apple-system, sans-serif;
   --font-sans: "Noto Sans SC", system-ui, -apple-system, sans-serif;
 
   /* 正文三档：13px / 15px / 17px */

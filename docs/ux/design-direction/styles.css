@@ -49,6 +49,11 @@ button, input, textarea, select {
   color: inherit;
 }
 
+code, kbd, pre, samp {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
 :is(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
   outline: 2.5px solid var(--border-focus);
   outline-offset: 2px;
@@ -278,12 +283,18 @@ button, input, textarea, select {
 }
 
 .section-heading {
-  font-family: var(--font-sans);
+  font-family: var(--font-display);
   font-size: var(--text-md);
   line-height: var(--leading-md);
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0;
   color: var(--text-primary);
+}
+
+.display-num {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
 }
 
 .header-actions {
@@ -1031,6 +1042,26 @@ dialog.modal-dialog::backdrop {
   height: 18px;
   object-fit: contain;
   display: block;
+}
+
+.avatar-circle img.icon-boost {
+  width: 22px;
+  height: 22px;
+}
+
+.avatar-circle.is-sm {
+  width: 22px;
+  height: 22px;
+}
+
+.avatar-circle.is-sm img {
+  width: 14px;
+  height: 14px;
+}
+
+.avatar-circle.is-sm img.icon-boost {
+  width: 17px;
+  height: 17px;
 }
 
 .avatar-stack .avatar-circle + .avatar-circle {
