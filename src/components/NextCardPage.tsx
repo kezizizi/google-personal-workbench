@@ -435,23 +435,31 @@ function NextCardWorkspace({
     });
   };
 
+  // 生成结果写回卡片字段：与最新已保存值比较（生成前会先保存并刷新，闭包里的 draft 已过期），
+  // 用户在生成期间新改过的字段不覆盖。
+  const latestDraftRef = useRef(draft);
+  latestDraftRef.current = draft;
   const applyGeneratedBrief = (fields: { goal: string; completion_criteria: string }) => {
     setSaveNotice("");
+    const saved = latestDraftRef.current;
     setEdited((current) => {
       const next = { ...current };
       for (const key of ["goal", "completion_criteria"] as const) {
+        if (key in current) continue;
         const val = fields[key];
-        if (val === draft[key]) delete next[key];
-        else next[key] = val;
+        if (val !== saved[key] && val.trim()) {
+          next[key] = val;
+        }
       }
       return next;
     });
     setBriefHighlighted({
-      goal: fields.goal !== draft.goal && Boolean(fields.goal.trim()),
-      completion_criteria: fields.completion_criteria !== draft.completion_criteria && Boolean(fields.completion_criteria.trim()),
+      goal: fields.goal !== saved.goal && Boolean(fields.goal.trim()),
+      completion_criteria: fields.completion_criteria !== saved.completion_criteria && Boolean(fields.completion_criteria.trim()),
     });
-    if (rightCollapsed && fields.completion_criteria.trim()) {
-      toggleRightCollapsed(false);
+    if (fields.completion_criteria.trim() && fields.completion_criteria !== saved.completion_criteria) {
+      // 只为本次展示展开右栏，不改写用户记住的收起偏好。
+      setRightCollapsed(false);
     }
   };
 
@@ -497,6 +505,7 @@ function NextCardWorkspace({
       onDiscard: () => {
         setEdited({});
         setDraft(draftFrom(card));
+        setBriefHighlighted({});
       },
     });
     return () => setGuard(null);

@@ -13,6 +13,8 @@ export type DispatchDraft = {
   objective: string;
   goal?: string;
   completionCriteria?: string;
+  /** 生成出的目标、完成标准尚未写回卡片（生成期间面板可能已卸载）。 */
+  briefPending?: boolean;
   prompt: string;
   generatedPrompt?: string;
   evidence?: DispatchEvidence;

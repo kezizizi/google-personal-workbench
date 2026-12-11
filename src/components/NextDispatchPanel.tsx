@@ -167,16 +167,33 @@ export function NextDispatchPanel({
     };
   }, [orca, orcaReloadTick]);
 
-  // 同步卡片目标/完成标准修改到已生成提示词
+  // 卡片目标/完成标准变化时同步进已生成提示词；只在卡片字段变化时同步，
+  // 不随提示词变化触发，否则用户在提示词里手改这两行会被立刻改回。
+  const syncedBriefRef = useRef({ id: card.id, goal: card.goal ?? "", criteria: card.completion_criteria ?? "" });
   useEffect(() => {
-    if (!prompt) return;
     const nextGoal = card.goal ?? "";
     const nextCriteria = card.completion_criteria ?? "";
+    const prev = syncedBriefRef.current;
+    if (prev.id === card.id && prev.goal === nextGoal && prev.criteria === nextCriteria) return;
+    syncedBriefRef.current = { id: card.id, goal: nextGoal, criteria: nextCriteria };
+    if (prev.id !== card.id || !prompt || draft.briefPending) return;
     const synced = syncBriefFieldsInPrompt(prompt, nextGoal, nextCriteria);
     if (synced !== prompt) {
       updateDispatchDraft(card.id, { prompt: synced });
     }
-  }, [card.id, card.goal, card.completion_criteria, prompt]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [card.id, card.goal, card.completion_criteria]);
+
+  // 生成结果写回卡片：放在草稿里由面板挂载时应用，生成期间离开卡片再回来也不丢。
+  useEffect(() => {
+    if (!draft.briefPending) return;
+    onApplyGeneratedBrief({
+      goal: draft.goal ?? card.goal ?? "",
+      completion_criteria: draft.completionCriteria ?? card.completion_criteria ?? "",
+    });
+    updateDispatchDraft(card.id, { briefPending: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.briefPending, card.id]);
 
   // 同步 Popover 开关状态与不支持 CSS Anchor Positioning 时的定位回退
   useEffect(() => {
@@ -340,7 +357,9 @@ export function NextDispatchPanel({
 
   const needsGenerate = !prompt.trim() || !draft.evidence || promptScope !== scopeKey;
 
-  const invalidOptionTarget = displayTargets.find((target) => {
+  // 多助手时后端只使用主导助手的模型与推理强度，只为它显示和校验。
+  const optionTargets = multi ? targets.filter((target) => target.name === leadAgent) : displayTargets;
+  const invalidOptionTarget = optionTargets.find((target) => {
     const { badModel, badEffort } = modelOptions(target);
     return badModel || badEffort;
   });
@@ -354,12 +373,12 @@ export function NextDispatchPanel({
     if (scope.length !== selected.length) {
       return "选中的步骤已变化，请回到行动图重新选择";
     }
+    if (leadMissing) {
+      return "多助手派单需先设一位主导助手";
+    }
     if (needsGenerate) return "";
     if (missingBriefFields.length) {
       return `先在卡片上填写${missingBriefFields.join(" / ")}`;
-    }
-    if (leadMissing) {
-      return "多助手派单需先设一位主导助手";
     }
     if (invalidOptionTarget) {
       return `${invalidOptionTarget.name} 的模型或推理强度不可用`;
@@ -380,6 +399,10 @@ export function NextDispatchPanel({
   const disabledReason = getPrimaryDisabledReason();
 
   function validateForGenerate(): boolean {
+    if (leadMissing) {
+      setNotice("多助手派单需先设一位主导助手。");
+      return false;
+    }
     if (!displayTargets.length || targets.length !== recipients.length) {
       setNotice(agents.length ? "请先选择执行助手。" : "请先在设置中启用助手。");
       return false;
@@ -408,11 +431,8 @@ export function NextDispatchPanel({
         typeof result.brief?.completion_criteria === "string"
           ? result.brief.completion_criteria
           : card.completion_criteria ?? "";
-      onApplyGeneratedBrief({
-        goal: briefGoal,
-        completion_criteria: briefCriteria,
-      });
       return {
+        briefPending: true,
         prompt: result.prompt,
         generatedPrompt: result.prompt,
         goal: briefGoal,
@@ -552,14 +572,7 @@ export function NextDispatchPanel({
             aria-checked={orca}
             className="next-dp-seg-btn"
             disabled={busy}
-            onClick={() => {
-              const nextRecipients = recipients.slice(0, 1);
-              update({
-                channel: "orca",
-                recipients: nextRecipients,
-                lead: nextRecipients[0] || "",
-              });
-            }}
+            onClick={() => update({ channel: "orca" })}
           >
             交给 Orca
           </button>
@@ -612,9 +625,13 @@ export function NextDispatchPanel({
                     const orcaUnsupported =
                       orca && orcaOptions && !orcaOptions.agents.includes(item.name);
                     const statusText = orca
-                      ? orcaUnsupported
-                        ? "Orca 未安装"
-                        : "可用"
+                      ? !orcaOptions
+                        ? orcaError
+                          ? "Orca 未运行"
+                          : "待确认"
+                        : orcaUnsupported
+                          ? "Orca 未安装"
+                          : "可用"
                       : AVAILABILITY_LABELS[available(item.name, !!item.structured_chat)] || "待确认";
 
                     if (orca) {
@@ -722,6 +739,9 @@ export function NextDispatchPanel({
                     </div>
 
                     <div className="next-dp-model-controls">
+                      {multi && leadAgent !== target.name ? (
+                        <span className="next-muted-xs">使用默认模型（多助手时只有主导助手可选模型）</span>
+                      ) : <>
                       {((canChooseModel(target) && models.length > 0) || !!model) && (
                         <NextSelect
                           variant="field"
@@ -773,6 +793,7 @@ export function NextDispatchPanel({
                           ))}
                         </NextSelect>
                       )}
+                      </>}
                     </div>
                   </div>
 
