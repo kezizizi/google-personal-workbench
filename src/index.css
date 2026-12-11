@@ -3,6 +3,7 @@
 @import "./styles/next-board.css";
 @import "./styles/next-dispatch.css";
 @import "./styles/next-calendar.css";
+@import "./styles/next-inbox.css";
 @import "./styles/next-settings.css";
 @tailwind base;
 @tailwind components;

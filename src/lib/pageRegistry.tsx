@@ -97,6 +97,7 @@ export interface InboxPageProps {
   openCard: (id: string) => void;
   openEntry: (id: string) => void;
   openSettings: () => void;
+  headerSlot?: HTMLDivElement | null;
 }
 
 export interface SettingsPageProps {

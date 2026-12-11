@@ -59,12 +59,13 @@ export default {
         "src/styles/next-dispatch.css",
         "src/styles/next-dispatch-panel.css",
         "src/styles/next-calendar.css",
+        "src/styles/next-inbox.css",
         "src/styles/next-settings.css",
       ],
       rules: {
         "selector-disallowed-list": [
           [
-            /\.next-(btn|switch|tab|tabs-bar|seg|menu|popover|toast|disclosure|reason|field-select|pill-select|time|dialog-(header|title|body)|modal-dialog|empty-(card|text|inline|panel|title|desc)|check|notice)(-|\b)/,
+            /\.next-(btn|switch|tab|tabs-bar|seg|menu|popover|toast|disclosure|reason|field-select|pill-select|time|dialog-(header|title|body)|modal-dialog|empty-(card|text|inline|panel|title|desc)|drawer|check|notice|progress)(-|\b)/,
           ],
           {
             message:

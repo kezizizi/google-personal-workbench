@@ -10,24 +10,24 @@ import { DateTimeField } from "./BoardForms";
 import { Badge, Button, Checkbox, Input, Select, Tabs, Textarea } from "@/components/ui";
 import { Field, Notice, Status, useAction } from "./shared";
 
-const landingNames: Record<LandingAction, string> = { entry: "建为日程", append: "追加到某张卡" };
-const resultNames: Record<LandingAction, string> = { entry: "已建为日程", append: "已追加到行动卡" };
-const openStatuses = ["pending", "in_progress", "blocked", "needs_verification"];
-const backfillStages: Record<string, string> = {
+export const landingNames: Record<LandingAction, string> = { entry: "建为日程", append: "追加到某张卡" };
+export const resultNames: Record<LandingAction, string> = { entry: "已建为日程", append: "已追加到行动卡" };
+export const openStatuses = ["pending", "in_progress", "blocked", "needs_verification"];
+export const backfillStages: Record<string, string> = {
   preparing: "准备请求", sending: "已发送，等待模型", thinking: "模型正在思考", writing: "模型正在作答", reviewing: "核对原文证据",
 };
-const scopeChoices = [["archive_only", "保留仅归档"], ["collect", "采集并分析"], ["exclude", "今后不采集"]] as const;
+export const scopeChoices = [["archive_only", "保留仅归档"], ["collect", "采集并分析"], ["exclude", "今后不采集"]] as const;
 const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
 
 /** 用户在卡片上的选择：落地方式、目标卡、改过的字段、保留哪些附件。没改的字段由服务端用候选自己的内容。 */
-type Draft = { action: LandingAction | ""; cardId: string; fields: Record<string, string>; progress?: string; sourceText?: string; dropped: string[] };
+export type Draft = { action: LandingAction | ""; cardId: string; fields: Record<string, string>; progress?: string; sourceText?: string; dropped: string[] };
 
-function initialDraft(item: CandidateItem): Draft {
+export function initialDraft(item: CandidateItem): Draft {
   const suggestion = item.suggestion;
   return { action: suggestion?.action || "", cardId: suggestion?.card_id || "", fields: {}, dropped: [] };
 }
 
-function landingOf(item: CandidateItem, draft: Draft): Landing | undefined {
+export function landingOf(item: CandidateItem, draft: Draft): Landing | undefined {
   if (!draft.action) return undefined;
   const landing: Landing = { action: draft.action };
   if (Object.keys(draft.fields).length) landing.fields = draft.fields;

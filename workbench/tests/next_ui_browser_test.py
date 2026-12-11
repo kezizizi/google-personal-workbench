@@ -205,6 +205,25 @@ def run_suite():
             expect(page.get_by_role("dialog", name="示例弹窗")).to_be_visible()
             page.keyboard.press("Escape")
 
+            # Drawer: opens as a modal dialog, keeps its content mounted while closed, Esc closes and returns focus.
+            drawer_opener = page.get_by_role("button", name="打开抽屉")
+            drawer_opener.focus()
+            drawer_opener.click()
+            drawer = page.get_by_role("dialog", name="示例抽屉")
+            expect(drawer).to_be_visible()
+            drawer.get_by_label("抽屉里的输入").fill("保留的文字")
+            page.keyboard.press("Escape")
+            expect(drawer).to_be_hidden()
+            assert page.evaluate("() => document.activeElement?.textContent") == "打开抽屉", "focus not returned to drawer opener"
+            drawer_opener.click()
+            expect(drawer.get_by_label("抽屉里的输入")).to_have_value("保留的文字")
+            drawer.get_by_role("button", name="关闭", exact=True).click()
+            expect(drawer).to_be_hidden()
+
+            # Notice and progress.
+            expect(page.locator(".next-notice.is-attention")).to_have_attribute("role", "status")
+            expect(page.get_by_role("progressbar", name="示例进度")).to_have_count(1)
+
             # Checkbox and general popover (#137): label is the accessible name, popover closes on Esc and returns focus.
             check = page.get_by_role("checkbox", name="示例勾选")
             expect(check).to_be_checked()

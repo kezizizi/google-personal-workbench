@@ -4,8 +4,8 @@ import { cn } from "@/lib/utils";
 export interface NextCheckboxProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "onChange" | "checked"> {
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
-  /** 可见标签，同时是控件的可访问名称。 */
-  label: ReactNode;
+  /** 可见标签，同时是控件的可访问名称；省略时请用 aria-label 提供名称。 */
+  label?: ReactNode;
   /** 标签前的附加内容（例如分类色点）。 */
   adornment?: ReactNode;
 }
@@ -27,7 +27,7 @@ export const NextCheckbox = forwardRef<HTMLInputElement, NextCheckboxProps>(func
         {...props}
       />
       {adornment}
-      <span className="next-check-label">{label}</span>
+      {label !== undefined && <span className="next-check-label">{label}</span>}
     </label>
   );
 });

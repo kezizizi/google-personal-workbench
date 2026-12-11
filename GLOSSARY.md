@@ -315,6 +315,8 @@ A selected conversation whose messages and eligible attachments stay in a separa
 
 The saved end time used as the starting point for the next incremental collection. A collection can archive messages while keeping the previous watermark.
 
+_In the new Inbox UI (`docs/ux/pages/inbox.md`) users see it as “采集进度” (collection progress): “本次采集保留当前水位线” became “这次采集后不前移进度” and “撤销最近一次推进” became “撤销上次采集进度”. The code and API keep the term watermark._
+
 **Analysis Batch**
 
 One request of a WeChat Archive Analysis. A small archive is one batch holding every conversation; a large one is split into batches of whole conversations. Only a conversation larger than a batch is cut, at message boundaries. Later batches are told which candidates earlier ones found.

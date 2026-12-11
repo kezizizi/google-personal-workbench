@@ -34,6 +34,7 @@ import "@/components/NextDispatchDesk";
 import "@/components/NextCardPage";
 import "@/components/NextSettings";
 import "@/components/NextCalendar";
+import "@/components/NextInbox";
 import { NextButton } from "@/components/next-ui";
 import { Button, Input, Select, Tooltip, useToast } from "@/components/ui";
 import { Notice } from "@/components/shared";
@@ -199,6 +200,7 @@ export function App() {
   const [pageVersions, setPageVersions] = useState(() => readPageVersions());
   const pendingCalendarCreateRef = useRef(false);
   const [cardHeaderSlot, setCardHeaderSlot] = useState<HTMLDivElement | null>(null);
+  const [inboxHeaderSlot, setInboxHeaderSlot] = useState<HTMLDivElement | null>(null);
   const guardRef = useRef<LeaveGuardConfig | null>(null);
   const bypassGuardRef = useRef(false);
   const lastSafeHashRef = useRef(location.hash);
@@ -208,6 +210,7 @@ export function App() {
   const [leaveError, setLeaveError] = useState("");
   const leaveDialogRef = useRef<HTMLDialogElement>(null);
   const boardVersion = resolvePageVersion("board", pageVersions);
+  const inboxVersion = resolvePageVersion("inbox", pageVersions);
   const cardVersion = resolvePageVersion("card", pageVersions);
   const calendarVersion = resolvePageVersion("calendar", pageVersions);
   const cardId = route.region === "board" ? route.cardId : undefined;
@@ -380,6 +383,7 @@ export function App() {
         <Button data-feature="BOARD-03.01" disabled={!overview} onClick={() => openCreate("card")}><Plus className="size-4" />新建</Button>
       </>;
     }
+    if (route.region === "inbox" && inboxVersion === "next") return <div ref={setInboxHeaderSlot} className="ui-inbox-next-actions" />;
     if (route.region === "calendar" && calendarVersion === "next") return <NextButton data-feature="CAL-06.01" variant="primary" size="sm" disabled={!overview}
       onClick={() => { setOverlay(undefined); setCreatingEntry(true); }}>
       <Plus className="size-4" aria-hidden="true" /><span>新建日程</span>
@@ -424,7 +428,7 @@ export function App() {
         return <InboxPage overview={overview} setup={setup} candidateMessage={candidateMessage}
           setCandidateMessage={setCandidateMessage} refresh={refresh} openCard={id => openCard(id)}
           openEntry={id => { setLocatedSource(id); go(routeHash({ region: "calendar" })); }}
-          openSettings={() => go(routeHash({ region: "settings", tab: "messages" }))} />;
+          openSettings={() => go(routeHash({ region: "settings", tab: "messages" }))} headerSlot={inboxHeaderSlot} />;
       }
       case "dispatch": {
         const DispatchPage = resolvePageComponent("dispatch", pageVersions, LegacyDispatchPage);

@@ -98,3 +98,9 @@ export function disabledSendReason(
   if (!draft.trim()) return "输入内容后可发送";
   return "";
 }
+
+/** 把事件里的步骤编号换成步骤文字；找不到（步骤已删除）的写「已删除的步骤」，编号留给「详情」。 */
+export function stepLabels(card: Pick<Project, "action_graph"> | undefined, ids: string[]): { id: string; label: string }[] {
+  const nodes = card?.action_graph?.nodes || [];
+  return ids.map((id) => ({ id, label: nodes.find((node) => node.id === id)?.text?.trim() || "已删除的步骤" }));
+}
