@@ -54,8 +54,10 @@
           <div class="header-actions">
             <label for="quick-progress" class="sr-only">快速记录进展</label>
             <input id="quick-progress" type="text" class="field-input" style="width:220px;min-height:36px" placeholder="记录进展，回车直接追加…">
-            <button id="quick-progress-btn" type="button" class="btn btn-secondary btn-sm" aria-describedby="quick-progress-reason" disabled>记录</button>
-            <span id="quick-progress-reason" class="disabled-reason">输入进展内容后可记录</span>
+            <span class="quick-progress-wrap">
+              <button id="quick-progress-btn" type="button" class="btn btn-secondary btn-sm" aria-describedby="quick-progress-reason" disabled>记录</button>
+              <span id="quick-progress-reason" class="quick-progress-tooltip" role="tooltip">输入进展内容后可记录</span>
+            </span>
             <button type="button" class="btn btn-secondary btn-icon has-label" aria-label="每日简报" title="每日简报">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
               <span class="header-label">每日简报</span>
@@ -209,6 +211,47 @@
                 </div>
               </div>
             </section>
+
+            <!-- 三个默认折叠区（上移至左栏紧接行动图下方，填补 1440px 空白） -->
+            <section class="card-disclosures" aria-label="次要记录与动态">
+              <details class="disclosure">
+                <summary>进展记录（1 条）</summary>
+                <div class="disclosure-body" style="display:grid;gap:10px">
+                  <div style="display:flex;justify-content:space-between;align-items:center">
+                    <span class="text-xs text-muted">按时间倒序展示，可编辑全部历史文本</span>
+                    <button type="button" class="btn btn-secondary btn-sm">编辑全部</button>
+                  </div>
+                  <div class="list-row" style="background-color:var(--bg-surface-soft)">
+                    <span>1. 已完成初稿大纲整理</span>
+                    <span class="text-xs text-muted">由 林知行 记录</span>
+                  </div>
+                </div>
+              </details>
+
+              <details class="disclosure">
+                <summary>参考原件（1 份）</summary>
+                <div class="disclosure-body" style="display:grid;gap:12px">
+                  <div class="list-row" style="background-color:var(--bg-surface-soft)">
+                    <div><strong>合成会议纪要.txt</strong><div class="text-xs text-muted">02_inbox/manual_uploads/合成会议纪要.txt</div></div>
+                    <button type="button" class="btn btn-secondary btn-sm">打开原件</button>
+                  </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:8px">
+                    <button type="button" class="btn btn-secondary btn-sm">上传附件</button>
+                    <button type="button" class="btn btn-secondary btn-sm">绑定本地文件</button>
+                    <button type="button" class="btn btn-secondary btn-sm">从微信原件中选择</button>
+                  </div>
+                </div>
+              </details>
+
+              <details class="disclosure">
+                <summary>卡片动态（3 条）</summary>
+                <div class="disclosure-body" style="display:grid;gap:8px">
+                  <div class="list-row" style="background-color:var(--bg-surface-soft)"><span>林知行 将步骤「收集各子模块需求与排期」标记为已完成</span><span class="text-xs text-muted tabular-nums">今天 10:15</span></div>
+                  <div class="list-row" style="background-color:var(--bg-surface-soft)"><span>Codex 认领步骤「编写路线图对比表与风险说明」</span><span class="text-xs text-muted tabular-nums">今天 10:22</span></div>
+                  <div class="list-row" style="background-color:var(--bg-surface-soft)"><span>关联日程「季度路线图评审会」</span><span class="text-xs text-muted tabular-nums">昨天 18:05</span></div>
+                </div>
+              </details>
+            </section>
           </div>
 
           <!-- 右栏（区域底色分区 + 顶部收起按钮 + 收起后窄边） -->
@@ -275,47 +318,6 @@
             </div>
           </aside>
         </div>
-
-        <!-- 底部三个默认折叠区 -->
-        <section class="card-disclosures" aria-label="次要记录与动态">
-          <details class="disclosure">
-            <summary>进展记录（1 条）</summary>
-            <div class="disclosure-body" style="display:grid;gap:10px">
-              <div style="display:flex;justify-content:space-between;align-items:center">
-                <span class="text-xs text-muted">按时间倒序展示，可编辑全部历史文本</span>
-                <button type="button" class="btn btn-secondary btn-sm">编辑全部</button>
-              </div>
-              <div class="list-row" style="background-color:var(--bg-surface)">
-                <span>1. 已完成初稿大纲整理</span>
-                <span class="text-xs text-muted">由 林知行 记录</span>
-              </div>
-            </div>
-          </details>
-
-          <details class="disclosure">
-            <summary>参考原件（1 份）</summary>
-            <div class="disclosure-body" style="display:grid;gap:12px">
-              <div class="list-row" style="background-color:var(--bg-surface)">
-                <div><strong>合成会议纪要.txt</strong><div class="text-xs text-muted">02_inbox/manual_uploads/合成会议纪要.txt</div></div>
-                <button type="button" class="btn btn-secondary btn-sm">打开原件</button>
-              </div>
-              <div style="display:flex;flex-wrap:wrap;gap:8px">
-                <button type="button" class="btn btn-secondary btn-sm">上传附件</button>
-                <button type="button" class="btn btn-secondary btn-sm">绑定本地文件</button>
-                <button type="button" class="btn btn-secondary btn-sm">从微信原件中选择</button>
-              </div>
-            </div>
-          </details>
-
-          <details class="disclosure">
-            <summary>卡片动态（3 条）</summary>
-            <div class="disclosure-body" style="display:grid;gap:8px">
-              <div class="list-row" style="background-color:var(--bg-surface)"><span>林知行 将步骤「收集各子模块需求与排期」标记为已完成</span><span class="text-xs text-muted tabular-nums">今天 10:15</span></div>
-              <div class="list-row" style="background-color:var(--bg-surface)"><span>Codex 认领步骤「编写路线图对比表与风险说明」</span><span class="text-xs text-muted tabular-nums">今天 10:22</span></div>
-              <div class="list-row" style="background-color:var(--bg-surface)"><span>关联日程「季度路线图评审会」</span><span class="text-xs text-muted tabular-nums">昨天 18:05</span></div>
-            </div>
-          </details>
-        </section>
       </main>
     </div>
   </div>

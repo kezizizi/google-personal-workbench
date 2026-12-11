@@ -41,9 +41,9 @@
   min-width: 0;
 }
 
-/* === 1. 奶油暖黄标题与目标面板（深色文字 + 淡琥珀细边框） === */
+/* === 1. 奶油暖黄主题：标题与目标面板（略浅暖白 + 淡琥珀细边框） === */
 .card-hero-panel {
-  background-color: var(--bg-panel);
+  background-color: var(--bg-surface);
   color: var(--text-primary);
   border: 1px solid var(--border-panel);
   border-radius: var(--radius-lg);
@@ -198,7 +198,7 @@
   padding: var(--space-4);
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-panel);
-  background-color: var(--bg-surface);
+  background-color: var(--bg-graph-canvas);
   background-image: radial-gradient(var(--border-subtle) 1px, transparent 1px);
   background-size: 18px 18px;
   display: grid;
@@ -283,7 +283,7 @@
 }
 
 .side-panel-card {
-  background-color: var(--bg-panel);
+  background-color: var(--bg-surface);
   border: 1px solid var(--border-panel);
   border-radius: var(--radius-lg);
   padding: var(--space-4) var(--space-5);
@@ -333,7 +333,7 @@
     padding: 14px 8px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--border-panel);
-    background-color: var(--bg-panel);
+    background-color: var(--bg-surface);
     color: var(--text-secondary);
     cursor: pointer;
     box-shadow: var(--shadow-card);
@@ -366,9 +366,38 @@
   bottom: var(--tabbar-height);
   z-index: var(--z-header);
   padding: 10px var(--space-4);
-  background-color: rgba(245, 242, 235, 0.94);
+  background-color: color-mix(in srgb, var(--bg-canvas) 94%, transparent);
   backdrop-filter: blur(10px);
   border-top: 1px solid var(--border-subtle);
+}
+
+/* 页头「记录」禁用原因：仅悬停或聚焦时显示 */
+.quick-progress-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.quick-progress-tooltip {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: var(--z-popover);
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-anchor);
+  color: var(--text-on-anchor);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  box-shadow: var(--shadow-raised);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-settle);
+}
+
+.quick-progress-wrap:has(#quick-progress-btn:disabled:hover) .quick-progress-tooltip,
+.quick-progress-wrap:has(#quick-progress-btn:disabled:focus-visible) .quick-progress-tooltip {
+  opacity: 1;
 }
 
 @media (min-width: 768px) {

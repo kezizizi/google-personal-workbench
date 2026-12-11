@@ -241,7 +241,7 @@ pre {
   position: sticky;
   top: 0;
   z-index: var(--z-header);
-  background-color: rgba(245, 242, 235, 0.94);
+  background-color: color-mix(in srgb, var(--bg-canvas) 94%, transparent);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -919,9 +919,9 @@ pre {
 .status-archived { background-color: var(--status-archived-bg); color: var(--status-archived-text); }
 .status-archived .status-icon { color: var(--status-archived-icon); }
 
-/* === 卡片与胶囊列表行（v1.2 奶油暖黄面板 + 淡琥珀细边框） === */
+/* === 卡片与胶囊列表行（v1.2 奶油暖黄主题：略浅暖白面板 + 淡琥珀细边框） === */
 .surface-card {
-  background-color: var(--bg-panel);
+  background-color: var(--bg-surface);
   border: 1px solid var(--border-panel);
   border-radius: var(--radius-lg);
   padding: var(--space-5);
@@ -967,7 +967,7 @@ pre {
   gap: var(--space-3);
   padding: 12px 18px;
   border-radius: var(--radius-lg);
-  background-color: var(--bg-panel);
+  background-color: var(--bg-surface);
   border: 1px solid var(--border-panel);
   box-shadow: var(--shadow-card);
 }
@@ -987,7 +987,7 @@ pre {
 
 /* === 折叠区（原生 details/summary） === */
 .disclosure {
-  background-color: var(--bg-panel);
+  background-color: var(--bg-surface);
   border: 1px solid var(--border-panel);
   border-radius: var(--radius-lg);
   overflow: hidden;
