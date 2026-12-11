@@ -87,7 +87,11 @@ function CardMoreMenu({ cardName, isFirst, isLast, kind, onMoveUp, onMoveDown }:
           focusEdgeItem(mode);
         }
       } else {
-        enterModeRef.current = null;
+        // Only clear pending keyboard-open mode if the popover is actually closed
+        // (avoids clobbering an immediate reopen queued before a stale closed toggle).
+        if (!pop.matches(":popover-open")) {
+          enterModeRef.current = null;
+        }
         if (menuRef.current?.contains(document.activeElement)) {
           triggerRef.current?.focus({ preventScroll: true });
         }
@@ -98,17 +102,20 @@ function CardMoreMenu({ cardName, isFirst, isLast, kind, onMoveUp, onMoveDown }:
   }, [focusEdgeItem]);
 
   const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    // Read live DOM :popover-open instead of React `open` state, because toggle
+    // events after hidePopover()/Escape fire asynchronously and `open` can lag.
+    const isOpen = Boolean(popoverRef.current?.matches(":popover-open"));
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const mode = event.key === "ArrowUp" ? "last" : "first";
-      if (open) {
+      if (isOpen) {
         focusEdgeItem(mode);
       } else {
         enterModeRef.current = mode;
         popoverRef.current?.showPopover?.();
       }
     } else if (event.key === "Enter" || event.key === " ") {
-      if (!open) enterModeRef.current = "first";
+      if (!isOpen) enterModeRef.current = "first";
     }
   };
 
