@@ -48,6 +48,10 @@
   --text-placeholder: #68736d;   /* 占位文字（白底 >= 4.5:1） */
   --text-disabled: #76817b;      /* 禁用文字（soft 底 >= 3.0:1） */
   --text-on-anchor: #f6f4ee;     /* 深松绿底上的暖白文字（13.93:1） */
+  --text-on-anchor-muted: #c4d1c9; /* 深松绿底上的次要说明文字（9.71:1） */
+  --anchor-control-bg: #1f3a2f;    /* 深松绿面板内控件底色 */
+  --anchor-control-hover: #28493b; /* 深松绿面板内控件悬停态 */
+  --anchor-control-border: #758e81;/* 深松绿面板内控件描边（4.33:1 on anchor） */
   --text-link: #145c4b;          /* 常规正文链接（与淡紫待处理入口区分） */
   --danger-bg: #f8d2d6;          /* 错误/危险软底（复用 blocked 色组） */
   --danger-text: #851822;        /* 字段红字错误、拒绝态与危险操作描边文字 */
@@ -167,4 +171,15 @@
   --page-max: 1200px;
   --page-narrow: 880px;
   --tabbar-height: 64px;
+
+  /* === 13. 区域底色（v1.2 草案，仅用于行动卡方框分区，不表示状态） === */
+  /* 方案 A：暖沙与松雾（低对比温润分区） */
+  --zone-a-props: #f2ece0;       /* 右栏背景与完成标准：浅暖沙 */
+  --zone-a-meta: #eaf1ec;        /* 右栏关联日程与执行目录：浅灰松绿 */
+  --zone-a-disclosure: #f8f6f1;  /* 底部折叠区：柔云灰米 */
+
+  /* 方案 B：清雅灰蓝与暖陶纸（明晰材质对比分区） */
+  --zone-b-props: #f5ebe2;       /* 右栏背景与完成标准：暖陶纸 */
+  --zone-b-meta: #e9eef2;        /* 右栏关联日程与执行目录：晴雾灰蓝 */
+  --zone-b-disclosure: #edf0ed;  /* 底部折叠区：雾石浅灰 */
 }

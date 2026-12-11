@@ -154,6 +154,9 @@ def main() -> int:
         ("text-on-anchor on bg-anchor", "--text-on-anchor", "--bg-anchor", 4.5),
         ("text-on-anchor on bg-anchor-hover", "--text-on-anchor", "--bg-anchor-hover", 4.5),
         ("text-on-anchor on bg-anchor-active", "--text-on-anchor", "--bg-anchor-active", 4.5),
+        ("text-on-anchor-muted on bg-anchor", "--text-on-anchor-muted", "--bg-anchor", 4.5),
+        ("text-on-anchor on anchor-control-bg", "--text-on-anchor", "--anchor-control-bg", 4.5),
+        ("text-on-anchor-muted on anchor-control-bg", "--text-on-anchor-muted", "--anchor-control-bg", 4.5),
         ("text-primary on bg-selected", "--text-primary", "--bg-selected", 4.5),
         ("text-link on bg-surface", "--text-link", "--bg-surface", 4.5),
         ("text-link on bg-canvas", "--text-link", "--bg-canvas", 4.5),
@@ -175,6 +178,8 @@ def main() -> int:
         ("border-focus on bg-surface", "--border-focus", "--bg-surface", 3.0),
         ("border-focus on bg-canvas", "--border-focus", "--bg-canvas", 3.0),
         ("border-selected-bar on bg-selected", "--border-selected-bar", "--bg-selected", 3.0),
+        ("anchor-control-border on bg-anchor", "--anchor-control-border", "--bg-anchor", 3.0),
+        ("anchor-control-border on anchor-control-bg", "--anchor-control-border", "--anchor-control-bg", 3.0),
     ]
     for label, fg_k, bg_k, target in border_checks:
         ratio = contrast_ratio(tokens[fg_k], tokens[bg_k])
@@ -270,11 +275,54 @@ def main() -> int:
                 failures.append(f"Category DE76({c1}, {c2}) = {de:.2f} < 10.0")
     print(f"  [{'PASS' if min_cat_de >= 10.0 else 'FAIL'}] 8-category min pairwise DE76: {min_cat_de:.2f} (min 10.0)")
 
-    print("\n=== 7. Sync Check: tokens.css vs src/styles/next-tokens.css ===")
+    print("\n=== 7. Zone Surface Drafts (v1.2): Contrast & Status Separation ===")
+    zone_keys = [
+        "--zone-a-props",
+        "--zone-a-meta",
+        "--zone-a-disclosure",
+        "--zone-b-props",
+        "--zone-b-meta",
+        "--zone-b-disclosure",
+    ]
+    for zk in zone_keys:
+        zv = tokens[zk]
+        r_pri = contrast_ratio(tokens["--text-primary"], zv)
+        r_sec = contrast_ratio(tokens["--text-secondary"], zv)
+        r_mut = contrast_ratio(tokens["--text-muted"], zv)
+        r_ctl = contrast_ratio(tokens["--border-control"], zv)
+        min_st_de = min(delta_e_76(zv, tokens[f"--status-{st}-bg"]) for st in statuses)
+        ok_z = r_pri >= 4.5 and r_sec >= 4.5 and r_mut >= 4.5 and r_ctl >= 3.0 and min_st_de >= 8.0
+        print(
+            f"  [{'PASS' if ok_z else 'FAIL'}] {zk} ({zv}): "
+            f"text {r_pri:.2f}/{r_sec:.2f}/{r_mut:.2f}:1 | border {r_ctl:.2f}:1 | min status DE76={min_st_de:.2f}"
+        )
+        if r_pri < 4.5 or r_sec < 4.5 or r_mut < 4.5:
+            failures.append(f"{zk} text contrast < 4.5:1")
+        if r_ctl < 3.0:
+            failures.append(f"{zk} border-control contrast < 3.0:1")
+        if min_st_de < 8.0:
+            failures.append(f"{zk} min status DE76 = {min_st_de:.2f} < 8.0")
+
+    for label, k1, k2 in [
+        ("Scheme A props vs meta", "--zone-a-props", "--zone-a-meta"),
+        ("Scheme B props vs meta", "--zone-b-props", "--zone-b-meta"),
+    ]:
+        de = delta_e_76(tokens[k1], tokens[k2])
+        ok = de >= 5.5
+        print(f"  [{'PASS' if ok else 'FAIL'}] {label}: DE76 = {de:.2f} (min 5.5)")
+        if not ok:
+            failures.append(f"{label} DE76 = {de:.2f} < 5.5")
+
+    print("\n=== 8. Sync Check: tokens.css vs src/styles/next-tokens.css ===")
     next_tokens = parse_tokens(NEXT_TOKENS_PATH.read_text(encoding="utf-8"))
+    # v1.2 draft tokens await user selection before promotion into src/styles/next-tokens.css
+    draft_prefixes = ("--zone-", "--anchor-control-")
+    draft_exact = {"--text-on-anchor-muted"}
     color_keys = [
         k for k, v in tokens.items()
-        if v.startswith("#") or v.startswith("rgba(")
+        if (v.startswith("#") or v.startswith("rgba("))
+        and not k.startswith(draft_prefixes)
+        and k not in draft_exact
     ]
     missing_in_next: list[str] = []
     mismatched_in_next: list[str] = []
