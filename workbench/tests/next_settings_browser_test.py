@@ -62,7 +62,7 @@ def _json(route, body, status=200):
 
 def _connections(state="current", token="active"):
     return {"enabled": True, "reason": "", "revision": "r1", "agents": [{
-        "id": "codex", "name": "Codex", "config_path": "C:/Users/example/.codex/config.toml", "state": state, "issues": [], "legacy": False,
+        "id": "codex", "name": "Codex", "config_path": "X:/example/.codex/config.toml", "state": state, "issues": [], "legacy": False,
         "handshake": None, "token": {"state": token, "created_at": 1765000000, "last_used_at": 0, "revoked_at": 0}, "available": True}]}
 
 
@@ -160,10 +160,10 @@ def run_suite():
             expect(page.get_by_role("group", name="确认移除 Google 授权")).to_be_visible()
             page.get_by_role("button", name="取消").click()
             state["keys"] = []
-            state["migration"] = {"dry_run": True, "actions": [{"source": "C:/old/onboarding.json", "target": "D:/data/onboarding.json", "action": "merge_onboarding", "extra": "x"}], "failures": []}
+            state["migration"] = {"dry_run": True, "actions": [{"source": "X:/old/onboarding.json", "target": "Y:/data/onboarding.json", "action": "merge_onboarding", "extra": "x"}], "failures": []}
             page.reload(wait_until="networkidle")
             expect(page.get_by_text("合并配置：onboarding.json")).to_be_visible()
-            expect(page.locator("body")).not_to_contain_text("C:/old")
+            expect(page.locator("body")).not_to_contain_text("X:/old")
             expect(page.locator("body")).not_to_contain_text('{"')
             expect(page.get_by_role("button", name="确认迁移")).to_be_enabled()
             state["migration"] = {"dry_run": True, "actions": [], "failures": []}

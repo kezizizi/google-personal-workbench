@@ -38,7 +38,7 @@ test("resolveSettingsTab falls back to messages for unknown or hidden tabs", () 
 });
 
 test("migration actions render as 类型：说明 and never leak paths or unknown fields", () => {
-  const line = formatMigrationAction({ source: "C:/Users/someone/old/onboarding.json", target: "D:/data/onboarding.json", action: "merge_onboarding", extra: "secret" });
+  const line = formatMigrationAction({ source: "X:/legacy/onboarding.json", target: "Y:/data/onboarding.json", action: "merge_onboarding", extra: "secret" });
   assert.equal(line, "合并配置：onboarding.json");
   assert.ok(!line.includes("C:") && !line.includes("secret") && !line.includes("{"));
   assert.equal(formatMigrationAction("复制日程"), "复制日程");
