@@ -16,4 +16,3 @@ export { NextCheckbox, type NextCheckboxProps } from "./NextCheckbox";
 export { NextNotice, type NextNoticeProps } from "./NextNotice";
 export { NextProgress, type NextProgressProps } from "./NextProgress";
 export { NextPopover, type NextPopoverProps } from "./NextPopover";
-export { NextNotice, type NextNoticeProps } from "./NextNotice";
