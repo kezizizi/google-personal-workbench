@@ -18,7 +18,7 @@
 |---|---|---|
 | 用户 | 核对功能清单；逐页讨论并拍板；验收设计原型；逐页验收；取舍巡检清单里的条目 | 抓取 DOM、截图、复述问题 |
 | 协调者（Claude） | 主持逐页讨论；写票和 worker 需求说明；派 worker；收尾测试、功能核对、code-review、合并、上线、关 issue | 写实现代码、做视觉设计 |
-| worker（agy） | 读代码出清单；巡检；设计方向；实现；独立评审 | 合并到 `main`；触碰真实 Data Dir |
+| worker（agy） | 读代码出清单；巡检；设计方向；实现与视觉自查 | 合并到 `main`；触碰真实 Data Dir |
 
 worker 一律 `--agent antigravity --model gemini-4-hydrogen --effort medium`，同时最多 3 个。
 
@@ -155,9 +155,8 @@ worker 一律 `--agent antigravity --model gemini-4-hydrogen --effort medium`，
 2. **讨论**：协调者在对话里用 grill-me 主持，输入为该页功能清单、问题清单和截图；逐个功能编号定结论；产出 `docs/ux/pages/<页面>.md`；用户确认后冻结。
 3. **建票**：协调者把决定文档和用户认可的问题拆成 GitHub issue。
 4. **实现**：agy 按 `DESIGN.md` 和决定文档实现，用 gemini-frontend-design 和 modern-web-guidance，走 tdd；新页面放在开关后面；带 `data-feature` 标记和契约测试。
-5. **独立评审**：另起一个 agy，不带实现上下文，只看截图、`DESIGN.md` 和决定文档，评审视觉和信息层级，提出问题后由实现 worker 修复。
-6. **收尾**：协调者在 PR 上做 code-review，运行 `run_all.py`、功能核对脚本和该页巡检，确认无误后合并、上线（第 10 节）。
-7. **验收**：用户在真实实例上打开该页新版试用；通过后，这一页改为默认新版。
+5. **收尾**：协调者在 PR 上做 code-review，亲自查看该页新版的桌面与手机截图（对照 `DESIGN.md` 和决定文档），运行 `run_all.py`、功能核对脚本和该页巡检，确认无误后合并、上线（第 10 节）。2026-12-11 起不再另起 agy 做独立视觉评审，视觉自查由实现 worker 按 gemini-frontend-design 的检查清单完成。
+6. **验收**：用户在真实实例上打开该页新版试用；通过后，这一页改为默认新版。
 
 ## 10. PR 与上线
 
@@ -176,7 +175,7 @@ worker 一律 `--agent antigravity --model gemini-4-hydrogen --effort medium`，
 1. 核对功能清单（阶段 0）
 2. 看设计原型并提修改意见、验收 `DESIGN.md` 和导航框架（阶段 1）
 3. 每页讨论（第 9 节第 2 步）、取舍问题清单
-4. 每页验收（第 9 节第 7 步）
+4. 每页验收（第 9 节第 6 步）
 5. 最终验收（阶段 3）
 
 其余环节由 agent 闭环，不需要用户截图或复制 DOM。
