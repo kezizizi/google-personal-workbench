@@ -1,23 +1,29 @@
 # 0050. Softroster-Inspired Design Direction, Tokens, and Bundled OFL Fonts
 
 Date: 2026-12-10
-Status: Accepted
+Status: Accepted (Revised in PR #104 Round 1)
 Issue: #103
 
 ## Context
 
-Stage 1 of the UI/UX rebuild (`docs/ux/WORKFLOW.md`) requires a concrete visual direction, design tokens, a component catalog, static prototypes for the Board, Card Workspace, and Dispatch pages, and a root `DESIGN.md` before modifying any React or backend code. The user selected a single light-only direction inspired by `docs/ux/reference/softroster.md` and requested locally bundled open-source fonts under 3 MB total.
+Stage 1 of the UI/UX rebuild (`docs/ux/WORKFLOW.md`) requires a concrete visual direction, design tokens, a component catalog, static prototypes for the Board, Card Workspace, and Dispatch pages, extreme-data stress verification, and a root `DESIGN.md` before modifying any React or backend code. Round 1 review identified contrast, state-separation, font-character, official assistant icon, and card above-the-fold layout requirements.
 
 ## Decision
 
-1. Establish `DESIGN.md` at the repository root as the sole visual authority for all rebuilt pages, alongside `docs/ux/design-direction/tokens.css`, `styles.css`, `components.html`, `board.html`, `card.html`, `dispatch.html`, `index.html`, and desktop/mobile verification screenshots.
-2. Adopt a two-family open-source font stack, both licensed under SIL Open Font License 1.1 (`docs/ux/design-direction/fonts/*-OFL.txt`):
-   - `Plus Jakarta Sans` (weights `400`, `700`) for Latin/numeric display and tight geometric headings.
-   - `Noto Sans SC` (weights `400`, `700`, subsetted to ASCII, CJK punctuation, and GB2312 Level 1 3,755 common Simplified Chinese characters) for Chinese UI and body text.
-   - All four WOFF2 files total ~1.12 MB (well below the 3 MB cap).
-3. Keep `src/` and `workbench/` untouched in this ticket; wiring tokens into Tailwind and building the new shell happens in the subsequent Stage 1 shell ticket after user sign-off.
+1. Establish `DESIGN.md` at the repository root as the sole visual authority, backed by `docs/ux/design-direction/tokens.css`, `styles.css`, `check_tokens.py`, `components.html`, `board.html`, `card.html`, `dispatch.html`, `fonts-compare.html`, `stress.html`, `index.html`, and desktop/mobile screenshots.
+2. Enforce strict contrast and state separation verified by `docs/ux/design-direction/check_tokens.py` (stdlib only):
+   - Text & placeholders >= 4.5:1; disabled text & control borders >= 3.0:1.
+   - All 8 status soft backgrounds separated by pairwise ΔE >= 8.0 (both CIE76 and CIEDE2000), each paired with a unique SVG icon shape.
+   - Unify all selected states (sidebar nav, category pills, tabs, segmented controls, agent cards) to `--bg-selected` + indicator bar; reserve `--bg-anchor` for at most one primary CTA per screen (and rare empty-state emphasis); restrict lilac strictly to user-action-needed items and assistant elements.
+   - Reuse the exact 8 category colors from `src/index.css` / `src/lib/icons.ts`.
+3. Adopt a two-family open-source font stack, both under SIL Open Font License 1.1 (`docs/ux/design-direction/fonts/*-OFL.txt`):
+   - `ZCOOL QingKe HuangYou` (1 weight `400`, upright rounded geometric display sans) for headings (`h1` 32px, `h2` 22px, section headings 17px, `letter-spacing: 0` for Chinese).
+   - `Noto Sans SC` (`400`, `700`) for body/controls (`13px` / `15px` / `17px` 3-step body scale) and `tabular-nums` numbers/paths.
+   - All bundled WOFF2 files (including tiny comparison subsets for `fonts-compare.html`) total ~2.06 MB (< 3 MB cap).
+4. Bundle official local SVG logos for Codex (OpenAI), Claude (Anthropic), Antigravity (Google), and DeepSeek in `docs/ux/design-direction/assistant-icons/` with exact provenance and usage terms in `SOURCES.md`.
+5. Keep `src/` and `workbench/` untouched in this ticket.
 
 ## Consequences
 
-- All upcoming Stage 2 page rebuilds share one verified AA-contrast palette, 4-step body typography scale, pill/generous-radius language, and native `<dialog>` / `<details>` accessibility patterns.
+- All upcoming Stage 2 page rebuilds share one script-verified AA-contrast palette, 3-step body typography scale, unified selected-state language, and native `<dialog>` / `<details>` accessibility patterns.
 - No new npm or pip dependencies are introduced, and `api_routes.snapshot` remains untouched.

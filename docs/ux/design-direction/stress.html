@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>极端数据压测 · 个人工作台设计方向</title>
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./styles.css">
+  <style>
+    .stress-grid {
+      display: grid;
+      gap: var(--space-5);
+    }
+    .archive-scroll {
+      max-height: 360px;
+      overflow-y: auto;
+      display: grid;
+      gap: 6px;
+      padding-right: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="app-sidebar">
+      <a href="./board.html" class="brand-link">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg>
+        </span>
+        个人工作台
+      </a>
+      <nav aria-label="工作台区域" class="region-nav">
+        <a href="./board.html" class="region-link"><span>看板</span></a>
+        <a href="./card.html" class="region-link"><span>行动卡</span></a>
+        <a href="./dispatch.html" class="region-link"><span>派单</span></a>
+        <a href="./components.html" class="region-link"><span>组件目录</span></a>
+        <a href="./stress.html" class="region-link" aria-current="page"><span>极端压测</span></a>
+      </nav>
+    </aside>
+
+    <div class="app-main-wrap">
+      <header class="page-header">
+        <div class="page-header-inner">
+          <div class="page-title-group">
+            <h1 class="page-h1">极端数据压测</h1>
+          </div>
+          <div class="header-actions">
+            <a href="./index.html" class="btn btn-secondary btn-sm">原型总览</a>
+          </div>
+        </div>
+      </header>
+
+      <main class="page-container stress-grid">
+        <!-- 1. 20 个分类的筛选行（溢出渐隐 + 更多入口） -->
+        <section class="surface-card" style="display:grid;gap:12px" aria-labelledby="s-cats">
+          <h2 id="s-cats" class="section-heading">1. 20 个分类的筛选行（溢出渐隐横向滚动 + 更多）</h2>
+          <div class="cat-bar-wrap">
+            <nav id="cat-20-bar" class="cat-bar-scroll" aria-label="20 个分类"></nav>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('all-cats-details').open = !document.getElementById('all-cats-details').open">更多 (20)</button>
+          </div>
+          <details id="all-cats-details" class="disclosure">
+            <summary>展开查看全部 20 个分类</summary>
+            <div id="cat-20-wrap" class="disclosure-body" style="display:flex;flex-wrap:wrap;gap:8px"></div>
+          </details>
+        </section>
+
+        <!-- 2. 80 字以上超长标题（卡片标题 + 日程名称） -->
+        <section class="surface-card" style="display:grid;gap:14px" aria-labelledby="s-titles">
+          <h2 id="s-titles" class="section-heading">2. 80 字以上超长标题（不溢出、不截断遮挡）</h2>
+          <article class="surface-card" style="background:var(--bg-surface-soft);display:grid;gap:8px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <span class="text-xs text-muted">超长行动卡标题（92 字）</span>
+              <span class="status-pill status-overdue"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>逾期</span>
+            </div>
+            <h3 style="font-family:var(--font-display);font-size:var(--text-h2);line-height:var(--leading-h2);overflow-wrap:anywhere">
+              跨部门季度产品路线图联合评审与新版接口契约兼容性边界全面核对及历史数据迁移风险清单最终定稿确认会前准备工作汇总跟踪卡（含后端快照冻结与前端按页开关核验）
+            </h3>
+          </article>
+          <div class="cal-entry-bar" style="border-left-color:var(--cat-clay);flex-wrap:wrap">
+            <strong style="overflow-wrap:anywhere">超长日程名称（88 字）：与架构组、前端重建小组及测试团队联合召开第四季度接口契约冻结确认会暨合成数据实例全链路巡检结果复盘与上线前检查清单逐项签字会议</strong>
+            <span class="text-xs text-muted tabular-nums">14:00–16:30</span>
+          </div>
+        </section>
+
+        <!-- 3. 120 字符以上路径与 32 位编号 -->
+        <section class="surface-card" style="display:grid;gap:12px" aria-labelledby="s-paths">
+          <h2 id="s-paths" class="section-heading">3. 120 字符以上路径与 32 位编号（可复制，不撑破容器）</h2>
+          <div class="copy-chip">
+            <span class="path-ellipsis" title="/workspace/personal-workbench-synthetic-archive/2026-12/quarterly-roadmap-and-interface-contract-verification/artifacts/reports/2026-12-10_final_summary_v3.md">
+              /workspace/personal-workbench-synthetic-archive/2026-12/quarterly-roadmap-and-interface-contract-verification/artifacts/reports/2026-12-10_final_summary_v3.md
+            </span>
+            <button type="button" class="btn btn-ghost btn-sm" style="min-height:26px;padding:0 8px" onclick="this.textContent='已复制'">复制</button>
+          </div>
+          <div class="copy-chip">
+            <span class="path-ellipsis">9f4c8e2a1b7d4063a5c9e1f08b2d4761</span>
+            <button type="button" class="btn btn-ghost btn-sm" style="min-height:26px;padding:0 8px" onclick="this.textContent='已复制'">复制</button>
+          </div>
+        </section>
+
+        <!-- 4. 额度 0% 提示与微信采集失败错误态 -->
+        <section class="surface-card" style="display:grid;gap:12px" aria-labelledby="s-errors">
+          <h2 id="s-errors" class="section-heading">4. 额度 0% 提示与微信采集失败错误态</h2>
+          <div class="notice notice-warn">
+            <span><strong>Codex 剩余额度 0%</strong>：本周额度已用尽（预计 12 月 14 日 08:00 重置），请切换到其他可用助手或端点档案。</span>
+            <a href="./dispatch.html" class="btn btn-secondary btn-sm">切换助手</a>
+          </div>
+          <div class="notice notice-danger">
+            <span><strong>微信采集失败</strong>：本地采集器未响应或微信客户端未登录（错误码：COLLECT_TIMEOUT），本次未写入任何候选卡。</span>
+            <button type="button" class="btn btn-secondary btn-sm">重新采集</button>
+          </div>
+        </section>
+
+        <!-- 5. 助手全部不可用的派单选择区 -->
+        <section class="surface-card" style="display:grid;gap:14px" aria-labelledby="s-noagent">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <h2 id="s-noagent" class="section-heading">5. 助手全部不可用的派单选择区</h2>
+            <span class="status-pill status-blocked"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>0 位可用</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px">
+            <div class="list-row">
+              <div style="display:flex;align-items:center;gap:10px">
+                <span class="avatar-circle is-unavailable"><img src="./assistant-icons/codex.svg" alt="Codex"><span class="avatar-state-dot is-unavailable"></span></span>
+                <div><strong>Codex</strong><div class="text-xs text-muted">CLI 未安装</div></div>
+              </div>
+              <input type="checkbox" disabled aria-label="Codex 不可用">
+            </div>
+            <div class="list-row">
+              <div style="display:flex;align-items:center;gap:10px">
+                <span class="avatar-circle is-unavailable"><img src="./assistant-icons/claude.svg" alt="Claude"><span class="avatar-state-dot is-unavailable"></span></span>
+                <div><strong>Claude Code</strong><div class="text-xs text-muted">未登录凭证</div></div>
+              </div>
+              <input type="checkbox" disabled aria-label="Claude 不可用">
+            </div>
+            <div class="list-row">
+              <div style="display:flex;align-items:center;gap:10px">
+                <span class="avatar-circle is-unavailable"><img src="./assistant-icons/antigravity.svg" alt="Antigravity"><span class="avatar-state-dot is-unavailable"></span></span>
+                <div><strong>Antigravity</strong><div class="text-xs text-muted">服务未启动</div></div>
+              </div>
+              <input type="checkbox" disabled aria-label="Antigravity 不可用">
+            </div>
+            <div class="list-row">
+              <div style="display:flex;align-items:center;gap:10px">
+                <span class="avatar-circle is-unavailable"><img src="./assistant-icons/deepseek.svg" alt="DeepSeek"><span class="avatar-state-dot is-unavailable"></span></span>
+                <div><strong>DeepSeek</strong><div class="text-xs text-muted">余额不足</div></div>
+              </div>
+              <input type="checkbox" disabled aria-label="DeepSeek 不可用">
+            </div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+            <span class="field-hint">当前没有可用的执行助手，请先在「设置 → 助手连接」完成检测后才能发给助手。</span>
+            <button type="button" class="btn btn-primary" disabled>发给助手</button>
+          </div>
+        </section>
+
+        <!-- 6. 168 条归档列表（默认密度 vs 紧凑密度） -->
+        <section class="surface-card" style="display:grid;gap:14px" aria-labelledby="s-archive">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+            <h2 id="s-archive" class="section-heading">6. 168 条归档列表（默认密度与紧凑密度并排）</h2>
+            <span class="text-xs text-muted tabular-nums">共 168 条已归档行动卡</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px">
+            <div>
+              <div class="text-xs" style="font-weight:700;margin-bottom:8px">默认密度（168 条）</div>
+              <div id="archive-default" class="archive-scroll"></div>
+            </div>
+            <div>
+              <div class="text-xs" style="font-weight:700;margin-bottom:8px">紧凑密度 .density-compact（168 条）</div>
+              <div id="archive-compact" class="archive-scroll density-compact"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    const catColors = [
+      "--cat-sage", "--cat-moss", "--cat-mist", "--cat-amber",
+      "--cat-sand", "--cat-clay", "--cat-lavender", "--cat-rose"
+    ];
+    const catNames = [
+      "工作台", "工作", "学习", "个人生活", "阅读笔记",
+      "研发基建", "设计系统", "季度规划", "客户访谈", "接口契约",
+      "会议纪要", "健康作息", "财务报销", "读书摘录", "工具脚本",
+      "旅行计划", "居家事务", "团队协同", "公开文档", "长期备忘"
+    ];
+    const bar = document.getElementById("cat-20-bar");
+    const wrap = document.getElementById("cat-20-wrap");
+    catNames.forEach((name, idx) => {
+      const color = `var(${catColors[idx % catColors.length]})`;
+      const btn = `<button type="button" class="cat-pill" aria-pressed="${idx === 0 ? "true" : "false"}"><span class="cat-dot" style="background:${color}"></span>${name}</button>`;
+      bar.insertAdjacentHTML("beforeend", btn);
+      wrap.insertAdjacentHTML("beforeend", btn);
+    });
+
+    const archDef = document.getElementById("archive-default");
+    const archCmp = document.getElementById("archive-compact");
+    const defFrag = [];
+    const cmpFrag = [];
+    for (let i = 1; i <= 168; i++) {
+      const row = `<div class="list-row"><span class="text-xs">归档行动卡 #${String(i).padStart(3, "0")} · 历史项目收尾记录</span><span class="status-pill status-archived">已归档</span></div>`;
+      defFrag.push(row);
+      cmpFrag.push(row);
+    }
+    archDef.innerHTML = defFrag.join("");
+    archCmp.innerHTML = cmpFrag.join("");
+  </script>
+</body>
+</html>

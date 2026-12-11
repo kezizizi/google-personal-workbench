@@ -1,21 +1,13 @@
 /* ==========================================================================
    个人工作台 · 设计令牌（Design Tokens）
-   方向：贴近 Softroster 的燕麦暖底 + 深松绿锚色 + 淡紫人本时刻 + 鼠尾草完成态
-   仅浅色主题；正文对比度均 >= WCAG AA 4.5:1
+   方向：贴近 Softroster 的燕麦暖底 + 深松绿主操作 + 淡紫人本时刻
+   仅浅色主题；全量色值由 check_tokens.py 核验（WCAG AA & 8 状态 ΔE >= 8）
    ========================================================================== */
 
 @font-face {
-  font-family: "Plus Jakarta Sans";
-  src: url("./fonts/PlusJakartaSans-400.woff2") format("woff2");
+  font-family: "ZCOOL QingKe HuangYou";
+  src: url("./fonts/ZCOOLQingKeHuangYou.woff2") format("woff2");
   font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Plus Jakarta Sans";
-  src: url("./fonts/PlusJakartaSans-700.woff2") format("woff2");
-  font-weight: 700;
   font-style: normal;
   font-display: swap;
 }
@@ -40,77 +32,97 @@
   /* === 1. 表面与画布 === */
   --bg-canvas: #f5f2eb;          /* 燕麦暖底：页面、侧栏 */
   --bg-surface: #ffffff;         /* 纯白卡片与面板 */
-  --bg-surface-soft: #faf8f4;    /* 次级表面：折叠区底、表头、输入框底 */
+  --bg-surface-soft: #faf8f4;    /* 次级表面：折叠区底、表头、禁用控件底 */
   --bg-fill: #ede9df;            /* 悬停行、未选中胶囊底 */
+  --bg-selected: #ebe6dc;        /* 统一选中态暖中性底（不借用任何状态色） */
   --bg-weekend: #e7e4dc;         /* 日历周末中性块 */
-  --bg-anchor: #152921;          /* 深松绿锚色：主按钮、选中导航、标题锚面板 */
+  --bg-anchor: #152921;          /* 深松绿：仅用于每屏最多一个的主操作按钮（或空状态重点） */
   --bg-anchor-hover: #1f3a2f;    /* 深松绿悬停态 */
 
   /* === 2. 文字与墨色 === */
   --text-primary: #17221d;       /* 主标题与正文（白底 15.8:1，燕麦底 14.1:1） */
   --text-secondary: #44524a;     /* 次要正文、表单标签（白底 8.0:1，燕麦底 7.1:1） */
   --text-muted: #5c6a62;         /* 辅助说明、时间戳（白底 5.4:1，燕麦底 4.8:1） */
-  --text-faint: #87938c;         /* 仅用于占位符与禁用态，不承载核心信息 */
+  --text-placeholder: #68736d;   /* 占位文字（白底 >= 4.5:1） */
+  --text-disabled: #76817b;      /* 禁用文字（soft 底 >= 3.0:1） */
   --text-on-anchor: #f6f4ee;     /* 深松绿底上的暖白文字（13.8:1） */
 
-  /* === 3. 线条与描边 === */
-  --border-subtle: #e3dfd5;      /* 卡片与面板发丝描边 */
-  --border-strong: #cdc7ba;      /* 输入框、描边按钮、悬停描边 */
-  --border-focus: #7f5af0;       /* 焦点环外圈（高可见度淡紫） */
+  /* === 3. 线条与控件边界 === */
+  --border-subtle: #dcd7cc;      /* 卡片与面板发丝描边（非交互容器） */
+  --border-control: #828780;     /* 交互控件边界：输入框、按钮、胶囊、开关（对白底/燕麦底均 >= 3.0:1） */
+  --border-focus: #6d44b8;       /* 键盘焦点环（高可见度淡紫，>= 3.0:1） */
+  --border-selected-bar: #17221d;/* 统一选中态指示条（深墨色） */
 
-  /* === 4. 品牌与语义色 === */
-  /* 淡紫（Lilac）：以人为中心的时刻、焦点环、选中日期、待核验、待拍板 */
-  --lilac-soft: #ece3fc;
-  --lilac-dot: #9b77eb;
-  --lilac-text: #4d2c8a;         /* 软底 7.7:1 / 白底 9.4:1 */
+  /* === 4. 淡紫（仅用于待用户处理事项与助手相关元素） === */
+  --lilac-soft: #ece2fc;
+  --lilac-dot: #6d44b8;
+  --lilac-text: #4b2a85;
 
-  /* 鼠尾草绿（Sage）：已完成、已批准、节假日 */
-  --sage-soft: #e2efe6;
-  --sage-dot: #5aa170;
-  --sage-text: #1f5933;          /* 软底 6.8:1 / 白底 8.3:1 */
+  /* === 5. 8 个语义状态（任意两两软底 ΔE >= 8；文字 >= 4.5:1；图标 >= 3.0:1） === */
+  /* 进行中：深松绿浅调 + 环 */
+  --status-in-progress-bg: #cceee6;
+  --status-in-progress-text: #10473a;
+  --status-in-progress-icon: #186955;
 
-  /* 深松绿浅调（Pine）：进行中 */
-  --pine-soft: #e4ece7;
-  --pine-dot: #276749;
-  --pine-text: #184732;          /* 软底 9.0:1 / 白底 10.6:1 */
+  /* 待办 / 待启动：暖琥珀黄褐 + 空心圆（与危险红明显拉开） */
+  --status-pending-bg: #fff2cf;
+  --status-pending-text: #6b4304;
+  --status-pending-icon: #945d06;
 
-  /* 浅珊瑚（Coral）：待办、待启动、待定、需要留意 */
-  --coral-soft: #fbe8e2;
-  --coral-dot: #df7458;
-  --coral-text: #8c331c;         /* 软底 6.3:1 / 白底 7.7:1 */
+  /* 阻塞：玫瑰红 + 八角感叹号 */
+  --status-blocked-bg: #f8d2d6;
+  --status-blocked-text: #851822;
+  --status-blocked-icon: #b82532;
 
-  /* 阻塞 / 逾期 / 危险（Danger） */
-  --danger-soft: #fbe4e2;
-  --danger-dot: #d1483b;
-  --danger-text: #922218;        /* 软底 6.6:1 / 白底 8.1:1 */
+  /* 逾期：焦糖橙红 + 三角感叹号 */
+  --status-overdue-bg: #fce0c8;
+  --status-overdue-text: #7d3209;
+  --status-overdue-icon: #ad4911;
 
-  /* 已归档 / 中性（Neutral） */
-  --neutral-soft: #eeebe4;
-  --neutral-dot: #86918b;
-  --neutral-text: #44524a;       /* 软底 6.8:1 */
+  /* 待核验：淡紫 + 眼睛 */
+  --status-needs-verification-bg: #ece2fc;
+  --status-needs-verification-text: #4b2a85;
+  --status-needs-verification-icon: #6d44b8;
 
-  /* 分类色（仅用于分类图标与小圆点，不整片染色） */
-  --cat-workbench: #1f3a2f;
-  --cat-work: #2563eb;
-  --cat-academic: #1f5933;
-  --cat-life: #6b7d22;
-  --cat-reading: #6d48b8;
+  /* 待拍板：靛青淡蓝 + 时钟 */
+  --status-needs-decision-bg: #d9e6fc;
+  --status-needs-decision-text: #1f3c7a;
+  --status-needs-decision-icon: #335cb3;
 
-  /* === 5. 字体与字号阶梯（正文最多 4 档） === */
-  --font-display: "Plus Jakarta Sans", "Noto Sans SC", system-ui, -apple-system, sans-serif;
-  --font-sans: "Plus Jakarta Sans", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  /* 已完成：明快鼠尾草绿 + 对勾 */
+  --status-done-bg: #d6f5cc;
+  --status-done-text: #17541c;
+  --status-done-icon: #24782b;
 
-  /* 4 档正文与控件字号 */
-  --text-xs: 0.8125rem;   --leading-xs: 1.4;    /* 13px：状态标签、辅助说明、计数 */
-  --text-sm: 0.875rem;    --leading-sm: 1.5;    /* 14px：按钮、表单控件、列表条目 */
-  --text-base: 0.9375rem; --leading-base: 1.6;  /* 15px：正文默认 */
-  --text-md: 1.0625rem;   --leading-md: 1.45;   /* 17px：区块标题、卡片标题 */
+  /* 已归档：中性暖石 + 方框 */
+  --status-archived-bg: #e5e1d8;
+  --status-archived-text: #3f4642;
+  --status-archived-icon: #5c6660;
 
-  /* 页面与工作区标题（不计入 4 档正文阶梯） */
-  --text-xl: 1.375rem;    --leading-xl: 1.28;   /* 22px：区域页头 h1 */
-  --text-2xl: 1.75rem;    --leading-2xl: 1.22;  /* 28px：卡片详情标题 / 聚焦声明 */
+  /* === 6. 8 个分类色（与 src/index.css / src/lib/icons.ts 完全一致） === */
+  --cat-sage: rgb(42, 157, 153);      /* #2a9d99 */
+  --cat-moss: rgb(26, 174, 57);       /* #1aae39 */
+  --cat-mist: rgb(98, 174, 240);      /* #62aef0 */
+  --cat-amber: rgb(121, 52, 0);       /* #793400 */
+  --cat-sand: rgb(82, 52, 16);        /* #523410 */
+  --cat-clay: rgb(221, 91, 0);        /* #dd5b00 */
+  --cat-lavender: rgb(147, 105, 196); /* #9369c4 */
+  --cat-rose: rgb(255, 100, 200);     /* #ff64c8 */
 
-  /* === 6. 间距（4px / 8px 基准） === */
+  /* === 7. 字体与字号阶梯（最多 2 个字体族；正文 3 档 + 显示 2 档） === */
+  --font-display: "ZCOOL QingKe HuangYou", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  --font-sans: "Noto Sans SC", system-ui, -apple-system, sans-serif;
+
+  /* 正文三档：13px / 15px / 17px */
+  --text-xs: 0.8125rem;   --leading-xs: 1.45;   /* 13px：辅助说明、状态标签、计数 */
+  --text-base: 0.9375rem; --leading-base: 1.6;  /* 15px：正文、控件、列表条目（合并原 14 与 15） */
+  --text-md: 1.0625rem;   --leading-md: 1.45;   /* 17px：区块标题 */
+
+  /* 显示字号（不计入正文三档；中文标题 letter-spacing: 0） */
+  --text-h2: 1.375rem;    --leading-h2: 1.42;   /* 22px：二级标题 */
+  --text-h1: 2rem;        --leading-h1: 1.22;   /* 32px：一级页面标题 */
+
+  /* === 8. 间距（4px / 8px 基准） === */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -120,25 +132,25 @@
   --space-8: 32px;
   --space-10: 40px;
 
-  /* === 7. 圆角（Softroster 大圆角 + 胶囊控件） === */
+  /* === 9. 圆角 === */
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 18px;
   --radius-xl: 24px;
   --radius-pill: 9999px;
 
-  /* === 8. 阴影（暖而淡的松墨色调） === */
-  --shadow-card: 0 1px 2px rgba(21, 41, 33, 0.04), 0 6px 18px rgba(21, 41, 33, 0.045);
-  --shadow-raised: 0 2px 6px rgba(21, 41, 33, 0.05), 0 12px 28px rgba(21, 41, 33, 0.07);
-  --shadow-overlay: 0 8px 24px rgba(21, 41, 33, 0.09), 0 24px 52px rgba(21, 41, 33, 0.12);
+  /* === 10. 阴影（暖松墨轻阴影） === */
+  --shadow-card: 0 1px 2px rgba(21, 41, 33, 0.05), 0 6px 18px rgba(21, 41, 33, 0.055);
+  --shadow-raised: 0 2px 6px rgba(21, 41, 33, 0.07), 0 12px 28px rgba(21, 41, 33, 0.09);
+  --shadow-overlay: 0 8px 24px rgba(21, 41, 33, 0.11), 0 24px 52px rgba(21, 41, 33, 0.14);
 
-  /* === 9. 动效（轻柔落定，绝不弹跳） === */
+  /* === 11. 动效（轻柔落定，绝不弹跳） === */
   --ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-fast: 160ms;
   --dur-normal: 220ms;
   --dur-slow: 300ms;
 
-  /* === 10. 层级与骨架 === */
+  /* === 12. 层级与骨架 === */
   --z-header: 30;
   --z-tabbar: 40;
   --z-overlay: 50;

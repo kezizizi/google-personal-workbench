@@ -3,53 +3,43 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>行动卡 · 整理季度产品路线图 · 个人工作台设计方向</title>
+  <title>行动卡 · 整理季度产品路线图 · 个人工作台</title>
   <link rel="stylesheet" href="./tokens.css">
   <link rel="stylesheet" href="./styles.css">
   <style>
-    .card-top-grid {
+    .card-workspace-grid {
       display: grid;
       grid-template-columns: 1fr;
       gap: var(--space-5);
       align-items: start;
     }
     @media (min-width: 960px) {
-      .card-top-grid {
-        grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr);
-      }
-    }
-    .form-2col {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: var(--space-4);
-    }
-    @media (min-width: 640px) {
-      .form-2col {
-        grid-template-columns: 1fr 1fr;
+      .card-workspace-grid {
+        grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr);
       }
     }
     .graph-canvas {
       position: relative;
-      padding: var(--space-5);
+      padding: var(--space-4);
       border-radius: var(--radius-lg);
       border: 1px solid var(--border-subtle);
       background-color: var(--bg-surface-soft);
-      background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+      background-image: radial-gradient(var(--border-subtle) 1px, transparent 1px);
       background-size: 18px 18px;
       display: grid;
-      gap: var(--space-4);
+      gap: var(--space-3);
     }
     .graph-nodes {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: var(--space-4);
-      align-items: center;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: var(--space-3);
+      align-items: stretch;
     }
     .step-node {
       background-color: var(--bg-surface);
       border: 1.5px solid var(--border-subtle);
-      border-radius: var(--radius-lg);
-      padding: var(--space-4);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
       box-shadow: var(--shadow-card);
       display: grid;
       gap: 8px;
@@ -57,6 +47,14 @@
     .step-node.is-selected {
       border-color: var(--border-focus);
       box-shadow: 0 0 0 3px var(--lilac-soft), var(--shadow-card);
+    }
+    .owner-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: var(--text-xs);
+      font-weight: 700;
+      color: var(--text-secondary);
     }
     .bottom-bar {
       display: flex;
@@ -86,14 +84,14 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
           <span>看板</span>
         </a>
-        <a href="./components.html#sec-semantics" class="region-link">
+        <a href="./components.html#sec-views" class="region-link">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
           <span>日历</span>
         </a>
-        <a href="./components.html#sec-feedback" class="region-link">
+        <a href="./components.html#sec-status" class="region-link">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
           <span>收件箱</span>
-          <span class="nav-badge tabular-nums">4</span>
+          <span class="nav-badge tabular-nums">3</span>
         </a>
         <a href="./dispatch.html" class="region-link">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
@@ -104,13 +102,6 @@
           <span>设置</span>
         </a>
       </nav>
-      <div class="sidebar-footer">
-        <div class="avatar avatar-pine" aria-hidden="true">林</div>
-        <div style="min-width:0">
-          <div style="font-size:var(--text-sm);font-weight:700">林知行</div>
-          <div class="text-xs text-muted">工作台运行中</div>
-        </div>
-      </div>
     </aside>
 
     <div class="app-main-wrap">
@@ -123,205 +114,201 @@
             </a>
           </div>
           <div class="header-actions">
-            <label for="quick-progress" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">快速记录进展</label>
-            <input id="quick-progress" type="text" class="field-input" style="width:240px;min-height:36px;border-radius:var(--radius-pill)" placeholder="记录进展，回车直接追加…">
+            <label for="quick-progress" class="sr-only">快速记录进展</label>
+            <input id="quick-progress" type="text" class="field-input" style="width:230px;min-height:38px" placeholder="记录进展，回车直接追加…">
             <button type="button" class="btn btn-secondary btn-sm">记录</button>
-            <button type="button" class="btn btn-secondary btn-icon" aria-label="每日简报" title="每日简报">
+            <button type="button" class="btn btn-secondary btn-icon has-label" aria-label="每日简报" title="每日简报">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+              <span class="header-label">每日简报</span>
             </button>
-            <button type="button" class="btn btn-lilac btn-icon" aria-label="AI 助手" title="命令面板 (Ctrl+K)">
+            <button type="button" class="btn btn-secondary btn-icon has-label" aria-label="命令面板 (Ctrl+K)" title="命令面板 (Ctrl+K)">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+              <span class="header-label">命令面板</span>
+              <kbd class="kbd-hint">Ctrl+K</kbd>
             </button>
           </div>
         </div>
       </header>
 
       <main class="page-container">
-        <!-- 顶部深松绿锚点摘要 -->
-        <section class="anchor-panel" aria-labelledby="card-main-title">
-          <svg class="orbit-bg" viewBox="0 0 320 320" fill="none" aria-hidden="true">
-            <circle cx="160" cy="160" r="64" stroke="#F6F4EE" stroke-width="1"/>
-            <circle cx="160" cy="160" r="108" stroke="#F6F4EE" stroke-width="1"/>
-            <circle cx="160" cy="160" r="152" stroke="#F6F4EE" stroke-width="1"/>
-          </svg>
-          <div style="position:relative;display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:16px">
-            <div style="display:grid;gap:10px;max-width:680px">
-              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
-                <span class="status-pill status-in-progress"><span class="status-dot"></span>进行中</span>
-                <span style="font-size:var(--text-xs);opacity:0.85">工作台 · 3 个步骤（已完成 1 步）</span>
+        <div class="card-workspace-grid">
+          <!-- 左主栏：唯一标题与目标 + 行动图（首屏可见） -->
+          <div style="display:grid;gap:var(--space-5)">
+            <section class="surface-card" style="display:grid;gap:14px" aria-label="行动卡核心定义">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+                <div style="display:flex;align-items:center;gap:10px">
+                  <span class="status-pill status-in-progress"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>进行中</span>
+                  <span class="text-xs text-muted tabular-nums">3 个步骤（已完成 1 步）</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:14px">
+                  <div class="avatar-stack" aria-label="参与助手：Codex、Claude">
+                    <span class="avatar-circle"><img src="./assistant-icons/codex.svg" alt="Codex"></span>
+                    <span class="avatar-circle"><img src="./assistant-icons/claude.svg" alt="Claude"></span>
+                  </div>
+                  <label class="switch-row">
+                    <button type="button" role="switch" aria-checked="true" class="switch-track" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true')"><span class="switch-thumb"></span></button>
+                    <span class="text-xs">置顶焦点</span>
+                  </label>
+                </div>
               </div>
-              <h1 id="card-main-title" style="font-family:var(--font-display);font-size:var(--text-2xl);line-height:var(--leading-2xl);font-weight:700;letter-spacing:-0.025em">
-                整理季度产品路线图
-              </h1>
-              <p style="font-size:var(--text-sm);opacity:0.88">输出一页清晰的路线图与风险清单，并完成内部对齐。</p>
-            </div>
-            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:12px">
-              <div class="avatar-stack" aria-label="参与助手：Codex、Claude">
-                <span class="avatar avatar-pine" style="border-color:var(--bg-anchor)" title="Codex">CX</span>
-                <span class="avatar avatar-lilac" style="border-color:var(--bg-anchor)" title="Claude">CL</span>
-              </div>
-              <label class="switch-row" style="color:var(--text-on-anchor)">
-                <button type="button" role="switch" aria-checked="true" class="switch-track" style="background-color:rgba(255,255,255,0.28)" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true')"><span class="switch-thumb"></span></button>
-                <span class="text-xs">置顶到此刻聚焦</span>
-              </label>
-            </div>
-          </div>
-        </section>
 
-        <!-- 基本信息 + 关联日程 -->
-        <section class="card-top-grid" aria-label="行动卡基本信息与关联日程">
-          <div class="surface-card" style="display:grid;gap:16px">
-            <h2 class="section-heading">基本信息与完成标准</h2>
-            <div class="field">
-              <label class="field-label" for="card-name">标题</label>
-              <input id="card-name" class="field-input" type="text" value="整理季度产品路线图">
-            </div>
-            <div class="form-2col">
               <div class="field">
-                <label class="field-label" for="card-status">状态</label>
-                <select id="card-status" class="field-select">
-                  <option selected>进行中</option>
-                  <option>待启动</option>
-                  <option>待拍板</option>
-                  <option>待核验</option>
-                  <option>阻塞</option>
-                  <option>已完成</option>
-                </select>
+                <label class="field-label" for="card-name">标题</label>
+                <input id="card-name" class="field-input" style="font-family:var(--font-display);font-size:var(--text-h2);line-height:var(--leading-h2);padding-block:8px" type="text" value="整理季度产品路线图">
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="card-goal">目标</label>
+                <textarea id="card-goal" class="field-textarea textarea-autogrow" style="min-height:54px">输出一页清晰的路线图与风险清单，并完成内部对齐。</textarea>
+              </div>
+            </section>
+
+            <!-- 行动图（在 1440x900 首屏内清晰可见） -->
+            <section class="surface-card" style="display:grid;gap:14px" aria-labelledby="graph-sec-title">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+                <div class="tabs-bar" role="tablist" aria-label="行动卡工作区页签" style="border-bottom:0;padding-bottom:0">
+                  <button type="button" role="tab" aria-selected="true" class="tab-btn">行动图</button>
+                  <a href="./dispatch.html" role="tab" aria-selected="false" class="tab-btn" style="display:inline-flex;align-items:center">派单工作区</a>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px">
+                  <button type="button" class="btn btn-secondary btn-sm">新建步骤</button>
+                  <button type="button" class="btn btn-secondary btn-sm">选定助手步骤</button>
+                  <button type="button" class="btn btn-secondary btn-sm">自动排版</button>
+                  <a href="./dispatch.html" class="btn btn-secondary btn-sm">仅派发选定步骤 (1)</a>
+                </div>
+              </div>
+
+              <h2 id="graph-sec-title" class="sr-only">行动图画布</h2>
+
+              <div class="graph-canvas">
+                <div class="graph-nodes">
+                  <div class="step-node">
+                    <div style="display:flex;justify-content:space-between;align-items:center">
+                      <span class="owner-tag">
+                        <span class="avatar-circle" style="width:22px;height:22px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
+                        人负责
+                      </span>
+                      <span class="status-pill status-done"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>已完成</span>
+                    </div>
+                    <div style="font-weight:700">收集各子模块需求与排期</div>
+                  </div>
+
+                  <div class="step-node is-selected">
+                    <div style="display:flex;justify-content:space-between;align-items:center">
+                      <span class="owner-tag" style="color:var(--lilac-text)">
+                        <span class="avatar-circle" style="width:22px;height:22px"><img src="./assistant-icons/codex.svg" alt="Codex" style="width:14px;height:14px"></span>
+                        Codex
+                      </span>
+                      <span class="status-pill status-in-progress"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>进行中</span>
+                    </div>
+                    <div style="font-weight:700">编写路线图对比表与风险说明</div>
+                  </div>
+
+                  <div class="step-node">
+                    <div style="display:flex;justify-content:space-between;align-items:center">
+                      <span class="owner-tag">
+                        <span class="avatar-circle" style="width:22px;height:22px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
+                        人负责
+                      </span>
+                      <span class="status-pill status-pending"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>待办</span>
+                    </div>
+                    <div style="font-weight:700">组织季度路线图评审会并定稿</div>
+                  </div>
+                </div>
+
+                <div class="list-row" style="background-color:var(--bg-surface)">
+                  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;flex:1">
+                    <span class="text-xs text-muted">已选步骤：</span>
+                    <strong class="text-xs">编写路线图对比表与风险说明</strong>
+                  </div>
+                  <div style="display:flex;gap:8px">
+                    <button type="button" class="btn btn-secondary btn-sm">连线</button>
+                    <button type="button" class="btn btn-danger btn-sm">删除步骤</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- 右侧紧凑栏：属性、背景与完成标准、关联日程、执行目录 -->
+          <aside style="display:grid;gap:var(--space-4)">
+            <section class="surface-card" style="display:grid;gap:12px" aria-label="属性与完成标准">
+              <h2 class="section-heading">属性与完成标准</h2>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+                <div class="field">
+                  <label class="field-label" for="card-status">状态</label>
+                  <select id="card-status" class="field-select">
+                    <option selected>进行中</option>
+                    <option>待办</option>
+                    <option>待拍板</option>
+                    <option>待核验</option>
+                    <option>阻塞</option>
+                    <option>已完成</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="card-cat">分类</label>
+                  <select id="card-cat" class="field-select">
+                    <option selected>工作台</option>
+                    <option>工作</option>
+                    <option>学习</option>
+                    <option>个人生活</option>
+                  </select>
+                </div>
               </div>
               <div class="field">
-                <label class="field-label" for="card-cat">分类</label>
-                <select id="card-cat" class="field-select">
-                  <option selected>工作台</option>
-                  <option>工作</option>
-                  <option>学习</option>
-                  <option>个人生活</option>
-                </select>
+                <label class="field-label" for="card-bg">背景</label>
+                <textarea id="card-bg" class="field-textarea textarea-autogrow">需要汇总本季度各模块的优先级与里程碑，供团队同步评审。</textarea>
               </div>
-            </div>
-            <div class="field">
-              <label class="field-label" for="card-bg">背景</label>
-              <textarea id="card-bg" class="field-textarea" style="min-height:76px">需要汇总本季度各模块的优先级与里程碑，供团队同步评审。</textarea>
-            </div>
-            <div class="field">
-              <label class="field-label" for="card-goal">目标</label>
-              <textarea id="card-goal" class="field-textarea" style="min-height:76px">输出一页清晰的路线图与风险清单，并完成内部对齐。</textarea>
-            </div>
-            <div class="field">
-              <label class="field-label" for="card-criteria">完成标准</label>
-              <textarea id="card-criteria" class="field-textarea" style="min-height:84px">1. 里程碑时间线完整
+              <div class="field">
+                <label class="field-label" for="card-criteria">完成标准</label>
+                <textarea id="card-criteria" class="field-textarea textarea-autogrow">1. 里程碑时间线完整
 2. 阻塞项均标明负责人
 3. 评审会确认通过</textarea>
-            </div>
-          </div>
+              </div>
+            </section>
 
-          <aside style="display:grid;gap:var(--space-5)">
-            <div class="surface-card" style="display:grid;gap:12px">
+            <section class="surface-card" style="display:grid;gap:10px" aria-label="关联日程与执行目录">
               <div style="display:flex;align-items:center;justify-content:space-between">
                 <h2 class="section-heading">关联日程</h2>
                 <span class="text-xs text-muted">时间由日程承载</span>
               </div>
               <button type="button" class="list-row" style="text-align:left;cursor:pointer">
                 <div>
-                  <div style="font-weight:700;font-size:var(--text-sm)">季度路线图评审会</div>
+                  <div style="font-weight:700">季度路线图评审会</div>
                   <div class="text-xs text-muted tabular-nums">今天 14:00 – 15:30 · 3号会议室</div>
                 </div>
-                <span class="status-pill status-needs-verification"><span class="status-dot"></span>已排期</span>
+                <span class="status-pill status-needs-verification"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>已排期</span>
               </button>
-            </div>
 
-            <div class="surface-card" style="display:grid;gap:12px">
-              <h2 class="section-heading">执行目录</h2>
-              <div class="field">
-                <label class="field-label" for="card-ws">绑定目录</label>
-                <input id="card-ws" class="field-input" type="text" value="/workspace/roadmap-demo">
+              <div style="padding-top:6px;border-top:1px solid var(--border-subtle);display:grid;gap:8px">
+                <span class="field-label">执行目录</span>
+                <div class="copy-chip">
+                  <span class="path-ellipsis" title="/workspace/roadmap-demo">/workspace/roadmap-demo</span>
+                  <button type="button" class="btn btn-ghost btn-sm" style="min-height:26px;padding:0 8px" onclick="this.textContent='已复制'">复制</button>
+                </div>
+                <div style="display:flex;gap:8px">
+                  <button type="button" class="btn btn-secondary btn-sm">选择工作区</button>
+                  <button type="button" class="btn btn-ghost btn-sm">打开目录</button>
+                </div>
               </div>
-              <div style="display:flex;gap:8px">
-                <button type="button" class="btn btn-secondary btn-sm">选择工作区</button>
-                <button type="button" class="btn btn-ghost btn-sm">打开目录</button>
-              </div>
-            </div>
+            </section>
           </aside>
-        </section>
-
-        <!-- 行动图 / 工作区标签页 -->
-        <section class="surface-card" style="display:grid;gap:16px" aria-labelledby="graph-sec-title">
-          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
-            <div class="tabs-bar" role="tablist" aria-label="行动卡工作区页签" style="border-bottom:0;padding-bottom:0">
-              <button type="button" role="tab" aria-selected="true" class="tab-btn">行动图</button>
-              <a href="./dispatch.html" role="tab" aria-selected="false" class="tab-btn" style="display:inline-flex;align-items:center">派单工作区</a>
-            </div>
-            <div style="display:flex;flex-wrap:wrap;gap:8px">
-              <button type="button" class="btn btn-secondary btn-sm">新建步骤</button>
-              <button type="button" class="btn btn-secondary btn-sm">选定助手步骤</button>
-              <button type="button" class="btn btn-secondary btn-sm">自动排版</button>
-              <a href="./dispatch.html" class="btn btn-lilac btn-sm">仅派发选定步骤 (1)</a>
-            </div>
-          </div>
-
-          <h2 id="graph-sec-title" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">行动图画布</h2>
-
-          <div class="graph-canvas">
-            <div class="graph-nodes">
-              <div class="step-node">
-                <div class="card-meta-row">
-                  <span class="text-xs text-muted">人负责</span>
-                  <span class="status-pill status-done"><span class="status-dot"></span>已完成</span>
-                </div>
-                <div style="font-weight:700;font-size:var(--text-sm)">收集各子模块需求与排期</div>
-              </div>
-
-              <div class="step-node is-selected">
-                <div class="card-meta-row">
-                  <span class="text-xs" style="color:var(--lilac-text);font-weight:700">助手负责 · Codex</span>
-                  <span class="status-pill status-in-progress"><span class="status-dot"></span>进行中</span>
-                </div>
-                <div style="font-weight:700;font-size:var(--text-sm)">编写路线图对比表与风险说明</div>
-              </div>
-
-              <div class="step-node">
-                <div class="card-meta-row">
-                  <span class="text-xs text-muted">人负责</span>
-                  <span class="status-pill status-pending"><span class="status-dot"></span>待办</span>
-                </div>
-                <div style="font-weight:700;font-size:var(--text-sm)">组织季度路线图评审会并定稿</div>
-              </div>
-            </div>
-
-            <!-- 底部选中步骤编辑条 -->
-            <div class="list-row" style="background-color:var(--bg-surface)">
-              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;flex:1">
-                <span class="text-xs text-muted">已选步骤：</span>
-                <strong style="font-size:var(--text-sm)">编写路线图对比表与风险说明</strong>
-                <span class="text-xs text-muted">负责人：助手（Codex）</span>
-              </div>
-              <div style="display:flex;gap:8px">
-                <button type="button" class="btn btn-secondary btn-sm">连线</button>
-                <button type="button" class="btn btn-danger btn-sm">删除步骤</button>
-              </div>
-            </div>
-          </div>
-        </section>
+        </div>
 
         <!-- 默认折叠的次要信息区 -->
         <div style="display:grid;gap:var(--space-3)">
           <details class="disclosure">
             <summary>进展记录（1 条）</summary>
             <div class="disclosure-body">
-              <div class="list-row">
-                <span>1. 已完成初稿大纲整理</span>
-                <span class="text-xs text-muted">由 林知行 记录</span>
-              </div>
+              <div class="list-row"><span>1. 已完成初稿大纲整理</span><span class="text-xs text-muted">由 林知行 记录</span></div>
             </div>
           </details>
-
           <details class="disclosure">
             <summary>参考原件（1 份）</summary>
             <div class="disclosure-body" style="display:grid;gap:12px">
               <div class="list-row">
-                <div>
-                  <div style="font-weight:700;font-size:var(--text-sm)">合成会议纪要.txt</div>
-                  <div class="text-xs text-muted">02_inbox/manual_uploads/合成会议纪要.txt</div>
-                </div>
+                <div><strong>合成会议纪要.txt</strong><div class="text-xs text-muted">02_inbox/manual_uploads/合成会议纪要.txt</div></div>
                 <button type="button" class="btn btn-secondary btn-sm">打开原件</button>
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:8px">
@@ -331,7 +318,6 @@
               </div>
             </div>
           </details>
-
           <details class="disclosure">
             <summary>卡片动态（3 条）</summary>
             <div class="disclosure-body" style="display:grid;gap:8px">
@@ -355,7 +341,7 @@
   </div>
 
   <dialog id="delete-card-dialog" class="modal-dialog" closedby="any" aria-labelledby="del-title">
-    <h2 id="del-title" class="section-heading" style="margin-bottom:8px">确认删除「整理季度产品路线图」？</h2>
+    <h2 id="del-title" class="page-h2" style="margin-bottom:8px">确认删除「整理季度产品路线图」？</h2>
     <p class="text-muted" style="margin-bottom:20px">删除后无法恢复，关联日程将解除绑定。</p>
     <form method="dialog" style="display:flex;justify-content:flex-end;gap:10px">
       <button value="cancel" class="btn btn-secondary" autofocus>取消</button>

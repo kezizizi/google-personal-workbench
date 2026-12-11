@@ -3,21 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>组件目录 · 个人工作台设计方向</title>
+  <title>组件与设计令牌目录 · 个人工作台</title>
   <link rel="stylesheet" href="./tokens.css">
   <link rel="stylesheet" href="./styles.css">
   <style>
-    .catalog-grid {
-      display: grid;
-      gap: var(--space-6);
-    }
-    .spec-block {
-      display: grid;
-      gap: var(--space-4);
-    }
+    .catalog-grid { display: grid; gap: var(--space-6); }
+    .spec-block { display: grid; gap: var(--space-4); }
     .state-matrix {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
       gap: var(--space-4);
       align-items: start;
     }
@@ -30,40 +24,23 @@
       background-color: var(--bg-surface-soft);
       border: 1px solid var(--border-subtle);
     }
-    .state-label {
-      font-size: var(--text-xs);
-      color: var(--text-muted);
-      font-weight: 700;
-    }
-    .swatch-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-      gap: var(--space-3);
-    }
-    .swatch-card {
-      border-radius: var(--radius-md);
-      overflow: hidden;
-      border: 1px solid var(--border-subtle);
-      background-color: var(--bg-surface);
-    }
-    .swatch-color {
-      height: 52px;
+    .state-label { font-size: var(--text-xs); color: var(--text-muted); font-weight: 700; }
+    .swatch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: var(--space-3); }
+    .swatch-card { border-radius: var(--radius-md); overflow: hidden; border: 1px solid var(--border-subtle); background-color: var(--bg-surface); }
+    .swatch-color { height: 48px; border-bottom: 1px solid var(--border-subtle); }
+    .swatch-meta { padding: 10px 12px; display: grid; gap: 2px; font-size: var(--text-xs); }
+    .swatch-name { font-weight: 700; color: var(--text-primary); }
+    .swatch-hex { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+    .token-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 0;
       border-bottom: 1px solid var(--border-subtle);
     }
-    .swatch-meta {
-      padding: 10px 12px;
-      display: grid;
-      gap: 2px;
-      font-size: var(--text-xs);
-    }
-    .swatch-name {
-      font-weight: 700;
-      color: var(--text-primary);
-    }
-    .swatch-hex {
-      color: var(--text-muted);
-      font-variant-numeric: tabular-nums;
-    }
+    .token-row:last-child { border-bottom: 0; }
   </style>
 </head>
 <body>
@@ -92,311 +69,484 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
           <span>组件目录</span>
         </a>
-        <a href="./index.html" class="region-link">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h18v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9Z"/><path d="m3 9 2.45-4.9A2 2 0 0 1 7.24 3h9.52a2 2 0 0 1 1.8 1.1L21 9"/></svg>
-          <span>原型总览</span>
+        <a href="./stress.html" class="region-link">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>
+          <span>极端压测</span>
         </a>
       </nav>
-      <div class="sidebar-footer">
-        <div class="avatar avatar-pine" aria-hidden="true">林</div>
-        <div style="min-width:0">
-          <div style="font-size:var(--text-sm);font-weight:700">林知行</div>
-          <div class="text-xs text-muted">合成数据预览</div>
-        </div>
-      </div>
     </aside>
 
     <div class="app-main-wrap">
       <header class="page-header">
         <div class="page-header-inner">
           <div class="page-title-group">
-            <h1 class="page-h1">组件目录与设计令牌</h1>
+            <h1 class="page-h1">组件与设计令牌目录</h1>
           </div>
           <div class="header-actions">
-            <a href="./index.html" class="btn btn-secondary btn-sm">返回原型总览</a>
+            <a href="./fonts-compare.html" class="btn btn-secondary btn-sm">字体对比页</a>
+            <a href="./index.html" class="btn btn-secondary btn-sm">原型总览</a>
           </div>
         </div>
       </header>
 
       <main class="page-container catalog-grid">
-        <!-- 1. 色板与字体 -->
+        <!-- 1. 设计令牌全览：字号阶梯、文字色阶、边框、圆角、间距、阴影、动效、8 分类色 -->
         <section class="surface-card spec-block" aria-labelledby="sec-tokens">
           <div>
-            <h2 id="sec-tokens" class="section-heading">色彩分工与字号阶梯</h2>
-            <p class="text-muted">燕麦暖底、深松绿锚色、淡紫标注以人为中心的时刻、鼠尾草绿表示完成、浅珊瑚表示待处理。</p>
+            <h2 id="sec-tokens" class="page-h2">一、设计令牌（字号、色阶、边框、圆角、间距、阴影、动效）</h2>
+            <p class="text-muted">正文三档（13/15/17px）+ 显示两档（32/22px）；中文标题字距 0，拉丁数字启用 tabular-nums。</p>
           </div>
+
+          <!-- 字号阶梯 -->
+          <div style="background:var(--bg-surface-soft);padding:16px;border-radius:var(--radius-md);border:1px solid var(--border-subtle)">
+            <div class="state-label" style="margin-bottom:8px">字号阶梯（站酷庆科黄油体标题 + 思源黑体正文）</div>
+            <div class="token-row"><span style="font-family:var(--font-display);font-size:var(--text-h1);line-height:var(--leading-h1)">一级标题：个人工作台看板</span><span class="text-xs tabular-nums">32px / 1.22 · --text-h1</span></div>
+            <div class="token-row"><span style="font-family:var(--font-display);font-size:var(--text-h2);line-height:var(--leading-h2)">二级标题：基本信息与完成标准</span><span class="text-xs tabular-nums">22px / 1.30 · --text-h2</span></div>
+            <div class="token-row"><span style="font-family:var(--font-display);font-size:var(--text-md);line-height:var(--leading-md)">区块标题：此刻聚焦（最多 3 张）</span><span class="text-xs tabular-nums">17px / 1.45 · --text-md</span></div>
+            <div class="token-row"><span style="font-size:var(--text-base);line-height:var(--leading-base)">正文与控件：把零散消息与日程收拢为可推进的行动卡。</span><span class="text-xs tabular-nums">15px / 1.60 · --text-base</span></div>
+            <div class="token-row"><span style="font-size:var(--text-xs);line-height:var(--leading-xs);color:var(--text-muted)">辅助说明与状态：今天 14:00–15:30 · 3号会议室</span><span class="text-xs tabular-nums">13px / 1.45 · --text-xs</span></div>
+          </div>
+
+          <!-- 文字色阶与边框色 -->
           <div class="swatch-grid">
-            <div class="swatch-card"><div class="swatch-color" style="background:var(--bg-canvas)"></div><div class="swatch-meta"><span class="swatch-name">燕麦暖底</span><span class="swatch-hex">#F5F2EB · --bg-canvas</span></div></div>
-            <div class="swatch-card"><div class="swatch-color" style="background:var(--bg-surface)"></div><div class="swatch-meta"><span class="swatch-name">卡片白面</span><span class="swatch-hex">#FFFFFF · --bg-surface</span></div></div>
-            <div class="swatch-card"><div class="swatch-color" style="background:var(--bg-anchor)"></div><div class="swatch-meta"><span class="swatch-name">深松绿锚色</span><span class="swatch-hex">#152921 · --bg-anchor</span></div></div>
-            <div class="swatch-card"><div class="swatch-color" style="background:var(--lilac-soft)"></div><div class="swatch-meta"><span class="swatch-name">淡紫人本时刻</span><span class="swatch-hex">#ECE3FC · --lilac-soft</span></div></div>
-            <div class="swatch-card"><div class="swatch-color" style="background:var(--sage-soft)"></div><div class="swatch-meta"><span class="swatch-name">鼠尾草已完成</span><span class="swatch-hex">#E2EFE6 · --sage-soft</span></div></div>
-            <div class="swatch-card"><div class="swatch-color" style="background:var(--coral-soft)"></div><div class="swatch-meta"><span class="swatch-name">浅珊瑚待办</span><span class="swatch-hex">#FBE8E2 · --coral-soft</span></div></div>
-            <div class="swatch-card"><div class="swatch-color" style="background:var(--danger-soft)"></div><div class="swatch-meta"><span class="swatch-name">阻塞与逾期</span><span class="swatch-hex">#FBE4E2 · --danger-soft</span></div></div>
-            <div class="swatch-card"><div class="swatch-color" style="background:var(--bg-weekend)"></div><div class="swatch-meta"><span class="swatch-name">周末中性格</span><span class="swatch-hex">#E7E4DC · --bg-weekend</span></div></div>
+            <div class="swatch-card"><div class="swatch-color" style="background:var(--text-primary)"></div><div class="swatch-meta"><span class="swatch-name">主文字 --text-primary</span><span class="swatch-hex">#17221D (16.37:1)</span></div></div>
+            <div class="swatch-card"><div class="swatch-color" style="background:var(--text-secondary)"></div><div class="swatch-meta"><span class="swatch-name">次要文字 --text-secondary</span><span class="swatch-hex">#44524A (8.23:1)</span></div></div>
+            <div class="swatch-card"><div class="swatch-color" style="background:var(--text-muted)"></div><div class="swatch-meta"><span class="swatch-name">辅助说明 --text-muted</span><span class="swatch-hex">#5C6A62 (5.69:1)</span></div></div>
+            <div class="swatch-card"><div class="swatch-color" style="background:var(--text-placeholder)"></div><div class="swatch-meta"><span class="swatch-name">占位文字 --text-placeholder</span><span class="swatch-hex">#68736D (4.93:1)</span></div></div>
+            <div class="swatch-card"><div class="swatch-color" style="background:var(--text-disabled)"></div><div class="swatch-meta"><span class="swatch-name">禁用文字 --text-disabled</span><span class="swatch-hex">#76817B (3.81:1)</span></div></div>
+            <div class="swatch-card"><div class="swatch-color" style="background:var(--border-control)"></div><div class="swatch-meta"><span class="swatch-name">控件边界 --border-control</span><span class="swatch-hex">#828780 (3.67:1)</span></div></div>
+            <div class="swatch-card"><div class="swatch-color" style="background:var(--border-subtle)"></div><div class="swatch-meta"><span class="swatch-name">容器发丝线 --border-subtle</span><span class="swatch-hex">#DCD7CC</span></div></div>
+            <div class="swatch-card"><div class="swatch-color" style="background:var(--bg-selected)"></div><div class="swatch-meta"><span class="swatch-name">统一选中底 --bg-selected</span><span class="swatch-hex">#EBE6DC</span></div></div>
+          </div>
+
+          <!-- 圆角、间距、阴影、动效 -->
+          <div class="state-matrix">
+            <div class="state-cell">
+              <span class="state-label">圆角阶梯</span>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+                <span style="padding:4px 10px;border:1.5px solid var(--border-control);border-radius:var(--radius-sm);font-size:13px">sm 8px</span>
+                <span style="padding:4px 10px;border:1.5px solid var(--border-control);border-radius:var(--radius-md);font-size:13px">md 12px</span>
+                <span style="padding:4px 10px;border:1.5px solid var(--border-control);border-radius:var(--radius-lg);font-size:13px">lg 18px</span>
+                <span style="padding:4px 10px;border:1.5px solid var(--border-control);border-radius:var(--radius-pill);font-size:13px">pill</span>
+              </div>
+            </div>
+            <div class="state-cell">
+              <span class="state-label">间距基准（4px/8px）</span>
+              <div style="display:flex;align-items:flex-end;gap:8px">
+                <div style="width:8px;height:8px;background:var(--bg-anchor)" title="8px"></div>
+                <div style="width:12px;height:12px;background:var(--bg-anchor)" title="12px"></div>
+                <div style="width:16px;height:16px;background:var(--bg-anchor)" title="16px"></div>
+                <div style="width:24px;height:24px;background:var(--bg-anchor)" title="24px"></div>
+                <div style="width:32px;height:32px;background:var(--bg-anchor)" title="32px"></div>
+                <span class="text-xs">8 · 12 · 16 · 24 · 32</span>
+              </div>
+            </div>
+            <div class="state-cell">
+              <span class="state-label">阴影三档</span>
+              <div style="display:flex;gap:10px">
+                <div style="padding:8px 12px;background:#fff;border-radius:10px;box-shadow:var(--shadow-card);font-size:13px">card</div>
+                <div style="padding:8px 12px;background:#fff;border-radius:10px;box-shadow:var(--shadow-raised);font-size:13px">raised</div>
+                <div style="padding:8px 12px;background:#fff;border-radius:10px;box-shadow:var(--shadow-overlay);font-size:13px">overlay</div>
+              </div>
+            </div>
+            <div class="state-cell">
+              <span class="state-label">动效（无 transition: all）</span>
+              <div class="text-xs">缓动：<span class="latin-tight">cubic-bezier(0.22, 1, 0.36, 1)</span></div>
+              <div class="text-xs tabular-nums">时长：160ms（快）/ 220ms（中）/ 300ms（慢）</div>
+            </div>
+          </div>
+
+          <!-- 8 个分类色（与 src/index.css 一致） -->
+          <div>
+            <div class="state-label" style="margin-bottom:8px">8 个分类色（与 src/lib/icons.ts 严格一致，只上圆点与日历条）</div>
+            <div style="display:flex;flex-wrap:wrap;gap:10px">
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-sage)"></span>sage 青绿</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-moss)"></span>moss 绿</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-mist)"></span>mist 天蓝</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-amber)"></span>amber 深橙</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-sand)"></span>sand 棕</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-clay)"></span>clay 橙</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-lavender)"></span>lavender 紫</span>
+              <span class="cat-pill"><span class="cat-dot" style="background:var(--cat-rose)"></span>rose 粉</span>
+            </div>
           </div>
         </section>
 
-        <!-- 2. 按钮（五种变体 × 四种状态） -->
+        <!-- 2. 8 个语义状态（颜色 + 独一无二形状图标） -->
+        <section class="surface-card spec-block" aria-labelledby="sec-status">
+          <div>
+            <h2 id="sec-status" class="page-h2">二、8 个状态标签与待处理摘要条</h2>
+            <p class="text-muted">任意两状态软底 ΔE ≥ 8；每个状态拥有独立 SVG 图标形状，不单靠颜色传递。</p>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px">
+            <span class="status-pill status-in-progress"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>进行中</span>
+            <span class="status-pill status-pending"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>待办</span>
+            <span class="status-pill status-blocked"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>阻塞</span>
+            <span class="status-pill status-overdue"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>逾期</span>
+            <span class="status-pill status-needs-verification"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>待核验</span>
+            <span class="status-pill status-needs-decision"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>待拍板</span>
+            <span class="status-pill status-done"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>已完成</span>
+            <span class="status-pill status-archived"><svg class="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect width="16" height="16" x="4" y="4" rx="2"/></svg>已归档</span>
+          </div>
+
+          <!-- 待处理摘要条组件（有事项 / 无事项） -->
+          <div style="display:grid;gap:10px">
+            <span class="state-label">待处理摘要条（淡紫只用在数量入口处，看板不放通过/拒绝按钮）</span>
+            <div class="pending-summary">
+              <span>早上好。有 <a href="#inbox" class="pending-count-link tabular-nums">3 件事</a> 等你：2 条待核验，1 条候选卡。</span>
+              <span class="text-xs text-muted">点击数量前往收件箱处理</span>
+            </div>
+            <div class="pending-summary">
+              <span>今天没有等你的事。</span>
+              <span class="text-xs text-muted">收件箱已清空</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. 按钮与统一选中态 -->
         <section class="surface-card spec-block" aria-labelledby="sec-buttons">
           <div>
-            <h2 id="sec-buttons" class="section-heading">按钮（默认 / 悬停 / 聚焦 / 禁用）</h2>
-            <p class="text-muted">一屏最多一个深松绿主按钮；其余动作采用描边胶囊、人本淡紫或文字按钮。</p>
+            <h2 id="sec-buttons" class="page-h2">三、按钮、表单控件与统一选中态</h2>
+            <p class="text-muted">深松绿实心只留给主操作；标签页、分段控件、筛选胶囊统一采用暖中性底 + 底部指示条。</p>
           </div>
           <div class="state-matrix">
             <div class="state-cell">
-              <span class="state-label">主按钮 · 默认 / 悬停 / 聚焦 / 禁用</span>
+              <span class="state-label">主按钮（默认 / 悬停 / 聚焦 / 禁用）</span>
               <div style="display:flex;flex-wrap:wrap;gap:8px">
-                <button type="button" class="btn btn-primary">发给助手</button>
-                <button type="button" class="btn btn-primary is-hover">悬停态</button>
-                <button type="button" class="btn btn-primary" style="outline:2.5px solid var(--border-focus);outline-offset:2px">聚焦态</button>
-                <button type="button" class="btn btn-primary" disabled>已禁用</button>
+                <button type="button" class="btn btn-primary btn-sm">发给助手</button>
+                <button type="button" class="btn btn-primary btn-sm is-hover">悬停</button>
+                <button type="button" class="btn btn-primary btn-sm" style="outline:2.5px solid var(--border-focus);outline-offset:2px">聚焦</button>
+                <button type="button" class="btn btn-primary btn-sm" disabled>禁用</button>
               </div>
             </div>
             <div class="state-cell">
-              <span class="state-label">描边按钮 · 默认 / 悬停 / 聚焦 / 禁用</span>
+              <span class="state-label">描边与文字按钮</span>
               <div style="display:flex;flex-wrap:wrap;gap:8px">
-                <button type="button" class="btn btn-secondary">保存修改</button>
-                <button type="button" class="btn btn-secondary is-hover">悬停态</button>
-                <button type="button" class="btn btn-secondary" style="outline:2.5px solid var(--border-focus);outline-offset:2px">聚焦态</button>
-                <button type="button" class="btn btn-secondary" disabled>已禁用</button>
+                <button type="button" class="btn btn-secondary btn-sm">保存修改</button>
+                <button type="button" class="btn btn-ghost btn-sm">取消置顶</button>
+                <button type="button" class="btn btn-danger btn-sm">删除</button>
               </div>
             </div>
             <div class="state-cell">
-              <span class="state-label">文字按钮 · 默认 / 悬停 / 聚焦 / 禁用</span>
-              <div style="display:flex;flex-wrap:wrap;gap:8px">
-                <button type="button" class="btn btn-ghost">取消置顶</button>
-                <button type="button" class="btn btn-ghost is-hover">悬停态</button>
-                <button type="button" class="btn btn-ghost" style="outline:2.5px solid var(--border-focus);outline-offset:2px">聚焦态</button>
-                <button type="button" class="btn btn-ghost" disabled>已禁用</button>
+              <span class="state-label">统一选中态：分段控件 & 标签页</span>
+              <div class="segmented" role="group" aria-label="视图">
+                <button type="button" class="segmented-item" aria-pressed="true">本周</button>
+                <button type="button" class="segmented-item" aria-pressed="false">下周</button>
+              </div>
+              <div class="tabs-bar" role="tablist" aria-label="页签" style="border-bottom:0;padding-bottom:0">
+                <button type="button" role="tab" aria-selected="true" class="tab-btn">行动图</button>
+                <button type="button" role="tab" aria-selected="false" class="tab-btn">派单工作区</button>
               </div>
             </div>
             <div class="state-cell">
-              <span class="state-label">危险按钮 · 默认 / 悬停 / 聚焦 / 禁用</span>
-              <div style="display:flex;flex-wrap:wrap;gap:8px">
-                <button type="button" class="btn btn-danger">删除行动卡</button>
-                <button type="button" class="btn btn-danger is-hover">悬停态</button>
-                <button type="button" class="btn btn-danger" style="outline:2.5px solid var(--border-focus);outline-offset:2px">聚焦态</button>
-                <button type="button" class="btn btn-danger" disabled>已禁用</button>
+              <span class="state-label">开关（默认 / 开启 / 禁用）</span>
+              <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+                <button type="button" role="switch" aria-checked="false" aria-label="先出方案" class="switch-track"><span class="switch-thumb"></span></button>
+                <button type="button" role="switch" aria-checked="true" aria-label="置顶焦点" class="switch-track"><span class="switch-thumb"></span></button>
+                <button type="button" role="switch" aria-checked="false" aria-label="已禁用" class="switch-track" disabled><span class="switch-thumb"></span></button>
               </div>
             </div>
           </div>
-        </section>
 
-        <!-- 3. 表单控件：输入框、文本域、下拉 -->
-        <section class="surface-card spec-block" aria-labelledby="sec-inputs">
-          <div>
-            <h2 id="sec-inputs" class="section-heading">输入框、文本域与下拉选择</h2>
-            <p class="text-muted">标签置于控件上方，聚焦时展示淡紫柔光外圈，禁用态降低对比并锁定光标。</p>
-          </div>
           <div class="state-matrix">
             <div class="state-cell">
-              <label class="field-label" for="inp-default">输入框 · 默认</label>
-              <input id="inp-default" class="field-input" type="text" placeholder="输入行动卡标题">
+              <label class="field-label" for="c-inp">输入框（12px 圆角，含占位对比度）</label>
+              <input id="c-inp" class="field-input" type="text" placeholder="输入行动卡标题…">
             </div>
             <div class="state-cell">
-              <label class="field-label" for="inp-hover">输入框 · 悬停</label>
-              <input id="inp-hover" class="field-input is-hover" type="text" value="整理季度产品路线图">
-            </div>
-            <div class="state-cell">
-              <label class="field-label" for="inp-focus">输入框 · 聚焦</label>
-              <input id="inp-focus" class="field-input is-focus" type="text" value="补齐契约测试用例">
-            </div>
-            <div class="state-cell">
-              <label class="field-label" for="inp-disabled">输入框 · 禁用</label>
-              <input id="inp-disabled" class="field-input" type="text" value="已归档不可修改" disabled>
-            </div>
-          </div>
-          <div class="state-matrix">
-            <div class="state-cell">
-              <label class="field-label" for="ta-default">文本域 · 默认与聚焦</label>
-              <textarea id="ta-default" class="field-textarea" placeholder="写清本次派单的完成标准…"></textarea>
-            </div>
-            <div class="state-cell">
-              <label class="field-label" for="ta-disabled">文本域 · 禁用</label>
-              <textarea id="ta-disabled" class="field-textarea" disabled>只读内容不可编辑</textarea>
-            </div>
-            <div class="state-cell">
-              <label class="field-label" for="sel-default">下拉选择 · 默认</label>
-              <select id="sel-default" class="field-select">
+              <label class="field-label" for="c-sel">原生下拉（appearance 对齐）</label>
+              <select id="c-sel" class="field-select">
                 <option>内置执行器（本地运行）</option>
                 <option>发送到 Orca 工作区</option>
               </select>
             </div>
             <div class="state-cell">
-              <label class="field-label" for="sel-disabled">下拉选择 · 禁用</label>
-              <select id="sel-disabled" class="field-select" disabled>
-                <option>未检测到可用助手</option>
-              </select>
+              <label class="field-label" for="c-err">校验错误态</label>
+              <input id="c-err" class="field-input" type="text" aria-invalid="true" value="">
+              <span class="field-error">标题不能为空，请填写后重试。</span>
+            </div>
+            <div class="state-cell">
+              <label class="field-label" for="c-dis">禁用态（附原因说明）</label>
+              <input id="c-dis" class="field-input" type="text" value="活动（已锁定）" disabled>
+              <span class="field-hint">日程类型创建后不能修改。</span>
             </div>
           </div>
         </section>
 
-        <!-- 4. 开关、分段控件、标签页 -->
-        <section class="surface-card spec-block" aria-labelledby="sec-toggles">
+        <!-- 4. 官方助手头像、人/助手识别与运行态 -->
+        <section class="surface-card spec-block" aria-labelledby="sec-avatars">
           <div>
-            <h2 id="sec-toggles" class="section-heading">开关、分段控件与标签页</h2>
-            <p class="text-muted">用于模式切换与视图选择，不堆叠多个边框按钮。</p>
+            <h2 id="sec-avatars" class="page-h2">四、官方助手头像与人 / 助手识别</h2>
+            <p class="text-muted">直接采用官方 SVG（来源见 assistant-icons/SOURCES.md），置于白底圆形淡边框内，并区分运行中 / 空闲 / 不可用。</p>
           </div>
+          <div style="display:flex;flex-wrap:wrap;gap:24px;align-items:center">
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="avatar-circle"><img src="./assistant-icons/codex.svg" alt="Codex"><span class="avatar-state-dot is-running" title="运行中"></span></span>
+              <span class="text-xs"><strong>Codex</strong> · 运行中</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="avatar-circle"><img src="./assistant-icons/claude.svg" alt="Claude"><span class="avatar-state-dot is-idle" title="空闲"></span></span>
+              <span class="text-xs"><strong>Claude</strong> · 空闲</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="avatar-circle"><img src="./assistant-icons/antigravity.svg" alt="Antigravity"><span class="avatar-state-dot is-idle" title="空闲"></span></span>
+              <span class="text-xs"><strong>Antigravity</strong> · 空闲</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="avatar-circle is-unavailable"><img src="./assistant-icons/deepseek.svg" alt="DeepSeek"><span class="avatar-state-dot is-unavailable" title="不可用"></span></span>
+              <span class="text-xs"><strong>DeepSeek</strong> · 不可用</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="avatar-circle" aria-label="人负责"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
+              <span class="text-xs"><strong>人负责</strong>（中性人物图标）</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. 补充组件：表单弹窗、撤销 Toast、拖拽态、加载/错误、可复制路径 -->
+        <section class="surface-card spec-block" aria-labelledby="sec-extra">
+          <div>
+            <h2 id="sec-extra" class="page-h2">五、弹窗、撤销提示、拖拽态、加载错误与路径复制</h2>
+            <p class="text-muted">全部基于原生 HTML 能力与可控状态反馈。</p>
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+            <button type="button" class="btn btn-secondary" command="show-modal" commandfor="edit-schedule-dialog" onclick="document.getElementById('edit-schedule-dialog').showModal()">打开「编辑日程」表单弹窗</button>
+            <div class="toast-pill" role="status">
+              <span>已标记「完成月度账单归档」为已完成</span>
+              <button type="button" class="toast-undo">撤销</button>
+            </div>
+          </div>
+
+          <!-- 拖拽态四态 -->
           <div class="state-matrix">
             <div class="state-cell">
-              <span class="state-label">开关 Switch（默认 / 开启 / 禁用）</span>
-              <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center">
-                <label class="switch-row">
-                  <button type="button" role="switch" aria-checked="false" class="switch-track" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true')"><span class="switch-thumb"></span></button>
-                  <span class="text-xs">先出方案</span>
-                </label>
-                <label class="switch-row">
-                  <button type="button" role="switch" aria-checked="true" class="switch-track" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true')"><span class="switch-thumb"></span></button>
-                  <span class="text-xs">置顶焦点</span>
-                </label>
-                <label class="switch-row">
-                  <button type="button" role="switch" aria-checked="false" class="switch-track" disabled><span class="switch-thumb"></span></button>
-                  <span class="text-xs" style="color:var(--text-faint)">已满 3 张</span>
-                </label>
+              <span class="state-label">拖动中卡片（抬起阴影）</span>
+              <div class="surface-card drag-card-lifted" style="padding:12px">
+                <strong style="font-size:15px">整理桌面常用工具清单</strong>
+                <div class="text-xs text-muted">正在拖往「此刻聚焦」…</div>
               </div>
             </div>
             <div class="state-cell">
-              <span class="state-label">分段控件 Segmented</span>
-              <div class="segmented" role="group" aria-label="视图切换">
-                <button type="button" class="segmented-item" aria-pressed="true">本周</button>
-                <button type="button" class="segmented-item" aria-pressed="false">下周</button>
-                <button type="button" class="segmented-item" aria-pressed="false" disabled>归档</button>
+              <span class="state-label">放置区高亮 + 占位间隙</span>
+              <div class="dropzone-active" style="display:grid;gap:8px">
+                <div class="text-xs" style="color:var(--lilac-text);font-weight:700">松手置顶到此位置</div>
+                <div class="drop-placeholder"></div>
               </div>
             </div>
             <div class="state-cell">
-              <span class="state-label">标签页 Tabs</span>
-              <div class="tabs-bar" role="tablist" aria-label="卡片视图">
-                <button type="button" role="tab" aria-selected="true" class="tab-btn">行动图</button>
-                <button type="button" role="tab" aria-selected="false" class="tab-btn">派单工作区</button>
-                <button type="button" role="tab" aria-selected="false" class="tab-btn" disabled>锁定页签</button>
+              <span class="state-label">已满 3 张拒绝态</span>
+              <div class="dropzone-rejected">
+                <strong style="font-size:13px">此刻聚焦已满 3 张</strong>
+                <div class="text-xs">请先取消置顶一张后再拖入</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 加载态、整页错误态、可复制路径 -->
+          <div class="state-matrix">
+            <div class="state-cell">
+              <span class="state-label">骨架屏与按钮加载中</span>
+              <div class="skeleton-line" style="width:72%"></div>
+              <div class="skeleton-line" style="width:94%"></div>
+              <button type="button" class="btn btn-secondary btn-sm" disabled>正在生成简报…</button>
+            </div>
+            <div class="state-cell">
+              <span class="state-label">整页错误带重试</span>
+              <div class="notice notice-danger">
+                <span>无法连接本地工作台服务（19066）</span>
+                <button type="button" class="btn btn-secondary btn-sm">重试</button>
+              </div>
+            </div>
+            <div class="state-cell">
+              <span class="state-label">可复制路径与编号（Noto Sans SC + tabular-nums）</span>
+              <div class="copy-chip">
+                <span class="path-ellipsis" title="02_inbox/wechat/2026-12-10_0930_wechat_raw.md">02_inbox/wechat/…/2026-12-10_0930.md</span>
+                <button type="button" class="btn btn-ghost btn-sm" style="min-height:26px;padding:0 8px" onclick="this.textContent='已复制'">复制</button>
+              </div>
+              <div class="copy-chip">
+                <span>run_8f42c910a3b7</span>
+                <button type="button" class="btn btn-ghost btn-sm" style="min-height:26px;padding:0 8px" onclick="this.textContent='已复制'">复制</button>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- 5. 语义状态标签、头像堆叠、迷你月历 -->
-        <section class="surface-card spec-block" aria-labelledby="sec-semantics">
+        <!-- 6. 派单运行时间线、时间网格日历、紧凑密度、迷你月历 -->
+        <section class="surface-card spec-block" aria-labelledby="sec-views">
           <div>
-            <h2 id="sec-semantics" class="section-heading">语义状态标签、助手头像堆叠与迷你月历</h2>
-            <p class="text-muted">状态用圆点加文字承载，不使用纯装饰徽章；月历仅用四种语义色块区分日期类型。</p>
-          </div>
-          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
-            <span class="status-pill status-in-progress"><span class="status-dot"></span>进行中</span>
-            <span class="status-pill status-pending"><span class="status-dot"></span>待办</span>
-            <span class="status-pill status-blocked"><span class="status-dot"></span>阻塞</span>
-            <span class="status-pill status-needs-verification"><span class="status-dot"></span>待核验</span>
-            <span class="status-pill status-needs-decision"><span class="status-dot"></span>待拍板</span>
-            <span class="status-pill status-done"><span class="status-dot"></span>已完成</span>
-            <span class="status-pill status-overdue"><span class="status-dot"></span>逾期</span>
-            <span class="status-pill status-archived"><span class="status-dot"></span>已归档</span>
+            <h2 id="sec-views" class="page-h2">六、运行时间线、日历时间网格与紧凑密度</h2>
+            <p class="text-muted">覆盖派单事件流、日历 8 分类色条，以及收件箱/归档长列表的默认与紧凑密度对比。</p>
           </div>
 
-          <div style="display:flex;flex-wrap:wrap;gap:var(--space-6);align-items:flex-start;margin-top:var(--space-2)">
-            <div style="display:grid;gap:10px">
-              <span class="state-label">助手头像堆叠（表示哪些助手在做这张卡）</span>
-              <div style="display:flex;align-items:center;gap:12px">
-                <div class="avatar-stack" aria-label="参与助手：Codex、Claude、Antigravity">
-                  <span class="avatar avatar-pine" title="Codex">CX</span>
-                  <span class="avatar avatar-lilac" title="Claude">CL</span>
-                  <span class="avatar avatar-coral" title="Antigravity">AG</span>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:var(--space-5);align-items:start">
+            <!-- 派单运行时间线 -->
+            <div>
+              <div class="state-label" style="margin-bottom:10px">派单运行事件时间线</div>
+              <div class="timeline">
+                <div class="timeline-item">
+                  <div style="display:flex;justify-content:space-between"><strong class="text-xs">助手消息 · Codex</strong><span class="text-xs text-muted tabular-nums">10:22:04</span></div>
+                  <div class="text-xs">已读取行动图与完成标准，开始梳理接口风险清单。</div>
                 </div>
-                <span class="text-muted">3 位助手协同推进中</span>
-              </div>
-              <div class="list-row" style="min-width:300px">
-                <div>
-                  <div style="font-weight:700;font-size:var(--text-sm)">编写路线图对比表与风险说明</div>
-                  <div class="text-xs text-muted">行动图步骤 · 负责人：助手</div>
+                <div class="timeline-item">
+                  <div style="display:flex;justify-content:space-between"><strong class="text-xs">工具调用 · read_file</strong><span class="text-xs text-muted tabular-nums">10:22:18</span></div>
+                  <div class="text-xs">变更文件：<code>docs/roadmap-q4.md</code>（+42 / -6）</div>
                 </div>
-                <span class="status-pill status-in-progress"><span class="status-dot"></span>进行中</span>
-              </div>
-              <div class="list-row" style="min-width:300px">
-                <div>
-                  <div style="font-weight:700;font-size:var(--text-sm)">核验助手生成的论文摘要要点</div>
-                  <div class="text-xs text-muted">待你确认后落地到卡片</div>
+                <details class="disclosure" style="border-radius:var(--radius-md)">
+                  <summary style="padding:10px 14px;font-size:13px">测试结果 · 全部 12 项通过（点击展开）</summary>
+                  <div class="disclosure-body" style="padding:10px 14px;font-size:13px">routes.test.mjs: 12 passed, 0 failed</div>
+                </details>
+                <div class="timeline-item is-question">
+                  <div style="display:flex;justify-content:space-between"><strong class="text-xs" style="color:var(--lilac-text)">助手提问 · 等待你的确认</strong><span class="text-xs tabular-nums">10:23:10</span></div>
+                  <div class="text-xs">下午评审会是否需要一并附上移动端兼容时间表？</div>
                 </div>
-                <span class="status-pill status-needs-verification"><span class="status-dot"></span>待核验</span>
+                <div class="timeline-item">
+                  <div style="display:flex;justify-content:space-between"><strong class="text-xs" style="color:var(--status-done-text)">结论 · 已提交待核验</strong><span class="text-xs tabular-nums">10:24:05</span></div>
+                  <div class="text-xs">路线图对比表与风险清单已生成。</div>
+                </div>
+                <div class="timeline-item is-error">
+                  <div style="display:flex;justify-content:space-between"><strong class="text-xs" style="color:var(--status-blocked-text)">错误示例 · 额度不足</strong><span class="text-xs tabular-nums">10:25:00</span></div>
+                  <div class="text-xs">当前账号本周额度已用尽，请切换端点或账号后重试。</div>
+                </div>
               </div>
             </div>
 
-            <div class="mini-cal" aria-label="迷你月历示例">
-              <div class="mini-cal-head">
-                <span>2026 年 12 月</span>
-                <span class="text-xs text-muted">已排淡紫 · 待定珊瑚 · 节假绿</span>
+            <!-- 时间网格日历列 + 迷你月历 -->
+            <div style="display:grid;gap:16px">
+              <div class="state-label">时间网格日历（日视图一列，含全天区与当前时间线）</div>
+              <div class="timegrid-col">
+                <div class="timegrid-allday">
+                  <span class="text-xs text-muted">全天日程</span>
+                  <div class="cal-entry-bar" style="border-left-color:var(--cat-sage)">版本发布冻结日</div>
+                  <div class="cal-entry-bar" style="border-left-color:var(--cat-amber)">提交季度预算初稿</div>
+                </div>
+                <div class="timegrid-slots">
+                  <div class="timegrid-hour"><span class="tabular-nums">13:00</span></div>
+                  <div class="timegrid-hour"><span class="tabular-nums">14:00</span>
+                    <div class="cal-entry-bar" style="border-left-color:var(--cat-lavender);flex:1">季度路线图评审会 · 3号会议室</div>
+                  </div>
+                  <div class="now-line" aria-label="当前时间 14:40"></div>
+                  <div class="timegrid-hour"><span class="tabular-nums">15:00</span>
+                    <div class="cal-entry-bar" style="border-left-color:var(--cat-mist);flex:1">接口契约联调 · 语音会议</div>
+                  </div>
+                </div>
               </div>
-              <div class="mini-cal-grid">
-                <span class="mini-cal-dow">一</span><span class="mini-cal-dow">二</span><span class="mini-cal-dow">三</span><span class="mini-cal-dow">四</span><span class="mini-cal-dow">五</span><span class="mini-cal-dow">六</span><span class="mini-cal-dow">日</span>
-                <span class="mini-cal-day is-outside">30</span>
-                <span class="mini-cal-day">1</span><span class="mini-cal-day">2</span><span class="mini-cal-day">3</span><span class="mini-cal-day">4</span>
-                <span class="mini-cal-day is-weekend">5</span><span class="mini-cal-day is-weekend">6</span>
-                <span class="mini-cal-day is-scheduled">7</span>
-                <span class="mini-cal-day is-scheduled is-today">8</span>
-                <span class="mini-cal-day is-scheduled">9</span>
-                <span class="mini-cal-day">10</span>
-                <span class="mini-cal-day is-scheduled">11</span>
-                <span class="mini-cal-day is-weekend">12</span><span class="mini-cal-day is-weekend">13</span>
-                <span class="mini-cal-day">14</span><span class="mini-cal-day">15</span>
-                <span class="mini-cal-day is-pending">16</span><span class="mini-cal-day is-pending">17</span>
-                <span class="mini-cal-day">18</span>
-                <span class="mini-cal-day is-weekend">19</span><span class="mini-cal-day is-weekend">20</span>
-                <span class="mini-cal-day">21</span>
-                <span class="mini-cal-day is-scheduled">22</span>
-                <span class="mini-cal-day">23</span><span class="mini-cal-day">24</span>
-                <span class="mini-cal-day is-holiday">25</span>
-                <span class="mini-cal-day is-weekend">26</span><span class="mini-cal-day is-weekend">27</span>
+
+              <div class="mini-cal" aria-label="迷你月历">
+                <div class="mini-cal-head">
+                  <span>2026 年 12 月</span>
+                  <span class="text-xs text-muted">已排淡紫 · 待定琥珀 · 节假绿 · 周末灰</span>
+                </div>
+                <div class="mini-cal-grid">
+                  <span class="mini-cal-dow">一</span><span class="mini-cal-dow">二</span><span class="mini-cal-dow">三</span><span class="mini-cal-dow">四</span><span class="mini-cal-dow">五</span><span class="mini-cal-dow">六</span><span class="mini-cal-dow">日</span>
+                  <span class="mini-cal-day is-outside">30</span><span class="mini-cal-day">1</span><span class="mini-cal-day">2</span><span class="mini-cal-day">3</span><span class="mini-cal-day">4</span><span class="mini-cal-day is-weekend">5</span><span class="mini-cal-day is-weekend">6</span>
+                  <span class="mini-cal-day is-scheduled">7</span><span class="mini-cal-day is-scheduled is-today">8</span><span class="mini-cal-day is-scheduled">9</span><span class="mini-cal-day">10</span><span class="mini-cal-day is-scheduled">11</span><span class="mini-cal-day is-weekend">12</span><span class="mini-cal-day is-weekend">13</span>
+                  <span class="mini-cal-day">14</span><span class="mini-cal-day">15</span><span class="mini-cal-day is-pending">16</span><span class="mini-cal-day is-pending">17</span><span class="mini-cal-day">18</span><span class="mini-cal-day is-weekend">19</span><span class="mini-cal-day is-weekend">20</span>
+                  <span class="mini-cal-day">21</span><span class="mini-cal-day is-scheduled">22</span><span class="mini-cal-day">23</span><span class="mini-cal-day">24</span><span class="mini-cal-day is-holiday">25</span><span class="mini-cal-day is-weekend">26</span><span class="mini-cal-day is-weekend">27</span>
+                </div>
               </div>
             </div>
           </div>
-        </section>
 
-        <!-- 6. 折叠区、弹窗、提示条、空状态 -->
-        <section class="surface-card spec-block" aria-labelledby="sec-feedback">
-          <div>
-            <h2 id="sec-feedback" class="section-heading">折叠区、弹窗、提示条与空状态</h2>
-            <p class="text-muted">弹窗使用原生 dialog；折叠区使用原生 details/summary；空状态配温和插画与次要动作。</p>
-          </div>
-
-          <div style="display:grid;gap:var(--space-3)">
-            <div class="notice notice-info"><span>助手「Claude」提交了一条待核验进展，确认后才会写入卡片。</span><button type="button" class="btn btn-lilac btn-sm">去核验</button></div>
-            <div class="notice notice-success"><span>季度路线图初稿已保存，关联日程已同步。</span></div>
-            <div class="notice notice-warn"><span>当前有 1 项待办尚未确认时间，暂以浅珊瑚色标出。</span></div>
-            <div class="notice notice-danger"><span>「核对接口契约测试」处于阻塞态：等待上游提供测试夹具说明。</span></div>
-          </div>
-
-          <details class="disclosure">
-            <summary>次要配置与历史记录（默认折叠，点击展开）</summary>
-            <div class="disclosure-body">
-              <p class="text-muted">折叠区用于收纳进展历史、参考原件或派单的高级参数，让主工作区保持呼吸感。</p>
+          <!-- 紧凑密度对比 -->
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px">
+            <div class="state-cell">
+              <span class="state-label">默认密度（常规卡片与列表）</span>
+              <div class="list-row"><span>完成月度账单归档</span><span class="text-xs text-muted">昨天</span></div>
+              <div class="list-row"><span>整理文献阅读摘要</span><span class="text-xs text-muted">12-08</span></div>
             </div>
-          </details>
-
-          <div style="display:flex;flex-wrap:wrap;gap:var(--space-4);align-items:center">
-            <button type="button" class="btn btn-secondary" command="show-modal" commandfor="demo-modal" onclick="document.getElementById('demo-modal').showModal()">打开原生确认弹窗</button>
-            <span class="text-xs text-muted">支持 Esc 关闭并自动归还焦点</span>
-          </div>
-
-          <div class="empty-state">
-            <svg width="88" height="64" viewBox="0 0 88 64" fill="none" aria-hidden="true">
-              <circle cx="44" cy="32" r="28" stroke="#E3DFD5" stroke-width="1.5" stroke-dasharray="4 4"/>
-              <circle cx="34" cy="34" r="14" fill="#ECE3FC"/>
-              <circle cx="54" cy="34" r="14" fill="#E2EFE6" fill-opacity="0.85"/>
-              <circle cx="44" cy="24" r="10" fill="#FBE8E2" fill-opacity="0.9"/>
-            </svg>
-            <div class="section-heading">此刻聚焦还没有置顶的卡片</div>
-            <p class="text-muted">挑一两件今天最想推进的事钉在这里，其余的留在下面慢慢做。</p>
-            <button type="button" class="btn btn-secondary btn-sm">新建行动卡</button>
+            <div class="state-cell density-compact">
+              <span class="state-label">紧凑密度（.density-compact · 归档/收件箱长列表）</span>
+              <div class="list-row"><span>完成月度账单归档</span><span class="text-xs text-muted">昨天</span></div>
+              <div class="list-row"><span>整理文献阅读摘要</span><span class="text-xs text-muted">12-08</span></div>
+              <div class="list-row"><span>团队知识库月度整理</span><span class="text-xs text-muted">12-05</span></div>
+            </div>
           </div>
         </section>
       </main>
     </div>
   </div>
 
-  <dialog id="demo-modal" class="modal-dialog" closedby="any" aria-labelledby="demo-modal-title">
-    <h2 id="demo-modal-title" class="section-heading" style="margin-bottom:8px">确认删除这张行动卡吗</h2>
-    <p class="text-muted" style="margin-bottom:20px">删除后将同时移除它的行动图步骤与关联记录，且无法撤销。</p>
-    <form method="dialog" style="display:flex;justify-content:flex-end;gap:10px">
-      <button value="cancel" class="btn btn-secondary" autofocus>先留着</button>
-      <button value="confirm" class="btn btn-danger">确认删除</button>
+  <!-- 表单型弹窗：编辑日程 -->
+  <dialog id="edit-schedule-dialog" class="modal-dialog" closedby="any" aria-labelledby="sched-title">
+    <h2 id="sched-title" class="page-h2" style="margin-bottom:14px">编辑日程</h2>
+    <form method="dialog" style="display:grid;gap:12px">
+      <div class="field">
+        <label class="field-label" for="sc-name">名称</label>
+        <input id="sc-name" class="field-input" type="text" value="季度路线图评审会" autofocus>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="field">
+          <label class="field-label" for="sc-kind">类型</label>
+          <select id="sc-kind" class="field-select" disabled>
+            <option selected>活动</option>
+            <option>待办</option>
+          </select>
+          <span class="field-hint">日程类型创建后不能修改。</span>
+        </div>
+        <div class="field">
+          <label class="field-label" for="sc-cat">分类</label>
+          <select id="sc-cat" class="field-select">
+            <option selected>工作台</option>
+            <option>工作</option>
+            <option>学习</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+        <label class="switch-row">
+          <button type="button" role="switch" aria-checked="false" class="switch-track" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true')"><span class="switch-thumb"></span></button>
+          <span class="text-xs">全天日程</span>
+        </label>
+        <div class="field" style="flex:1">
+          <label class="field-label" for="sc-repeat">重复规则</label>
+          <select id="sc-repeat" class="field-select" onchange="document.getElementById('repeat-end-wrap').hidden=(this.value==='none')">
+            <option value="none">不重复</option>
+            <option value="weekly" selected>每周（选中周四，下方自动展开结束日期）</option>
+            <option value="daily">每天</option>
+          </select>
+        </div>
+      </div>
+      <div id="repeat-end-wrap" class="field">
+        <label class="field-label" for="sc-repeat-end">重复结束日期（仅重复开启时显示）</label>
+        <input id="sc-repeat-end" class="field-input" type="date" value="2027-01-31">
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="field">
+          <label class="field-label" for="sc-start">开始日期与时间</label>
+          <input id="sc-start" class="field-input" type="datetime-local" value="2026-12-10T14:00">
+        </div>
+        <div class="field">
+          <label class="field-label" for="sc-end">结束日期与时间</label>
+          <input id="sc-end" class="field-input" type="datetime-local" value="2026-12-10T15:30">
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="field">
+          <label class="field-label" for="sc-loc">地点</label>
+          <input id="sc-loc" class="field-input" type="text" value="3号会议室">
+        </div>
+        <div class="field">
+          <label class="field-label" for="sc-card">关联行动卡</label>
+          <select id="sc-card" class="field-select">
+            <option selected>整理季度产品路线图</option>
+            <option>不关联</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label class="field-label" for="sc-notes">备注（自动撑高，不出现内部滚动条）</label>
+        <textarea id="sc-notes" class="field-textarea textarea-autogrow">议程：
+1. 核对本季度各模块里程碑
+2. 确认接口契约测试阻塞项负责人</textarea>
+      </div>
+      <div style="display:flex;justify-content:space-between;gap:10px;margin-top:6px">
+        <button value="delete" class="btn btn-danger">删除</button>
+        <div style="display:flex;gap:10px">
+          <button value="cancel" class="btn btn-secondary">取消</button>
+          <button value="save" class="btn btn-primary">保存</button>
+        </div>
+      </div>
     </form>
   </dialog>
 </body>
