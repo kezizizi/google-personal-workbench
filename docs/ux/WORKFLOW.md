@@ -18,9 +18,9 @@
 |---|---|---|
 | 用户 | 核对功能清单；逐页讨论并拍板；验收设计原型；逐页验收；取舍巡检清单里的条目 | 抓取 DOM、截图、复述问题 |
 | 协调者（Claude） | 主持逐页讨论；写票和 worker 需求说明；派 worker；收尾测试、功能核对、code-review、合并、上线、关 issue | 写实现代码、做视觉设计 |
-| worker（agy） | 读代码出清单；巡检；设计方向；实现与视觉自查 | 合并到 `main`；触碰真实 Data Dir |
+| worker（Claude Sonnet） | 读代码出清单；巡检；设计方向；实现与视觉自查 | 合并到 `main`；触碰真实 Data Dir |
 
-worker 一律 `--agent antigravity --model gemini-4-hydrogen --effort medium`，同时最多 3 个。
+worker 自 2026-12-11 起一律 `--agent claude --model claude-sonnet-5-5 --effort medium`，同时最多 2 个（此前为 agy `gemini-4-hydrogen`，已在途的票由原 worker 做完）。Claude worker 按路径读取 gemini-frontend-design 与 modern-web-guidance 的 SKILL.md 使用。
 
 ## 3. 技能
 
@@ -179,3 +179,15 @@ worker 一律 `--agent antigravity --model gemini-4-hydrogen --effort medium`，
 5. 最终验收（阶段 3）
 
 其余环节由 agent 闭环，不需要用户截图或复制 DOM。
+
+## 13. 2026-12-11 调整：后半程全自动推进
+
+用户 2026-12-11 决定，以下规则覆盖第 6、9、12 节中与之冲突的部分：
+
+1. **日历、收件箱、设置三页不再逐页讨论**：三页的去留与改动已在 2026-12-11 一次性定下，写入 `docs/ux/pages/calendar.md`、`inbox.md`、`settings.md` 并冻结。
+2. **巡检照跑，问题默认全修**：每页实现前仍先巡检出问题清单；清单条目默认全部修复。修法若会删功能或改变决定文档以外的行为，不擅自做，记入 `docs/ux/audit/held-for-final.md`，最终验收时一并交用户裁定。
+3. **不再逐页验收**：每页合并前协调者照常做 code-review、看截图、跑 `run_all.py` 与功能核对。全部页面完成后跑一次全站巡检，再把所有页面开关一起切成默认新版，用户只做一次最终验收。用户中途可随时自行切到新版试用并提意见。
+4. **最终验收后删除旧版**：用户最终验收通过后，协调者直接删除旧页面代码与「界面版本」开关（走 PR 与功能核对；旧代码可从 git 历史找回）。
+5. **全局浮层补一轮**：每日简报、命令面板、首次设置向导排在设置页之后补做一轮，只换新样式，功能与流程不变。
+6. **组件统一**：新版页面一律复用同一套新版组件（按钮、下拉、开关、标签页、弹窗、浮层菜单、时间选择、Toast、折叠区、空状态），不得每页各写一套；见 `docs/ux/ux-rules.md` 的 `UX-02`。
+7. 剩余顺序：组件统一票 → 日历、收件箱、设置（巡检可提前并行）→ 全局浮层 → 全站巡检 → 默认切新版 → 用户最终验收 → 删除旧版。
