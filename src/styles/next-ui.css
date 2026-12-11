@@ -886,3 +886,197 @@ dialog.next-modal-dialog.next-modal-dialog-wide {
   padding: 8px 12px 12px;
   gap: 6px;
 }
+
+/* === 抽屉（NextDrawer）：右侧滑出的原生 <dialog>，手机占满宽度 === */
+dialog.next-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  padding: 0;
+  width: min(560px, 100vw);
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border: 0;
+  border-left: 1px solid var(--next-border-subtle);
+  background-color: var(--next-bg-surface);
+  color: var(--next-text-primary);
+  box-shadow: var(--next-shadow-overlay);
+  overflow: hidden;
+}
+
+dialog[open].next-drawer {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+dialog.next-drawer:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.next-drawer::backdrop {
+  background-color: var(--next-bg-backdrop);
+  overscroll-behavior: contain;
+}
+
+.next-drawer-body {
+  overflow-y: auto;
+  padding: 16px 22px 28px;
+  display: grid;
+  align-content: start;
+  gap: 14px;
+}
+
+@media (max-width: 767px) {
+  dialog.next-drawer {
+    width: 100vw;
+    border-left: 0;
+  }
+
+  .next-drawer-body {
+    padding: 14px 16px 24px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open].next-drawer {
+    animation: next-drawer-in var(--next-dur-normal) var(--next-ease-settle);
+  }
+
+  @keyframes next-drawer-in {
+    from {
+      transform: translateX(32px);
+      opacity: 0;
+    }
+  }
+}
+
+/* === 复选框（NextCheckbox） === */
+.next-check {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  cursor: pointer;
+  color: var(--next-text-primary);
+  font-size: var(--next-text-base);
+  line-height: var(--next-leading-base);
+}
+
+.next-check.is-disabled {
+  cursor: not-allowed;
+  color: var(--next-text-disabled);
+}
+
+.next-check-input {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 20px;
+  height: 20px;
+  margin: 2px 0 0;
+  border: 1.5px solid var(--next-border-control);
+  border-radius: 6px;
+  background-color: var(--next-bg-surface);
+  cursor: inherit;
+  transition:
+    background-color var(--next-dur-fast) var(--next-ease-settle),
+    border-color var(--next-dur-fast) var(--next-ease-settle);
+}
+
+.next-check-input:hover:not(:disabled) {
+  border-color: var(--next-text-primary);
+}
+
+.next-check-input:checked {
+  background-color: var(--next-bg-anchor);
+  border-color: var(--next-bg-anchor);
+}
+
+.next-check-input:checked::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 2px;
+  width: 5px;
+  height: 10px;
+  border: solid var(--next-text-on-anchor);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.next-check-input:disabled {
+  background-color: var(--next-bg-surface-soft);
+  border-color: var(--next-border-subtle);
+}
+
+.next-check-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* === 提示条（NextNotice） === */
+.next-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-subtle);
+  background-color: var(--next-bg-surface-soft);
+  color: var(--next-text-secondary);
+  font-size: var(--next-text-base);
+  line-height: var(--next-leading-base);
+}
+
+.next-notice-text {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+
+.next-notice.is-success {
+  background-color: var(--next-status-done-bg);
+  border-color: transparent;
+  color: var(--next-status-done-text);
+}
+
+.next-notice.is-danger {
+  background-color: var(--next-danger-bg);
+  border-color: transparent;
+  color: var(--next-danger-text);
+}
+
+.next-notice.is-attention {
+  background-color: var(--next-lilac-soft);
+  border-color: transparent;
+  color: var(--next-lilac-text);
+}
+
+/* === 进度条（NextProgress） === */
+.next-progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 8px;
+  border: 0;
+  border-radius: var(--next-radius-pill);
+  background-color: var(--next-bg-fill);
+  overflow: hidden;
+}
+
+.next-progress::-webkit-progress-bar {
+  background-color: var(--next-bg-fill);
+}
+
+.next-progress::-webkit-progress-value {
+  background-color: var(--next-bg-anchor);
+  border-radius: var(--next-radius-pill);
+}
+
+.next-progress::-moz-progress-bar {
+  background-color: var(--next-bg-anchor);
+  border-radius: var(--next-radius-pill);
+}

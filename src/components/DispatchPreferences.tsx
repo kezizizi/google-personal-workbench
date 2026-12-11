@@ -6,13 +6,13 @@ import { Badge, Button, Select, Switch, Textarea } from "@/components/ui";
 import { Field, Notice, useAction } from "./shared";
 import { assistantOptions } from "./SetupControls";
 
-const kindNames: Record<PreferenceScope["kind"], string> = {
+export const kindNames: Record<PreferenceScope["kind"], string> = {
   global: "全局",
   category: "分类",
   task_type: "任务类型",
   agent: "执行助手",
 };
-const taskTypeOptions = ["工程实现", "文案与统筹", "检索与取证", "整理与批处理", "审校与第二意见"];
+export const taskTypeOptions = ["工程实现", "文案与统筹", "检索与取证", "整理与批处理", "审校与第二意见"];
 
 export const scopeLabel = (scope: PreferenceScope) => kindNames[scope.kind] + (scope.value ? `·${scope.value}` : "");
 

@@ -1,0 +1,363 @@
+/* ==========================================================================
+ * 个人工作台 · 新版收件箱样式（作用域 .ui-inbox-next / .ui-inbox-next-actions）
+ * 依据：docs/ux/pages/inbox.md、DESIGN.md v1.2。共享控件样式只在 next-ui.css，这里只写布局与页面专属修饰。
+ * ========================================================================== */
+
+.ui-inbox-next {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 16px;
+  padding-bottom: calc(var(--next-tabbar-height) + 24px);
+}
+
+@media (min-width: 768px) {
+  .ui-inbox-next {
+    padding-bottom: 16px;
+  }
+}
+
+.ui-inbox-next-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.next-inbox-inline-import {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* === 标签页、类型筛选 === */
+.next-inbox-toolbar {
+  display: grid;
+  gap: 12px;
+}
+
+.next-inbox-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.next-inbox-pill {
+  border-color: var(--next-border-subtle);
+  background-color: var(--next-bg-surface);
+  color: var(--next-text-secondary);
+}
+
+.next-inbox-pill[aria-pressed="true"] {
+  background-color: var(--next-bg-selected);
+  border-color: var(--next-border-selected-bar);
+  color: var(--next-text-primary);
+}
+
+/* === 批量操作栏：选中后出现并吸顶 === */
+.next-inbox-bulk {
+  position: sticky;
+  top: var(--next-inbox-sticky-top, 76px);
+  z-index: 5;
+  display: grid;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: var(--next-radius-lg);
+  border: 1px solid var(--next-border-panel);
+  background-color: var(--next-bg-surface);
+  box-shadow: var(--next-shadow-raised);
+}
+
+.next-inbox-bulkrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+/* === 队列与条目 === */
+.next-inbox-queue {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.next-inbox-item {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px 20px;
+  border-radius: var(--next-radius-lg);
+  border: 1px solid var(--next-border-subtle);
+  background-color: var(--next-bg-surface);
+  box-shadow: var(--next-shadow-card);
+}
+
+.next-inbox-item.is-verification {
+  border-color: var(--next-lilac-dot);
+}
+
+.next-inbox-stack {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.next-inbox-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.next-inbox-item-title {
+  min-width: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+  color: var(--next-text-primary);
+}
+
+.next-inbox-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.next-inbox-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: var(--next-radius-pill);
+  background-color: var(--next-bg-fill);
+  color: var(--next-text-secondary);
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  font-weight: 700;
+}
+
+.next-inbox-tag.is-success {
+  background-color: var(--next-status-done-bg);
+  color: var(--next-status-done-text);
+}
+
+.next-inbox-tag.is-muted {
+  background-color: var(--next-status-archived-bg);
+  color: var(--next-status-archived-text);
+}
+
+.next-inbox-meta {
+  min-width: 0;
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  color: var(--next-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.next-inbox-meta a {
+  color: var(--next-text-link);
+  text-decoration: underline;
+}
+
+.next-inbox-body {
+  min-width: 0;
+  color: var(--next-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.next-inbox-quote {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--next-border-panel);
+  color: var(--next-text-secondary);
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.next-inbox-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.next-inbox-scroll {
+  max-height: 240px;
+  overflow: auto;
+}
+
+.next-inbox-changes {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 14px;
+  list-style: none;
+  border-radius: var(--next-radius-md);
+  background-color: var(--next-bg-surface-soft);
+  overflow-wrap: anywhere;
+}
+
+.next-inbox-cardline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.next-inbox-landing,
+.next-inbox-edit {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 0;
+  border-radius: var(--next-radius-md);
+  background-color: var(--next-bg-surface-soft);
+}
+
+@media (min-width: 640px) {
+  .next-inbox-landing,
+  .next-inbox-edit {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.next-inbox-wide {
+  grid-column: 1 / -1;
+}
+
+.next-inbox-datetime {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+}
+
+.next-inbox-datetime > * {
+  min-width: 0;
+}
+
+.next-inbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.next-inbox-actions.is-end {
+  justify-content: flex-end;
+}
+
+.next-inbox-reason-input {
+  width: 200px;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 4px 12px;
+  font-size: var(--next-text-xs);
+}
+
+.next-inbox-error-text {
+  color: var(--next-danger-text);
+  font-size: var(--next-text-xs);
+}
+
+.next-inbox-prompt {
+  padding: 8px 12px;
+  border-radius: var(--next-radius-md);
+  background-color: var(--next-bg-surface-soft);
+  font-size: var(--next-text-xs);
+}
+
+.next-inbox-prompt summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.next-inbox-prompt pre {
+  max-height: 256px;
+  margin-top: 8px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.next-inbox-review {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.next-inbox-backfill {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  border-radius: var(--next-radius-lg);
+  border: 1px solid var(--next-border-panel);
+  background-color: var(--next-bg-surface);
+}
+
+/* === 导入抽屉 === */
+.next-inbox-import {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.next-inbox-statusline {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--next-radius-lg);
+  background-color: var(--next-bg-surface-soft);
+}
+
+.next-inbox-running {
+  display: grid;
+  gap: 8px;
+}
+
+.next-inbox-subtitle {
+  font-family: var(--next-font-display);
+  font-size: var(--next-text-md);
+  line-height: var(--next-leading-md);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--next-text-primary);
+}
+
+.next-inbox-preview {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--next-radius-lg);
+  border: 1px solid var(--next-border-panel);
+  background-color: var(--next-bg-surface);
+}
+
+.next-inbox-log {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--next-radius-md);
+  background-color: var(--next-bg-surface-soft);
+  min-width: 0;
+}
+
+.next-inbox-archive-detail {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.next-inbox-path {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}

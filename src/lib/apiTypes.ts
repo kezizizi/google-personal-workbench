@@ -151,7 +151,7 @@ export type Progress = { completed: number; total: number; failed: number; unit:
 export type Stage = { stage: string; state: string; error_detail?: string; skip_reason?: string; progress?: Progress };
 
 export type Run = { run_id: string; state: string; stage: string; stages: Stage[]; elapsed_seconds: number; error?: string;
-  progress?: Progress; last_progress_at?: string; outcomes?: { messages: number; watermark_before: string | null; watermark_after: string | null; } };
+  progress?: Progress; last_progress_at?: string; started_at?: string; finished_at?: string; error_detail?: string; outcomes?: { messages: number; watermark_before: string | null; watermark_after: string | null; } };
 
 export type Runs = { active_runs: Run[]; recent_runs: Run[]; watermark?: { end: string | null; source: "file" | "legacy_archive" | "unset"; undo_run_id?: string } };
 

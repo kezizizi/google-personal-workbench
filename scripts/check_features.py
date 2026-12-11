@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_PAGES = ("BOARD", "CARD", "DISPATCH", "CAL")
+DEFAULT_PAGES = ("BOARD", "CARD", "DISPATCH", "CAL", "INBOX")
 FEATURE_RE = re.compile(r"^- \*\*([A-Z]+-\d+\.\d+)\b", re.MULTILINE)
 ID_RE = re.compile(r"\b([A-Z]+-\d+\.\d+)\b")
 BUNDLE_MARKER_RE = re.compile(r"""["'`]data-feature["'`]\s*:\s*["'`]([^"'`]+)["'`]""")
