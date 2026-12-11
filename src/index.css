@@ -1,5 +1,6 @@
 ﻿@import "./styles/next-tokens.css";
 @import "./styles/next-board.css";
+@import "./styles/next-dispatch.css";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;

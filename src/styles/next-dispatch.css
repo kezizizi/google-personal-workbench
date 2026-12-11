@@ -1,0 +1,696 @@
+/* ==========================================================================
+ * 个人工作台 · 新版派单工作台样式（严格作用域隔离于 .ui-dispatch-next）
+ * 权威视觉依据：DESIGN.md v1.2 & docs/ux/pages/dispatch.md
+ * ========================================================================== */
+
+.ui-dispatch-next :is(button, a, input, textarea, select, summary, [tabindex]) {
+  scroll-margin-top: 80px;
+}
+
+.ui-dispatch-next {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 20px;
+  padding-bottom: calc(var(--next-tabbar-height, 64px) + 24px);
+  color: var(--next-text-primary, rgb(var(--c-ink)));
+  font-family: var(--next-font-sans, var(--font-ui));
+  font-synthesis: none;
+}
+
+@media (min-width: 768px) {
+  .ui-dispatch-next {
+    padding-bottom: 16px;
+  }
+}
+
+.next-dispatch-layout {
+  display: grid;
+  min-width: 0;
+  align-items: start;
+  gap: 20px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 1024px) {
+  .next-dispatch-layout {
+    grid-template-columns: minmax(260px, 310px) minmax(0, 1fr);
+  }
+}
+
+/* === 按钮体系（复用 next-board 规范；每独立任务区最多一个深松绿主按钮） === */
+.ui-dispatch-next .next-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: var(--next-radius-pill, 9999px);
+  border: 1px solid transparent;
+  font-family: var(--next-font-sans, var(--font-ui));
+  font-size: var(--next-text-base, 0.9375rem);
+  line-height: 1;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--next-dur-fast, 160ms) var(--next-ease-settle, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color var(--next-dur-fast, 160ms) var(--next-ease-settle, cubic-bezier(0.22, 1, 0.36, 1)),
+    color var(--next-dur-fast, 160ms) var(--next-ease-settle, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.ui-dispatch-next .next-btn-sm {
+  min-height: 34px;
+  padding: 0 12px;
+  font-size: var(--next-text-xs, 0.8125rem);
+}
+
+.ui-dispatch-next .next-btn-primary {
+  background-color: var(--next-bg-anchor, rgb(var(--c-primary)));
+  color: var(--next-text-on-anchor, rgb(var(--c-on-primary)));
+}
+
+.ui-dispatch-next .next-btn-primary:hover:not(:disabled) {
+  background-color: var(--next-bg-anchor-hover, rgb(var(--c-primary-active)));
+}
+
+.ui-dispatch-next .next-btn-primary:active:not(:disabled) {
+  background-color: var(--next-bg-anchor-active, rgb(var(--c-primary-active)));
+}
+
+.ui-dispatch-next .next-btn-secondary {
+  background-color: var(--next-bg-surface, rgb(var(--c-surface)));
+  color: var(--next-text-primary, rgb(var(--c-ink)));
+  border-color: var(--next-border-subtle, rgb(var(--c-hairline)));
+}
+
+.ui-dispatch-next .next-btn-secondary:hover:not(:disabled) {
+  background-color: var(--next-bg-fill, rgb(var(--c-fill)));
+  border-color: var(--next-border-control, rgb(var(--c-input-border)));
+}
+
+.ui-dispatch-next .next-btn:disabled {
+  cursor: not-allowed;
+  background-color: var(--next-bg-surface-soft, rgb(var(--c-fill)));
+  color: var(--next-text-disabled, rgb(var(--c-ink-faint)));
+  border-color: var(--next-border-subtle, rgb(var(--c-hairline)));
+}
+
+.ui-dispatch-next :is(button, a, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 2.5px solid var(--next-border-focus, rgb(var(--c-primary)));
+  outline-offset: 2px;
+}
+
+/* === 左侧：已派单工作区列表 === */
+.next-dispatch-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--next-radius-lg, 18px);
+  border: 1px solid var(--next-border-panel, var(--next-border-subtle, rgb(var(--c-hairline))));
+  background-color: var(--next-bg-surface, rgb(var(--c-surface)));
+  box-shadow: var(--next-shadow-card, none);
+  overflow: hidden;
+}
+
+@media (min-width: 1024px) {
+  .next-dispatch-sidebar {
+    min-height: 28rem;
+    max-height: calc(100dvh - 140px);
+  }
+}
+
+.next-dispatch-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--next-border-subtle, rgb(var(--c-hairline)));
+}
+
+.next-dispatch-pane-title {
+  margin: 0;
+  font-family: var(--next-font-display, var(--font-ui));
+  font-size: var(--next-text-md, 1.0625rem);
+  line-height: var(--next-leading-md, 1.45);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--next-text-primary, rgb(var(--c-ink)));
+}
+
+.next-dispatch-workspace-list {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px;
+  overflow-y: auto;
+  max-height: 20rem;
+}
+
+@media (min-width: 1024px) {
+  .next-dispatch-workspace-list {
+    max-height: none;
+    flex: 1 1 auto;
+  }
+}
+
+.next-dispatch-workspace-item {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.next-dispatch-ws-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.next-dispatch-ws-trigger {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--next-radius-md, 12px);
+  background-color: transparent;
+  color: var(--next-text-primary, rgb(var(--c-ink)));
+  font-family: var(--next-font-sans, var(--font-ui));
+  font-size: var(--next-text-base, 0.9375rem);
+  line-height: var(--next-leading-base, 1.6);
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--next-dur-fast, 160ms) var(--next-ease-settle, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.next-dispatch-ws-trigger:hover {
+  background-color: var(--next-bg-fill, rgb(var(--c-fill)));
+}
+
+.next-dispatch-ws-trigger.is-selected {
+  background-color: var(--next-bg-selected, rgb(var(--c-fill)));
+  box-shadow: inset 3px 0 0 var(--next-border-selected-bar, rgb(var(--c-ink)));
+  font-weight: 700;
+}
+
+.next-dispatch-ws-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.next-dispatch-ws-status {
+  flex-shrink: 0;
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  font-weight: 400;
+  color: var(--next-text-muted, rgb(var(--c-ink-muted)));
+}
+
+.next-dispatch-archive-action {
+  padding-left: 26px;
+}
+
+.next-dispatch-runs {
+  display: grid;
+  gap: 4px;
+  margin-left: 14px;
+  padding-left: 10px;
+  border-left: 1px solid var(--next-border-subtle, rgb(var(--c-hairline)));
+}
+
+.next-dispatch-run-btn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--next-radius-md, 12px);
+  background-color: transparent;
+  color: var(--next-text-primary, rgb(var(--c-ink)));
+  font-family: var(--next-font-sans, var(--font-ui));
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--next-dur-fast, 160ms) var(--next-ease-settle, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.next-dispatch-run-btn.is-assignment {
+  margin-left: 10px;
+  width: calc(100% - 10px);
+}
+
+.next-dispatch-run-btn:hover {
+  background-color: var(--next-bg-fill, rgb(var(--c-fill)));
+}
+
+.next-dispatch-run-btn.is-selected {
+  background-color: var(--next-bg-selected, rgb(var(--c-fill)));
+  box-shadow: inset 3px 0 0 var(--next-border-selected-bar, rgb(var(--c-ink)));
+}
+
+.next-dispatch-run-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 700;
+}
+
+.next-dispatch-run-role {
+  font-weight: 400;
+  color: var(--next-text-secondary, rgb(var(--c-ink-secondary)));
+}
+
+.next-dispatch-run-btn.is-selected .next-dispatch-run-role {
+  color: var(--next-text-primary, rgb(var(--c-ink)));
+}
+
+.next-dispatch-empty-list {
+  margin: 0;
+  padding: 12px 10px;
+  font-size: var(--next-text-base, 0.9375rem);
+  color: var(--next-text-muted, rgb(var(--c-ink-muted)));
+}
+
+.next-dispatch-sidebar-footer {
+  margin-top: auto;
+  padding: 10px 12px;
+  border-top: 1px solid var(--next-border-subtle, rgb(var(--c-hairline)));
+  background-color: var(--next-bg-surface-soft, rgb(var(--c-canvas)));
+}
+
+/* === 助手头像与运行状态胶囊 === */
+.next-dispatch-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--next-radius-pill, 9999px);
+  border: 1px solid var(--next-border-control, rgb(var(--c-input-border)));
+  background-color: var(--next-bg-surface, rgb(var(--c-surface)));
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.next-dispatch-avatar img {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+}
+
+.next-dispatch-avatar img.is-boosted {
+  width: 18px;
+  height: 18px;
+}
+
+.next-run-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--next-radius-pill, 9999px);
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.next-run-pill.is-running {
+  background-color: var(--next-status-in-progress-bg, rgb(var(--c-success-soft)));
+  color: var(--next-status-in-progress-text, rgb(var(--c-success)));
+}
+
+.next-run-pill.is-done {
+  background-color: var(--next-status-done-bg, rgb(var(--c-success-soft)));
+  color: var(--next-status-done-text, rgb(var(--c-success)));
+}
+
+.next-run-pill.is-failed {
+  background-color: var(--next-status-blocked-bg, rgb(var(--c-danger-soft)));
+  color: var(--next-status-blocked-text, rgb(var(--c-danger)));
+}
+
+.next-run-pill.is-interrupted {
+  background-color: var(--next-status-overdue-bg, rgb(var(--c-danger-soft)));
+  color: var(--next-status-overdue-text, rgb(var(--c-danger)));
+}
+
+.next-run-pill.is-queued {
+  background-color: var(--next-status-pending-bg, rgb(var(--c-attention-soft)));
+  color: var(--next-status-pending-text, rgb(var(--c-attention)));
+}
+
+.next-dispatch-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--next-radius-pill, 9999px);
+  background-color: var(--next-bg-fill, rgb(var(--c-fill)));
+  color: var(--next-text-secondary, rgb(var(--c-ink-secondary)));
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  font-weight: 400;
+}
+
+/* === 右侧：空状态 === */
+.next-dispatch-empty-state {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding: 28px 24px;
+  border-radius: var(--next-radius-lg, 18px);
+  border: 1px solid var(--next-border-panel, var(--next-border-subtle, rgb(var(--c-hairline))));
+  background-color: var(--next-bg-surface, rgb(var(--c-surface)));
+  box-shadow: var(--next-shadow-card, none);
+}
+
+.next-dispatch-empty-title {
+  margin: 0;
+  font-family: var(--next-font-display, var(--font-ui));
+  font-size: var(--next-text-h2, 1.375rem);
+  line-height: var(--next-leading-h2, 1.3);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--next-text-primary, rgb(var(--c-ink)));
+}
+
+.next-dispatch-empty-desc {
+  margin: 0;
+  max-width: 56ch;
+  font-size: var(--next-text-base, 0.9375rem);
+  line-height: var(--next-leading-base, 1.6);
+  color: var(--next-text-secondary, rgb(var(--c-ink-secondary)));
+}
+
+/* === 右侧：运行时间线面板 === */
+.next-dispatch-timeline-panel {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: var(--next-radius-lg, 18px);
+  border: 1px solid var(--next-border-panel, var(--next-border-subtle, rgb(var(--c-hairline))));
+  background-color: var(--next-bg-surface, rgb(var(--c-surface)));
+  box-shadow: var(--next-shadow-card, none);
+}
+
+.next-dispatch-timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--next-border-subtle, rgb(var(--c-hairline)));
+}
+
+.next-dispatch-timeline-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.next-dispatch-run-title {
+  margin: 0;
+  font-family: var(--next-font-display, var(--font-ui));
+  font-size: var(--next-text-md, 1.0625rem);
+  line-height: var(--next-leading-md, 1.45);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--next-text-primary, rgb(var(--c-ink)));
+}
+
+.next-dispatch-timeline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.next-dispatch-assignment-banner {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--next-radius-md, 12px);
+  background-color: var(--next-bg-surface-soft, rgb(var(--c-canvas)));
+  border: 1px solid var(--next-border-subtle, rgb(var(--c-hairline)));
+}
+
+.next-dispatch-assignment-label {
+  margin: 0;
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  font-weight: 700;
+  color: var(--next-text-secondary, rgb(var(--c-ink-secondary)));
+}
+
+.next-dispatch-details {
+  border-radius: var(--next-radius-md, 12px);
+  background-color: var(--next-bg-surface-soft, rgb(var(--c-canvas)));
+  border: 1px solid var(--next-border-subtle, rgb(var(--c-hairline)));
+  padding: 8px 12px;
+}
+
+.next-dispatch-details-summary {
+  cursor: pointer;
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  font-weight: 700;
+  color: var(--next-text-secondary, rgb(var(--c-ink-secondary)));
+}
+
+.next-dispatch-details-grid {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--next-border-subtle, rgb(var(--c-hairline)));
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  font-variant-numeric: tabular-nums;
+}
+
+.next-dispatch-details-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.next-dispatch-details-key {
+  color: var(--next-text-muted, rgb(var(--c-ink-muted)));
+  flex-shrink: 0;
+}
+
+.next-dispatch-details-val {
+  min-width: 0;
+  word-break: break-all;
+  color: var(--next-text-primary, rgb(var(--c-ink)));
+}
+
+/* === 事件时间线列表 === */
+.next-dispatch-events {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 28rem;
+  overflow-y: auto;
+}
+
+.next-dispatch-event-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px 6px;
+  border-bottom: 1px solid var(--next-border-subtle, rgb(var(--c-hairline)));
+  font-size: var(--next-text-base, 0.9375rem);
+  line-height: var(--next-leading-base, 1.6);
+}
+
+.next-dispatch-event-row:last-of-type {
+  border-bottom: 0;
+}
+
+.next-dispatch-event-row.is-question {
+  margin: 4px 0;
+  padding: 12px;
+  border-radius: var(--next-radius-md, 12px);
+  border-bottom: 0;
+  background-color: var(--next-lilac-soft, rgb(var(--c-attention-soft)));
+  color: var(--next-lilac-text, rgb(var(--c-attention)));
+}
+
+.next-dispatch-event-icon {
+  margin-top: 3px;
+  color: var(--next-text-muted, rgb(var(--c-ink-muted)));
+}
+
+.next-dispatch-event-icon.is-success {
+  color: var(--next-status-done-icon, rgb(var(--c-success-dot)));
+}
+
+.next-dispatch-event-icon.is-danger {
+  color: var(--next-danger-solid, rgb(var(--c-danger-dot)));
+}
+
+.next-dispatch-event-icon.is-attention {
+  color: var(--next-status-overdue-icon, rgb(var(--c-danger-dot)));
+}
+
+.next-dispatch-event-icon.is-question {
+  color: var(--next-lilac-dot, rgb(var(--c-attention-dot)));
+}
+
+.next-dispatch-event-label {
+  display: block;
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  font-weight: 700;
+  color: var(--next-text-secondary, rgb(var(--c-ink-secondary)));
+}
+
+.next-dispatch-event-text {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.next-dispatch-event-code {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--next-font-sans, var(--font-ui));
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  font-variant-numeric: tabular-nums;
+  color: var(--next-text-secondary, rgb(var(--c-ink-secondary)));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.next-dispatch-event-pre {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--next-radius-sm, 8px);
+  background-color: var(--next-bg-surface-soft, rgb(var(--c-canvas)));
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+}
+
+.next-dispatch-event-details {
+  margin-top: 4px;
+}
+
+.next-dispatch-event-summary {
+  cursor: pointer;
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  font-weight: 700;
+  color: var(--next-text-link, rgb(var(--c-primary)));
+}
+
+.next-dispatch-event-action {
+  margin-top: 8px;
+}
+
+/* === 底部：追加消息输入区 === */
+.next-dispatch-composer {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--next-border-subtle, rgb(var(--c-hairline)));
+}
+
+.next-dispatch-awaiting {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--next-radius-md, 12px);
+  background-color: var(--next-lilac-soft, rgb(var(--c-attention-soft)));
+  color: var(--next-lilac-text, rgb(var(--c-attention)));
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  font-weight: 700;
+}
+
+.next-dispatch-pending-note {
+  margin: 0;
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  color: var(--next-text-muted, rgb(var(--c-ink-muted)));
+}
+
+.next-dispatch-textarea {
+  width: 100%;
+  min-height: 68px;
+  padding: 10px 12px;
+  border-radius: var(--next-radius-md, 12px);
+  border: 1px solid var(--next-border-control, rgb(var(--c-input-border)));
+  background-color: var(--next-bg-surface, rgb(var(--c-surface)));
+  color: var(--next-text-primary, rgb(var(--c-ink)));
+  font-family: var(--next-font-sans, var(--font-ui));
+  font-size: var(--next-text-base, 0.9375rem);
+  line-height: var(--next-leading-base, 1.6);
+  resize: vertical;
+}
+
+@supports (field-sizing: content) {
+  .next-dispatch-textarea {
+    field-sizing: content;
+    max-height: 12rem;
+  }
+}
+
+.next-dispatch-textarea::placeholder {
+  color: var(--next-text-placeholder, rgb(var(--c-ink-faint)));
+}
+
+.next-dispatch-composer-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.next-dispatch-disabled-reason {
+  font-size: var(--next-text-xs, 0.8125rem);
+  line-height: var(--next-leading-xs, 1.45);
+  color: var(--next-text-muted, rgb(var(--c-ink-muted)));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-dispatch-next .next-btn,
+  .next-dispatch-ws-trigger,
+  .next-dispatch-run-btn {
+    transition: none;
+  }
+}

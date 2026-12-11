@@ -29,6 +29,7 @@ import { ImportPanel } from "@/components/ImportPanel";
 import { SettingsPanel } from "@/components/SettingsPanels";
 import "@/components/NextShell";
 import "@/components/NextBoard";
+import "@/components/NextDispatchDesk";
 import { Button, Input, Select, Tooltip, useToast } from "@/components/ui";
 import { Notice } from "@/components/shared";
 
