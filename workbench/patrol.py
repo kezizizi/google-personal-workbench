@@ -15,6 +15,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -206,23 +207,40 @@ def _verify_live_health(base_url: str) -> Dict[str, Any]:
     return payload
 
 
+def _action_locator(page: Any, act: Dict[str, Any]) -> Any:
+    target_name = act.get("name", "")
+    if act.get("regex"):
+        target_name = re.compile(str(target_name))
+    if act.get("selector"):
+        loc = page.locator(act["selector"])
+    elif act.get("role"):
+        loc = page.get_by_role(act["role"], name=target_name, exact=bool(act.get("exact", False)))
+    else:
+        loc = page.get_by_text(target_name, exact=bool(act.get("exact", False)))
+    if act.get("first"):
+        loc = loc.first
+    return loc
+
+
 def _perform_actions(page: Any, actions: List[Dict[str, Any]]) -> None:
     for act in actions:
         kind = act.get("type")
         if kind == "click":
-            if act.get("selector"):
-                loc = page.locator(act["selector"])
-            elif act.get("role"):
-                loc = page.get_by_role(act["role"], name=act["name"], exact=bool(act.get("exact", False)))
-            else:
-                loc = page.get_by_text(act["name"], exact=bool(act.get("exact", False)))
-            if act.get("first"):
-                loc = loc.first
+            _action_locator(page, act).click(timeout=5000)
+        elif kind == "check":
+            _action_locator(page, act).check(timeout=5000)
+        elif kind == "fill":
+            _action_locator(page, act).fill(str(act.get("value", "")), timeout=5000)
+        elif kind == "type":
+            loc = _action_locator(page, act)
             loc.click(timeout=5000)
+            loc.press_sequentially(str(act.get("text", "")), delay=25)
         elif kind == "press":
             page.keyboard.press(act["key"])
         elif kind == "select_index":
             page.locator(act["selector"]).first.select_option(index=int(act.get("index", 1)))
+        elif kind == "select_value":
+            _action_locator(page, act).select_option(value=str(act.get("value", "")))
         elif kind == "wait":
             page.wait_for_timeout(int(act.get("ms", 200)))
         else:
@@ -482,14 +500,17 @@ def run_patrol(
         states_results: List[Dict[str, Any]] = []
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            context = browser.new_context(bypass_csp=True)
             try:
                 for state in states:
                     vp_results = {}
                     for vp_name, vp_size in VIEWPORTS.items():
-                        vp_results[vp_name] = _patrol_state_viewport(
-                            context, resolved_url, state, vp_name, vp_size, out_dir
-                        )
+                        context = browser.new_context(bypass_csp=True)
+                        try:
+                            vp_results[vp_name] = _patrol_state_viewport(
+                                context, resolved_url, state, vp_name, vp_size, out_dir
+                            )
+                        finally:
+                            context.close()
                     states_results.append({
                         "id": state["id"],
                         "page": state["page"],
@@ -498,7 +519,6 @@ def run_patrol(
                         "viewports": vp_results,
                     })
             finally:
-                context.close()
                 browser.close()
 
         _write_reports(out_dir, resolved_url, states_results)

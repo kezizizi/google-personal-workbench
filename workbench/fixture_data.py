@@ -30,6 +30,7 @@ def _seed_configs(data_dir: Path, today: dt.date) -> None:
         "brief_time": "08:30",
         "onboarding_done": True,
         "model_source": "api",
+        "tools": ["Codex", "Claude", "Antigravity"],
     }
     wechat_cfg = {
         "enabled": False,
@@ -50,6 +51,13 @@ def _seed_configs(data_dir: Path, today: dt.date) -> None:
     }
     tools_cfg = {"terminal": "", "agent_cli": {}, "skills_dir": "", "workspace_root": ""}
     atomic_write_json(data_dir / "config" / "workbench.json", workbench_cfg)
+    atomic_write_json(data_dir / "config" / "onboarding.json", {
+        "completed": True,
+        "owner_name": "林知行",
+        "tools": ["Codex", "Claude", "Antigravity"],
+        "brief_mode": "daily",
+        "brief_time": "08:30",
+    })
     atomic_write_json(data_dir / "config" / "wechat.json", wechat_cfg)
     atomic_write_json(data_dir / "config" / "tools.json", tools_cfg)
     atomic_write_text(data_dir / "config" / "memory.md", "")
@@ -236,8 +244,8 @@ def _seed_store(data_dir: Path, today: dt.date, attachment: Path) -> Dict[str, A
             "completion_criteria": "每周完成至少三次 30 分钟以上有氧运动。",
         }, actor)
 
-        # Done card (no dispatch history)
-        store.create_card({
+        # Done card (with archived run for DispatchDesk archive view)
+        card_done, _ = store.create_card({
             "name": "完成月度账单归档",
             "category": cat_ids["work"],
             "status": "done",
@@ -350,6 +358,8 @@ def _seed_store(data_dir: Path, today: dt.date, attachment: Path) -> Dict[str, A
         dispatch_id_1 = "disp-fixture-001"
         dispatch_id_2 = "disp-fixture-002"
         run_id_1 = "run-fixture-001"
+        run_id_assign_1 = "run-fixture-assign-001"
+        run_id_archived = "run-fixture-archived-001"
 
         store.record_dispatch_event(
             card_focus["id"], dispatch_id_1, "dispatched", actor,
@@ -357,7 +367,7 @@ def _seed_store(data_dir: Path, today: dt.date, attachment: Path) -> Dict[str, A
         )
         store.record_dispatch_event(
             card_blocked["id"], dispatch_id_2, "dispatched", actor,
-            extra={"agent": "Claude Code", "summary": "排查接口契约测试阻塞"},
+            extra={"agent": "Claude", "summary": "排查接口契约测试阻塞"},
         )
 
         store.save_run({
@@ -367,45 +377,159 @@ def _seed_store(data_dir: Path, today: dt.date, attachment: Path) -> Dict[str, A
             "card_name": card_focus["name"],
             "agent": "Codex",
             "role": "lead",
+            "team": ["Codex", "Claude"],
             "state": "done",
+            "plan_mode": True,
+            "isolated": True,
+            "workspace_dir": "/synthetic-workspace/roadmap-demo",
+            "native_session_id": "sess-fixture-001",
+            "turn_index": 1,
             "created_at": f"{day0}T10:00:00+08:00",
             "updated_at": f"{day0}T10:12:00+08:00",
             "finished_at": f"{day0}T10:12:00+08:00",
             "summary": "已完成路线图初稿对比表，等待评审会确认。",
         })
         store.append_agent_event(run_id_1, {
-            "type": "status",
-            "agent": "Codex",
-            "text": "正在读取季度路线图背景与完成标准",
+            "kind": "user_message",
+            "prompt": True,
+            "text": "任务目标：梳理季度路线图对比表与风险说明。\n完成标准：输出各模块排期对比与阻塞项清单。",
         })
         store.append_agent_event(run_id_1, {
-            "type": "result",
+            "kind": "thinking",
+            "text": "先读取行动卡背景与已有步骤，再拆分模块风险核对任务给协作助手。",
+        })
+        store.append_agent_event(run_id_1, {
+            "kind": "assignment_started",
+            "agent": "Claude",
+            "run_id": run_id_assign_1,
+            "instruction": "核对人机交互与工作台模块的风险清单，补充缓解措施。",
+            "step_ids": [s2["id"]],
+        })
+        store.append_agent_event(run_id_1, {
+            "kind": "tool_call",
+            "tool": "read_card",
+            "summary": "读取季度产品路线图卡片上下文",
+        })
+        store.append_agent_event(run_id_1, {
+            "kind": "file_change",
+            "action": "edit",
+            "paths": ["docs/roadmap-comparison.md"],
+        })
+        store.append_agent_event(run_id_1, {
+            "kind": "test",
+            "ok": True,
+            "command": "py -3.15 workbench/tests/smoke_test.py",
+            "text": "SMOKE_TEST_ALL_PASSED (12 checks)",
+        })
+        store.append_agent_event(run_id_1, {
+            "kind": "assignment_ended",
+            "agent": "Claude",
+            "run_id": run_id_assign_1,
+            "state": "done",
+            "text": "已补充 3 项模块风险与缓解措施。",
+        })
+        store.append_agent_event(run_id_1, {
+            "kind": "message",
+            "text": "已整合各模块排期对比表与风险缓解方案，请评审。",
+        })
+        store.append_agent_event(run_id_1, {
+            "kind": "turn_ended",
+            "ok": True,
+            "text": "本轮已完成路线图对比表与风险说明。",
+        })
+
+        store.save_run({
+            "id": run_id_assign_1,
+            "dispatch_id": dispatch_id_1,
+            "card_id": card_focus["id"],
+            "card_name": card_focus["name"],
+            "agent": "Claude",
+            "role": "assignment",
+            "parent_run_id": run_id_1,
+            "instruction": "核对人机交互与工作台模块的风险清单，补充缓解措施。",
+            "state": "done",
+            "workspace_dir": "/synthetic-workspace/roadmap-demo",
+            "native_session_id": "sess-fixture-assign-001",
+            "turn_index": 1,
+            "created_at": f"{day0}T10:03:00+08:00",
+            "updated_at": f"{day0}T10:09:00+08:00",
+            "finished_at": f"{day0}T10:09:00+08:00",
+            "summary": "已补充 3 项模块风险与缓解措施。",
+        })
+        store.append_agent_event(run_id_assign_1, {
+            "kind": "user_message",
+            "prompt": True,
+            "text": "核对人机交互与工作台模块的风险清单，补充缓解措施。",
+        })
+        store.append_agent_event(run_id_assign_1, {
+            "kind": "thinking",
+            "text": "检查前端重构与接口契约测试之间的依赖风险。",
+        })
+        store.append_agent_event(run_id_assign_1, {
+            "kind": "message",
+            "text": "已梳理出 3 项关键风险及对应缓解措施。",
+        })
+        store.append_agent_event(run_id_assign_1, {
+            "kind": "turn_ended",
+            "ok": True,
+            "text": "分工任务已完成。",
+        })
+
+        store.save_run({
+            "id": run_id_archived,
+            "dispatch_id": "disp-fixture-archived-001",
+            "card_id": card_done["id"],
+            "card_name": card_done["name"],
             "agent": "Codex",
-            "text": "已生成路线图结构化对比表并回写待核验进展。",
+            "role": "single",
+            "state": "done",
+            "workspace_dir": "/synthetic-workspace/monthly-bill",
+            "native_session_id": "sess-fixture-archived-001",
+            "turn_index": 1,
+            "created_at": f"{day_prev}T14:00:00+08:00",
+            "updated_at": f"{day_prev}T14:10:00+08:00",
+            "finished_at": f"{day_prev}T14:10:00+08:00",
+            "summary": "已完成上月报销凭证归档与台账核对。",
+        })
+        store.append_agent_event(run_id_archived, {
+            "kind": "user_message",
+            "prompt": True,
+            "text": "任务目标：归档凭证并更新台账。\n完成标准：台账核对无误。",
+        })
+        store.append_agent_event(run_id_archived, {
+            "kind": "turn_ended",
+            "ok": True,
+            "text": "月度账单已归档，台账核对无误。",
         })
 
         dispatch_logs = [
             {
                 "id": dispatch_id_1,
+                "timestamp": f"{day0}T10:00:00+08:00",
                 "project_id": card_focus["id"],
                 "project_name": card_focus["name"],
-                "agent": "Codex",
-                "channel": "builtin",
-                "status": "done",
-                "created_at": f"{day0}T10:00:00+08:00",
-                "finished_at": f"{day0}T10:12:00+08:00",
-                "summary": "梳理季度路线图对比表",
+                "channel": "local_cli",
+                "agents": ["Codex", "Claude"],
+                "lead_agent": "Codex",
+                "recommended_agents": ["Codex", "Claude"],
+                "user_edited": True,
+                "generated_prompt": "任务目标：梳理季度路线图对比表与风险说明。\n完成标准：输出各模块排期对比与阻塞项清单。",
+                "final_prompt": "任务目标：梳理季度路线图对比表与风险说明，并补充评审会结论。\n完成标准：输出各模块排期对比与阻塞项清单，附风险缓解建议。",
+                "outcome": {"state": "done", "last_summary": "已完成路线图对比表与风险说明，待评审会确认。"},
             },
             {
                 "id": dispatch_id_2,
+                "timestamp": f"{day_prev}T16:20:00+08:00",
                 "project_id": card_blocked["id"],
                 "project_name": card_blocked["name"],
-                "agent": "Claude Code",
-                "channel": "builtin",
-                "status": "failed",
-                "created_at": f"{day_prev}T16:20:00+08:00",
-                "finished_at": f"{day_prev}T16:35:00+08:00",
-                "summary": "等待上游测试夹具字段说明",
+                "channel": "local_cli",
+                "agents": ["Claude"],
+                "lead_agent": "Claude",
+                "recommended_agents": ["Claude"],
+                "user_edited": False,
+                "generated_prompt": "任务目标：排查接口契约测试阻塞。\n完成标准：定位测试夹具差异并给出修复建议。",
+                "final_prompt": "任务目标：排查接口契约测试阻塞。\n完成标准：定位测试夹具差异并给出修复建议。",
+                "outcome": {"state": "failed", "last_summary": "等待上游测试夹具字段说明。"},
             },
         ]
         atomic_write_text(

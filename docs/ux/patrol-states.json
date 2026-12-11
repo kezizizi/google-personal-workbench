@@ -206,10 +206,144 @@
     {
       "id": "DISPATCH-01",
       "page": "dispatch",
-      "title": "派单工作台",
+      "title": "派单工作台 · 运行时间线（主导运行）",
       "route": "#/dispatch",
-      "actions": [],
-      "safe_expand": true
+      "actions": [
+        { "type": "wait", "ms": 500 },
+        { "type": "click", "selector": "details > summary", "first": true }
+      ],
+      "safe_expand": false
+    },
+    {
+      "id": "DISPATCH-02",
+      "page": "dispatch",
+      "title": "派单工作台 · 分工子运行时间线",
+      "route": "#/dispatch",
+      "actions": [
+        { "type": "wait", "ms": 500 },
+        { "type": "click", "role": "button", "name": "查看分工时间线", "first": true },
+        { "type": "wait", "ms": 400 },
+        { "type": "click", "selector": "details > summary", "first": true }
+      ],
+      "safe_expand": false
+    },
+    {
+      "id": "DISPATCH-03",
+      "page": "dispatch",
+      "title": "派单工作台 · 已归档工作区",
+      "route": "#/dispatch",
+      "actions": [
+        { "type": "wait", "ms": 500 },
+        { "type": "click", "role": "button", "name": "已归档工作区", "exact": true },
+        { "type": "wait", "ms": 400 }
+      ],
+      "safe_expand": false
+    },
+    {
+      "id": "DISPATCH-04",
+      "page": "dispatch",
+      "title": "派单工作台 · 空工作区（未派单卡片）",
+      "route": "#/dispatch",
+      "actions": [
+        { "type": "wait", "ms": 500 },
+        { "type": "click", "role": "button", "name": "整理文献阅读摘要" }
+      ],
+      "safe_expand": false
+    },
+    {
+      "id": "DISPATCH-05",
+      "page": "dispatch",
+      "title": "派单面板 · 初始态（未生成）",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "展开", "first": true },
+        { "type": "click", "role": "tab", "name": "工作区", "exact": true }
+      ],
+      "safe_expand": false
+    },
+    {
+      "id": "DISPATCH-06",
+      "page": "dispatch",
+      "title": "派单面板 · 选择执行助手浮层展开",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "展开", "first": true },
+        { "type": "click", "role": "tab", "name": "工作区", "exact": true },
+        { "type": "click", "selector": "[data-feature='DISPATCH-01.01']" }
+      ],
+      "safe_expand": false
+    },
+    {
+      "id": "DISPATCH-07",
+      "page": "dispatch",
+      "title": "派单面板 · 生成后态",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "展开", "first": true },
+        { "type": "click", "role": "tab", "name": "工作区", "exact": true },
+        { "type": "click", "selector": "[data-feature='DISPATCH-01.01']" },
+        { "type": "check", "role": "checkbox", "name": "^Codex", "regex": true },
+        { "type": "click", "selector": "[data-feature='DISPATCH-01.01']" },
+        { "type": "click", "selector": "[data-feature='DISPATCH-02.02']" },
+        { "type": "wait", "ms": 600 }
+      ],
+      "safe_expand": false
+    },
+    {
+      "id": "DISPATCH-08",
+      "page": "dispatch",
+      "title": "派单面板 · 派单通道切到 Orca",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "展开", "first": true },
+        { "type": "click", "role": "tab", "name": "工作区", "exact": true },
+        { "type": "click", "role": "combobox", "name": "派单通道" },
+        { "type": "click", "role": "option", "name": "发送到 Orca", "exact": true },
+        { "type": "wait", "ms": 500 }
+      ],
+      "safe_expand": false
+    },
+    {
+      "id": "DISPATCH-09",
+      "page": "dispatch",
+      "title": "派单面板 · 多助手与主导助手",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "展开", "first": true },
+        { "type": "click", "role": "tab", "name": "工作区", "exact": true },
+        { "type": "click", "selector": "[data-feature='DISPATCH-01.01']" },
+        { "type": "check", "role": "checkbox", "name": "^Codex", "regex": true },
+        { "type": "check", "role": "checkbox", "name": "^Claude", "regex": true },
+        { "type": "click", "selector": "[data-feature='DISPATCH-01.01']" }
+      ],
+      "safe_expand": false
+    },
+    {
+      "id": "DISPATCH-10",
+      "page": "dispatch",
+      "title": "派单面板 · 输入 / 弹出 Skills 补全",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "展开", "first": true },
+        { "type": "click", "role": "tab", "name": "工作区", "exact": true },
+        { "type": "type", "role": "textbox", "name": "补充交付要求", "text": "/" }
+      ],
+      "safe_expand": false
+    },
+    {
+      "id": "DISPATCH-11",
+      "page": "dispatch",
+      "title": "派单面板 · 派单历史与单条日志展开",
+      "route": "#/",
+      "actions": [
+        { "type": "click", "role": "button", "name": "展开", "first": true },
+        { "type": "click", "role": "tab", "name": "工作区", "exact": true },
+        { "type": "click", "role": "button", "name": "派单历史", "exact": true },
+        { "type": "wait", "ms": 400 },
+        { "type": "click", "role": "button", "name": "查看派单日志", "first": true },
+        { "type": "wait", "ms": 400 }
+      ],
+      "safe_expand": false
     },
     {
       "id": "SETTINGS-01",
