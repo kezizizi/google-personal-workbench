@@ -27,7 +27,9 @@
   font-display: swap;
 }
 
-.ui-shell-next {
+.ui-shell-next,
+.ui-board-next,
+.ui-board-next-actions {
   /* === 1. 表面与画布 === */
   --next-bg-canvas: #f5f2eb;
   --next-bg-surface: #ffffff;
@@ -143,24 +145,27 @@
   --next-page-max: 1200px;
   --next-tabbar-height: 64px;
 
-  min-height: 100dvh;
-  background-color: var(--next-bg-canvas);
   color: var(--next-text-primary);
   font-family: var(--next-font-sans);
   font-synthesis: none;
 }
 
-.ui-shell-next :is(code, kbd, samp) {
+.ui-shell-next {
+  min-height: 100dvh;
+  background-color: var(--next-bg-canvas);
+}
+
+:is(.ui-shell-next, .ui-board-next) :is(code, kbd, samp) {
   font-family: var(--next-font-sans);
   font-variant-numeric: tabular-nums;
 }
 
-.ui-shell-next pre {
+:is(.ui-shell-next, .ui-board-next) pre {
   font-family: ui-monospace, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
 
-.ui-shell-next :is(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
+:is(.ui-shell-next, .ui-board-next, .ui-board-next-actions) :is(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
   outline: 2.5px solid var(--next-border-focus);
   outline-offset: 2px;
 }

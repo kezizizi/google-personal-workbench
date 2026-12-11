@@ -46,6 +46,7 @@ export interface BoardPageProps {
   openCategoryOverlay: () => void;
   activeDrag?: ActiveDrag;
   beginDrag: (payload: DragPayload, event: ReactPointerEvent<HTMLElement>) => void;
+  onMoveCard?: (kind: "pins" | "ongoing", ids: string[], from: number, to: number) => void;
 }
 
 export interface CardPageProps {

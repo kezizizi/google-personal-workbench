@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, BookOpen, CalendarDays, CheckCircle2, Inbox as InboxIcon, Layers, LayoutGrid, Leaf, Plus, Search, Send, Settings, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 import { CategoryIcon } from "@/lib/icons";
@@ -14,7 +14,7 @@ import {
   type SettingsPageProps,
   type ShellPageProps,
 } from "@/lib/pageRegistry";
-import { readPageVersions, subscribePageVersions } from "@/lib/pageSwitch";
+import { readPageVersions, resolvePageVersion, subscribePageVersions } from "@/lib/pageSwitch";
 import { parseRoute, routeHash, type Region } from "@/lib/routes";
 import { cn } from "@/lib/utils";
 import { WorkbenchOverlays } from "@/components/WorkbenchOverlays";
@@ -28,6 +28,7 @@ import { InboxQueue } from "@/components/InboxQueue";
 import { ImportPanel } from "@/components/ImportPanel";
 import { SettingsPanel } from "@/components/SettingsPanels";
 import "@/components/NextShell";
+import "@/components/NextBoard";
 import { Button, Input, Select, Tooltip, useToast } from "@/components/ui";
 import { Notice } from "@/components/shared";
 
@@ -190,6 +191,8 @@ export function App() {
   const toast = useToast();
   const [setupSeen, setSetupSeen] = useState(false);
   const [pageVersions, setPageVersions] = useState(() => readPageVersions());
+  const pendingCalendarCreateRef = useRef(false);
+  const boardVersion = resolvePageVersion("board", pageVersions);
   const cardId = route.region === "board" ? route.cardId : undefined;
   const card = cardId ? overview?.projects.find(item => item.id === cardId) : undefined;
   const pins = overview ? storedPins.filter(id => overview.projects.some(item => item.id === id && !closedStates.includes(item.status))) : storedPins;
@@ -198,7 +201,12 @@ export function App() {
 
   useEffect(() => subscribePageVersions(() => setPageVersions(readPageVersions())), []);
   useEffect(() => {
-    const navigate = () => { setRoute(parseRoute(location.hash)); setCreatingEntry(false); window.scrollTo(0, 0); };
+    const navigate = () => {
+      setRoute(parseRoute(location.hash));
+      setCreatingEntry(pendingCalendarCreateRef.current);
+      pendingCalendarCreateRef.current = false;
+      window.scrollTo(0, 0);
+    };
     window.addEventListener("hashchange", navigate);
     return () => window.removeEventListener("hashchange", navigate);
   }, []);
@@ -260,15 +268,41 @@ export function App() {
 
   function headerActions(): ReactNode {
     if (cardId) return undefined;
-    if (route.region === "board") return <>
-      <div className="relative min-w-0 basis-full sm:basis-auto"><Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-ink-muted" />
-        <Input data-feature="BOARD-02.01" className="pl-8 sm:w-48" value={search} onChange={event => setSearch(event.target.value)} aria-label="搜索行动卡" placeholder="搜索行动卡…" /></div>
-      <Select data-feature="BOARD-02.02" aria-label="行动卡状态" value={boardStatus} onChange={event => setStatus(event.target.value)}>
-        <option value="">全部状态</option>
-        {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </Select>
-      <Button data-feature="BOARD-03.01" disabled={!overview} onClick={() => openCreate("card")}><Plus className="size-4" />新建</Button>
-    </>;
+    if (route.region === "board") {
+      if (boardVersion === "next") {
+        return <div className="ui-board-next-actions">
+          <search>
+            <label htmlFor="next-board-search" className="sr-only">搜索行动卡</label>
+            <div className="next-search-wrap">
+              <Search className="next-search-icon size-4" aria-hidden="true" />
+              <input id="next-board-search" type="search" data-feature="BOARD-02.01" className="next-field-input next-search-input"
+                value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索行动卡…" />
+            </div>
+          </search>
+          <label htmlFor="next-board-status" className="sr-only">行动卡状态</label>
+          <select id="next-board-status" data-feature="BOARD-02.02" className="next-field-select next-status-select"
+            value={boardStatus} onChange={event => setStatus(event.target.value)}>
+            <option value="">全部状态</option>
+            {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          <button type="button" data-feature="BOARD-03.01" className="next-btn next-btn-secondary next-btn-sm"
+            disabled={!overview} aria-describedby={!overview ? "next-header-create-disabled" : undefined}
+            onClick={() => openCreate("card")}>
+            <Plus className="size-4" aria-hidden="true" /><span>新建</span>
+          </button>
+          {!overview && <span id="next-header-create-disabled" className="sr-only">工作台加载完成后可新建</span>}
+        </div>;
+      }
+      return <>
+        <div className="relative min-w-0 basis-full sm:basis-auto"><Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-ink-muted" />
+          <Input data-feature="BOARD-02.01" className="pl-8 sm:w-48" value={search} onChange={event => setSearch(event.target.value)} aria-label="搜索行动卡" placeholder="搜索行动卡…" /></div>
+        <Select data-feature="BOARD-02.02" aria-label="行动卡状态" value={boardStatus} onChange={event => setStatus(event.target.value)}>
+          <option value="">全部状态</option>
+          {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </Select>
+        <Button data-feature="BOARD-03.01" disabled={!overview} onClick={() => openCreate("card")}><Plus className="size-4" />新建</Button>
+      </>;
+    }
     if (route.region === "calendar") return <Button data-feature="CAL-06.01" disabled={!overview} onClick={() => { setOverlay(undefined); setCreatingEntry(true); }}>
       <Plus className="size-4" />新建日程
     </Button>;
@@ -294,7 +328,7 @@ export function App() {
           category={category} setCategory={setCategory} status={boardStatus} search={search} openCard={openCard}
           pinCard={pinCard} unpinCard={unpinCard} completeCard={card => void completeCard(card)}
           openCreate={openCreate} openCategoryOverlay={() => setOverlay("category")}
-          activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} />;
+          activeDrag={boardDrag.active} beginDrag={boardDrag.beginDrag} onMoveCard={reorder} />;
       }
       case "calendar": {
         const CalendarPage = resolvePageComponent("calendar", pageVersions, LegacyCalendarPage);
@@ -332,6 +366,13 @@ export function App() {
     <WorkbenchOverlays overlay={overlay} close={close} overview={overview} setup={setup}
       createTab={createTab} category={category} refresh={refresh}
       changed={changed}
-      openCard={openCard} openCreate={openCreate} setCategory={setCategory} view={route.region} cardId={cardId} />
+      openCard={openCard} openCreate={openCreate}
+      openCalendarCreate={() => {
+        pendingCalendarCreateRef.current = true;
+        setOverlay(undefined);
+        location.hash = routeHash({ region: "calendar" });
+      }}
+      boardNext={boardVersion === "next"}
+      setCategory={setCategory} view={route.region} cardId={cardId} />
   </>;
 }
