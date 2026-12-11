@@ -14,13 +14,13 @@ import { registerNextPage } from "@/lib/pageSwitch";
 import { routeHash } from "@/lib/routes";
 import { useCardGraph } from "@/hooks/useCardGraph";
 import { cn } from "@/lib/utils";
-import { Dispatch } from "./Dispatch";
-import { DispatchHistory } from "./DispatchHistory";
+import { NextDispatchPanel } from "./NextDispatchPanel";
 import { NextActionGraph } from "./NextActionGraph";
 import { AssistantAvatarStack, NextStatusBadge } from "./NextBoardStatus";
 import { NextSelect } from "./NextSelect";
 import { Notice, useAction } from "./shared";
 import "@/styles/next-card.css";
+import "@/styles/next-dispatch-panel.css";
 
 const RIGHT_COLLAPSE_KEY = "pw_card_right_collapsed";
 
@@ -357,6 +357,7 @@ function NextCardWorkspace({
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [workspaceError, setWorkspaceError] = useState("");
   const [saveNotice, setSaveNotice] = useState("");
+  const [briefHighlighted, setBriefHighlighted] = useState<{ goal?: boolean; completion_criteria?: boolean }>({});
   const [copiedDir, setCopiedDir] = useState(false);
   const [toastMessage, setToastMessage] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -422,6 +423,9 @@ function NextCardWorkspace({
 
   const setField = (key: keyof Draft, value: string) => {
     setSaveNotice("");
+    if (key === "goal" || key === "completion_criteria") {
+      setBriefHighlighted((prev) => ({ ...prev, [key]: false }));
+    }
     setEdited((current) => {
       const next = { ...current, [key]: value };
       if (next[key] === draft[key]) {
@@ -429,6 +433,26 @@ function NextCardWorkspace({
       }
       return next;
     });
+  };
+
+  const applyGeneratedBrief = (fields: { goal: string; completion_criteria: string }) => {
+    setSaveNotice("");
+    setEdited((current) => {
+      const next = { ...current };
+      for (const key of ["goal", "completion_criteria"] as const) {
+        const val = fields[key];
+        if (val === draft[key]) delete next[key];
+        else next[key] = val;
+      }
+      return next;
+    });
+    setBriefHighlighted({
+      goal: fields.goal !== draft.goal && Boolean(fields.goal.trim()),
+      completion_criteria: fields.completion_criteria !== draft.completion_criteria && Boolean(fields.completion_criteria.trim()),
+    });
+    if (rightCollapsed && fields.completion_criteria.trim()) {
+      toggleRightCollapsed(false);
+    }
   };
 
   const save = useCallback(
@@ -452,6 +476,7 @@ function NextCardWorkspace({
           Object.entries(current).filter(([key, value]) => delta[key as keyof Draft] !== value),
         ),
       );
+      setBriefHighlighted({});
       setSaveNotice("已保存");
       return true;
     },
@@ -710,11 +735,12 @@ function NextCardWorkspace({
             <div className="next-hero-goal-row">
               <label htmlFor={goalInputId} className="next-hero-goal-label">
                 目标
+                {briefHighlighted.goal && <span className="next-dp-brief-tag ml-1.5">未保存 · 生成填入</span>}
               </label>
               <textarea
                 id={goalInputId}
                 rows={1}
-                className="next-hero-goal-textarea"
+                className={cn("next-hero-goal-textarea", briefHighlighted.goal && "next-dp-brief-highlight")}
                 placeholder="写下这张卡要达成的最终结果…"
                 value={values.goal}
                 onChange={(event) => setField("goal", event.target.value)}
@@ -750,7 +776,7 @@ function NextCardWorkspace({
                   派单工作区
                 </h2>
                 <div id="next-panel-dispatch" role="tabpanel" aria-labelledby="next-tab-dispatch" className="next-dispatch-tab-panel">
-                  <Dispatch
+                  <NextDispatchPanel
                     card={{ ...card, ...values, completed: lines(values.completed) }}
                     categoryName={overview.categories.find((c) => c.id === values.category)?.name || values.category}
                     graph={graph}
@@ -759,21 +785,14 @@ function NextCardWorkspace({
                     initialAdapters={overview.dispatch_adapters}
                     modelConfigured={overview.model_configured}
                     localSkills={overview.skills}
+                    dispatchRevision={dispatchRevision}
                     beforeDispatch={beforeDispatch}
+                    onApplyGeneratedBrief={applyGeneratedBrief}
                     openRun={(runId) => requestNavigate(() => openDesk(card.id, runId))}
+                    openDesk={() => requestNavigate(() => openDesk(card.id))}
                     reload={reloadDispatch}
+                    onToast={showTopToast}
                   />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      data-feature="CARD-05.03"
-                      className="next-btn next-btn-secondary next-btn-sm"
-                      onClick={() => requestNavigate(() => openDesk(card.id))}
-                    >
-                      打开派单工作台
-                    </button>
-                  </div>
-                  <DispatchHistory projectId={card.id} revision={dispatchRevision} />
                 </div>
               </>
             )}
@@ -1006,11 +1025,12 @@ function NextCardWorkspace({
               <div className="grid gap-1.5">
                 <label className="next-hero-goal-label" htmlFor={criteriaInputId}>
                   完成标准
+                  {briefHighlighted.completion_criteria && <span className="next-dp-brief-tag ml-1.5">未保存 · 生成填入</span>}
                 </label>
                 <textarea
                   id={criteriaInputId}
                   rows={1}
-                  className="next-field-textarea next-zone-textarea"
+                  className={cn("next-field-textarea next-zone-textarea", briefHighlighted.completion_criteria && "next-dp-brief-highlight")}
                   placeholder="写明做到什么程度算完成…"
                   value={values.completion_criteria}
                   onChange={(event) => setField("completion_criteria", event.target.value)}

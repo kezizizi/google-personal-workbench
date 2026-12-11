@@ -1,0 +1,606 @@
+/* ==========================================================================
+ * 个人工作台 · 新版派单面板样式（严格作用域隔离于 .ui-card-next）
+ * 权威视觉依据：DESIGN.md v1.2 & docs/ux/pages/dispatch.md
+ * ========================================================================== */
+
+.next-dp-root {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* === 顶部栏：范围标签 + 通道分段按钮 === */
+.next-dp-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.next-dp-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 2px 10px;
+  border-radius: var(--next-radius-pill);
+  border: 1px solid var(--next-border-subtle);
+  background-color: var(--next-bg-surface);
+  color: var(--next-text-secondary);
+  font-size: var(--next-text-xs);
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 分段控件（DESIGN.md 2.2：选中态暖中性浅底 + 底部指示条） */
+.next-dp-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-control);
+  background-color: var(--next-bg-surface);
+  gap: 2px;
+}
+
+.next-dp-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: var(--next-radius-sm);
+  background-color: transparent;
+  color: var(--next-text-secondary);
+  font-family: var(--next-font-sans);
+  font-size: var(--next-text-xs);
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--next-dur-fast) var(--next-ease-settle),
+    color var(--next-dur-fast) var(--next-ease-settle);
+}
+
+.next-dp-seg-btn:hover:not(:disabled) {
+  background-color: var(--next-bg-fill);
+  color: var(--next-text-primary);
+}
+
+.next-dp-seg-btn[aria-checked="true"] {
+  background-color: var(--next-bg-selected);
+  color: var(--next-text-primary);
+  box-shadow: inset 0 -3px 0 var(--next-border-selected-bar);
+}
+
+.next-dp-seg-btn:disabled {
+  cursor: not-allowed;
+  color: var(--next-text-disabled);
+}
+
+/* === 助手选择区（头像行 + Top Layer 浮层 + 常驻模型/强度/额度） === */
+.next-dp-section {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-panel);
+  background-color: var(--next-bg-surface);
+  min-width: 0;
+}
+
+.next-dp-assistants-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.next-dp-label {
+  font-size: var(--next-text-xs);
+  font-weight: 700;
+  color: var(--next-text-secondary);
+}
+
+.next-dp-picker-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.next-dp-picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border-radius: var(--next-radius-pill);
+  border: 1px solid var(--next-border-control);
+  background-color: var(--next-bg-surface);
+  color: var(--next-text-primary);
+  font-family: var(--next-font-sans);
+  font-size: var(--next-text-xs);
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background-color var(--next-dur-fast) var(--next-ease-settle),
+    border-color var(--next-dur-fast) var(--next-ease-settle);
+}
+
+.next-dp-picker-trigger:hover:not(:disabled) {
+  background-color: var(--next-bg-fill);
+  border-color: var(--next-text-primary);
+}
+
+.next-dp-avatar-stack {
+  display: inline-flex;
+  align-items: center;
+}
+
+.next-dp-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--next-radius-pill);
+  border: 1px solid var(--next-border-control);
+  background-color: var(--next-bg-surface);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.next-dp-avatar-stack .next-dp-avatar + .next-dp-avatar {
+  margin-left: -6px;
+}
+
+.next-dp-avatar img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
+.next-dp-avatar img.is-boosted {
+  width: 20px;
+  height: 20px;
+}
+
+/* Top Layer 助手选择浮层 */
+.next-dp-popover[popover] {
+  margin: 0;
+  padding: 8px;
+  min-width: 260px;
+  max-width: min(360px, calc(100vw - 24px));
+  max-height: min(320px, 60dvh);
+  overflow-y: auto;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-panel);
+  background-color: var(--next-bg-surface);
+  color: var(--next-text-primary);
+  box-shadow: var(--next-shadow-overlay);
+}
+
+@supports (position-area: block-end) {
+  .next-dp-popover[popover] {
+    inset: auto;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    margin-top: 6px;
+  }
+}
+
+.next-dp-popover-list {
+  display: grid;
+  gap: 4px;
+}
+
+.next-dp-popover-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--next-radius-sm);
+  background-color: transparent;
+  color: var(--next-text-primary);
+  font-family: var(--next-font-sans);
+  font-size: var(--next-text-base);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--next-dur-fast) var(--next-ease-settle);
+}
+
+.next-dp-popover-item:hover:not(:disabled) {
+  background-color: var(--next-bg-fill);
+}
+
+.next-dp-popover-item[aria-checked="true"],
+.next-dp-popover-item.is-selected {
+  background-color: var(--next-bg-selected);
+  font-weight: 700;
+}
+
+.next-dp-popover-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.next-dp-popover-status {
+  font-size: var(--next-text-xs);
+  color: var(--next-text-muted);
+  flex-shrink: 0;
+}
+
+.next-dp-empty-agents {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  font-size: var(--next-text-xs);
+  color: var(--next-text-secondary);
+}
+
+/* 已选助手常驻列表（头像 + 设为主导/主导 + 模型 + 强度 + 额度） */
+.next-dp-agent-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.next-dp-agent-row {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-subtle);
+  background-color: var(--next-bg-surface-soft);
+  min-width: 0;
+}
+
+.next-dp-agent-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.next-dp-agent-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 110px;
+  font-size: var(--next-text-base);
+  font-weight: 700;
+}
+
+.next-dp-lead-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 9px;
+  border-radius: var(--next-radius-pill);
+  background-color: var(--next-bg-selected);
+  color: var(--next-text-primary);
+  font-size: var(--next-text-xs);
+  font-weight: 700;
+  border: 1px solid var(--next-border-selected-bar);
+}
+
+.next-dp-model-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.next-dp-quota-line {
+  font-size: var(--next-text-xs);
+  color: var(--next-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* === Orca 配置区 === */
+.next-dp-orca-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.next-dp-orca-field {
+  display: grid;
+  gap: 4px;
+  min-width: 200px;
+  flex: 1 1 240px;
+}
+
+.next-dp-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  font-size: var(--next-text-xs);
+  font-weight: 700;
+  color: var(--next-text-secondary);
+  cursor: pointer;
+}
+
+.next-dp-orca-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-danger-solid);
+  background-color: var(--next-danger-bg);
+  color: var(--next-danger-text);
+  font-size: var(--next-text-xs);
+}
+
+/* === 补充交付要求与派单提示词 + Skills Top Layer 补全 === */
+.next-dp-field-wrap {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.next-dp-input,
+.next-dp-textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-control);
+  background-color: var(--next-bg-surface);
+  color: var(--next-text-primary);
+  font-family: var(--next-font-sans);
+  font-size: var(--next-text-base);
+  line-height: 1.5;
+  transition: border-color var(--next-dur-fast) var(--next-ease-settle);
+}
+
+.next-dp-textarea {
+  field-sizing: content;
+  min-height: 140px;
+  max-height: 460px;
+  overflow-y: auto;
+  resize: vertical;
+}
+
+.next-dp-input::placeholder,
+.next-dp-textarea::placeholder {
+  color: var(--next-text-placeholder);
+  opacity: 1;
+}
+
+.next-dp-input:focus,
+.next-dp-textarea:focus {
+  outline: none;
+  border-color: var(--next-border-focus);
+}
+
+.next-dp-skills-popover[popover] {
+  margin: 0;
+  padding: 6px;
+  min-width: 240px;
+  max-width: min(440px, calc(100vw - 24px));
+  max-height: 240px;
+  overflow-y: auto;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-panel);
+  background-color: var(--next-bg-surface);
+  color: var(--next-text-primary);
+  box-shadow: var(--next-shadow-overlay);
+}
+
+@supports (position-area: block-end) {
+  .next-dp-skills-popover[popover] {
+    inset: auto;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline;
+    margin-top: 4px;
+  }
+}
+
+.next-dp-skill-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: var(--next-radius-sm);
+  font-size: var(--next-text-base);
+  cursor: pointer;
+}
+
+.next-dp-skill-option[aria-selected="true"],
+.next-dp-skill-option:hover {
+  background-color: var(--next-bg-selected);
+}
+
+.next-dp-skills-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* === 更多设置折叠区 === */
+.next-dp-more-summary-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.next-dp-summary-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--next-radius-pill);
+  border: 1px solid var(--next-border-subtle);
+  background-color: var(--next-bg-fill);
+  color: var(--next-text-secondary);
+  font-size: var(--next-text-xs);
+  font-weight: 700;
+}
+
+.next-dp-switches-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.next-dp-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.next-dp-switch-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* === 主操作行（生成/发送 + 用模型润色指令 + 重新生成/取消生成 + 禁用原因） === */
+.next-dp-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.next-dp-inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+/* === 底部一行（派单历史 + 打开派单工作台） === */
+.next-dp-footer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--next-border-subtle);
+}
+
+/* === 派单历史与日志 === */
+.next-dp-history-box {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-panel);
+  background-color: var(--next-bg-surface);
+  min-width: 0;
+}
+
+.next-dp-history-item {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-subtle);
+  background-color: var(--next-bg-surface-soft);
+  min-width: 0;
+}
+
+.next-dp-history-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.next-dp-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.next-dp-log-panel {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--next-border-subtle);
+  min-width: 0;
+}
+
+.next-dp-log-label {
+  font-size: var(--next-text-xs);
+  font-weight: 700;
+  color: var(--next-text-secondary);
+}
+
+.next-dp-log-pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 280px;
+  overflow: auto;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-subtle);
+  background-color: var(--next-bg-surface);
+  color: var(--next-text-primary);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: var(--next-text-xs);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.next-dp-notice-info {
+  padding: 8px 12px;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-panel);
+  background-color: var(--next-bg-surface);
+  color: var(--next-text-secondary);
+  font-size: var(--next-text-xs);
+}
+
+.next-dp-notice-error {
+  padding: 8px 12px;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-danger-solid);
+  background-color: var(--next-danger-bg);
+  color: var(--next-danger-text);
+  font-size: var(--next-text-xs);
+}
+
+/* === 卡片原有目标/完成标准字段：AI 生成回填高亮 === */
+.next-dp-brief-highlight {
+  border-color: var(--next-status-pending-icon);
+  background-color: var(--next-status-pending-bg);
+}
+
+.next-dp-brief-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--next-radius-pill);
+  background-color: var(--next-status-pending-bg);
+  color: var(--next-status-pending-text);
+  font-size: var(--next-text-xs);
+  font-weight: 700;
+}

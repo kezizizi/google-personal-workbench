@@ -9,7 +9,7 @@
     "dev": "vite --configLoader native",
     "build": "vite build --configLoader native",
     "typecheck": "tsc --noEmit",
-    "lint:css": "stylelint \"src/styles/next-tokens.css\" \"src/styles/next-board.css\" \"src/styles/next-card.css\" \"src/styles/next-dispatch.css\" \"docs/ux/design-direction/tokens.css\" \"docs/ux/design-direction/styles.css\"",
+    "lint:css": "stylelint \"src/styles/next-tokens.css\" \"src/styles/next-board.css\" \"src/styles/next-card.css\" \"src/styles/next-dispatch.css\" \"src/styles/next-dispatch-panel.css\" \"docs/ux/design-direction/tokens.css\" \"docs/ux/design-direction/styles.css\"",
     "test": "node --test src/lib/setup.test.mjs src/lib/connections.test.mjs src/lib/dispatchDrafts.test.mjs src/lib/api.test.mjs src/lib/overlays.test.mjs src/lib/routes.test.mjs src/lib/calendarViews.test.mjs src/lib/pageSwitch.test.mjs src/lib/nextBoardHelpers.test.mjs"
   },
   "dependencies": {
