@@ -225,40 +225,6 @@
   color: var(--next-text-secondary);
 }
 
-.next-switch-track {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  width: 40px;
-  height: 22px;
-  padding: 2px;
-  border-radius: var(--next-radius-pill);
-  border: 1.5px solid var(--next-border-control);
-  background-color: var(--next-bg-surface-soft);
-  cursor: pointer;
-  transition: background-color var(--next-dur-fast) var(--next-ease-settle),
-    border-color var(--next-dur-fast) var(--next-ease-settle);
-}
-
-.next-switch-track[aria-checked="true"] {
-  background-color: var(--next-bg-anchor);
-  border-color: var(--next-bg-anchor);
-}
-
-.next-switch-thumb {
-  width: 14px;
-  height: 14px;
-  border-radius: var(--next-radius-pill);
-  background-color: var(--next-text-secondary);
-  transition: transform var(--next-dur-fast) var(--next-ease-settle),
-    background-color var(--next-dur-fast) var(--next-ease-settle);
-}
-
-.next-switch-track[aria-checked="true"] .next-switch-thumb {
-  transform: translateX(18px);
-  background-color: var(--next-text-on-anchor);
-}
-
 /* === 2. 行动图 / 派单 标签页卡片 === */
 .next-graph-panel-card {
   display: grid;
@@ -290,41 +256,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-}
-
-.next-tabs-bar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.next-tab-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 36px;
-  padding: 6px 14px;
-  border-radius: var(--next-radius-md);
-  border: 1px solid transparent;
-  background-color: transparent;
-  color: var(--next-text-secondary);
-  font-family: var(--next-font-sans);
-  font-size: var(--next-text-base);
-  font-weight: 700;
-  cursor: pointer;
-  transition: background-color var(--next-dur-fast) var(--next-ease-settle),
-    color var(--next-dur-fast) var(--next-ease-settle);
-}
-
-.next-tab-btn:hover {
-  background-color: var(--next-bg-fill);
-  color: var(--next-text-primary);
-}
-
-.next-tab-btn[aria-selected="true"] {
-  background-color: var(--next-bg-selected);
-  color: var(--next-text-primary);
-  box-shadow: inset 0 -3px 0 var(--next-border-selected-bar);
 }
 
 .next-graph-toolbar {
@@ -680,54 +611,6 @@ button.next-list-row:hover {
   gap: 12px;
 }
 
-.next-disclosure {
-  border-radius: var(--next-radius-lg);
-  border: 1px solid var(--next-border-panel);
-  background-color: var(--next-bg-surface);
-  box-shadow: var(--next-shadow-card);
-  overflow: hidden;
-}
-
-.next-disclosure-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 18px;
-  font-family: var(--next-font-sans);
-  font-size: var(--next-text-base);
-  font-weight: 700;
-  color: var(--next-text-primary);
-  cursor: pointer;
-  list-style: none;
-  transition: background-color var(--next-dur-fast) var(--next-ease-settle);
-}
-
-.next-disclosure-summary::-webkit-details-marker {
-  display: none;
-}
-
-.next-disclosure-summary:hover {
-  background-color: var(--next-bg-fill);
-}
-
-.next-disclosure-chevron {
-  flex-shrink: 0;
-  color: var(--next-text-muted);
-  transition: transform var(--next-dur-fast) var(--next-ease-settle);
-}
-
-.next-disclosure[open] .next-disclosure-chevron {
-  transform: rotate(180deg);
-}
-
-.next-disclosure-body {
-  display: grid;
-  gap: 10px;
-  padding: 12px 18px 16px;
-  border-top: 1px solid var(--next-border-subtle);
-}
-
 /* === 5. 固定底部操作栏 === */
 .next-card-bottom-dock {
   position: fixed;
@@ -783,31 +666,6 @@ button.next-list-row:hover {
   font-weight: 700;
 }
 
-.next-disabled-reason {
-  font-size: var(--next-text-xs);
-  color: var(--next-text-muted);
-}
-
-.next-btn-danger-outline {
-  background-color: var(--next-bg-surface);
-  color: var(--next-danger-text);
-  border-color: var(--next-danger-text);
-}
-
-.next-btn-danger-outline:hover:not(:disabled) {
-  background-color: var(--next-danger-bg);
-}
-
-.next-btn-danger-solid {
-  background-color: var(--next-danger-solid);
-  color: var(--next-bg-surface);
-  border-color: var(--next-danger-solid);
-}
-
-.next-btn-danger-solid:hover:not(:disabled) {
-  background-color: var(--next-danger-text);
-}
-
 .next-muted-xs {
   font-size: var(--next-text-xs);
   color: var(--next-text-muted);
@@ -815,15 +673,12 @@ button.next-list-row:hover {
 
 @media (prefers-reduced-motion: reduce) {
   .next-card-workspace-grid,
-  .next-hero-title-input,
-  .next-hero-goal-textarea,
-  .next-switch-track,
-  .next-switch-thumb,
-  .next-step-node,
-  .next-step-port,
-  .next-list-row,
-  .next-disclosure-summary,
-  .next-quick-progress-tooltip {
+.next-hero-title-input,
+.next-hero-goal-textarea,
+.next-step-node,
+.next-step-port,
+.next-list-row,
+.next-quick-progress-tooltip {
     transition: none;
   }
 }

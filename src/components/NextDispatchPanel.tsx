@@ -18,9 +18,9 @@ import {
 import { useAction } from "./shared";
 import { hasAssistantStatus, useAssistantStatus } from "./AssistantAccounts";
 import { matchAssistantIcon } from "./NextBoardStatus";
-import { NextSelect } from "./NextSelect";
 import { NextDispatchSkillField } from "./NextDispatchSkillField";
 import { NextDispatchHistoryList } from "./NextDispatchHistory";
+import { NextButton, NextDisabledReason, NextDisclosure, NextEmpty, NextSegmented, NextSelect, NextSwitch } from "./next-ui";
 
 const AVAILABILITY_LABELS: Record<string, string> = {
   available: "可用",
@@ -550,33 +550,16 @@ export function NextDispatchPanel({
             : "整卡派单"}
         </span>
 
-        <div
+        <NextSegmented
           data-feature="DISPATCH-01.02"
-          className="next-dp-segmented"
-          role="radiogroup"
           aria-label="派单通道"
-        >
-          <button
-            type="button"
-            role="radio"
-            aria-checked={!orca}
-            className="next-dp-seg-btn"
-            disabled={busy}
-            onClick={() => update({ channel: "local_cli" })}
-          >
-            本机运行
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={orca}
-            className="next-dp-seg-btn"
-            disabled={busy}
-            onClick={() => update({ channel: "orca" })}
-          >
-            交给 Orca
-          </button>
-        </div>
+          value={orca ? "orca" : "local_cli"}
+          onValueChange={(channel) => update({ channel })}
+          options={[
+            { value: "local_cli", label: "本机运行", disabled: busy },
+            { value: "orca", label: "交给 Orca", disabled: busy },
+          ]}
+        />
       </div>
 
       {/* 执行助手选择 + 常驻模型/推理强度/额度 + 设为主导 */}
@@ -616,7 +599,7 @@ export function NextDispatchPanel({
               popover="auto"
               role="dialog"
               aria-label="选择执行助手"
-              className="next-dp-popover"
+              className="next-popover is-align-start next-dp-popover"
             >
               {agents.length ? (
                 <div className="next-dp-popover-list">
@@ -692,17 +675,16 @@ export function NextDispatchPanel({
                 </div>
               ) : (
                 <div className="next-dp-empty-agents">
-                  <p>暂无可用执行助手，请先在设置中启用助手。</p>
-                  <button
-                    type="button"
-                    className="next-btn next-btn-secondary next-btn-sm"
+                  <NextEmpty variant="inline">暂无可用执行助手，请先在设置中启用助手。</NextEmpty>
+                  <NextButton
+                    variant="secondary" size="sm"
                     onClick={() => {
                       closePicker();
                       location.hash = "#/settings/assistants";
                     }}
                   >
                     前往设置启用助手
-                  </button>
+                  </NextButton>
                 </div>
               )}
             </div>
@@ -725,14 +707,13 @@ export function NextDispatchPanel({
                           {leadAgent === target.name ? (
                             <span className="next-dp-lead-badge">主导</span>
                           ) : (
-                            <button
-                              type="button"
-                              className="next-btn next-btn-secondary next-btn-sm"
+                            <NextButton
+                              variant="secondary" size="sm"
                               disabled={busy}
                               onClick={() => update({ lead: target.name })}
                             >
                               设为主导
-                            </button>
+                            </NextButton>
                           )}
                         </span>
                       )}
@@ -879,14 +860,13 @@ export function NextDispatchPanel({
                 <div>
                   <strong>Orca 未运行</strong> · 请先启动 Orca 桌面端并打开目标项目工作区，再重试。
                 </div>
-                <button
-                  type="button"
-                  className="next-btn next-btn-secondary next-btn-sm"
+                <NextButton
+                  variant="secondary" size="sm"
                   onClick={() => setOrcaReloadTick((tick) => tick + 1)}
                 >
                   <RefreshCw className="size-3.5" aria-hidden="true" />
                   <span>重试</span>
-                </button>
+                </NextButton>
               </div>
             )}
           </div>
@@ -925,10 +905,10 @@ export function NextDispatchPanel({
       {manualSkills.length > 0 && (
         <div data-feature="DISPATCH-02.01" className="next-dp-skills-chips" aria-label="已手选 Skills">
           {manualSkills.map((name) => (
-            <button
+            <NextButton
               key={name}
-              type="button"
-              className="next-btn next-btn-secondary next-btn-sm"
+             
+              variant="secondary" size="sm"
               aria-label={`取消关联 ${name}`}
               disabled={busy}
               onClick={() =>
@@ -939,23 +919,23 @@ export function NextDispatchPanel({
               }
             >
               {name} ×
-            </button>
+            </NextButton>
           ))}
         </div>
       )}
 
       {/* 更多设置（默认折叠，折叠时用小标签显示改过的项） */}
-      <details data-feature="DISPATCH-01.05" className="next-disclosure">
-        <summary className="next-disclosure-summary">
-          <span className="next-dp-more-summary-tags">
-            <span>更多设置</span>
+      <NextDisclosure
+        data-feature="DISPATCH-01.05"
+        title="更多设置"
+        summary={
+          <>
             {planPreference && <span className="next-dp-summary-tag">先出方案</span>}
             {!orca && isolate && <span className="next-dp-summary-tag">隔离工作区</span>}
             {!planPreference && (orca || !isolate) && <span className="next-muted-xs">默认</span>}
-          </span>
-          <ChevronDown className="next-disclosure-chevron size-4" aria-hidden="true" />
-        </summary>
-        <div className="next-disclosure-body">
+          </>
+        }
+      >
           <div className="next-dp-switches-grid">
             <div className="next-dp-switch-row">
               <div className="next-dp-switch-copy">
@@ -966,17 +946,12 @@ export function NextDispatchPanel({
                     : "开启后助手先输出执行计划，待你确认后再改文件"}
                 </span>
               </div>
-              <button
-                type="button"
-                role="switch"
+              <NextSwitch
                 aria-label="先出方案"
-                aria-checked={planPreference}
+                checked={planPreference}
                 disabled={action.busy}
-                className="next-switch-track"
-                onClick={() => update({ planPreference: !planPreference })}
-              >
-                <span className="next-switch-thumb" />
-              </button>
+                onCheckedChange={(next) => update({ planPreference: next })}
+              />
             </div>
 
             {!orca && (
@@ -987,29 +962,22 @@ export function NextDispatchPanel({
                     开启后在目录旁建隔离工作区运行，不与其他派单争抢同一目录
                   </span>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
+                <NextSwitch
                   aria-label="隔离工作区"
-                  aria-checked={isolate}
+                  checked={isolate}
                   disabled={action.busy}
-                  className="next-switch-track"
-                  onClick={() => update({ isolate: !isolate })}
-                >
-                  <span className="next-switch-thumb" />
-                </button>
+                  onCheckedChange={(next) => update({ isolate: next })}
+                />
               </div>
             )}
           </div>
-        </div>
-      </details>
+        </NextDisclosure>
 
       {/* 主按钮行：生成指令 / 发给助手 / 发送到 Orca + 用模型润色指令 + 重新生成/取消生成 */}
       <div className="next-dp-actions-bar">
-        <button
-          type="button"
+        <NextButton
           data-feature="DISPATCH-03.01"
-          className="next-btn next-btn-primary"
+          variant="primary"
           disabled={Boolean(disabledReason)}
           aria-describedby={disabledReason ? primaryReasonId : undefined}
           onClick={() => void send()}
@@ -1020,54 +988,47 @@ export function NextDispatchPanel({
             <Send className="size-4" aria-hidden="true" />
           )}
           <span>{primaryButtonLabel}</span>
-        </button>
+        </NextButton>
 
         {controller && (
-          <button
-            type="button"
+          <NextButton
             data-feature="DISPATCH-02.02"
-            className="next-btn next-btn-secondary"
+            variant="secondary"
             onClick={() => cancelDispatchGeneration(card.id)}
           >
             取消生成
-          </button>
+          </NextButton>
         )}
 
         {!controller && !needsGenerate && (
-          <button
-            type="button"
+          <NextButton
             data-feature="DISPATCH-02.02"
-            className="next-btn next-btn-secondary"
+            variant="secondary"
             disabled={action.busy}
             onClick={() => void generate()}
           >
             <Sparkles className="size-4" aria-hidden="true" />
             <span>重新生成</span>
-          </button>
+          </NextButton>
         )}
 
         <label
           className="next-dp-inline-toggle"
           title="关闭则用本地模板生成"
         >
-          <button
-            type="button"
-            role="switch"
+          <NextSwitch
             aria-label="用模型润色指令"
-            aria-checked={online}
+            checked={online}
             disabled={action.busy}
-            className="next-switch-track"
-            onClick={() => update({ onlinePreference: !online })}
-          >
-            <span className="next-switch-thumb" />
-          </button>
+            onCheckedChange={(next) => update({ onlinePreference: next })}
+          />
           <span className="next-dp-label">用模型润色指令</span>
         </label>
 
         {disabledReason && (
-          <span id={primaryReasonId} className="next-disabled-reason">
+          <NextDisabledReason id={primaryReasonId}>
             {disabledReason}
-          </span>
+          </NextDisabledReason>
         )}
       </div>
 
@@ -1085,25 +1046,23 @@ export function NextDispatchPanel({
       {/* 底部一行：派单历史 + 打开派单工作台 */}
       <div className="next-dp-footer-bar">
         <div data-feature="DISPATCH-04.01">
-          <button
-            type="button"
-            className="next-btn next-btn-secondary next-btn-sm"
+          <NextButton
+            variant="secondary" size="sm"
             aria-expanded={historyOpen}
             onClick={() => setHistoryOpen((prev) => !prev)}
           >
             <span>派单历史</span>
             <ChevronDown className="size-3.5" aria-hidden="true" />
-          </button>
+          </NextButton>
         </div>
 
-        <button
-          type="button"
+        <NextButton
           data-feature="CARD-05.03"
-          className="next-btn next-btn-secondary next-btn-sm"
+          variant="secondary" size="sm"
           onClick={openDesk}
         >
           打开派单工作台
-        </button>
+        </NextButton>
       </div>
 
       {historyOpen && (

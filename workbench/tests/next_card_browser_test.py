@@ -172,7 +172,7 @@ def run_suite():
             pin_switch = card_root.get_by_role("switch", name="置顶焦点")
             expect(pin_switch).to_be_enabled()
             pin_switch.click()
-            expect(card_root.get_by_text("最多置顶 3 张，请先取消一张")).to_be_visible()
+            expect(page.locator(".next-toast:popover-open").get_by_text("最多置顶 3 张，请先取消一张")).to_be_visible()
 
             # 6. Tab switch (行动图 / 派单) does NOT trigger leave guard even when dirty
             title_input.fill("整理季度产品路线图 · 已修改")

@@ -12,6 +12,7 @@ import type { DispatchPageProps } from "@/lib/pageRegistry";
 import { registerNextPage } from "@/lib/pageSwitch";
 import { matchAssistantIcon } from "./NextBoardStatus";
 import { NextRunTimeline } from "./NextRunTimeline";
+import { NextButton, NextEmpty } from "./next-ui";
 
 export function NextDispatchDesk({
   projects,
@@ -110,15 +111,14 @@ export function NextDispatchDesk({
 
                   {archive && item.card && (
                     <div className="next-dispatch-archive-action">
-                      <button
-                        type="button"
+                      <NextButton
                         data-feature="DISPATCH-05.01"
-                        className="next-btn next-btn-secondary next-btn-sm"
+                        variant="secondary" size="sm"
                         onClick={() => openCard(item.card!.id, false)}
                       >
                         <span>打开行动卡</span>
                         <ArrowUpRight className="size-3.5" aria-hidden="true" />
-                      </button>
+                      </NextButton>
                     </div>
                   )}
 
@@ -174,23 +174,22 @@ export function NextDispatchDesk({
             })}
 
             {!visible.length && (
-              <p className="next-dispatch-empty-list">
+              <NextEmpty variant="plain">
                 {archive ? "暂无已归档的派单记录" : "暂无已派单的行动卡"}
-              </p>
+              </NextEmpty>
             )}
           </div>
 
           <footer className="next-dispatch-sidebar-footer">
-            <button
-              type="button"
+            <NextButton
               data-feature="DISPATCH-05.03"
               aria-pressed={archive}
-              className="next-btn next-btn-secondary next-btn-sm"
+              variant="secondary" size="sm"
               onClick={toggleArchive}
             >
               <Archive className="size-4" aria-hidden="true" />
               <span>{archive ? "返回工作区" : "已归档工作区"}</span>
-            </button>
+            </NextButton>
           </footer>
         </aside>
 
@@ -206,54 +205,49 @@ export function NextDispatchDesk({
             openCard={openCard}
           />
         ) : (
-          <section
-            className="next-dispatch-empty-state"
+          <NextEmpty
+            variant="panel"
             aria-label="运行时间线空状态"
-          >
-            <h2 className="next-dispatch-empty-title">
-              {error
+            title={error
                 ? "读取运行记录失败"
                 : mismatchedRun
                   ? "未找到对应的运行记录"
                   : archive
                     ? "没有可查看的已归档运行"
                     : "还没有运行中的派单"}
-            </h2>
-            <p className="next-dispatch-empty-desc">
-              {error
+            description={error
                 ? error
                 : mismatchedRun
                   ? "当前行动卡下不存在该运行记录，请从左侧工作区列表重新选择。"
                   : archive
                     ? "已归档行动卡的派单记录会保留在这里，方便随时回看。"
                     : "左侧只列出已经派过单的行动卡。从行动卡发起派单后，助手的实时进度与对话时间线会显示在这里。"}
-            </p>
-            {!archive &&
+            action={
+              !archive &&
               !mismatchedRun &&
               (requestedActiveCard ? (
-                <button
-                  type="button"
+                <NextButton
                   data-feature="DISPATCH-05.01"
-                  className="next-btn next-btn-primary"
+                  variant="primary"
                   onClick={() => openCard(requestedActiveCard.id, true)}
                 >
                   <Send className="size-4" aria-hidden="true" />
                   <span>去行动卡派单</span>
-                </button>
+                </NextButton>
               ) : (
-                <button
-                  type="button"
+                <NextButton
                   data-feature="DISPATCH-05.01"
-                  className="next-btn next-btn-primary"
+                  variant="primary"
                   onClick={() => {
                     location.hash = "#/";
                   }}
                 >
                   <Send className="size-4" aria-hidden="true" />
                   <span>去看板选择行动卡</span>
-                </button>
-              ))}
-          </section>
+                </NextButton>
+              ))
+            }
+          />
         )}
       </div>
     </section>

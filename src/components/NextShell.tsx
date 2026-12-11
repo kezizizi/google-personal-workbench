@@ -14,6 +14,7 @@ import { registerNextPage } from "@/lib/pageSwitch";
 import type { Region } from "@/lib/routes";
 import { Button } from "@/components/ui";
 import { Notice } from "@/components/shared";
+import { NextButton } from "./next-ui";
 
 const REGION_NAV: { region: Region; label: string; icon: typeof LayoutGrid }[] = [
   { region: "board", label: "看板", icon: LayoutGrid },
@@ -90,10 +91,9 @@ export function NextShell({
 
             <div className="next-header-actions">
               {headerActions}
-              <button
-                type="button"
+              <NextButton
                 data-feature="SHELL-03.01"
-                className="next-header-btn"
+                variant="secondary" size="sm"
                 aria-label="每日简报"
                 title="每日简报"
                 aria-haspopup="dialog"
@@ -101,11 +101,10 @@ export function NextShell({
               >
                 <BookOpen className="size-4" strokeWidth={2} aria-hidden="true" />
                 <span className="next-header-label">每日简报</span>
-              </button>
-              <button
-                type="button"
+              </NextButton>
+              <NextButton
                 data-feature="SHELL-04.01"
-                className="next-header-btn"
+                variant="secondary" size="sm"
                 aria-label="命令面板"
                 title="命令面板 (Ctrl+K)"
                 aria-haspopup="dialog"
@@ -117,7 +116,7 @@ export function NextShell({
                 <span className="next-kbd-hint tabular-nums" aria-hidden="true">
                   Ctrl+K
                 </span>
-              </button>
+              </NextButton>
             </div>
           </div>
         </header>

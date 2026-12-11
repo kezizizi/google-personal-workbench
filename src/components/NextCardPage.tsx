@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronLeft, Copy, FolderOpen, Paperclip, Plus, Trash2, X } from "lucide-react";
+import { Check, ChevronLeft, Copy, FolderOpen, Paperclip, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { ActivityEntry, AttachmentCandidate } from "@/lib/apiTypes";
 import { describeActivity } from "@/lib/cardActivity";
@@ -17,10 +17,10 @@ import { cn } from "@/lib/utils";
 import { NextDispatchPanel } from "./NextDispatchPanel";
 import { NextActionGraph } from "./NextActionGraph";
 import { AssistantAvatarStack, NextStatusBadge } from "./NextBoardStatus";
-import { NextSelect } from "./NextSelect";
 import { Notice, useAction } from "./shared";
 import "@/styles/next-card.css";
 import "@/styles/next-dispatch-panel.css";
+import { NextButton, NextDialog, NextDisclosure, NextEmpty, NextSwitch, NextTabs, NextSelect, NextToast, useNextToast, NextDisabledReason } from "./next-ui";
 
 const RIGHT_COLLAPSE_KEY = "pw_card_right_collapsed";
 
@@ -80,65 +80,6 @@ function draftFrom(card: Project): Draft {
   };
 }
 
-function NativeCardDialog({
-  open,
-  title,
-  onClose,
-  wide,
-  dataFeature,
-  children,
-}: {
-  open: boolean;
-  title: string;
-  onClose: () => void;
-  wide?: boolean;
-  dataFeature?: string;
-  children: ReactNode;
-}) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-
-  useEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return;
-    if (open && !el.open) {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
-    }
-  }, [open]);
-
-  if (!open) return null;
-
-  return (
-    <dialog
-      ref={dialogRef}
-      data-feature={dataFeature}
-      className={cn("next-modal-dialog", wide && "next-modal-dialog-wide")}
-      aria-labelledby={titleId}
-      onClose={() => {
-        if (dialogRef.current) dialogRef.current.returnValue = "";
-        onClose();
-      }}
-    >
-      <div className="next-dialog-header">
-        <h1 id={titleId} className="next-dialog-title">
-          {title}
-        </h1>
-        <button
-          type="button"
-          className="next-btn next-btn-ghost next-btn-icon"
-          aria-label="关闭"
-          onClick={onClose}
-        >
-          <X className="size-4" aria-hidden="true" />
-        </button>
-      </div>
-      <div className="next-dialog-body">{children}</div>
-    </dialog>
-  );
-}
-
 function NextCardLinkedSchedules({
   cardId,
   revision,
@@ -178,7 +119,7 @@ function NextCardLinkedSchedules({
       </div>
       {error && <Notice error>{error}</Notice>}
       {!entries && !error && <p className="next-muted-xs">正在读取关联日程…</p>}
-      {entries && !entries.length && <p className="next-muted-xs">暂无关联日程，可在日历中关联此行动卡。</p>}
+      {entries && !entries.length && <NextEmpty>暂无关联日程，可在日历中关联此行动卡。</NextEmpty>}
       {entries && entries.length > 0 && (
         <ul className="grid gap-2">
           {entries.map((entry) => {
@@ -232,10 +173,10 @@ function NextCardActivityList({
   }, [cardId, revision]);
 
   return (
-    <div className="next-disclosure-body">
+    <>
       {error && <Notice error>{error}</Notice>}
-      {!entries && !error && <p className="next-muted-xs">正在读取动态…</p>}
-      {entries && !entries.length && <p className="next-muted-xs">还没有动态。</p>}
+      {!entries && !error && <NextEmpty>正在读取动态…</NextEmpty>}
+      {entries && !entries.length && <NextEmpty>还没有动态。</NextEmpty>}
       {!!entries?.length && (
         <ol className="grid gap-2">
           {entries.map((entry) => {
@@ -258,7 +199,7 @@ function NextCardActivityList({
           })}
         </ol>
       )}
-    </div>
+    </>
   );
 }
 
@@ -359,10 +300,7 @@ function NextCardWorkspace({
   const [saveNotice, setSaveNotice] = useState("");
   const [briefHighlighted, setBriefHighlighted] = useState<{ goal?: boolean; completion_criteria?: boolean }>({});
   const [copiedDir, setCopiedDir] = useState(false);
-  const [toastMessage, setToastMessage] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const toastRef = useRef<HTMLDivElement>(null);
-  const toastTimerRef = useRef<number | undefined>(undefined);
 
   const quickReasonId = useId();
   const saveReasonId = useId();
@@ -399,27 +337,7 @@ function NextCardWorkspace({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [fullscreen]);
 
-  const showTopToast = useCallback((msg: string) => {
-    setToastMessage(msg);
-    const el = toastRef.current;
-    if (el && typeof el.showPopover === "function") {
-      try {
-        if (!el.matches(":popover-open")) el.showPopover();
-      } catch {
-        // ignore if unsupported
-      }
-      window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = window.setTimeout(() => {
-        try {
-          if (el.matches(":popover-open")) el.hidePopover();
-        } catch {
-          // ignore
-        }
-      }, 3200);
-    }
-  }, []);
-
-  useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
+  const { toast, show: showTopToast, dismiss: dismissToast } = useNextToast();
 
   const setField = (key: keyof Draft, value: string) => {
     setSaveNotice("");
@@ -605,14 +523,14 @@ function NextCardWorkspace({
         }}
       />
       <span className="next-quick-progress-wrap">
-        <button
+        <NextButton
           type="submit"
-          className="next-btn next-btn-secondary next-btn-sm"
+          variant="secondary" size="sm"
           disabled={action.busy || !progress.trim()}
           aria-describedby={!progress.trim() ? quickReasonId : undefined}
         >
           {action.operation === "progress" ? "记录中…" : "记录"}
-        </button>
+        </NextButton>
         {!progress.trim() && (
           <span id={quickReasonId} className="next-quick-progress-tooltip" role="tooltip">
             输入进展内容后可记录
@@ -623,30 +541,16 @@ function NextCardWorkspace({
   );
 
   const tabsBar = (
-    <div className="next-tabs-bar" role="tablist" aria-label="行动卡工作区页签" data-feature="CARD-05.01">
-      <button
-        id="next-tab-graph"
-        type="button"
-        role="tab"
-        aria-selected={view === "graph"}
-        aria-controls="next-panel-graph"
-        className="next-tab-btn"
-        onClick={() => setView("graph")}
-      >
-        行动图
-      </button>
-      <button
-        id="next-tab-dispatch"
-        type="button"
-        role="tab"
-        aria-selected={view === "workspace"}
-        aria-controls="next-panel-dispatch"
-        className="next-tab-btn"
-        onClick={() => setView("workspace")}
-      >
-        派单
-      </button>
-    </div>
+    <NextTabs
+      aria-label="行动卡工作区页签"
+      data-feature="CARD-05.01"
+      value={view === "graph" ? "graph" : "dispatch"}
+      onValueChange={(id) => setView(id === "graph" ? "graph" : "workspace")}
+      tabs={[
+        { id: "graph", label: "行动图", panelId: "next-panel-graph" },
+        { id: "dispatch", label: "派单", panelId: "next-panel-dispatch" },
+      ]}
+    />
   );
 
   return (
@@ -707,25 +611,20 @@ function NextCardWorkspace({
               <div className="next-hero-meta-right">
                 <AssistantAvatarStack agents={stepAgents} />
                 <div className="next-pin-switch-row" data-feature="CARD-07.01">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={pinned}
+                  <NextSwitch
+                    checked={pinned}
+                    onCheckedChange={() => handlePinToggle()}
                     aria-label="置顶焦点"
                     aria-describedby={isClosed ? pinReasonId : undefined}
                     disabled={isClosed}
-                    className="next-switch-track"
-                    onClick={handlePinToggle}
-                  >
-                    <span className="next-switch-thumb" />
-                  </button>
+                  />
                   <span className="next-pin-switch-label" onClick={handlePinToggle}>
                     置顶焦点
                   </span>
                   {isClosed && (
-                    <span id={pinReasonId} className="next-disabled-reason">
+                    <NextDisabledReason id={pinReasonId}>
                       已关闭卡片不可置顶
-                    </span>
+                    </NextDisabledReason>
                   )}
                 </div>
               </div>
@@ -814,21 +713,20 @@ function NextCardWorkspace({
           {/* 三个折叠区（置于行动图下方） */}
           <section className="next-card-disclosures" aria-label="次要记录与动态">
             {/* 进展记录 */}
-            <details className="next-disclosure">
-              <summary data-feature="CARD-06.01" className="next-disclosure-summary">
-                <span>进展记录（{card.completed?.length || 0} 条）</span>
-                <ChevronDown className="next-disclosure-chevron size-4" aria-hidden="true" />
-              </summary>
-              <div className="next-disclosure-body">
+            <NextDisclosure
+              title="进展记录"
+              count={card.completed?.length || 0}
+              summaryProps={{ "data-feature": "CARD-06.01" } as object}
+            >
+              <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="next-muted-xs">按序号展示历史进展，可点「编辑全部」修改或删除旧记录</span>
-                  <button
-                    type="button"
-                    className="next-btn next-btn-secondary next-btn-sm"
+                  <NextButton
+                    variant="secondary" size="sm"
                     onClick={() => setEditingProgress((prev) => !prev)}
                   >
                     {editingProgress ? "完成编辑" : "编辑全部"}
-                  </button>
+                  </NextButton>
                 </div>
                 {editingProgress ? (
                   <textarea
@@ -840,7 +738,7 @@ function NextCardWorkspace({
                     onChange={(event) => setField("completed", event.target.value)}
                   />
                 ) : !card.completed?.length ? (
-                  <p className="next-muted-xs">暂无进展记录，可在页头输入框快速追加。</p>
+                  <NextEmpty>暂无进展记录，可在页头输入框快速追加。</NextEmpty>
                 ) : (
                   <ol className="grid gap-2">
                     {card.completed.map((entry, idx) => (
@@ -851,30 +749,29 @@ function NextCardWorkspace({
                     ))}
                   </ol>
                 )}
-              </div>
-            </details>
+              </>
+            </NextDisclosure>
 
             {/* 参考原件 */}
-            <details className="next-disclosure">
-              <summary data-feature="CARD-06.03" className="next-disclosure-summary">
-                <span>参考原件（{card.attachments?.length || 0} 份）</span>
-                <ChevronDown className="next-disclosure-chevron size-4" aria-hidden="true" />
-              </summary>
-              <div className="next-disclosure-body">
+            <NextDisclosure
+              title="参考原件"
+              count={card.attachments?.length || 0}
+              countUnit="份"
+              summaryProps={{ "data-feature": "CARD-06.03" } as object}
+            >
+              <>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    className="next-btn next-btn-secondary next-btn-sm"
+                  <NextButton
+                    variant="secondary" size="sm"
                     disabled={action.busy}
                     onClick={() => fileInputRef.current?.click()}
                   >
                     <Plus className="size-3.5" aria-hidden="true" />
                     <span>上传附件</span>
-                  </button>
-                  <button
-                    type="button"
+                  </NextButton>
+                  <NextButton
                     data-feature="CARD-06.04"
-                    className="next-btn next-btn-secondary next-btn-sm"
+                    variant="secondary" size="sm"
                     disabled={action.busy}
                     onClick={() =>
                       void action.run(async () => {
@@ -884,11 +781,10 @@ function NextCardWorkspace({
                     }
                   >
                     选择本地原件
-                  </button>
-                  <button
-                    type="button"
+                  </NextButton>
+                  <NextButton
                     data-feature="CARD-06.04"
-                    className="next-btn next-btn-secondary next-btn-sm"
+                    variant="secondary" size="sm"
                     disabled={action.busy}
                     onClick={() =>
                       void action.run(async () => {
@@ -900,7 +796,7 @@ function NextCardWorkspace({
                     }
                   >
                     从微信原件中选择
-                  </button>
+                  </NextButton>
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -932,19 +828,18 @@ function NextCardWorkspace({
                     value={localPath}
                     onChange={(event) => setLocalPath(event.target.value)}
                   />
-                  <button
-                    type="button"
-                    className="next-btn next-btn-secondary next-btn-sm"
+                  <NextButton
+                    variant="secondary" size="sm"
                     disabled={action.busy || !localPath.trim()}
                     aria-describedby={!localPath.trim() ? bindFileReasonId : undefined}
                     onClick={() => void action.run(() => linkFiles([{ local_path: localPath.trim() }]))}
                   >
                     绑定本地文件
-                  </button>
+                  </NextButton>
                   {!localPath.trim() && (
-                    <span id={bindFileReasonId} className="next-disabled-reason">
+                    <NextDisabledReason id={bindFileReasonId}>
                       输入本地路径后可绑定
-                    </span>
+                    </NextDisabledReason>
                   )}
                 </div>
 
@@ -968,20 +863,18 @@ function NextCardWorkspace({
                     ))}
                   </div>
                 ) : (
-                  <p className="next-muted-xs">暂无绑定原件。</p>
+                  <NextEmpty>暂无绑定原件。</NextEmpty>
                 )}
-              </div>
-            </details>
+              </>
+            </NextDisclosure>
 
             {/* 卡片动态 */}
-            <details
-              className="next-disclosure"
+            <NextDisclosure
+              title="卡片动态"
+              count={activityCount === null ? undefined : activityCount}
               onToggle={(event) => setActivityOpen(event.currentTarget.open)}
+              summaryProps={{ "data-feature": "CARD-06.02" } as object}
             >
-              <summary data-feature="CARD-06.02" className="next-disclosure-summary">
-                <span>{activityCount === null ? "卡片动态" : `卡片动态（${activityCount} 条）`}</span>
-                <ChevronDown className="next-disclosure-chevron size-4" aria-hidden="true" />
-              </summary>
               {activityOpen && (
                 <NextCardActivityList
                   cardId={card.id}
@@ -989,7 +882,7 @@ function NextCardWorkspace({
                   onCountChange={setActivityCount}
                 />
               )}
-            </details>
+            </NextDisclosure>
           </section>
         </div>
 
@@ -1012,15 +905,14 @@ function NextCardWorkspace({
             <section className="next-side-panel-card" aria-label="背景与完成标准">
               <div className="next-zone-card-head">
                 <h2 className="next-section-heading">背景与完成标准</h2>
-                <button
-                  type="button"
-                  className="next-btn next-btn-ghost next-btn-sm"
+                <NextButton
+                  variant="ghost" size="sm"
                   aria-expanded={!rightCollapsed}
                   aria-label="收起右栏"
                   onClick={() => toggleRightCollapsed(true)}
                 >
                   收起
-                </button>
+                </NextButton>
               </div>
               <div className="grid gap-1.5">
                 <label className="next-hero-goal-label" htmlFor={bgInputId}>
@@ -1077,9 +969,8 @@ function NextCardWorkspace({
                       setWorkspaceError("");
                     }}
                   />
-                  <button
-                    type="button"
-                    className="next-btn next-btn-ghost next-btn-sm"
+                  <NextButton
+                    variant="ghost" size="sm"
                     disabled={!values.workspace_dir.trim()}
                     onClick={() => {
                       navigator.clipboard?.writeText(values.workspace_dir.trim()).catch(() => {});
@@ -1089,12 +980,11 @@ function NextCardWorkspace({
                   >
                     <Copy className="size-3.5" aria-hidden="true" />
                     <span>{copiedDir ? "已复制" : "复制"}</span>
-                  </button>
+                  </NextButton>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    className="next-btn next-btn-secondary next-btn-sm"
+                  <NextButton
+                    variant="secondary" size="sm"
                     disabled={action.busy}
                     onClick={() =>
                       void action.run(async () => {
@@ -1120,10 +1010,9 @@ function NextCardWorkspace({
                   >
                     <FolderOpen className="size-3.5" aria-hidden="true" />
                     <span>{action.operation === "workspace" ? "选择中…" : "选择工作区"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="next-btn next-btn-secondary next-btn-sm"
+                  </NextButton>
+                  <NextButton
+                    variant="secondary" size="sm"
                     disabled={action.busy || !values.workspace_dir.trim()}
                     aria-describedby={!values.workspace_dir.trim() ? openDirReasonId : undefined}
                     onClick={() =>
@@ -1136,11 +1025,11 @@ function NextCardWorkspace({
                     }
                   >
                     打开工作区
-                  </button>
+                  </NextButton>
                   {!values.workspace_dir.trim() && (
-                    <span id={openDirReasonId} className="next-disabled-reason">
+                    <NextDisabledReason id={openDirReasonId}>
                       填写执行目录后可打开
-                    </span>
+                    </NextDisabledReason>
                   )}
                 </div>
                 {workspaceError && <Notice error>{workspaceError}</Notice>}
@@ -1156,38 +1045,35 @@ function NextCardWorkspace({
       {/* 固定在视口底部的操作栏 */}
       <footer className="next-card-bottom-dock" aria-label="行动卡操作栏">
         <div className="next-card-bottom-dock-inner">
-          <button
-            type="button"
+          <NextButton
             data-feature="CARD-07.03"
-            className="next-btn next-btn-danger-outline"
+            variant="danger-outline"
             disabled={action.busy}
             onClick={() => setDeleteConfirm(true)}
           >
             <Trash2 className="size-4" aria-hidden="true" />
             <span>删除行动卡</span>
-          </button>
+          </NextButton>
 
           <div className="next-bottom-dock-actions">
             {isDirty && <span className="next-dirty-badge">有未保存的修改</span>}
             {!isDirty && (
-              <span id={saveReasonId} className="next-disabled-reason">
+              <NextDisabledReason id={saveReasonId}>
                 暂无未保存修改
-              </span>
+              </NextDisabledReason>
             )}
-            <button
-              type="button"
+            <NextButton
               data-feature="CARD-01.02"
-              className="next-btn next-btn-secondary"
+              variant="secondary"
               disabled={action.busy || !isDirty}
               aria-describedby={!isDirty ? saveReasonId : undefined}
               onClick={() => void action.run(async () => { await save(); }, "save")}
             >
               {action.operation === "save" ? "保存中…" : "保存修改"}
-            </button>
-            <button
-              type="button"
+            </NextButton>
+            <NextButton
               data-feature="CARD-07.02"
-              className="next-btn next-btn-primary"
+              variant="primary"
               disabled={action.busy}
               onClick={() =>
                 void action.run(
@@ -1208,51 +1094,32 @@ function NextCardWorkspace({
                       ? "恢复进行中"
                       : "标记完成"}
               </span>
-            </button>
+            </NextButton>
           </div>
         </div>
       </footer>
 
-      {/* Top Layer Toast（popover="manual"，与新版看板一致） */}
-      <div ref={toastRef} popover="manual" className="next-top-toast" role="status" aria-live="polite">
-        <span>{toastMessage}</span>
-        <button
-          type="button"
-          className="next-btn next-btn-ghost next-btn-sm"
-          style={{ color: "var(--next-text-on-anchor)" }}
-          onClick={() => {
-            try {
-              toastRef.current?.hidePopover?.();
-            } catch {
-              // ignore
-            }
-          }}
-        >
-          关闭
-        </button>
-      </div>
+      <NextToast toast={toast} onDismiss={dismissToast} label="行动卡操作提示" />
 
       {/* 删除行动卡二次确认弹窗（原生 <dialog>.showModal()） */}
-      <NativeCardDialog
+      <NextDialog
         open={deleteConfirm}
         title={`确认删除「${card.name}」？`}
         onClose={() => setDeleteConfirm(false)}
-        dataFeature="CARD-07.03"
+        data-feature="CARD-07.03"
       >
         <p className="next-muted-xs mb-4">删除后无法恢复，关联日程将解除绑定。</p>
         {action.error && <Notice error>{action.error}</Notice>}
         <div className="flex justify-end gap-2 mt-4">
-          <button
-            type="button"
-            className="next-btn next-btn-secondary"
+          <NextButton
+            variant="secondary"
             autoFocus
             onClick={() => setDeleteConfirm(false)}
           >
             取消
-          </button>
-          <button
-            type="button"
-            className="next-btn next-btn-danger-solid"
+          </NextButton>
+          <NextButton
+            variant="danger-solid"
             disabled={action.busy}
             onClick={() =>
               void action.run(async () => {
@@ -1265,17 +1132,17 @@ function NextCardWorkspace({
             }
           >
             {action.operation === "delete" ? "删除中…" : "确认删除"}
-          </button>
+          </NextButton>
         </div>
-      </NativeCardDialog>
+      </NextDialog>
 
       {/* 从微信原件中选择弹窗（原生 <dialog>.showModal()） */}
-      <NativeCardDialog
+      <NextDialog
         open={pickerOpen}
         title="从微信原件中选择"
         onClose={() => setPickerOpen(false)}
         wide
-        dataFeature="CARD-06.04"
+        data-feature="CARD-06.04"
       >
         <p className="next-muted-xs mb-3">
           这些是微信采集时登记过的文件，仍留在微信自己的目录里，工作台只记住路径。勾选后加入本卡的「参考原件」。
@@ -1294,9 +1161,8 @@ function NextCardWorkspace({
           <div className="grid gap-3 py-2">
             <p className="next-muted-xs">没有登记过的原件。先在「消息来源」里跑一次微信采集。</p>
             <div>
-              <button
-                type="button"
-                className="next-btn next-btn-secondary next-btn-sm"
+              <NextButton
+                variant="secondary" size="sm"
                 onClick={() => {
                   setPickerOpen(false);
                   requestNavigate(() => {
@@ -1305,7 +1171,7 @@ function NextCardWorkspace({
                 }}
               >
                 前往设置「消息来源」
-              </button>
+              </NextButton>
             </div>
           </div>
         ) : (
@@ -1352,16 +1218,15 @@ function NextCardWorkspace({
         <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
           <span className="next-muted-xs mr-auto tabular-nums">已选 {picked.size} 份</span>
           {!picked.size && (
-            <span id={pickerJoinReasonId} className="next-disabled-reason">
+            <NextDisabledReason id={pickerJoinReasonId}>
               勾选至少一份原件后可加入
-            </span>
+            </NextDisabledReason>
           )}
-          <button type="button" className="next-btn next-btn-secondary" onClick={() => setPickerOpen(false)}>
+          <NextButton variant="secondary" onClick={() => setPickerOpen(false)}>
             取消
-          </button>
-          <button
-            type="button"
-            className="next-btn next-btn-primary"
+          </NextButton>
+          <NextButton
+            variant="primary"
             disabled={action.busy || !picked.size}
             aria-describedby={!picked.size ? pickerJoinReasonId : undefined}
             onClick={() =>
@@ -1373,9 +1238,9 @@ function NextCardWorkspace({
             }
           >
             加入本卡
-          </button>
+          </NextButton>
         </div>
-      </NativeCardDialog>
+      </NextDialog>
     </div>
   );
 }

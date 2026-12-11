@@ -27,6 +27,7 @@ import {
 import type { Project } from "@/lib/model";
 import { matchAssistantIcon } from "./NextBoardStatus";
 import { Notice, useAction } from "./shared";
+import { NextButton, NextDisclosure } from "./next-ui";
 
 const fileActions: Record<string, string> = {
   write: "新建/覆盖",
@@ -48,25 +49,24 @@ function ToggleDetails({
   closedLabel,
   openLabel,
   className,
-  summaryClassName,
   children,
 }: {
   closedLabel: string;
   openLabel: string;
   className?: string;
-  summaryClassName?: string;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <details
+    <NextDisclosure
+      compact
       className={className}
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
+      title={open ? openLabel : closedLabel}
     >
-      <summary className={summaryClassName}>{open ? openLabel : closedLabel}</summary>
       {children}
-    </details>
+    </NextDisclosure>
   );
 }
 
@@ -115,13 +115,12 @@ function NextEventItem({
   const openAssignment =
     event.run_id && openRun ? (
       <div className="next-dispatch-event-action">
-        <button
-          type="button"
-          className="next-btn next-btn-secondary next-btn-sm"
+        <NextButton
+          variant="secondary" size="sm"
           onClick={() => openRun(event.run_id!)}
         >
           查看分工时间线
-        </button>
+        </NextButton>
       </div>
     ) : null;
 
@@ -189,7 +188,6 @@ function NextEventItem({
               closedLabel="展开提示词"
               openLabel="收起提示词"
               className="next-dispatch-event-details"
-              summaryClassName="next-dispatch-event-summary"
             >
               <p className="next-dispatch-event-text">{event.text}</p>
             </ToggleDetails>
@@ -206,7 +204,6 @@ function NextEventItem({
             closedLabel={preview ? `展开思考 · ${preview}` : "展开思考"}
             openLabel="收起思考"
             className="next-dispatch-event-details"
-            summaryClassName="next-dispatch-event-summary"
           >
             <p className="next-dispatch-event-text">{event.text}</p>
           </ToggleDetails>
@@ -280,7 +277,6 @@ function NextEventItem({
               closedLabel="展开输出"
               openLabel="收起输出"
               className="next-dispatch-event-details"
-              summaryClassName="next-dispatch-event-summary"
             >
               <pre className="next-dispatch-event-pre">{event.text}</pre>
             </ToggleDetails>
@@ -436,21 +432,19 @@ export function NextRunTimeline({
 
         <div className="next-dispatch-timeline-actions">
           {card && (
-            <button
-              type="button"
+            <NextButton
               data-feature="DISPATCH-05.01"
-              className="next-btn next-btn-secondary next-btn-sm"
+              variant="secondary" size="sm"
               onClick={() => openCard(card.id, !archive)}
             >
               <span>{archive ? "打开行动卡" : "回行动卡派单"}</span>
               <ArrowUpRight className="size-4" aria-hidden="true" />
-            </button>
+            </NextButton>
           )}
           {(run.state === "running" || run.state === "queued") && (
-            <button
-              type="button"
+            <NextButton
               data-feature="DISPATCH-05.04"
-              className="next-btn next-btn-secondary next-btn-sm"
+              variant="secondary" size="sm"
               disabled={action.busy}
               aria-describedby={action.busy ? busyReasonId : undefined}
               onClick={() =>
@@ -462,13 +456,12 @@ export function NextRunTimeline({
             >
               <Square className="size-3.5" aria-hidden="true" />
               <span>{run.state === "queued" ? "取消排队" : "中断"}</span>
-            </button>
+            </NextButton>
           )}
           {canResume && (
-            <button
-              type="button"
+            <NextButton
               data-feature="DISPATCH-05.04"
-              className="next-btn next-btn-secondary next-btn-sm"
+              variant="secondary" size="sm"
               disabled={action.busy}
               aria-describedby={action.busy ? busyReasonId : undefined}
               onClick={() =>
@@ -490,7 +483,7 @@ export function NextRunTimeline({
                     : "继续"
                   : "再来一轮"}
               </span>
-            </button>
+            </NextButton>
           )}
           {action.busy && (
             <span id={busyReasonId} className="next-dispatch-disabled-reason">
@@ -509,14 +502,13 @@ export function NextRunTimeline({
           <p className="next-dispatch-assignment-label">来自主导助手的分工指令</p>
           <p className="next-dispatch-event-text">{run.instruction}</p>
           {run.parent_run_id && openRun && (
-            <button
-              type="button"
+            <NextButton
               data-feature="DISPATCH-05.05"
-              className="next-btn next-btn-secondary next-btn-sm"
+              variant="secondary" size="sm"
               onClick={() => openRun(run.parent_run_id!)}
             >
               回到主导助手的时间线
-            </button>
+            </NextButton>
           )}
         </div>
       )}
@@ -525,7 +517,6 @@ export function NextRunTimeline({
         closedLabel="展开详情"
         openLabel="收起详情"
         className="next-dispatch-details"
-        summaryClassName="next-dispatch-details-summary"
       >
         <div className="next-dispatch-details-grid">
           <div className="next-dispatch-details-row">
@@ -606,15 +597,15 @@ export function NextRunTimeline({
               {sendReason}
             </span>
           )}
-          <button
+          <NextButton
             type="submit"
-            className="next-btn next-btn-primary"
+            variant="primary"
             disabled={sendDisabled}
             aria-describedby={sendDisabled ? sendReasonId : undefined}
           >
             <Send className="size-4" aria-hidden="true" />
             <span>{pendingAction === "send" && action.busy ? "发送中…" : "发送"}</span>
-          </button>
+          </NextButton>
         </div>
       </form>
     </section>

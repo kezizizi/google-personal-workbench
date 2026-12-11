@@ -1,9 +1,9 @@
 import type { DispatchRecord, DispatchStatus } from "@/lib/apiTypes";
 import { useEffect, useState, type ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
 import { api } from "@/lib/api";
 import { dateLabel, outcomeStates } from "@/lib/model";
 import { useAction } from "./shared";
+import { NextButton, NextDisclosure } from "./next-ui";
 
 const CHANNEL_LABELS: Record<string, string> = {
   orca: "交给 Orca",
@@ -69,23 +69,21 @@ function NextDispatchLog({ projectId, item }: { projectId: string; item: Dispatc
         <span role="status" className="next-muted-xs">
           {stateText}
         </span>
-        <button
-          type="button"
-          className="next-btn next-btn-secondary next-btn-sm"
+        <NextButton
+          variant="secondary" size="sm"
           disabled={action.busy}
           onClick={refresh}
         >
           刷新状态
-        </button>
+        </NextButton>
         {item.channel === "orca" && (status?.state === "launched" || status?.state === "unknown") && (
-          <button
-            type="button"
-            className="next-btn next-btn-secondary next-btn-sm"
+          <NextButton
+            variant="secondary" size="sm"
             disabled={action.busy}
             onClick={endOrca}
           >
             结束 Orca 派单
-          </button>
+          </NextButton>
         )}
       </div>
 
@@ -105,23 +103,12 @@ function NextDispatchLog({ projectId, item }: { projectId: string; item: Dispatc
       </div>
 
       {item.generated_prompt && (
-        <details className="next-disclosure">
-          <summary className="next-disclosure-summary">
-            <span>生成原稿</span>
-            <ChevronDown className="next-disclosure-chevron size-4" aria-hidden="true" />
-          </summary>
-          <div className="next-disclosure-body">
+        <NextDisclosure title="生成原稿">
             <LogPre label="派单生成稿">{item.generated_prompt}</LogPre>
-          </div>
-        </details>
+          </NextDisclosure>
       )}
 
-      <details className="next-disclosure">
-        <summary className="next-disclosure-summary">
-          <span>详情</span>
-          <ChevronDown className="next-disclosure-chevron size-4" aria-hidden="true" />
-        </summary>
-        <div className="next-disclosure-body">
+      <NextDisclosure title="详情">
           <p className="next-muted-xs tabular-nums [overflow-wrap:anywhere]">派单编号：{item.id}</p>
           {status?.orca_launch?.outcome?.handle && (
             <p className="next-muted-xs tabular-nums [overflow-wrap:anywhere]">
@@ -134,8 +121,7 @@ function NextDispatchLog({ projectId, item }: { projectId: string; item: Dispatc
           {!!item.recommended_agents?.length && (
             <p className="next-muted-xs">建议助手：{item.recommended_agents.join("、")}</p>
           )}
-        </div>
-      </details>
+        </NextDisclosure>
     </div>
   );
 }
@@ -177,15 +163,14 @@ export function NextDispatchHistoryList({
     <div className="next-dp-history-box">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="next-dp-label">派单记录</span>
-        <button
-          type="button"
+        <NextButton
           data-feature="DISPATCH-04.01"
-          className="next-btn next-btn-secondary next-btn-sm"
+          variant="secondary" size="sm"
           disabled={loading}
           onClick={() => setRefreshCount((value) => value + 1)}
         >
           {loading ? "读取中…" : "刷新历史"}
-        </button>
+        </NextButton>
       </div>
 
       {error && <div className="next-dp-notice-error">{`读取历史失败：${error}`}</div>}
@@ -214,23 +199,21 @@ export function NextDispatchHistoryList({
               </div>
               <div className="next-dp-history-actions">
                 {item.channel === "local_cli" && (
-                  <button
-                    type="button"
-                    className="next-btn next-btn-secondary next-btn-sm"
+                  <NextButton
+                    variant="secondary" size="sm"
                     onClick={onOpenDesk}
                   >
                     在工作台查看
-                  </button>
+                  </NextButton>
                 )}
-                <button
-                  type="button"
+                <NextButton
                   data-feature="DISPATCH-04.02"
-                  className="next-btn next-btn-secondary next-btn-sm"
+                  variant="secondary" size="sm"
                   aria-expanded={isOpen}
                   onClick={() => setSelected(isOpen ? undefined : item.id)}
                 >
                   {isOpen ? "收起派单日志" : "查看派单日志"}
-                </button>
+                </NextButton>
               </div>
             </div>
             {isOpen && <NextDispatchLog projectId={projectId} item={item} />}

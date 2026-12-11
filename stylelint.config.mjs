@@ -50,4 +50,26 @@ export default {
     "workbench/no-non-pre-monospace": true,
     "workbench/no-hardcoded-hex": true,
   },
+  overrides: [
+    {
+      // UX-02：共享组件的样式只能写在 next-ui.css；页面级 CSS 只写布局与页面专属修饰。
+      files: [
+        "src/styles/next-board.css",
+        "src/styles/next-card.css",
+        "src/styles/next-dispatch.css",
+        "src/styles/next-dispatch-panel.css",
+      ],
+      rules: {
+        "selector-disallowed-list": [
+          [
+            "/(^|[\s>+~,(])(dialog)?\.next-(btn|switch|tab|tabs-bar|seg|menu|popover|toast|disclosure|reason|field-select|pill-select|time|dialog-(header|title|body)|modal-dialog|empty-(card|text|inline|panel|title|desc))(-|\b)/",
+          ],
+          {
+            message:
+              "Shared next-ui class: define it only in src/styles/next-ui.css and reuse the component in src/components/next-ui (UX-02).",
+          },
+        ],
+      },
+    },
+  ],
 };

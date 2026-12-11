@@ -1,59 +1,16 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { X } from "lucide-react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { CATEGORY_ICONS } from "@/lib/icons";
 import { cardStates, type Category } from "@/lib/model";
 import { NEXT_CATEGORY_COLORS, resolveNextCategoryColorId } from "@/lib/nextBoardHelpers";
 import { Notice, useAction } from "./shared";
+import { NextButton, NextDialog, NextEmpty, NextSelect, NextDisabledReason } from "./next-ui";
 
-function NativeModalDialog({
-  title,
-  onClose,
-  children,
-}: {
-  title: string;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  useEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return;
-    if (!el.open) {
-      el.showModal();
-    }
-    const handleClose = () => {
-      el.returnValue = "";
-      onCloseRef.current();
-    };
-    el.addEventListener("close", handleClose);
-    return () => {
-      el.removeEventListener("close", handleClose);
-      if (el.open) el.close();
-    };
-  }, []);
-
+function NativeModalDialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
-    <dialog ref={dialogRef} className="ui-board-next next-modal-dialog" aria-labelledby={titleId}>
-      <div className="next-dialog-header">
-        <h1 id={titleId} className="next-dialog-title">
-          {title}
-        </h1>
-        <button
-          type="button"
-          className="next-btn next-btn-ghost next-btn-icon"
-          aria-label="关闭"
-          onClick={() => dialogRef.current?.close()}
-        >
-          <X className="size-4" aria-hidden="true" />
-        </button>
-      </div>
-      <div className="next-dialog-body">{children}</div>
-    </dialog>
+    <NextDialog title={title} onClose={onClose}>
+      {children}
+    </NextDialog>
   );
 }
 
@@ -123,9 +80,8 @@ export function NextCreateCardDialog({
             <label htmlFor={catId} className="next-field-label">
               分类
             </label>
-            <select
+            <NextSelect
               id={catId}
-              className="next-field-select"
               value={category}
               onChange={(event) => setCategory(event.target.value)}
             >
@@ -135,15 +91,14 @@ export function NextCreateCardDialog({
                   {item.name}
                 </option>
               ))}
-            </select>
+            </NextSelect>
           </div>
           <div className="next-field-group">
             <label htmlFor={statusId} className="next-field-label">
               状态
             </label>
-            <select
+            <NextSelect
               id={statusId}
-              className="next-field-select"
               value={status}
               onChange={(event) => setStatus(event.target.value)}
             >
@@ -152,7 +107,7 @@ export function NextCreateCardDialog({
                   {label}
                 </option>
               ))}
-            </select>
+            </NextSelect>
           </div>
         </div>
 
@@ -174,22 +129,22 @@ export function NextCreateCardDialog({
 
         <div className="next-dialog-footer">
           {missingName && (
-            <span id={reasonId} className="next-disabled-reason">
+            <NextDisabledReason id={reasonId}>
               填写行动卡标题后可创建
-            </span>
+            </NextDisabledReason>
           )}
           <div className="next-dialog-footer-actions">
-            <button type="button" className="next-btn next-btn-secondary" onClick={onClose} disabled={action.busy}>
+            <NextButton variant="secondary" onClick={onClose} disabled={action.busy}>
               取消
-            </button>
-            <button
+            </NextButton>
+            <NextButton
               type="submit"
-              className="next-btn next-btn-primary"
+              variant="primary"
               disabled={action.busy || missingName}
               aria-describedby={missingName ? reasonId : undefined}
             >
               {action.busy ? "创建中…" : "新建行动卡"}
-            </button>
+            </NextButton>
           </div>
         </div>
       </form>
@@ -268,9 +223,8 @@ export function NextCategoryDialog({
             <label htmlFor={selectId} className="next-field-label">
               分类
             </label>
-            <select
+            <NextSelect
               id={selectId}
-              className="next-field-select"
               value={selected}
               onChange={(event) => {
                 const next = categories.find((item) => item.id === event.target.value);
@@ -286,7 +240,7 @@ export function NextCategoryDialog({
                   {item.name}
                 </option>
               ))}
-            </select>
+            </NextSelect>
           </div>
 
           <div className="next-field-group">
@@ -352,46 +306,45 @@ export function NextCategoryDialog({
 
           <div className="next-dialog-footer">
             {missingName && (
-              <span id={reasonId} className="next-disabled-reason">
+              <NextDisabledReason id={reasonId}>
                 输入分类名称后可{selected ? "保存" : "添加"}
-              </span>
+              </NextDisabledReason>
             )}
             <div className="next-dialog-footer-actions">
               {selected && (
-                <button
-                  type="button"
+                <NextButton
                   data-feature="BOARD-04.02"
-                  className="next-btn next-btn-danger-outline"
+                  variant="danger-outline"
                   disabled={action.busy}
                   onClick={() => setMode("delete")}
                 >
                   删除分类
-                </button>
+                </NextButton>
               )}
-              <button type="button" className="next-btn next-btn-secondary" onClick={onClose} disabled={action.busy}>
+              <NextButton variant="secondary" onClick={onClose} disabled={action.busy}>
                 取消
-              </button>
-              <button
+              </NextButton>
+              <NextButton
                 type="submit"
-                className="next-btn next-btn-primary"
+                variant="primary"
                 disabled={action.busy || missingName}
                 aria-describedby={missingName ? reasonId : undefined}
               >
                 {action.busy ? "保存中…" : selected ? "保存分类" : "添加分类"}
-              </button>
+              </NextButton>
             </div>
           </div>
         </form>
       ) : (
         <div className="next-dialog-form" data-testid="category-delete-dialog" data-feature="BOARD-04.02">
-          <p className="next-empty-text">
+          <NextEmpty variant="plain">
             确定删除分类「{selectedCategory?.name || name}」？
             {usage
               ? `它现有 ${usage.cards} 张行动卡、${usage.entries} 条日程。`
               : usageError
                 ? ""
                 : "正在统计其下的卡片与日程…"}
-          </p>
+          </NextEmpty>
 
           {usage && (
             <div role="radiogroup" aria-label="删除方式" className="next-delete-options">
@@ -435,23 +388,21 @@ export function NextCategoryDialog({
 
           <div className="next-dialog-footer">
             {!usage && !usageError && (
-              <span id={deleteReasonId} className="next-disabled-reason">
+              <NextDisabledReason id={deleteReasonId}>
                 正在统计分类用量，请稍候
-              </span>
+              </NextDisabledReason>
             )}
             <div className="next-dialog-footer-actions">
-              <button
-                type="button"
+              <NextButton
                 autoFocus
-                className="next-btn next-btn-secondary"
+                variant="secondary"
                 disabled={action.busy}
                 onClick={() => setMode("edit")}
               >
                 取消
-              </button>
-              <button
-                type="button"
-                className="next-btn next-btn-danger-solid"
+              </NextButton>
+              <NextButton
+                variant="danger-solid"
                 disabled={action.busy || !usage}
                 aria-describedby={!usage ? deleteReasonId : undefined}
                 onClick={() =>
@@ -466,88 +417,11 @@ export function NextCategoryDialog({
                 }
               >
                 {action.busy ? "删除中…" : deleteEntries ? "删除分类和日程" : "删除分类"}
-              </button>
+              </NextButton>
             </div>
           </div>
         </div>
       )}
     </NativeModalDialog>
-  );
-}
-
-export interface NextToastMessage {
-  id: number;
-  text: string;
-  tone?: "default" | "danger";
-}
-
-export function NextBoardToast({
-  toast,
-  onDismiss,
-}: {
-  toast?: NextToastMessage;
-  onDismiss: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (!toast || document.querySelector("dialog[open]")) {
-      if (typeof el.hidePopover === "function" && el.matches(":popover-open")) {
-        el.hidePopover();
-      }
-      if (toast) onDismiss();
-      return;
-    }
-    if (typeof el.showPopover === "function") {
-      try {
-        el.showPopover();
-      } catch {
-        // Ignore if already open or unsupported in headless test shim
-      }
-    }
-    const observer = new MutationObserver(() => {
-      if (document.querySelector("dialog[open]")) {
-        onDismiss();
-      }
-    });
-    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"], childList: true });
-    const timer = window.setTimeout(() => {
-      if (!el.contains(document.activeElement)) {
-        onDismiss();
-      }
-    }, 3400);
-    return () => {
-      observer.disconnect();
-      window.clearTimeout(timer);
-    };
-  }, [toast, onDismiss]);
-
-  return (
-    <div role="region" aria-label="看板操作提示">
-      <div aria-live="polite" className="sr-only">
-        {toast ? toast.text : ""}
-      </div>
-      <div
-        ref={ref}
-        {...({ popover: "manual" } as Record<string, string>)}
-        className={`ui-board-next next-toast ${toast?.tone === "danger" ? "is-danger" : ""}`}
-      >
-        {toast && (
-          <>
-            <span>{toast.text}</span>
-            <button
-              type="button"
-              className="next-btn next-btn-ghost next-btn-icon"
-              aria-label="关闭提示"
-              onClick={onDismiss}
-            >
-              <X className="size-3.5" aria-hidden="true" />
-            </button>
-          </>
-        )}
-      </div>
-    </div>
   );
 }
