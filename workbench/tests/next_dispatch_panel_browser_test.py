@@ -257,15 +257,21 @@ def run_suite():
             page.keyboard.press("Escape")
             expect(picker_popover).to_be_hidden()
 
-            # DISPATCH-01.03: Model & effort selects are always visible next to Codex, quota shows single-line 额度未接入
-            expect(panel.get_by_label("Codex 模型")).to_be_visible()
-            expect(panel.get_by_text("额度未接入")).to_be_visible()
-
-            # DISPATCH-01.04: Set lead assistant
+            # DISPATCH-01.04: 多助手未设主导时，生成被拦下并写明原因；非主导助手不显示模型选择
+            primary_btn = panel.locator("[data-feature='DISPATCH-03.01']")
+            expect(primary_btn).to_be_disabled()
+            expect(panel.get_by_text("多助手派单需先设一位主导助手").first).to_be_visible()
+            assert panel.get_by_label("Codex 模型").count() == 0
             set_lead_btns = panel.locator("[data-feature='DISPATCH-01.04']").get_by_role("button", name="设为主导")
             expect(set_lead_btns.first).to_be_visible()
             set_lead_btns.first.click()
             expect(panel.locator("[data-feature='DISPATCH-01.04']").get_by_text("主导", exact=True)).to_be_visible()
+
+            # DISPATCH-01.03: 模型与推理强度常驻在主导助手旁（后端只用主导助手的选择），额度单行
+            expect(panel.get_by_label("Claude 模型")).to_be_visible()
+            assert panel.get_by_label("Codex 模型").count() == 0
+            expect(panel.get_by_text("多助手时只有主导助手可选模型").first).to_be_visible()
+            expect(panel.get_by_text("额度未接入").first).to_be_visible()
 
             # 4. DISPATCH-02.02 & DISPATCH-03.01: Primary button shows 生成指令, generates, writes back goal/criteria, auto-expands right rail, triggers leave guard
             primary_btn = panel.locator("[data-feature='DISPATCH-03.01']")
@@ -294,7 +300,7 @@ def run_suite():
             # 5. DISPATCH-01.02: Switch to 交给 Orca -> Orca unavailable state, no "Orca 首发助手" select
             channel_group = panel.locator("[data-feature='DISPATCH-01.02']").first
             channel_group.get_by_role("radio", name="交给 Orca").click()
-            expect(panel.get_by_text("Orca 未运行")).to_be_visible()
+            expect(panel.get_by_role("status").filter(has_text="Orca 未运行")).to_be_visible()
             assert panel.get_by_label("Orca 首发助手").count() == 0
             # Re-generate for Orca channel -> primary button becomes 发送到 Orca and is disabled while Orca is down
             expect(primary_btn).to_contain_text("生成指令")
