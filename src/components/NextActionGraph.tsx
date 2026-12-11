@@ -4,7 +4,7 @@ import { Maximize2, Minimize2, Plus, Trash2, UserRound } from "lucide-react";
 import { stepStates, type Agent, type Graph, type Step } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import { matchAssistantIcon, NextStatusBadge } from "./NextBoardStatus";
-import { NextSelect } from "./NextSelect";
+import { NextButton, NextSelect, NextDisabledReason } from "./next-ui";
 
 interface NextActionGraphProps {
   graph: Graph;
@@ -330,47 +330,44 @@ export function NextActionGraph({
       <div className="next-graph-header-bar">
         {tabsSlot}
         <div className="next-graph-toolbar">
-          <button type="button" data-feature="CARD-04.01" className="next-btn next-btn-secondary next-btn-sm" onClick={add}>
+          <NextButton data-feature="CARD-04.01" variant="secondary" size="sm" onClick={add}>
             <Plus className="size-3.5" aria-hidden="true" />
             <span>新建步骤</span>
-          </button>
-          <button
-            type="button"
+          </NextButton>
+          <NextButton
             data-feature="CARD-04.02"
-            className="next-btn next-btn-secondary next-btn-sm"
+            variant="secondary" size="sm"
             onClick={() => select(graph.nodes.filter((node) => node.owner === "agent").map((node) => node.id))}
           >
             选定助手步骤
-          </button>
-          <button
-            type="button"
+          </NextButton>
+          <NextButton
             data-feature="CARD-04.03"
-            className="next-btn next-btn-secondary next-btn-sm"
+            variant="secondary" size="sm"
             disabled={layoutDisabled}
             aria-describedby={layoutDisabled ? layoutDisabledId : undefined}
             onClick={autoLayout}
           >
             自动排版
-          </button>
+          </NextButton>
           {layoutDisabled && (
-            <span id={layoutDisabledId} className="next-disabled-reason">
+            <NextDisabledReason id={layoutDisabledId}>
               至少 2 个步骤才能排版
-            </span>
+            </NextDisabledReason>
           )}
           {selected.length > 0 && (
-            <button type="button" data-feature="CARD-04.04" className="next-btn next-btn-secondary next-btn-sm" onClick={dispatch}>
+            <NextButton data-feature="CARD-04.04" variant="secondary" size="sm" onClick={dispatch}>
               仅派发选定步骤 ({selected.length})
-            </button>
+            </NextButton>
           )}
-          <button
-            type="button"
-            className="next-btn next-btn-secondary next-btn-sm"
+          <NextButton
+            variant="secondary" size="sm"
             aria-pressed={fullscreen}
             onClick={onToggleFullscreen}
           >
             {fullscreen ? <Minimize2 className="size-3.5" aria-hidden="true" /> : <Maximize2 className="size-3.5" aria-hidden="true" />}
             <span>{fullscreen ? "退出全屏" : "全屏"}</span>
-          </button>
+          </NextButton>
         </div>
       </div>
 
@@ -624,13 +621,13 @@ export function NextActionGraph({
                 已选连线 · {fromText} → {toText}
               </span>
               <div className="flex items-center gap-2">
-                <button type="button" className="next-btn next-btn-ghost next-btn-sm" onClick={() => setSelectedEdge("")}>
+                <NextButton variant="ghost" size="sm" onClick={() => setSelectedEdge("")}>
                   取消选择
-                </button>
-                <button type="button" className="next-btn next-btn-danger-outline next-btn-sm" onClick={() => removeEdge(edge.id)}>
+                </NextButton>
+                <NextButton variant="danger-outline" size="sm" onClick={() => removeEdge(edge.id)}>
                   <Trash2 className="size-3.5" aria-hidden="true" />
                   <span>删除连线</span>
-                </button>
+                </NextButton>
               </div>
             </div>
           );
@@ -715,24 +712,22 @@ export function NextActionGraph({
                 if (event.target.value.trim() !== step.blocker) update({ blocker: event.target.value.trim() });
               }}
             />
-            <button
-              type="button"
+            <NextButton
               data-feature="CARD-04.07"
-              className="next-btn next-btn-secondary next-btn-sm"
+              variant="secondary" size="sm"
               aria-pressed={linkFrom === step.id}
               onClick={() => setLinkFrom(linkFrom === step.id ? "" : step.id)}
             >
               {linkFrom === step.id ? "取消连线" : "连线"}
-            </button>
-            <button
-              type="button"
-              className="next-btn next-btn-danger-outline next-btn-sm"
+            </NextButton>
+            <NextButton
+              variant="danger-outline" size="sm"
               aria-label="删除步骤"
               onClick={() => rm(step.id)}
             >
               <Trash2 className="size-3.5" aria-hidden="true" />
               <span>删除步骤</span>
-            </button>
+            </NextButton>
           </div>
         )}
       </div>

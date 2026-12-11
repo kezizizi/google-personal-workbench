@@ -38,65 +38,6 @@
   }
 }
 
-/* === 按钮体系（复用 next-board 规范；每独立任务区最多一个深松绿主按钮） === */
-.ui-dispatch-next .next-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 0 16px;
-  border-radius: var(--next-radius-pill, 9999px);
-  border: 1px solid transparent;
-  font-family: var(--next-font-sans, var(--font-ui));
-  font-size: var(--next-text-base, 0.9375rem);
-  line-height: 1;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    background-color var(--next-dur-fast, 160ms) var(--next-ease-settle, cubic-bezier(0.22, 1, 0.36, 1)),
-    border-color var(--next-dur-fast, 160ms) var(--next-ease-settle, cubic-bezier(0.22, 1, 0.36, 1)),
-    color var(--next-dur-fast, 160ms) var(--next-ease-settle, cubic-bezier(0.22, 1, 0.36, 1));
-}
-
-.ui-dispatch-next .next-btn-sm {
-  min-height: 34px;
-  padding: 0 12px;
-  font-size: var(--next-text-xs, 0.8125rem);
-}
-
-.ui-dispatch-next .next-btn-primary {
-  background-color: var(--next-bg-anchor, rgb(var(--c-primary)));
-  color: var(--next-text-on-anchor, rgb(var(--c-on-primary)));
-}
-
-.ui-dispatch-next .next-btn-primary:hover:not(:disabled) {
-  background-color: var(--next-bg-anchor-hover, rgb(var(--c-primary-active)));
-}
-
-.ui-dispatch-next .next-btn-primary:active:not(:disabled) {
-  background-color: var(--next-bg-anchor-active, rgb(var(--c-primary-active)));
-}
-
-.ui-dispatch-next .next-btn-secondary {
-  background-color: var(--next-bg-surface, rgb(var(--c-surface)));
-  color: var(--next-text-primary, rgb(var(--c-ink)));
-  border-color: var(--next-border-subtle, rgb(var(--c-hairline)));
-}
-
-.ui-dispatch-next .next-btn-secondary:hover:not(:disabled) {
-  background-color: var(--next-bg-fill, rgb(var(--c-fill)));
-  border-color: var(--next-border-control, rgb(var(--c-input-border)));
-}
-
-.ui-dispatch-next .next-btn:disabled {
-  cursor: not-allowed;
-  background-color: var(--next-bg-surface-soft, rgb(var(--c-fill)));
-  color: var(--next-text-disabled, rgb(var(--c-ink-faint)));
-  border-color: var(--next-border-subtle, rgb(var(--c-hairline)));
-}
-
 .ui-dispatch-next :is(button, a, input, textarea, select, summary, [tabindex]):focus-visible {
   outline: 2.5px solid var(--next-border-focus, rgb(var(--c-primary)));
   outline-offset: 2px;
@@ -282,13 +223,6 @@
   color: var(--next-text-primary, rgb(var(--c-ink)));
 }
 
-.next-dispatch-empty-list {
-  margin: 0;
-  padding: 12px 10px;
-  font-size: var(--next-text-base, 0.9375rem);
-  color: var(--next-text-muted, rgb(var(--c-ink-muted)));
-}
-
 .next-dispatch-sidebar-footer {
   margin-top: auto;
   padding: 10px 12px;
@@ -372,34 +306,6 @@
 }
 
 /* === 右侧：空状态 === */
-.next-dispatch-empty-state {
-  display: grid;
-  justify-items: start;
-  gap: 12px;
-  padding: 28px 24px;
-  border-radius: var(--next-radius-lg, 18px);
-  border: 1px solid var(--next-border-panel, var(--next-border-subtle, rgb(var(--c-hairline))));
-  background-color: var(--next-bg-surface, rgb(var(--c-surface)));
-  box-shadow: var(--next-shadow-card, none);
-}
-
-.next-dispatch-empty-title {
-  margin: 0;
-  font-family: var(--next-font-display, var(--font-ui));
-  font-size: var(--next-text-h2, 1.375rem);
-  line-height: var(--next-leading-h2, 1.3);
-  font-weight: 400;
-  letter-spacing: 0;
-  color: var(--next-text-primary, rgb(var(--c-ink)));
-}
-
-.next-dispatch-empty-desc {
-  margin: 0;
-  max-width: 56ch;
-  font-size: var(--next-text-base, 0.9375rem);
-  line-height: var(--next-leading-base, 1.6);
-  color: var(--next-text-secondary, rgb(var(--c-ink-secondary)));
-}
 
 /* === 右侧：运行时间线面板 === */
 .next-dispatch-timeline-panel {
@@ -460,21 +366,6 @@
 
 .next-dispatch-assignment-label {
   margin: 0;
-  font-size: var(--next-text-xs, 0.8125rem);
-  line-height: var(--next-leading-xs, 1.45);
-  font-weight: 700;
-  color: var(--next-text-secondary, rgb(var(--c-ink-secondary)));
-}
-
-.next-dispatch-details {
-  border-radius: var(--next-radius-md, 12px);
-  background-color: var(--next-bg-surface-soft, rgb(var(--c-canvas)));
-  border: 1px solid var(--next-border-subtle, rgb(var(--c-hairline)));
-  padding: 8px 12px;
-}
-
-.next-dispatch-details-summary {
-  cursor: pointer;
   font-size: var(--next-text-xs, 0.8125rem);
   line-height: var(--next-leading-xs, 1.45);
   font-weight: 700;
@@ -610,14 +501,6 @@
   margin-top: 4px;
 }
 
-.next-dispatch-event-summary {
-  cursor: pointer;
-  font-size: var(--next-text-xs, 0.8125rem);
-  line-height: var(--next-leading-xs, 1.45);
-  font-weight: 700;
-  color: var(--next-text-link, rgb(var(--c-primary)));
-}
-
 .next-dispatch-event-action {
   margin-top: 8px;
 }
@@ -681,14 +564,7 @@
   gap: 10px;
 }
 
-.next-dispatch-disabled-reason {
-  font-size: var(--next-text-xs, 0.8125rem);
-  line-height: var(--next-leading-xs, 1.45);
-  color: var(--next-text-muted, rgb(var(--c-ink-muted)));
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .ui-dispatch-next .next-btn,
   .next-dispatch-ws-trigger,
   .next-dispatch-run-btn {
     transition: none;

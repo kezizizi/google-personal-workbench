@@ -157,7 +157,7 @@ export function NextDispatchSkillField({
       <div
         ref={popoverRef}
         popover="manual"
-        className="next-dp-skills-popover"
+        className="next-popover is-align-start next-dp-skills-popover"
         role="presentation"
       >
         {open && (

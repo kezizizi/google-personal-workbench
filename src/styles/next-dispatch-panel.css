@@ -36,51 +36,6 @@
 }
 
 /* 分段控件（DESIGN.md 2.2：选中态暖中性浅底 + 底部指示条） */
-.next-dp-segmented {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px;
-  border-radius: var(--next-radius-md);
-  border: 1px solid var(--next-border-control);
-  background-color: var(--next-bg-surface);
-  gap: 2px;
-}
-
-.next-dp-seg-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 32px;
-  padding: 4px 12px;
-  border: 0;
-  border-radius: var(--next-radius-sm);
-  background-color: transparent;
-  color: var(--next-text-secondary);
-  font-family: var(--next-font-sans);
-  font-size: var(--next-text-xs);
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    background-color var(--next-dur-fast) var(--next-ease-settle),
-    color var(--next-dur-fast) var(--next-ease-settle);
-}
-
-.next-dp-seg-btn:hover:not(:disabled) {
-  background-color: var(--next-bg-fill);
-  color: var(--next-text-primary);
-}
-
-.next-dp-seg-btn[aria-checked="true"] {
-  background-color: var(--next-bg-selected);
-  color: var(--next-text-primary);
-  box-shadow: inset 0 -3px 0 var(--next-border-selected-bar);
-}
-
-.next-dp-seg-btn:disabled {
-  cursor: not-allowed;
-  color: var(--next-text-disabled);
-}
 
 /* === 助手选择区（头像行 + Top Layer 浮层 + 常驻模型/强度/额度） === */
 .next-dp-section {
@@ -172,26 +127,10 @@
 
 /* Top Layer 助手选择浮层 */
 .next-dp-popover[popover] {
-  margin: 0;
   padding: 8px;
   min-width: 260px;
   max-width: min(360px, calc(100vw - 24px));
   max-height: min(320px, 60dvh);
-  overflow-y: auto;
-  border-radius: var(--next-radius-md);
-  border: 1px solid var(--next-border-panel);
-  background-color: var(--next-bg-surface);
-  color: var(--next-text-primary);
-  box-shadow: var(--next-shadow-overlay);
-}
-
-@supports (position-area: block-end) {
-  .next-dp-popover[popover] {
-    inset: auto;
-    position-area: block-end span-inline-end;
-    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-    margin-top: 6px;
-  }
 }
 
 .next-dp-popover-list {
@@ -397,26 +336,9 @@
 }
 
 .next-dp-skills-popover[popover] {
-  margin: 0;
-  padding: 6px;
   min-width: 240px;
   max-width: min(440px, calc(100vw - 24px));
   max-height: 240px;
-  overflow-y: auto;
-  border-radius: var(--next-radius-md);
-  border: 1px solid var(--next-border-panel);
-  background-color: var(--next-bg-surface);
-  color: var(--next-text-primary);
-  box-shadow: var(--next-shadow-overlay);
-}
-
-@supports (position-area: block-end) {
-  .next-dp-skills-popover[popover] {
-    inset: auto;
-    position-area: block-end span-inline-end;
-    position-try-fallbacks: flip-block, flip-inline;
-    margin-top: 4px;
-  }
 }
 
 .next-dp-skill-option {
@@ -441,12 +363,6 @@
 }
 
 /* === 更多设置折叠区 === */
-.next-dp-more-summary-tags {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
 
 .next-dp-summary-tag {
   display: inline-flex;
