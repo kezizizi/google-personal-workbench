@@ -27,6 +27,7 @@ import { DispatchDesk } from "@/components/DispatchDesk";
 import { InboxQueue } from "@/components/InboxQueue";
 import { ImportPanel } from "@/components/ImportPanel";
 import { SettingsPanel } from "@/components/SettingsPanels";
+import "@/components/NextShell";
 import { Button, Input, Select, Tooltip, useToast } from "@/components/ui";
 import { Notice } from "@/components/shared";
 

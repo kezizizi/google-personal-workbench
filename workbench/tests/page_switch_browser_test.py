@@ -39,13 +39,14 @@ def _seed(data_dir: Path):
 
 def run_suite(shots_dir: Path | None = None):
     units = ["导航框架", "看板", "行动卡", "派单", "日历", "收件箱", "设置"]
+    available_units = {"导航框架"}
 
     with live_server(_seed) as (port, _data_dir, _scratch), sync_playwright() as p:
         browser = _launch_browser(p)
         try:
             base = f"http://127.0.0.1:{port}"
 
-            # 1. Default state: all 7 items are legacy, "新版" is disabled and marked "尚未提供"
+            # 1. Default state: all 7 items are legacy; unimplemented units are disabled and marked "尚未提供"
             ctx_default = browser.new_context(viewport={"width": 1280, "height": 800})
             page = ctx_default.new_page()
             errors: list[str] = []
@@ -60,9 +61,12 @@ def run_suite(shots_dir: Path | None = None):
                 expect(group).to_be_visible()
                 expect(group.get_by_role("radio", name="旧版")).to_have_attribute("aria-checked", "true")
                 next_btn = group.get_by_role("radio", name="新版")
-                expect(next_btn).to_be_disabled()
+                if label in available_units:
+                    expect(next_btn).to_be_enabled()
+                else:
+                    expect(next_btn).to_be_disabled()
                 expect(next_btn).to_have_attribute("aria-checked", "false")
-            expect(section.get_by_text("尚未提供")).to_have_count(len(units))
+            expect(section.get_by_text("尚未提供")).to_have_count(len(units) - len(available_units))
             _assert_no_overflow(page, "interface-version-desktop")
             if shots_dir:
                 shots_dir.mkdir(parents=True, exist_ok=True)
@@ -99,13 +103,12 @@ def run_suite(shots_dir: Path | None = None):
             expect(page.locator('[data-testid="next-page-placeholder"]')).to_have_count(0)
             expect(page.get_by_role("navigation", name="卡片分类")).to_be_visible()
 
-            # Switch shell to next, then restore via its button
+            # Switch shell to next (real NextShell), then restore via settings
             page.goto(f"{base}/#/settings/interface")
             page.get_by_role("radiogroup", name="导航框架界面版本").get_by_role("radio", name="新版").click()
-            shell_placeholder = page.locator('[data-testid="next-page-placeholder"][data-page-switch="shell"]')
-            expect(shell_placeholder).to_be_visible()
-            shell_placeholder.get_by_role("button", name="切回旧版").click()
-            expect(page.locator('[data-testid="next-page-placeholder"]')).to_have_count(0)
+            expect(page.locator(".ui-shell-next")).to_have_count(1)
+            page.get_by_role("radiogroup", name="导航框架界面版本").get_by_role("radio", name="旧版").click()
+            expect(page.locator(".ui-shell-next")).to_have_count(0)
             expect(page.get_by_role("navigation", name="工作台区域")).to_be_visible()
             assert not errors, f"switch errors: {errors}"
             ctx_switch.close()

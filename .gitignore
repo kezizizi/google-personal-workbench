@@ -22,6 +22,7 @@
 !/workbench/
 !/scripts/
 !/src/
+!/public/
 !/index.html
 !/package.json
 !/package-lock.json
