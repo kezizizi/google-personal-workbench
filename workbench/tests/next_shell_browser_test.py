@@ -140,12 +140,12 @@ def run_suite():
             shell_root = page.locator(".ui-shell-next")
             expect(shell_root).to_be_visible()
 
-            # Sidebar width 244px, oatmeal background #F5F2EB -> rgb(245, 242, 235)
+            # Sidebar width 244px, butter-cream background #FAF4E5 -> rgb(250, 244, 229)
             sidebar = shell_root.locator("aside")
             sidebar_box = sidebar.bounding_box()
             assert sidebar_box and abs(sidebar_box["width"] - 244) <= 1, f"Expected sidebar width 244px, got {sidebar_box}"
             sidebar_bg = sidebar.evaluate("el => getComputedStyle(el).backgroundColor")
-            assert sidebar_bg == "rgb(245, 242, 235)", f"Expected oatmeal sidebar bg, got {sidebar_bg}"
+            assert sidebar_bg == "rgb(250, 244, 229)", f"Expected butter-cream sidebar bg, got {sidebar_bg}"
 
             # Brand link visible on desktop, uses Smiley Sans, no fake user block
             brand = shell_root.locator('[data-feature="SHELL-01.01"]')
@@ -154,12 +154,12 @@ def run_suite():
             brand_font = brand.evaluate("el => getComputedStyle(el).fontFamily")
             assert "Smiley Sans" in brand_font, f"Brand font should use Smiley Sans, got {brand_font}"
 
-            # 5 fixed region links & active state (#E3DDD0 = rgb(227, 221, 208))
+            # 5 fixed region links & active state (#E4D8BB = rgb(228, 216, 187))
             nav = shell_root.get_by_role("navigation", name="工作台区域")
             links = nav.get_by_role("link")
             expect(links).to_have_count(5)
             expect(links.nth(0)).to_have_attribute("aria-current", "page")
-            expect(links.nth(0)).to_have_css("background-color", "rgb(227, 221, 208)")
+            expect(links.nth(0)).to_have_css("background-color", "rgb(228, 216, 187)")
 
             # Inbox badge shows candidate_count (2)
             badge = nav.locator('[data-feature="SHELL-01.03"]')

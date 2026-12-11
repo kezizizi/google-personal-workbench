@@ -263,13 +263,17 @@ export function Dispatch({ card, categoryName = "", graph, selected, agents, bef
         <summary data-feature="DISPATCH-01.01" className="cursor-pointer rounded-md bg-card px-3 py-2 text-sm">
           {recipients.length ? `已选 ${recipients.length} 位助手` : "选择执行助手"}
         </summary>
-        <div className="absolute z-10 mt-1 grid min-w-48 gap-2 rounded-md border border-strong bg-card p-3 shadow-raised">
-          {agents.map(item => <Checkbox key={item.id} checked={recipients.includes(item.name)}
-            disabled={busy} label={orca ? item.name : `${item.name} · ${availability[available(item.name, !!item.structured_chat)] || "无法确认"}`}
-            onChange={checked => update({
-              recipients: checked ? [...recipients, item.name] : recipients.filter(name => name !== item.name),
-              recipientsTouched: true,
-            })} />)}
+        <div className="mt-2 grid min-w-48 gap-2 rounded-md border border-strong bg-card p-3 shadow-card">
+          {agents.length ? (
+            agents.map(item => <Checkbox key={item.id} checked={recipients.includes(item.name)}
+              disabled={busy} label={orca ? item.name : `${item.name} · ${availability[available(item.name, !!item.structured_chat)] || "无法确认"}`}
+              onChange={checked => update({
+                recipients: checked ? [...recipients, item.name] : recipients.filter(name => name !== item.name),
+                recipientsTouched: true,
+              })} />)
+          ) : (
+            <p className="text-xs text-ink-muted">暂无可用执行助手，请先在「设置」中启用。</p>
+          )}
         </div>
       </details>
       <Select data-feature="DISPATCH-01.02" aria-label="派单通道" value={channel} disabled={busy} onChange={event => update({ channel: event.target.value as DispatchDraft["channel"] })}>
