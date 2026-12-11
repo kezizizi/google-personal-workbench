@@ -46,7 +46,7 @@ export function groupWorkspaces(projects: Project[], runs: AgentRun[]): Map<stri
   for (const run of runs) {
     const workspace = workspaces.get(run.card_id) ?? {
       id: run.card_id,
-      name: run.card_id,
+      name: "已删除的行动卡",
       runs: [],
       archived: true,
     };
@@ -76,14 +76,23 @@ export function isDuplicateAssignmentPrompt(
   return (event.text || "").trim() === run.instruction.trim();
 }
 
+export type PendingRunAction = "send" | "interrupt" | "resume" | null;
+
+const pendingActionLabels: Record<Exclude<PendingRunAction, null>, string> = {
+  send: "正在发送…",
+  interrupt: "正在中断…",
+  resume: "正在恢复…",
+};
+
 /** 返回追加消息发送按钮的禁用原因；可用时返回空字符串。 */
 export function disabledSendReason(
-  busy: boolean,
+  pendingAction: PendingRunAction | boolean,
   draft: string,
   run: Pick<AgentRun, "state">,
   canResume: boolean,
 ): string {
-  if (busy) return "正在发送…";
+  if (pendingAction === true) return "正在发送…";
+  if (pendingAction) return pendingActionLabels[pendingAction];
   if (run.state === "queued") return "排队中，开始运行后可发送";
   if (run.state !== "running" && !canResume) return "当前运行已结束且不支持继续";
   if (!draft.trim()) return "输入内容后可发送";

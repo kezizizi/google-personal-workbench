@@ -131,6 +131,12 @@ def run_suite():
             expect(sidebar).not_to_contain_text("未派单空白卡")
             expect(sidebar).not_to_contain_text("已派单活跃卡")
 
+            go_board_btn = desk_root.locator('[data-feature="DISPATCH-05.01"]', has_text="去看板选择行动卡")
+            expect(go_board_btn).to_be_visible()
+            go_board_btn.click()
+            expect(page).to_have_url(f"{base}/#/")
+
+            page.goto(f"{base}/#/dispatch/CARD-ND-ACTIVE", wait_until="networkidle")
             go_dispatch_btn = desk_root.locator('[data-feature="DISPATCH-05.01"]', has_text="去行动卡派单")
             expect(go_dispatch_btn).to_be_visible()
             go_dispatch_btn.click()
@@ -163,7 +169,14 @@ def run_suite():
             archived_timeline = desk_root.get_by_role("region", name="Codex 运行时间线")
             expect(archived_timeline.get_by_text("已完成", exact=True)).to_be_visible()
 
+            # Contract test: URL pointing to a run belonging to a different card must not mix header/events
+            page.goto(f"{base}/#/dispatch/CARD-ND-ACTIVE/{archived_run['id']}", wait_until="networkidle")
+            expect(desk_root.get_by_role("heading", name="未找到对应的运行记录")).to_be_visible()
+            expect(desk_root.get_by_role("region", name="Codex 运行时间线")).to_have_count(0)
+            expect(desk_root.get_by_role("region", name="Claude 运行时间线")).to_have_count(0)
+
             # Check archived view: "打开行动卡" exists and navigates to card
+            page.goto(f"{base}/#/dispatch/CARD-ND-ARCHIVED/{archived_run['id']}", wait_until="networkidle")
             expect(sidebar).to_contain_text("已归档派单卡")
             open_card_btn = sidebar.locator('[data-feature="DISPATCH-05.01"]', has_text="打开行动卡").first
             expect(open_card_btn).to_be_visible()

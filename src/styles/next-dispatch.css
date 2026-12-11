@@ -531,7 +531,7 @@
   line-height: var(--next-leading-base, 1.6);
 }
 
-.next-dispatch-event-row:last-of-type {
+.next-dispatch-event-row:last-child {
   border-bottom: 0;
 }
 

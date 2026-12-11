@@ -60,8 +60,17 @@ test("isDuplicateAssignmentPrompt detects duplicate prompt on assignment sub-run
   );
 });
 
+test("groupWorkspaces uses safe placeholder name for deleted cards", () => {
+  const grouped = groupWorkspaces([], [{ id: "run-del", card_id: "CARD-DELETED-99", created_at: "2026-12-11T10:00:00Z" }]);
+  const ws = grouped.get("CARD-DELETED-99");
+  assert.equal(ws?.name, "已删除的行动卡");
+  assert.equal(ws?.archived, true);
+});
+
 test("disabledSendReason explains why send is disabled", () => {
-  assert.equal(disabledSendReason(true, "hello", { state: "running" }, false), "正在发送…");
+  assert.equal(disabledSendReason("send", "hello", { state: "running" }, false), "正在发送…");
+  assert.equal(disabledSendReason("interrupt", "hello", { state: "running" }, false), "正在中断…");
+  assert.equal(disabledSendReason("resume", "hello", { state: "done" }, true), "正在恢复…");
   assert.equal(disabledSendReason(false, "hello", { state: "queued" }, false), "排队中，开始运行后可发送");
   assert.equal(disabledSendReason(false, "hello", { state: "done" }, false), "当前运行已结束且不支持继续");
   assert.equal(disabledSendReason(false, "   ", { state: "running" }, true), "输入内容后可发送");

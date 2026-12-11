@@ -22,6 +22,7 @@ import {
   disabledSendReason,
   isDuplicateAssignmentPrompt,
   runStateLabels,
+  type PendingRunAction,
 } from "@/lib/dispatchDeskHelpers";
 import type { Project } from "@/lib/model";
 import { matchAssistantIcon } from "./NextBoardStatus";
@@ -354,8 +355,9 @@ export function NextRunTimeline({
   openCard: (cardId: string, dispatch?: boolean) => void;
 }) {
   const [draft, setDraft] = useState("");
+  const [pendingAction, setPendingAction] = useState<PendingRunAction>(null);
   const action = useAction();
-  const endRef = useRef<HTMLLIElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
   const sendReasonId = useId();
   const busyReasonId = useId();
 
@@ -368,7 +370,8 @@ export function NextRunTimeline({
     run.state !== "running" &&
     run.state !== "queued" &&
     (!!run.native_session_id || !run.turn_index);
-  const sendReason = disabledSendReason(action.busy, draft, run, canResume);
+  const effectivePending = action.busy ? pendingAction || "send" : null;
+  const sendReason = disabledSendReason(effectivePending, draft, run, canResume);
   const sendDisabled = Boolean(sendReason);
   const avatar = matchAssistantIcon(run.agent);
 
@@ -376,8 +379,19 @@ export function NextRunTimeline({
     (event) => !isDuplicateAssignmentPrompt(run, event),
   );
 
+  const runAction = (kind: Exclude<PendingRunAction, null>, task: () => Promise<void>) => {
+    setPendingAction(kind);
+    void action.run(async () => {
+      try {
+        await task();
+      } finally {
+        setPendingAction(null);
+      }
+    });
+  };
+
   const send = () =>
-    action.run(async () => {
+    runAction("send", async () => {
       const text = draft.trim();
       if (!text) return;
       await api.messageRun(run.id, text);
@@ -440,7 +454,7 @@ export function NextRunTimeline({
               disabled={action.busy}
               aria-describedby={action.busy ? busyReasonId : undefined}
               onClick={() =>
-                action.run(async () => {
+                runAction("interrupt", async () => {
                   await api.interruptRun(run.id);
                   await reload();
                 })
@@ -458,7 +472,7 @@ export function NextRunTimeline({
               disabled={action.busy}
               aria-describedby={action.busy ? busyReasonId : undefined}
               onClick={() =>
-                action.run(async () => {
+                runAction("resume", async () => {
                   await api.resumeRun(run.id);
                   await reload();
                 })
@@ -480,7 +494,11 @@ export function NextRunTimeline({
           )}
           {action.busy && (
             <span id={busyReasonId} className="next-dispatch-disabled-reason">
-              正在处理请求…
+              {pendingAction === "interrupt"
+                ? "正在中断…"
+                : pendingAction === "resume"
+                  ? "正在恢复…"
+                  : "正在发送…"}
             </span>
           )}
         </div>
@@ -544,11 +562,11 @@ export function NextRunTimeline({
         {visibleEvents.map((event) => (
           <NextEventItem key={event.seq} event={event} openRun={openRun} />
         ))}
-        {!visibleEvents.length && (
+        {!events.length && (
           <li className="py-3 text-sm text-ink-muted">等待助手的第一条事件…</li>
         )}
-        <li ref={endRef} aria-hidden="true" />
       </ol>
+      <div ref={endRef} aria-hidden="true" />
 
       <form
         data-feature="DISPATCH-05.06"
@@ -595,7 +613,7 @@ export function NextRunTimeline({
             aria-describedby={sendDisabled ? sendReasonId : undefined}
           >
             <Send className="size-4" aria-hidden="true" />
-            <span>{action.busy ? "发送中…" : "发送"}</span>
+            <span>{pendingAction === "send" && action.busy ? "发送中…" : "发送"}</span>
           </button>
         </div>
       </form>

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { Archive, ArrowUpRight, ChevronDown, ChevronRight, Folder, Send } from "lucide-react";
 import { useRuns } from "@/hooks/useRuns";
 import {
@@ -22,36 +22,37 @@ export function NextDispatchDesk({
 }: DispatchPageProps) {
   const [showArchive, setShowArchive] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [fallback, setFallback] = useState("");
-  const emptyReasonId = useId();
+  const [selectedRunId, setSelectedRunId] = useState(runId);
 
-  const { runs, events, error, reload: reloadRuns } = useRuns(runId || fallback);
+  const { runs, events, error, reload: reloadRuns } = useRuns(selectedRunId);
   const workspaces = groupWorkspaces(projects, runs);
   const requested = workspaces.get(cardId);
   const archive = showArchive || !!requested?.archived;
   const visible = filterDispatchedWorkspaces(workspaces, archive);
+  const requestedInView = requested?.archived === archive;
   const workspace =
-    (requested?.archived === archive && requested.runs.length > 0 ? requested : undefined) ||
+    (requestedInView && requested.runs.length > 0 ? requested : undefined) ||
     visible[0];
   const currentRun =
     (runId ? workspace?.runs.find((run) => run.id === runId) : undefined) ||
-    orderRuns(workspace?.runs || [])[0];
+    (!runId || !requestedInView ? orderRuns(workspace?.runs || [])[0] : undefined);
   const card = workspace?.card;
-  const currentId = !runId || !workspace?.runs.some((run) => run.id === runId) ? currentRun?.id || "" : "";
+  const resolvedRunId = currentRun?.id || "";
 
   useEffect(() => {
-    setFallback(currentId);
-  }, [currentId]);
+    setSelectedRunId(resolvedRunId);
+  }, [resolvedRunId]);
 
   function toggleArchive() {
     setShowArchive(!archive);
-    open("");
+    if (archive && requested?.archived) open("");
   }
 
-  const dispatchTargetCard =
-    (requested?.card && !closedCardStates.includes(requested.card.status)
+  const requestedActiveCard =
+    requested?.card && !closedCardStates.includes(requested.card.status)
       ? requested.card
-      : undefined) || projects.find((item) => !closedCardStates.includes(item.status));
+      : undefined;
+  const mismatchedRun = Boolean(runId && requestedInView && !currentRun);
 
   return (
     <section className="ui-dispatch-next" aria-label="派单工作台">
@@ -93,7 +94,10 @@ export function NextDispatchDesk({
                         <ChevronRight className="size-4 shrink-0" aria-hidden="true" />
                       )}
                       <Folder className="size-4 shrink-0" aria-hidden="true" />
-                      <span className="next-dispatch-ws-name" title={item.name}>
+                      <span
+                        className="next-dispatch-ws-name"
+                        title={item.card ? item.name : `${item.name}（${item.id}）`}
+                      >
                         {item.name}
                       </span>
                       {archive && (
@@ -209,44 +213,45 @@ export function NextDispatchDesk({
             <h2 className="next-dispatch-empty-title">
               {error
                 ? "读取运行记录失败"
-                : archive
-                  ? "没有可查看的已归档运行"
-                  : "还没有运行中的派单"}
+                : mismatchedRun
+                  ? "未找到对应的运行记录"
+                  : archive
+                    ? "没有可查看的已归档运行"
+                    : "还没有运行中的派单"}
             </h2>
             <p className="next-dispatch-empty-desc">
               {error
                 ? error
-                : archive
-                  ? "已归档行动卡的派单记录会保留在这里，方便随时回看。"
-                  : "左侧只列出已经派过单的行动卡。从行动卡发起派单后，助手的实时进度与对话时间线会显示在这里。"}
+                : mismatchedRun
+                  ? "当前行动卡下不存在该运行记录，请从左侧工作区列表重新选择。"
+                  : archive
+                    ? "已归档行动卡的派单记录会保留在这里，方便随时回看。"
+                    : "左侧只列出已经派过单的行动卡。从行动卡发起派单后，助手的实时进度与对话时间线会显示在这里。"}
             </p>
             {!archive &&
-              (dispatchTargetCard ? (
+              !mismatchedRun &&
+              (requestedActiveCard ? (
                 <button
                   type="button"
                   data-feature="DISPATCH-05.01"
                   className="next-btn next-btn-primary"
-                  onClick={() => openCard(dispatchTargetCard.id, true)}
+                  onClick={() => openCard(requestedActiveCard.id, true)}
                 >
                   <Send className="size-4" aria-hidden="true" />
                   <span>去行动卡派单</span>
                 </button>
               ) : (
-                <>
-                  <button
-                    type="button"
-                    data-feature="DISPATCH-05.01"
-                    className="next-btn next-btn-primary"
-                    disabled
-                    aria-describedby={emptyReasonId}
-                  >
-                    <Send className="size-4" aria-hidden="true" />
-                    <span>去行动卡派单</span>
-                  </button>
-                  <span id={emptyReasonId} className="next-dispatch-disabled-reason">
-                    请先在看板创建活跃行动卡
-                  </span>
-                </>
+                <button
+                  type="button"
+                  data-feature="DISPATCH-05.01"
+                  className="next-btn next-btn-primary"
+                  onClick={() => {
+                    location.hash = "#/";
+                  }}
+                >
+                  <Send className="size-4" aria-hidden="true" />
+                  <span>去看板选择行动卡</span>
+                </button>
               ))}
           </section>
         )}
