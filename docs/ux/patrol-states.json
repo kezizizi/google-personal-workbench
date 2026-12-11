@@ -166,6 +166,276 @@
       "safe_expand": true
     },
     {
+      "id": "CAL-05",
+      "page": "calendar",
+      "title": "日历 · 周视图（迷你月历翻到下个月）",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "下个月",
+          "exact": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-06",
+      "page": "calendar",
+      "title": "日历 · 编辑活动弹窗（已关联行动卡）",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "季度路线图评审会",
+          "first": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-07",
+      "page": "calendar",
+      "title": "日历 · 编辑全天活动弹窗",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "版本发布冻结日",
+          "first": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-08",
+      "page": "calendar",
+      "title": "日历 · 编辑待办弹窗（含已完成与截止时间）",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "提交季度预算初稿",
+          "first": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-09",
+      "page": "calendar",
+      "title": "日历 · 逾期待办弹窗",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "归还合成资料室借阅",
+          "first": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-10",
+      "page": "calendar",
+      "title": "日历 · 无截止日期待办弹窗",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "整理合成灵感收集夹",
+          "first": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-11",
+      "page": "calendar",
+      "title": "日历 · 重复待办从具体发生点开（完成本次）",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "每日合成数据核对",
+          "first": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-12",
+      "page": "calendar",
+      "title": "日历 · 重复活动弹窗（每日重复）",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "晨间站会同步",
+          "first": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-13",
+      "page": "calendar",
+      "title": "日历 · 新建日程 · 类型切到待办",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "新建日程"
+        },
+        {
+          "type": "select_value",
+          "selector": "[role='dialog'] select[aria-label='类型']",
+          "value": "todo"
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-14",
+      "page": "calendar",
+      "title": "日历 · 新建日程 · 每周重复",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "新建日程"
+        },
+        {
+          "type": "select_value",
+          "selector": "[role='dialog'] select[aria-label='重复']",
+          "value": "weekly"
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-15",
+      "page": "calendar",
+      "title": "日历 · 新建日程 · 每月重复",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "新建日程"
+        },
+        {
+          "type": "select_value",
+          "selector": "[role='dialog'] select[aria-label='重复']",
+          "value": "monthly"
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-16",
+      "page": "calendar",
+      "title": "日历 · 编辑活动 · 删除二次确认（不点确认删除）",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "季度路线图评审会",
+          "first": true
+        },
+        {
+          "type": "click",
+          "role": "button",
+          "name": "删除",
+          "exact": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-17",
+      "page": "calendar",
+      "title": "日历 · 删除分类确认弹窗（不点删除）",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "删除分类 工作",
+          "exact": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-18",
+      "page": "calendar",
+      "title": "日历 · 月视图 · 编辑活动弹窗",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "月视图",
+          "exact": true
+        },
+        {
+          "type": "click",
+          "role": "button",
+          "name": "晨间站会同步",
+          "first": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-19",
+      "page": "calendar",
+      "title": "日历 · 日视图 · 编辑每日重复活动弹窗",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "button",
+          "name": "日视图",
+          "exact": true
+        },
+        {
+          "type": "click",
+          "role": "button",
+          "name": "晨间站会同步",
+          "first": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
+      "id": "CAL-20",
+      "page": "calendar",
+      "title": "日历 · 周视图 · 隐藏「工作」分类",
+      "route": "#/calendar",
+      "actions": [
+        {
+          "type": "click",
+          "role": "checkbox",
+          "name": "工作",
+          "exact": true
+        }
+      ],
+      "safe_expand": true
+    },
+    {
       "id": "INBOX-01",
       "page": "inbox",
       "title": "收件箱 · 待处理队列",

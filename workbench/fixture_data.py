@@ -354,6 +354,38 @@ def _seed_store(data_dir: Path, today: dt.date, attachment: Path) -> Dict[str, A
             actor,
         )
 
+        # Calendar page patrol (#130): overdue, undated and repeating-overdue to-dos
+        day_old3 = (today - dt.timedelta(days=3)).isoformat()
+        day_old9 = (today - dt.timedelta(days=9)).isoformat()
+        store.create_calendar_entry({
+            "title": "归还合成资料室借阅",
+            "kind": "todo",
+            "category": cat_ids["academic"],
+            "due_at": day_old9,
+            "notes": "逾期待办示例。",
+        }, actor)
+        store.create_calendar_entry({
+            "title": "更新合成设备清单",
+            "kind": "todo",
+            "category": cat_ids["work"],
+            "due_at": day_old3,
+            "notes": "逾期待办示例。",
+        }, actor)
+        store.create_calendar_entry({
+            "title": "整理合成灵感收集夹",
+            "kind": "todo",
+            "category": cat_ids["life"],
+            "notes": "无截止日期待办示例。",
+        }, actor)
+        store.create_calendar_entry({
+            "title": "每日合成数据核对",
+            "kind": "todo",
+            "category": cat_ids["workbench"],
+            "due_at": day_old3,
+            "recurrence": {"frequency": "daily"},
+            "notes": "每日重复待办示例，最近几次发生尚未完成。",
+        }, actor)
+
         # 4. Dispatch history, runs, agent_events, proposals, verifications
         dispatch_id_1 = "disp-fixture-001"
         dispatch_id_2 = "disp-fixture-002"
