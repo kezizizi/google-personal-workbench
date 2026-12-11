@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ArrowDown, ArrowUp, Check, ChevronDown, CircleAlert, Pin, PinOff, Plus, User } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, CircleAlert, MoreHorizontal, Pin, PinOff, Plus, User } from "lucide-react";
 import type { BoardPageProps } from "@/lib/pageRegistry";
 import { registerNextPage } from "@/lib/pageSwitch";
 import type { Project } from "@/lib/model";
@@ -26,6 +26,241 @@ function StepOwnerBadge({ owner, agents }: { owner?: "human" | "agent"; agents?:
     }
   }
   return <User className="size-3.5 shrink-0" aria-hidden="true" />;
+}
+
+interface CardMoreMenuProps {
+  cardName: string;
+  isFirst: boolean;
+  isLast: boolean;
+  kind: Extract<SectionKind, "pins" | "ongoing">;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+}
+
+function CardMoreMenu({ cardName, isFirst, isLast, kind, onMoveUp, onMoveDown }: CardMoreMenuProps) {
+  const uid = useId();
+  const triggerId = `card-more-trigger-${uid}`;
+  const menuId = `card-more-menu-${uid}`;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const enterModeRef = useRef<"first" | "last" | null>(null);
+  const [open, setOpen] = useState(false);
+
+  const getEnabledItems = useCallback(() => {
+    const menu = menuRef.current;
+    if (!menu) return [];
+    return [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
+  }, []);
+
+  const focusEdgeItem = useCallback(
+    (edge: "first" | "last") => {
+      const items = getEnabledItems();
+      if (!items.length) {
+        menuRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      const target = edge === "first" ? items[0] : items[items.length - 1];
+      target.focus({ preventScroll: true });
+    },
+    [getEnabledItems],
+  );
+
+  useEffect(() => {
+    const pop = popoverRef.current;
+    if (!pop) return;
+    const onToggle = (event: Event) => {
+      const nextOpen = (event as ToggleEvent).newState === "open";
+      setOpen(nextOpen);
+      if (nextOpen) {
+        if (typeof CSS !== "undefined" && !CSS.supports("position-area: block-end") && triggerRef.current) {
+          const rect = triggerRef.current.getBoundingClientRect();
+          const menuWidth = 176;
+          const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
+          const top = Math.min(rect.bottom + 6, window.innerHeight - 120);
+          pop.style.left = `${left}px`;
+          pop.style.top = `${top}px`;
+        }
+        if (enterModeRef.current) {
+          const mode = enterModeRef.current;
+          enterModeRef.current = null;
+          focusEdgeItem(mode);
+        }
+      } else {
+        enterModeRef.current = null;
+        if (menuRef.current?.contains(document.activeElement)) {
+          triggerRef.current?.focus({ preventScroll: true });
+        }
+      }
+    };
+    pop.addEventListener("toggle", onToggle);
+    return () => pop.removeEventListener("toggle", onToggle);
+  }, [focusEdgeItem]);
+
+  const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const mode = event.key === "ArrowUp" ? "last" : "first";
+      if (open) {
+        focusEdgeItem(mode);
+      } else {
+        enterModeRef.current = mode;
+        popoverRef.current?.showPopover?.();
+      }
+    } else if (event.key === "Enter" || event.key === " ") {
+      if (!open) enterModeRef.current = "first";
+    }
+  };
+
+  const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      popoverRef.current?.hidePopover?.();
+      triggerRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (event.key === "Tab") {
+      popoverRef.current?.hidePopover?.();
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const items = getEnabledItems();
+    if (!items.length) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    let nextIndex = 0;
+    if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = items.length - 1;
+    } else if (event.key === "ArrowDown") {
+      nextIndex = current < 0 ? 0 : (current + 1) % items.length;
+    } else if (event.key === "ArrowUp") {
+      nextIndex = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
+    }
+    items[nextIndex]?.focus({ preventScroll: true });
+  };
+
+  const moveFeatureAttr = kind === "pins" ? { "data-feature": "BOARD-05.03" } : { "data-feature": "BOARD-06.02" };
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        id={triggerId}
+        type="button"
+        className="next-btn next-btn-secondary next-btn-icon"
+        aria-label="更多操作"
+        title="更多操作"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        popoverTarget={menuId}
+        onKeyDown={handleTriggerKeyDown}
+      >
+        <MoreHorizontal className="size-4" aria-hidden="true" />
+      </button>
+      <div id={menuId} ref={popoverRef} popover="auto" className="next-card-menu-popover">
+        <div
+          ref={menuRef}
+          role="menu"
+          tabIndex={-1}
+          aria-labelledby={triggerId}
+          className="next-card-menu-list"
+          onKeyDown={handleMenuKeyDown}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            disabled={isFirst}
+            aria-label={`上移 ${cardName}`}
+            {...moveFeatureAttr}
+            className="next-card-menu-item"
+            onClick={() => {
+              popoverRef.current?.hidePopover?.();
+              onMoveUp();
+            }}
+          >
+            <ArrowUp className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="next-card-menu-item-text">
+              <span>上移</span>
+              {isFirst && <span className="next-card-menu-reason">已在最前</span>}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={isLast}
+            aria-label={`下移 ${cardName}`}
+            {...moveFeatureAttr}
+            className="next-card-menu-item"
+            onClick={() => {
+              popoverRef.current?.hidePopover?.();
+              onMoveDown();
+            }}
+          >
+            <ArrowDown className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="next-card-menu-item-text">
+              <span>下移</span>
+              {isLast && <span className="next-card-menu-reason">已在最后</span>}
+            </span>
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function CardHeader({
+  card,
+  catEntry,
+}: {
+  card: Project;
+  catEntry?: { item: { name: string; color?: string }; idx: number };
+}) {
+  return (
+    <>
+      <div className="next-card-top-row">
+        <span className="next-cat-tag">
+          <span
+            className="next-cat-dot"
+            style={{
+              backgroundColor: nextCategoryColorVar(
+                catEntry?.item.color,
+                catEntry?.idx ?? 0,
+              ),
+            }}
+            aria-hidden="true"
+          />
+          <span>{catEntry?.item.name || "未分类"}</span>
+        </span>
+        <NextStatusBadge value={card.status} />
+      </div>
+
+      <h3 className="next-card-title">{card.name}</h3>
+
+      {card.goal?.trim() ? (
+        <p className="next-card-goal" title={card.goal}>
+          {card.goal}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function CardCompleteButton({ card, onComplete }: { card: Project; onComplete: (card: Project) => void }) {
+  return (
+    <button
+      type="button"
+      data-feature="BOARD-06.01"
+      className="next-btn next-btn-secondary next-btn-sm next-card-action-btn"
+      aria-label={`标记完成 ${card.name}`}
+      title="标记完成"
+      onClick={() => onComplete(card)}
+    >
+      <Check className="size-3.5" aria-hidden="true" />
+      <span className="next-card-action-label">完成</span>
+    </button>
+  );
 }
 
 export function NextBoardPage({
@@ -293,75 +528,10 @@ export function NextBoardPage({
                 return (
                   <article
                     key={card.id}
-                    data-feature="BOARD-05.03"
                     {...dragCardProps("pins", pinIds, card, index)}
                     className={`next-surface-card ${isDragging ? "is-dragging" : ""} ${isOver ? "is-drop-over" : ""}`}
                   >
-                    <div className="next-card-top-row">
-                      <span className="next-cat-tag">
-                        <span
-                          className="next-cat-dot"
-                          style={{
-                            backgroundColor: nextCategoryColorVar(
-                              catEntry?.item.color,
-                              catEntry?.idx ?? 0,
-                            ),
-                          }}
-                          aria-hidden="true"
-                        />
-                        <span>{catEntry?.item.name || "未分类"}</span>
-                      </span>
-
-                      <div className="next-card-top-actions">
-                        <NextStatusBadge value={card.status} />
-                        <button
-                          type="button"
-                          data-feature="BOARD-06.01"
-                          className="next-btn next-btn-ghost next-btn-icon"
-                          aria-label={`标记完成 ${card.name}`}
-                          title="标记完成"
-                          onClick={() => handleComplete(card)}
-                        >
-                          <Check className="size-4" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          data-feature="BOARD-05.02"
-                          className="next-btn next-btn-secondary next-btn-sm"
-                          aria-label={`取消置顶 ${card.name}`}
-                          onClick={() => handleUnpin(card)}
-                        >
-                          <PinOff className="size-3.5" aria-hidden="true" />
-                          <span>取消置顶</span>
-                        </button>
-                        {onMoveCard && activePins.length > 1 && (
-                          <>
-                            <button
-                              type="button"
-                              className="next-btn next-btn-ghost next-btn-icon"
-                              aria-label={`上移 ${card.name}`}
-                              title="上移"
-                              disabled={index === 0}
-                              onClick={() => onMoveCard("pins", pinIds, index, index - 1)}
-                            >
-                              <ArrowUp className="size-3.5" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              className="next-btn next-btn-ghost next-btn-icon"
-                              aria-label={`下移 ${card.name}`}
-                              title="下移"
-                              disabled={index === activePins.length - 1}
-                              onClick={() => onMoveCard("pins", pinIds, index, index + 1)}
-                            >
-                              <ArrowDown className="size-3.5" aria-hidden="true" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    <h3 className="next-card-title">{card.name}</h3>
+                    <CardHeader card={card} catEntry={catEntry} />
 
                     <div className="next-card-step-box">
                       <span className="next-card-step-main">
@@ -388,15 +558,38 @@ export function NextBoardPage({
 
                     <div className="next-card-footer-row">
                       <AssistantAvatarStack agents={agents} />
-                      <button
-                        type="button"
-                        data-feature="BOARD-05.04"
-                        className="next-btn next-btn-primary next-btn-sm"
-                        style={{ marginLeft: "auto" }}
-                        onClick={() => openCard(card.id)}
-                      >
-                        打开
-                      </button>
+                      <div className="next-card-footer-actions">
+                        <CardCompleteButton card={card} onComplete={handleComplete} />
+                        <button
+                          type="button"
+                          data-feature="BOARD-05.02"
+                          className="next-btn next-btn-secondary next-btn-sm next-card-action-btn"
+                          aria-label={`取消置顶 ${card.name}`}
+                          title="取消置顶"
+                          onClick={() => handleUnpin(card)}
+                        >
+                          <PinOff className="size-3.5" aria-hidden="true" />
+                          <span className="next-card-action-label">取消置顶</span>
+                        </button>
+                        {onMoveCard && (
+                          <CardMoreMenu
+                            cardName={card.name}
+                            isFirst={index === 0}
+                            isLast={index === activePins.length - 1}
+                            kind="pins"
+                            onMoveUp={() => onMoveCard("pins", pinIds, index, index - 1)}
+                            onMoveDown={() => onMoveCard("pins", pinIds, index, index + 1)}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          data-feature="BOARD-05.04"
+                          className="next-btn next-btn-primary next-btn-sm"
+                          onClick={() => openCard(card.id)}
+                        >
+                          打开
+                        </button>
+                      </div>
                     </div>
                   </article>
                 );
@@ -455,81 +648,10 @@ export function NextBoardPage({
               return (
                 <article
                   key={card.id}
-                  data-feature="BOARD-06.02"
                   {...dragCardProps("ongoing", ongoingIds, card, index)}
                   className={`next-surface-card ${isDragging ? "is-dragging" : ""} ${isOver ? "is-drop-over" : ""}`}
                 >
-                  <div className="next-card-top-row">
-                    <span className="next-cat-tag">
-                      <span
-                        className="next-cat-dot"
-                        style={{
-                          backgroundColor: nextCategoryColorVar(
-                            catEntry?.item.color,
-                            catEntry?.idx ?? 0,
-                          ),
-                        }}
-                        aria-hidden="true"
-                      />
-                      <span>{catEntry?.item.name || "未分类"}</span>
-                    </span>
-
-                    <div className="next-card-top-actions">
-                      <NextStatusBadge value={card.status} />
-                      {!closed && (
-                        <>
-                          <button
-                            type="button"
-                            data-feature="BOARD-06.01"
-                            className="next-btn next-btn-ghost next-btn-icon"
-                            aria-label={`标记完成 ${card.name}`}
-                            title="标记完成"
-                            onClick={() => handleComplete(card)}
-                          >
-                            <Check className="size-4" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            data-feature="BOARD-05.01"
-                            className="next-btn next-btn-ghost next-btn-icon"
-                            aria-label={`置顶 ${card.name}`}
-                            title="置顶到此聚焦"
-                            onClick={() => handlePin(card)}
-                          >
-                            <Pin className="size-4" aria-hidden="true" />
-                          </button>
-                          {onMoveCard && ongoingList.length > 1 && (
-                            <>
-                              <button
-                                type="button"
-                                className="next-btn next-btn-ghost next-btn-icon"
-                                aria-label={`上移 ${card.name}`}
-                                title="上移"
-                                disabled={index === 0}
-                                onClick={() => onMoveCard("ongoing", ongoingIds, index, index - 1)}
-                              >
-                                <ArrowUp className="size-3.5" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                className="next-btn next-btn-ghost next-btn-icon"
-                                aria-label={`下移 ${card.name}`}
-                                title="下移"
-                                disabled={index === ongoingList.length - 1}
-                                onClick={() => onMoveCard("ongoing", ongoingIds, index, index + 1)}
-                              >
-                                <ArrowDown className="size-3.5" aria-hidden="true" />
-                              </button>
-                            </>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  <h3 className="next-card-title">{card.name}</h3>
-
-                  {card.goal && <p className="next-card-goal">{card.goal}</p>}
+                  <CardHeader card={card} catEntry={catEntry} />
 
                   <div className="next-card-footer-row">
                     <span className="next-card-signal tabular-nums">
@@ -539,14 +661,42 @@ export function NextBoardPage({
                         `${doneNodes}/${nodes.length} 步`
                       ) : null}
                     </span>
-                    <button
-                      type="button"
-                      data-feature="BOARD-06.03"
-                      className="next-btn next-btn-secondary next-btn-sm"
-                      onClick={() => openCard(card.id)}
-                    >
-                      打开
-                    </button>
+                    <div className="next-card-footer-actions">
+                      {!closed && (
+                        <>
+                          <CardCompleteButton card={card} onComplete={handleComplete} />
+                          <button
+                            type="button"
+                            data-feature="BOARD-05.01"
+                            className="next-btn next-btn-secondary next-btn-sm next-card-action-btn"
+                            aria-label={`置顶 ${card.name}`}
+                            title="置顶到此聚焦"
+                            onClick={() => handlePin(card)}
+                          >
+                            <Pin className="size-3.5" aria-hidden="true" />
+                            <span className="next-card-action-label">置顶</span>
+                          </button>
+                          {onMoveCard && (
+                            <CardMoreMenu
+                              cardName={card.name}
+                              isFirst={index === 0}
+                              isLast={index === ongoingList.length - 1}
+                              kind="ongoing"
+                              onMoveUp={() => onMoveCard("ongoing", ongoingIds, index, index - 1)}
+                              onMoveDown={() => onMoveCard("ongoing", ongoingIds, index, index + 1)}
+                            />
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        data-feature="BOARD-06.03"
+                        className="next-btn next-btn-secondary next-btn-sm"
+                        onClick={() => openCard(card.id)}
+                      >
+                        打开
+                      </button>
+                    </div>
                   </div>
                 </article>
               );
