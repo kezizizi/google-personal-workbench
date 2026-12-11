@@ -32,11 +32,13 @@
   --next-bg-canvas: #f5f2eb;
   --next-bg-surface: #ffffff;
   --next-bg-surface-soft: #faf8f4;
-  --next-bg-fill: #ede9df;
-  --next-bg-selected: #ebe6dc;
-  --next-bg-weekend: #e7e4dc;
+  --next-bg-fill: #efece4;
+  --next-bg-selected: #e3ddd0;
+  --next-bg-weekend: #ebe7dd;
   --next-bg-anchor: #152921;
   --next-bg-anchor-hover: #1f3a2f;
+  --next-bg-anchor-active: #0e1c16;
+  --next-bg-backdrop: rgba(23, 34, 29, 0.36);
 
   /* === 2. 文字与墨色 === */
   --next-text-primary: #17221d;
@@ -45,14 +47,18 @@
   --next-text-placeholder: #68736d;
   --next-text-disabled: #76817b;
   --next-text-on-anchor: #f6f4ee;
+  --next-text-link: #145c4b;
+  --next-danger-bg: #f8d2d6;
+  --next-danger-text: #851822;
+  --next-danger-solid: #b82532;
 
   /* === 3. 线条与控件边界 === */
   --next-border-subtle: #dcd7cc;
   --next-border-control: #828780;
-  --next-border-focus: #6d44b8;
+  --next-border-focus: #1b4d7a;
   --next-border-selected-bar: #17221d;
 
-  /* === 4. 淡紫（仅用于待用户处理事项与助手相关元素） === */
+  /* === 4. 淡紫（仅用于待核验与提问高亮） === */
   --next-lilac-soft: #ece2fc;
   --next-lilac-dot: #6d44b8;
   --next-lilac-text: #4b2a85;
@@ -86,23 +92,23 @@
   --next-status-done-text: #17541c;
   --next-status-done-icon: #24782b;
 
-  --next-status-archived-bg: #e5e1d8;
-  --next-status-archived-text: #3f4642;
-  --next-status-archived-icon: #5c6660;
+  --next-status-archived-bg: #dad5ca;
+  --next-status-archived-text: #2f3632;
+  --next-status-archived-icon: #4a544e;
 
-  /* === 6. 8 个分类色 === */
-  --next-cat-sage: rgb(42, 157, 153);
-  --next-cat-moss: rgb(26, 174, 57);
-  --next-cat-mist: rgb(98, 174, 240);
-  --next-cat-amber: rgb(121, 52, 0);
-  --next-cat-sand: rgb(82, 52, 16);
-  --next-cat-clay: rgb(221, 91, 0);
-  --next-cat-lavender: rgb(147, 105, 196);
-  --next-cat-rose: rgb(255, 100, 200);
+  /* === 6. 8 个分类色（v1.1 重设计色板） === */
+  --next-cat-slate: #546e7a;
+  --next-cat-teal: #0d9488;
+  --next-cat-sky: #0284c7;
+  --next-cat-indigo: #4f46e5;
+  --next-cat-plum: #a21caf;
+  --next-cat-ochre: #b45309;
+  --next-cat-terracotta: #c2410c;
+  --next-cat-olive: #4d7c0f;
 
-  /* === 7. 字体与字号阶梯（仅 2 个字体族，严禁第 3 套等宽字体） === */
+  /* === 7. 字体与字号阶梯（仅 2 个字体族，严禁非日志区等宽字体） === */
   --next-font-display: "Smiley Sans", "Noto Sans SC", system-ui, -apple-system, sans-serif;
-  --next-font-sans: "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  --next-font-sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
 
   --next-text-xs: 0.8125rem;
   --next-leading-xs: 1.45;
@@ -111,7 +117,7 @@
   --next-text-md: 1.0625rem;
   --next-leading-md: 1.45;
   --next-text-h2: 1.375rem;
-  --next-leading-h2: 1.42;
+  --next-leading-h2: 1.30;
   --next-text-h1: 2rem;
   --next-leading-h1: 1.22;
 
@@ -141,10 +147,16 @@
   background-color: var(--next-bg-canvas);
   color: var(--next-text-primary);
   font-family: var(--next-font-sans);
+  font-synthesis: none;
 }
 
-.ui-shell-next :is(code, kbd, pre, samp) {
+.ui-shell-next :is(code, kbd, samp) {
   font-family: var(--next-font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-shell-next pre {
+  font-family: ui-monospace, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
 
@@ -160,7 +172,13 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-@media (min-width: 768px) {
+@media (min-width: 768px) and (max-width: 1023px) {
+  .next-app-shell {
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 1024px) {
   .next-app-shell {
     grid-template-columns: var(--next-sidebar-width) minmax(0, 1fr);
   }
@@ -313,13 +331,81 @@
   }
 }
 
+@media (min-width: 768px) and (max-width: 1023px) {
+  .next-app-sidebar {
+    padding: 20px 12px;
+    align-items: center;
+  }
+
+  .next-brand-link {
+    justify-content: center;
+    padding: 8px;
+  }
+
+  .next-brand-label,
+  .next-nav-label {
+    display: none;
+  }
+
+  .next-region-link {
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+
+  .next-nav-badge {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    min-width: 16px;
+    height: 16px;
+    line-height: 16px;
+    padding: 0 4px;
+  }
+}
+
 .next-app-main-wrap {
   min-width: 0;
   padding-bottom: calc(var(--next-tabbar-height) + 24px);
 }
 
 @media (min-width: 768px) {
-  .next-app-main-wrap {
+  @media (min-width: 768px) and (max-width: 1023px) {
+  .next-app-sidebar {
+    padding: 20px 12px;
+    align-items: center;
+  }
+
+  .next-brand-link {
+    justify-content: center;
+    padding: 8px;
+  }
+
+  .next-brand-label,
+  .next-nav-label {
+    display: none;
+  }
+
+  .next-region-link {
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+
+  .next-nav-badge {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    min-width: 16px;
+    height: 16px;
+    line-height: 16px;
+    padding: 0 4px;
+  }
+}
+
+.next-app-main-wrap {
     padding-bottom: 40px;
   }
 }
@@ -329,7 +415,7 @@
   position: sticky;
   top: 0;
   z-index: var(--next-z-header);
-  background-color: rgba(245, 242, 235, 0.94);
+  background-color: color-mix(in srgb, var(--next-bg-canvas) 94%, transparent);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--next-border-subtle);
 }
@@ -398,19 +484,20 @@
   gap: 6px;
   padding: 6px 10px;
   border-radius: var(--next-radius-pill);
-  border: 1px solid var(--next-border-control);
+  border: 1px solid var(--next-border-subtle);
   background-color: var(--next-bg-surface);
   color: var(--next-text-primary);
   font-family: var(--next-font-sans);
   font-size: var(--next-text-xs);
   line-height: var(--next-leading-xs);
-  font-weight: 500;
+  font-weight: 700;
   transition: background-color var(--next-dur-fast) var(--next-ease-settle),
     border-color var(--next-dur-fast) var(--next-ease-settle);
 }
 
 .next-header-btn:hover {
   background-color: var(--next-bg-fill);
+  border-color: var(--next-border-control);
 }
 
 @media (min-width: 768px) {

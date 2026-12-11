@@ -39,11 +39,17 @@ export function NextShell({
   return (
     <div className="ui-shell-next next-app-shell">
       <aside className="next-app-sidebar">
-        <a href="#/" data-feature="SHELL-01.01" className="next-brand-link">
+        <a
+          href="#/"
+          data-feature="SHELL-01.01"
+          className="next-brand-link"
+          aria-label="个人工作台"
+          title="个人工作台"
+        >
           <span className="next-brand-mark" aria-hidden="true">
             <Leaf className="size-4" strokeWidth={2} />
           </span>
-          <span>个人工作台</span>
+          <span className="next-brand-label">个人工作台</span>
         </a>
         <nav aria-label="工作台区域" data-feature="SHELL-01.02" className="next-region-nav">
           {REGION_NAV.map(({ region, label, icon: Icon }) => {
@@ -53,10 +59,12 @@ export function NextShell({
                 key={region}
                 href={region === "board" ? "#/" : `#/${region}`}
                 aria-current={active && !cardId ? "page" : undefined}
+                aria-label={label}
+                title={label}
                 className="next-region-link"
               >
                 <Icon className="size-5 md:size-4" strokeWidth={2} aria-hidden="true" />
-                <span>{label}</span>
+                <span className="next-nav-label">{label}</span>
                 {region === "inbox" && !!candidateCount && (
                   <span data-feature="SHELL-01.03" className="next-nav-badge tabular-nums">
                     {candidateCount}

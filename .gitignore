@@ -30,6 +30,7 @@
 !/vite.config.ts
 !/tailwind.config.cjs
 !/postcss.config.cjs
+!/stylelint.config.mjs
 !/components.json
 !/docs/
 

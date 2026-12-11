@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 TOKENS_PATH = Path(__file__).resolve().parent / "tokens.css"
+NEXT_TOKENS_PATH = Path(__file__).resolve().parents[3] / "src" / "styles" / "next-tokens.css"
 
 
 def parse_tokens(css_text: str) -> dict[str, str]:
@@ -151,7 +152,14 @@ def main() -> int:
         ("text-placeholder on bg-surface", "--text-placeholder", "--bg-surface", 4.5),
         ("text-disabled on bg-surface-soft", "--text-disabled", "--bg-surface-soft", 3.0),
         ("text-on-anchor on bg-anchor", "--text-on-anchor", "--bg-anchor", 4.5),
+        ("text-on-anchor on bg-anchor-hover", "--text-on-anchor", "--bg-anchor-hover", 4.5),
+        ("text-on-anchor on bg-anchor-active", "--text-on-anchor", "--bg-anchor-active", 4.5),
         ("text-primary on bg-selected", "--text-primary", "--bg-selected", 4.5),
+        ("text-link on bg-surface", "--text-link", "--bg-surface", 4.5),
+        ("text-link on bg-canvas", "--text-link", "--bg-canvas", 4.5),
+        ("danger-text on danger-bg", "--danger-text", "--danger-bg", 4.5),
+        ("danger-text on bg-surface", "--danger-text", "--bg-surface", 4.5),
+        ("bg-surface on danger-solid", "--bg-surface", "--danger-solid", 4.5),
     ]
     for label, fg_k, bg_k, target in text_checks:
         ratio = contrast_ratio(tokens[fg_k], tokens[bg_k])
@@ -160,11 +168,13 @@ def main() -> int:
         if not ok:
             failures.append(f"{label} ({ratio:.2f}:1 < {target}:1)")
 
-    print("\n=== 2. Control Border Contrast Checks (min 3.0:1) ===")
+    print("\n=== 2. Control & Focus Border Contrast Checks (min 3.0:1) ===")
     border_checks = [
         ("border-control on bg-surface", "--border-control", "--bg-surface", 3.0),
         ("border-control on bg-canvas", "--border-control", "--bg-canvas", 3.0),
         ("border-focus on bg-surface", "--border-focus", "--bg-surface", 3.0),
+        ("border-focus on bg-canvas", "--border-focus", "--bg-canvas", 3.0),
+        ("border-selected-bar on bg-selected", "--border-selected-bar", "--bg-selected", 3.0),
     ]
     for label, fg_k, bg_k, target in border_checks:
         ratio = contrast_ratio(tokens[fg_k], tokens[bg_k])
@@ -227,6 +237,61 @@ def main() -> int:
                 if val < 8.0:
                     failures.append(f"Delta-E({s1}, {s2}) = {val:.2f} < 8.0")
         print(" ".join(row))
+
+    print("\n=== 5. Neutral Surface Pairwise Delta-E Checks (DE76 min 5.5) ===")
+    neutral_pairs = [
+        ("--bg-fill", "--bg-selected", 5.5),
+        ("--bg-weekend", "--status-archived-bg", 5.5),
+    ]
+    for k1, k2, target in neutral_pairs:
+        de = delta_e_76(tokens[k1], tokens[k2])
+        de2k = delta_e_2000(tokens[k1], tokens[k2])
+        ok = de >= target
+        print(f"  [{'PASS' if ok else 'FAIL'}] {k1} vs {k2}: DE76 = {de:.2f} (DE2000 = {de2k:.2f}, min {target})")
+        if not ok:
+            failures.append(f"Neutral DE76({k1}, {k2}) = {de:.2f} < {target}")
+
+    print("\n=== 6. 8-Category Contrast (>=3.0:1) & Pairwise Delta-E (DE76 min 10.0) ===")
+    categories = ["slate", "teal", "sky", "indigo", "plum", "ochre", "terracotta", "olive"]
+    for cat in categories:
+        c_val = tokens[f"--cat-{cat}"]
+        r_surf = contrast_ratio(c_val, tokens["--bg-surface"])
+        r_canv = contrast_ratio(c_val, tokens["--bg-canvas"])
+        ok = r_surf >= 3.0 and r_canv >= 3.0
+        print(f"  [{'PASS' if ok else 'FAIL'}] cat-{cat}: surface {r_surf:.2f}:1 | canvas {r_canv:.2f}:1 (min 3.0:1)")
+        if not ok:
+            failures.append(f"cat-{cat} contrast (surface {r_surf:.2f}:1, canvas {r_canv:.2f}:1 < 3.0:1)")
+    min_cat_de = float("inf")
+    for i, c1 in enumerate(categories):
+        for c2 in categories[i + 1 :]:
+            de = delta_e_76(tokens[f"--cat-{c1}"], tokens[f"--cat-{c2}"])
+            min_cat_de = min(min_cat_de, de)
+            if de < 10.0:
+                failures.append(f"Category DE76({c1}, {c2}) = {de:.2f} < 10.0")
+    print(f"  [{'PASS' if min_cat_de >= 10.0 else 'FAIL'}] 8-category min pairwise DE76: {min_cat_de:.2f} (min 10.0)")
+
+    print("\n=== 7. Sync Check: tokens.css vs src/styles/next-tokens.css ===")
+    next_tokens = parse_tokens(NEXT_TOKENS_PATH.read_text(encoding="utf-8"))
+    color_keys = [
+        k for k, v in tokens.items()
+        if v.startswith("#") or v.startswith("rgba(")
+    ]
+    missing_in_next: list[str] = []
+    mismatched_in_next: list[str] = []
+    for k in color_keys:
+        nk = f"--next-{k.lstrip('-')}"
+        if nk not in next_tokens:
+            missing_in_next.append(nk)
+        elif next_tokens[nk].lower() != tokens[k].lower():
+            mismatched_in_next.append(f"{nk}: {next_tokens[nk]} != {tokens[k]}")
+    if missing_in_next or mismatched_in_next:
+        for item in missing_in_next:
+            failures.append(f"Missing in next-tokens.css: {item}")
+        for item in mismatched_in_next:
+            failures.append(f"Mismatch in next-tokens.css: {item}")
+        print(f"  [FAIL] {len(missing_in_next)} missing, {len(mismatched_in_next)} mismatched")
+    else:
+        print(f"  [PASS] All {len(color_keys)} color/backdrop tokens match next-tokens.css")
 
     if failures:
         print("\nFAILED CHECKS:")

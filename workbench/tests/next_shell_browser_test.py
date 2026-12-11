@@ -113,6 +113,21 @@ def run_suite():
             assert "Smiley Sans" in families, f"Smiley Sans not loaded: {fonts_info}"
             assert "Noto Sans SC" in families, f"Noto Sans SC not loaded: {fonts_info}"
 
+            # Verify tabular-nums: "1111" and "8888" have identical rendered width
+            tnum_widths = page.evaluate("""() => {
+                const mk = (txt) => {
+                    const s = document.createElement('span');
+                    s.textContent = txt;
+                    s.style.cssText = 'position:absolute;visibility:hidden;font-family:"Noto Sans SC",sans-serif;font-size:15px;font-variant-numeric:tabular-nums;';
+                    document.body.appendChild(s);
+                    const w = s.getBoundingClientRect().width;
+                    s.remove();
+                    return w;
+                };
+                return { w1: mk('1111'), w8: mk('8888') };
+            }""")
+            assert abs(tnum_widths["w1"] - tnum_widths["w8"]) <= 0.1, f"tnum width mismatch: {tnum_widths}"
+
             # Verify no monospace font is used on body/code/kbd
             kbd_font = page.evaluate("""() => {
                 const el = document.querySelector('.ui-shell-next .next-kbd-hint');
@@ -139,12 +154,12 @@ def run_suite():
             brand_font = brand.evaluate("el => getComputedStyle(el).fontFamily")
             assert "Smiley Sans" in brand_font, f"Brand font should use Smiley Sans, got {brand_font}"
 
-            # 5 fixed region links & active state (#EBE6DC = rgb(235, 230, 220))
+            # 5 fixed region links & active state (#E3DDD0 = rgb(227, 221, 208))
             nav = shell_root.get_by_role("navigation", name="工作台区域")
             links = nav.get_by_role("link")
             expect(links).to_have_count(5)
             expect(links.nth(0)).to_have_attribute("aria-current", "page")
-            expect(links.nth(0)).to_have_css("background-color", "rgb(235, 230, 220)")
+            expect(links.nth(0)).to_have_css("background-color", "rgb(227, 221, 208)")
 
             # Inbox badge shows candidate_count (2)
             badge = nav.locator('[data-feature="SHELL-01.03"]')
@@ -194,6 +209,19 @@ def run_suite():
             brand.click()
             expect(shell_root.get_by_role("heading", level=1, name="看板")).to_be_visible()
 
+            # 2b. Compact desktop (1024x768) & mid-screen narrow sidebar (800x900)
+            page.set_viewport_size({"width": 1024, "height": 768})
+            _assert_no_overflow(page, "next-board-1024")
+            mid_sidebar_box = sidebar.bounding_box()
+            assert mid_sidebar_box and abs(mid_sidebar_box["width"] - 244) <= 1, f"Expected 244px at 1024px, got {mid_sidebar_box}"
+
+            page.set_viewport_size({"width": 800, "height": 900})
+            _assert_no_overflow(page, "next-board-800")
+            narrow_box = sidebar.bounding_box()
+            assert narrow_box and abs(narrow_box["width"] - 72) <= 1, f"Expected 72px narrow sidebar at 800px, got {narrow_box}"
+            expect(links.nth(0).locator(".next-nav-label")).to_be_hidden()
+            assert links.nth(0).get_attribute("title") == "看板"
+
             # 3. Mobile viewport (390x844)
             page.set_viewport_size({"width": 390, "height": 844})
             expect(brand).to_be_hidden()
@@ -213,6 +241,9 @@ def run_suite():
             page.get_by_role("radiogroup", name="导航框架界面版本").get_by_role("radio", name="旧版").click()
             expect(page.locator(".ui-shell-next")).to_have_count(0)
             _assert_no_overflow(page, "restored-legacy-mobile")
+
+            page.set_viewport_size({"width": 1024, "height": 768})
+            _assert_no_overflow(page, "restored-legacy-1024")
 
             assert not console_errors, f"Console/page errors: {console_errors}"
             assert not http_errors, f"HTTP 4xx/5xx errors: {http_errors}"
