@@ -152,7 +152,6 @@
 }
 
 .next-field-input,
-.next-field-select,
 .next-field-textarea {
   width: 100%;
   min-height: 40px;
@@ -194,7 +193,6 @@
 .next-status-select {
   width: auto;
   min-height: 36px;
-  padding: 6px 12px;
 }
 
 /* === 待处理摘要条（淡紫仅用于数量链接） === */

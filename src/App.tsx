@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, BookOpen, CalendarDays, CheckCircle2, Inbox as InboxIcon, Layers, LayoutGrid, Leaf, Plus, Search, Send, Settings, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 import { CategoryIcon } from "@/lib/icons";
@@ -14,6 +14,7 @@ import {
   type SettingsPageProps,
   type ShellPageProps,
 } from "@/lib/pageRegistry";
+import { LeaveGuardContext, type LeaveGuardConfig } from "@/lib/leaveGuard";
 import { readPageVersions, resolvePageVersion, subscribePageVersions } from "@/lib/pageSwitch";
 import { parseRoute, routeHash, type Region } from "@/lib/routes";
 import { cn } from "@/lib/utils";
@@ -29,6 +30,7 @@ import { ImportPanel } from "@/components/ImportPanel";
 import { SettingsPanel } from "@/components/SettingsPanels";
 import "@/components/NextShell";
 import "@/components/NextBoard";
+import "@/components/NextCardPage";
 import { Button, Input, Select, Tooltip, useToast } from "@/components/ui";
 import { Notice } from "@/components/shared";
 
@@ -192,16 +194,63 @@ export function App() {
   const [setupSeen, setSetupSeen] = useState(false);
   const [pageVersions, setPageVersions] = useState(() => readPageVersions());
   const pendingCalendarCreateRef = useRef(false);
+  const [cardHeaderSlot, setCardHeaderSlot] = useState<HTMLDivElement | null>(null);
+  const guardRef = useRef<LeaveGuardConfig | null>(null);
+  const bypassGuardRef = useRef(false);
+  const lastSafeHashRef = useRef(location.hash);
+  const pendingLeaveActionRef = useRef<(() => void) | null>(null);
+  const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
+  const [leaveSaving, setLeaveSaving] = useState(false);
+  const [leaveError, setLeaveError] = useState("");
+  const leaveDialogRef = useRef<HTMLDialogElement>(null);
   const boardVersion = resolvePageVersion("board", pageVersions);
+  const cardVersion = resolvePageVersion("card", pageVersions);
   const cardId = route.region === "board" ? route.cardId : undefined;
   const card = cardId ? overview?.projects.find(item => item.id === cardId) : undefined;
   const pins = overview ? storedPins.filter(id => overview.projects.some(item => item.id === id && !closedStates.includes(item.status))) : storedPins;
   const statusOptions = Object.entries(cardStates).filter(([value]) => closedStates.includes(value) === (category === "@done"));
   const boardStatus = statusOptions.some(([value]) => value === status) ? status : "";
 
+  const setGuard = useCallback((config: LeaveGuardConfig | null) => {
+    guardRef.current = config;
+  }, []);
+
+  const requestNavigate = useCallback((action: () => void) => {
+    if (!guardRef.current?.isDirty || bypassGuardRef.current) {
+      action();
+      return;
+    }
+    pendingLeaveActionRef.current = action;
+    setLeaveError("");
+    setLeaveDialogOpen(true);
+  }, []);
+
+  const leaveGuardValue = useMemo(() => ({ setGuard, requestNavigate }), [setGuard, requestNavigate]);
+
+  useEffect(() => {
+    const el = leaveDialogRef.current;
+    if (!el) return;
+    if (leaveDialogOpen && !el.open) {
+      el.showModal();
+    } else if (!leaveDialogOpen && el.open) {
+      el.close();
+    }
+  }, [leaveDialogOpen]);
+
   useEffect(() => subscribePageVersions(() => setPageVersions(readPageVersions())), []);
   useEffect(() => {
     const navigate = () => {
+      if (guardRef.current?.isDirty && !bypassGuardRef.current && location.hash !== lastSafeHashRef.current) {
+        const targetHash = location.hash;
+        history.replaceState(null, "", lastSafeHashRef.current || "#/");
+        requestNavigate(() => {
+          bypassGuardRef.current = true;
+          location.hash = targetHash;
+        });
+        return;
+      }
+      bypassGuardRef.current = false;
+      lastSafeHashRef.current = location.hash;
       setRoute(parseRoute(location.hash));
       setCreatingEntry(pendingCalendarCreateRef.current);
       pendingCalendarCreateRef.current = false;
@@ -209,7 +258,25 @@ export function App() {
     };
     window.addEventListener("hashchange", navigate);
     return () => window.removeEventListener("hashchange", navigate);
-  }, []);
+  }, [requestNavigate]);
+
+  useEffect(() => {
+    const onDocumentClick = (event: MouseEvent) => {
+      if (!guardRef.current?.isDirty || bypassGuardRef.current) return;
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const anchor = (event.target as HTMLElement | null)?.closest<HTMLAnchorElement>("a[href^='#']");
+      if (!anchor) return;
+      const href = anchor.getAttribute("href");
+      if (!href || href === location.hash) return;
+      event.preventDefault();
+      requestNavigate(() => {
+        bypassGuardRef.current = true;
+        location.hash = href;
+      });
+    };
+    document.addEventListener("click", onDocumentClick, true);
+    return () => document.removeEventListener("click", onDocumentClick, true);
+  }, [requestNavigate]);
   useEffect(() => { // 全局快捷键：任何页面 Ctrl/⌘+K 唤出或收起命令面板
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
@@ -267,7 +334,12 @@ export function App() {
   const ShellComponent = resolvePageComponent("shell", pageVersions, LegacyShell);
 
   function headerActions(): ReactNode {
-    if (cardId) return undefined;
+    if (cardId) {
+      if (cardVersion === "next") {
+        return <div ref={setCardHeaderSlot} className="ui-card-next-header" />;
+      }
+      return undefined;
+    }
     if (route.region === "board") {
       if (boardVersion === "next") {
         return <div className="ui-board-next-actions">
@@ -319,7 +391,8 @@ export function App() {
         openCalendarEntry={entryId => { setLocatedSource(entryId); go(routeHash({ region: "calendar" })); }}
         refresh={refresh} refreshDispatch={refreshDispatch} close={() => go("#/")} pinned={card ? pins.includes(card.id) : false}
         pinDisabled={!card || pins.length >= 3 || closedStates.includes(card.status)}
-        onPin={checked => { if (card) setPins(checked ? [...pins, card.id] : pins.filter(id => id !== card.id)); }} />;
+        onPin={checked => { if (card) setPins(checked ? [...pins, card.id] : pins.filter(id => id !== card.id)); }}
+        headerSlot={cardHeaderSlot} />;
     }
     switch (route.region) {
       case "board": {
@@ -356,7 +429,24 @@ export function App() {
     }
   }
 
-  return <>
+  const closeLeaveDialog = () => {
+    pendingLeaveActionRef.current = null;
+    setLeaveError("");
+    setLeaveDialogOpen(false);
+  };
+
+  const runLeaveAction = () => {
+    const act = pendingLeaveActionRef.current;
+    pendingLeaveActionRef.current = null;
+    setLeaveError("");
+    setLeaveDialogOpen(false);
+    if (act) {
+      bypassGuardRef.current = true;
+      act();
+    }
+  };
+
+  return <LeaveGuardContext.Provider value={leaveGuardValue}>
     <ShellComponent title={regionTitles[route.region]} back={!!cardId} headerActions={headerActions()}
       activeRegion={route.region} cardId={cardId} candidateCount={overview?.candidate_count}
       openTool={setOverlay} error={data.error} loading={!overview} refresh={refresh}>
@@ -374,5 +464,52 @@ export function App() {
       }}
       boardNext={boardVersion === "next"}
       setCategory={setCategory} view={route.region} cardId={cardId} />
-  </>;
+    {leaveDialogOpen && <dialog
+      ref={leaveDialogRef}
+      data-feature="CARD-01.03"
+      className="next-modal-dialog"
+      aria-labelledby="next-leave-dialog-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        closeLeaveDialog();
+      }}
+    >
+      <div className="next-dialog-header">
+        <h1 id="next-leave-dialog-title" className="next-dialog-title">离开前是否保存修改？</h1>
+      </div>
+      <div className="next-dialog-body">
+        <p className="next-muted-xs mb-4">当前行动卡有未保存的修改，直接离开将丢失本次编辑。</p>
+        {leaveError && <Notice error>{leaveError}</Notice>}
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <button type="button" className="next-btn next-btn-secondary" disabled={leaveSaving} onClick={runLeaveAction}>
+            不保存，离开
+          </button>
+          <button type="button" className="next-btn next-btn-secondary" autoFocus disabled={leaveSaving} onClick={closeLeaveDialog}>
+            留在这里
+          </button>
+          <button
+            type="button"
+            className="next-btn next-btn-primary"
+            disabled={leaveSaving}
+            onClick={() => {
+              const saveFn = guardRef.current?.onSaveAndLeave;
+              if (!saveFn) {
+                runLeaveAction();
+                return;
+              }
+              setLeaveSaving(true);
+              setLeaveError("");
+              void saveFn().then((ok) => {
+                setLeaveSaving(false);
+                if (ok) runLeaveAction();
+                else setLeaveError("保存失败，请检查标题等必填项后重试。");
+              });
+            }}
+          >
+            {leaveSaving ? "保存中…" : "保存并离开"}
+          </button>
+        </div>
+      </div>
+    </dialog>}
+  </LeaveGuardContext.Provider>;
 }

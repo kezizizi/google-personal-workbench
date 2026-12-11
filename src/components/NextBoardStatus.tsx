@@ -7,6 +7,7 @@ import deepseekSvg from "@/assets/assistant-icons/deepseek.svg";
 const STATUS_CLASS: Record<string, string> = {
   in_progress: "next-status-in_progress",
   pending: "next-status-pending",
+  todo: "next-status-pending",
   blocked: "next-status-blocked",
   overdue: "next-status-overdue",
   needs_verification: "next-status-needs_verification",
@@ -24,6 +25,7 @@ function StatusShapeIcon({ value }: { value: string }) {
         </svg>
       );
     case "pending":
+    case "todo":
       return (
         <svg className="next-status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
           <circle cx="12" cy="12" r="8" />
@@ -78,8 +80,8 @@ function StatusShapeIcon({ value }: { value: string }) {
   }
 }
 
-export function NextStatusBadge({ value }: { value: string }) {
-  const label = cardStates[value] || value;
+export function NextStatusBadge({ value, label: customLabel }: { value: string; label?: string }) {
+  const label = customLabel || cardStates[value] || value;
   const cls = STATUS_CLASS[value] || "next-status-archived";
   return (
     <span className={`next-status-pill ${cls}`}>

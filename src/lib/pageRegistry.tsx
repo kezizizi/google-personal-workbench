@@ -64,6 +64,7 @@ export interface CardPageProps {
   pinned: boolean;
   pinDisabled: boolean;
   onPin: (checked: boolean) => void;
+  headerSlot?: HTMLDivElement | null;
 }
 
 export interface DispatchPageProps {

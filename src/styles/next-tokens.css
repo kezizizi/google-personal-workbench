@@ -29,14 +29,19 @@
 
 .ui-shell-next,
 .ui-board-next,
-.ui-board-next-actions {
-  /* === 1. 表面与画布 === */
-  --next-bg-canvas: #f5f2eb;
-  --next-bg-surface: #ffffff;
-  --next-bg-surface-soft: #faf8f4;
-  --next-bg-fill: #efece4;
-  --next-bg-selected: #e3ddd0;
-  --next-bg-weekend: #ebe7dd;
+.ui-board-next-actions,
+.ui-card-next,
+.next-modal-dialog,
+.next-top-toast {
+  /* === 1. 表面与画布（v1.2 全局「奶油暖黄」默认主题） === */
+  --next-bg-canvas: #faf4e5;
+  --next-bg-surface: #fffbf2;
+  --next-bg-surface-soft: #f5eedc;
+  --next-bg-fill: #efe6cf;
+  --next-bg-selected: #e4d8bb;
+  --next-bg-weekend: #ebe2ca;
+  --next-bg-graph-canvas: #ffffff;
+  --next-border-panel: #e3d6b8;
   --next-bg-anchor: #152921;
   --next-bg-anchor-hover: #1f3a2f;
   --next-bg-anchor-active: #0e1c16;
@@ -150,22 +155,34 @@
   font-synthesis: none;
 }
 
+/* === 备选主题「浅雾绿」（Soft Celadon）：覆盖整组表面令牌，暂不提供切换按钮 === */
+:is(.ui-shell-next, .ui-board-next, .ui-board-next-actions, .ui-card-next, .next-modal-dialog, .next-top-toast)[data-theme="celadon"],
+[data-theme="celadon"] :is(.ui-shell-next, .ui-board-next, .ui-board-next-actions, .ui-card-next, .next-modal-dialog, .next-top-toast) {
+  --next-bg-canvas: #e6efea;
+  --next-bg-surface: #f6fbf8;
+  --next-bg-surface-soft: #eef5f1;
+  --next-bg-fill: #e2ede7;
+  --next-bg-selected: #cadcd2;
+  --next-bg-weekend: #dbe7e0;
+  --next-border-panel: #c6d8ce;
+}
+
 .ui-shell-next {
   min-height: 100dvh;
   background-color: var(--next-bg-canvas);
 }
 
-:is(.ui-shell-next, .ui-board-next) :is(code, kbd, samp) {
+:is(.ui-shell-next, .ui-board-next, .ui-card-next) :is(code, kbd, samp) {
   font-family: var(--next-font-sans);
   font-variant-numeric: tabular-nums;
 }
 
-:is(.ui-shell-next, .ui-board-next) pre {
+:is(.ui-shell-next, .ui-board-next, .ui-card-next) pre {
   font-family: ui-monospace, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
 
-:is(.ui-shell-next, .ui-board-next, .ui-board-next-actions) :is(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
+:is(.ui-shell-next, .ui-board-next, .ui-board-next-actions, .ui-card-next) :is(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
   outline: 2.5px solid var(--next-border-focus);
   outline-offset: 2px;
 }
@@ -550,5 +567,129 @@
 @media (min-width: 768px) {
   .next-page-container {
     padding: 24px 32px 0;
+  }
+}
+
+/* === 统一下拉菜单样式（UX-01 / DESIGN.md §5.9：appearance: base-select + 原生回退） === */
+.next-field-select,
+.next-pill-select {
+  appearance: none;
+  background-color: var(--next-bg-surface);
+  color: var(--next-text-primary);
+  font-family: var(--next-font-sans);
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='%2344524a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 15px;
+  transition: background-color var(--next-dur-fast) var(--next-ease-settle),
+    border-color var(--next-dur-fast) var(--next-ease-settle);
+}
+
+.next-field-select {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 36px 8px 12px;
+  border-radius: var(--next-radius-md);
+  border: 1px solid var(--next-border-control);
+  font-size: var(--next-text-base);
+  line-height: var(--next-leading-base);
+}
+
+.next-pill-select {
+  width: auto;
+  min-height: 34px;
+  padding: 0 32px 0 12px;
+  border-radius: var(--next-radius-pill);
+  border: 1.5px solid var(--next-border-control);
+  font-size: var(--next-text-xs);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.next-field-select:hover:not(:disabled),
+.next-pill-select:hover:not(:disabled) {
+  background-color: var(--next-bg-fill);
+  border-color: var(--next-text-primary);
+}
+
+.next-field-select:disabled,
+.next-pill-select:disabled {
+  background-color: var(--next-bg-surface-soft);
+  border-color: var(--next-border-subtle);
+  color: var(--next-text-disabled);
+  cursor: not-allowed;
+}
+
+@supports (appearance: base-select) {
+  .next-field-select,
+  .next-pill-select,
+  .next-field-select::picker(select),
+  .next-pill-select::picker(select) {
+    appearance: base-select;
+  }
+
+  .next-field-select,
+  .next-pill-select {
+    background-image: none;
+    padding-right: 12px;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .next-field-select::picker-icon,
+  .next-pill-select::picker-icon {
+    color: var(--next-text-secondary);
+    transition: rotate var(--next-dur-fast) var(--next-ease-settle);
+  }
+
+  .next-field-select:open::picker-icon,
+  .next-pill-select:open::picker-icon {
+    rotate: 180deg;
+  }
+
+  .next-field-select::picker(select),
+  .next-pill-select::picker(select) {
+    min-width: max(anchor-size(width), 168px);
+    margin-block: 4px;
+    padding: 6px;
+    border: 1px solid var(--next-border-panel);
+    border-radius: var(--next-radius-md);
+    background-color: var(--next-bg-surface);
+    box-shadow: var(--next-shadow-overlay);
+    color: var(--next-text-primary);
+  }
+
+  .next-field-select option,
+  .next-pill-select option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--next-radius-sm);
+    font-size: var(--next-text-base);
+    font-weight: 400;
+    color: var(--next-text-primary);
+    cursor: pointer;
+    transition: background-color var(--next-dur-fast) var(--next-ease-settle);
+  }
+
+  .next-field-select option:hover,
+  .next-field-select option:focus-visible,
+  .next-pill-select option:hover,
+  .next-pill-select option:focus-visible {
+    background-color: var(--next-bg-fill);
+  }
+
+  .next-field-select option:checked,
+  .next-pill-select option:checked {
+    background-color: var(--next-bg-selected);
+    font-weight: 700;
+  }
+
+  .next-field-select option::checkmark,
+  .next-pill-select option::checkmark {
+    color: var(--next-bg-anchor);
+    font-weight: 700;
   }
 }
