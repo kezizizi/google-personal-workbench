@@ -90,7 +90,7 @@ def run_suite(shots_dir: Path | None = None):
             ctx_legacy.close()
 
             # 2. Switchable placeholders (test-only flag): switch board & shell to next, then back
-            ctx_switch = browser.new_context(viewport={"width": 1280, "height": 800})
+            ctx_switch = legacy_context(browser, viewport={"width": 1280, "height": 800})  # legacy 起点：点「新版」才是真正的切换
             ctx_switch.add_init_script("window.__WORKBENCH_ENABLE_NEXT_PLACEHOLDERS__ = true;")
             page = ctx_switch.new_page()
             errors = []
@@ -99,8 +99,9 @@ def run_suite(shots_dir: Path | None = None):
 
             # The settings page hosts the switch itself: enable the real next page through storage, then leave via its 界面版本 tab.
             page.goto(f"{base}/#/settings/interface")
-            page.evaluate("() => localStorage.setItem('workbench.ui.pageVersions', JSON.stringify({settings: 'next'}))")
-            page.reload()
+            expect(page.locator(".ui-settings-next")).to_have_count(0)
+            expect(page.get_by_role("radiogroup", name="设置界面版本").get_by_role("radio", name="旧版")).to_have_attribute("aria-checked", "true")
+            page.get_by_role("radiogroup", name="设置界面版本").get_by_role("radio", name="新版").click()
             expect(page.locator(".ui-settings-next")).to_be_visible()
             page.get_by_role("radiogroup", name="设置界面版本").get_by_role("radio", name="旧版").click()
             expect(page.locator(".ui-settings-next")).to_have_count(0)
@@ -108,6 +109,7 @@ def run_suite(shots_dir: Path | None = None):
 
             # Switch shell to next (real NextShell), then restore via settings
             page.goto(f"{base}/#/settings/interface")
+            expect(page.locator(".ui-shell-next")).to_have_count(0)
             page.get_by_role("radiogroup", name="导航框架界面版本").get_by_role("radio", name="新版").click()
             expect(page.locator(".ui-shell-next")).to_have_count(1)
             page.get_by_role("radiogroup", name="导航框架界面版本").get_by_role("radio", name="旧版").click()

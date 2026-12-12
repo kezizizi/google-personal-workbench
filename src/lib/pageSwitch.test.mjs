@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   PAGE_SWITCH_ITEMS,
@@ -85,4 +86,26 @@ test("resolves to next only when a new component is registered", () => {
 
   clearNextPages();
   assert.equal(resolvePageVersion("board", versions), "legacy");
+});
+
+test("every unit registers a next page and the panel shows the version that actually renders", () => {
+  const dir = new URL("../components/", import.meta.url);
+  const sources = ["NextShell", "NextBoard", "NextCardPage", "NextDispatchDesk", "NextCalendar", "NextInbox", "NextSettings"]
+    .map(name => readFileSync(new URL(`${name}.tsx`, dir), "utf8")).join("\n");
+  for (const item of PAGE_SWITCH_ITEMS) {
+    const matches = sources.match(new RegExp(`registerNextPage\\("${item.id}",`, "g")) ?? [];
+    assert.equal(matches.length, 1, `${item.id} must register exactly one next page`);
+  }
+  const panel = readFileSync(new URL("InterfaceVersionPanel.tsx", dir), "utf8");
+  assert.match(panel, /resolvePageVersion\(item\.id, versions\)/, "panel must show resolvePageVersion, not the raw stored value");
+
+  clearNextPages();
+  const versions = readPageVersions(makeMemoryStorage());
+  for (const item of PAGE_SWITCH_ITEMS) {
+    assert.equal(versions[item.id], "next");
+    assert.equal(resolvePageVersion(item.id, versions), "legacy", `${item.id} without registration falls back to legacy`);
+    registerNextPage(item.id, () => null);
+    assert.equal(resolvePageVersion(item.id, versions), "next");
+  }
+  clearNextPages();
 });

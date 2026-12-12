@@ -1,5 +1,6 @@
 """Start a private server for acceptance scripts that need live HTTP."""
 
+import json
 import os
 import random
 import shutil
@@ -96,16 +97,46 @@ LEGACY_VERSIONS_SCRIPT = (
 )
 
 
-def legacy_context(browser, **options):
-    """Browser context whose per-page switches start as legacy (the shipped default is `next`).
+PAGE_IDS = ("shell", "board", "card", "dispatch", "calendar", "inbox", "settings")
 
-    The script only seeds the key when it is absent, so tests can still flip switches in the settings page.
-    """
+
+def versions_script(default="legacy", guard=False, **overrides):
+    """Init script pinning all seven switches explicitly (`default` for every page, `overrides` per page)."""
+    unknown = set(overrides) - set(PAGE_IDS)
+    assert not unknown, unknown
+    value = json.dumps({page: overrides.get(page, default) for page in PAGE_IDS})
+    body = f"localStorage.setItem('workbench.ui.pageVersions', '{value}');"
+    if guard:
+        body = f"if (!localStorage.getItem('workbench.ui.pageVersions')) {{ {body} }}"
+    return f"try {{ {body} }} catch (e) {{}}"
+
+
+def versions_context(browser, default="legacy", guard=True, **options):
+    """Context with all seven switches written explicitly; page-level overrides go in `versions={...}`."""
+    versions = options.pop("versions", {})
     context = browser.new_context(**options)
-    context.add_init_script(LEGACY_VERSIONS_SCRIPT)
+    context.add_init_script(versions_script(default, guard, **versions))
     return context
 
 
+def legacy_context(browser, **options):
+    """Browser context whose switches start as legacy (the shipped default is `next`).
+
+    Seeds the key only when absent, so tests can still flip switches in the settings page.
+    """
+    return versions_context(browser, "legacy", True, **options)
+
+
 def legacy_page(browser, **options):
-    """Open a page in a `legacy_context`."""
-    return legacy_context(browser, **options).new_page()
+    """A page in its own legacy context; closing the page closes the context. For a second page in the same legacy context use `page.context.new_page()`."""
+    context = legacy_context(browser, **options)
+    page = context.new_page()
+    page.on("close", lambda _page: _close_quietly(context))
+    return page
+
+
+def _close_quietly(context):
+    try:
+        context.close()
+    except Exception:
+        pass

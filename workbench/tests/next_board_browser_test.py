@@ -12,7 +12,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_server import live_server, legacy_context  # noqa: E402
+from live_server import live_server, legacy_context, versions_context  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 AXE_PATH = ROOT / "node_modules" / "axe-core" / "axe.min.js"
@@ -360,7 +360,7 @@ def run_setup_wizard_schedule_redirect():
     with live_server(_seed_incomplete) as (port, _data_dir, _scratch), sync_playwright() as p:
         browser = _launch_browser(p)
         try:
-            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page = versions_context(browser, "next", viewport={"width": 1440, "height": 900}).new_page()  # 测新版看板上的首次设置向导
             page.goto(f"http://127.0.0.1:{port}/#/", wait_until="networkidle")
             wizard = page.get_by_role("dialog", name="开始使用个人工作台")
             expect(wizard).to_be_visible()

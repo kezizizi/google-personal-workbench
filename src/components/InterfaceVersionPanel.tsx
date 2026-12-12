@@ -4,6 +4,7 @@ import {
   PAGE_SWITCH_ITEMS,
   hasNextPage,
   readPageVersions,
+  resolvePageVersion,
   subscribePageVersions,
   writePageVersion,
   type PageSwitchId,
@@ -35,7 +36,7 @@ export function InterfaceVersionPanel() {
     <ul className="divide-y divide-hairline rounded-md border border-hairline bg-card">
       {PAGE_SWITCH_ITEMS.map(item => {
         const available = hasNextPage(item.id);
-        const current: PageVersion = available && versions[item.id] === "next" ? "next" : "legacy";
+        const current: PageVersion = resolvePageVersion(item.id, versions);
         const unavailableId = `${item.id}-unavailable`;
         return <li key={item.id} className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 grid gap-0.5">
