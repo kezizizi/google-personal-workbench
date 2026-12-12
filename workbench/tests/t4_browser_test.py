@@ -6,7 +6,7 @@ import sys
 
 from playwright.sync_api import expect, sync_playwright
 
-from live_server import live_server
+from live_server import live_server, legacy_page
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -148,7 +148,7 @@ def main():
                 for name, flow in flows.items():
                     if args.flow and args.flow != name:
                         continue
-                    page = browser.new_page(viewport={"width": width, "height": height})
+                    page = legacy_page(browser, viewport={"width": width, "height": height})
                     page.set_default_timeout(10000)
                     errors = []
                     http_errors = []

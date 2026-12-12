@@ -12,11 +12,11 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-from live_server import live_server
+from live_server import live_server, legacy_page
 
 
 def check(browser, url, work, shots):
-    page = browser.new_page(viewport={"width": 1440, "height": 960}, timezone_id="Asia/Shanghai")
+    page = legacy_page(browser, viewport={"width": 1440, "height": 960}, timezone_id="Asia/Shanghai")
     errors, http_errors, run_requests, legacy = [], [], [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)

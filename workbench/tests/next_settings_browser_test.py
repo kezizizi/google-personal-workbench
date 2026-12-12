@@ -16,11 +16,11 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_server import live_server  # noqa: E402
+from live_server import live_server, versions_script  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 AXE_PATH = ROOT / "node_modules" / "axe-core" / "axe.min.js"
-SETTINGS_NEXT = "localStorage.setItem('workbench.ui.pageVersions', JSON.stringify({settings:'next'}))"
+SETTINGS_NEXT = versions_script("legacy", settings="next")
 FEATURES = [
     "SETTINGS-01.01", "SETTINGS-01.02", "SETTINGS-02.01", "SETTINGS-02.02", "SETTINGS-02.03", "SETTINGS-03.01", "SETTINGS-03.02",
     "SETTINGS-03.03", "SETTINGS-04.01", "SETTINGS-04.02", "SETTINGS-04.03", "SETTINGS-04.04", "SETTINGS-05.01", "SETTINGS-05.02",
@@ -401,7 +401,7 @@ def run_suite():
 
             # 11b. 命令面板快捷指令按设置当前标签显示（新版框架 + 新版设置页，需 publishSettingsTab）
             shell_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
-            shell_ctx.add_init_script("localStorage.setItem('workbench.ui.pageVersions', JSON.stringify({settings:'next', shell:'next'}))")
+            shell_ctx.add_init_script(versions_script("legacy", settings="next", shell="next"))
             shell_page = shell_ctx.new_page()
             shell_page.route("**/api/assistant-connections", handle_connections)
             shell_page.route("**/api/migration/legacy", lambda r: _json(r, state["migration"]))

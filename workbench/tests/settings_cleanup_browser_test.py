@@ -12,7 +12,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_server import live_server  # noqa: E402
+from live_server import live_server, legacy_page  # noqa: E402
 from workspace_temp import temp_directory  # noqa: E402
 
 
@@ -49,7 +49,7 @@ def run_suite(shots_dir: Path | None = None):
             with live_server(seed) as (port, data_dir, _scratch), sync_playwright() as p:
                 browser = _launch_browser(p)
                 try:
-                    page = browser.new_page(viewport={"width": 1280, "height": 800})
+                    page = legacy_page(browser, viewport={"width": 1280, "height": 800})
                     errors = []
                     page.on("pageerror", lambda err: errors.append(str(err)))
                     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)

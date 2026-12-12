@@ -18,11 +18,11 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_server import live_server  # noqa: E402
+from live_server import live_server, versions_script  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 AXE_PATH = ROOT / "node_modules" / "axe-core" / "axe.min.js"
-VERSIONS = json.dumps({"calendar": "next"})
+VERSIONS = versions_script("legacy", calendar="next")
 ALL_CAL = [
     "CAL-01.01", "CAL-01.02", "CAL-02.01", "CAL-02.02", "CAL-02.03", "CAL-03.01", "CAL-03.02", "CAL-03.03",
     "CAL-04.01", "CAL-05.01", "CAL-06.01", "CAL-06.02", "CAL-06.03", "CAL-06.04", "CAL-06.05",
@@ -110,8 +110,8 @@ def run_suite():
         try:
             url = f"http://127.0.0.1:{port}/"
             ctx = browser.new_context(viewport={"width": 1440, "height": 900}, timezone_id="Asia/Shanghai")
-            ctx.add_init_script(f"if (!sessionStorage.getItem('seeded')) {{ localStorage.clear(); sessionStorage.setItem('seeded', '1'); "
-                                f"localStorage.setItem('workbench.ui.pageVersions', '{VERSIONS}'); }}")
+            ctx.add_init_script("if (!sessionStorage.getItem('seeded')) { localStorage.clear(); sessionStorage.setItem('seeded', '1'); "
+                                + VERSIONS + " }")
             page = ctx.new_page()
             page.clock.set_fixed_time(datetime(2031, 5, 8, 3, 15, tzinfo=timezone.utc))  # 2031-05-08 11:15 (+08)
             errors, http_errors = [], []

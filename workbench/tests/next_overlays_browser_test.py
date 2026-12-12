@@ -17,7 +17,9 @@ from live_server import live_server
 from workspace_temp import temp_directory
 
 ROOT = Path(__file__).resolve().parents[2]
-SHELL_NEXT = "localStorage.setItem('workbench.ui.pageVersions', JSON.stringify({shell: 'next', calendar: 'next'}))"
+SHELL_NEXT = "localStorage.setItem('workbench.ui.pageVersions', JSON.stringify({shell: 'next', calendar: 'next', board:'legacy',card:'legacy',dispatch:'legacy',inbox:'legacy',settings:'legacy'}))"
+
+LEGACY_ALL = "localStorage.setItem('workbench.ui.pageVersions', JSON.stringify({shell:'legacy',calendar:'legacy',board:'legacy',card:'legacy',dispatch:'legacy',inbox:'legacy',settings:'legacy'}))"
 
 
 def _seed(data_dir: Path):
@@ -36,8 +38,7 @@ def _seed(data_dir: Path):
 
 def _page(browser, base, shots_name=None, width=1440, height=900, next_shell=True):
     ctx = browser.new_context(viewport={"width": width, "height": height}, timezone_id="Asia/Shanghai")
-    if next_shell:
-        ctx.add_init_script(SHELL_NEXT)
+    ctx.add_init_script(SHELL_NEXT if next_shell else LEGACY_ALL)
     page = ctx.new_page()
     errors, http_errors = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -190,7 +191,7 @@ def check_overlays(browser, base, shots):
 def check_legacy_dialogs(browser, base):
     """新框架 + 旧版页面：旧版 Radix 弹窗打开时 Ctrl+K 不叠出命令面板，也不丢表单。"""
     ctx = browser.new_context(viewport={"width": 1440, "height": 900}, timezone_id="Asia/Shanghai")
-    ctx.add_init_script("localStorage.setItem('workbench.ui.pageVersions', JSON.stringify({shell: 'next'}))")
+    ctx.add_init_script("localStorage.setItem('workbench.ui.pageVersions', JSON.stringify({shell: 'next', calendar: 'legacy', board:'legacy',card:'legacy',dispatch:'legacy',inbox:'legacy',settings:'legacy'}))")
     page = ctx.new_page()
     page.goto(base + "#/calendar")
     expect(page.get_by_role("navigation", name="工作台区域")).to_be_visible()

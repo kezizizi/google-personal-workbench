@@ -11,7 +11,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_server import live_server  # noqa: E402
+from live_server import live_server, legacy_page  # noqa: E402
 
 
 def _shot(page, shots: Path | None, name: str):
@@ -20,7 +20,7 @@ def _shot(page, shots: Path | None, name: str):
 
 
 def check(browser, url: str, shots: Path | None = None):
-    page = browser.new_page(viewport={"width": 1280, "height": 800}, timezone_id="Asia/Shanghai")
+    page = legacy_page(browser, viewport={"width": 1280, "height": 800}, timezone_id="Asia/Shanghai")
     page.clock.set_fixed_time(datetime(2031, 5, 8, 9, 0, tzinfo=timezone.utc))
     errors, http_errors = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))

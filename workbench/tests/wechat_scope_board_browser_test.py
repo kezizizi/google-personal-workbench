@@ -13,7 +13,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-from live_server import live_server
+from live_server import live_server, legacy_page
 from workspace_temp import temp_directory
 
 SENTINEL = "哨兵消息正文甲乙丙"
@@ -46,7 +46,7 @@ def shot(page, shots, name):
 
 
 def check(browser, url, shots, viewport, tag):
-    page = browser.new_page(viewport=viewport, timezone_id="Asia/Shanghai")
+    page = legacy_page(browser, viewport=viewport, timezone_id="Asia/Shanghai")
     errors, http_errors, scope_posts = [], [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)

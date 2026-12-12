@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from live_server import live_server
+from live_server import live_server, versions_context
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -84,7 +84,7 @@ def check_browser(url):
         edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
         use_edge = not Path(playwright.chromium.executable_path).is_file() and edge.is_file()
         browser = playwright.chromium.launch(executable_path=str(edge) if use_edge else None)
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page = versions_context(browser, "next", viewport={"width": 1440, "height": 900}).new_page()  # 诊断页以新版设置页为准
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(url + "/#/settings/diagnostics")

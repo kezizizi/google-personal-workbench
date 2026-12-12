@@ -10,11 +10,11 @@ import sys
 
 from playwright.sync_api import expect, sync_playwright
 
-from live_server import live_server
+from live_server import live_server, legacy_page
 
 
 def check(browser, url, shots):
-    page = browser.new_page(viewport={"width": 1440, "height": 960}, timezone_id="Asia/Shanghai")
+    page = legacy_page(browser, viewport={"width": 1440, "height": 960}, timezone_id="Asia/Shanghai")
     page.clock.set_fixed_time(datetime(2031, 5, 8, 3, 15, tzinfo=timezone.utc))
     errors, http_errors = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -93,7 +93,7 @@ def check(browser, url, shots):
     extra = create("categories", name="临时")["id"]
     create("cards", name="临时卡", category=extra)
     page.get_by_role("link", name="看板", exact=True).click()
-    watcher = browser.new_page(viewport={"width": 1440, "height": 960})  # 另一个打开着的页面：不刷新也要跟着变
+    watcher = page.context.new_page()  # 同一 legacy context 里的第二个页面； 另一个打开着的页面：不刷新也要跟着变
     watcher.goto(url)
     expect(watcher.get_by_role("button", name="临时", exact=True)).to_be_visible()
     page.get_by_role("button", name="分类", exact=True).click()

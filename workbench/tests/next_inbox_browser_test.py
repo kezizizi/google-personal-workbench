@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlparse
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_server import live_server  # noqa: E402
+from live_server import live_server, versions_script  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 AXE_PATH = ROOT / "node_modules" / "axe-core" / "axe.min.js"
@@ -248,7 +248,7 @@ def run_suite(shots_dir: Path | None = None):
         try:
             base = f"http://127.0.0.1:{port}"
             ctx = browser.new_context(viewport={"width": 1440, "height": 900}, timezone_id="Asia/Shanghai")
-            ctx.add_init_script("localStorage.setItem('workbench.ui.pageVersions', JSON.stringify({inbox: 'next'}))")
+            ctx.add_init_script(versions_script("legacy", inbox="next"))
             page = ctx.new_page()
             errors: list[str] = []
             page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))

@@ -7,7 +7,7 @@ import sys
 
 from playwright.sync_api import expect, sync_playwright
 
-from live_server import live_server
+from live_server import live_server, legacy_page
 
 HOUR = 48  # --calendar-hour-height is 3rem
 
@@ -30,7 +30,7 @@ def _all_day_metrics(region):
 
 
 def check(browser, url, shots):
-    page = browser.new_page(viewport={"width": 1440, "height": 960}, timezone_id="America/Denver")
+    page = legacy_page(browser, viewport={"width": 1440, "height": 960}, timezone_id="America/Denver")
     page.clock.set_fixed_time(datetime(2031, 5, 8, 3, 15, tzinfo=timezone.utc))  # 11:15 on 2031-05-08 in Shanghai
     errors, http_errors, lunar_requests = [], [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -267,7 +267,7 @@ def check(browser, url, shots):
     page.close()
 
     # Narrow screen: every view fits without sideways page scroll.
-    narrow = browser.new_page(viewport={"width": 390, "height": 844}, timezone_id="America/Denver")
+    narrow = legacy_page(browser, viewport={"width": 390, "height": 844}, timezone_id="America/Denver")
     narrow.clock.set_fixed_time(datetime(2031, 5, 8, 3, 15, tzinfo=timezone.utc))
     narrow.goto(url + "#/calendar")
     for name, region, shot in (("日视图", "每日日程网格", "day"), ("月视图", "每月日程网格", "month"), ("周视图", "每周日程网格", "week")):
@@ -317,7 +317,7 @@ def check(browser, url, shots):
         (datetime(2026, 2, 17, 4, 0, tzinfo=timezone.utc), [("2026-02-16", "廿九"), ("2026-02-17", "正月")]),
         (datetime(2020, 5, 23, 4, 0, tzinfo=timezone.utc), [("2020-05-22", "三十"), ("2020-05-23", "闰四月")]),
     ):
-        spot = browser.new_page(viewport={"width": 1280, "height": 800}, timezone_id="Asia/Shanghai")
+        spot = legacy_page(browser, viewport={"width": 1280, "height": 800}, timezone_id="Asia/Shanghai")
         spot.clock.set_fixed_time(fixed_dt)
         spot.goto(url + "#/calendar")
         spot.get_by_role("button", name="月视图").click()
