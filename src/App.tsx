@@ -220,7 +220,12 @@ export function App() {
   shellNextRef.current = shellNext;
   const cardId = route.region === "board" ? route.cardId : undefined;
   // 切换页面时立即重读总览：在别的页处理完收件箱条目后回到看板，摘要和侧栏徽标马上对上。
-  useEffect(() => { void refresh(); }, [route.region, refresh]);
+  const lastRegion = useRef(route.region);
+  useEffect(() => {
+    const previous = lastRegion.current;
+    lastRegion.current = route.region;
+    if (previous !== route.region && (route.region === "board" || route.region === "inbox")) void refresh({ quiet: true });
+  }, [route.region, refresh]);
   const card = cardId ? overview?.projects.find(item => item.id === cardId) : undefined;
   const pins = overview ? storedPins.filter(id => overview.projects.some(item => item.id === id && !closedStates.includes(item.status))) : storedPins;
   const statusOptions = Object.entries(cardStates).filter(([value]) => closedStates.includes(value) === (category === "@done"));

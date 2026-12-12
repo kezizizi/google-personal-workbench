@@ -34,21 +34,25 @@ export function NextEntry({ entry, colors, open, time, extra, className, style, 
   const todo = entry.kind === "todo";
   const Icon = done ? Check : Circle;
   const color = entryColor(colors, entry.category);
-  const main = <button type="button" onClick={() => open(entry)} {...rest}
+  const wrapped = todo && !!toggle;
+  // 带圆圈的待办有包裹层：定位（top/height/left/width）、is-timed 布局与拖拽事件挂在包裹层，按钮填满它。
+  const layout = cn(time && "is-timed", className);
+  const main = <button type="button" onClick={() => open(entry)} {...(wrapped ? {} : rest)}
     title={time ? `${time} ${entry.title}` : entry.title}
-    className={cn("ncal-entry", todo ? "is-todo" : "is-event", done && "is-done", time && "is-timed", className)}
-    style={{ "--ncal-c": color, ...style } as CSSProperties}>
+    className={cn("ncal-entry", todo ? "is-todo" : "is-event", done && "is-done", wrapped ? time && "is-timed" : layout)}
+    style={{ "--ncal-c": color, ...(wrapped ? {} : style) } as CSSProperties}>
     {todo && <Icon aria-hidden="true" className="ncal-entry-icon" strokeWidth={done ? 3 : 2} />}
     <span id={titleId} className="ncal-entry-title">{entry.title}</span>
     {time && <span className="ncal-entry-time">{time}</span>}
     {todo && <span className="sr-only">{done ? "（待办，已完成）" : "（待办）"}</span>}
     {extra}
   </button>;
-  if (!todo || !toggle) return main;
-  return <span className="ncal-todo-wrap" style={{ "--ncal-c": color } as CSSProperties}>
+  if (!wrapped) return main;
+  return <span {...(rest as HTMLAttributes<HTMLSpanElement>)} className={cn("ncal-todo-wrap", layout)}
+    style={{ "--ncal-c": color, ...style } as CSSProperties}>
     {main}
     <button type="button" className="ncal-entry-check" aria-pressed={done}
-      aria-label="标记为已完成" aria-describedby={titleId}
+      aria-label="完成" aria-describedby={titleId}
       onPointerDown={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); toggle(entry); }} />
   </span>;

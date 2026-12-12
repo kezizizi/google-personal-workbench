@@ -348,8 +348,28 @@
   transform: scale(1.15);
 }
 
-.ncal-entry-icon {
-  filter: brightness(0.8);
+.ncal-entry-check:focus-visible {
+  outline: 2.5px solid var(--next-border-focus);
+  outline-offset: 1px;
+}
+
+/* 有具体时间的待办：包裹层定位，按钮填满 */
+.ncal-todo-wrap.is-timed {
+  position: absolute;
+  touch-action: none;
+}
+
+.ncal-todo-wrap.is-timed > .ncal-entry.is-timed {
+  position: relative;
+  height: 100%;
+}
+
+.ncal-todo-wrap.is-draggable {
+  cursor: grab;
+}
+
+.ncal-todo-wrap.is-dragging {
+  opacity: 0.4;
 }
 
 .ncal-entry-icon {

@@ -131,9 +131,9 @@ export function NextDispatchPanel({
   const context = selectionContext(selected);
   const lastContext = useRef(context);
   useEffect(() => {
+    if (!agents.length) return; // 助手列表没加载出来时不消耗「选择上下文变化」
     const contextChanged = lastContext.current !== context;
     lastContext.current = context;
-    if (!agents.length) return;
     const latest = getDispatchDraft(card.id);
     const names = stepAgentNames(graph.nodes, selected, agents.map((item) => item.name));
     const next = stepRecipientsToApply({

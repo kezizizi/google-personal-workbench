@@ -181,6 +181,7 @@ def run_suite():
             create(kind="todo", title="已做完的杂事", status="done")
             create(kind="todo", title="补交报告", due_at="2031-05-02")
             create(kind="todo", title="每日核对", due_at="2031-05-08", recurrence={"frequency": "daily"})
+            create(kind="todo", title="带时间待办", due_at="2031-05-08T14:00")
             create(kind="event", title="小组讨论", start_at="2031-05-08T10:00", end_at="2031-05-08T11:00")
             page.goto(url + "#/calendar")
             grid = page.get_by_role("region", name="每周日程网格")
@@ -228,8 +229,14 @@ def run_suite():
             page.goto(url + "#/calendar")
             page.set_viewport_size({"width": 1440, "height": 900})
 
+            # 带具体时间的待办：圆圈包裹层不能让条目塌陷，仍在 5/8 当天列里，宽高正常，并与同日活动处于同一列范围
+            timed = grid.locator(".ncal-todo-wrap", has_text="带时间待办")
+            expect(timed).to_have_count(1)
+            tbox, cbox = timed.bounding_box(), grid.locator("[data-day-column='2031-05-08']").bounding_box()
+            assert tbox["width"] > 40 and tbox["height"] > 10, tbox
+            assert cbox["x"] - 2 <= tbox["x"] and tbox["x"] + tbox["width"] <= cbox["x"] + cbox["width"] + 2, (tbox, cbox)
             # 4: circle toggles without opening the dialog
-            circle = grid.locator(".ncal-todo-wrap", has_text="提交作业").get_by_role("button", name="标记为已完成")
+            circle = grid.locator(".ncal-todo-wrap", has_text="提交作业").get_by_role("button", name="完成", exact=True)
             expect(circle).to_have_attribute("aria-pressed", "false")
             circle.focus()
             page.keyboard.press("Enter")
@@ -242,8 +249,8 @@ def run_suite():
             expect(dialog).to_have_count(0)
             # recurring todo: completes only that occurrence
             series = grid.locator(".ncal-todo-wrap", has_text="每日核对").first
-            series.get_by_role("button", name="标记为已完成").click()
-            expect(series.get_by_role("button", name="标记为已完成")).to_have_attribute("aria-pressed", "true")
+            series.get_by_role("button", name="完成", exact=True).click()
+            expect(series.get_by_role("button", name="完成", exact=True)).to_have_attribute("aria-pressed", "true")
             assert entry("每日核对")["status"] != "done"
             assert "2031-05-08" in entry("每日核对")["completed_occurrence_dates"], entry("每日核对")
 
