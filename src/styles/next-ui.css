@@ -1063,6 +1063,7 @@ dialog.next-drawer::backdrop {
 
 /* === Toast 堆叠容器（ToastProvider 在新版导航框架下使用）：可同时显示多条，进入 Top Layer === */
 .next-toast-stack[popover] {
+  pointer-events: auto;
   position: fixed;
   inset: auto 16px 16px auto;
   margin: 0;
@@ -1079,6 +1080,7 @@ dialog.next-drawer::backdrop {
 }
 
 .next-toast-item {
+  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 10px;

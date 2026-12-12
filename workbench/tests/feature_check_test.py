@@ -86,6 +86,16 @@ class FeatureCheckTest(unittest.TestCase):
             self.assertEqual(check_features.parse_headless_features(pages_dir), {"SHELL-06.02"})
             self.assertEqual(check_features.parse_deleted_features(pages_dir), set())
 
+    def test_headless_exemption_only_covers_the_rows_own_id(self) -> None:
+        with temp_directory() as scratch:
+            pages_dir = Path(scratch)
+            (pages_dir / "x.md").write_text(
+                "| `SHELL-06.02` | 通知，不同于 SHELL-01.01 | 保留（无界面） | 与 SHELL-04.04 无关 |\n"
+                "| `SHELL-01.01` | 品牌 | 保留 | 见 SHELL-06.02 |\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_features.parse_headless_features(pages_dir), {"SHELL-06.02"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -85,7 +85,7 @@ function NextCollectorInstaller({ setup, refresh }: { setup?: Setup; refresh: ()
   if (setup?.wechat_available) return <p className="nov-ok"><CheckCircle2 className="size-4" aria-hidden="true" />微信采集工具已就绪</p>;
   return <div className="nov-stack">
     <div className="nov-row">
-      <InboxTag>未安装微信采集工具</InboxTag>
+      <InboxTag tone="attention">未安装微信采集工具</InboxTag>
       <NextButton size="sm" disabled={action.busy || !setup} onClick={() => void action.run(async () => {
         const result = collectorInstallOutcome(await api.installWechatCollector());
         setOutcome(result);
