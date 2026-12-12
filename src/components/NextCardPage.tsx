@@ -128,10 +128,10 @@ function NextCardLinkedSchedules({
               <li key={entry.id}>
                 <button type="button" className="next-list-row" onClick={() => onOpenEntry(entry.id)}>
                   <span className="min-w-0 flex-1">
-                    <span className={cn("block truncate font-bold", done && "next-schedule-row-done")}>
+                    <span className={cn("next-linked-title font-bold", done && "next-schedule-row-done")} title={entry.title}>
                       {entry.title}
                     </span>
-                    <span className="next-muted-xs block tabular-nums">{formatEntrySchedule(entry, zone)}</span>
+                    <span className="next-muted-xs next-linked-time tabular-nums">{formatEntrySchedule(entry, zone)}</span>
                   </span>
                   <NextStatusBadge value={done ? "done" : "in_progress"} label={done ? "已完成" : entry.kind === "todo" ? "待办" : "已排期"} />
                 </button>
@@ -963,7 +963,9 @@ function NextCardWorkspace({
                     type="text"
                     className="next-copy-chip-input"
                     placeholder="选择或输入工作目录，派给本机助手时必填"
+                    title={values.workspace_dir || undefined}
                     value={values.workspace_dir}
+                    onBlur={(event) => { event.currentTarget.scrollLeft = event.currentTarget.scrollWidth; }}
                     onChange={(event) => {
                       setField("workspace_dir", event.target.value);
                       setWorkspaceNotice("");

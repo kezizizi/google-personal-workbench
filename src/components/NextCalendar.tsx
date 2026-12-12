@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { ChevronLeft, ChevronRight, Tag } from "lucide-react";
+import { ChevronLeft, ChevronRight, MoreHorizontal, Tag } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import {
   calendarWeek, minuteOfDay, monthStart, monthWeeks, shiftDate, shiftMonth, weekStart, type CalendarEntry, type CalendarView,
@@ -293,12 +293,18 @@ export function NextCalendarPage({ categories, cards, zone, revision, creating, 
         </div>
       </NextDisclosure>
     </section>}
-    {!!undated.length && <section aria-label="无截止日期的待办" data-feature="CAL-05.01">
+    {!!undated.length && <section aria-label="无截止日期的待办" data-feature="CAL-05.01" className="ncal-undated">
+      {undated.length > openUndated.length && <span className="ncal-more">
+        <NextPopover
+          trigger={<MoreHorizontal className="size-4" aria-hidden="true" />} triggerLabel="更多" panelLabel="无截止日期的待办设置"
+          triggerVariant="ghost" triggerSize="icon" width={200}>
+          <NextCheckbox label="显示已完成" checked={showDone} onCheckedChange={checked => {
+            setShowDone(checked);
+            try { localStorage.setItem(SHOW_DONE_KEY, checked ? "1" : "0"); } catch { /* 记不住也不影响使用 */ }
+          }} />
+        </NextPopover>
+      </span>}
       <NextDisclosure title="无截止日期的待办" summary={<span className="ncal-count" aria-label={`${openUndated.length} 条未完成`}>{openUndated.length}</span>} open={initiallyOpen}>
-        <NextCheckbox label="显示已完成" checked={showDone} onCheckedChange={checked => {
-          setShowDone(checked);
-          try { localStorage.setItem(SHOW_DONE_KEY, checked ? "1" : "0"); } catch { /* 记不住也不影响使用 */ }
-        }} />
         <div className="ncal-todo-list">
           {shownUndated.map(entry => <NextEntry key={entry.id} entry={entry} colors={colors} open={open} />)}
           {!shownUndated.length && <p className="ncal-hint">没有未完成的待办。</p>}

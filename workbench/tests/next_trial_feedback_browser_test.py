@@ -142,6 +142,31 @@ def run_suite():
                 assert box and box["y"] + box["height"] <= height + 0.5, f"rail outside viewport after scroll at {width}x{height}: {box}"
             page.set_viewport_size({"width": 1440, "height": 900})
 
+            # ---- 7b. Over-long schedule title / working directory stay inside the rail (user feedback round 2) ----
+            long_title = "超长日程标题" + "A" * 40 + "/" + "B" * 30
+            create(kind="event", title=long_title, card_id="CARD-FB-1", start_at="2031-05-20T10:00", end_at="2031-05-20T11:00")
+            for width, height in ((1440, 900), (1280, 720)):
+                page.set_viewport_size({"width": width, "height": height})
+                page.goto(url + "#/card/CARD-FB-1")
+                page.evaluate("() => localStorage.setItem('pw_card_right_collapsed', '0')")
+                page.reload()
+                rail = page.locator(".next-card-side-col")
+                linked = rail.locator(".next-side-panel-card", has_text="关联日程")
+                row = linked.get_by_role("button", name=re.compile("超长日程标题")).first
+                expect(row).to_be_visible()
+                assert row.locator(".next-linked-title").get_attribute("title") == long_title
+                workdir = linked.get_by_label("执行目录")
+                assert workdir.get_attribute("title"), "workdir input should expose full path via title"
+                sizes = page.evaluate("""() => [...document.querySelectorAll('.next-card-side-col, .next-card-side-col .next-side-panel-card')]
+                    .map(el => [el.className, el.scrollWidth, el.clientWidth])""")
+                for name, scroll_w, client_w in sizes:
+                    assert scroll_w <= client_w, f"rail element overflows at {width}: {name} {scroll_w}>{client_w}"
+                title_box = row.locator(".next-linked-title").bounding_box()
+                line_h = page.evaluate("el => parseFloat(getComputedStyle(el).lineHeight) || 20", row.locator(".next-linked-title").element_handle())
+                assert title_box["height"] <= line_h * 2 + 2, f"title not clamped to two lines: {title_box} line={line_h}"
+                _assert_no_overflow(page, f"card-long-{width}")
+            page.set_viewport_size({"width": 1440, "height": 900})
+
             # ---- 8. Dispatch default assistants ---------------------------------------------------------------
             page.goto(url + "#/card/CARD-FB-2")
             card = page.locator(".ui-card-next")
@@ -259,7 +284,10 @@ def run_suite():
             expect(undated.get_by_role("button", name="整理笔记")).to_be_visible()
             expect(undated.get_by_role("button", name="已做完的杂事")).to_have_count(0)
             expect(undated.locator(".ncal-count")).to_have_text("1")
-            undated.get_by_role("checkbox", name="显示已完成").click()
+            expect(undated.get_by_role("checkbox", name="显示已完成")).to_have_count(0)
+            undated.get_by_role("button", name="更多", exact=True).click()
+            page.get_by_role("checkbox", name="显示已完成").click()
+            page.keyboard.press("Escape")
             expect(undated.get_by_role("button", name="已做完的杂事")).to_be_visible()
             expect(undated.locator(".ncal-count")).to_have_text("1")
             page.reload()

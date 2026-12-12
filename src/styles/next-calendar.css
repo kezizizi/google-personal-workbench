@@ -817,3 +817,15 @@
     animation: none;
   }
 }
+
+/* 无截止日期待办：「更多」图标按钮悬在折叠头右侧（箭头左边），点开才出现「显示已完成」 */
+.ncal-undated {
+  position: relative;
+}
+
+.ncal-more {
+  position: absolute;
+  top: 8px;
+  right: 46px;
+  z-index: 1;
+}
