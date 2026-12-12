@@ -214,7 +214,7 @@ def run_suite():
             manage = page.get_by_role("dialog", name="管理分类")
             expect(manage).to_be_visible()
             expect(manage.locator(".next-color-choice")).to_have_count(8)
-            manage.get_by_role("button", name="关闭").click()
+            manage.get_by_role("button", name="关闭", exact=True).click()
             expect(manage).to_have_count(0)
 
             # 5. left column: to-dos moved out of the grid area, collapsible, recurring overdue occurrences included
@@ -303,7 +303,7 @@ def run_suite():
             page.route("**/api/store/calendar-entries", lambda route: (page.wait_for_timeout(1200), route.continue_())
                        if route.request.method == "POST" else route.continue_())
             dialog.get_by_role("button", name="保存").click()
-            expect(dialog.get_by_role("button", name="关闭")).to_be_disabled()
+            expect(dialog.get_by_role("button", name="关闭", exact=True)).to_be_disabled()
             page.keyboard.press("Escape")
             expect(dialog).to_be_visible()
             expect(dialog).to_have_count(0)  # closes once the request finishes
@@ -326,7 +326,7 @@ def run_suite():
             overdue.get_by_role("button", name="每日核对").first.click()
             dialog = page.get_by_role("dialog", name="编辑日程")
             expect(dialog.get_by_text("本次发生于 2031-05-05", exact=False)).to_be_visible()
-            dialog.get_by_role("button", name="关闭").click()
+            dialog.get_by_role("button", name="关闭", exact=True).click()
 
             # 8. drag to create, drag to move
             grid = page.get_by_role("region", name="每周日程网格")

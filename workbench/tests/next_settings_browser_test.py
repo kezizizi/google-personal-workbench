@@ -326,6 +326,38 @@ def run_suite():
             missing = [f for f in FEATURES if f not in seen]
             assert not missing, f"missing markers: {missing}"
 
+            # 11b. 命令面板快捷指令按设置当前标签显示（新版框架 + 新版设置页，需 publishSettingsTab）
+            shell_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            shell_ctx.add_init_script("localStorage.setItem('workbench.ui.pageVersions', JSON.stringify({settings:'next', shell:'next'}))")
+            shell_page = shell_ctx.new_page()
+            shell_page.route("**/api/assistant-connections", handle_connections)
+            shell_page.route("**/api/migration/legacy", lambda r: _json(r, state["migration"]))
+            main_page, page = page, shell_page
+            page.goto(f"{base}/#/settings/messages", wait_until="networkidle")
+
+            def shortcuts():
+                page.keyboard.press("Control+k")
+                palette = page.get_by_role("dialog", name="命令面板")
+                expect(palette).to_be_visible()
+                got = (palette.get_by_role("button", name="起草身份档案").count(), palette.get_by_role("button", name="设置微信采集范围").count())
+                page.keyboard.press("Control+k")
+                expect(palette).to_have_count(0)
+                return got
+
+            nav = page.get_by_role("navigation", name="设置分组")
+            got = shortcuts(); assert got == (0, 1), got
+            nav.get_by_role("link", name="身份档案", exact=True).click()
+            expect(page.locator(".next-settings-h2")).to_have_text("身份档案")
+            got = shortcuts(); assert got == (1, 0), got
+            nav.get_by_role("link", name="模型", exact=True).click()
+            expect(page.locator(".next-settings-h2")).to_have_text("模型")
+            got = shortcuts(); assert got == (0, 0), got
+            nav.get_by_role("link", name="消息来源", exact=True).click()
+            expect(page.locator(".next-settings-h2")).to_have_text("消息来源")
+            got = shortcuts(); assert got == (0, 1), got
+            shell_ctx.close()
+            page = main_page
+
             # 12. 手机：顶部下拉导航、无横向溢出、axe
             page.set_viewport_size({"width": 390, "height": 844})
             state["keys"] = []

@@ -370,8 +370,8 @@
 4. **看板残留未使用的日程排序状态**：`App.tsx` 仍从 `localStorage` 读写 `workbench.view.schedule`（`ordering`）并传给 `Board`，`BoardDrag.tsx` 也保留了 `"schedule"` 分区类型，但 `Board.tsx` 已不再渲染独立的日程分区，`ordering` 参数在 `Board` 内实际未被使用。
 5. **看板与卡片详情页「置顶」满额提示不一致**：在看板点击置顶第 4 张卡时，`App.tsx` 的 `pinCard` 会弹出红色 Toast「此刻聚焦最多置顶 3 张卡片，请先取消一张」；而在 `CardWorkspace.tsx` 中，已满 3 张时「置顶焦点」开关直接被禁用并仅显示静态小字「最多置顶 3 张」。
 6. **派单主按钮在未生成/条件变更时的隐式降级行为**：`Dispatch.tsx` 中，当提示词为空、无 `evidence` 或 `promptScope !== scopeKey` 时，点击主按钮「发给助手 / 发送到 Orca」不会真正发起派单，而是转而执行 `generate()` 生成提示词，但按钮文案本身未作区分提示。
-7. **命令面板快捷按钮与当前页面语义不完全匹配**：`CommandPalette.tsx` 中的「起草身份档案」按钮仅判断 `view === "settings"`（无论当前在设置的哪个标签页都会显示）；「设置微信采集范围」按钮仅判断 `!cardId`（在日历、派单等非设置页面也会显示）。
-8. **全局快捷键 `Ctrl/⌘+K` 未屏蔽已打开的局部弹窗**：`App.tsx` 在 `window` 上全局监听 `Ctrl/⌘+K` 切换 `overlay` 为 `"palette"`，未判断当前是否有组件内弹窗（如 `CalendarEntryDialog`、`ScopeAssistant`、`CategoryDeleteDialog`）处于打开状态，触发时可能与局部弹窗叠层或覆盖当前 `overlay` 状态。
+7. **命令面板快捷按钮与当前页面语义不完全匹配**：`CommandPalette.tsx` 中的「起草身份档案」按钮仅判断 `view === "settings"`（无论当前在设置的哪个标签页都会显示）；「设置微信采集范围」按钮仅判断 `!cardId`（在日历、派单等非设置页面也会显示）。**已在新版导航框架修复（#142，见 `docs/ux/pages/shell.md`）。**
+8. **全局快捷键 `Ctrl/⌘+K` 未屏蔽已打开的局部弹窗**：`App.tsx` 在 `window` 上全局监听 `Ctrl/⌘+K` 切换 `overlay` 为 `"palette"`，未判断当前是否有组件内弹窗（如 `CalendarEntryDialog`、`ScopeAssistant`、`CategoryDeleteDialog`）处于打开状态，触发时可能与局部弹窗叠层或覆盖当前 `overlay` 状态。**已在新版导航框架修复（#142）：已有弹窗或抽屉打开时不再叠出命令面板。**
 9. **设置页「旧数据迁移」跳转按钮的条件不对称**：`SettingsPanels.tsx` 中，`HumanReport` 在检测微信采集工具未就绪时，仅在 `hasMigration` 为真时传入 `onGoLegacy` 显示「前往旧数据迁移」按钮；而「旧数据迁移」标签页本身在 `googleCredentialPresent || hasMigration` 时即显示。
 10. **模型来源与派单「使用内置助手生成」的默认判定**：`ModelSettings.tsx` 允许将对话与后台模型来源设为「Claude Code 订阅」或「Codex 订阅」而不配置 API 服务；而 `Dispatch.tsx` 中「使用内置助手生成」开关的默认开启状态仍直接依赖 `overview.model_configured`。
 

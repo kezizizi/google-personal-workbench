@@ -213,6 +213,11 @@ export function App() {
   const inboxVersion = resolvePageVersion("inbox", pageVersions);
   const cardVersion = resolvePageVersion("card", pageVersions);
   const calendarVersion = resolvePageVersion("calendar", pageVersions);
+  const shellNext = resolvePageVersion("shell", pageVersions) === "next";
+  const overlayRef = useRef<Overlay | undefined>(undefined);
+  overlayRef.current = overlay;
+  const shellNextRef = useRef(false);
+  shellNextRef.current = shellNext;
   const cardId = route.region === "board" ? route.cardId : undefined;
   const card = cardId ? overview?.projects.find(item => item.id === cardId) : undefined;
   const pins = overview ? storedPins.filter(id => overview.projects.some(item => item.id === id && !closedStates.includes(item.status))) : storedPins;
@@ -289,6 +294,8 @@ export function App() {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
       event.preventDefault();
+      // 新版框架：已有弹窗或抽屉打开时不再叠出命令面板（命令面板自己打开时仍可用它收起）。
+      if (shellNextRef.current && overlayRef.current !== "palette" && document.querySelector("dialog[open]")) return;
       setOverlay(current => current === "palette" ? undefined : "palette");
     };
     window.addEventListener("keydown", onKey);
@@ -475,7 +482,7 @@ export function App() {
         setOverlay(undefined);
         location.hash = routeHash({ region: "calendar" });
       }}
-      boardNext={boardVersion === "next"}
+      boardNext={boardVersion === "next"} shellNext={shellNext} routeTab={route.region === "settings" ? route.tab : undefined}
       setCategory={setCategory} view={route.region} cardId={cardId} />
     {leaveDialogOpen && <dialog
       ref={leaveDialogRef}

@@ -7,7 +7,7 @@ import type { Overview } from "@/lib/model";
 import { Badge, Button } from "@/components/ui";
 import { Notice, useAction } from "./shared";
 
-const sections = ["① 今日与 48h 日程速览", "② 今日行动建议", "③ 需你拍板 / 回复", "④ 新增硬 DDL / 突发变动", "⑤ 自动执行回执"];
+export const sections = ["① 今日与 48h 日程速览", "② 今日行动建议", "③ 需你拍板 / 回复", "④ 新增硬 DDL / 突发变动", "⑤ 自动执行回执"];
 
 const markdownComponents: Components = {
   h1: ({ children }) => <h3 className="mt-1 text-base font-semibold">{children}</h3>,

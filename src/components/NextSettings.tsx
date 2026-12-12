@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { publishSettingsTab } from "@/lib/paletteContext";
 import { api } from "@/lib/api";
 import type { Report, SettingsResult } from "@/lib/apiTypes";
 import type { SettingsPageProps } from "@/lib/pageRegistry";
@@ -28,6 +29,9 @@ export function NextSettings({ setup, refresh, tab }: SettingsPageProps) {
   const showLegacy = legacyTabVisible(googleCredentialPresent, hasMigration);
   const current = resolveSettingsTab(tab, showLegacy);
   const label = settingsTabs().find(item => item.id === current)?.label ?? "";
+
+  // 命令面板按当前标签显示快捷指令（身份档案 → 起草身份档案；消息来源 → 设置微信采集范围）
+  useEffect(() => { publishSettingsTab(current); return () => publishSettingsTab(); }, [current]);
 
   useEffect(() => {
     const controller = new AbortController();

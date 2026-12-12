@@ -2,6 +2,7 @@ import type { Report, SettingsResult } from "@/lib/apiTypes";
 import { useEffect, useState } from "react";
 import { CheckCircle2, CircleAlert, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
+import { publishSettingsTab } from "@/lib/paletteContext";
 import type { Setup } from "@/lib/model";
 import { IdentityProfilePanel } from "./IdentityProfile";
 import { Badge, Button, Select, Separator, Switch, TimePicker, Tabs, useToast } from "@/components/ui";
@@ -126,6 +127,7 @@ export function SettingsPanel({ setup, refresh, initial = "messages" }: { setup?
   const showLegacy = googleCredentialPresent || hasMigration;
   const visibleTabs = showLegacy ? tabs : tabs.filter(item => item.value !== "legacy");
   const tab = selectedTab === "legacy" && !showLegacy ? "messages" : selectedTab;
+  useEffect(() => { publishSettingsTab(tab); return () => publishSettingsTab(); }, [tab]); // 命令面板按当前标签显示快捷指令
   const [wechat, setWechat] = useState(!!setup?.settings.wechat);
   const initialMode = setup?.settings.wechat_schedule_mode ||
     (setup?.settings.frequency === "custom" ? (setup?.settings.custom_mode === "fixed" ? "fixed_times" : "interval") :

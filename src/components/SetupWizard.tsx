@@ -9,11 +9,11 @@ import { Notice, useAction } from "./shared";
 import { AssistantPicker, assistantOptions, CollectorInstaller, initialAssistants, initialRules, ModelConnection,
   RoutingEditor } from "./SetupControls";
 
-const steps = ["欢迎", "消息来源", "AI 与分工", "日程方式", "开始使用"];
-const benefits = [["收进微信与日常待办", "零散消息整理成结构化行动卡"], ["一键派给顺手的 AI", "按任务类别指定常用助手"],
+export const steps = ["欢迎", "消息来源", "AI 与分工", "日程方式", "开始使用"];
+export const benefits = [["收进微信与日常待办", "零散消息整理成结构化行动卡"], ["一键派给顺手的 AI", "按任务类别指定常用助手"],
   ["定时产出每日简报", "汇总进度与截止提醒"]];
 /** Collection cadences; saved hours and times are kept so passing this step again never resets them. */
-function wechatSchedules(setup?: Setup): Record<string, { label: string; body: object }> {
+export function wechatSchedules(setup?: Setup): Record<string, { label: string; body: object }> {
   const saved = setup?.wechat_schedule; // the backend's resolved cadence, including legacy frequency fields
   const hours = saved?.interval_hours || setup?.settings.interval_hours || 2;
   const times = saved?.fixed_times?.length ? saved.fixed_times : setup?.settings.fixed_times?.length ? setup.settings.fixed_times : ["09:00", "21:00"];

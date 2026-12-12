@@ -37,7 +37,8 @@
 .ui-settings-next,
 .next-drawer,
 .next-modal-dialog,
-.next-toast {
+.next-toast,
+.next-toast-stack {
   /* === 1. 表面与画布（v1.2 全局「奶油暖黄」默认主题） === */
   --next-bg-canvas: #faf4e5;
   --next-bg-surface: #fffbf2;

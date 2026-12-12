@@ -1060,3 +1060,54 @@ dialog.next-drawer::backdrop {
   gap: 4px;
   align-content: start;
 }
+
+/* === Toast 堆叠容器（ToastProvider 在新版导航框架下使用）：可同时显示多条，进入 Top Layer === */
+.next-toast-stack[popover] {
+  position: fixed;
+  inset: auto 16px 16px auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  overflow: visible;
+  max-width: min(380px, calc(100vw - 32px));
+}
+
+.next-toast-stack[popover]:is(:popover-open, .\:popover-open) {
+  display: grid;
+  gap: 8px;
+}
+
+.next-toast-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 8px 14px;
+  border-radius: var(--next-radius-lg);
+  border: 1px solid var(--next-border-subtle);
+  background-color: var(--next-bg-surface);
+  color: var(--next-text-primary);
+  box-shadow: var(--next-shadow-overlay);
+  font-family: var(--next-font-sans);
+  font-size: var(--next-text-xs);
+  line-height: var(--next-leading-xs);
+  font-weight: 700;
+}
+
+.next-toast-item.is-danger {
+  background-color: var(--next-danger-bg);
+  color: var(--next-danger-text);
+  border-color: var(--next-danger-solid);
+}
+
+.next-toast-text {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 768px) {
+  .next-toast-stack[popover] {
+    inset: auto 24px 24px auto;
+  }
+}

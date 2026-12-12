@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_PAGES = ("BOARD", "CARD", "DISPATCH", "CAL", "INBOX", "SETTINGS")
+DEFAULT_PAGES = ("BOARD", "CARD", "DISPATCH", "CAL", "INBOX", "SHELL", "SETTINGS")
 FEATURE_RE = re.compile(r"^- \*\*([A-Z]+-\d+\.\d+)\b", re.MULTILINE)
 ID_RE = re.compile(r"\b([A-Z]+-\d+\.\d+)\b")
 BUNDLE_MARKER_RE = re.compile(r"""["'`]data-feature["'`]\s*:\s*["'`]([^"'`]+)["'`]""")
@@ -52,6 +52,27 @@ def parse_deleted_features(pages_dir: Path) -> set[str]:
     return deleted
 
 
+def parse_headless_features(pages_dir: Path) -> set[str]:
+    """Return feature IDs recorded as kept without any UI ('保留（无界面）') in docs/ux/pages/*.md.
+
+    These are background features (for example the realtime sync notifications) that have no element to carry a
+    data-feature marker; they are kept, not deleted, so the check only skips the marker requirement.
+    """
+    headless: set[str] = set()
+    if not pages_dir.is_dir():
+        return headless
+    for md_file in sorted(pages_dir.glob("*.md")):
+        for raw_line in md_file.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line.startswith("|"):
+                continue
+            ids = ID_RE.findall(line)
+            cells = [cell.strip().strip("*` ") for cell in line.strip("|").split("|")]
+            if ids and any(cell.startswith("保留（无界面") or cell.startswith("保留(无界面") for cell in cells):
+                headless.update(ids)
+    return headless
+
+
 def collect_dist_markers(dist_dir: Path) -> set[str]:
     """Collect all data-feature IDs present in built JS/HTML files under dist_dir."""
     if not dist_dir.is_dir():
@@ -81,7 +102,8 @@ def check_features(
     """Return (missing_ids, required_ids, deleted_ids)."""
     required = parse_features(features_md, enabled_pages)
     deleted = parse_deleted_features(pages_dir)
-    active_required = [fid for fid in required if fid not in deleted]
+    headless = parse_headless_features(pages_dir)
+    active_required = [fid for fid in required if fid not in deleted and fid not in headless]
     present = collect_dist_markers(dist_dir)
     missing = [fid for fid in active_required if fid not in present]
     return missing, active_required, deleted
