@@ -1,4 +1,6 @@
 import { useId, useState, type FormEvent } from "react";
+import { Check, Circle } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { api, ApiError } from "@/lib/api";
 import { shiftDate, type CalendarEntry, type CalendarWrite, type Recurrence } from "@/lib/calendarWeek";
 import { scheduleDateTime, type Category, type Project } from "@/lib/model";
@@ -267,17 +269,42 @@ export function NextCalendarEntryDialog({ entry, occurrence, initial, day, categ
             <input id={ids.location} className="next-field-input" value={location} onChange={event => setLocation(event.target.value)} />
           </div>
         </> : <>
-          <div className="next-field-group">
-            <label className="next-field-label" htmlFor={ids.due}>{recurring ? "截止日期" : "截止日期（可选）"}</label>
-            <input id={ids.due} type="date" className="next-field-input" value={due} required={recurring}
-              onChange={event => setDue(event.target.value)} style={{ maxWidth: "12rem" }} />
+          <div className="ncal-due-row">
+            <div className="next-field-group">
+              <label className="next-field-label" htmlFor={ids.due}>{recurring ? "截止日期" : "截止日期（可选）"}</label>
+              <input id={ids.due} type="date" className="next-field-input" value={due} required={recurring}
+                onChange={event => setDue(event.target.value)} />
+            </div>
+            {due && <div className="next-field-group">
+              <span className="next-field-label">截止时间（可选）</span>
+              <NextTimePicker label="截止时间" value={dueTime} onChange={setDueTime} disabled={busy} />
+            </div>}
           </div>
-          {due && <div className="next-field-group">
-            <span className="next-field-label">截止时间（可选）</span>
-            <NextTimePicker label="截止时间" value={dueTime} onChange={setDueTime} disabled={busy} />
-          </div>}
-          {!recurring && <NextCheckbox label="已完成" checked={done} onCheckedChange={setDone} disabled={busy} />}
         </>}
+        <div data-feature="CAL-06.04" className="next-field-group">
+          <div className="ncal-link-row">
+            <label className="next-field-label" htmlFor={ids.card}>关联行动卡</label>
+            {!cardId && !linkedId && <NextButton size="sm" disabled={busy || !entry || missingTitle}
+              aria-describedby={!entry || missingTitle ? ids.cardReason : undefined} onClick={() => void makeCard()}>
+              设为行动卡
+            </NextButton>}
+            {cardId && (created?.id === cardId || cards?.some(item => item.id === cardId)) && openCard && (
+              <NextButton size="sm" variant="ghost" onClick={() => { close(); openCard(cardId); }}>查看行动卡</NextButton>
+            )}
+          </div>
+          <NextSelect id={ids.card} value={cardId} onChange={event => setCardId(event.target.value)}>
+            <option value="">不关联</option>
+            {(cards || []).filter(item => item.status !== "archived" || item.id === cardId)
+              .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            {created && !cards?.some(item => item.id === created.id) && <option value={created.id}>{created.name}</option>}
+            {cardId && created?.id !== cardId && !cards?.some(item => item.id === cardId) && <option value={cardId}>原行动卡已删除</option>}
+          </NextSelect>
+          {!cardId && !linkedId && (!entry || missingTitle) && <NextDisabledReason id={ids.cardReason} className="ncal-hint">
+            {!entry ? "先保存日程，才能设为行动卡。" : "先填写名称，才能设为行动卡。"}
+          </NextDisabledReason>}
+          {created?.id === cardId && <p className="ncal-hint" role="status">已创建并关联行动卡</p>}
+          {entry?.card_deleted && !created && !cardId && <p className="ncal-hint">原关联的行动卡已删除，此日程已失去关联。</p>}
+        </div>
         <div data-feature="CAL-06.03" className="next-field-group">
           <label className="next-field-label" htmlFor={ids.frequency}>重复</label>
           <NextSelect id={ids.frequency} value={frequency} disabled={busy} style={{ maxWidth: "12rem" }} onChange={event => {
@@ -306,37 +333,17 @@ export function NextCalendarEntryDialog({ entry, occurrence, initial, day, categ
           <label className="next-field-label" htmlFor={ids.notes}>备注</label>
           <textarea id={ids.notes} className="next-field-textarea" rows={2} value={notes} onChange={event => setNotes(event.target.value)} />
         </div>
-        <div data-feature="CAL-06.04" className="next-field-group">
-          <div className="ncal-link-row">
-            <label className="next-field-label" htmlFor={ids.card}>关联行动卡</label>
-            {!cardId && !linkedId && <NextButton size="sm" disabled={busy || !entry || missingTitle}
-              aria-describedby={!entry || missingTitle ? ids.cardReason : undefined} onClick={() => void makeCard()}>
-              设为行动卡
-            </NextButton>}
-            {cardId && (created?.id === cardId || cards?.some(item => item.id === cardId)) && openCard && (
-              <NextButton size="sm" variant="ghost" onClick={() => { close(); openCard(cardId); }}>查看行动卡</NextButton>
-            )}
-          </div>
-          <NextSelect id={ids.card} value={cardId} onChange={event => setCardId(event.target.value)}>
-            <option value="">不关联</option>
-            {(cards || []).filter(item => item.status !== "archived" || item.id === cardId)
-              .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            {created && !cards?.some(item => item.id === created.id) && <option value={created.id}>{created.name}</option>}
-            {cardId && created?.id !== cardId && !cards?.some(item => item.id === cardId) && <option value={cardId}>原行动卡已删除</option>}
-          </NextSelect>
-          {!cardId && !linkedId && (!entry || missingTitle) && <NextDisabledReason id={ids.cardReason} className="ncal-hint">
-            {!entry ? "先保存日程，才能设为行动卡。" : "先填写名称，才能设为行动卡。"}
-          </NextDisabledReason>}
-          {created?.id === cardId && <p className="ncal-hint" role="status">已创建并关联行动卡</p>}
-          {entry?.card_deleted && !created && !cardId && <p className="ncal-hint">原关联的行动卡已删除，此日程已失去关联。</p>}
-        </div>
       </fieldset>
       {error && <div role="alert" className="next-alert-danger">{error}</div>}
       <div className="ncal-foot">
         {entry && <NextButton data-feature="CAL-06.05" variant="danger-outline" className="ncal-foot-start" disabled={busy}
           onClick={() => { setError(""); setConfirmDelete(true); }}>删除</NextButton>}
         {missingTitle && <NextDisabledReason id={ids.saveReason}>请先填写名称</NextDisabledReason>}
-        <NextButton disabled={busy} onClick={close}>取消</NextButton>
+        {kind === "todo" && !recurring && <button type="button" aria-pressed={done} disabled={busy}
+          className={cn("ncal-done-btn", done && "is-done")} onClick={() => setDone(value => !value)}>
+          {done ? <Check aria-hidden="true" className="size-4" strokeWidth={3} /> : <Circle aria-hidden="true" className="size-4" />}
+          已完成
+        </button>}
         <NextButton data-feature="CAL-06.02" type="submit" variant="primary" disabled={busy || missingTitle}
           aria-describedby={missingTitle ? ids.saveReason : undefined}>{busy ? "正在保存…" : "保存"}</NextButton>
       </div>

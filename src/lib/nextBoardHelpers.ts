@@ -50,21 +50,36 @@ export function nextGreeting(hour: number): string {
   return "晚上好。";
 }
 
-export function pendingSummaryData(projects: Project[], candidateCount = 0): {
+/**
+ * 看板顶部摘要：数字与收件箱同源（overview.inbox_types，总和 = 侧栏徽标 = 收件箱「待处理」）。
+ * 待核验指收件箱里待确认的核验进展，不是状态为「待核验」的行动卡。
+ * 旧后端没有 inbox_types 时，退回只有 candidate_count 的总数。
+ */
+export function pendingSummaryData(
+  inboxTypes: { type: string; label: string; count: number }[] | undefined,
+  total = 0,
+): {
   total: number;
   verificationCount: number;
   candidateCount: number;
   parts: string[];
 } {
-  const verificationCount = projects.filter((card) => card.status === "needs_verification").length;
-  const safeCandidateCount = Math.max(0, candidateCount || 0);
-  const parts: string[] = [];
-  if (verificationCount > 0) parts.push(`${verificationCount} 条待核验`);
-  if (safeCandidateCount > 0) parts.push(`${safeCandidateCount} 条候选卡`);
+  const rows = (inboxTypes || []).filter((row) => row.count > 0);
+  const countOf = (type: string) => rows.find((row) => row.type === type)?.count || 0;
+  const order = ["verification", "candidate"];
+  const sorted = [...rows].sort((a, b) => {
+    const left = order.indexOf(a.type);
+    const right = order.indexOf(b.type);
+    return (left < 0 ? order.length : left) - (right < 0 ? order.length : right);
+  });
+  const sum = rows.reduce((acc, row) => acc + row.count, 0);
+  const parts = sorted.map((row) => `${row.count} 条${row.label}`);
+  const fallback = inboxTypes ? 0 : Math.max(0, total || 0);
+  if (fallback > 0) parts.push(`${fallback} 条待处理`);
   return {
-    total: verificationCount + safeCandidateCount,
-    verificationCount,
-    candidateCount: safeCandidateCount,
+    total: inboxTypes ? sum : fallback,
+    verificationCount: countOf("verification"),
+    candidateCount: countOf("candidate"),
     parts,
   };
 }

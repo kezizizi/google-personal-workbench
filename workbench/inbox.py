@@ -194,6 +194,11 @@ def _type_counts(store: Store) -> List[Dict[str, Any]]:
     return [{"type": name, "label": label, "count": _pending_of(store, name)} for name, label in ITEM_TYPES]
 
 
+def type_counts(store: Store) -> List[Dict[str, Any]]:
+    """各类型的待处理数（总览与侧栏徽标、看板摘要共用，保证与收件箱一致）。"""
+    return _type_counts(store)
+
+
 def pending_count(store: Store) -> int:
     return sum(row["count"] for row in _type_counts(store))
 

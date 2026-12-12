@@ -159,8 +159,10 @@ def run_suite():
 
             # Verify fonts and pending summary bar work even with legacy shell
             summary = board_root.get_by_role("region", name="待处理摘要")
-            expect(summary).to_contain_text("2 件事")
-            expect(summary.get_by_role("link", name="2 件事")).to_have_attribute("href", "#/inbox")
+            # #148: 数字与收件箱同源（只有 1 条候选卡；状态为「待核验」的行动卡不是收件箱条目）
+            expect(summary).to_contain_text("1 件事")
+            expect(summary).to_contain_text("1 条候选卡")
+            expect(summary.get_by_role("link", name="1 件事")).to_have_attribute("href", "#/inbox")
 
             # Verify removed clutter: no completed.at(-1), no 进展 N 条, no 原件 N 份
             expect(board_root).not_to_contain_text("不应该展示的旧进展流水")

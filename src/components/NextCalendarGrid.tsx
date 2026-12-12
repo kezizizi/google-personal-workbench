@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createContext, useContext, useId, useEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Check, Circle } from "lucide-react";
 import {
   DAY_MINUTES, calendarWeek, dragRange, dragSpan, isRepeating, localStamp, minuteOfDay, monthWeeks, timedLayout,
@@ -17,24 +17,41 @@ const weekdayOf = (day: string) => (new Date(day + "T00:00:00Z").getUTCDay() + 6
 export type DayColumn = { day: string; allDay: CalendarEntry[]; timed: Parameters<typeof timedLayout>[0] };
 type Colors = Map<string, string>;
 
-/** 日程条目：活动是分类浅底 + 左色条；待办是胶囊 + 勾选圆圈。可访问名称就是可见文字（时间 + 标题），待办另带读屏提示。 */
+/** 待办圆圈点击完成/取消完成；由日历页提供，没提供时圆圈只是图标。 */
+export const TodoToggleContext = createContext<((entry: CalendarEntry) => void) | undefined>(undefined);
+
+/**
+ * 日程条目：活动是分类浅底 + 左色条；待办是胶囊 + 勾选圆圈。可访问名称就是可见文字（时间 + 标题），待办另带读屏提示。
+ * 待办的圆圈是独立按钮（不嵌套在打开按钮里，叠在胶囊左侧）：点圆圈只切换完成，点其余区域打开编辑弹窗。
+ */
 export function NextEntry({ entry, colors, open, time, extra, className, style, ...rest }: {
   entry: CalendarEntry; colors: Colors; open: (entry: CalendarEntry) => void; time?: string; extra?: ReactNode;
   className?: string; style?: CSSProperties;
 } & Omit<HTMLAttributes<HTMLButtonElement>, "onClick">) {
+  const toggle = useContext(TodoToggleContext);
+  const titleId = useId();
   const done = entry.status === "done";
   const todo = entry.kind === "todo";
   const Icon = done ? Check : Circle;
-  return <button type="button" onClick={() => open(entry)} {...rest}
+  const color = entryColor(colors, entry.category);
+  const main = <button type="button" onClick={() => open(entry)} {...rest}
     title={time ? `${time} ${entry.title}` : entry.title}
     className={cn("ncal-entry", todo ? "is-todo" : "is-event", done && "is-done", time && "is-timed", className)}
-    style={{ "--ncal-c": entryColor(colors, entry.category), ...style } as CSSProperties}>
+    style={{ "--ncal-c": color, ...style } as CSSProperties}>
     {todo && <Icon aria-hidden="true" className="ncal-entry-icon" strokeWidth={done ? 3 : 2} />}
-    <span className="ncal-entry-title">{entry.title}</span>
+    <span id={titleId} className="ncal-entry-title">{entry.title}</span>
     {time && <span className="ncal-entry-time">{time}</span>}
     {todo && <span className="sr-only">{done ? "（待办，已完成）" : "（待办）"}</span>}
     {extra}
   </button>;
+  if (!todo || !toggle) return main;
+  return <span className="ncal-todo-wrap" style={{ "--ncal-c": color } as CSSProperties}>
+    {main}
+    <button type="button" className="ncal-entry-check" aria-pressed={done}
+      aria-label="标记为已完成" aria-describedby={titleId}
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => { event.stopPropagation(); toggle(entry); }} />
+  </span>;
 }
 
 type Preview = { mode: DragMode; day: string; start: number; end: number; entry?: CalendarEntry };

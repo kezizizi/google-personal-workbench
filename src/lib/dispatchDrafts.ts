@@ -6,6 +6,8 @@ type DispatchRequest = { fingerprint: string; key: string };
 export type DispatchDraft = {
   recipients: string[];
   recipientsTouched?: boolean;
+  /** 当前助手是系统自动预选的（步骤指定或分类偏好），选择上下文变化时可以被新的步骤助手替换。 */
+  recipientsAuto?: boolean;
   options: Record<string, AgentOptions>;
   channel: "local_cli" | "orca";
   orcaWorktree?: string;
@@ -112,4 +114,45 @@ export async function generateDispatchDraft(id: string, work: (signal: AbortSign
       updateDispatchDraft(id, { controller: undefined, error: error instanceof Error ? error.message : String(error) });
     }
   }
+}
+
+/** 选择上下文：当前选中的行动图步骤集合（顺序无关）；没选中步骤时是空集合。 */
+export function selectionContext(selected: readonly string[]): string {
+  return JSON.stringify([...selected].sort());
+}
+
+/**
+ * 行动图步骤指定的助手：有选中步骤时取这些步骤的并集；没选中时取整张卡所有步骤的并集。
+ * 只保留当前可用的助手（映射不到的忽略），按首次出现的顺序去重。
+ */
+export function stepAgentNames(
+  nodes: readonly { id: string; agents?: string[] }[],
+  selected: readonly string[],
+  available: readonly string[],
+): string[] {
+  const allowed = new Set(available);
+  const scoped = selected.length ? nodes.filter((node) => selected.includes(node.id)) : nodes;
+  const names = scoped.flatMap((node) => node.agents ?? []).filter((name) => allowed.has(name));
+  return [...new Set(names)];
+}
+
+/**
+ * 步骤助手能否作为派单初始助手。优先级：用户手动改过的草稿 > 步骤助手 > 分类偏好（偏好在没有任何助手时才补，不在这里处理）。
+ * 返回要写入的助手；undefined 表示保持现状。
+ * - 用户手动改过：同一选择上下文内不覆盖；用户换了选中的步骤（上下文变化）才按新步骤重新预选。
+ * - 非手动：当前为空或是系统预选的，才会被步骤助手替换；旧草稿里没有预选标记的非空选择视为用户的选择。
+ */
+export function stepRecipientsToApply(input: {
+  touched: boolean;
+  auto: boolean;
+  contextChanged: boolean;
+  recipients: readonly string[];
+  stepAgents: readonly string[];
+}): string[] | undefined {
+  const { touched, auto, contextChanged, recipients, stepAgents } = input;
+  if (!stepAgents.length) return undefined;
+  if (touched && !contextChanged) return undefined;
+  if (!touched && recipients.length > 0 && !auto && !contextChanged) return undefined;
+  if (recipients.length === stepAgents.length && stepAgents.every((name) => recipients.includes(name))) return undefined;
+  return [...stepAgents];
 }

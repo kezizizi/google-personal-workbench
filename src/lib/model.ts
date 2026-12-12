@@ -40,6 +40,8 @@ export interface Availability { status?: string; state?: string; available?: boo
 export interface Adapters { local_cli?: { agents?: Record<string, Availability & { structured_chat_state?: string; structured_chat_command?: string; structured_chat_path?: string }> } }
 export interface Overview {
   candidate_count?: number;
+  /** 收件箱各类型的待处理数；总和等于 candidate_count（侧栏徽标） */
+  inbox_types?: { type: string; label: string; count: number }[];
   projects: Project[]; categories: Category[];
   human_brief?: { filename: string; content: string } | null;
   brief_generation?: { mode: string; error?: string } | null; messages_mode?: string;
