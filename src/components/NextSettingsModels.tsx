@@ -160,18 +160,19 @@ function DeepSeek({ toast }: { toast: Toast }) {
 
 function Accounts({ refresh, toast }: { refresh: () => Promise<void>; toast: Toast }) {
   const { statuses, loading, reload } = useAssistantStatus(providers);
-  const [label, setLabel] = useState("");
+  const [codexLabel, setCodexLabel] = useState("");
+  const [agyLabel, setAgyLabel] = useState("");
   const [pending, setPending] = useState<SwitchPreview>();
   const action = useAction();
   const codex = statuses.Codex;
   const agy = statuses.Antigravity;
   const login = (account = "") => void action.run(async () => {
-    await api.loginAssistantAccount({ action: "login", agent: "Codex", account, label });
-    setLabel(""); toast("请在浏览器中完成 Codex 登录，返回工作台后点击启用。"); reload();
+    await api.loginAssistantAccount({ action: "login", agent: "Codex", account, label: codexLabel });
+    setCodexLabel(""); toast("请在浏览器中完成 Codex 登录，返回工作台后点击启用。"); reload();
   });
   const saveCurrent = () => void action.run(async () => {
-    await api.saveAssistantAccount({ action: "save", agent: "Antigravity", label });
-    setLabel(""); toast("已保存 agy 当前登录，可在需要时切回。"); reload();
+    await api.saveAssistantAccount({ action: "save", agent: "Antigravity", label: agyLabel });
+    setAgyLabel(""); toast("已保存 agy 当前登录，可在需要时切回。"); reload();
   });
   const remove = (agent: string, account: string) => void action.run(async () => { await api.removeAssistantAccount({ action: "remove", agent, account }); reload(); });
   const activate = (agent: string, account: string, confirmation?: SwitchPreview) => void action.run(async () => {
@@ -204,15 +205,15 @@ function Accounts({ refresh, toast }: { refresh: () => Promise<void>; toast: Toa
     await api.refreshAssistantAccount({ action: "refresh", agent });
     window.dispatchEvent(new Event("assistant-account-changed"));
   })}>刷新额度</NextButton>;
-  const nameReason = (extra?: string) => hold ?? (!label.trim() ? "先填写账号名称" : extra);
+  const nameReason = (label: string, extra?: string) => hold ?? (!label.trim() ? "先填写账号名称" : extra);
   return <div className="next-settings-stack" data-feature="SETTINGS-04.03">
     <SettingsNotice error={action.error} />
     <SettingsSection title="Codex" actions={refreshButton("Codex")}>
       <p className="next-settings-text">当前账号 · {codex?.accounts.find(a => a.id === codex.active)?.label || "本机 CLI 登录"}{codex?.identity ? ` · ${codex.identity}` : ""}</p>
       {rowsFor("Codex", codex)}
-      <form className="next-settings-row" onSubmit={event => { event.preventDefault(); if (!nameReason()) login(); }}>
-        <input className="next-field-input next-settings-grow" aria-label="Codex 账号名称" placeholder="账号名称" maxLength={80} value={label} onChange={event => setLabel(event.target.value)} />
-        <ReasonButton type="submit" size="sm" disabled={action.busy} reason={nameReason()}>添加账号并登录</ReasonButton>
+      <form className="next-settings-row" onSubmit={event => { event.preventDefault(); if (!nameReason(codexLabel)) login(); }}>
+        <input className="next-field-input next-settings-grow" aria-label="Codex 账号名称" placeholder="账号名称" maxLength={80} value={codexLabel} onChange={event => setCodexLabel(event.target.value)} />
+        <ReasonButton type="submit" size="sm" disabled={action.busy} reason={nameReason(codexLabel)}>添加账号并登录</ReasonButton>
       </form>
       {confirm("Codex", codex)}
       <Quota status={codex} pending={loading} />
@@ -222,9 +223,9 @@ function Accounts({ refresh, toast }: { refresh: () => Promise<void>; toast: Toa
       {agy?.supported === false && <p className="next-settings-hint">仅支持 Windows；macOS 走 Keychain、Linux 走 Secret Service，尚未接入。</p>}
       <SettingsNotice error={agy?.error} />
       {rowsFor("Antigravity", agy)}
-      {agy?.supported !== false && <form className="next-settings-row" onSubmit={event => { event.preventDefault(); if (!nameReason(!agy?.identity ? "还没检测到 agy 的当前登录" : undefined)) saveCurrent(); }}>
-        <input className="next-field-input next-settings-grow" aria-label="Antigravity 账号名称" placeholder="账号名称" maxLength={80} value={label} onChange={event => setLabel(event.target.value)} />
-        <ReasonButton type="submit" size="sm" disabled={action.busy} reason={nameReason(!agy?.identity ? "还没检测到 agy 的当前登录" : undefined)}>保存当前 agy 登录</ReasonButton>
+      {agy?.supported !== false && <form className="next-settings-row" onSubmit={event => { event.preventDefault(); if (!nameReason(agyLabel, !agy?.identity ? "还没检测到 agy 的当前登录" : undefined)) saveCurrent(); }}>
+        <input className="next-field-input next-settings-grow" aria-label="Antigravity 账号名称" placeholder="账号名称" maxLength={80} value={agyLabel} onChange={event => setAgyLabel(event.target.value)} />
+        <ReasonButton type="submit" size="sm" disabled={action.busy} reason={nameReason(agyLabel, !agy?.identity ? "还没检测到 agy 的当前登录" : undefined)}>保存当前 agy 登录</ReasonButton>
       </form>}
       {confirm("Antigravity", agy)}
       <Quota status={agy} pending={loading} />

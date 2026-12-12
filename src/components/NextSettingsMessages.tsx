@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Report } from "@/lib/apiTypes";
 import type { Setup } from "@/lib/model";
 import { collectorInstallOutcome } from "@/lib/setup";
+import { messagesDefaults } from "@/lib/nextSettings";
 import { useAction } from "./shared";
 import { NextButton, NextNotice, NextSelect, NextSwitch, NextTimePicker } from "./next-ui";
 import { NextWechatScope } from "./NextWechatScope";
@@ -13,18 +14,24 @@ export type MessagesForm = ReturnType<typeof useMessagesForm>;
 
 /** 消息来源的表单状态放在页面顶层：切到别的标签再回来，没保存的修改还在（与旧版一致）。 */
 export function useMessagesForm(setup?: Setup) {
-  const [wechat, setWechat] = useState(!!setup?.settings.wechat);
-  const initialMode = setup?.settings.wechat_schedule_mode ||
-    (setup?.settings.frequency === "custom" ? (setup?.settings.custom_mode === "fixed" ? "fixed_times" : "interval") :
-      setup?.settings.frequency === "manual" || !setup?.settings.frequency ? "manual" : "interval");
-  const [scheduleMode, setScheduleMode] = useState(initialMode);
-  const [intervalHours, setIntervalHours] = useState(String(setup?.settings.interval_hours || setup?.settings.custom_hours || 2));
-  const [fixedTimes, setFixedTimes] = useState<string[]>(() => {
-    if (setup?.settings.fixed_times?.length) return setup.settings.fixed_times;
-    if (setup?.settings.custom_times?.length) return setup.settings.custom_times.map(h => `${String(h).padStart(2, "0")}:00`);
-    return ["09:00", "21:00"];
-  });
-  return { wechat, setWechat, scheduleMode, setScheduleMode, intervalHours, setIntervalHours, fixedTimes, setFixedTimes };
+  const initial = messagesDefaults(setup);
+  const [wechat, setWechatRaw] = useState(initial.wechat);
+  const [scheduleMode, setScheduleModeRaw] = useState(initial.scheduleMode);
+  const [intervalHours, setIntervalHoursRaw] = useState(initial.intervalHours);
+  const [fixedTimes, setFixedTimesRaw] = useState<string[]>(initial.fixedTimes);
+  const touched = useRef(false);
+  const filled = useRef(!!setup);
+  // setup 首次到达时若用户还没改过，就用保存值填充；否则保存会把默认值写回去（例如把微信采集关掉）
+  useEffect(() => {
+    if (filled.current || !setup) return;
+    filled.current = true;
+    if (touched.current) return;
+    const next = messagesDefaults(setup);
+    setWechatRaw(next.wechat); setScheduleModeRaw(next.scheduleMode); setIntervalHoursRaw(next.intervalHours); setFixedTimesRaw(next.fixedTimes);
+  }, [setup]);
+  const mark = <T,>(set: (value: T | ((current: T) => T)) => void) => (value: T | ((current: T) => T)) => { touched.current = true; set(value); };
+  return { wechat, setWechat: mark(setWechatRaw), scheduleMode, setScheduleMode: mark(setScheduleModeRaw), intervalHours, setIntervalHours: mark(setIntervalHoursRaw),
+    fixedTimes, setFixedTimes: mark(setFixedTimesRaw) };
 }
 
 type Props = {

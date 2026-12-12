@@ -29,7 +29,7 @@ export function resolveSettingsTab(requested: string | undefined, showLegacy: bo
   return settingsTabs(showLegacy).some(tab => tab.id === requested) ? requested as string : "messages";
 }
 
-const fileName = (value: unknown) => typeof value === "string" ? value.split(/[\/]/).filter(Boolean).pop() ?? "" : "";
+const fileName = (value: unknown) => typeof value === "string" ? value.split(/[\\/]/).filter(Boolean).pop() ?? "" : "";
 
 const kindLabels: [RegExp, string][] = [
   [/merge/i, "合并配置"], [/copy/i, "复制"], [/write|create/i, "写入"], [/import/i, "导入"],
@@ -63,4 +63,24 @@ export function formatDateTime(value: string | number | Date | undefined | null,
   const date = value instanceof Date ? value : new Date(typeof value === "number" && unit === "seconds" ? value * 1000 : value);
   if (Number.isNaN(date.getTime())) return "未知";
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
+/** 内容比较用的键：setup 轮询每次都生成新数组，只有内容真的变了才重置未保存的编辑。 */
+export const contentKey = (value: unknown): string => JSON.stringify(value ?? null);
+
+type SetupLike = { time_zone?: string; settings?: Record<string, unknown> } | undefined;
+
+/** 消息来源表单的默认值：setup 还没到达时用安全默认，到达后由调用方再填一次。 */
+export function messagesDefaults(setup: SetupLike) {
+  const s = (setup?.settings ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const mode: string = s.wechat_schedule_mode ||
+    (s.frequency === "custom" ? (s.custom_mode === "fixed" ? "fixed_times" : "interval") : s.frequency === "manual" || !s.frequency ? "manual" : "interval");
+  const fixed: string[] = s.fixed_times?.length ? s.fixed_times
+    : s.custom_times?.length ? s.custom_times.map((h: number) => `${String(h).padStart(2, "0")}:00`) : ["09:00", "21:00"];
+  return { wechat: !!s.wechat, scheduleMode: mode, intervalHours: String(s.interval_hours || s.custom_hours || 2), fixedTimes: fixed };
+}
+
+export function timeDefaults(setup: SetupLike) {
+  const s = (setup?.settings ?? {}) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  return { timezone: (s.time_zone || setup?.time_zone || "auto") as string, briefMode: (s.brief_mode || "daily") as string, briefTime: (s.brief_time || "09:00") as string };
 }

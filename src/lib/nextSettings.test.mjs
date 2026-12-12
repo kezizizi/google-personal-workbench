@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   SETTINGS_GROUPS,
+  contentKey,
+  messagesDefaults,
+  timeDefaults,
   formatDateTime,
   formatMigrationAction,
   formatMigrationFailure,
@@ -54,4 +57,26 @@ test("formatDateTime uses a 24-hour zh-CN layout", () => {
   assert.equal(formatDateTime(undefined), "未知");
   assert.equal(formatDateTime("not a date"), "未知");
   assert.equal(formatDateTime(new Date(2026, 0, 2, 0, 0, 0).getTime() / 1000, "seconds"), "2026-01-02 00:00");
+});
+
+test("fileName handles Windows backslash paths", () => {
+  const line = formatMigrationAction({ action: "merge_onboarding", target: "X:\\legacy\\data\\onboarding.json" });
+  assert.equal(line, "合并配置：onboarding.json");
+  assert.ok(!line.includes("legacy"));
+  assert.equal(formatMigrationFailure({ action: "copy_x", source: "X:\\a\\b.json", error: "拒绝" }), "复制：b.json 失败（拒绝）");
+});
+
+test("contentKey ignores array identity, notices real changes", () => {
+  assert.equal(contentKey([{ a: 1 }]), contentKey([{ a: 1 }]));
+  assert.notEqual(contentKey([{ a: 1 }]), contentKey([{ a: 2 }]));
+  assert.equal(contentKey(undefined), contentKey(null));
+});
+
+test("form defaults fall back safely before setup arrives and read saved values after", () => {
+  assert.deepEqual(messagesDefaults(undefined), { wechat: false, scheduleMode: "manual", intervalHours: "2", fixedTimes: ["09:00", "21:00"] });
+  const saved = messagesDefaults({ settings: { wechat: true, wechat_schedule_mode: "fixed_times", fixed_times: ["07:30"] } });
+  assert.equal(saved.wechat, true);
+  assert.deepEqual(saved.fixedTimes, ["07:30"]);
+  assert.deepEqual(timeDefaults(undefined), { timezone: "auto", briefMode: "daily", briefTime: "09:00" });
+  assert.deepEqual(timeDefaults({ settings: { time_zone: "Asia/Tokyo", brief_time: "08:05", brief_mode: "off" } }), { timezone: "Asia/Tokyo", briefMode: "off", briefTime: "08:05" });
 });

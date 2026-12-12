@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Setup, WechatRule, WechatSessionRow } from "@/lib/model";
+import { contentKey } from "@/lib/nextSettings";
 import { useAction } from "./shared";
 import { NextScopeAssistant } from "./NextScopeAssistant";
 import { NextButton, NextDisclosure, NextEmpty, NextSelect, NextSwitch } from "./next-ui";
@@ -36,8 +37,11 @@ export function NextWechatScope({ setup, refresh, goDetect }: { setup?: Setup; r
 
   const readUndo = () => api.scopeStatus().then(result => setUndoAvailable(result.undo_available), () => undefined);
   useEffect(() => { void readUndo(); }, []);
-  useEffect(() => { setRules(filters?.rules ?? []); }, [filters?.rules]);
-  useEffect(() => { setSessionRules(filters?.session_rules ?? {}); }, [filters?.session_rules]);
+  // setup 每次轮询都会生成新数组：只在保存值的内容真的变化时才重置，未保存的编辑不会被清掉
+  const rulesKey = contentKey(filters?.rules);
+  const sessionKey = contentKey(filters?.session_rules);
+  useEffect(() => { setRules(filters?.rules ?? []); }, [rulesKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setSessionRules(filters?.session_rules ?? {}); }, [sessionKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const groups = filters?.sources?.groups ?? true;
   const privates = filters?.sources?.private ?? true;

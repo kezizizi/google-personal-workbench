@@ -1,9 +1,9 @@
 /// <reference types="vite/client" />
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import type { DiagnosticEvent, DiagnosticKind, DiagnosticResult, IdentityProfileState, Report, UpdateResult } from "@/lib/apiTypes";
 import type { Setup } from "@/lib/model";
-import { formatDateTime, formatMigrationAction, formatMigrationFailure } from "@/lib/nextSettings";
+import { formatDateTime, formatMigrationAction, formatMigrationFailure, timeDefaults } from "@/lib/nextSettings";
 import { ensureTestPlaceholders } from "@/lib/pageRegistry";
 import { PAGE_SWITCH_ITEMS, hasNextPage, readPageVersions, subscribePageVersions, writePageVersion, type PageSwitchId, type PageVersion } from "@/lib/pageSwitch";
 import { identityTooLong } from "./IdentityProfile";
@@ -57,10 +57,21 @@ const timeZones = [
 
 export type TimeForm = ReturnType<typeof useTimeForm>;
 export function useTimeForm(setup?: Setup) {
-  const [timezone, setTimezone] = useState(setup?.settings.time_zone || setup?.time_zone || "auto");
-  const [briefMode, setBriefMode] = useState(setup?.settings.brief_mode || "daily");
-  const [briefTime, setBriefTime] = useState(setup?.settings.brief_time || "09:00");
-  return { timezone, setTimezone, briefMode, setBriefMode, briefTime, setBriefTime };
+  const initial = timeDefaults(setup);
+  const [timezone, setTimezoneRaw] = useState(initial.timezone);
+  const [briefMode, setBriefModeRaw] = useState(initial.briefMode);
+  const [briefTime, setBriefTimeRaw] = useState(initial.briefTime);
+  const touched = useRef(false);
+  const filled = useRef(!!setup);
+  useEffect(() => { // setup 首次到达且用户未编辑时填充，避免保存时把默认值写回去
+    if (filled.current || !setup) return;
+    filled.current = true;
+    if (touched.current) return;
+    const next = timeDefaults(setup);
+    setTimezoneRaw(next.timezone); setBriefModeRaw(next.briefMode); setBriefTimeRaw(next.briefTime);
+  }, [setup]);
+  const mark = (set: (value: string) => void) => (value: string) => { touched.current = true; set(value); };
+  return { timezone, setTimezone: mark(setTimezoneRaw), briefMode, setBriefMode: mark(setBriefModeRaw), briefTime, setBriefTime: mark(setBriefTimeRaw) };
 }
 
 function updateError(reason: unknown, stage: boolean) {
@@ -154,11 +165,11 @@ export function NextSettingsLegacy({ googleCredentialPresent, hasMigration, migr
         onCancel={() => setConfirming(false)} onConfirm={() => void removeAction.run(async () => { await api.removeGoogleCredential(); setConfirming(false); toast("已移除 Google 授权"); await refresh(); })} />
         : <NextButton variant="danger-outline" className="justify-self-start" onClick={() => setConfirming(true)}>移除已保存的 Google 授权</NextButton>}
     </SettingsSection>}
-    {hasMigration && <SettingsSection title="旧数据迁移" data-feature="SETTINGS-09.02"
+    {(hasMigration || !!report) && <SettingsSection title="旧数据迁移" data-feature="SETTINGS-09.02"
       description="将旧版本工作台的个人配置、本地日程与微信规则无损导入当前数据目录，不会自动上传云端。">
       <SettingsNotice error={action.error} />
       {shown && <MigrationReport data={shown} />}
-      <ReasonButton variant="primary" className="justify-self-start" disabled={action.busy} reason={!migration ? "迁移预览还在读取" : undefined}
+      {hasMigration && <ReasonButton variant="primary" className="justify-self-start" disabled={action.busy} reason={!migration ? "迁移预览还在读取" : undefined}
         onClick={() => void action.run(async () => {
           const result = await api.migrateLegacy({ dry_run: false });
           setReport(result);
@@ -167,9 +178,9 @@ export function NextSettingsLegacy({ googleCredentialPresent, hasMigration, migr
           const applied = typeof result.applied === "number" ? result.applied : 0;
           toast(failures ? `迁移完成，但有 ${failures} 项失败` : applied ? `已迁移 ${applied} 项` : "没有需要迁移的内容", failures ? "danger" : "default");
           await refresh();
-        })}>确认迁移</ReasonButton>
+        })}>确认迁移</ReasonButton>}
     </SettingsSection>}
-    {!googleCredentialPresent && !hasMigration && <NextEmpty variant="card">没有发现需要迁移的旧数据。</NextEmpty>}
+    {!googleCredentialPresent && !hasMigration && !report && <NextEmpty variant="card">没有发现需要迁移的旧数据。</NextEmpty>}
   </div>;
 }
 

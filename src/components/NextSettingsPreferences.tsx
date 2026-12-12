@@ -39,7 +39,12 @@ export function NextSettingsPreferences({ setup }: { setup?: Setup }) {
   }, []);
   useEffect(() => { void load.run(reload); }, [reload]); // eslint-disable-line react-hooks/exhaustive-deps
   const draftOf = (row: DispatchPreference): Draft => drafts[row.id] || { scope: row.scope, content: row.content, default_agent: row.default_agent || "" };
-  const save = (body: Parameters<typeof api.saveDispatchPreference>[0]) => action.run(async () => { await api.saveDispatchPreference(body); await reload(); });
+  /** 返回是否保存成功：失败（如 409）时调用方不能清掉用户的草稿。 */
+  const save = async (body: Parameters<typeof api.saveDispatchPreference>[0]) => {
+    let ok = false;
+    await action.run(async () => { await api.saveDispatchPreference(body); ok = true; await reload(); });
+    return ok;
+  };
   const dirty = (row: DispatchPreference) => { const d = draftOf(row);
     return d.content !== row.content || d.default_agent !== (row.default_agent || "") || d.scope.kind !== row.scope.kind || d.scope.value !== row.scope.value; };
   const invalidReason = (d: Draft) => !d.content.trim() && !d.default_agent ? "内容和「默认交给」不能同时为空"
@@ -79,7 +84,7 @@ export function NextSettingsPreferences({ setup }: { setup?: Setup }) {
           <div className="next-settings-row">
             <ReasonButton size="sm" variant="primary" disabled={action.busy} reason={reason}
               onClick={() => void save({ action: "update", id: row.id, expected_revision: row.revision, scope: d.scope, content: d.content, default_agent: d.default_agent })
-                .then(() => setDrafts(({ [row.id]: _gone, ...rest }) => rest))}>保存修改</ReasonButton>
+                .then(ok => { if (ok) setDrafts(({ [row.id]: _gone, ...rest }) => rest); })}>保存修改</ReasonButton>
             <NextButton size="sm" variant="danger-outline" disabled={action.busy} onClick={() => void save({ action: "delete", id: row.id, expected_revision: row.revision })}>删除</NextButton>
           </div>
         </article>;
@@ -91,7 +96,7 @@ export function NextSettingsPreferences({ setup }: { setup?: Setup }) {
         <SettingsField label="内容（可选）"><textarea className="next-field-textarea" rows={2} aria-label="新偏好内容" placeholder="例如：动手前先给出方案，等我确认（已选默认交给时可留空）" value={fresh.content}
           onChange={event => setFresh({ ...fresh, content: event.target.value })} /></SettingsField>
         <ReasonButton variant="primary" className="justify-self-start" disabled={action.busy} reason={invalidReason(fresh)}
-          onClick={() => void save({ action: "create", scope: fresh.scope, content: fresh.content, default_agent: fresh.default_agent }).then(() => setFresh(blank))}>添加偏好</ReasonButton>
+          onClick={() => void save({ action: "create", scope: fresh.scope, content: fresh.content, default_agent: fresh.default_agent }).then(ok => { if (ok) setFresh(blank); })}>添加偏好</ReasonButton>
       </SettingsSection>
     </div>
   </div>;

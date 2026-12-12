@@ -91,7 +91,13 @@ def run_suite():
                     _json(route, state["connections"])
 
             page.route("**/api/assistant-connections", handle_connections)
-            page.route("**/api/migration/legacy", lambda r: _json(r, state["migration"]))
+            def handle_migration(route):
+                if route.request.method == "POST":
+                    state["migration"] = {"dry_run": True, "actions": [], "failures": []}
+                    return _json(route, {"dry_run": False, "actions": [], "failures": [], "applied": 2, "skipped": 0})
+                _json(route, state["migration"])
+
+            page.route("**/api/migration/legacy", handle_migration)
             page.route("**/api/setup/probe-wechat", lambda r: _json(r, state["probe"]))
             page.route("**/api/setup/install-wechat-collector", lambda r: (_ for _ in ()).throw(AssertionError("install must never be clicked")))
             page.route("**/api/update", lambda r: _json(r, {"available": False, "current": "0.0.0", "latest": "0.0.0"}))
@@ -325,6 +331,70 @@ def run_suite():
             seen.update(["SETTINGS-02.01", "SETTINGS-02.02", "SETTINGS-02.03"])  # 向导标记已在第 4 步验证过的页面上渲染
             missing = [f for f in FEATURES if f not in seen]
             assert not missing, f"missing markers: {missing}"
+
+            # 13. 审查修复回归：未保存编辑不被轮询清掉、保存失败不丢草稿、setup 晚到不写回默认值、迁移结果可见、两处账号名分开
+            def refetch_setup():
+                with page.expect_response(lambda r: r.url.endswith("/api/setup") and r.request.method == "GET"):
+                    page.evaluate("() => window.dispatchEvent(new Event('focus'))")
+
+            page.goto(f"{base}/#/settings/messages", wait_until="networkidle")
+            page.reload(wait_until="networkidle")
+            page.locator('[data-feature="SETTINGS-03.01"] summary').click()
+            page.get_by_role("button", name="管理规则（0）").click()
+            page.get_by_role("button", name="新增规则").click()
+            page.get_by_label("匹配内容").fill("未保存的关键词")
+            refetch_setup()
+            page.wait_for_timeout(300)
+            expect(page.get_by_label("匹配内容")).to_have_value("未保存的关键词")
+
+            page.goto(f"{base}/#/settings/preferences", wait_until="networkidle")
+            card_text = page.locator('[aria-label="偏好内容"]').first
+            expect(card_text).to_have_value("动手前先给方案")
+
+            def reject_update(route):
+                body = route.request.post_data_json or {}
+                if body.get("action") == "update":
+                    return _json(route, {"error": "版本冲突，请刷新后重试"}, 409)
+                route.continue_()
+
+            page.route("**/api/dispatch-preferences", reject_update)
+            card_text.fill("改后的内容")
+            page.get_by_role("button", name="保存修改").first.click()
+            expect(page.get_by_role("alert").filter(has_text="冲突")).to_be_visible()
+            expect(card_text).to_have_value("改后的内容")
+            page.unroute("**/api/dispatch-preferences", reject_update)
+
+            late_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            late_ctx.add_init_script(SETTINGS_NEXT)
+            late = late_ctx.new_page()
+
+            def late_setup(route):
+                response = route.fetch()
+                body = response.json()
+                body["settings"] = {**body.get("settings", {}), "wechat": True, "time_zone": "Asia/Tokyo", "brief_time": "08:05"}
+                import time as _t
+                _t.sleep(1.0)
+                _json(route, body)
+
+            late.route("**/api/setup", late_setup)
+            late.goto(f"{base}/#/settings/messages", wait_until="networkidle")
+            expect(late.get_by_role("switch", name="启用微信采集")).to_have_attribute("aria-checked", "true")
+            late.get_by_role("navigation", name="设置分组").get_by_role("link", name="时区与更新").click()
+            expect(late.get_by_role("combobox", name="时区", exact=True)).to_have_value("Asia/Tokyo")
+            expect(late.get_by_role("combobox", name="每日生成时间", exact=True)).to_have_value("08:05")
+            late_ctx.close()
+
+            state["migration"] = {"dry_run": True, "actions": [{"action": "merge_x", "target": "a/x.json"}], "failures": []}
+            page.goto(f"{base}/#/settings/legacy", wait_until="networkidle")
+            page.reload(wait_until="networkidle")
+            page.get_by_role("button", name="确认迁移").click()
+            expect(page.get_by_text("迁移执行结果")).to_be_visible()
+            expect(page).to_have_url(f"{base}/#/settings/legacy")
+            expect(page.get_by_role("navigation", name="设置分组").get_by_role("link", name="旧数据迁移")).to_be_visible()
+
+            page.goto(f"{base}/#/settings/models", wait_until="networkidle")
+            page.get_by_label("Codex 账号名称").fill("甲")
+            expect(page.get_by_label("Antigravity 账号名称")).to_have_value("")
 
             # 11b. 命令面板快捷指令按设置当前标签显示（新版框架 + 新版设置页，需 publishSettingsTab）
             shell_ctx = browser.new_context(viewport={"width": 1440, "height": 900})

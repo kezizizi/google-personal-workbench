@@ -26,7 +26,8 @@ export function NextSettings({ setup, refresh, tab }: SettingsPageProps) {
   const timeForm = useTimeForm(setup);
   const googleCredentialPresent = !!setup?.keys?.includes("google:bundle");
   const hasMigration = (Array.isArray(migration?.actions) && migration.actions.length > 0) || (Array.isArray(migration?.failures) && migration.failures.length > 0);
-  const showLegacy = legacyTabVisible(googleCredentialPresent, hasMigration);
+  // 本次会话里执行过迁移（有报告）时，即使已无可迁移内容也保留标签，让用户看到结果
+  const showLegacy = legacyTabVisible(googleCredentialPresent, hasMigration) || !!report;
   const current = resolveSettingsTab(tab, showLegacy);
   const label = settingsTabs().find(item => item.id === current)?.label ?? "";
 
