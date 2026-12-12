@@ -18,10 +18,13 @@ const toastIcon = (tone: ToastTone) => tone === "error" ? CircleAlert : tone ===
 
 const nextShellActive = () => readPageVersions().shell === "next" && hasNextPage("shell");
 
-/** 当前最上层的已打开模态 <dialog>；没有则为 null。 */
-const topDialog = () => {
-  const open = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
-  return open.length ? open[open.length - 1] : null;
+/** 当前最上层的已打开模态弹窗（原生 <dialog> 或旧版 Radix 对话框）：优先取含焦点的那个，否则取 DOM 中最后一个。 */
+const OPEN_MODAL = "dialog[open], [role='dialog'][data-state='open']";
+const topDialog = (): HTMLElement | null => {
+  const open = Array.from(document.querySelectorAll<HTMLElement>(OPEN_MODAL));
+  if (!open.length) return null;
+  const active = document.activeElement;
+  return open.find(el => el.contains(active)) ?? open[open.length - 1];
 };
 
 /**
@@ -40,7 +43,7 @@ function NextToastStack({ items, dismiss }: { items: ToastItem[]; dismiss: (id: 
     });
     sync();
     const observer = new MutationObserver(sync);
-    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"], childList: true });
+    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open", "data-state"], childList: true });
     return () => observer.disconnect();
   }, []);
 

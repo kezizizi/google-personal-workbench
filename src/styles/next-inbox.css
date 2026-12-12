@@ -143,6 +143,16 @@
   color: var(--next-status-done-text);
 }
 
+.next-inbox-tag.is-attention {
+  background-color: var(--next-status-pending-bg);
+  color: var(--next-status-pending-text);
+}
+
+.next-inbox-tag.is-danger {
+  background-color: var(--next-status-blocked-bg);
+  color: var(--next-status-blocked-text);
+}
+
 .next-inbox-tag.is-muted {
   background-color: var(--next-status-archived-bg);
   color: var(--next-status-archived-text);

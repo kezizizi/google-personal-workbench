@@ -66,10 +66,10 @@ def parse_headless_features(pages_dir: Path) -> set[str]:
             line = raw_line.strip()
             if not line.startswith("|"):
                 continue
-            ids = ID_RE.findall(line)
             cells = [cell.strip().strip("*` ") for cell in line.strip("|").split("|")]
-            if ids and any(cell.startswith("保留（无界面") or cell.startswith("保留(无界面") for cell in cells):
-                headless.update(ids)
+            ids = ID_RE.findall(cells[0]) if cells else []  # only the row's own ID (first column)
+            if ids and any(cell.startswith("保留（无界面") or cell.startswith("保留(无界面") for cell in cells[1:]):
+                headless.update(ids[:1])
     return headless
 
 

@@ -217,7 +217,7 @@ function NextOrcaQuestion({ cardId }: { cardId: string }) {
   return <section aria-label="Orca 派单的提问" data-feature="SHELL-04.06" className="nov-card">
     <div className="nov-row">
       <h3 className="nov-card-title">Orca 派单 · 助手提问</h3>
-      <InboxTag>等你回答</InboxTag>
+      <InboxTag tone="attention">等你回答</InboxTag>
     </div>
     {action.error && <NextNotice tone="danger">{action.error}</NextNotice>}
     <p className="nov-question"><CircleHelp className="size-4" aria-hidden="true" />助手问：{open.question}</p>
@@ -268,7 +268,7 @@ function NextRunBoard({ cardId, refresh }: { cardId: string; refresh: () => Prom
   return <section aria-label="派单进展" data-feature="SHELL-04.07" className="nov-card">
     <div className="nov-row">
       <h3 className="nov-card-title">最近一次派单 · {run.agent}</h3>
-      <InboxTag tone={run.state === "running" ? "success" : run.state === "failed" ? undefined : "muted"}>{stateLabel[run.state] || run.state}</InboxTag>
+      <InboxTag tone={run.state === "running" ? "success" : run.state === "failed" ? "danger" : "muted"}>{stateLabel[run.state] || run.state}</InboxTag>
     </div>
     {action.error && <NextNotice tone="danger">{action.error}</NextNotice>}
     {question && <div className="nov-stack">

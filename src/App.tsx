@@ -295,7 +295,9 @@ export function App() {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
       event.preventDefault();
       // 新版框架：已有弹窗或抽屉打开时不再叠出命令面板（命令面板自己打开时仍可用它收起）。
-      if (shellNextRef.current && overlayRef.current !== "palette" && document.querySelector("dialog[open]")) return;
+      // 以 DOM 为准（所有浮层都渲染成原生 <dialog> 或 Radix 对话框）；状态值在关闭后会晚一帧才更新。
+      if (shellNextRef.current && overlayRef.current !== "palette"
+        && document.querySelector("dialog[open], [role='dialog'][data-state='open']")) return;
       setOverlay(current => current === "palette" ? undefined : "palette");
     };
     window.addEventListener("keydown", onKey);

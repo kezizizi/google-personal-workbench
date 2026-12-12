@@ -8,7 +8,7 @@ export function NextField({ label, children, className }: { label: ReactNode; ch
   return <div className={`next-field-group ${className || ""}`}><span className="next-field-label">{label}</span>{children}</div>;
 }
 
-export function InboxTag({ children, tone }: { children: ReactNode; tone?: "success" | "muted" }) {
+export function InboxTag({ children, tone }: { children: ReactNode; tone?: "success" | "muted" | "attention" | "danger" }) {
   return <span className={`next-inbox-tag${tone ? ` is-${tone}` : ""}`}>{children}</span>;
 }
 
