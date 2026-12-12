@@ -278,7 +278,7 @@ def run_suite():
             expect(submit_btn).to_be_disabled()
             expect(create_dialog.get_by_text("填写行动卡标题后可创建")).to_be_visible()
             _run_axe(page, "create-card-dialog")
-            create_dialog.get_by_role("button", name="关闭").click()
+            create_dialog.get_by_role("button", name="关闭", exact=True).click()
             expect(create_dialog).to_have_count(0)
 
             # BOARD-04.01 / BOARD-04.02 native <dialog> manage & inline delete category
@@ -296,7 +296,7 @@ def run_suite():
             expect(delete_confirm).to_have_css("background-color", "rgb(184, 37, 50)")
             _run_axe(page, "category-delete-dialog")
             cat_dialog.get_by_role("button", name="取消").click()
-            cat_dialog.get_by_role("button", name="关闭").click()
+            cat_dialog.get_by_role("button", name="关闭", exact=True).click()
 
             # BOARD-05.04 open card from focus section
             board_root.locator('[data-feature="BOARD-05.04"]').first.click()
@@ -322,7 +322,7 @@ def run_suite():
             assert cancel_box and submit_box and abs(cancel_box["y"] - submit_box["y"]) <= 2, (
                 f"Mobile dialog footer buttons wrapped: cancel={cancel_box}, submit={submit_box}"
             )
-            mobile_dialog.get_by_role("button", name="关闭").click()
+            mobile_dialog.get_by_role("button", name="关闭", exact=True).click()
 
             # Mobile manage category dialog: 4x2 color grid and cancel button
             page.locator('[data-feature="BOARD-04.01"]').click()

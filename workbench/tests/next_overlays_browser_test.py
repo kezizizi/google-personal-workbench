@@ -74,7 +74,7 @@ def check_overlays(browser, base, shots):
 
     # 关闭按钮也能关
     trigger.click()
-    page.locator("dialog.next-drawer[open]").get_by_role("button", name="关闭").click()
+    page.locator("dialog.next-drawer[open]").get_by_role("button", name="关闭", exact=True).click()
     expect(page.locator("dialog[open]")).to_have_count(0)
 
     # --- 命令面板：Ctrl+K 打开、发送（mock 模型）、清空、再按 Ctrl+K 收起

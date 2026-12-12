@@ -74,8 +74,7 @@ class FeatureCheckTest(unittest.TestCase):
         with temp_directory() as scratch:
             pages_dir = Path(scratch) / "pages"
             pages_dir.mkdir()
-            (pages_dir / "shell.md").write_text("| SHELL-06.02 | 通知 | 保留 | 无 |
-", encoding="utf-8")
+            (pages_dir / "shell.md").write_text("| SHELL-06.02 | 通知 | 保留 | 无 |\n", encoding="utf-8")
             missing, required, _deleted = check_features.check_features(pages_dir=pages_dir)
             self.assertIn("SHELL-06.02", required)
             self.assertIn("SHELL-06.02", missing)
@@ -83,8 +82,7 @@ class FeatureCheckTest(unittest.TestCase):
     def test_kept_without_ui_is_not_a_deletion(self) -> None:
         with temp_directory() as scratch:
             pages_dir = Path(scratch)
-            (pages_dir / "x.md").write_text("| `SHELL-06.02` | 通知 | 保留（无界面） | 后台 |
-", encoding="utf-8")
+            (pages_dir / "x.md").write_text("| `SHELL-06.02` | 通知 | 保留（无界面） | 后台 |\n", encoding="utf-8")
             self.assertEqual(check_features.parse_headless_features(pages_dir), {"SHELL-06.02"})
             self.assertEqual(check_features.parse_deleted_features(pages_dir), set())
 
