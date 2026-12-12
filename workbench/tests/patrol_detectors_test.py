@@ -149,6 +149,32 @@ class PatrolDetectorTests(unittest.TestCase):
         self.assertEqual(len(findings), 2)
         self.assertTrue(all(f["detector"] == "console_or_network_error" for f in findings))
 
+    def test_unstyled_native_select(self):
+        bad = det.snapshot_from_html('<select aria-label="小时"><option>00</option></select>')
+        findings = det.detect_unstyled_native_select(bad)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["detector"], "unstyled_native_select")
+
+        ok = det.snapshot_from_html(
+            '<select aria-label="状态" class="next-field-select" data-appearance="base-select"><option>全部</option></select>'
+            '<select aria-hidden="true" aria-label="隐藏表单值"><option>x</option></select>'
+        )
+        self.assertEqual(det.detect_unstyled_native_select(ok), [])
+
+        legacy_browser = {"supports_base_select": False,
+                          "native_selects": [{"label": "状态", "class_name": "next-pill-select", "appearance": "auto"}]}
+        self.assertEqual(det.detect_unstyled_native_select(legacy_browser), [])
+
+    def test_patrol_versions_init_script(self):
+        import patrol
+        self.assertIsNone(patrol.page_versions_init_script("default"))
+        script = patrol.page_versions_init_script("next")
+        self.assertIn("workbench.ui.pageVersions", script)
+        for page_id in ("shell", "board", "card", "dispatch", "calendar", "inbox", "settings"):
+            self.assertIn(page_id, script)
+        with self.assertRaises(ValueError):
+            patrol.page_versions_init_script("bogus")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -108,6 +108,7 @@ def snapshot_from_html(
     panels: List[Dict[str, Any]] = []
     textareas: List[Dict[str, Any]] = []
     disabled_controls: List[Dict[str, Any]] = []
+    native_selects: List[Dict[str, Any]] = []
     data_features: List[str] = []
 
     for node in parser.all_nodes:
@@ -171,6 +172,14 @@ def snapshot_from_html(
                 "client_height": ch,
             })
 
+        if tag == "select" and "hidden" not in attrs and attrs.get("aria-hidden") != "true":
+            native_selects.append({
+                "label": attrs.get("aria-label") or attrs.get("id") or "select",
+                "class_name": cls,
+                "appearance": attrs.get("data-appearance", "auto"),
+                "multiple": "multiple" in attrs,
+            })
+
         is_disabled = "disabled" in attrs or attrs.get("aria-disabled") == "true"
         if is_disabled and tag in {"button", "input", "select", "textarea"}:
             desc_id = attrs.get("aria-describedby", "")
@@ -193,6 +202,8 @@ def snapshot_from_html(
         "panels": panels,
         "textareas": textareas,
         "disabled_controls": disabled_controls,
+        "native_selects": native_selects,
+        "supports_base_select": True,
         "console_errors": list(console_errors or []),
         "failed_requests": list(failed_requests or []),
         "horizontal_overflow": False,
@@ -321,6 +332,33 @@ def detect_unexplained_disabled_control(snapshot: Dict[str, Any]) -> List[Dict[s
     return findings
 
 
+STYLED_SELECT_CLASS_MARKERS = ("next-field-select", "next-pill-select")
+
+
+def detect_unstyled_native_select(snapshot: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """UX-01: every visible `<select>` must use the shared `appearance: base-select` dropdown style.
+
+    When the patrol browser cannot compute `base-select` (older Chromium) the shared class markers decide instead.
+    """
+    supports = snapshot.get("supports_base_select", True)
+    findings: List[Dict[str, Any]] = []
+    for sel in snapshot.get("native_selects", []):
+        classes = sel.get("class_name", "") or ""
+        if supports:
+            styled = sel.get("appearance") == "base-select"
+        else:
+            styled = any(m in classes for m in STYLED_SELECT_CLASS_MARKERS)
+        if styled:
+            continue
+        findings.append({
+            "detector": "unstyled_native_select",
+            "severity": "medium",
+            "detail": f"UX-01：未定制样式的原生下拉框「{_norm_text(sel.get('label', '')) or 'select'}」"
+                      f"（appearance={sel.get('appearance') or 'auto'}，class={_norm_text(classes) or '无'}）",
+        })
+    return findings
+
+
 def detect_console_or_network_error(snapshot: Dict[str, Any]) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
     for err in snapshot.get("console_errors", []):
@@ -347,6 +385,7 @@ ALL_DETECTORS = (
     detect_oversized_panel,
     detect_scrollable_textarea_overflow,
     detect_unexplained_disabled_control,
+    detect_unstyled_native_select,
     detect_console_or_network_error,
 )
 
