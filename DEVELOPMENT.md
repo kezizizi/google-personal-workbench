@@ -218,7 +218,7 @@ py -3.15 workbench/patrol.py --base-url http://127.0.0.1:19066 --out-dir .workbe
 ```
 
 护栏与测试：
-- **全部新版**：`--versions next` 在每个页面加载前写入 `workbench.ui.pageVersions`（七项全为 `next`）；`--versions legacy` 全部旧版；默认不写入。状态可带 `next_actions`、`next_route`、`next_title`（新版专用步骤、起始路由、标题）与 `next_only`（只在新版跑）；步骤带 `"optional": true` 时找不到控件就跳过。`--ids BOARD-04,CAL-02` 只跑指定状态。单个状态失败不中断整轮，记入报告「未能到达的状态」，命令退出码为 1。
+- **全部新版**：`--versions next` 在每个页面加载前写入 `workbench.ui.pageVersions`（七项全为 `next`）；`--versions legacy` 全部旧版；默认不写入（浏览器没有存储值时，界面默认为新版）。状态可带 `next_actions`、`next_route`、`next_title`（新版专用步骤、起始路由、标题）与 `next_only`（只在新版跑）；步骤带 `"optional": true` 时找不到控件就跳过。`--ids BOARD-04,CAL-02` 只跑指定状态。单个状态失败不中断整轮，记入报告「未能到达的状态」，命令退出码为 1。
 - **目标护栏**：`validate_patrol_target` 拒绝 `19065`、`18765`、非回环主机及 `~/.personal-workbench` 真实数据目录，并在运行前校验 `/api/health` 处于 `mode=test`。
 - **测试归属**：巡检本身耗时较长，不进入 `run_all.py`；确定性检测器与护栏单测在 `workbench/tests/patrol_detectors_test.py`，随 `run_all.py` 执行。
 

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-from live_server import live_server
+from live_server import live_server, legacy_page
 
 
 def _feature(page_or_locator, feature_id: str):
@@ -41,7 +41,7 @@ def _drag_into(page, source, target) -> None:
 
 
 def check(browser, url: str, work_dir: Path) -> None:
-    page = browser.new_page(viewport={"width": 1440, "height": 960}, timezone_id="Asia/Shanghai")
+    page = legacy_page(browser, viewport={"width": 1440, "height": 960}, timezone_id="Asia/Shanghai")
     errors: list[str] = []
     http_errors: list[str] = []
     page.on("pageerror", lambda err: errors.append(str(err)))

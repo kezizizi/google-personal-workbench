@@ -12,7 +12,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_server import live_server  # noqa: E402
+from live_server import live_server, legacy_context  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 AXE_PATH = ROOT / "node_modules" / "axe-core" / "axe.min.js"
@@ -139,7 +139,7 @@ def run_suite():
         browser = _launch_browser(p)
         try:
             base = f"http://127.0.0.1:{port}"
-            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            ctx = legacy_context(browser, viewport={"width": 1440, "height": 900})
             page = ctx.new_page()
             console_errors: list[str] = []
             http_errors: list[str] = []

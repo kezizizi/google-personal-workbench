@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "workbench"))
 os.environ.setdefault("WORKBENCH_MODE", "test")
 
 from workspace_temp import temp_directory
+from live_server import legacy_page
 from split_patch import patch_server
 import store_fixtures
 import dispatch_adapters as dispatch
@@ -127,7 +128,7 @@ class OrcaDispatchTests(unittest.TestCase):
         with self.service() as port, sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             try:
-                page = browser.new_page()
+                page = legacy_page(browser)
                 page.goto(f"http://127.0.0.1:{port}/#/card/TEST?dispatch")
                 page.get_by_role("button", name="派单历史").click()
                 page.get_by_role("button", name="查看派单日志").click()

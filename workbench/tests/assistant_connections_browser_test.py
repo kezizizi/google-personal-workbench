@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from live_server import live_server
+from live_server import live_server, legacy_page
 from workspace_temp import temp_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -38,7 +38,7 @@ def run(playwright, name, size, shots):
                 edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
                 use_edge = not Path(playwright.chromium.executable_path).is_file() and edge.is_file()
                 browser = playwright.chromium.launch(executable_path=str(edge) if use_edge else None)
-                page = browser.new_page(viewport={"width": size[0], "height": size[1]})
+                page = legacy_page(browser, viewport={"width": size[0], "height": size[1]})
                 problems = []
                 page.on("pageerror", lambda error: problems.append(str(error)))
                 page.on("console", lambda message: message.type == "error" and problems.append(message.text))

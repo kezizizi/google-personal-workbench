@@ -12,7 +12,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_server import live_server  # noqa: E402
+from live_server import live_server, legacy_context  # noqa: E402
 
 
 def _launch_browser(playwright):
@@ -46,7 +46,7 @@ def run_suite(shots_dir: Path | None = None):
         try:
             base = f"http://127.0.0.1:{port}"
 
-            # 1. Default state: all 7 items are legacy; unimplemented units are disabled and marked "尚未提供"
+            # 1. Default state: all 7 items are next (#151); every unit has a next page so none is marked "尚未提供"
             ctx_default = browser.new_context(viewport={"width": 1280, "height": 800})
             page = ctx_default.new_page()
             errors: list[str] = []
@@ -59,13 +59,13 @@ def run_suite(shots_dir: Path | None = None):
             for label in units:
                 group = section.get_by_role("radiogroup", name=f"{label}界面版本")
                 expect(group).to_be_visible()
-                expect(group.get_by_role("radio", name="旧版")).to_have_attribute("aria-checked", "true")
+                expect(group.get_by_role("radio", name="旧版")).to_have_attribute("aria-checked", "false")
                 next_btn = group.get_by_role("radio", name="新版")
                 if label in available_units:
                     expect(next_btn).to_be_enabled()
                 else:
                     expect(next_btn).to_be_disabled()
-                expect(next_btn).to_have_attribute("aria-checked", "false")
+                expect(next_btn).to_have_attribute("aria-checked", "true")
             expect(section.get_by_text("尚未提供")).to_have_count(len(units) - len(available_units))
             _assert_no_overflow(page, "interface-version-desktop")
             if shots_dir:
@@ -76,6 +76,18 @@ def run_suite(shots_dir: Path | None = None):
             _assert_no_overflow(page, "interface-version-narrow")
             assert not errors, f"default errors: {errors}"
             ctx_default.close()
+
+            # 1b. Explicit legacy in storage is respected for every unit; the default only applies when nothing is stored
+            ctx_legacy = legacy_context(browser, viewport={"width": 1280, "height": 800})
+            page = ctx_legacy.new_page()
+            page.goto(f"{base}/#/settings/interface")
+            section = page.get_by_role("region", name="界面版本")
+            for label in units:
+                group = section.get_by_role("radiogroup", name=f"{label}界面版本")
+                expect(group.get_by_role("radio", name="旧版")).to_have_attribute("aria-checked", "true")
+                expect(group.get_by_role("radio", name="新版")).to_have_attribute("aria-checked", "false")
+            expect(page.locator(".ui-shell-next")).to_have_count(0)
+            ctx_legacy.close()
 
             # 2. Switchable placeholders (test-only flag): switch board & shell to next, then back
             ctx_switch = browser.new_context(viewport={"width": 1280, "height": 800})
@@ -104,7 +116,7 @@ def run_suite(shots_dir: Path | None = None):
             assert not errors, f"switch errors: {errors}"
             ctx_switch.close()
 
-            # 3. Storage unavailable: throws SecurityError -> falls back cleanly to legacy
+            # 3. Storage unavailable: throws SecurityError -> falls back cleanly to the default (next)
             ctx_broken = browser.new_context(viewport={"width": 1280, "height": 800})
             ctx_broken.add_init_script("""
                 window.__WORKBENCH_ENABLE_NEXT_PLACEHOLDERS__ = true;
@@ -117,10 +129,12 @@ def run_suite(shots_dir: Path | None = None):
             page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
 
             page.goto(f"{base}/#/settings/interface")
-            page.get_by_role("radiogroup", name="看板界面版本").get_by_role("radio", name="新版").click()
+            # 写入失败：点「旧版」不会生效，界面仍是默认新版，且不报错
+            page.get_by_role("radiogroup", name="看板界面版本").get_by_role("radio", name="旧版").click()
             page.goto(f"{base}/#/")
             expect(page.locator('[data-testid="next-page-placeholder"]')).to_have_count(0)
-            expect(page.get_by_role("navigation", name="卡片分类")).to_be_visible()
+            expect(page.locator(".ui-shell-next")).to_have_count(1)
+            expect(page.locator(".ui-board-next").first).to_be_visible()
             assert not errors, f"broken storage errors: {errors}"
             ctx_broken.close()
         finally:

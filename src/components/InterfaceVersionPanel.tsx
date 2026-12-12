@@ -30,7 +30,7 @@ export function InterfaceVersionPanel() {
   return <section className="grid gap-3" aria-label="界面版本">
     <div className="grid gap-1">
       <h2 className="section-title">界面版本</h2>
-      <p className="text-sm text-ink-secondary">按页面选择旧版或新版界面，设置仅保存在当前浏览器。新版尚未完成的页面暂不可选。</p>
+      <p className="text-sm text-ink-secondary">默认已是新版界面。如遇问题，可临时按页面切回旧版；设置仅保存在当前浏览器。</p>
     </div>
     <ul className="divide-y divide-hairline rounded-md border border-hairline bg-card">
       {PAGE_SWITCH_ITEMS.map(item => {

@@ -11,7 +11,7 @@ import sys
 
 from playwright.sync_api import expect, sync_playwright
 
-from live_server import live_server
+from live_server import live_server, legacy_page
 
 NOTIFICATION_STUB = """
 window.__notes = [];
@@ -21,7 +21,7 @@ window.Notification = class { static permission = "granted"; static requestPermi
 
 
 def check(browser, url, work, shots):
-    page = browser.new_page(viewport={"width": 1440, "height": 960})
+    page = legacy_page(browser, viewport={"width": 1440, "height": 960})
     page.add_init_script(NOTIFICATION_STUB)
     errors, http_errors = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))

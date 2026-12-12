@@ -88,3 +88,24 @@ def live_server(prepare=None):
             finally:
                 server.terminate()
                 server.wait(timeout=10)
+
+
+LEGACY_VERSIONS_SCRIPT = (
+    "try { if (!localStorage.getItem('workbench.ui.pageVersions')) localStorage.setItem('workbench.ui.pageVersions', "
+    "JSON.stringify({shell:'legacy',board:'legacy',card:'legacy',dispatch:'legacy',calendar:'legacy',inbox:'legacy',settings:'legacy'})); } catch (e) {}"
+)
+
+
+def legacy_context(browser, **options):
+    """Browser context whose per-page switches start as legacy (the shipped default is `next`).
+
+    The script only seeds the key when it is absent, so tests can still flip switches in the settings page.
+    """
+    context = browser.new_context(**options)
+    context.add_init_script(LEGACY_VERSIONS_SCRIPT)
+    return context
+
+
+def legacy_page(browser, **options):
+    """Open a page in a `legacy_context`."""
+    return legacy_context(browser, **options).new_page()

@@ -1,7 +1,7 @@
 """Browser acceptance for source delete confirmations and responsive drawer layout."""
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
-from live_server import live_server
+from live_server import live_server, legacy_page
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -73,7 +73,7 @@ def check_browser(port, artifacts):
         edge = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
         use_edge = not Path(playwright.chromium.executable_path).is_file() and edge.is_file()
         browser = playwright.chromium.launch(headless=True, executable_path=str(edge) if use_edge else None)
-        page = browser.new_page(viewport={"width": 1440, "height": 960}, device_scale_factor=1)
+        page = legacy_page(browser, viewport={"width": 1440, "height": 960}, device_scale_factor=1)
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.on("console", lambda message: message.type == "error" and errors.append(message.text))

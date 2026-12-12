@@ -47,7 +47,7 @@ class BackendTest(unittest.TestCase):
 
 def browser_check():
     from playwright.sync_api import expect, sync_playwright
-    from live_server import live_server
+    from live_server import live_server, legacy_page
 
     def seed(data_dir):
         import onboarding
@@ -62,7 +62,7 @@ def browser_check():
         edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
         use_edge = not Path(playwright.chromium.executable_path).is_file() and edge.is_file()
         browser = playwright.chromium.launch(executable_path=str(edge) if use_edge else None)
-        page = browser.new_page()
+        page = legacy_page(browser)
         page.set_default_timeout(10000)
         page.goto(f"http://127.0.0.1:{port}/#/settings/legacy", wait_until="networkidle")
         page.get_by_role("tab", name="旧数据迁移").click()

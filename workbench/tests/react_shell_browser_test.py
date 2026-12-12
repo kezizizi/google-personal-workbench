@@ -7,7 +7,7 @@ import sys
 
 from playwright.sync_api import expect, sync_playwright
 
-from live_server import live_server
+from live_server import live_server, legacy_page
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -138,7 +138,7 @@ def main():
             use_edge = not Path(playwright.chromium.executable_path).is_file() and edge.is_file()
             browser = playwright.chromium.launch(executable_path=str(edge) if use_edge else None)
             for width, height in ((1440, 960), (390, 844)):
-                page = browser.new_page(viewport={"width": width, "height": height})
+                page = legacy_page(browser, viewport={"width": width, "height": height})
                 page.set_default_timeout(10000)
                 errors, http_errors = [], []
                 page.on("pageerror", lambda error: errors.append(str(error)))

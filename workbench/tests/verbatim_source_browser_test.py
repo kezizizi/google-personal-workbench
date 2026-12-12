@@ -12,7 +12,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-from live_server import live_server
+from live_server import live_server, legacy_page
 
 FEEDBACK = "- [2031-05-07 10:05] 王老师: 第三章的实验部分要补三组对照，下周一前发我，数据表单独成文件"
 REPLY = "- [2031-05-07 10:09] 我: 收到，周日晚上发您"
@@ -22,7 +22,7 @@ EDITED = FEEDBACK + "\n我的备注：以口头说法为准"
 
 def check(browser, url, shots, narrow):
     size = {"width": 390, "height": 844} if narrow else {"width": 1440, "height": 960}
-    page = browser.new_page(viewport=size, timezone_id="Asia/Shanghai")
+    page = legacy_page(browser, viewport=size, timezone_id="Asia/Shanghai")
     page.clock.set_fixed_time(datetime(2031, 5, 8, 3, 15, tzinfo=timezone.utc))
     errors, http_errors = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))

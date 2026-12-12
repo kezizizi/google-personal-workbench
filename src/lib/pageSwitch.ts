@@ -33,13 +33,13 @@ function defaultStorage(): StorageLike | undefined {
 
 export function defaultPageVersions(): PageVersions {
   return {
-    shell: "legacy",
-    board: "legacy",
-    card: "legacy",
-    dispatch: "legacy",
-    calendar: "legacy",
-    inbox: "legacy",
-    settings: "legacy",
+    shell: "next",
+    board: "next",
+    card: "next",
+    dispatch: "next",
+    calendar: "next",
+    inbox: "next",
+    settings: "next",
   };
 }
 
@@ -53,7 +53,8 @@ export function readPageVersions(storage: StorageLike | undefined = defaultStora
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return result;
     const record = parsed as Record<string, unknown>;
     for (const item of PAGE_SWITCH_ITEMS) {
-      if (record[item.id] === "next") result[item.id] = "next";
+      const value = record[item.id];
+      if (value === "next" || value === "legacy") result[item.id] = value;
     }
     return result;
   } catch {

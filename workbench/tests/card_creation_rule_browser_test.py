@@ -11,7 +11,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_server import live_server  # noqa: E402
+from live_server import live_server, legacy_page  # noqa: E402
 
 
 def run_browser_checks(url: str, csrf: str, shots: Path | None = None) -> None:
@@ -19,7 +19,7 @@ def run_browser_checks(url: str, csrf: str, shots: Path | None = None) -> None:
         edge = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
         use_edge = not Path(playwright.chromium.executable_path).is_file() and edge.is_file()
         browser = playwright.chromium.launch(headless=True, executable_path=str(edge) if use_edge else None)
-        page = browser.new_page(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+        page = legacy_page(browser, viewport={"width": 1440, "height": 900}, device_scale_factor=1)
         errors: list[str] = []
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.on("console", lambda msg: msg.type == "error" and errors.append(msg.text))
