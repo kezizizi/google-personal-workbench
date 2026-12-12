@@ -818,14 +818,22 @@
   }
 }
 
-/* 无截止日期待办：「更多」图标按钮悬在折叠头右侧（箭头左边），点开才出现「显示已完成」 */
+/* 无截止日期待办：「更多」图标按钮在折叠头同一行右侧，按钮在 DOM 里排在折叠头之后（键盘顺序自然），不用绝对定位 */
 .ncal-undated {
-  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 4px;
 }
 
-.ncal-more {
-  position: absolute;
-  top: 8px;
-  right: 46px;
-  z-index: 1;
+.ncal-undated > details {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.ncal-undated > .ncal-more {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: start;
+  margin-top: 4px;
 }

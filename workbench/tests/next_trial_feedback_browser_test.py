@@ -144,7 +144,7 @@ def run_suite():
 
             # ---- 7b. Over-long schedule title / working directory stay inside the rail (user feedback round 2) ----
             long_title = "超长日程标题" + "A" * 40 + "/" + "B" * 30
-            create(kind="event", title=long_title, card_id="CARD-FB-1", start_at="2031-05-20T10:00", end_at="2031-05-20T11:00")
+            long_entry = create(kind="event", title=long_title, card_id="CARD-FB-1", start_at="2031-05-20T10:00", end_at="2031-05-20T11:00")
             for width, height in ((1440, 900), (1280, 720)):
                 page.set_viewport_size({"width": width, "height": height})
                 page.goto(url + "#/card/CARD-FB-1")
@@ -155,16 +155,29 @@ def run_suite():
                 row = linked.get_by_role("button", name=re.compile("超长日程标题")).first
                 expect(row).to_be_visible()
                 assert row.locator(".next-linked-title").get_attribute("title") == long_title
-                workdir = linked.get_by_label("执行目录")
-                assert workdir.get_attribute("title"), "workdir input should expose full path via title"
+                workdir = rail.get_by_label("执行目录", exact=True)
+                assert workdir.get_attribute("title") == page.evaluate("el => el.value", workdir.element_handle()), "workdir title must be the full path"
+                # 首次渲染就滚到末尾：末段文件夹名可见，不用先失焦
+                at_end = page.evaluate("el => el.scrollLeft + el.clientWidth >= el.scrollWidth - 1", workdir.element_handle())
+                assert at_end, ("long workdir should show its tail on first render", page.evaluate("el => [el.scrollLeft, el.clientWidth, el.scrollWidth, el.value.length, document.activeElement === el]", workdir.element_handle()))
                 sizes = page.evaluate("""() => [...document.querySelectorAll('.next-card-side-col, .next-card-side-col .next-side-panel-card')]
                     .map(el => [el.className, el.scrollWidth, el.clientWidth])""")
                 for name, scroll_w, client_w in sizes:
                     assert scroll_w <= client_w, f"rail element overflows at {width}: {name} {scroll_w}>{client_w}"
                 title_box = row.locator(".next-linked-title").bounding_box()
-                line_h = page.evaluate("el => parseFloat(getComputedStyle(el).lineHeight) || 20", row.locator(".next-linked-title").element_handle())
+                line_h = page.evaluate("""el => {
+                    const probe = el.cloneNode(false);
+                    probe.textContent = "测";
+                    probe.style.cssText = "position:absolute;visibility:hidden;display:block;width:auto;-webkit-line-clamp:none;line-clamp:none";
+                    el.parentElement.appendChild(probe);
+                    const h = probe.getBoundingClientRect().height;
+                    probe.remove();
+                    return h;
+                }""", row.locator(".next-linked-title").element_handle())
+                assert line_h > 8, line_h
                 assert title_box["height"] <= line_h * 2 + 2, f"title not clamped to two lines: {title_box} line={line_h}"
                 _assert_no_overflow(page, f"card-long-{width}")
+            post("api/store/calendar-entries", {"op": "delete", "id": long_entry["id"], "expected_revision": long_entry["revision"]})
             page.set_viewport_size({"width": 1440, "height": 900})
 
             # ---- 8. Dispatch default assistants ---------------------------------------------------------------
@@ -285,13 +298,39 @@ def run_suite():
             expect(undated.get_by_role("button", name="已做完的杂事")).to_have_count(0)
             expect(undated.locator(".ncal-count")).to_have_text("1")
             expect(undated.get_by_role("checkbox", name="显示已完成")).to_have_count(0)
-            undated.get_by_role("button", name="更多", exact=True).click()
+            undated.get_by_role("button", name="更多（无截止日期的待办）", exact=True).click()
             page.get_by_role("checkbox", name="显示已完成").click()
             page.keyboard.press("Escape")
             expect(undated.get_by_role("button", name="已做完的杂事")).to_be_visible()
             expect(undated.locator(".ncal-count")).to_have_text("1")
             page.reload()
             expect(page.locator('[aria-label="无截止日期的待办"]').get_by_role("button", name="已做完的杂事")).to_be_visible()
+            # 没有已完成项时入口消失且不影响列表；出现已完成项后按已记住的选择显示，并仍能在浮层里关掉
+            done_entry = entry("已做完的杂事")
+            post("api/store/calendar-entries", {"op": "update", "id": done_entry["id"], "expected_revision": done_entry["revision"], "fields": {"status": "open"}})
+            page.reload()
+            undated = page.locator('[aria-label="无截止日期的待办"]')
+            expect(undated.get_by_role("button", name="已做完的杂事")).to_be_visible()
+            expect(undated.get_by_role("button", name="更多（无截止日期的待办）", exact=True)).to_have_count(0)
+            done_entry = entry("已做完的杂事")
+            post("api/store/calendar-entries", {"op": "update", "id": done_entry["id"], "expected_revision": done_entry["revision"], "fields": {"status": "done"}})
+            page.reload()
+            undated = page.locator('[aria-label="无截止日期的待办"]')
+            expect(undated.get_by_role("button", name="已做完的杂事")).to_be_visible()  # 记住的选择仍生效
+            more = undated.get_by_role("button", name="更多（无截止日期的待办）", exact=True)
+            more.click()
+            page.get_by_role("checkbox", name="显示已完成").click()
+            page.keyboard.press("Escape")
+            expect(undated.get_by_role("button", name="已做完的杂事")).to_have_count(0)
+            # 键盘顺序：折叠头先于「更多」按钮；按钮与折叠头同一行、不遮挡
+            order = page.evaluate("""() => {
+                const sec = document.querySelector('.ncal-undated');
+                const items = [...sec.querySelectorAll('summary, button.next-btn, button')];
+                const s = sec.querySelector('summary').getBoundingClientRect();
+                const b = sec.querySelector('.ncal-more button').getBoundingClientRect();
+                return {summaryFirst: items[0].tagName === 'SUMMARY', overlap: !(b.left >= s.right - 1 || b.right <= s.left + 1 || b.top >= s.bottom || b.bottom <= s.top)};
+            }""")
+            assert order["summaryFirst"] and not order["overlap"], order
             overdue = page.locator('[aria-label="逾期的待办"]')
             expect(overdue.get_by_role("button", name="补交报告")).to_be_visible()
 

@@ -121,7 +121,7 @@ function NextCardLinkedSchedules({
       {!entries && !error && <p className="next-muted-xs">正在读取关联日程…</p>}
       {entries && !entries.length && <NextEmpty>暂无关联日程，可在日历中关联此行动卡。</NextEmpty>}
       {entries && entries.length > 0 && (
-        <ul className="grid gap-2">
+        <ul className="next-linked-schedules grid gap-2">
           {entries.map((entry) => {
             const done = entry.status === "done";
             return (
@@ -315,8 +315,14 @@ function NextCardWorkspace({
   const bgInputId = useId();
   const criteriaInputId = useId();
   const workdirInputId = useId();
+  const workdirInputRef = useRef<HTMLInputElement>(null);
 
   const values = { ...draft, ...edited };
+  // 长路径：挂载与值变化（含选择器写入）时滚到末尾，保证文件夹名可见；正在输入时不打断光标。
+  useEffect(() => {
+    const input = workdirInputRef.current;
+    if (input && document.activeElement !== input) input.scrollLeft = input.scrollWidth;
+  }, [values.workspace_dir]);
   const isDirty = Object.keys(edited).length > 0;
   const isClosed = closedCardStates.includes(card.status);
 
@@ -963,6 +969,7 @@ function NextCardWorkspace({
                     type="text"
                     className="next-copy-chip-input"
                     placeholder="选择或输入工作目录，派给本机助手时必填"
+                    ref={workdirInputRef}
                     title={values.workspace_dir || undefined}
                     value={values.workspace_dir}
                     onBlur={(event) => { event.currentTarget.scrollLeft = event.currentTarget.scrollWidth; }}

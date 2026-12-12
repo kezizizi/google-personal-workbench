@@ -294,9 +294,16 @@ export function NextCalendarPage({ categories, cards, zone, revision, creating, 
       </NextDisclosure>
     </section>}
     {!!undated.length && <section aria-label="无截止日期的待办" data-feature="CAL-05.01" className="ncal-undated">
+      <NextDisclosure title="无截止日期的待办" summary={<span className="ncal-count" aria-label={`${openUndated.length} 条未完成`}>{openUndated.length}</span>} open={initiallyOpen}>
+        <div className="ncal-todo-list">
+          {shownUndated.map(entry => <NextEntry key={entry.id} entry={entry} colors={colors} open={open} />)}
+          {!shownUndated.length && <p className="ncal-hint">没有未完成的待办。</p>}
+        </div>
+      </NextDisclosure>
+      {/* 开关只在存在已完成项时出现；没有已完成项时 showDone 不起作用，所以用户总能关掉它 */}
       {undated.length > openUndated.length && <span className="ncal-more">
         <NextPopover
-          trigger={<MoreHorizontal className="size-4" aria-hidden="true" />} triggerLabel="更多" panelLabel="无截止日期的待办设置"
+          trigger={<MoreHorizontal className="size-4" aria-hidden="true" />} triggerLabel="更多（无截止日期的待办）" panelLabel="无截止日期的待办设置"
           triggerVariant="ghost" triggerSize="icon" width={200}>
           <NextCheckbox label="显示已完成" checked={showDone} onCheckedChange={checked => {
             setShowDone(checked);
@@ -304,12 +311,6 @@ export function NextCalendarPage({ categories, cards, zone, revision, creating, 
           }} />
         </NextPopover>
       </span>}
-      <NextDisclosure title="无截止日期的待办" summary={<span className="ncal-count" aria-label={`${openUndated.length} 条未完成`}>{openUndated.length}</span>} open={initiallyOpen}>
-        <div className="ncal-todo-list">
-          {shownUndated.map(entry => <NextEntry key={entry.id} entry={entry} colors={colors} open={open} />)}
-          {!shownUndated.length && <p className="ncal-hint">没有未完成的待办。</p>}
-        </div>
-      </NextDisclosure>
     </section>}
   </>;
 

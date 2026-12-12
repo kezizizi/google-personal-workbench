@@ -703,7 +703,7 @@ button.next-list-row:hover {
 }
 
 /* 右栏关联日程：标题最多两行，时间与状态不撑宽；执行目录输入框末尾省略（失焦后滚到末尾，保证文件夹名可见） */
-.next-side-panel-card .next-list-row {
+.next-linked-schedules .next-list-row {
   min-width: 0;
   max-width: 100%;
   flex-wrap: wrap;
@@ -713,6 +713,7 @@ button.next-list-row:hover {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+  line-clamp: 2;
   overflow: hidden;
   overflow-wrap: anywhere;
   text-align: left;
