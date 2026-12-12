@@ -15,7 +15,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent
-RELEASE_REPO = "https://github.com/kezizizi/google-personal-workbench"
+RELEASE_REPO = "https://github.com/kezizizi/personal-workbench"
 MAX_ARCHIVE = 300 * 1024 * 1024
 WINDOWS_DEVICES = {"nul", "con", "prn", "aux", "conin$", "conout$",
                    *(f"com{i}" for i in "0123456789¹²³"), *(f"lpt{i}" for i in "0123456789¹²³")}

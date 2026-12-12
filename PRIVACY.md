@@ -12,13 +12,13 @@ v2.0 曾在首次启动时用升级前保存的授权一次性导入 Google 日�
 
 ## 数据控制
 
-工作台没有由开发者运营的数据接收服务。你可以管理本机数据目录中的记录。有关本政策的问题可通过 GitHub Issues 联系。 [反馈入口](https://github.com/kezizizi/google-personal-workbench/issues)
+工作台没有由开发者运营的数据接收服务。你可以管理本机数据目录中的记录。有关本政策的问题可通过 GitHub Issues 联系。 [反馈入口](https://github.com/kezizizi/personal-workbench/issues)
 
 ## English summary
 
 
 Personal Workbench runs on your computer and stores its data, configuration and WeChat archives locally. v2.0 once imported Google Calendar and Tasks one time; since v2.1 the workbench contains no Google code and never contacts Google. A Google authorization saved before the upgrade stays in the local credential store, is no longer used, and can be removed with the Settings → Legacy Migration button or revoked in your Google Account settings.
 
-When you use model features, the information required for the request is sent to your configured model provider. This includes eligible WeChat conversation content when analysis is enabled. Archive-only conversations stay on your computer. [Contact the project](https://github.com/kezizizi/google-personal-workbench/issues)
+When you use model features, the information required for the request is sent to your configured model provider. This includes eligible WeChat conversation content when analysis is enabled. Archive-only conversations stay on your computer. [Contact the project](https://github.com/kezizizi/personal-workbench/issues)
 
 Model settings show where conversation and background requests go. Claude Code sends them to Anthropic and Codex to OpenAI using the active local login. An API source sends them to the configured endpoint. Background work follows the conversation source by default. The local CLI may retain its own conversation data under its account profile. Clearing the workbench conversation starts a new model session.
