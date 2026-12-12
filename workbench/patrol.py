@@ -38,6 +38,9 @@ DEFAULT_STATES_FILE = REPO_ROOT / "docs" / "ux" / "patrol-states.json"
 DEFAULT_OUT_DIR = REPO_ROOT / ".workbench-patrol"
 AXE_JS_PATH = REPO_ROOT / "node_modules" / "axe-core" / "axe.min.js"
 
+PAGE_VERSIONS_STORAGE_KEY = "workbench.ui.pageVersions"
+PAGE_VERSION_IDS = ("shell", "board", "card", "dispatch", "calendar", "inbox", "settings")
+
 VIEWPORTS = {
     "desktop": {"width": 1440, "height": 900},
     "mobile": {"width": 390, "height": 844},
@@ -151,6 +154,19 @@ DOM_COLLECTOR_JS = r"""
     });
   });
 
+  const supports_base_select = Boolean(window.CSS && CSS.supports && CSS.supports("appearance", "base-select"));
+  const native_selects = [];
+  document.querySelectorAll("select").forEach((el) => {
+    if (!isVisible(el)) return;
+    const labelEl = el.id ? document.querySelector(`label[for="${el.id}"]`) : null;
+    native_selects.push({
+      label: el.getAttribute("aria-label") || (labelEl ? norm(labelEl.innerText) : "") || el.getAttribute("name") || el.id || "select",
+      class_name: typeof el.className === "string" ? el.className : "",
+      appearance: window.getComputedStyle(el).appearance || "",
+      multiple: Boolean(el.multiple) || (el.size || 0) > 1,
+    });
+  });
+
   const data_features = Array.from(document.querySelectorAll("[data-feature]"))
     .map((el) => el.getAttribute("data-feature"))
     .filter(Boolean);
@@ -164,6 +180,8 @@ DOM_COLLECTOR_JS = r"""
     panels,
     textareas,
     disabled_controls,
+    native_selects,
+    supports_base_select,
     horizontal_overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
     data_features: Array.from(new Set(data_features)).sort(),
   };
@@ -190,6 +208,19 @@ def validate_patrol_target(base_url: str, *, data_dir: Optional[Path | str] = No
 
     normalized = f"{parsed.scheme}://{host}:{port}"
     return {"base_url": normalized, "host": host, "port": port, "data_dir": resolved_data_dir}
+
+
+def page_versions_init_script(versions: str) -> Optional[str]:
+    """Init script that pins `workbench.ui.pageVersions` before every page load (None = leave the default)."""
+    if versions == "default":
+        return None
+    if versions not in {"next", "legacy"}:
+        raise ValueError(f"未知的界面版本：{versions}（可选 default / next / legacy）")
+    payload = json.dumps({pid: versions for pid in PAGE_VERSION_IDS})
+    return (
+        "try { window.localStorage.setItem("
+        f"{json.dumps(PAGE_VERSIONS_STORAGE_KEY)}, {json.dumps(payload)}); }} catch (e) {{}}"
+    )
 
 
 def _verify_live_health(base_url: str) -> Dict[str, Any]:
@@ -242,7 +273,10 @@ def _install_routes(page: Any, state: Dict[str, Any], blocked: List[Any]) -> Non
             if "json" in stub:
                 body = stub["json"]
             else:
-                response = route.fetch()
+                try:
+                    response = route.fetch()
+                except Exception:  # page closed while the request was in flight
+                    return
                 body = _deep_merge(response.json(), stub.get("patch", {}))
             route.fulfill(status=int(stub.get("status", 200)), content_type="application/json",
                           body=json.dumps(body, ensure_ascii=False))
@@ -274,6 +308,14 @@ def _action_locator(page: Any, act: Dict[str, Any]) -> Any:
 def _perform_actions(page: Any, actions: List[Dict[str, Any]]) -> None:
     for act in actions:
         kind = act.get("type")
+        if act.get("optional"):
+            # Optional steps only apply to some viewports (e.g. a section that is collapsed on mobile).
+            try:
+                _action_locator(page, act).click(timeout=1500)
+                page.wait_for_timeout(150)
+            except Exception:
+                pass
+            continue
         if kind == "click":
             _action_locator(page, act).click(timeout=5000)
         elif kind == "check":
@@ -363,7 +405,11 @@ def _patrol_state_viewport(
     vp_name: str,
     vp_size: Dict[str, int],
     out_dir: Path,
+    versions: str = "default",
 ) -> Dict[str, Any]:
+    init_script = page_versions_init_script(versions)
+    if init_script:
+        context.add_init_script(init_script)
     page = context.new_page()
     page.set_viewport_size(vp_size)
     console_errors: List[str] = []
@@ -391,14 +437,15 @@ def _patrol_state_viewport(
 
     try:
         _install_routes(page, state, blocked_requests)
-        route = state.get("route", "#/")
+        route = (state.get("next_route") if versions == "next" else None) or state.get("route", "#/")
         url = f"{base_url}/{route.lstrip('/')}"
         page.goto(url, wait_until="domcontentloaded", timeout=15000)
         page.wait_for_selector("main, [role='main'], #root > div", timeout=10000)
         page.wait_for_timeout(300)
 
-        if state.get("actions"):
-            _perform_actions(page, state["actions"])
+        actions = state.get("next_actions") if versions == "next" and state.get("next_actions") is not None else state.get("actions")
+        if actions:
+            _perform_actions(page, actions)
             page.wait_for_timeout(200)
 
         expanded = _safe_auto_expand(page) if state.get("safe_expand", True) else 0
@@ -431,21 +478,47 @@ def _patrol_state_viewport(
             "axe_violations": axe_result.get("violations", []),
             "findings": findings,
         }
+    except Exception:
+        try:
+            page.screenshot(path=str(screenshot_path), full_page=True)
+        except Exception:
+            pass
+        raise
     finally:
         page.close()
 
 
-def _write_reports(out_dir: Path, base_url: str, states_results: List[Dict[str, Any]]) -> None:
+def _unreachable_result(vp_name: str, vp_size: Dict[str, int], state_id: str, error: str) -> Dict[str, Any]:
+    """Result row for a state whose steps failed (wrong control, missing text, timeout)."""
+    return {
+        "viewport": vp_name,
+        "size": vp_size,
+        "screenshot": f"states/{state_id}/{vp_name}/screenshot.png",
+        "expanded_controls": 0,
+        "horizontal_overflow": False,
+        "data_features": [],
+        "axe_violations_count": 0,
+        "axe_violations": [],
+        "findings": [],
+        "error": error,
+    }
+
+
+def _write_reports(out_dir: Path, base_url: str, states_results: List[Dict[str, Any]], versions: str = "default") -> None:
     by_page: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     by_detector: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     all_features: set[str] = set()
     total_findings = 0
     total_axe = 0
+    unreachable: List[Dict[str, Any]] = []
 
     for item in states_results:
         page_name = item["page"]
         by_page[page_name].append(item)
         for vp_name, vp_data in item["viewports"].items():
+            if vp_data.get("error"):
+                unreachable.append({"state_id": item["id"], "title": item["title"], "viewport": vp_name,
+                                    "error": vp_data["error"], "screenshot": vp_data["screenshot"]})
             all_features.update(vp_data.get("data_features", []))
             total_axe += vp_data.get("axe_violations_count", 0)
             for f in vp_data.get("findings", []):
@@ -462,9 +535,11 @@ def _write_reports(out_dir: Path, base_url: str, states_results: List[Dict[str, 
     report = {
         "generated_at": runtime_clock().now().astimezone(dt.timezone.utc).isoformat(),
         "target": base_url,
+        "versions": versions,
         "states_count": len(states_results),
         "total_findings": total_findings,
         "total_axe_violations": total_axe,
+        "unreachable_states": unreachable,
         "collected_data_features": sorted(all_features),
         "by_detector": dict(by_detector),
         "states": states_results,
@@ -476,9 +551,11 @@ def _write_reports(out_dir: Path, base_url: str, states_results: List[Dict[str, 
         "",
         f"- 生成时间：{report['generated_at']}",
         f"- 巡检目标：`{base_url}`（合成数据实例）",
+        f"- 页面版本：{ {'next': '全部新版', 'legacy': '全部旧版'}.get(versions, '默认（读取浏览器存储）') }",
         f"- 覆盖状态：{len(states_results)} 个（桌面 1440×900 + 手机 390×844）",
         f"- 确定性检测器发现：{total_findings} 条",
         f"- axe-core 违规：{total_axe} 项",
+        f"- 未能到达的状态：{len(unreachable)} 个（状态 × 尺寸）",
         f"- 采集到 `data-feature` 标记：{len(all_features)} 个",
         "",
         "## 按检测器分组",
@@ -496,6 +573,13 @@ def _write_reports(out_dir: Path, base_url: str, states_results: List[Dict[str, 
                     f"{entry['detail']} · 截图：[{entry['screenshot']}]({entry['screenshot']})"
                 )
             lines.append("")
+
+    if unreachable:
+        lines.append("## 未能到达的状态")
+        lines.append("")
+        for entry in unreachable:
+            lines.append(f"- `{entry['state_id']}` ({entry['viewport']}) · {entry['title']}：{entry['error']}")
+        lines.append("")
 
     lines.append("## 按页面分组")
     lines.append("")
@@ -523,7 +607,10 @@ def run_patrol(
     page_filter: Optional[str] = None,
     start_fixture: bool = False,
     data_dir: Optional[Path] = None,
+    versions: str = "default",
+    state_ids: Optional[str] = None,
 ) -> Dict[str, Any]:
+    page_versions_init_script(versions)  # fail fast on an unknown value
     target = validate_patrol_target(base_url, data_dir=data_dir)
     port = target["port"]
     resolved_url = target["base_url"]
@@ -533,6 +620,11 @@ def run_patrol(
     if page_filter:
         wanted = {p.strip().lower() for p in page_filter.split(",") if p.strip()}
         states = [s for s in states if s.get("page", "").lower() in wanted]
+    if versions != "next":
+        states = [s for s in states if not s.get("next_only")]
+    if state_ids:
+        wanted_ids = {i.strip().upper() for i in state_ids.split(",") if i.strip()}
+        states = [s for s in states if s["id"].upper() in wanted_ids]
     if not states:
         raise ValueError(f"没有匹配的状态可执行（page={page_filter}）")
 
@@ -569,21 +661,24 @@ def run_patrol(
                         context = browser.new_context(bypass_csp=True)
                         try:
                             vp_results[vp_name] = _patrol_state_viewport(
-                                context, resolved_url, state, vp_name, vp_size, out_dir
+                                context, resolved_url, state, vp_name, vp_size, out_dir, versions
                             )
+                        except Exception as exc:  # noqa: BLE001 - one unreachable state must not stop the whole patrol
+                            first_line = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+                            vp_results[vp_name] = _unreachable_result(vp_name, vp_size, state["id"], first_line)
                         finally:
                             context.close()
                     states_results.append({
                         "id": state["id"],
                         "page": state["page"],
-                        "title": state["title"],
+                        "title": (state.get("next_title") if versions == "next" else None) or state["title"],
                         "route": state.get("route", "#/"),
                         "viewports": vp_results,
                     })
             finally:
                 browser.close()
 
-        _write_reports(out_dir, resolved_url, states_results)
+        _write_reports(out_dir, resolved_url, states_results, versions)
         return json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
     finally:
         if fixture_proc is not None and fixture_proc.poll() is None:
@@ -599,10 +694,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="在 19066 合成数据实例上运行 UI/UX 巡检")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help=f"目标合成实例地址（默认 {DEFAULT_BASE_URL}，禁止 19065）")
     parser.add_argument("--page", default="", help="只跑指定页的状态（如 board、calendar、settings，逗号分隔）")
+    parser.add_argument("--ids", default="", help="只跑指定编号的状态（如 BOARD-04,CAL-02，逗号分隔）")
     parser.add_argument("--states-file", default=str(DEFAULT_STATES_FILE), help="状态清单 JSON 路径")
     parser.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR), help="巡检输出目录（不入 git）")
     parser.add_argument("--start-fixture", action="store_true", help="自动启动并清理隔离的合成数据实例")
     parser.add_argument("--data-dir", default="", help="可选的合成数据目录（禁止真实目录）")
+    parser.add_argument("--versions", default="default", choices=["default", "next", "legacy"],
+                        help="加载每个页面前写入 workbench.ui.pageVersions：next=全部新版，legacy=全部旧版，default=不写入（默认）")
     args = parser.parse_args(argv)
 
     try:
@@ -613,6 +711,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             page_filter=args.page or None,
             start_fixture=args.start_fixture,
             data_dir=Path(args.data_dir) if args.data_dir else None,
+            versions=args.versions,
+            state_ids=args.ids or None,
         )
     except Exception as exc:
         print(f"巡检失败：{exc}", file=sys.stderr)
@@ -620,9 +720,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     print(
         f"PATROL_DONE states={report['states_count']} findings={report['total_findings']} "
-        f"axe_violations={report['total_axe_violations']} report={Path(args.out_dir) / 'report.md'}"
+        f"axe_violations={report['total_axe_violations']} unreachable={len(report['unreachable_states'])} report={Path(args.out_dir) / 'report.md'}"
     )
-    return 0
+    return 1 if report["unreachable_states"] else 0
 
 
 if __name__ == "__main__":
