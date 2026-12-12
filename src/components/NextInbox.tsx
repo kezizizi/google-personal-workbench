@@ -23,7 +23,8 @@ export function NextInboxPage({ overview, setup, candidateMessage, refresh, open
   const filters = visibleTypes(types, state, inbox.handledTypes, type);
   const timeZone = overview.time_zone;
   const busy = action.busy;
-  const importButton = <NextButton data-feature="INBOX-06.01" variant="primary" aria-haspopup="dialog" onClick={() => setImportOpen(true)}>
+  const openImport = () => setImportOpen(true);
+  const importButton = <NextButton data-feature="INBOX-06.01" variant="primary" aria-haspopup="dialog" onClick={openImport}>
     <Download className="size-4" aria-hidden="true" />导入
   </NextButton>;
 
@@ -96,7 +97,7 @@ export function NextInboxPage({ overview, setup, candidateMessage, refresh, open
       {(inbox.loadError || action.error) && <NextNotice tone="danger" action={inbox.loadError ? <NextButton size="sm" onClick={inbox.retry}>重试</NextButton> : undefined}>
         {inbox.loadError || action.error}</NextNotice>}
       {items && !items.length && !inbox.loadError && (state === "pending"
-        ? <NextEmpty variant="card" action={<NextButton data-feature="INBOX-06.01" variant="primary" size="sm" aria-haspopup="dialog" onClick={() => setImportOpen(true)}>
+        ? <NextEmpty variant="card" action={<NextButton variant="primary" size="sm" aria-haspopup="dialog" onClick={openImport}>
           <Download className="size-4" aria-hidden="true" />导入</NextButton>}>
           没有待处理的事项。点「导入」可粘贴文本或采集微信。</NextEmpty>
         : <NextEmpty variant="card">暂无处理记录。</NextEmpty>)}

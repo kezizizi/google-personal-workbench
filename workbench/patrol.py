@@ -169,11 +169,11 @@ DOM_COLLECTOR_JS = r"""
     });
   });
 
-  // Text inside an opened 「详情」 disclosure: the user's own paths are allowed to show there (see patrol_detectors).
+  // Text inside an opened disclosure whose title contains 「详情」 (「详情」「查看详情」): the user's own paths are allowed to show there (see patrol_detectors).
   const detail_texts = [];
   document.querySelectorAll("details").forEach((el) => {
     const summary = el.querySelector(":scope > summary");
-    if (!summary || !norm(summary.innerText).startsWith("详情")) return;
+    if (!summary || !norm(summary.innerText).includes("详情")) return;
     const body = Array.from(el.children).filter((c) => c !== summary).map((c) => norm(c.innerText)).join(" ");
     if (norm(body)) detail_texts.push(norm(body));
   });

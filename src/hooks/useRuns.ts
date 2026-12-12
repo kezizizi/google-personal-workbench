@@ -7,12 +7,14 @@ export function useRuns(selectedId: string) {
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [error, setError] = useState("");
+  const [loaded, setLoaded] = useState(false);
   const selected = useRef(selectedId);
   selected.current = selectedId;
 
   const loadRuns = useCallback(async () => {
     try { setRuns((await api.runs()).runs); setError(""); }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setLoaded(true); }
   }, []);
   const loadEvents = useCallback(async (id: string) => {
     if (!id.startsWith("run-")) { setEvents([]); return; }
@@ -52,5 +54,5 @@ export function useRuns(selectedId: string) {
     connect();
     return () => { stopped = true; clearTimeout(reconnect); socket?.close(); };
   }, [loadRuns, loadEvents]);
-  return { runs, events, error, reload: loadRuns };
+  return { runs, events, error, loaded, reload: loadRuns };
 }

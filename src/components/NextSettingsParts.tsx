@@ -14,13 +14,14 @@ export function ReasonButton({ reason, disabled, children, ...props }: NextButto
   </span>;
 }
 
-/** 带标签的表单行。hint 是常驻的辅助说明；单个控件会自动用 aria-describedby 关联它（读屏能读到禁用原因）。 */
+/** 带标签的表单行。hint 是常驻的辅助说明；只有单个禁用控件会自动用 aria-describedby 关联它（读屏能读到禁用原因）。 */
 export function SettingsField({ label, hint, children, className }: { label: string; hint?: ReactNode; children: ReactNode; className?: string }) {
   const hintId = useId();
   return <div className={cn("next-settings-field", className)}>
     <label className="next-settings-label">
       <span>{label}</span>
       {hint && isValidElement(children) && !(children.props as { "aria-describedby"?: string })["aria-describedby"]
+        && (children.props as { disabled?: boolean }).disabled
         ? cloneElement(children as ReactElement<{ "aria-describedby"?: string }>, { "aria-describedby": hintId })
         : children}
     </label>

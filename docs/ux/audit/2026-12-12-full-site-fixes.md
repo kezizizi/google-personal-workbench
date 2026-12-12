@@ -9,12 +9,12 @@
 | 项目 | 修前 | 修后 |
 |---|---|---|
 | 覆盖状态 | 105 | 105（全部可到达） |
-| 检测器合计 | 147 | 80 |
+| 检测器合计 | 147 | 77 |
 | `unexplained_disabled_control` | 64 | 0 |
 | `internal_token_leak` | 8 | 6（余下为诊断页原始时间与十六进制串，已在 held-for-final） |
-| `duplicate_or_similar_text` | 10 | 9（余下含同秒重复动态，已在 held-for-final） |
-| `oversized_panel` | 50 | 48（已在 held-for-final） |
-| `console_or_network_error` | 12 | 14（含有意构造的 500、403、404 桩；多出的 2 条是切换页面时被取消的 `inbox?state=pending` 请求） |
+| `duplicate_or_similar_text` | 10 | 10（含同秒重复动态，已在 held-for-final；其余是收件箱与归档里相近的文字） |
+| `oversized_panel` | 50 | 46（已在 held-for-final；两轮复测在 46 至 48 之间浮动，取决于加载时机） |
+| `console_or_network_error` | 12 | 12（全是有意构造的 500、403、404 桩；检测器已忽略页面切换时浏览器主动取消的请求 `net::ERR_ABORTED`） |
 | `scrollable_textarea_overflow` | 3 | 3 |
 | axe 合计 | 182 项 | 0 |
 | `label-content-name-mismatch` | 199 节点 | 0 |
@@ -36,4 +36,4 @@
 - 第 10 条：派单页状态小字与技能说明对比度达标。
 - 第 11 条（不越界部分）：诊断事件详情滚动区可聚焦并有名称。
 - 第 12 条：检测器对「详情」内路径加白名单。
-- 巡检脚本：`optional` 步骤走正常分发只吞失败；未能到达的状态不再计为零问题；`next_only` 状态在非 next 模式被点名时明确提示；检测器忽略折叠区内不可见的控件。
+- 巡检脚本：`optional` 步骤走正常分发只吞失败；未能到达的状态不再计为零问题；`next_only` 状态在非 next 模式被点名时明确提示；检测器忽略折叠区内不可见的控件，并忽略被浏览器主动取消的请求；「详情」白名单匹配所有标题含「详情」的折叠区（含「查看详情」）。

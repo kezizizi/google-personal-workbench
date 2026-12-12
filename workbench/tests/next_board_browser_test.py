@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import os
 import sys
 import unittest
@@ -221,7 +222,7 @@ def run_suite():
             more_trigger.click()
             open_menu = page.locator("[popover]:popover-open [role='menu']")
             expect(open_menu).to_be_visible()
-            disabled_up = open_menu.get_by_role("menuitem", name="上移 已在最前")
+            disabled_up = open_menu.get_by_role("menuitem", name=re.compile("^上移 已在最前 " + re.escape(first_title_before)))
             expect(disabled_up).to_be_disabled()
             expect(open_menu).to_contain_text("已在最前")
             move_down_item = open_menu.get_by_role("menuitem", name=f"下移 {first_title_before}")
@@ -247,7 +248,7 @@ def run_suite():
             last_title = last_focus_card.locator(".next-card-title").inner_text()
             last_focus_card.get_by_role("button", name="更多操作").click()
             expect(open_menu).to_be_visible()
-            expect(open_menu.get_by_role("menuitem", name="下移 已在最后")).to_be_disabled()
+            expect(open_menu.get_by_role("menuitem", name=re.compile("^下移 已在最后 " + re.escape(last_title)))).to_be_disabled()
             expect(open_menu).to_contain_text("已在最后")
             page.keyboard.press("Escape")
 

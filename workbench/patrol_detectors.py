@@ -373,6 +373,8 @@ def detect_console_or_network_error(snapshot: Dict[str, Any]) -> List[Dict[str, 
     for req in snapshot.get("failed_requests", []):
         status = req.get("status")
         reason = req.get("error") or (f"HTTP {status}" if status else "请求失败")
+        if not status and "ERR_ABORTED" in str(reason):
+            continue  # 页面切换或重新加载时浏览器主动取消的请求，不是页面错误
         findings.append({
             "detector": "console_or_network_error",
             "severity": "high",

@@ -219,5 +219,43 @@ class PatrolRunnerTests(unittest.TestCase):
             self.assertIn("--versions next", str(ctx.exception))
 
 
+class PatrolRealDomTests(unittest.TestCase):
+    """Run the real DOM collector in a browser, then the detector on its snapshot."""
+
+    def _snapshot(self, body: str):
+        from playwright.sync_api import sync_playwright
+        import os
+        with sync_playwright() as p:
+            edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
+            use_edge = not Path(p.chromium.executable_path).is_file() and edge.is_file()
+            browser = p.chromium.launch(executable_path=str(edge) if use_edge else None)
+            try:
+                page = browser.new_page()
+                page.set_content(f"<main>{body}</main>")
+                snapshot = page.evaluate(patrol.DOM_COLLECTOR_JS)
+            finally:
+                browser.close()
+        return snapshot
+
+    def test_path_inside_open_details_is_allowed_for_both_summary_titles(self):
+        path = "C:/Users/example/notes.md".replace("/", chr(92))
+        for title in ("详情", "查看详情"):
+            with self.subTest(title=title):
+                snapshot = self._snapshot(f"<details open><summary>{title}</summary><p>归档文件：{path}</p></details>")
+                self.assertEqual(det.detect_internal_token_leak(snapshot), [])
+
+    def test_path_outside_details_or_in_other_disclosure_is_reported(self):
+        path = "C:/Users/example/notes.md".replace("/", chr(92))
+        snapshot = self._snapshot(f"<p>路径：{path}</p><details open><summary>更多选项</summary><p>{path}</p></details>")
+        self.assertEqual([f["detail"].split(":")[0] for f in det.detect_internal_token_leak(snapshot)], ["local_path"])
+
+    def test_aborted_requests_are_not_reported(self):
+        snapshot = {"failed_requests": [{"url": "http://x/api/inbox", "status": None, "error": "net::ERR_ABORTED"},
+                                         {"url": "http://x/api/y", "status": 500, "error": None}]}
+        details = [f["detail"] for f in det.detect_console_or_network_error(snapshot)]
+        self.assertEqual(len(details), 1)
+        self.assertIn("HTTP 500", details[0])
+
+
 if __name__ == "__main__":
     unittest.main()

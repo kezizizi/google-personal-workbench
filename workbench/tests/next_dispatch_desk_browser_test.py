@@ -185,6 +185,20 @@ def run_suite():
             expect(go_untouched).to_be_visible()
             go_untouched.click()
             expect(page).to_have_url(f"{base}/#/card/CARD-ND-UNTOUCHED?dispatch")
+            # #149：运行列表还没回来时不能闪错误空状态，回来后再给结论
+            held_routes = []
+            slow_runs = lambda route: held_routes.append(route)  # 先扣住运行列表的响应，检查完加载中的画面再放行
+            page.route("**/api/runs", slow_runs)
+            page.goto("about:blank")  # 只改 hash 不会重新读取运行列表，必须整页重新加载
+            page.goto(f"{base}/#/dispatch/CARD-ND-UNTOUCHED")
+            expect(desk_root.get_by_role("heading", name="正在读取派单记录…")).to_be_visible()
+            expect(desk_root.get_by_role("heading", name="这张卡还没有派单")).to_have_count(0)
+            expect(desk_root.get_by_role("heading", name="没有找到这张行动卡")).to_have_count(0)
+            expect(desk_root.get_by_role("button", name="去行动卡派单")).to_have_count(0)
+            for held in held_routes:
+                held.continue_()
+            page.unroute("**/api/runs", slow_runs)
+            expect(desk_root.get_by_role("heading", name="这张卡还没有派单")).to_be_visible()
             page.goto(f"{base}/#/dispatch/CARD-ND-MISSING", wait_until="networkidle")
             expect(desk_root.get_by_role("heading", name="没有找到这张行动卡")).to_be_visible()
             expect(desk_root.get_by_role("region", name="Claude 运行时间线")).to_have_count(0)

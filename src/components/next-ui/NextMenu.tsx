@@ -175,7 +175,7 @@ export function NextMenu({
               type="button"
               role="menuitem"
               disabled={item.disabled}
-              aria-label={item.disabled && item.reason ? undefined : item.ariaLabel}
+              aria-label={itemAriaLabel(item)}
               aria-describedby={item.disabled && item.reason ? `${triggerId}-reason-${item.key}` : undefined}
               data-feature={item.dataFeature}
               className={cn("next-menu-item")}
@@ -195,4 +195,12 @@ export function NextMenu({
       </div>
     </>
   );
+}
+
+/** 无障碍名称必须以可见文字（标题加原因）开头；调用方给的主语（如卡片名）接在后面。 */
+function itemAriaLabel(item: { label: ReactNode; ariaLabel?: string; disabled?: boolean; reason?: string }) {
+  if (!item.ariaLabel || !(item.disabled && item.reason)) return item.ariaLabel;
+  const label = typeof item.label === "string" ? item.label : "";
+  const rest = label && item.ariaLabel.startsWith(label) ? item.ariaLabel.slice(label.length).trim() : item.ariaLabel;
+  return `${label} ${item.reason}${rest ? ` ${rest}` : ""}`;
 }

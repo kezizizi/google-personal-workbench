@@ -25,16 +25,18 @@ export function NextDispatchDesk({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [selectedRunId, setSelectedRunId] = useState(runId);
 
-  const { runs, events, error, reload: reloadRuns } = useRuns(selectedRunId);
+  const { runs, events, error, loaded, reload: reloadRuns } = useRuns(selectedRunId);
   const workspaces = groupWorkspaces(projects, runs);
   const requested = workspaces.get(cardId);
   // 地址带了卡片编号：该卡没有运行时要明说，不能回落到别的卡的运行上。
-  const neverDispatched = Boolean(cardId) && !!requested && requested.runs.length === 0;
-  const unknownCard = Boolean(cardId) && !requested;
+  // 运行列表读完且没出错才下结论，否则加载中会先闪一下错误的空状态。
+  const settled = loaded && !error;
+  const neverDispatched = settled && Boolean(cardId) && !!requested && requested.runs.length === 0;
+  const unknownCard = settled && Boolean(cardId) && !requested;
   const archive = showArchive || (!!requested?.archived && requested.runs.length > 0);
   const visible = filterDispatchedWorkspaces(workspaces, archive);
   const requestedInView = requested?.archived === archive;
-  const workspace = neverDispatched || unknownCard
+  const workspace = cardId && !requested?.runs.length
     ? undefined
     : (requestedInView && requested.runs.length > 0 ? requested : undefined) || visible[0];
   const currentRun =
@@ -210,7 +212,9 @@ export function NextDispatchDesk({
           <NextEmpty
             variant="panel"
             aria-label="运行时间线空状态"
-            title={error
+            title={!loaded
+              ? "正在读取派单记录…"
+              : error
                 ? "读取运行记录失败"
                 : neverDispatched
                   ? "这张卡还没有派单"
@@ -221,7 +225,9 @@ export function NextDispatchDesk({
                   : archive
                     ? "没有可查看的已归档运行"
                     : "还没有运行中的派单"}
-            description={error
+            description={!loaded
+              ? ""
+              : error
                 ? error
                 : neverDispatched
                   ? "在行动卡里写好任务并选择助手后派单，运行记录会出现在这里。"
@@ -233,7 +239,7 @@ export function NextDispatchDesk({
                     ? "已归档行动卡的派单记录会保留在这里，方便随时回看。"
                     : "左侧只列出已经派过单的行动卡。从行动卡发起派单后，助手的实时进度与对话时间线会显示在这里。"}
             action={
-              (neverDispatched || (!archive && !mismatchedRun)) &&
+              loaded && !error && (neverDispatched || (!archive && !mismatchedRun)) &&
               (requestedActiveCard ? (
                 <NextButton
                   data-feature="DISPATCH-05.01"
