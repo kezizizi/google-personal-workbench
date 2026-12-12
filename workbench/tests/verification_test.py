@@ -227,6 +227,10 @@ class VerificationApi(unittest.TestCase):
             self.assertEqual(item["verification"]["session_id"], "sess-9")
             self.assertEqual(call("api/inbox?type=candidate")[1]["items"], [])
             self.assertEqual(call("api/overview?refresh=0")[1]["candidate_count"], 1)
+            overview = call("api/overview?refresh=0")[1]
+            counts = {row["type"]: row["count"] for row in overview["inbox_types"]}
+            self.assertEqual(counts["verification"], 1)
+            self.assertEqual(sum(counts.values()), overview["candidate_count"])
 
             # 第二条被退回，卡片不变
             _, second = call("api/projects/upsert", {"action": "update", "actor": "agent", "id": card["id"],

@@ -16,24 +16,23 @@ test("nextGreeting selects time-of-day greeting", () => {
   assert.equal(nextGreeting(21), "晚上好。");
 });
 
-test("pendingSummaryData counts needs_verification cards and candidates", () => {
-  const projects = [
-    { id: "1", name: "A", category: "", status: "needs_verification" },
-    { id: "2", name: "B", category: "", status: "in_progress" },
-    { id: "3", name: "C", category: "", status: "needs_verification" },
+test("pendingSummaryData follows inbox types, not needs_verification cards", () => {
+  const types = [
+    { type: "candidate", label: "候选卡", count: 3 },
+    { type: "verification", label: "待核验", count: 2 },
+    { type: "proposal", label: "未答复提议", count: 1 },
+    { type: "review", label: "派单回顾", count: 0 },
   ];
-  assert.deepEqual(pendingSummaryData(projects, 3), {
-    total: 5,
+  assert.deepEqual(pendingSummaryData(types, 6), {
+    total: 6,
     verificationCount: 2,
     candidateCount: 3,
-    parts: ["2 条待核验", "3 条候选卡"],
+    parts: ["2 条待核验", "3 条候选卡", "1 条未答复提议"],
   });
-  assert.deepEqual(pendingSummaryData([projects[1]], 0), {
-    total: 0,
-    verificationCount: 0,
-    candidateCount: 0,
-    parts: [],
-  });
+  // 总数与侧栏徽标（各类型之和）一致；处理完一条后立即少一条
+  assert.equal(pendingSummaryData(types.map((row) => row.type === "candidate" ? { ...row, count: 2 } : row)).total, 5);
+  assert.deepEqual(pendingSummaryData([], 0), { total: 0, verificationCount: 0, candidateCount: 0, parts: [] });
+  assert.deepEqual(pendingSummaryData(undefined, 4), { total: 4, verificationCount: 0, candidateCount: 0, parts: ["4 条待处理"] });
 });
 
 test("resolveNextCategoryColorId maps v1.1 and legacy category colors", () => {

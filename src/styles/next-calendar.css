@@ -317,6 +317,61 @@
   opacity: 0.4;
 }
 
+/* 待办：胶囊按钮 + 叠在圆圈上的独立点击区（不嵌套按钮） */
+.ncal-todo-wrap {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+
+.ncal-todo-wrap > .ncal-entry {
+  width: 100%;
+}
+
+.ncal-entry-check {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--next-radius-pill);
+  background: none;
+  cursor: pointer;
+}
+
+.ncal-entry-check:hover {
+  background-color: color-mix(in srgb, var(--ncal-c) 18%, transparent);
+}
+
+.ncal-todo-wrap:has(.ncal-entry-check:hover) .ncal-entry-icon {
+  transform: scale(1.15);
+}
+
+.ncal-entry-check:focus-visible {
+  outline: 2.5px solid var(--next-border-focus);
+  outline-offset: 1px;
+}
+
+/* 有具体时间的待办：包裹层定位，按钮填满 */
+.ncal-todo-wrap.is-timed {
+  position: absolute;
+  touch-action: none;
+}
+
+.ncal-todo-wrap.is-timed > .ncal-entry.is-timed {
+  position: relative;
+  height: 100%;
+}
+
+.ncal-todo-wrap.is-draggable {
+  cursor: grab;
+}
+
+.ncal-todo-wrap.is-dragging {
+  opacity: 0.4;
+}
+
 .ncal-entry-icon {
   flex: none;
   width: 16px;
@@ -472,7 +527,8 @@
   overflow-y: auto;
 }
 
-.ncal-allday > .ncal-entry {
+.ncal-allday > .ncal-entry,
+.ncal-allday > .ncal-todo-wrap {
   flex: none;
 }
 
@@ -698,4 +754,66 @@
 
 .ncal-dialog-form .next-field-row-2 {
   align-items: start;
+}
+
+/* 待办截止日期与截止时间并列，窄屏换行 */
+.ncal-due-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 16px;
+}
+
+.ncal-due-row .next-field-input {
+  width: auto;
+  min-width: 10.5rem;
+}
+
+/* 弹窗里的「已完成」：绿色切换按钮，选中后实心绿 + 对勾 + 弹一下，一眼看出状态 */
+.ncal-done-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1.5px solid var(--next-status-done-icon);
+  border-radius: var(--next-radius-pill);
+  background-color: var(--next-bg-surface);
+  color: var(--next-status-done-text);
+  font-family: var(--next-font-sans);
+  font-size: var(--next-text-base);
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background-color var(--next-dur-fast) var(--next-ease-settle),
+    color var(--next-dur-fast) var(--next-ease-settle),
+    transform var(--next-dur-fast) var(--next-ease-settle);
+}
+
+.ncal-done-btn:hover:not(:disabled, .is-done) {
+  background-color: var(--next-status-done-bg);
+}
+
+.ncal-done-btn.is-done {
+  background-color: var(--next-status-done-icon);
+  color: var(--next-text-on-anchor);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--next-status-done-icon) 45%, transparent);
+  animation: ncal-done-pop 260ms var(--next-ease-settle);
+}
+
+.ncal-done-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@keyframes ncal-done-pop {
+  0% { transform: scale(0.92); }
+  60% { transform: scale(1.08); }
+  100% { transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ncal-done-btn.is-done {
+    animation: none;
+  }
 }

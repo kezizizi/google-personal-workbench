@@ -10,6 +10,9 @@ import {
   clearDispatchDraft,
   generateDispatchDraft,
   getDispatchDraft,
+  selectionContext,
+  stepAgentNames,
+  stepRecipientsToApply,
   syncBriefFieldsInPrompt,
   updateDispatchDraft,
   useDispatchDraft,
@@ -124,6 +127,31 @@ export function NextDispatchPanel({
       .catch((error) => setAdapterError(error.message));
   }, []);
 
+  // 初始助手：用户手动改过的草稿 > 行动图步骤指定的助手 > 分类偏好（偏好只在上面都没有时补）。
+  const context = selectionContext(selected);
+  const lastContext = useRef(context);
+  useEffect(() => {
+    if (!agents.length) return; // 助手列表没加载出来时不消耗「选择上下文变化」
+    const contextChanged = lastContext.current !== context;
+    lastContext.current = context;
+    const latest = getDispatchDraft(card.id);
+    const names = stepAgentNames(graph.nodes, selected, agents.map((item) => item.name));
+    const next = stepRecipientsToApply({
+      touched: Boolean(latest.recipientsTouched),
+      auto: Boolean(latest.recipientsAuto),
+      contextChanged,
+      recipients: latest.recipients,
+      stepAgents: latest.channel === "orca" ? names.slice(0, 1) : names,
+    });
+    if (!next) return;
+    updateDispatchDraft(card.id, {
+      recipients: next,
+      recipientsTouched: false,
+      recipientsAuto: true,
+      lead: next.includes(latest.lead) ? latest.lead : "",
+    });
+  }, [card.id, context, graph.nodes, agents]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (recipientsTouched || recipients.length > 0 || !agents.length) return;
     let current = true;
@@ -137,7 +165,7 @@ export function NextDispatchPanel({
           categoryName: categoryName || card.category || "",
           availableAgents: agents.map((item) => item.name),
         });
-        if (matched.length) updateDispatchDraft(card.id, { recipients: matched });
+        if (matched.length) updateDispatchDraft(card.id, { recipients: matched, recipientsAuto: true });
       })
       .catch(() => undefined);
     return () => {
@@ -632,6 +660,7 @@ export function NextDispatchPanel({
                                   recipients: [item.name],
                                   lead: item.name,
                                   recipientsTouched: true,
+                                  recipientsAuto: false,
                                 });
                                 closePicker();
                               }}
@@ -662,6 +691,7 @@ export function NextDispatchPanel({
                                 recipients: nextRecipients,
                                 lead: nextLead,
                                 recipientsTouched: true,
+                                recipientsAuto: false,
                               });
                             }}
                           />

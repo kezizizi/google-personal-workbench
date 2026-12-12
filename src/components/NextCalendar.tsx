@@ -13,7 +13,7 @@ import type { CalendarPageProps } from "@/lib/pageRegistry";
 import { registerNextPage } from "@/lib/pageSwitch";
 import { cn } from "@/lib/utils";
 import { NextCalendarEntryDialog } from "./NextCalendarEntryDialog";
-import { NextEntry, NextMonthGrid, NextTimeGrid } from "./NextCalendarGrid";
+import { NextEntry, NextMonthGrid, NextTimeGrid, TodoToggleContext } from "./NextCalendarGrid";
 import { NextCategoryDialog } from "./NextBoardDialogs";
 import { NextButton, NextCheckbox, NextDisclosure, NextEmpty, NextPopover, NextSegmented } from "./next-ui";
 
@@ -23,6 +23,7 @@ const VIEWS: { value: CalendarView; label: string; name: string; step: string }[
   { value: "month", label: "月", name: "月视图", step: "月" },
 ];
 const MINI_WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
+const SHOW_DONE_KEY = "workbench.calendar.undatedShowDone";
 const NARROW = "(max-width: 1023px)";
 
 function useNarrow() {
@@ -101,6 +102,9 @@ export function NextCalendarPage({ categories, cards, zone, revision, creating, 
       return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : [];
     } catch { return []; }
   });
+  const [showDone, setShowDone] = useState(() => {
+    try { return localStorage.getItem(SHOW_DONE_KEY) === "1"; } catch { return false; }
+  });
   const timeline = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const todayHeader = useRef<HTMLDivElement>(null);
@@ -113,6 +117,8 @@ export function NextCalendarPage({ categories, cards, zone, revision, creating, 
     entries: allEntries || [], occurrences: overdueOccurrences, today, hidden, known,
     dayOf: entry => scheduleDateTime(entry.due_at, zone).slice(0, 10),
   });
+  const openUndated = undated.filter(entry => entry.status !== "done");
+  const shownUndated = showDone ? undated : openUndated;
   const calendars = [{ id: "", name: "未分类" }, ...categories];
   const hiddenTotal = hiddenCount(hidden, known);
   const dateLabel = (day: string, withYear = true) =>
@@ -249,6 +255,23 @@ export function NextCalendarPage({ categories, cards, zone, revision, creating, 
     setReload(value => value + 1);
   }
 
+  /** 圆圈：普通待办切换完成状态；重复待办按「完成本次」语义只改这一次发生。 */
+  async function toggleTodo(entry: CalendarEntry) {
+    setHint("");
+    const done = entry.status === "done";
+    try {
+      await api.writeCalendarEntry(entry.occurrence_id && entry.occurrence_date
+        ? { op: "update", id: entry.id, expected_revision: entry.revision,
+          fields: { occurrence_completion: { date: entry.occurrence_date, done: !done } } }
+        : { op: "update", id: entry.id, expected_revision: entry.revision, fields: { status: done ? "open" : "done" } });
+      setError("");
+    } catch (reason) {
+      setError(reason instanceof ApiError && (reason.status === 409 || reason.status === 404)
+        ? "日程已在别处修改或删除，已刷新。" : reason instanceof Error ? reason.message : String(reason));
+    }
+    setReload(value => value + 1);
+  }
+
   const open = (entry: CalendarEntry) => {
     setHint("");
     if (entry.occurrence_id) { void openSeries(entry.id, entry); return; }
@@ -271,15 +294,21 @@ export function NextCalendarPage({ categories, cards, zone, revision, creating, 
       </NextDisclosure>
     </section>}
     {!!undated.length && <section aria-label="无截止日期的待办" data-feature="CAL-05.01">
-      <NextDisclosure title="无截止日期的待办" summary={<span className="ncal-count" aria-label={`${undated.length} 条`}>{undated.length}</span>} open={initiallyOpen}>
+      <NextDisclosure title="无截止日期的待办" summary={<span className="ncal-count" aria-label={`${openUndated.length} 条未完成`}>{openUndated.length}</span>} open={initiallyOpen}>
+        <NextCheckbox label="显示已完成" checked={showDone} onCheckedChange={checked => {
+          setShowDone(checked);
+          try { localStorage.setItem(SHOW_DONE_KEY, checked ? "1" : "0"); } catch { /* 记不住也不影响使用 */ }
+        }} />
         <div className="ncal-todo-list">
-          {undated.map(entry => <NextEntry key={entry.id} entry={entry} colors={colors} open={open} />)}
+          {shownUndated.map(entry => <NextEntry key={entry.id} entry={entry} colors={colors} open={open} />)}
+          {!shownUndated.length && <p className="ncal-hint">没有未完成的待办。</p>}
         </div>
       </NextDisclosure>
     </section>}
   </>;
 
-  return <section className="ui-calendar-next" aria-label={`日历${current.name}`}>
+  return <TodoToggleContext.Provider value={toggleTodo}>
+  <section className="ui-calendar-next" aria-label={`日历${current.name}`}>
     <div className="ncal-bar">
       <div className="ncal-bar-start">
         <h2 className="ncal-title">{title}</h2>
@@ -340,7 +369,8 @@ export function NextCalendarPage({ categories, cards, zone, revision, creating, 
       day={days.includes(today) ? today : anchor} categories={categories} cards={cards} zone={zone} openCard={openCard} close={close}
       changed={() => { setReload(value => value + 1); close(); }}
       linked={() => setReload(value => value + 1)} />}
-  </section>;
+  </section>
+  </TodoToggleContext.Provider>;
 }
 
 registerNextPage("calendar", NextCalendarPage);

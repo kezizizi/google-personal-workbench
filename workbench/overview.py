@@ -42,6 +42,7 @@ def build_overview():
                 and source.get("local") and source.get("kind") and source.get("item_id")):
             bound_map[(source["kind"], source["item_id"])] = card["id"]
 
+    inbox_types = inbox.type_counts(store)
     preferences = onboarding_settings()
     for kind, items in (("event", events), ("task", tasks_data.get("items", []))):
         for item in items:
@@ -66,7 +67,8 @@ def build_overview():
         "updated_at": workbench_now().strftime("%Y-%m-%d %H:%M:%S"),
         "projects_updated_at": projects_updated_at,
         "categories": categories,
-        "candidate_count": inbox.pending_count(store),
+        "candidate_count": sum(row["count"] for row in inbox_types),
+        "inbox_types": inbox_types,
         "projects": projects,
         "assistant_agents": assistant_agents,
         "calendar_events": events,

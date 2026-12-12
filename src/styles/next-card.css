@@ -472,6 +472,25 @@
 }
 
 .next-side-panel-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 宽屏右栏吸顶并限高：内容再长也不超出可视区，在自己里面滚动（底部给固定操作栏留位） */
+@media (min-width: 960px) {
+  .next-card-side-col {
+    position: sticky;
+    top: 12px;
+    align-self: start;
+    max-height: calc(100dvh - 12px - 88px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+}
+
+.next-side-panel-card {
   background-color: var(--next-bg-surface);
   border: 1px solid var(--next-border-panel);
   border-radius: var(--next-radius-lg);

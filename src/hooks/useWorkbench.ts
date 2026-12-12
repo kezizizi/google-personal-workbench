@@ -10,7 +10,8 @@ export function useWorkbench() {
   const [calendarRevision, setCalendarRevision] = useState(0);
   const [dispatchRevision, setDispatchRevision] = useState(0);
   const revision = useRef(0);
-  const refresh = useCallback(async () => {
+  /** quiet：导航触发的刷新，失败时不弹全局错误条。 */
+  const refresh = useCallback(async (options?: { quiet?: boolean }) => {
     const id = ++revision.current;
     const entries = await Promise.allSettled([
       api.overview(), api.setup(),
@@ -18,7 +19,7 @@ export function useWorkbench() {
     if (revision.current !== id) return;
     const [board, preferences] = entries;
     if (board.status === "fulfilled") { setOverview(board.value); setError(""); }
-    else setError(board.reason.message);
+    else if (!options?.quiet) setError(board.reason.message);
     if (preferences.status === "fulfilled") setSetup(preferences.value);
   }, []);
   // 派单相关的界面（历史、动态）靠 dispatchRevision 重新读取；运行本身由派单页的 useRuns 订阅。

@@ -193,7 +193,7 @@ export function NextBoardPage({
   const isPinsHot = canDropToPins && activeDrag?.overPins;
 
   const greeting = nextGreeting(new Date().getHours());
-  const pending = pendingSummaryData(overview.projects, overview.candidate_count);
+  const pending = pendingSummaryData(overview.inbox_types, overview.candidate_count);
 
   const dragCardProps = (kind: SectionKind, ids: string[], card: Project, index: number) => ({
     "data-drop-card": `${kind}:${index}`,
