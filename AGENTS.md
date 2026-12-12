@@ -23,7 +23,7 @@ Any UI/frontend work follows `docs/ux/WORKFLOW.md`: feature conservation gate, p
 
 ### Issue tracker
 
-GitHub issues on kezizizi/google-personal-workbench (via `gh`). See `docs/agents/issue-tracker.md`.
+GitHub issues on kezizizi/personal-workbench (via `gh`). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

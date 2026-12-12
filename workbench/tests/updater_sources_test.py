@@ -27,7 +27,7 @@ def app_root(tmp: Path) -> Path:
 
 
 def check_defaults(tmp: Path) -> None:
-    base = "https://github.com/kezizizi/google-personal-workbench/releases/latest/download/"
+    base = "https://github.com/kezizizi/personal-workbench/releases/latest/download/"
     executable = tmp / "app/workbench.exe"
     with patch.dict(os.environ, {"WORKBENCH_UPDATE_URL": "", "WORKBENCH_UPDATE_MIRROR": "0"}):
         assert updater.feed_urls(tmp) == (base + "version-source.json",)
