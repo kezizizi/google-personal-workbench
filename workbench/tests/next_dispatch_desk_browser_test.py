@@ -175,6 +175,20 @@ def run_suite():
             expect(desk_root.get_by_role("region", name="Codex 运行时间线")).to_have_count(0)
             expect(desk_root.get_by_role("region", name="Claude 运行时间线")).to_have_count(0)
 
+            # #147: a card that was never dispatched must not fall back to another card's run
+            page.goto(f"{base}/#/dispatch/CARD-ND-UNTOUCHED", wait_until="networkidle")
+            expect(desk_root.get_by_role("heading", name="这张卡还没有派单")).to_be_visible()
+            expect(desk_root.get_by_role("region", name="Claude 运行时间线")).to_have_count(0)
+            expect(desk_root.get_by_role("region", name="Codex 运行时间线")).to_have_count(0)
+            expect(desk_root.get_by_role("button", name="发送")).to_have_count(0)
+            go_untouched = desk_root.locator('[data-feature="DISPATCH-05.01"]', has_text="去行动卡派单")
+            expect(go_untouched).to_be_visible()
+            go_untouched.click()
+            expect(page).to_have_url(f"{base}/#/card/CARD-ND-UNTOUCHED?dispatch")
+            page.goto(f"{base}/#/dispatch/CARD-ND-MISSING", wait_until="networkidle")
+            expect(desk_root.get_by_role("heading", name="没有找到这张行动卡")).to_be_visible()
+            expect(desk_root.get_by_role("region", name="Claude 运行时间线")).to_have_count(0)
+
             # Check archived view: "打开行动卡" exists and navigates to card
             page.goto(f"{base}/#/dispatch/CARD-ND-ARCHIVED/{archived_run['id']}", wait_until="networkidle")
             expect(sidebar).to_contain_text("已归档派单卡")

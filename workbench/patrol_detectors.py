@@ -239,6 +239,7 @@ def detect_internal_token_leak(snapshot: Dict[str, Any]) -> List[Dict[str, Any]]
     if not text:
         return []
     findings: List[Dict[str, Any]] = []
+    detail_texts = [t for t in snapshot.get("detail_texts") or [] if t]
     rules = [
         ("uuid", UUID_RE, "可见文本包含 UUID"),
         ("hex", HEX_RE, "可见文本包含长十六进制串"),
@@ -250,6 +251,8 @@ def detect_internal_token_leak(snapshot: Dict[str, Any]) -> List[Dict[str, Any]]
         matches = []
         for m in pattern.finditer(text):
             val = m.group(0)
+            if kind == "local_path" and any(val in chunk for chunk in detail_texts):
+                continue  # the user's own path inside an opened 「详情」 is expected, not a leak
             if val not in matches:
                 matches.append(val)
         if matches:

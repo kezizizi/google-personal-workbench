@@ -1,5 +1,5 @@
-import type { ActivityEntry } from "./apiTypes";
-import { cardStates } from "./model";
+import type { ActivityEntry } from "./apiTypes.ts";
+import { cardStates } from "./model.ts";
 
 const fieldNames: Record<string, string> = {
   name: "标题", category: "分类", status: "状态", background: "背景", goal: "目标", completion_criteria: "完成标准",
@@ -7,7 +7,9 @@ const fieldNames: Record<string, string> = {
 };
 const sourceNames: Record<string, string> = {
   inbox: "收件箱", "projects/upsert": "行动卡页面", assistant: "内置助手", api: "接口", ui: "界面", mcp: "助手回写", tools: "助手工具", "category-delete": "删除分类",
+  palette: "命令面板", fixture: "示例数据", system: "工作台", wechat: "微信采集", capture: "微信采集", dispatch: "派单", calendar: "日历",
 };
+const FALLBACK = "系统记录";
 const stepFieldNames: Record<string, string> = { text: "内容", status: "状态", blocker: "卡点", owner: "负责人" };
 
 export type ActivityView = { who: string; what: string; reason?: string; source: string };
@@ -74,22 +76,37 @@ function what(entry: ActivityEntry): Pick<ActivityView, "what" | "reason"> {
     const verb = ({ confirmed: "确认了候选卡", ignored: "忽略了候选卡", restored: "恢复了候选卡" } as Record<string, string>)[action];
     return { what: verb || "处理了候选卡" };
   }
-  return { what: `${action} ${entity}` };
+  if (entity === "proposal") {
+    const verb = ({ proposed: "提交了提案", applied: "采纳了提案", dismissed: "忽略了提案" } as Record<string, string>)[action];
+    if (verb) return { what: `${verb}${entry.summary ? `：${entry.summary}` : ""}` };
+  }
+  if (entity === "dispatch" && action === "dispatched") return { what: "发起了派单" };
+  if (entity === "category") {
+    const verb = ({ created: "新建了分类", updated: "修改了分类", deleted: "删除了分类" } as Record<string, string>)[action];
+    if (verb) return { what: verb };
+  }
+  return { what: FALLBACK };
+}
+
+/** 来源代号一律给中文短语；没登记的英文代号退回「系统记录」，不把内部词露给用户。 */
+function sourceName(via: string) {
+  if (!via) return "界面";
+  return sourceNames[via] || (/^[ -~]+$/.test(via) ? FALLBACK : via);
 }
 
 function source(entry: ActivityEntry) {
   const { kind, name, dispatch_id, source: via } = entry.actor;
   const parts: string[] = [];
   if (kind === "candidate" || entry.candidate_id) {
-    parts.push(`候选卡「${name || entry.candidate_id}」${entry.candidate_source ? `（${entry.candidate_source}）` : ""}`);
+    parts.push(`候选卡「${name || entry.candidate_id}」${entry.candidate_source ? `（${sourceName(entry.candidate_source)}）` : ""}`);
   }
   if (kind === "assistant") {
     if (dispatch_id) parts.push(`派单 ${dispatch_id}`);
     if (entry.session_id) parts.push(`来源会话 ${entry.session_id}`);
     if (entry.confirmed_by === "user") parts.push("经你在收件箱确认");
-    else if (!parts.length) parts.push(sourceNames[via] || via);
+    else if (!parts.length) parts.push(sourceName(via));
   } else if (!parts.length) {
-    parts.push(sourceNames[via] || via || "界面");
+    parts.push(sourceName(via));
   }
   if (entry.entity === "verification" && entry.action === "returned") {
     if (entry.agent) parts.push(`退回给 ${entry.agent}`);

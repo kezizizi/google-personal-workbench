@@ -244,6 +244,8 @@ def check_wizard(browser, base, shots):
     expect(wizard).to_have_class(re.compile("next-modal-dialog"))
     steps = wizard.get_by_role("list", name="配置步骤")
     expect(steps.locator("[aria-current=step]")).to_have_text("欢迎")
+    # #147：向导打开时焦点在主按钮「开始配置」，而不是右上角的关闭按钮
+    expect(wizard.get_by_role("button", name="开始配置")).to_be_focused()
     if shots:
         page.screenshot(path=shots / "wizard-desktop.png")
     wizard.get_by_role("button", name="开始配置").click()

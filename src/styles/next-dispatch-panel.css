@@ -520,3 +520,8 @@
   font-size: var(--next-text-xs);
   font-weight: 700;
 }
+
+.next-dp-skill-option[aria-selected="true"] .next-muted-xs,
+.next-dp-skill-option:hover .next-muted-xs {
+  color: var(--next-text-secondary);
+}

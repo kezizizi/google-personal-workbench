@@ -61,6 +61,8 @@ DOM_COLLECTOR_JS = r"""
     if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0) {
       return false;
     }
+    // Content inside a closed <details> keeps a box (content-visibility: hidden) but is not on screen.
+    if (typeof el.checkVisibility === "function" && !el.checkVisibility({ contentVisibilityAuto: true })) return false;
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
   };
@@ -167,6 +169,15 @@ DOM_COLLECTOR_JS = r"""
     });
   });
 
+  // Text inside an opened 「详情」 disclosure: the user's own paths are allowed to show there (see patrol_detectors).
+  const detail_texts = [];
+  document.querySelectorAll("details").forEach((el) => {
+    const summary = el.querySelector(":scope > summary");
+    if (!summary || !norm(summary.innerText).startsWith("详情")) return;
+    const body = Array.from(el.children).filter((c) => c !== summary).map((c) => norm(c.innerText)).join(" ");
+    if (norm(body)) detail_texts.push(norm(body));
+  });
+
   const data_features = Array.from(document.querySelectorAll("[data-feature]"))
     .map((el) => el.getAttribute("data-feature"))
     .filter(Boolean);
@@ -181,6 +192,7 @@ DOM_COLLECTOR_JS = r"""
     textareas,
     disabled_controls,
     native_selects,
+    detail_texts,
     supports_base_select,
     horizontal_overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
     data_features: Array.from(new Set(data_features)).sort(),
@@ -305,43 +317,48 @@ def _action_locator(page: Any, act: Dict[str, Any]) -> Any:
     return loc
 
 
+def _perform_action(page: Any, act: Dict[str, Any], timeout: int = 5000) -> None:
+    kind = act.get("type")
+    if kind == "click":
+        _action_locator(page, act).click(timeout=timeout)
+    elif kind == "check":
+        _action_locator(page, act).check(timeout=timeout)
+    elif kind == "fill":
+        _action_locator(page, act).fill(str(act.get("value", "")), timeout=timeout)
+    elif kind == "type":
+        loc = _action_locator(page, act)
+        loc.click(timeout=timeout)
+        loc.press_sequentially(str(act.get("text", "")), delay=25)
+    elif kind == "press":
+        page.keyboard.press(act["key"])
+    elif kind == "select_index":
+        page.locator(act["selector"]).first.select_option(index=int(act.get("index", 1)), timeout=timeout)
+    elif kind == "select_value":
+        _action_locator(page, act).select_option(value=str(act.get("value", "")), timeout=timeout)
+    elif kind == "select_label":
+        _action_locator(page, act).select_option(label=str(act.get("label", "")), timeout=timeout)
+    elif kind == "wait":
+        page.wait_for_timeout(int(act.get("ms", 200)))
+    elif kind == "expect_text":
+        # Fails loudly when a state silently landed somewhere else (wrong tab, stub URL typo, ...).
+        page.get_by_text(str(act["text"]), exact=bool(act.get("exact", False))).first.wait_for(
+            state="visible", timeout=int(act.get("timeout", timeout)))
+    else:
+        raise ValueError(f"未知的状态动作类型：{kind}")
+
+
 def _perform_actions(page: Any, actions: List[Dict[str, Any]]) -> None:
     for act in actions:
-        kind = act.get("type")
         if act.get("optional"):
             # Optional steps only apply to some viewports (e.g. a section that is collapsed on mobile).
+            # They go through the normal dispatch (any action type); only a failure to perform them is swallowed.
             try:
-                _action_locator(page, act).click(timeout=1500)
-                page.wait_for_timeout(150)
+                _perform_action(page, act, timeout=1500)
             except Exception:
                 pass
+            page.wait_for_timeout(150)
             continue
-        if kind == "click":
-            _action_locator(page, act).click(timeout=5000)
-        elif kind == "check":
-            _action_locator(page, act).check(timeout=5000)
-        elif kind == "fill":
-            _action_locator(page, act).fill(str(act.get("value", "")), timeout=5000)
-        elif kind == "type":
-            loc = _action_locator(page, act)
-            loc.click(timeout=5000)
-            loc.press_sequentially(str(act.get("text", "")), delay=25)
-        elif kind == "press":
-            page.keyboard.press(act["key"])
-        elif kind == "select_index":
-            page.locator(act["selector"]).first.select_option(index=int(act.get("index", 1)))
-        elif kind == "select_value":
-            _action_locator(page, act).select_option(value=str(act.get("value", "")))
-        elif kind == "select_label":
-            _action_locator(page, act).select_option(label=str(act.get("label", "")))
-        elif kind == "wait":
-            page.wait_for_timeout(int(act.get("ms", 200)))
-        elif kind == "expect_text":
-            # Fails loudly when a state silently landed somewhere else (wrong tab, stub URL typo, ...).
-            page.get_by_text(str(act["text"]), exact=bool(act.get("exact", False))).first.wait_for(
-                state="visible", timeout=int(act.get("timeout", 5000)))
-        else:
-            raise ValueError(f"未知的状态动作类型：{kind}")
+        _perform_action(page, act)
         page.wait_for_timeout(150)
 
 
@@ -390,6 +407,7 @@ def _run_axe(page: Any) -> Dict[str, Any]:
             "description": v.get("description"),
             "help": v.get("help"),
             "nodes_count": len(v.get("nodes", [])),
+            "targets": [" ".join(map(str, n.get("target", []))) for n in v.get("nodes", [])[:5]],
         })
     return {
         "passes_count": len(result.get("passes", [])),
@@ -500,6 +518,7 @@ def _unreachable_result(vp_name: str, vp_size: Dict[str, int], state_id: str, er
         "axe_violations_count": 0,
         "axe_violations": [],
         "findings": [],
+        "unreachable": True,
         "error": error,
     }
 
@@ -540,6 +559,7 @@ def _write_reports(out_dir: Path, base_url: str, states_results: List[Dict[str, 
         "total_findings": total_findings,
         "total_axe_violations": total_axe,
         "unreachable_states": unreachable,
+        "unreachable_state_ids": sorted({u["state_id"] for u in unreachable}),
         "collected_data_features": sorted(all_features),
         "by_detector": dict(by_detector),
         "states": states_results,
@@ -589,11 +609,12 @@ def _write_reports(out_dir: Path, base_url: str, states_results: List[Dict[str, 
         for item in items:
             d = item["viewports"]["desktop"]
             m = item["viewports"]["mobile"]
-            lines.append(
-                f"- `{item['id']}` {item['title']}（`{item['route']}`）"
-                f" · 桌面检测 {len(d['findings'])} / axe {d['axe_violations_count']}（[{d['screenshot']}]({d['screenshot']})）"
-                f" · 手机检测 {len(m['findings'])} / axe {m['axe_violations_count']}（[{m['screenshot']}]({m['screenshot']})）"
-            )
+            def _cell(label: str, vp: Dict[str, Any]) -> str:
+                # A state that could not be reached has no findings to count: never print it as "0 / 0".
+                counts = "未能到达" if vp.get("unreachable") else f"检测 {len(vp['findings'])} / axe {vp['axe_violations_count']}"
+                return f"{label}{counts}（[{vp['screenshot']}]({vp['screenshot']})）"
+
+            lines.append(f"- `{item['id']}` {item['title']}（`{item['route']}`） · {_cell('桌面', d)} · {_cell('手机', m)}")
         lines.append("")
 
     (out_dir / "report.md").write_text("\n".join(lines), encoding="utf-8")
@@ -620,13 +641,20 @@ def run_patrol(
     if page_filter:
         wanted = {p.strip().lower() for p in page_filter.split(",") if p.strip()}
         states = [s for s in states if s.get("page", "").lower() in wanted]
+    wanted_ids = {i.strip().upper() for i in (state_ids or "").split(",") if i.strip()}
     if versions != "next":
+        skipped_next_only = [s["id"] for s in states if s.get("next_only")]
         states = [s for s in states if not s.get("next_only")]
-    if state_ids:
-        wanted_ids = {i.strip().upper() for i in state_ids.split(",") if i.strip()}
+        named = sorted(i for i in skipped_next_only if i.upper() in wanted_ids)
+        if named:
+            message = f"状态 {'、'.join(named)} 只在新版跑，当前 --versions {versions} 已跳过；加 --versions next 才会执行。"
+            print(message, file=sys.stderr)
+            if len(named) == len(wanted_ids) and not any(s["id"].upper() in wanted_ids for s in states):
+                raise ValueError(message)
+    if wanted_ids:
         states = [s for s in states if s["id"].upper() in wanted_ids]
     if not states:
-        raise ValueError(f"没有匹配的状态可执行（page={page_filter}）")
+        raise ValueError(f"没有匹配的状态可执行（page={page_filter}，ids={state_ids}）")
 
     fixture_proc: Optional[subprocess.Popen[bytes]] = None
     fixture_dir: Optional[Path] = None

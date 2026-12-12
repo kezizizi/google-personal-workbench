@@ -155,7 +155,7 @@
   font-size: var(--next-text-xs, 0.8125rem);
   line-height: var(--next-leading-xs, 1.45);
   font-weight: 400;
-  color: var(--next-text-muted, rgb(var(--c-ink-muted)));
+  color: var(--next-text-secondary, rgb(var(--c-ink-muted)));
 }
 
 .next-dispatch-archive-action {

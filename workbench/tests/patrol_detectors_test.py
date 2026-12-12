@@ -77,6 +77,13 @@ class PatrolDetectorTests(unittest.TestCase):
         ok_html = "<main><p>整理季度产品路线图 · 进行中 · 今天 09:30</p></main>"
         self.assertEqual(det.detect_internal_token_leak(det.snapshot_from_html(ok_html)), [])
 
+    def test_internal_token_leak_allows_path_inside_details(self):
+        path = "C:/Users/example/notes.md".replace("/", chr(92))
+        snapshot = {"visible_text": f"详情 归档文件：{path}", "detail_texts": [f"归档文件：{path}"]}
+        self.assertEqual(det.detect_internal_token_leak(snapshot), [])
+        outside = {"visible_text": f"路径 {path}", "detail_texts": ["别的内容"]}
+        self.assertEqual([f["detail"].split(":")[0] for f in det.detect_internal_token_leak(outside)], ["local_path"])
+
     def test_zero_count_chip_and_empty_section(self):
         bad_html = """
         <main>
@@ -174,6 +181,42 @@ class PatrolDetectorTests(unittest.TestCase):
             self.assertIn(page_id, script)
         with self.assertRaises(ValueError):
             patrol.page_versions_init_script("bogus")
+
+
+class PatrolRunnerTests(unittest.TestCase):
+    def test_optional_step_uses_normal_dispatch_and_swallows_only_failures(self):
+        calls = []
+
+        class FakePage:
+            def wait_for_timeout(self, ms):
+                pass
+
+            def get_by_role(self, role, name="", exact=False):
+                page = self
+
+                class Loc:
+                    def fill(self, value, timeout=0):
+                        calls.append(("fill", value, timeout))
+                        raise RuntimeError("control is not on this viewport")
+                return Loc()
+
+        patrol._perform_actions(FakePage(), [{"type": "fill", "role": "textbox", "name": "x", "value": "v", "optional": True}])
+        self.assertEqual(calls, [("fill", "v", 1500)])  # fill was really attempted, then the failure was swallowed
+
+    def test_unreachable_result_is_flagged_not_counted_as_clean(self):
+        row = patrol._unreachable_result("desktop", {"width": 1, "height": 1}, "X-01", "boom")
+        self.assertTrue(row["unreachable"])
+        self.assertEqual(row["error"], "boom")
+
+    def test_next_only_state_named_by_ids_without_next_is_reported(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            states = Path(tmp) / "states.json"
+            states.write_text(json.dumps({"states": [{"id": "CARD-07", "page": "card", "title": "t", "next_only": True}]}), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                patrol.run_patrol(base_url="http://127.0.0.1:19099", states_file=states, out_dir=Path(tmp) / "out", state_ids="CARD-07")
+            self.assertIn("--versions next", str(ctx.exception))
 
 
 if __name__ == "__main__":

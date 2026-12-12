@@ -136,6 +136,9 @@ def run_suite():
             page.goto(f"{base}/#/settings/messages", wait_until="networkidle")
             schedule = page.get_by_label("采集调度方式")
             expect(schedule).to_be_disabled()
+            described_by = schedule.get_attribute("aria-describedby")  # #147：禁用原因用 aria-describedby 关联
+            assert described_by, "disabled schedule select has no aria-describedby"
+            expect(page.locator(f'[id="{described_by}"]')).to_contain_text("先打开上面的")
             expect(page.get_by_text("先打开上面的「启用微信采集」")).to_be_visible()
             page.get_by_role("switch", name="启用微信采集").click()
             expect(schedule).to_be_enabled()

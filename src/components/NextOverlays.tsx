@@ -121,13 +121,15 @@ export function NextCommandPalette({ view, cardId, routeTab, refresh }: { view: 
   }
 
   const reason = "message-send-reason";
+  const clearReason = "chat-clear-reason";
   return <div className="nov-stack">
     <div className="nov-row">
       <InboxTag tone={model ? "success" : "muted"}>{model || "模型未配置"}</InboxTag>
       <div className="nov-row nov-push">
         {shortcuts.identity && <NextButton data-feature="SHELL-04.04" size="sm" disabled={action.busy}
           onClick={() => send("请帮我起草身份档案。只写简短具体的身份。请先问我缺少的称呼、角色或单位，也可以请我贴上本人发过的消息供参考。")}>起草身份档案</NextButton>}
-        <NextButton data-feature="SHELL-04.03" size="sm" variant="ghost" disabled={action.busy || !turns.length} onClick={() => void action.run(async () => {
+        {!turns.length && <NextDisabledReason id={clearReason}>还没有对话</NextDisabledReason>}
+        <NextButton data-feature="SHELL-04.03" size="sm" variant="ghost" disabled={action.busy || !turns.length} aria-describedby={!turns.length ? clearReason : undefined} onClick={() => void action.run(async () => {
           await api.clearChat(); setTurns([]); setFallback("");
         })}>清空对话</NextButton>
       </div>
@@ -165,7 +167,7 @@ export function NextCommandPalette({ view, cardId, routeTab, refresh }: { view: 
         onKeyDown={event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); send(); } }} />
       <div className="nov-row nov-end">
         {!message.trim() && <NextDisabledReason id={reason}>请先输入消息</NextDisabledReason>}
-        <NextButton type="submit" variant="primary" disabled={action.busy || !message.trim()}><Send className="size-4" aria-hidden="true" />发送</NextButton>
+        <NextButton type="submit" variant="primary" disabled={action.busy || !message.trim()} aria-describedby={!message.trim() ? reason : undefined}><Send className="size-4" aria-hidden="true" />发送</NextButton>
       </div>
     </form>
   </div>;

@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { cloneElement, isValidElement, useId, type ReactElement, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { NextButton, NextDisabledReason, NextNotice, type NextButtonProps } from "./next-ui";
 
@@ -14,13 +14,15 @@ export function ReasonButton({ reason, disabled, children, ...props }: NextButto
   </span>;
 }
 
-/** 带标签的表单行。hint 是常驻的辅助说明。 */
+/** 带标签的表单行。hint 是常驻的辅助说明；单个控件会自动用 aria-describedby 关联它（读屏能读到禁用原因）。 */
 export function SettingsField({ label, hint, children, className }: { label: string; hint?: ReactNode; children: ReactNode; className?: string }) {
   const hintId = useId();
   return <div className={cn("next-settings-field", className)}>
     <label className="next-settings-label">
       <span>{label}</span>
-      {children}
+      {hint && isValidElement(children) && !(children.props as { "aria-describedby"?: string })["aria-describedby"]
+        ? cloneElement(children as ReactElement<{ "aria-describedby"?: string }>, { "aria-describedby": hintId })
+        : children}
     </label>
     {hint && <p id={hintId} className="next-settings-hint">{hint}</p>}
   </div>;

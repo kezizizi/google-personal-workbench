@@ -100,6 +100,14 @@ def run_suite():
             expect(shell_next).to_have_attribute("aria-checked", "true")
             expect(page.locator(".ui-shell-next")).to_have_count(1)
 
+            # #147：可访问名称以可见文字开头（语音控制说出可见文字能点中）
+            inbox_link = page.get_by_role("navigation", name="工作台区域").get_by_role("link", name="收件箱")
+            visible_text = " ".join(inbox_link.inner_text().split())
+            assert inbox_link.get_attribute("aria-label").startswith(visible_text.split(" ")[0]), visible_text
+            assert visible_text in inbox_link.get_attribute("aria-label"), (visible_text, inbox_link.get_attribute("aria-label"))
+            palette_button = page.locator('[data-feature="SHELL-04.01"]').first
+            assert palette_button.get_attribute("aria-label") == "命令面板 Ctrl+K"
+
             # Verify fonts loaded (Smiley Sans 400 & Noto Sans SC 400/700)
             fonts_info = page.evaluate("""async () => {
                 await document.fonts.ready;
@@ -231,7 +239,7 @@ def run_suite():
             expect(palette_btn.locator(".next-header-label")).to_be_hidden()
             expect(brief_btn).to_have_attribute("aria-label", "每日简报")
             expect(brief_btn).to_have_attribute("title", "每日简报")
-            expect(palette_btn).to_have_attribute("aria-label", "命令面板")
+            expect(palette_btn).to_have_attribute("aria-label", "命令面板 Ctrl+K")
             assert palette_btn.get_attribute("title"), "Command palette button must have title on mobile"
             _assert_no_overflow(page, "next-board-mobile")
 

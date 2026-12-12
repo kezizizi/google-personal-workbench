@@ -119,6 +119,12 @@ def run_suite():
             card_root = page.locator(".ui-card-next").first
             expect(card_root).to_be_visible()
 
+            # #147：页面有 sr-only 的 h1，值同卡片标题；行动图与工具栏地标不同名
+            expect(card_root.get_by_role("heading", level=1)).to_have_count(1)
+            expect(card_root.get_by_role("heading", level=1)).to_have_text(title_input_value := card_root.get_by_role("textbox", name="行动卡标题").input_value())
+            assert title_input_value
+            expect(card_root.get_by_role("region", name="行动图", exact=True)).to_have_count(1)
+
             # Verify butter-cream canvas background on shell
             shell_bg = page.locator(".ui-shell-next").evaluate("el => getComputedStyle(el).backgroundColor")
             assert shell_bg == "rgb(250, 244, 229)", f"Expected butter-cream #faf4e5, got {shell_bg}"

@@ -175,7 +175,8 @@ export function NextMenu({
               type="button"
               role="menuitem"
               disabled={item.disabled}
-              aria-label={item.ariaLabel}
+              aria-label={item.disabled && item.reason ? undefined : item.ariaLabel}
+              aria-describedby={item.disabled && item.reason ? `${triggerId}-reason-${item.key}` : undefined}
               data-feature={item.dataFeature}
               className={cn("next-menu-item")}
               onClick={() => {
@@ -186,7 +187,7 @@ export function NextMenu({
               {item.icon}
               <span className="next-menu-item-text">
                 <span>{item.label}</span>
-                {item.disabled && item.reason && <span className="next-menu-reason">{item.reason}</span>}
+                {item.disabled && item.reason && <span id={`${triggerId}-reason-${item.key}`} className="next-menu-reason">{item.reason}</span>}
               </span>
             </button>
           ))}

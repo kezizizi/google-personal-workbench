@@ -562,6 +562,7 @@ function NextCardWorkspace({
         <div className="next-card-main-col">
           {/* 标题与目标面板 */}
           <section className="next-card-hero-panel" aria-label="行动卡标题与目标" data-feature="CARD-01.01">
+            <h1 className="sr-only">{values.name || "未命名行动卡"}</h1>
             <div className="next-hero-meta-row">
               <div className="next-hero-meta-left">
                 <label htmlFor={statusSelectId} className="sr-only">
@@ -685,7 +686,7 @@ function NextCardWorkspace({
               <>
                 <div className="next-graph-header-bar">{tabsBar}</div>
                 <h2 id="next-graph-sec-title" className="sr-only">
-                  派单工作区
+                  派单
                 </h2>
                 <div id="next-panel-dispatch" role="tabpanel" aria-labelledby="next-tab-dispatch" className="next-dispatch-tab-panel">
                   <NextDispatchPanel
@@ -972,6 +973,7 @@ function NextCardWorkspace({
                   <NextButton
                     variant="ghost" size="sm"
                     disabled={!values.workspace_dir.trim()}
+                    aria-describedby={!values.workspace_dir.trim() ? openDirReasonId : undefined}
                     onClick={() => {
                       navigator.clipboard?.writeText(values.workspace_dir.trim()).catch(() => {});
                       setCopiedDir(true);
@@ -1028,7 +1030,7 @@ function NextCardWorkspace({
                   </NextButton>
                   {!values.workspace_dir.trim() && (
                     <NextDisabledReason id={openDirReasonId}>
-                      填写执行目录后可打开
+                      先填写执行目录，才能复制或打开
                     </NextDisabledReason>
                   )}
                 </div>

@@ -142,6 +142,9 @@ function NextModelConnection({ setup, refresh, onDraft }: { setup?: Setup; refre
   </section>;
 }
 
+/** 弹窗打开时焦点放在主按钮：React 的 autoFocus 不写 autofocus 属性，showModal() 会把焦点给第一个控件（关闭按钮），所以直接写原生属性。 */
+const markAutofocus = (node: HTMLButtonElement | null) => node?.setAttribute("autofocus", "");
+
 /** 首次设置向导（SHELL-05）：五步流程、接口调用与旧版完全一致，只换样式；第 5 步「新建日程」由外层跳转日历页新建。 */
 export function NextSetupWizard({ setup, refresh, startWith }: {
   setup?: Setup; refresh: () => Promise<void>; startWith: (next?: "card" | "schedule") => void;
@@ -240,7 +243,7 @@ export function NextSetupWizard({ setup, refresh, startWith }: {
       {step === 2 && badRule && <NextDisabledReason id={reason}>请先填写或删除空名称的任务类别</NextDisabledReason>}
       {step === 0 && <>
         <NextButton data-feature="SHELL-05.02" variant="ghost" disabled={action.busy} onClick={() => finish()}>跳过，直接使用</NextButton>
-        <NextButton data-feature="SHELL-05.02" variant="primary" onClick={() => go(1)}>开始配置</NextButton>
+        <NextButton data-feature="SHELL-05.02" variant="primary" ref={markAutofocus} onClick={() => go(1)}>开始配置</NextButton>
       </>}
       {step > 0 && step < 4 && <NextButton variant="ghost" disabled={action.busy} onClick={() => { setNotice(""); setStep(step - 1); }}>上一步</NextButton>}
       {step === 1 && <NextButton data-feature="SHELL-05.03" variant="primary" disabled={action.busy || !setup} onClick={() => go(2, async () => {

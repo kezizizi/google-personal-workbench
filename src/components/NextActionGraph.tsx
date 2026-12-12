@@ -372,7 +372,7 @@ export function NextActionGraph({
       </div>
 
       <h2 id="next-graph-sec-title" className="sr-only">
-        行动图画布
+        行动图
       </h2>
 
       <div id="next-panel-graph" role="tabpanel" aria-labelledby="next-tab-graph" className="grid gap-2">

@@ -132,7 +132,7 @@ export function NextSettingsInterface() {
   const [versions, setVersions] = useState(() => readPageVersions());
   useEffect(() => { setVersions(readPageVersions()); return subscribePageVersions(() => setVersions(readPageVersions())); }, []);
   const choose = (id: PageSwitchId, version: PageVersion) => { if (version === "next" && !hasNextPage(id)) return; writePageVersion(id, version); setVersions(readPageVersions()); };
-  return <section className="next-settings-section" aria-label="界面版本">
+  return <div className="next-settings-section">
     <p className="next-settings-hint">按页面选择旧版或新版界面，设置仅保存在当前浏览器。新版尚未完成的页面暂不可选。</p>
     <ul className="next-settings-list">
       {PAGE_SWITCH_ITEMS.map(item => {
@@ -146,7 +146,7 @@ export function NextSettingsInterface() {
         </li>;
       })}
     </ul>
-  </section>;
+  </div>;
 }
 
 export function NextSettingsLegacy({ googleCredentialPresent, hasMigration, migration, setMigration, refresh, toast, setReport, report }: {
@@ -165,7 +165,7 @@ export function NextSettingsLegacy({ googleCredentialPresent, hasMigration, migr
         onCancel={() => setConfirming(false)} onConfirm={() => void removeAction.run(async () => { await api.removeGoogleCredential(); setConfirming(false); toast("已移除 Google 授权"); await refresh(); })} />
         : <NextButton variant="danger-outline" className="justify-self-start" onClick={() => setConfirming(true)}>移除已保存的 Google 授权</NextButton>}
     </SettingsSection>}
-    {(hasMigration || !!report) && <SettingsSection title="旧数据迁移" data-feature="SETTINGS-09.02"
+    {(hasMigration || !!report) && <SettingsSection title="旧数据迁移" label="迁移预览与结果" data-feature="SETTINGS-09.02"
       description="将旧版本工作台的个人配置、本地日程与微信规则无损导入当前数据目录，不会自动上传云端。">
       <SettingsNotice error={action.error} />
       {shown && <MigrationReport data={shown} />}
@@ -223,7 +223,7 @@ function Entry({ event }: { event: DiagnosticEvent }) {
     </div>
     {event.progress && <p className="next-settings-hint tabular-nums">已处理 {event.progress.completed} 项，共 {event.progress.total} 项{event.progress.failed > 0 && ` · 失败 ${event.progress.failed} 项`}</p>}
     {text && <p className={`next-settings-text${error || event.kind === "error" ? " is-danger" : ""}`}>{text}</p>}
-    <details><summary className="next-settings-hint">查看详情</summary><pre className="next-settings-pre">{JSON.stringify(event, null, 2)}</pre></details>
+    <details><summary className="next-settings-hint">查看详情</summary><pre className="next-settings-pre" tabIndex={0} role="group" aria-label="事件详情原文">{JSON.stringify(event, null, 2)}</pre></details>
   </li>;
 }
 
@@ -233,7 +233,7 @@ export function NextSettingsDiagnostics() {
   const [result, setResult] = useState<DiagnosticResult>();
   const action = useAction();
   const label = kind === "dispatch" ? "派单编号" : "采集轮次编号";
-  return <section className="next-settings-stack" aria-label="诊断" data-feature="SETTINGS-10.01">
+  return <div className="next-settings-stack" data-feature="SETTINGS-10.01">
     <form className="next-settings-card" onSubmit={event => { event.preventDefault(); if (!id.trim()) return; setResult(undefined); void action.run(async () => setResult(await api.diagnostics(kind, id.trim()))); }}>
       <div className="next-settings-grid2">
         <SettingsField label="记录类型"><NextSelect aria-label="记录类型" value={kind} disabled={action.busy} onChange={event => { setKind(event.target.value === "collection" ? "collection" : "dispatch"); setId(""); setResult(undefined); }}>
@@ -251,5 +251,5 @@ export function NextSettingsDiagnostics() {
         {(run.error || run.conclusion) && <p className={`next-settings-text${run.error ? " is-danger" : ""}`}>{run.error || run.conclusion}</p>}</div>)}
       {result.events.length ? <ol className="next-settings-entries">{result.events.map((event, i) => <Entry key={event.seq ?? `event-${i}`} event={event} />)}</ol> : <NextEmpty>该编号暂无事件记录。</NextEmpty>}
     </SettingsSection>}
-  </section>;
+  </div>;
 }

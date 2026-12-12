@@ -95,7 +95,11 @@ export function NextInboxPage({ overview, setup, candidateMessage, refresh, open
       {inbox.receipt && <NextNotice tone="success" aria-label="操作回执">{inbox.receipt}</NextNotice>}
       {(inbox.loadError || action.error) && <NextNotice tone="danger" action={inbox.loadError ? <NextButton size="sm" onClick={inbox.retry}>重试</NextButton> : undefined}>
         {inbox.loadError || action.error}</NextNotice>}
-      {items && !items.length && !inbox.loadError && <NextEmpty variant="card">{state === "pending" ? "收件箱里没有待处理的条目。" : "暂无处理记录。"}</NextEmpty>}
+      {items && !items.length && !inbox.loadError && (state === "pending"
+        ? <NextEmpty variant="card" action={<NextButton data-feature="INBOX-06.01" variant="primary" size="sm" aria-haspopup="dialog" onClick={() => setImportOpen(true)}>
+          <Download className="size-4" aria-hidden="true" />导入</NextButton>}>
+          没有待处理的事项。点「导入」可粘贴文本或采集微信。</NextEmpty>
+        : <NextEmpty variant="card">暂无处理记录。</NextEmpty>)}
       {!items && !inbox.loadError && <NextEmpty variant="plain">正在读取收件箱…</NextEmpty>}
       {items?.map(item => <article key={`${item.type}:${item.id}`} aria-label={item.title || "未命名条目"} className={`next-inbox-item is-${item.type}`}>
         {renderItem(item)}

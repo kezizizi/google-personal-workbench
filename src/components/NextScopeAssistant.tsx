@@ -56,7 +56,7 @@ function NextScopeBoard({ rows, placement, onMove, onRemove }: {
         onDrop={event => drop(event, column.value)}>
         <header className="next-settings-row next-settings-between">
           <div className="min-w-0">
-            <h4 className="next-settings-h4">{column.label} <span data-testid={`count-${column.value}`} className="tabular-nums">{needle ? `${column.shown.length}/${column.all.length}` : column.all.length}</span></h4>
+            <h2 className="next-settings-h4">{column.label} <span data-testid={`count-${column.value}`} className="tabular-nums">{needle ? `${column.shown.length}/${column.all.length}` : column.all.length}</span></h2>
             <p className="next-settings-hint">{column.hint}</p>
           </div>
           {column.shown.length > 0 && <NextButton size="sm" variant="ghost" aria-label={`全选「${column.label}」里显示的会话`}
@@ -210,7 +210,7 @@ export function NextScopeAssistant({ onClose, onApplied }: { onClose: () => void
           {result.dropped > 0 && ` 已忽略 ${result.dropped} 个助手给出的未知会话。`}</p>
         <NextScopeBoard rows={rows} placement={placement} onMove={move} onRemove={id => setPlacement(current => ({ ...current, [id]: "pending" }))} />
         {keywords.length > 0 && <section aria-label="屏蔽关键词建议" className="next-settings-card">
-          <h4 className="next-settings-h4">屏蔽关键词建议（可选）</h4>
+          <h2 className="next-settings-h4">屏蔽关键词建议（可选）</h2>
           <p className="next-settings-hint">接受后，命中的会话移到「不采集」，并保存一条关键词规则，以后出现的同类会话会自动被屏蔽，包括这次扫描没有列出的会话。</p>
           <ul className="next-settings-stack">
             {keywords.map(item => {

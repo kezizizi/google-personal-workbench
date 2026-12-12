@@ -783,7 +783,7 @@
       "title": "收件箱 · 空队列",
       "route": "#/inbox",
       "actions": [
-        { "type": "expect_text", "text": "收件箱里没有待处理的条目" }
+        { "type": "expect_text", "text": "没有待处理的事项" }
       ],
       "stubs": [
         {

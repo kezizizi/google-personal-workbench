@@ -60,7 +60,7 @@ export function NextShell({
                 key={region}
                 href={region === "board" ? "#/" : `#/${region}`}
                 aria-current={active && !cardId ? "page" : undefined}
-                aria-label={label}
+                aria-label={region === "inbox" && !!candidateCount ? `${label} ${candidateCount} 件待处理` : label}
                 title={label}
                 className="next-region-link"
               >
@@ -105,7 +105,7 @@ export function NextShell({
               <NextButton
                 data-feature="SHELL-04.01"
                 variant="secondary" size="sm"
-                aria-label="命令面板"
+                aria-label="命令面板 Ctrl+K"
                 title="命令面板 (Ctrl+K)"
                 aria-haspopup="dialog"
                 aria-keyshortcuts="Control+K Meta+K"

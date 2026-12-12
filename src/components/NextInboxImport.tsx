@@ -75,6 +75,7 @@ export function NextInboxImport({ open, overview, setup, refresh, openSettings, 
   const textReason = useId();
   const collectReason = useId();
   const confirmReason = useId();
+  const keepReason = useId();
   const { runs, text, preview } = wechat;
   const enabled = !!setup?.settings.wechat || (!!overview?.messages_mode && overview.messages_mode !== "manual");
   const prerequisite = wechatPrerequisite(setup);
@@ -140,7 +141,11 @@ export function NextInboxImport({ open, overview, setup, refresh, openSettings, 
 
       <NextDisclosure data-feature="INBOX-07.02" title="更多选项" summary={<span className="next-inbox-meta">这次采集后不前移进度：{wechat.keepProgress ? "是" : "否"}</span>}>
         <p className="next-inbox-meta">当前采集进度：{progressText}{!wechat.runError && progress?.end ? "（下次采集从此时间开始，采集电脑时间）" : ""}{!wechat.runError && progress && !progress.end ? "（首次手动采集最近 3 天）" : ""}</p>
-        {enabled && progress && <NextCheckbox checked={wechat.keepProgress} onCheckedChange={wechat.setKeepProgress} disabled={wechat.collecting} label="这次采集后不前移进度" />}
+        {enabled && progress && <div className="next-inbox-actions">
+          <NextCheckbox checked={wechat.keepProgress} onCheckedChange={wechat.setKeepProgress} disabled={wechat.collecting}
+            aria-describedby={wechat.collecting ? keepReason : undefined} label="这次采集后不前移进度" />
+          {wechat.collecting && <NextDisabledReason id={keepReason}>采集进行中，结束后可修改</NextDisabledReason>}
+        </div>}
         {!!progress?.undo_run_id && !wechat.collecting && <div className="next-inbox-stack">
           {wechat.confirmUndo && <p className="next-inbox-meta">撤销后采集进度回到 {wechat.confirmUndo.end}。下次采集会重新读取这一轮的时间段，本机归档和已生成的结果会保留。</p>}
           <div className="next-inbox-actions">

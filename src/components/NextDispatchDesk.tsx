@@ -28,12 +28,15 @@ export function NextDispatchDesk({
   const { runs, events, error, reload: reloadRuns } = useRuns(selectedRunId);
   const workspaces = groupWorkspaces(projects, runs);
   const requested = workspaces.get(cardId);
-  const archive = showArchive || !!requested?.archived;
+  // 地址带了卡片编号：该卡没有运行时要明说，不能回落到别的卡的运行上。
+  const neverDispatched = Boolean(cardId) && !!requested && requested.runs.length === 0;
+  const unknownCard = Boolean(cardId) && !requested;
+  const archive = showArchive || (!!requested?.archived && requested.runs.length > 0);
   const visible = filterDispatchedWorkspaces(workspaces, archive);
   const requestedInView = requested?.archived === archive;
-  const workspace =
-    (requestedInView && requested.runs.length > 0 ? requested : undefined) ||
-    visible[0];
+  const workspace = neverDispatched || unknownCard
+    ? undefined
+    : (requestedInView && requested.runs.length > 0 ? requested : undefined) || visible[0];
   const currentRun =
     (runId ? workspace?.runs.find((run) => run.id === runId) : undefined) ||
     (!runId || !requestedInView ? orderRuns(workspace?.runs || [])[0] : undefined);
@@ -49,10 +52,9 @@ export function NextDispatchDesk({
     if (archive && requested?.archived) open("");
   }
 
+  const requestedCard = requested?.card;
   const requestedActiveCard =
-    requested?.card && !closedCardStates.includes(requested.card.status)
-      ? requested.card
-      : undefined;
+    requestedCard && !closedCardStates.includes(requestedCard.status) ? requestedCard : undefined;
   const mismatchedRun = Boolean(runId && requestedInView && !currentRun);
 
   return (
@@ -210,6 +212,10 @@ export function NextDispatchDesk({
             aria-label="运行时间线空状态"
             title={error
                 ? "读取运行记录失败"
+                : neverDispatched
+                  ? "这张卡还没有派单"
+                  : unknownCard
+                    ? "没有找到这张行动卡"
                 : mismatchedRun
                   ? "未找到对应的运行记录"
                   : archive
@@ -217,14 +223,17 @@ export function NextDispatchDesk({
                     : "还没有运行中的派单"}
             description={error
                 ? error
+                : neverDispatched
+                  ? "在行动卡里写好任务并选择助手后派单，运行记录会出现在这里。"
+                  : unknownCard
+                    ? "这张行动卡可能已被删除，请回看板重新选择。"
                 : mismatchedRun
                   ? "当前行动卡下不存在该运行记录，请从左侧工作区列表重新选择。"
                   : archive
                     ? "已归档行动卡的派单记录会保留在这里，方便随时回看。"
                     : "左侧只列出已经派过单的行动卡。从行动卡发起派单后，助手的实时进度与对话时间线会显示在这里。"}
             action={
-              !archive &&
-              !mismatchedRun &&
+              (neverDispatched || (!archive && !mismatchedRun)) &&
               (requestedActiveCard ? (
                 <NextButton
                   data-feature="DISPATCH-05.01"
@@ -233,6 +242,15 @@ export function NextDispatchDesk({
                 >
                   <Send className="size-4" aria-hidden="true" />
                   <span>去行动卡派单</span>
+                </NextButton>
+              ) : neverDispatched && requestedCard ? (
+                <NextButton
+                  data-feature="DISPATCH-05.01"
+                  variant="primary"
+                  onClick={() => openCard(requestedCard.id, false)}
+                >
+                  <ArrowUpRight className="size-4" aria-hidden="true" />
+                  <span>打开行动卡</span>
                 </NextButton>
               ) : (
                 <NextButton
